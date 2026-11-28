@@ -1,16 +1,24 @@
 //! An image you zoom with Ctrl+wheel, around the pointer, and drag once zoomed. At first a large
 //! image fits its frame and a small one keeps its own size: a double-click or Ctrl+0 shows it so
 //! again. A click on it unzoomed runs `on_click`, which the file view uses to open the full view.
+//! The file view's images keep their zoom while another tab shows.
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use cockpit_protocol::Image;
+use cockpit_protocol::{AgentId, Image};
 use dioxus::html::geometry::{ClientPoint, ElementPoint, PixelsSize, PixelsVector2D, WheelDelta};
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 
+use strum::VariantArray;
+
 use crate::bridge;
+use crate::connection::Cockpit;
+use crate::prefs::Dock;
+use crate::state::{AppState, docks};
 
 /// The image's first size is 1: fitted to its frame when large, its own size when small. It goes no
 /// further than 8 times that.
@@ -93,6 +101,53 @@ impl Zoom {
     }
 }
 
+/// The file view's image whose zoom the view keeps: `agent`'s file at `path`, relative to the
+/// agent's folder when inside it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ZoomKey {
+    pub agent: AgentId,
+    pub path: PathBuf,
+}
+
+/// The zooms of the file view's images, which the app provides: a tab shown again, or its agent
+/// shown again, draws its image as it left it. Only a zoomed image has one.
+#[derive(Clone, Copy, PartialEq)]
+pub struct KeptZooms(Signal<BTreeMap<ZoomKey, Zoom>>);
+
+pub fn use_kept_zooms(cockpit: Cockpit) {
+    let mut zooms = use_signal(BTreeMap::new);
+    use_context_provider(|| KeptZooms(zooms));
+    // A tab that closes forgets its zoom: the file opened again starts fitted.
+    use_effect(move || {
+        let state = cockpit.state.read();
+        if zooms.peek().keys().any(|key| !tab_open(&state, key)) {
+            forget_closed(&mut zooms.write(), &state);
+        }
+    });
+}
+
+/// Drops the zooms of the images whose tab closed.
+fn forget_closed(zooms: &mut BTreeMap<ZoomKey, Zoom>, state: &AppState) {
+    zooms.retain(|key, _| tab_open(state, key));
+}
+
+/// Whether the image's file has a tab in one of its agent's docks.
+fn tab_open(state: &AppState, key: &ZoomKey) -> bool {
+    Dock::VARIANTS
+        .iter()
+        .any(|&dock| docks::file_tabs_in(state, key.agent, dock).contains(&key.path))
+}
+
+/// Keeps `zoom` for `key`. An image that fits keeps nothing, so that the map holds the zoomed
+/// images alone.
+fn keep(zooms: &mut BTreeMap<ZoomKey, Zoom>, key: ZoomKey, zoom: Zoom) {
+    if zoom.is_zoomed() {
+        zooms.insert(key, zoom);
+    } else {
+        zooms.remove(&key);
+    }
+}
+
 /// The zoom a wheel's turn asks for: up zooms in, down zooms out.
 fn wheel_factor(delta: WheelDelta) -> f64 {
     let pixels = match delta {
@@ -121,20 +176,65 @@ impl Press {
 }
 
 /// The image, fitted to its frame when large, at its own size when small. The style sheet sizes the
-/// frame.
+/// frame. With `kept`, it starts at the zoom [`KeptZooms`] holds for it, and keeps its zoom there.
 #[component]
 pub fn ZoomImage(
     image: Arc<Image>,
     alt: String,
     id: Option<String>,
     on_click: Option<EventHandler<()>>,
+    kept: Option<ZoomKey>,
 ) -> Element {
-    let mut zoom = use_signal(Zoom::default);
+    // Keyed by `kept`, so that another file, or the same path in another agent's checkout, starts
+    // at its own zoom. The last file's zoom never shows on it, even briefly.
+    rsx! {
+        for kept in [kept] {
+            ZoomFrame {
+                key: "{kept:?}",
+                image: Arc::clone(&image),
+                alt: alt.clone(),
+                id: id.clone(),
+                on_click,
+                kept,
+            }
+        }
+    }
+}
+
+#[component]
+fn ZoomFrame(
+    image: Arc<Image>,
+    alt: String,
+    id: Option<String>,
+    on_click: Option<EventHandler<()>>,
+    kept: Option<ZoomKey>,
+) -> Element {
+    let zooms = try_use_context::<KeptZooms>();
+    let kept = zooms.zip(kept);
+    let mut zoom = use_signal(|| {
+        kept.as_ref()
+            .and_then(|(KeptZooms(zooms), key)| zooms.peek().get(key).copied())
+            .unwrap_or_default()
+    });
     let mut size = use_signal(PixelsSize::zero);
     let mut press = use_signal(|| None::<Press>);
     let mut frame = use_signal(|| None::<Rc<MountedData>>);
-    // A new image starts fitted.
-    use_effect(use_reactive(&image, move |_| zoom.set(Zoom::default())));
+    // Another image, such as the file read again, starts fitted. The effect also runs once at the
+    // mount, which must not undo the kept zoom.
+    let mut mounted = use_hook(|| CopyValue::new(false));
+    use_effect(use_reactive(&image, move |_| {
+        if *mounted.peek() {
+            zoom.set(Zoom::default());
+        } else {
+            mounted.set(true);
+        }
+    }));
+    use_effect(move || {
+        let current = zoom();
+        if let Some((KeptZooms(mut zooms), key)) = kept.clone() {
+            keep(&mut zooms.write(), key, current);
+        }
+    });
     let current = zoom();
     let mut class = vec!["zoom-frame"];
     if current.is_zoomed() {
@@ -242,12 +342,132 @@ fn Picture(image: Arc<Image>, alt: String) -> Element {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use cockpit_protocol::{Base64, ImageMediaType};
+    use dioxus::dioxus_core::{AttributeValue, Mutation};
     use dioxus::html::geometry::{LinesVector, PixelsVector3D};
 
     use super::*;
 
+    /// What the test's file view shows: the agent, and the revision of its copy of the file.
+    #[derive(Clone, Copy)]
+    struct Shown {
+        agent: Signal<AgentId>,
+        revision: Signal<u8>,
+    }
+
+    thread_local! {
+        static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
+        static KEPT: RefCell<Option<KeptZooms>> = const { RefCell::new(None) };
+    }
+
     fn frame() -> PixelsSize {
         PixelsSize::new(400.0, 300.0)
+    }
+
+    fn diagram_of(agent: AgentId) -> ZoomKey {
+        ZoomKey {
+            agent,
+            path: PathBuf::from("docs/diagram.png"),
+        }
+    }
+
+    fn zoomed_by(factor: f64) -> Zoom {
+        Zoom::default().zoomed_at(ElementPoint::new(100.0, 50.0), factor, frame())
+    }
+
+    fn agents_zooms() -> BTreeMap<ZoomKey, Zoom> {
+        BTreeMap::from([
+            (diagram_of(AgentId::new(1)), zoomed_by(2.0)),
+            (diagram_of(AgentId::new(2)), zoomed_by(3.0)),
+        ])
+    }
+
+    /// The file at the same path in two agents' checkouts, as the file view shows it for the agent
+    /// the test picks. Each checkout's copy differs, and each is zoomed.
+    #[component]
+    fn Checkouts() -> Element {
+        let zooms = use_signal(agents_zooms);
+        let kept = use_context_provider(|| KeptZooms(zooms));
+        let shown = Shown {
+            agent: use_signal(|| AgentId::new(1)),
+            revision: use_signal(|| 0),
+        };
+        SHOWN.with(|slot| slot.replace(Some(shown)));
+        KEPT.with(|slot| slot.replace(Some(kept)));
+        let Shown { agent, revision } = shown;
+        let image = Arc::new(Image {
+            media_type: ImageMediaType::Png,
+            data: Base64::encode(format!("{} {}", agent().get(), revision()).as_bytes()),
+        });
+        rsx! {
+            ZoomImage { image, alt: "diagram".to_owned(), kept: diagram_of(agent()) }
+        }
+    }
+
+    /// The test's file view, drawn, and the zooms it keeps.
+    fn checkouts() -> (VirtualDom, Shown, Signal<BTreeMap<ZoomKey, Zoom>>) {
+        let mut dom = VirtualDom::new(Checkouts);
+        dom.rebuild_in_place();
+        let shown = SHOWN
+            .with(|slot| *slot.borrow())
+            .expect("the view shows a file");
+        let KeptZooms(zooms) = KEPT
+            .with(|slot| *slot.borrow())
+            .expect("the view provides the kept zooms");
+        settle(&mut dom);
+        (dom, shown, zooms)
+    }
+
+    /// Renders until the effects have run, as each runs on the render after the one that queues
+    /// it. Gives the last image's transform drawn.
+    fn settle(dom: &mut VirtualDom) -> Option<String> {
+        let mut drawn = None;
+        for _ in 0..4 {
+            for edit in dom.render_immediate_to_vec().edits {
+                if let Mutation::SetAttribute {
+                    name: "style",
+                    value: AttributeValue::Text(style),
+                    ..
+                } = edit
+                {
+                    drawn = Some(style);
+                }
+            }
+        }
+        drawn
+    }
+
+    fn style(zoom: Zoom) -> Option<String> {
+        Some(format!("transform: {}", zoom.transform()))
+    }
+
+    #[test]
+    fn each_agents_copy_of_a_file_keeps_its_own_zoom() {
+        let (mut dom, Shown { mut agent, .. }, zooms) = checkouts();
+
+        dom.in_runtime(|| agent.set(AgentId::new(2)));
+        let second = settle(&mut dom);
+        dom.in_runtime(|| agent.set(AgentId::new(1)));
+        let first_again = settle(&mut dom);
+
+        assert_eq!(second, style(zoomed_by(3.0)));
+        assert_eq!(first_again, style(zoomed_by(2.0)));
+        assert_eq!(dom.in_runtime(|| zooms.peek().clone()), agents_zooms());
+    }
+
+    #[test]
+    fn the_file_read_again_starts_fitted_and_keeps_no_zoom() {
+        let (mut dom, Shown { mut revision, .. }, zooms) = checkouts();
+
+        dom.in_runtime(|| revision.set(1));
+        let drawn = settle(&mut dom);
+
+        assert_eq!(drawn, style(Zoom::default()));
+        let mut others = agents_zooms();
+        others.remove(&diagram_of(AgentId::new(1)));
+        assert_eq!(dom.in_runtime(|| zooms.peek().clone()), others);
     }
 
     #[test]
@@ -300,6 +520,42 @@ mod tests {
 
         assert!(press(Zoom::default()).is_click());
         assert!(!press(zoomed).is_click());
+    }
+
+    #[test]
+    fn only_a_zoomed_image_keeps_its_zoom() {
+        let key = diagram_of(AgentId::new(1));
+        let zoomed = Zoom::default().zoomed_at(ElementPoint::new(100.0, 50.0), 2.0, frame());
+        let mut zooms = BTreeMap::new();
+
+        keep(&mut zooms, key.clone(), zoomed);
+        let kept = zooms.get(&key).copied();
+        keep(&mut zooms, key.clone(), Zoom::default());
+
+        assert_eq!(kept, Some(zoomed));
+        assert!(zooms.is_empty(), "an image that fits again keeps nothing");
+    }
+
+    #[test]
+    fn a_tab_that_closes_forgets_its_zoom() {
+        use cockpit_protocol::AgentStatus;
+
+        use crate::state::{actions, state_with, summary};
+
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let agent = AgentId::new(1);
+        let diagram = diagram_of(agent);
+        actions::open_file(&mut state, agent, diagram.path.clone(), None);
+        actions::open_file(&mut state, agent, PathBuf::from("docs/notes.md"), None);
+        let mut zooms = BTreeMap::from([(diagram.clone(), zoomed_by(2.0))]);
+
+        forget_closed(&mut zooms, &state);
+        let while_open = zooms.contains_key(&diagram);
+        actions::close_tab(&mut state, agent, &diagram.path);
+        forget_closed(&mut zooms, &state);
+
+        assert!(while_open, "a tab that shows another file keeps its zoom");
+        assert!(zooms.is_empty());
     }
 
     #[test]

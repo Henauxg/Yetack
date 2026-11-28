@@ -41,7 +41,7 @@ use crate::ui::splitter::FILE_VIEW_ID;
 use crate::ui::terminal_pane::{
     self, NewTerminal, TerminalScreen, TerminalTabView, TerminalTabViewProps,
 };
-use crate::ui::zoom::ZoomImage;
+use crate::ui::zoom::{ZoomImage, ZoomKey};
 use crate::{bridge, browser, format, page_files};
 
 /// The id of the file tab `dock` shows, which keeps it in view in a long row of tabs.
@@ -552,15 +552,11 @@ pub fn FileShown(agent: AgentId, dock: Dock) -> Element {
                     };
                     rsx! {
                         div { class: "file-image",
-                            // Keyed by the path, so that another file does not show for a
-                            // frame at the last one's zoom.
-                            for shown in [view.path.clone()] {
-                                ZoomImage {
-                                    key: "{shown.display()}",
-                                    image: Arc::clone(&image),
-                                    alt: full.clone(),
-                                    on_click: open_full_view.clone(),
-                                }
+                            ZoomImage {
+                                image,
+                                alt: full.clone(),
+                                on_click: open_full_view,
+                                kept: ZoomKey { agent, path: view.path.clone() },
                             }
                         }
                     }

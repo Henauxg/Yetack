@@ -44,6 +44,7 @@ use crate::ui::terminal_menu::TerminalMenu;
 use crate::ui::terminal_pane::{TerminalPane, use_terminal_script};
 use crate::ui::terminal_tab_menu::TerminalTabMenu;
 use crate::ui::transcript::{TranscriptView, use_call_detail, use_undrawn_rows};
+use crate::ui::zoom::use_kept_zooms;
 use crate::voice_desk::use_voice;
 
 #[component]
@@ -63,6 +64,7 @@ pub fn App() -> Element {
     use_find(cockpit);
     use_call_detail(cockpit);
     use_kept_folds();
+    use_kept_zooms(cockpit);
     use_splitter(cockpit);
     use_reorder(cockpit);
     use_tab_drag(cockpit);
