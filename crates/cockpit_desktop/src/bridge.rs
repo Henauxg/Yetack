@@ -284,7 +284,8 @@ document.addEventListener("keydown", (event) => {
   // Enter stops the dictation, as the talk key does, and the next one sends the message, adds the
   // quote, answers or starts the agent. On the page, a button keeps its Enter. Ctrl+Enter stops a
   // dictation into the first message too, since it would start the agent. A dictation into an
-  // answer stops with any Enter on its card, and with Enter in the composer or on the page.
+  // answer stops with any Enter on its card, except Shift+Enter in a field, which adds a line. It
+  // stops with Enter in the composer or on the page too.
   const stops = mode.enter_stops === "message"
     ? !mode.dialog && plain && !event.shiftKey && (composer || (where === "page" && !button))
     : mode.enter_stops === "comment"
@@ -292,7 +293,7 @@ document.addEventListener("keydown", (event) => {
       : mode.enter_stops === "new_agent"
         ? !event.altKey && !event.shiftKey && into === "new_agent"
         : answer !== undefined && !mode.dialog && target !== null
-          && (target.closest(`[data-question-item="${answer.item}"]`) !== null
+          && ((target.closest(`[data-question-item="${answer.item}"]`) !== null && !(event.shiftKey && field))
             || (plain && !event.shiftKey && (composer || (where === "page" && !button))));
   // The handlers of a field or a card, which would answer or start the agent, see no Enter that
   // stops.

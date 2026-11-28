@@ -368,10 +368,10 @@ fn QuestionPanel(
                 }
                 label { class: if other_on { "option-row other picked" } else { "option-row other" },
                     span { class: mark }
-                    input {
+                    textarea {
                         id: dictates.then(|| answer_field_id(agent, item, asked_index)),
                         class: "other-field",
-                        r#type: "text",
+                        rows: "1",
                         aria_label: "Other answer",
                         // The talk key dictates here, and the script names the field by them.
                         "data-answer-item": dictates.then(|| item.get().to_string()),
@@ -387,7 +387,8 @@ fn QuestionPanel(
                             }
                         },
                         onkeydown: move |event: KeyboardEvent| {
-                            if event.key() == Key::Enter {
+                            if enter_answers(&event.key(), event.modifiers(), event.is_composing()) {
+                                event.prevent_default();
                                 cockpit.change_with_drafts(|state, drafts| {
                                     actions::enter_on_question(state, drafts, agent, item).unwrap_or_default()
                                 });
@@ -401,6 +402,12 @@ fn QuestionPanel(
             }
         }
     }
+}
+
+/// Whether a key in the "Other" field answers, or shows the next question. As in the composer,
+/// Enter does, and Shift+Enter adds a line.
+fn enter_answers(key: &Key, modifiers: Modifiers, composing: bool) -> bool {
+    *key == Key::Enter && !modifiers.shift() && !modifiers.alt() && !composing
 }
 
 /// An answer in words: the picked labels, then the "Other" text in quotes.
@@ -517,7 +524,7 @@ fn EndedPart(asked: AskedQuestion, index: usize, answer: Option<QuestionAnswer>)
                 if let Some(other) = other {
                     div { class: "ended-answer",
                         Icon { kind: IconKind::Check, size: 14 }
-                        span { class: "option-label", "“{other}”" }
+                        span { class: "option-label own-answer", "“{other}”" }
                         span { class: "option-description", "your own answer" }
                     }
                 }
@@ -526,5 +533,20 @@ fn EndedPart(asked: AskedQuestion, index: usize, answer: Option<QuestionAnswer>)
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enter_answers_and_shift_enter_adds_a_line() {
+        assert!(enter_answers(&Key::Enter, Modifiers::empty(), false));
+        assert!(enter_answers(&Key::Enter, Modifiers::CONTROL, false));
+        assert!(!enter_answers(&Key::Enter, Modifiers::SHIFT, false));
+        assert!(!enter_answers(&Key::Enter, Modifiers::ALT, false));
+        assert!(!enter_answers(&Key::Enter, Modifiers::empty(), true));
+        assert!(!enter_answers(&Key::Tab, Modifiers::empty(), false));
     }
 }

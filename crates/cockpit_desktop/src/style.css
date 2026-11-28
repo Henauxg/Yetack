@@ -4646,14 +4646,18 @@ html.reordering * {
   cursor: text;
 }
 
+/* Grows with its lines up to six, then scrolls. Without field-sizing it keeps one line. */
 .other-field {
   flex: 1;
   min-width: 0;
+  field-sizing: content;
+  max-height: 6lh;
   padding: 0;
   border: 0;
   background: transparent;
   color: var(--text);
   font: inherit;
+  resize: none;
   outline: none;
 }
 
@@ -4811,6 +4815,10 @@ html.reordering * {
 .ended-answer > .icon {
   align-self: center;
   color: var(--green);
+}
+
+.own-answer {
+  white-space: pre-wrap;
 }
 
 .ended-rest {

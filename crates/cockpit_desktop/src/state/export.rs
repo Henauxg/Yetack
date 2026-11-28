@@ -234,7 +234,7 @@ fn question_lines(question: &Question) -> Vec<String> {
         let answer = match &question.answer {
             AnswerState::Answered(answers) => {
                 answers.get(index).map_or_else(String::new, |answer| {
-                    let other = answer.other.iter().cloned();
+                    let other = answer.other.as_deref().map(one_line);
                     let picked: Vec<String> =
                         answer.selected.iter().cloned().chain(other).collect();
                     picked.join(", ")
@@ -553,6 +553,36 @@ Context usage
 
 - The turn failed after 12 s: API error: overloaded
 - Bash: git push (waiting for approval)
+"
+        );
+    }
+
+    #[test]
+    fn an_answer_of_several_lines_stays_on_its_question_line() {
+        let question = Question {
+            pending: PendingId::new("request-5".to_owned()),
+            questions: vec![AskedQuestion {
+                header: "Store".to_owned(),
+                text: "Which database?".to_owned(),
+                options: Vec::new(),
+                selection: Selection::Single,
+            }],
+            answer: AnswerState::Answered(vec![QuestionAnswer {
+                selected: Vec::new(),
+                other: Some("SQLite in the tests.\n\n- Postgres in production.".to_owned()),
+            }]),
+        };
+        let entry = entry_with(vec![(None, ItemBody::Question(question))], OlderItems::None);
+
+        let markdown = conversation_markdown(&entry);
+
+        assert_eq!(
+            markdown,
+            "# Agent 1
+
+## Claude
+
+- Question: Which database? SQLite in the tests. - Postgres in production.
 "
         );
     }
