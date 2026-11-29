@@ -547,10 +547,15 @@ impl Hub {
     /// Sends what changed in the details now, or holds them until [`DETAILS_SPACING`] passed since
     /// the last ones. Details held replace those held before.
     fn space_details(&mut self, agent: AgentId, details: AgentDetails) {
+        self.space_details_at(agent, details, Instant::now());
+    }
+
+    /// [`Hub::space_details`] at `now`, which a test fixes so that its changes fall within the
+    /// spacing however slow the machine.
+    fn space_details_at(&mut self, agent: AgentId, details: AgentDetails, now: Instant) {
         let Some(found) = self.agents.get_mut(&agent) else {
             return;
         };
-        let now = Instant::now();
         // Without a runtime, as in some tests, nothing would send them later.
         let Ok(runtime) = Handle::try_current() else {
             if let Spaced::Send(event) = found.details_out.send(agent, details, now) {
@@ -1002,9 +1007,13 @@ mod tests {
         let (mut hub, mut inputs) = Hub::for_tests_with_inputs(&folder);
         let mut frames = client(&mut hub);
 
-        hub.space_details(agent, with_task("one"));
-        hub.space_details(agent, with_task("two"));
-        hub.space_details(agent, with_task("three"));
+        let now = Instant::now();
+
+        hub.space_details_at(agent, with_task("one"), now);
+        // A hub slower than the spacing between two changes, as on a busy machine.
+        std::thread::sleep(DETAILS_SPACING + Duration::from_millis(50));
+        hub.space_details_at(agent, with_task("two"), now);
+        hub.space_details_at(agent, with_task("three"), now);
         let sent_at_once = received(&mut frames).len();
         let due = inputs.recv().await.unwrap();
         hub.handle(due);
@@ -1033,8 +1042,10 @@ mod tests {
         let agent = state_with_agent(&folder);
         let mut hub = Hub::for_tests(&folder);
         let mut frames = client(&mut hub);
-        hub.space_details(agent, with_task("one"));
-        hub.space_details(agent, with_task("two"));
+        let now = Instant::now();
+        hub.space_details_at(agent, with_task("one"), now);
+        hub.space_details_at(agent, with_task("two"), now);
+        let held = received(&mut frames).len();
         let (reply, answer) = oneshot::channel();
 
         hub.request(Request::AgentDetails(AgentParams { agent }), reply);
@@ -1043,7 +1054,8 @@ mod tests {
             .into_iter()
             .map(|received| received.seq)
             .collect();
-        assert_eq!(seqs, [1, 2], "the held change goes out before the answer");
+        assert_eq!(held, 1, "the second change waits");
+        assert_eq!(seqs, [2], "the held change goes out before the answer");
         assert_eq!(
             answer.await.unwrap(),
             ResponseResult::Ok(ResponseBody::Details {
