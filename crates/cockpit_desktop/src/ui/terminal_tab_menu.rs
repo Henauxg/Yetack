@@ -51,7 +51,7 @@ pub fn TerminalTabMenu() -> Element {
                     y: menu.y,
                     rows: rows.clone(),
                     focus_back: None,
-                    heading: terminal_tab_menu::heading(menu.terminal),
+                    heading: menu.heading.clone(),
                     on_pick: {
                         let menu = menu.clone();
                         move |index: usize| {

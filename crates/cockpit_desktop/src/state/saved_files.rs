@@ -41,7 +41,12 @@ pub fn save(state: &mut AppState) {
 }
 
 fn saved_now(state: &AppState, agent: AgentId) -> SavedFiles {
-    let layout = state.ui.layouts.get(&agent).cloned().unwrap_or_default();
+    let layout = state
+        .ui
+        .layouts
+        .get(&agent)
+        .map(|layout| layout.to_daemon(MachineId::of(agent)))
+        .unwrap_or_default();
     let bottom = state
         .ui
         .file_view_in(agent, Dock::Bottom)
@@ -86,7 +91,8 @@ pub fn restore(state: &mut AppState, agent: AgentId) {
         return;
     };
     if !state.ui.layouts.contains_key(&agent) && !saved.layout.is_empty() {
-        state.ui.layouts.insert(agent, saved.layout);
+        let layout = saved.layout.to_app(MachineId::of(agent));
+        state.ui.layouts.insert(agent, layout);
     }
     if let Some(bottom) = saved.bottom
         && !state.ui.file_views.contains_key(&(agent, Dock::Bottom))

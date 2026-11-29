@@ -24,6 +24,7 @@ const HOME_STATE: &str = r"AppData\Local";
 
 const SOCKET_FILE: &str = "yetack.sock";
 const LOCK_FILE: &str = "serve.lock";
+const DAEMON_ID_FILE: &str = "daemon-id";
 const AGENTS_FILE: &str = "agents.json";
 const SETTINGS_FILE: &str = "settings.json";
 const CLOSED_SESSIONS_FILE: &str = "closed-sessions.json";
@@ -131,6 +132,11 @@ impl StateDir {
     #[cfg(unix)]
     pub(crate) fn socket(&self) -> PathBuf {
         socket_path(&self.root)
+    }
+
+    /// The file that keeps the id the daemon gives its clients.
+    pub(crate) fn daemon_id_file(&self) -> PathBuf {
+        self.root.join(DAEMON_ID_FILE)
     }
 
     pub(crate) fn agents_file(&self) -> PathBuf {
@@ -314,11 +320,14 @@ mod tests {
     fn every_file_is_for_the_owner_only() {
         use cockpit_protocol::{Event, EventRecord, Frame, Seq, ServerMessage, Settings};
 
-        use crate::store::{AgentsFile, DaemonSettings, EventLogs, LogName, RawLog};
+        use crate::store::{
+            AgentsFile, DaemonSettings, EventLogs, LogName, RawLog, load_or_make_daemon_id,
+        };
 
         let temp = tempfile::tempdir().unwrap();
         let state = StateDir::create(temp.path()).unwrap();
         let _lock = state.lock().unwrap();
+        load_or_make_daemon_id(&state.daemon_id_file());
         AgentsFile::default().save(&state.agents_file()).unwrap();
         DaemonSettings::default()
             .save(&state.settings_file())
@@ -335,6 +344,7 @@ mod tests {
 
         let files = [
             temp.path().join(LOCK_FILE),
+            state.daemon_id_file(),
             state.agents_file(),
             state.settings_file(),
             logs.path(LogName::Daemon),

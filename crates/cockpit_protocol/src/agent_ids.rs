@@ -31,11 +31,13 @@ impl Request {
             | Self::AgentTerminals(params)
             | Self::TerminalListShared(params) => &mut params.agent,
             Self::AgentTerminalOpen(params) => &mut params.agent,
-            Self::TerminalAttach(params) | Self::TerminalClose(params) => &mut params.agent,
-            Self::TerminalInput(params) => &mut params.agent,
-            Self::TerminalResize(params) => &mut params.agent,
+            Self::TerminalAttach(params) | Self::TerminalClose(params) => {
+                return params.agent.as_mut();
+            }
+            Self::TerminalInput(params) => return params.agent.as_mut(),
+            Self::TerminalResize(params) => return params.agent.as_mut(),
             Self::TerminalShare(params) => &mut params.agent,
-            Self::TerminalRename(params) => &mut params.agent,
+            Self::TerminalRename(params) => return params.agent.as_mut(),
             Self::TerminalReadText(params) => &mut params.agent,
             Self::AgentHistory(params) => &mut params.agent,
             Self::AgentSetModel(params) => &mut params.agent,
@@ -64,7 +66,10 @@ impl Request {
             | Self::SessionsList
             | Self::SessionsResume(_)
             | Self::FoldersList(_)
+            // The owner is an agent of another daemon, by that daemon's id.
+            | Self::MachineTerminalOpen(_)
             | Self::MachineLoad
+            | Self::MachineTerminals
             | Self::AccountsList
             | Self::AccountsAdd(_)
             | Self::AccountsChange(_)
@@ -101,6 +106,7 @@ impl ResponseBody {
             | Self::PluginsReloaded { .. }
             | Self::TerminalOpened { .. }
             | Self::Terminals { .. }
+            | Self::MachineTerminals { .. }
             | Self::TerminalScreen { .. }
             | Self::SharedTerminals { .. }
             | Self::TerminalText { .. }
@@ -126,7 +132,7 @@ impl ResponseBody {
 impl TerminalUpdate {
     /// Replaces the agent id the update carries with `map` of it.
     pub fn map_agents(&mut self, map: impl Fn(AgentId) -> AgentId) {
-        self.agent = map(self.agent);
+        self.agent = self.agent.map(map);
     }
 }
 

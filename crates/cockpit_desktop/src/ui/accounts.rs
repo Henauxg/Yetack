@@ -1078,6 +1078,7 @@ pub fn dialog(dialog: Dialog) -> Element {
         | Dialog::AppUpdate
         | Dialog::ImageView(_)
         | Dialog::WorkingFolder(_)
+        | Dialog::TerminalFolder(_)
         | Dialog::Settings(_) => rsx! {},
     }
 }

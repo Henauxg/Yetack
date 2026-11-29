@@ -1,12 +1,13 @@
-//! The machines the app reaches, each through its own daemon, and the app's ids for their agents.
+//! The machines the app reaches, each through its own daemon, and the app's ids for their agents
+//! and terminals.
 //!
-//! Every daemon numbers its own agents from 1, so two daemons give the same ids. The app gives
-//! each agent an id of its own: the machine in the high bits, the daemon's id in the low ones.
-//! This computer is machine 0, whose agents keep the daemon's ids. The connection to each machine
-//! translates the ids of what it sends and receives.
+//! Every daemon numbers its own agents and terminals from 1, so two daemons give the same ids. The
+//! app gives each an id of its own: the machine in the high bits, the daemon's id in the low ones.
+//! This computer is machine 0, whose agents and terminals keep the daemon's ids. The connection to
+//! each machine translates the ids of what it sends and receives.
 
 use cockpit_client::{SessionUpdate, Welcome};
-use cockpit_protocol::{AgentId, Catchup, Request, ResponseBody};
+use cockpit_protocol::{AgentId, Catchup, Request, ResponseBody, TerminalId};
 use serde::Deserialize;
 
 /// The bits of an app id that hold the daemon's id: a daemon numbers about a million agents
@@ -50,14 +51,33 @@ impl MachineId {
         AgentId::new(agent.get() & DAEMON_MASK)
     }
 
+    /// The machine whose daemon runs the terminal the app calls `terminal`.
+    pub fn of_terminal(terminal: TerminalId) -> Self {
+        let machine = terminal.get() >> DAEMON_BITS;
+        Self(u16::try_from(machine).unwrap_or(u16::MAX))
+    }
+
+    /// The app's id for the terminal this machine's daemon calls `terminal`.
+    pub fn app_terminal(self, terminal: TerminalId) -> TerminalId {
+        TerminalId::new((u32::from(self.0) << DAEMON_BITS) | (terminal.get() & DAEMON_MASK))
+    }
+
+    /// The id this machine's daemon gives the terminal the app calls `terminal`, which the user
+    /// reads and names to the agent.
+    pub fn daemon_terminal(terminal: TerminalId) -> TerminalId {
+        TerminalId::new(terminal.get() & DAEMON_MASK)
+    }
+
     /// A request from the app, as this machine's daemon reads it.
     pub fn request_to_daemon(request: &mut Request) {
         request.map_agents(Self::daemon_agent);
+        request.map_terminals(Self::daemon_terminal);
     }
 
     /// An answer from this machine's daemon, as the app reads it.
     pub fn answer_to_app(self, body: &mut ResponseBody) {
         body.map_agents(|agent| self.app_agent(agent));
+        body.map_terminals(|terminal| self.app_terminal(terminal));
     }
 
     /// An update from this machine's daemon, as the app reads it.
@@ -69,7 +89,10 @@ impl MachineId {
                 ..
             }) => snapshot.map_agents(map),
             SessionUpdate::Event(record) => record.event.map_agents(map),
-            SessionUpdate::Terminal(update) => update.map_agents(map),
+            SessionUpdate::Terminal(update) => {
+                update.map_agents(map);
+                update.map_terminals(|terminal| self.app_terminal(terminal));
+            }
             SessionUpdate::Connected(Welcome {
                 catchup: Catchup::Replay,
                 ..
@@ -82,7 +105,7 @@ impl MachineId {
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{AgentParams, Event, EventRecord, Seq};
+    use cockpit_protocol::{AgentParams, Event, EventRecord, Seq, TerminalParams};
 
     use super::*;
 
@@ -108,6 +131,38 @@ mod tests {
         assert_eq!(MachineId::of(on_devbox), devbox);
         assert_eq!(MachineId::of(on_gpu), gpu);
         assert_eq!(MachineId::daemon_agent(on_gpu), daemon);
+    }
+
+    #[test]
+    fn a_terminal_takes_its_machine_in_the_app_and_loses_it_on_the_way_to_its_daemon() {
+        let devbox = MachineId::new(1);
+        let app = devbox.app_terminal(TerminalId::new(3));
+        let mut request = Request::TerminalClose(TerminalParams {
+            agent: None,
+            terminal: app,
+        });
+        let mut answer = ResponseBody::TerminalOpened {
+            terminal: TerminalId::new(3),
+        };
+
+        MachineId::request_to_daemon(&mut request);
+        devbox.answer_to_app(&mut answer);
+
+        assert_ne!(app, TerminalId::new(3));
+        assert_eq!(MachineId::of_terminal(app), devbox);
+        assert_eq!(
+            MachineId::THIS.app_terminal(TerminalId::new(3)),
+            TerminalId::new(3),
+            "this computer's terminals keep the daemon's ids"
+        );
+        assert_eq!(
+            request,
+            Request::TerminalClose(TerminalParams {
+                agent: None,
+                terminal: TerminalId::new(3),
+            })
+        );
+        assert_eq!(answer, ResponseBody::TerminalOpened { terminal: app });
     }
 
     #[test]

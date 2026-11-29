@@ -4,9 +4,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use cockpit_protocol::{
-    AgentId, BuildCommit, Catchup, ClientMessage, EventRecord, Frame, FrameError, FrameReader,
-    FrameWriter, PROTOCOL_VERSION, ReleaseVersion, Request, RequestId, ResponseBody, Seq,
-    ServerMessage, TerminalUpdate,
+    AgentId, BuildCommit, Catchup, ClientMessage, DaemonId, EventRecord, Frame, FrameError,
+    FrameReader, FrameWriter, PROTOCOL_VERSION, ReleaseVersion, Request, RequestId, ResponseBody,
+    Seq, ServerMessage, TerminalUpdate,
 };
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -58,6 +58,8 @@ pub struct Welcome {
     /// Set when the daemon gave this connection an agent's session, as it does a process under
     /// it: the agent whose shared terminals the connection may read, and nothing else.
     pub agent_session: Option<AgentId>,
+    /// The daemon's id. The owner of a terminal on another machine names its daemon by it.
+    pub daemon_id: DaemonId,
 }
 
 type Reply = oneshot::Sender<Result<ResponseBody, RequestError>>;
@@ -204,6 +206,7 @@ where
             replayed_through,
             agent_tools,
             agent_session,
+            daemon_id,
         }) => {
             if protocol_version == PROTOCOL_VERSION {
                 Ok(Welcome {
@@ -213,6 +216,7 @@ where
                     replayed_through,
                     agent_tools,
                     agent_session,
+                    daemon_id,
                 })
             } else {
                 Err(ConnectError::VersionMismatch {
@@ -450,6 +454,7 @@ mod tests {
                 replayed_through: None,
                 agent_tools: false,
                 agent_session: None,
+                daemon_id: test_daemon::daemon_id(),
             }
         );
     }
@@ -469,6 +474,7 @@ mod tests {
                 replayed_through: Some(Seq::new(8)),
                 agent_tools: false,
                 agent_session: None,
+                daemon_id: test_daemon::daemon_id(),
             })
             .await;
             peer
@@ -533,6 +539,7 @@ mod tests {
                 replayed_through: None,
                 agent_tools: false,
                 agent_session: None,
+                daemon_id: test_daemon::daemon_id(),
             })
             .await;
             peer

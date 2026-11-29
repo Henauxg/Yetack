@@ -6,11 +6,14 @@ use cockpit_protocol::{AgentId, SHARE_LABEL, TERMINAL_WORD, TerminalId};
 
 use super::app_state::AppState;
 use super::docks::{self, Dock, TabKey};
+use super::machines::MachineName;
 use super::requests::Outgoing;
 use super::tab_menu::{PIN_LABEL, UNPIN_LABEL};
 use super::terminal_menu::{CLOSE_LABEL, move_label};
-use super::terminals;
 use super::ui_state::Popover;
+use super::{machine_terminals, terminals};
+use crate::machine::MachineId;
+use crate::path_style;
 
 /// A row of the menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,14 +69,39 @@ impl TerminalTabItem {
 const STOP_SHARING_LABEL: &str = "Stop letting the agent read it";
 const RENAME_LABEL: &str = "Rename";
 
-/// The menu's title line, and the tab's tooltip: "Terminal 3".
-pub fn heading(terminal: TerminalId) -> String {
-    format!("Terminal {}", terminal.get())
+/// The menu's title line: "Terminal 3" for one of `agent`'s, "Terminal 3 on Local" for one of
+/// another machine. The number is the daemon's, which the user names to the agent.
+pub fn heading(state: &AppState, agent: AgentId, terminal: TerminalId) -> String {
+    let number = MachineId::daemon_terminal(terminal).get();
+    if machine_terminals::elsewhere(agent, terminal) {
+        let machine = MachineName::of(state, MachineId::of_terminal(terminal)).name;
+        format!("Terminal {number} on {machine}")
+    } else {
+        format!("Terminal {number}")
+    }
+}
+
+/// The tab's tooltip: the heading, and for a terminal of another machine, the folder its shell
+/// started in.
+pub fn tooltip(state: &AppState, agent: AgentId, terminal: TerminalId) -> String {
+    let heading = heading(state, agent, terminal);
+    let folder = state
+        .agents
+        .get(&agent)
+        .and_then(|entry| entry.terminals.tab(terminal))
+        .and_then(|tab| tab.folder.as_deref());
+    match folder {
+        Some(folder) => format!("{heading}, in {}", path_style::shown(folder)),
+        None => heading,
+    }
 }
 
 /// What "Copy the id" copies, for the user to name the terminal to the agent: "terminal 3".
 pub fn id_text(terminal: TerminalId) -> String {
-    format!("{TERMINAL_WORD} {}", terminal.get())
+    format!(
+        "{TERMINAL_WORD} {}",
+        MachineId::daemon_terminal(terminal).get()
+    )
 }
 
 /// The open menu, and its rows.
@@ -81,6 +109,8 @@ pub fn id_text(terminal: TerminalId) -> String {
 pub struct TerminalTabTarget {
     pub agent: AgentId,
     pub terminal: TerminalId,
+    /// The title line.
+    pub heading: String,
     pub x: i32,
     pub y: i32,
     pub items: Vec<TerminalTabItem>,
@@ -108,12 +138,15 @@ pub fn target(state: &AppState) -> Option<TerminalTabTarget> {
         return None;
     };
     let tab = state.agents.get(&agent)?.terminals.tab(terminal)?;
-    // A daemon whose agents get no terminal tools has nothing to share with.
-    let share = state.agent_reads_terminals(agent).then_some(if tab.shared {
+    // A daemon whose agents get no terminal tools has nothing to share with, and an agent reads
+    // only the terminals of its own machine.
+    let own = !machine_terminals::elsewhere(agent, terminal);
+    let share = (own && state.agent_reads_terminals(agent)).then_some(if tab.shared {
         TerminalTabItem::StopSharing
     } else {
         TerminalTabItem::Share
     });
+    let copy_id = own.then_some(TerminalTabItem::CopyId);
     let pin = if docks::is_pinned(state, agent, &TabKey::Terminal(terminal)) {
         TerminalTabItem::Unpin
     } else {
@@ -123,13 +156,14 @@ pub fn target(state: &AppState) -> Option<TerminalTabTarget> {
     Some(TerminalTabTarget {
         agent,
         terminal,
+        heading: heading(state, agent, terminal),
         x,
         y,
         items: share
             .into_iter()
+            .chain([TerminalTabItem::Rename])
+            .chain(copy_id)
             .chain([
-                TerminalTabItem::Rename,
-                TerminalTabItem::CopyId,
                 pin,
                 TerminalTabItem::MoveTo(dock.other()),
                 TerminalTabItem::Close,
@@ -170,11 +204,11 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        AgentStatus, Request, TerminalChange, TerminalInfo, TerminalParams, TerminalShareParams,
-        TerminalUpdate,
+        AgentStatus, Request, TerminalChange, TerminalInfo, TerminalShareParams, TerminalUpdate,
     };
 
     use super::*;
+    use crate::state::terminals::DockedTerminal;
     use crate::state::{AppState, state_with, summary};
 
     #[test]
@@ -264,7 +298,7 @@ mod tests {
         terminals::apply_update(
             &mut state,
             TerminalUpdate {
-                agent,
+                agent: Some(agent),
                 terminal,
                 change: TerminalChange::Shared { shared: true },
             },
@@ -307,7 +341,8 @@ mod tests {
 
         assert!(sent.is_empty());
         assert_eq!(state.ui.popover, None, "the pick closes the menu");
-        assert_eq!(heading(TerminalId::new(7)), "Terminal 7");
+        let state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        assert_eq!(heading(&state, agent, TerminalId::new(7)), "Terminal 7");
         assert_eq!(id_text(TerminalId::new(7)), "terminal 7");
         assert_eq!(TerminalTabItem::CopyId.label(), "Copy the id");
         assert_eq!(TerminalTabItem::CopyId.key(), 'i');
@@ -324,7 +359,7 @@ mod tests {
         assert_eq!(state.ui.popover, None);
         assert_eq!(
             state.ui.terminal_rename,
-            Some(TerminalParams { agent, terminal })
+            Some(DockedTerminal { agent, terminal })
         );
         assert_eq!(TerminalTabItem::Rename.key(), 'n');
     }

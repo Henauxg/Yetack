@@ -26,13 +26,14 @@ use crate::prefs::{AccountColor, EscStop};
 use crate::state::accounts::AccountLabel;
 use crate::state::actions::{Direction, StartField};
 use crate::state::folder_field::{self, FolderRow};
+use crate::state::machines::MachineName;
 use crate::state::new_agent_palette::{KeyResult, PaletteKey, Written};
 use crate::state::projects::ProjectKey;
 use crate::state::voice::Destination;
 use crate::state::{
     AppState, Dialog, FolderAction, FolderList, FormMenu, ImageView, Loadable, NewAgentForm,
-    NewAgentTab, Utf16Offset, WorkingFolderForm, accounts, actions, new_agent_palette, projects,
-    working_folder,
+    NewAgentTab, TerminalFolderForm, Utf16Offset, WorkingFolderForm, accounts, actions,
+    new_agent_palette, projects, terminal_folder, working_folder,
 };
 use crate::ui::accounts::{self as accounts_view, AccountMini, AccountPicker};
 use crate::ui::agent_map::AgentMapDialog;
@@ -177,6 +178,9 @@ pub fn Dialogs() -> Element {
                     },
                     Dialog::WorkingFolder(form) => rsx! {
                         WorkingFolderDialog { form }
+                    },
+                    Dialog::TerminalFolder(form) => rsx! {
+                        TerminalFolderDialog { form }
                     },
                     Dialog::Settings(view) => rsx! {
                         SettingsDialog { view }
@@ -1145,6 +1149,85 @@ fn WorkingFolderDialog(form: WorkingFolderForm) -> Element {
                         span { class: "spinner", aria_hidden: true }
                     }
                     "{confirm}"
+                    span { class: "key-hint", "Enter" }
+                }
+            }
+        }
+    }
+}
+
+/// The folder a terminal of another machine starts in, from the shell menu's "Change…". The
+/// terminal shows in the agent's dock, and runs the machine's default shell.
+#[component]
+fn TerminalFolderDialog(form: TerminalFolderForm) -> Element {
+    let cockpit: Cockpit = use_context();
+    let (title, machine) = {
+        let state = cockpit.state.read();
+        let Some(entry) = state.agents.get(&form.agent) else {
+            return rsx! {};
+        };
+        (
+            entry.summary.title.clone(),
+            MachineName::of(&state, form.machine).name,
+        )
+    };
+    // The field starts from the draft, then follows the keyboard alone.
+    let seed = use_hook(|| cockpit.drafts.peek().new_agent.folder.clone());
+    let heading = format!("Open a terminal on {machine}");
+    let text = format!(
+        "Its shell starts in the folder you pick, and its tab shows beside {title}'s terminals."
+    );
+    let submit = move || {
+        cockpit.change_with_drafts(|state, drafts| terminal_folder::submit(state, drafts));
+    };
+    rsx! {
+        div {
+            class: "dialog working-folder",
+            role: "dialog",
+            aria_label: "{heading}",
+            onclick: move |event| event.stop_propagation(),
+            div { class: "dialog-head",
+                h2 { "{heading}" }
+            }
+            p { class: "dialog-text", "{text}" }
+            div { class: "dialog-body",
+                div { class: "field-group",
+                    label { class: "field-label", r#for: FOLDER_FIELD_ID, "Folder" }
+                    div { class: "folder-field",
+                        Icon { kind: IconKind::Folder, size: 16 }
+                        input {
+                            id: FOLDER_FIELD_ID,
+                            class: "folder-input mono",
+                            r#type: "text",
+                            spellcheck: false,
+                            initial_value: "{seed}",
+                            onmounted: move |_| bridge::focus_field_at_end(FOLDER_FIELD_ID),
+                            oninput: move |event: FormEvent| type_folder(cockpit, event.value()),
+                            onkeydown: move |event: KeyboardEvent| {
+                                folder_key(cockpit, &event, || {
+                                    cockpit.change_with_drafts(|state, drafts| terminal_folder::submit(state, drafts));
+                                });
+                            },
+                        }
+                    }
+                    if let Some(error) = &form.error {
+                        span { class: "form-error", role: "alert", "{error}" }
+                    }
+                }
+                if let Some(list) = form.folders.clone() {
+                    FolderRows { list, escape: "Esc to cancel" }
+                }
+            }
+            div { class: "dialog-actions",
+                button {
+                    class: "button",
+                    onclick: move |_| cockpit.update(|state| state.ui.dialog = None),
+                    "Cancel"
+                }
+                button {
+                    class: "button primary",
+                    onclick: move |_| submit(),
+                    "Open"
                     span { class: "key-hint", "Enter" }
                 }
             }

@@ -12,9 +12,9 @@ use std::time::Duration;
 #[cfg(unix)]
 use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
-    AgentId, Catchup, ClientMessage, ErrorBody, ErrorCode, Frame, FrameError, FrameReader,
-    PROTOCOL_VERSION, ReleaseVersion, Request, RequestId, ResponseResult, Seq, ServerMessage,
-    Snapshot,
+    AgentId, Catchup, ClientMessage, DaemonId, ErrorBody, ErrorCode, Frame, FrameError,
+    FrameReader, PROTOCOL_VERSION, ReleaseVersion, Request, RequestId, ResponseResult, Seq,
+    ServerMessage, Snapshot,
 };
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -88,6 +88,7 @@ where
         replay,
         live,
         agent_tools,
+        daemon_id,
     } = join(hub, last_seq).await?;
     let welcome = ServerMessage::Welcome {
         protocol_version: PROTOCOL_VERSION,
@@ -97,6 +98,7 @@ where
         replayed_through,
         agent_tools,
         agent_session: None,
+        daemon_id,
     };
     send(writer, &welcome).await?;
     for frame in replay {
@@ -143,7 +145,12 @@ where
     })
     .await
     .map_err(|_| End::HubGone)?;
-    let Some(AgentSession { agent, agent_tools }) = answer.await.map_err(|_| End::HubGone)? else {
+    let Some(AgentSession {
+        agent,
+        daemon_id,
+        agent_tools,
+    }) = answer.await.map_err(|_| End::HubGone)?
+    else {
         let refused = ServerMessage::Refused {
             reason: format!(
                 "process {} under the daemon is no agent's claude: only an agent and what it runs may connect from under the daemon",
@@ -163,6 +170,7 @@ where
         replayed_through: None,
         agent_tools,
         agent_session: Some(agent),
+        daemon_id,
     };
     send(writer, &welcome).await?;
     // Open and never sent to: the connection gets no event.
@@ -201,16 +209,23 @@ struct Joining {
     replay: Vec<Vec<u8>>,
     live: mpsc::Receiver<Frame>,
     agent_tools: bool,
+    daemon_id: DaemonId,
 }
 
 impl Joining {
-    fn snapshot(snapshot: Snapshot, live: mpsc::Receiver<Frame>, agent_tools: bool) -> Self {
+    fn snapshot(
+        snapshot: Snapshot,
+        live: mpsc::Receiver<Frame>,
+        agent_tools: bool,
+        daemon_id: DaemonId,
+    ) -> Self {
         Self {
             catchup: Catchup::Snapshot(snapshot),
             replayed_through: None,
             replay: Vec::new(),
             live,
             agent_tools,
+            daemon_id,
         }
     }
 }
@@ -254,11 +269,14 @@ where
 async fn join(hub: &mpsc::Sender<HubInput>, last_seq: Option<Seq>) -> Result<Joining, End> {
     let Registration {
         joined,
+        daemon_id,
         frames,
         agent_tools,
     } = register(hub, last_seq).await?;
     let (after, upto, events, details) = match joined {
-        Joined::Snapshot(snapshot) => return Ok(Joining::snapshot(*snapshot, frames, agent_tools)),
+        Joined::Snapshot(snapshot) => {
+            return Ok(Joining::snapshot(*snapshot, frames, agent_tools, daemon_id));
+        }
         Joined::Replay {
             after,
             upto,
@@ -278,6 +296,7 @@ async fn join(hub: &mpsc::Sender<HubInput>, last_seq: Option<Seq>) -> Result<Joi
                 replay,
                 live: frames,
                 agent_tools,
+                daemon_id,
             });
         }
         Ok(Ok(ReplayRead::TooLarge)) => tracing::info!("a replay is too large: sending a snapshot"),
@@ -290,11 +309,14 @@ async fn join(hub: &mpsc::Sender<HubInput>, last_seq: Option<Seq>) -> Result<Joi
     drop(frames);
     let Registration {
         joined,
+        daemon_id,
         frames,
         agent_tools,
     } = register(hub, None).await?;
     match joined {
-        Joined::Snapshot(snapshot) => Ok(Joining::snapshot(*snapshot, frames, agent_tools)),
+        Joined::Snapshot(snapshot) => {
+            Ok(Joining::snapshot(*snapshot, frames, agent_tools, daemon_id))
+        }
         Joined::Replay { .. } => Err(End::HubGone),
     }
 }
@@ -591,7 +613,10 @@ mod tests {
 
     #[test]
     fn an_agents_session_takes_only_its_own_reads() {
-        use cockpit_protocol::{AgentParams, TerminalId, TerminalParams, TerminalReadParams};
+        use cockpit_protocol::{
+            AgentParams, DaemonId, MachineTerminalOpenParams, TerminalId, TerminalOwner,
+            TerminalParams, TerminalReadParams, TerminalSize,
+        };
 
         let agent = AgentId::new(4);
         let other = AgentId::new(5);
@@ -608,8 +633,28 @@ mod tests {
         let others = check_agent_request(&read(other), agent);
         let typing = check_agent_request(
             &Request::TerminalAttach(TerminalParams {
-                agent,
+                agent: Some(agent),
                 terminal: TerminalId::new(2),
+            }),
+            agent,
+        );
+        let machine_attach = check_agent_request(
+            &Request::TerminalAttach(TerminalParams {
+                agent: None,
+                terminal: TerminalId::new(2),
+            }),
+            agent,
+        );
+        let machine_list = check_agent_request(&Request::MachineTerminals, agent);
+        let machine_open = check_agent_request(
+            &Request::MachineTerminalOpen(MachineTerminalOpenParams {
+                owner: TerminalOwner {
+                    daemon: DaemonId::new("a1b2c3d4e5f60718293a4b5c6d7e8f90".to_owned()),
+                    agent,
+                },
+                folder: None,
+                size: TerminalSize { cols: 80, rows: 24 },
+                shell: None,
             }),
             agent,
         );
@@ -618,6 +663,39 @@ mod tests {
         assert_eq!(own, Ok(()));
         assert!(others.unwrap_err().contains("only its own terminals"));
         assert!(typing.unwrap_err().contains("`terminal.attach`"));
+        assert!(machine_attach.unwrap_err().contains("`terminal.attach`"));
+        assert!(machine_list.unwrap_err().contains("`machine.terminals`"));
+        assert!(
+            machine_open
+                .unwrap_err()
+                .contains("`machine.terminal_open`")
+        );
+    }
+
+    /// The id comes from the state folder, so a restarted daemon gives the same one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_welcome_names_the_daemon_by_the_id_its_state_folder_keeps() {
+        let daemon_id = |welcome: &ServerMessage| match welcome {
+            ServerMessage::Welcome { daemon_id, .. } => daemon_id.clone(),
+            other => panic!("expected a welcome, got {other:?}"),
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let first = start(temp.path());
+        let (_client, first_welcome) = Client::join(first.inputs(), None).await;
+        first.stop_hub();
+        drop(first);
+        let again = start(temp.path());
+        let (_client, again_welcome) = Client::join(again.inputs(), None).await;
+        again.stop_hub();
+        let other = tempfile::tempdir().unwrap();
+        let elsewhere = start(other.path());
+        let (_client, elsewhere_welcome) = Client::join(elsewhere.inputs(), None).await;
+        elsewhere.stop_hub();
+
+        let saved = std::fs::read_to_string(temp.path().join("state").join("daemon-id")).unwrap();
+        assert_eq!(daemon_id(&first_welcome).as_str(), saved.trim_end());
+        assert_eq!(daemon_id(&again_welcome), daemon_id(&first_welcome));
+        assert_ne!(daemon_id(&elsewhere_welcome), daemon_id(&first_welcome));
     }
 
     #[cfg(unix)]

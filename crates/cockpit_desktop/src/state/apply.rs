@@ -69,6 +69,7 @@ fn apply_session_update(
     match update {
         SessionUpdate::Connecting { attempt } => {
             known.connection = ConnectionState::Connecting { attempt };
+            known.caught_up = false;
             Vec::new()
         }
         SessionUpdate::Connected(Welcome {
@@ -78,14 +79,20 @@ fn apply_session_update(
             replayed_through,
             agent_tools,
             agent_session: _,
+            daemon_id,
         }) => {
             known.connection = ConnectionState::Connected;
             known.agent_tools = agent_tools;
+            known.daemon_id = Some(daemon_id);
             known.daemon_version = Some(daemon_version);
             known.daemon_commit = daemon_commit;
             known.replayed_through = match catchup {
                 Catchup::Replay => replayed_through,
                 Catchup::Snapshot(_) => None,
+            };
+            known.caught_up = match known.replayed_through {
+                Some(through) => known.last_event.is_some_and(|last| last >= through),
+                None => true,
             };
             // The daemon may have been updated.
             known.folders_unknown = false;
@@ -97,6 +104,7 @@ fn apply_session_update(
             Vec::new()
         }
         SessionUpdate::Disconnected { error, retry_in } => {
+            known.caught_up = false;
             known.connection = ConnectionState::Disconnected {
                 error: error_chain(&error),
                 retry_at: now.checked_add(retry_in).unwrap_or(now),
@@ -112,6 +120,13 @@ fn apply_session_update(
             } else {
                 Arrival::Live
             };
+            known.last_event = Some(record.seq);
+            if known
+                .replayed_through
+                .is_none_or(|through| record.seq >= through)
+            {
+                known.caught_up = true;
+            }
             note_turn_start(state, &record.event, now);
             hold_finish(state, &record.event, now, arrival);
             let alert = apply(state, drafts, record, machine);
@@ -709,8 +724,7 @@ mod tests {
     use cockpit_protocol::{
         AgentDetails, Approval, ApprovalAnswer, ApprovalDecision, Base64, BuildCommit, CostUsd,
         Image, ImageMediaType, ItemId, NoticeKind, PendingId, PlanUsage, Question, ReleaseVersion,
-        Seq, Settings, TaskProgress, TerminalId, TerminalParams, TokenUsage, TranscriptItem,
-        TurnEnd, TurnOutcome,
+        Seq, Settings, TaskProgress, TerminalId, TokenUsage, TranscriptItem, TurnEnd, TurnOutcome,
     };
 
     use super::*;
@@ -721,6 +735,7 @@ mod tests {
     };
     use crate::state::find::{self, FindPane};
     use crate::state::projects::ProjectKey;
+    use crate::state::terminals::DockedTerminal;
     use crate::state::transcript::KEPT_ITEMS_AWAY;
     use crate::state::ui_state::{
         Block, Dialog, McpTab, PaletteOrigin, Popover, TitleEdit, TitlePlace,
@@ -1986,7 +2001,7 @@ mod tests {
     /// Esc meant to stop the next agent.
     #[test]
     fn removing_the_agent_whose_terminal_is_renamed_ends_the_rename() {
-        let renamed = |agent: u32| TerminalParams {
+        let renamed = |agent: u32| DockedTerminal {
             agent: AgentId::new(agent),
             terminal: TerminalId::new(3),
         };
@@ -2303,5 +2318,60 @@ mod tests {
             state.machines.this.daemon_commit, None,
             "a daemon built without its commit"
         );
+    }
+
+    #[test]
+    fn a_machine_is_caught_up_once_the_last_event_of_its_replay_applied() {
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let mut drafts = Drafts::default();
+        let mut welcome = connected_update(Catchup::Replay);
+        if let SessionUpdate::Connected(welcome) = &mut welcome {
+            welcome.replayed_through = Some(Seq::new(2));
+        }
+        let event = |seq: u64| {
+            SessionUpdate::Event(EventRecord {
+                seq: Seq::new(seq),
+                event: Event::AgentRemoved {
+                    agent: AgentId::new(9),
+                },
+            })
+        };
+
+        apply_update(
+            &mut state,
+            &mut drafts,
+            welcome,
+            Instant::now(),
+            MachineId::THIS,
+        );
+        let at_welcome = state.machines.this.caught_up;
+        apply_update(
+            &mut state,
+            &mut drafts,
+            event(1),
+            Instant::now(),
+            MachineId::THIS,
+        );
+        let midway = state.machines.this.caught_up;
+        apply_update(
+            &mut state,
+            &mut drafts,
+            event(2),
+            Instant::now(),
+            MachineId::THIS,
+        );
+        let at_end = state.machines.this.caught_up;
+        apply_update(
+            &mut state,
+            &mut drafts,
+            connected_update(Catchup::Replay),
+            Instant::now(),
+            MachineId::THIS,
+        );
+        let replaying_nothing = state.machines.this.caught_up;
+
+        assert!(!at_welcome && !midway, "the replay is on its way");
+        assert!(at_end);
+        assert!(replaying_nothing, "a welcome with nothing to replay");
     }
 }

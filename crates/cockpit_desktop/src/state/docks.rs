@@ -104,6 +104,42 @@ impl AgentLayout {
         self.side.is_empty() && self.bottom.is_empty() && self.terminals.is_empty()
     }
 
+    /// The layout as the preferences keep it, for an agent of `machine`: its terminals by their
+    /// daemon's ids. A terminal of another machine is left out: its ids start again when its
+    /// daemon restarts, which the agent's own outlive.
+    pub fn to_daemon(&self, machine: MachineId) -> Self {
+        self.map_terminals(|terminal| {
+            (MachineId::of_terminal(terminal) == machine)
+                .then(|| MachineId::daemon_terminal(terminal))
+        })
+    }
+
+    /// A layout the preferences keep, for an agent of `machine`, by the app's terminal ids.
+    pub fn to_app(&self, machine: MachineId) -> Self {
+        self.map_terminals(|terminal| Some(machine.app_terminal(terminal)))
+    }
+
+    /// The layout with each terminal `map` names in its place, and without those it drops.
+    fn map_terminals(&self, map: impl Fn(TerminalId) -> Option<TerminalId>) -> Self {
+        let tab = |tab: &TabKey| match tab {
+            TabKey::File(path) => Some(TabKey::File(path.clone())),
+            TabKey::Terminal(terminal) => map(*terminal).map(TabKey::Terminal),
+        };
+        let dock = |tabs: &DockTabs| DockTabs {
+            order: tabs.order.iter().filter_map(tab).collect(),
+            pinned: tabs.pinned.iter().filter_map(tab).collect(),
+        };
+        Self {
+            side: dock(&self.side),
+            bottom: dock(&self.bottom),
+            terminals: self
+                .terminals
+                .iter()
+                .filter_map(|(terminal, place)| Some((map(*terminal)?, *place)))
+                .collect(),
+        }
+    }
+
     fn dock(&self, dock: Dock) -> &DockTabs {
         match dock {
             Dock::Side => &self.side,
@@ -360,6 +396,13 @@ pub fn place_terminal(state: &mut AppState, agent: AgentId, terminal: TerminalId
     change_layout(state, agent, |layout| {
         layout.terminals.insert(terminal, dock);
     });
+}
+
+/// The terminals the agent's layout gives a dock.
+pub fn placed_terminals(state: &AppState, agent: AgentId) -> Vec<TerminalId> {
+    layout(state, agent).map_or_else(Vec::new, |layout| {
+        layout.terminals.keys().copied().collect()
+    })
 }
 
 /// Drops a closed tab from its dock's order and pins.
@@ -653,5 +696,38 @@ mod tests {
             Some(TabKey::Terminal(TerminalId::new(3)))
         );
         assert_eq!(TabKey::from_page("folder:src"), None);
+    }
+
+    #[test]
+    fn a_saved_layout_keeps_the_agents_own_terminals_by_their_daemons_ids() {
+        let devbox = MachineId::new(1);
+        let own = devbox.app_terminal(TerminalId::new(2));
+        let elsewhere = MachineId::THIS.app_terminal(TerminalId::new(5));
+        let layout = AgentLayout {
+            side: DockTabs {
+                order: vec![TabKey::Terminal(elsewhere), TabKey::Terminal(own)],
+                pinned: BTreeSet::from([TabKey::Terminal(own)]),
+            },
+            bottom: DockTabs::default(),
+            terminals: BTreeMap::from([(own, Dock::Side), (elsewhere, Dock::Side)]),
+        };
+
+        let saved = layout.to_daemon(devbox);
+        let restored = saved.to_app(devbox);
+
+        assert_eq!(
+            saved.side.order,
+            [TabKey::Terminal(TerminalId::new(2))],
+            "a terminal of another machine is not kept"
+        );
+        assert_eq!(
+            saved.terminals,
+            BTreeMap::from([(TerminalId::new(2), Dock::Side)])
+        );
+        assert_eq!(restored.side.order, [TabKey::Terminal(own)]);
+        assert_eq!(
+            restored.side.pinned,
+            BTreeSet::from([TabKey::Terminal(own)])
+        );
     }
 }

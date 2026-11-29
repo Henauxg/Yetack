@@ -21,13 +21,14 @@ use cockpit_protocol::{
     Base64, BlameRun, BranchState, BuildCommit, Catchup, ChangedFile, CheckoutKind, CheckoutState,
     ClaudeCodeVersion, ClaudeRoute, ClaudeSessionId, ClientMessage, CommandChanges, CommandKind,
     CommandLoad, Commit, CommitHash, CommitTexts, Completeness, ContextCategory, ContextUsage,
-    Cores, CostUsd, CredentialSource, DEFAULT_TITLE_MAX_CHARS, DetailsChange, DirEntry, DirListing,
-    EditTexts, Effort, EffortSource, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody,
-    ErrorCode, Event, EventRecord, FileChange, FileEdit, FileStatus, FindFilesParams, FolderParams,
-    FoldersListParams, FoundFile, GitBlame, GitCommitFile, GitFile, GitFileParams, GitIgnore,
-    GitShowParams, GitStatus, HistoryPage, HistoryParams, IgnoredSearch, IgnoredSearched, Image,
-    ImageMediaType, ItemBody, ItemId, LineCounts, ListDirParams, LoadAverage, LoadHistory,
-    LogEntry, MachineLoad, Mark, MarkParams, McpCallbackParams, McpRemoveParams, McpScope,
+    Cores, CostUsd, CredentialSource, DEFAULT_TITLE_MAX_CHARS, DaemonId, DetailsChange, DirEntry,
+    DirListing, EditTexts, Effort, EffortSource, EntryKind, EntryLink, EnvironmentCredentials,
+    ErrorBody, ErrorCode, Event, EventRecord, FileChange, FileEdit, FileStatus, FindFilesParams,
+    FolderParams, FoldersListParams, FoundFile, GitBlame, GitCommitFile, GitFile, GitFileParams,
+    GitIgnore, GitShowParams, GitStatus, HistoryPage, HistoryParams, IgnoredSearch,
+    IgnoredSearched, Image, ImageMediaType, ItemBody, ItemId, LineCounts, ListDirParams,
+    LoadAverage, LoadHistory, LogEntry, MachineLoad, MachineTerminalInfo,
+    MachineTerminalOpenParams, Mark, MarkParams, McpCallbackParams, McpRemoveParams, McpScope,
     McpServer, McpServerParams, McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams,
     McpTool, McpTransport, Method, MoveParams, NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION,
     PastSession, PendingId, PermissionMode, Plan, PlanAnswer, PlanDecision, PlanUsage, Position,
@@ -38,7 +39,7 @@ use cockpit_protocol::{
     SetEffortParams, SetModeParams, SetModelParams, Settings, ShellChoice, SignIn, SignInWait,
     SlashCommand, Snapshot, StartParams, StopProcessParams, StopTaskParams, Subagent, SubagentRun,
     SubagentStatus, SubagentToolCall, TaskListItem, TaskProgress, TaskStatus, TerminalChange,
-    TerminalExit, TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams,
+    TerminalExit, TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalOwner,
     TerminalParams, TerminalReadParams, TerminalRenameParams, TerminalResizeParams,
     TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate, Timestamp, TokenUsage,
     ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome, Upstream, UsageWindow,
@@ -53,6 +54,48 @@ const AGENT: u32 = 3;
 
 fn agent() -> AgentId {
     AgentId::new(AGENT)
+}
+
+fn daemon_id() -> DaemonId {
+    DaemonId::new("0f1e2d3c4b5a69788796a5b4c3d2e1f0".to_owned())
+}
+
+fn terminal_owner() -> TerminalOwner {
+    TerminalOwner {
+        daemon: DaemonId::new("a1b2c3d4e5f60718293a4b5c6d7e8f90".to_owned()),
+        agent: AgentId::new(7),
+    }
+}
+
+fn machine_terminal_open() -> MachineTerminalOpenParams {
+    MachineTerminalOpenParams {
+        owner: terminal_owner(),
+        folder: Some(PathBuf::from("/srv/shop")),
+        size: TerminalSize { cols: 80, rows: 24 },
+        shell: Some(PathBuf::from("/usr/bin/zsh")),
+    }
+}
+
+fn machine_terminals() -> ResponseBody {
+    ResponseBody::MachineTerminals {
+        terminals: vec![MachineTerminalInfo {
+            info: TerminalInfo {
+                terminal: TerminalId::new(5),
+                title: "zsh".to_owned(),
+                exited: None,
+                shared: false,
+                name: Some("logs".to_owned()),
+            },
+            folder: PathBuf::from("/srv/shop"),
+            owner: terminal_owner(),
+        }],
+        shells: vec![ShellChoice {
+            program: PathBuf::from("/usr/bin/zsh"),
+            name: "zsh".to_owned(),
+            default: true,
+        }],
+        home: Some(PathBuf::from("/home/sam")),
+    }
 }
 
 fn pending() -> PendingId {
@@ -733,16 +776,16 @@ fn requests() -> Vec<Request> {
         }),
         Request::AgentTerminals(AgentParams { agent }),
         Request::TerminalAttach(TerminalParams {
-            agent,
+            agent: Some(agent),
             terminal: TerminalId::new(2),
         }),
         Request::TerminalInput(TerminalInputParams {
-            agent,
+            agent: Some(agent),
             terminal: TerminalId::new(2),
             data: "ls\r".to_owned(),
         }),
         Request::TerminalResize(TerminalResizeParams {
-            agent,
+            agent: Some(agent),
             terminal: TerminalId::new(2),
             size: TerminalSize {
                 cols: 120,
@@ -750,7 +793,7 @@ fn requests() -> Vec<Request> {
             },
         }),
         Request::TerminalClose(TerminalParams {
-            agent,
+            agent: Some(agent),
             terminal: TerminalId::new(2),
         }),
         Request::TerminalShare(TerminalShareParams {
@@ -759,7 +802,7 @@ fn requests() -> Vec<Request> {
             shared: true,
         }),
         Request::TerminalRename(TerminalRenameParams {
-            agent,
+            agent: Some(agent),
             terminal: TerminalId::new(2),
             name: Some("tests".to_owned()),
         }),
@@ -784,6 +827,8 @@ fn requests() -> Vec<Request> {
             path: PathBuf::from("/srv/projects"),
         }),
         Request::MachineLoad,
+        Request::MachineTerminalOpen(machine_terminal_open()),
+        Request::MachineTerminals,
         Request::AccountsList,
         Request::AccountsAdd(AccountAddParams {
             name: "Work".to_owned(),
@@ -1008,6 +1053,7 @@ fn response_bodies() -> Vec<ResponseBody> {
                 },
             ],
         },
+        machine_terminals(),
         ResponseBody::TerminalScreen {
             offset: 4096,
             data: "bHMK".to_owned(),
@@ -1251,6 +1297,7 @@ fn server_messages() -> Vec<ServerMessage> {
             replayed_through: Some(Seq::new(41)),
             agent_tools: true,
             agent_session: Some(AgentId::new(3)),
+            daemon_id: daemon_id(),
         },
         ServerMessage::Welcome {
             protocol_version: PROTOCOL_VERSION,
@@ -1260,6 +1307,7 @@ fn server_messages() -> Vec<ServerMessage> {
             replayed_through: None,
             agent_tools: false,
             agent_session: None,
+            daemon_id: daemon_id(),
         },
         ServerMessage::Welcome {
             protocol_version: PROTOCOL_VERSION,
@@ -1269,6 +1317,7 @@ fn server_messages() -> Vec<ServerMessage> {
             replayed_through: None,
             agent_tools: false,
             agent_session: None,
+            daemon_id: daemon_id(),
         },
         ServerMessage::Refused {
             reason: "the daemon speaks protocol 2".to_owned(),
@@ -1301,7 +1350,7 @@ fn server_messages() -> Vec<ServerMessage> {
     }
     for change in terminal_changes() {
         messages.push(ServerMessage::Terminal(TerminalUpdate {
-            agent: agent(),
+            agent: Some(agent()),
             terminal: TerminalId::new(2),
             change,
         }));
@@ -1457,6 +1506,8 @@ fn method_names_are_pinned() {
             "sessions.resume",
             "folders.list",
             "machine.load",
+            "machine.terminal_open",
+            "machine.terminals",
             "accounts.list",
             "accounts.add",
             "accounts.change",
@@ -1512,6 +1563,7 @@ fn message_and_body_tags_are_pinned() {
             "plugins_reloaded",
             "terminal_opened",
             "terminals",
+            "machine_terminals",
             "terminal_screen",
             "shared_terminals",
             "terminal_text",
@@ -1985,7 +2037,7 @@ fn a_terminal_share_and_its_change_on_the_wire() {
         shared: true,
     });
     let change = TerminalUpdate {
-        agent: agent(),
+        agent: Some(agent()),
         terminal: TerminalId::new(2),
         change: TerminalChange::Shared { shared: true },
     };
@@ -2010,17 +2062,17 @@ fn a_terminal_share_and_its_change_on_the_wire() {
 #[test]
 fn a_terminal_rename_and_its_change_on_the_wire() {
     let request = Request::TerminalRename(TerminalRenameParams {
-        agent: agent(),
+        agent: Some(agent()),
         terminal: TerminalId::new(2),
         name: Some("tests".to_owned()),
     });
     let back_to_the_shell = Request::TerminalRename(TerminalRenameParams {
-        agent: agent(),
+        agent: Some(agent()),
         terminal: TerminalId::new(2),
         name: None,
     });
     let change = TerminalUpdate {
-        agent: agent(),
+        agent: Some(agent()),
         terminal: TerminalId::new(2),
         change: TerminalChange::Renamed {
             name: Some("tests".to_owned()),
@@ -2635,6 +2687,7 @@ fn a_welcome_with_a_snapshot_on_the_wire() {
         replayed_through: None,
         agent_tools: false,
         agent_session: None,
+        daemon_id: daemon_id(),
     };
 
     assert_wire(
@@ -2672,6 +2725,7 @@ fn a_welcome_with_a_snapshot_on_the_wire() {
                 "other_plan_usage": [{"account": 2, "usage": {"windows": {}}}],
             },
             "agent_tools": false,
+            "daemon_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
         }),
     );
 }
@@ -2686,6 +2740,7 @@ fn a_welcome_with_a_replay_on_the_wire() {
         replayed_through: Some(Seq::new(41)),
         agent_tools: true,
         agent_session: Some(AgentId::new(3)),
+        daemon_id: daemon_id(),
     };
 
     assert_wire(
@@ -2699,6 +2754,7 @@ fn a_welcome_with_a_replay_on_the_wire() {
             "replayed_through": 41,
             "agent_tools": true,
             "agent_session": 3,
+            "daemon_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
         }),
     );
 }
@@ -2707,7 +2763,7 @@ fn a_welcome_with_a_replay_on_the_wire() {
 /// agents get the terminal tools.
 #[test]
 fn a_welcome_without_the_end_of_its_replay_reads_as_none() {
-    let older = r#"{"type":"welcome","protocol_version":1,"daemon_version":"0.1.0","daemon_commit":null,"catchup":{"type":"replay"}}"#;
+    let older = r#"{"type":"welcome","protocol_version":1,"daemon_version":"0.1.0","daemon_commit":null,"catchup":{"type":"replay"},"daemon_id":"0f1e2d3c4b5a69788796a5b4c3d2e1f0"}"#;
 
     let read: ServerMessage = serde_json::from_str(older).unwrap();
 
@@ -2721,6 +2777,7 @@ fn a_welcome_without_the_end_of_its_replay_reads_as_none() {
             replayed_through: None,
             agent_tools: false,
             agent_session: None,
+            daemon_id: daemon_id(),
         }
     );
 }
@@ -2799,6 +2856,106 @@ fn a_terminal_list_without_shells_reads_as_none() {
             }],
             shells: Vec::new(),
         }
+    );
+}
+
+#[test]
+fn machine_terminal_requests_on_the_wire() {
+    let open = Request::MachineTerminalOpen(machine_terminal_open());
+    let at_home = Request::MachineTerminalOpen(MachineTerminalOpenParams {
+        folder: None,
+        shell: None,
+        ..machine_terminal_open()
+    });
+
+    assert_wire(
+        &open,
+        json!({
+            "method": "machine.terminal_open",
+            "params": {
+                "owner": {"daemon": "a1b2c3d4e5f60718293a4b5c6d7e8f90", "agent": 7},
+                "folder": "/srv/shop",
+                "size": {"cols": 80, "rows": 24},
+                "shell": "/usr/bin/zsh",
+            },
+        }),
+    );
+    assert_wire(
+        &at_home,
+        json!({
+            "method": "machine.terminal_open",
+            "params": {
+                "owner": {"daemon": "a1b2c3d4e5f60718293a4b5c6d7e8f90", "agent": 7},
+                "size": {"cols": 80, "rows": 24},
+            },
+        }),
+    );
+    assert_wire(
+        &Request::MachineTerminals,
+        json!({"method": "machine.terminals"}),
+    );
+}
+
+#[test]
+fn the_machine_terminals_answer_on_the_wire() {
+    let homeless = ResponseBody::MachineTerminals {
+        terminals: Vec::new(),
+        shells: Vec::new(),
+        home: None,
+    };
+
+    assert_wire(
+        &machine_terminals(),
+        json!({
+            "type": "machine_terminals",
+            "terminals": [{
+                "terminal": 5,
+                "title": "zsh",
+                "exited": null,
+                "shared": false,
+                "name": "logs",
+                "folder": "/srv/shop",
+                "owner": {"daemon": "a1b2c3d4e5f60718293a4b5c6d7e8f90", "agent": 7},
+            }],
+            "shells": [{"program": "/usr/bin/zsh", "name": "zsh", "default": true}],
+            "home": "/home/sam",
+        }),
+    );
+    assert_wire(
+        &homeless,
+        json!({"type": "machine_terminals", "terminals": [], "shells": [], "home": null}),
+    );
+}
+
+/// A terminal of the machine is named without an agent, in requests and in updates.
+#[test]
+fn a_machine_terminal_names_no_agent_on_the_wire() {
+    let attach = Request::TerminalAttach(TerminalParams {
+        agent: None,
+        terminal: TerminalId::new(5),
+    });
+    let input = Request::TerminalInput(TerminalInputParams {
+        agent: None,
+        terminal: TerminalId::new(5),
+        data: "ls\r".to_owned(),
+    });
+    let update = TerminalUpdate {
+        agent: None,
+        terminal: TerminalId::new(5),
+        change: TerminalChange::Closed,
+    };
+
+    assert_wire(
+        &attach,
+        json!({"method": "terminal.attach", "params": {"terminal": 5}}),
+    );
+    assert_wire(
+        &input,
+        json!({"method": "terminal.input", "params": {"terminal": 5, "data": "ls\r"}}),
+    );
+    assert_wire(
+        &update,
+        json!({"terminal": 5, "change": {"type": "closed"}}),
     );
 }
 
@@ -3903,15 +4060,18 @@ fn messages_without_accounts_read_as_the_default_account() {
 
 /// Adds `shift` to every agent id in a message's JSON: `agent` anywhere, `agent.move`'s `before`,
 /// and the `id` of an agent's summary, the object that also has a `folder` and a `status`.
-/// `agent.history`'s `before` is an item: its params also have a `limit`.
+/// `agent.history`'s `before` is an item: its params also have a `limit`. A terminal's owner, the
+/// object that also has a `daemon`, names an agent of another daemon, which no map changes.
 fn shift_agent_ids(value: &mut Value, shift: u64) {
     match value {
         Value::Object(fields) => {
             let summary = fields.contains_key("folder") && fields.contains_key("status");
             let moves = fields.contains_key("agent") && !fields.contains_key("limit");
+            let owner = fields.contains_key("daemon");
             for (key, field) in fields.iter_mut() {
-                let is_agent =
-                    key == "agent" || (moves && key == "before") || (summary && key == "id");
+                let is_agent = (key == "agent" && !owner)
+                    || (moves && key == "before")
+                    || (summary && key == "id");
                 match field {
                     Value::Number(number) if is_agent => {
                         *field = json!(number.as_u64().unwrap() + shift);
@@ -3951,6 +4111,56 @@ fn every_agent_id_of_every_message_can_be_mapped() {
         assert_maps_every_agent(&event, |event| event.map_agents(shift));
     }
     assert_maps_every_agent(&snapshot(), |snapshot| snapshot.map_agents(shift));
+}
+
+/// Adds `shift` to every terminal id in a message's JSON: every `terminal`.
+fn shift_terminal_ids(value: &mut Value, shift: u64) {
+    match value {
+        Value::Object(fields) => {
+            for (key, field) in fields.iter_mut() {
+                match field {
+                    Value::Number(number) if key == "terminal" => {
+                        *field = json!(number.as_u64().unwrap() + shift);
+                    }
+                    _ => shift_terminal_ids(field, shift),
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                shift_terminal_ids(item, shift);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Checks that `map_terminals` changes exactly the terminal ids the JSON holds.
+fn assert_maps_every_terminal<T: Serialize + Clone>(message: &T, map: impl Fn(&mut T)) {
+    let mut expected = serde_json::to_value(message).unwrap();
+    shift_terminal_ids(&mut expected, 1000);
+    let mut mapped = message.clone();
+    map(&mut mapped);
+    assert_eq!(serde_json::to_value(&mapped).unwrap(), expected);
+}
+
+#[test]
+fn every_terminal_id_of_every_message_can_be_mapped() {
+    let shift = |terminal: TerminalId| TerminalId::new(terminal.get() + 1000);
+    for request in requests() {
+        assert_maps_every_terminal(&request, |request| request.map_terminals(shift));
+    }
+    for body in response_bodies() {
+        assert_maps_every_terminal(&body, |body| body.map_terminals(shift));
+    }
+    for change in terminal_changes() {
+        let update = TerminalUpdate {
+            agent: None,
+            terminal: TerminalId::new(2),
+            change,
+        };
+        assert_maps_every_terminal(&update, |update| update.map_terminals(shift));
+    }
 }
 
 #[test]

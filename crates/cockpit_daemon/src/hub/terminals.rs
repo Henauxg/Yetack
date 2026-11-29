@@ -1,6 +1,11 @@
-//! Terminals: shells on a PTY in an agent's folder, run as the daemon's user, as the agents are.
+//! Terminals: shells on a PTY, run as the daemon's user, as the agents are.
 //!
-//! A shell starts in the agent's folder, which a mount that never answers would hold, so it
+//! An agent's terminal runs in the agent's folder and closes with the agent. A terminal of the
+//! machine belongs to none of the daemon's agents: it runs in a folder the client names, or the
+//! home folder, until `terminal.close` or the daemon's stop. Its owner names an agent of another
+//! daemon, which the daemon keeps for the listing and never reads.
+//!
+//! A shell starts in its folder, which a mount that never answers would hold, so it
 //! starts in a task with a time limit, and the hub takes the terminal once the start comes back
 //! as a [`HubInput`]. A shell that no terminal takes ends at once.
 //!
@@ -12,8 +17,8 @@
 //! (`terminal.read_text`, module `terminal_text`), and may give its tab a name.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{Read, Write};
-use std::path::Path;
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc as std_mpsc};
 
 use base64::Engine;
@@ -21,9 +26,10 @@ use base64::engine::general_purpose::STANDARD;
 #[cfg(unix)]
 use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
-    AgentId, ErrorBody, ErrorCode, Frame, MAX_TEXT_LINES, ResponseBody, SHARE_LABEL, ServerMessage,
-    ShellChoice, TerminalChange, TerminalExit, TerminalId, TerminalInfo, TerminalInputParams,
-    TerminalOpenParams, TerminalParams, TerminalReadParams, TerminalRenameParams,
+    AgentId, ErrorBody, ErrorCode, Frame, MAX_TEXT_LINES, MachineTerminalInfo,
+    MachineTerminalOpenParams, ResponseBody, SHARE_LABEL, ServerMessage, ShellChoice,
+    TerminalChange, TerminalExit, TerminalId, TerminalInfo, TerminalInputParams,
+    TerminalOpenParams, TerminalOwner, TerminalParams, TerminalReadParams, TerminalRenameParams,
     TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate,
 };
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -32,6 +38,7 @@ use tokio::sync::{Semaphore, mpsc};
 use tokio::time;
 
 use crate::blocking::{self, Scope};
+use crate::daemon_config::HOME_ENV;
 use crate::hub::agents::{self, respond};
 use crate::hub::input::{HubInput, Reply};
 use crate::hub::shells::{self, Shell};
@@ -80,8 +87,30 @@ impl Default for Terminals {
     }
 }
 
+/// Whom a terminal belongs to.
+#[derive(Debug)]
+pub(crate) enum TerminalKind {
+    /// One of the daemon's agents: the shell runs in its folder and closes with it.
+    Agent(AgentId),
+    /// The machine: the shell runs in `folder` for `owner`, an agent of another daemon.
+    Machine {
+        folder: PathBuf,
+        owner: TerminalOwner,
+    },
+}
+
+impl TerminalKind {
+    /// The agent that requests and updates name the terminal by: `None` for one of the machine's.
+    fn agent(&self) -> Option<AgentId> {
+        match self {
+            Self::Agent(agent) => Some(*agent),
+            Self::Machine { .. } => None,
+        }
+    }
+}
+
 struct Terminal {
-    agent: AgentId,
+    kind: TerminalKind,
     title: String,
     master: Box<dyn MasterPty + Send>,
     /// To the thread that writes to the shell.
@@ -96,7 +125,7 @@ struct Terminal {
     sizes: VecDeque<TerminalSizeAt>,
     /// `Some` once the shell ended.
     exited: Option<TerminalExit>,
-    /// Whether the agent may read it.
+    /// Whether its agent may read it. Never set on one of the machine's.
     shared: bool,
     /// The name the user gave its tab.
     name: Option<String>,
@@ -119,6 +148,17 @@ impl Terminal {
             shared: self.shared,
             name: self.name.clone(),
         }
+    }
+
+    fn machine_info(&self, terminal: TerminalId) -> Option<MachineTerminalInfo> {
+        let TerminalKind::Machine { folder, owner } = &self.kind else {
+            return None;
+        };
+        Some(MachineTerminalInfo {
+            info: self.info(terminal),
+            folder: folder.clone(),
+            owner: owner.clone(),
+        })
     }
 
     fn kept(&self) -> KeptOutput {
@@ -189,11 +229,11 @@ impl Terminals {
         Some(terminal)
     }
 
-    /// Makes `shell`, started as `terminal`, one of the agent's terminals, and starts the threads
-    /// that read and write it. Returns its title.
+    /// Makes `shell`, started as `terminal`, a terminal of `kind`, and starts the threads that
+    /// read and write it. Returns its title.
     pub(super) fn add(
         &mut self,
-        agent: AgentId,
+        kind: TerminalKind,
         terminal: TerminalId,
         shell: SpawnedShell,
         inputs: &mpsc::Sender<HubInput>,
@@ -222,7 +262,7 @@ impl Terminals {
         self.open.insert(
             terminal,
             Terminal {
-                agent,
+                kind,
                 title: title.clone(),
                 master,
                 input,
@@ -245,8 +285,16 @@ impl Terminals {
     pub(super) fn list(&self, agent: AgentId) -> Vec<TerminalInfo> {
         self.open
             .iter()
-            .filter(|(_, open)| open.agent == agent)
+            .filter(|(_, open)| open.kind.agent() == Some(agent))
             .map(|(terminal, open)| open.info(*terminal))
+            .collect()
+    }
+
+    /// The machine's terminals, oldest first.
+    pub(super) fn list_machine(&self) -> Vec<MachineTerminalInfo> {
+        self.open
+            .iter()
+            .filter_map(|(terminal, open)| open.machine_info(*terminal))
             .collect()
     }
 
@@ -254,7 +302,7 @@ impl Terminals {
     pub(super) fn list_shared(&self, agent: AgentId) -> Vec<TerminalInfo> {
         self.open
             .iter()
-            .filter(|(_, open)| open.agent == agent && open.shared)
+            .filter(|(_, open)| open.kind.agent() == Some(agent) && open.shared)
             .map(|(terminal, open)| open.info(*terminal))
             .collect()
     }
@@ -266,7 +314,7 @@ impl Terminals {
         terminal: TerminalId,
         shared: bool,
     ) -> Result<bool, String> {
-        let open = self.of_agent(agent, terminal)?;
+        let open = self.named(Some(agent), terminal)?;
         let changed = open.shared != shared;
         open.shared = shared;
         Ok(changed)
@@ -275,11 +323,11 @@ impl Terminals {
     /// Names the terminal's tab, or drops its name. Returns whether that changed.
     pub(super) fn rename(
         &mut self,
-        agent: AgentId,
+        agent: Option<AgentId>,
         terminal: TerminalId,
         name: Option<String>,
     ) -> Result<bool, String> {
-        let open = self.of_agent(agent, terminal)?;
+        let open = self.named(agent, terminal)?;
         let changed = open.name != name;
         open.name = name;
         Ok(changed)
@@ -287,13 +335,13 @@ impl Terminals {
 
     /// The kept output of a terminal the agent may read.
     /// The messages speak to the agent, which reads them as its tool's answer. Another agent's
-    /// terminal reads as one not shared.
+    /// terminal, or one of the machine's, reads as one not shared.
     fn shared_output(&self, agent: AgentId, terminal: TerminalId) -> Result<KeptOutput, ErrorBody> {
         let open = self
             .open
             .get(&terminal)
             .ok_or_else(|| not_found(format!("There is no terminal {}.", terminal.get())))?;
-        if open.agent != agent || !open.shared {
+        if open.kind.agent() != Some(agent) || !open.shared {
             return Err(errors::invalid(format!(
                 "Terminal {} is not shared with you: the user can share it from its tab's menu, with \"{SHARE_LABEL}\".",
                 terminal.get()
@@ -302,21 +350,26 @@ impl Terminals {
         Ok(open.kept())
     }
 
-    /// The terminal, when it is the agent's.
-    fn of_agent(&mut self, agent: AgentId, terminal: TerminalId) -> Result<&mut Terminal, String> {
+    /// The terminal, when `agent` names it: one of that agent's, or one of the machine's for
+    /// `None`.
+    fn named(
+        &mut self,
+        agent: Option<AgentId>,
+        terminal: TerminalId,
+    ) -> Result<&mut Terminal, String> {
         self.open
             .get_mut(&terminal)
-            .filter(|open| open.agent == agent)
+            .filter(|open| open.kind.agent() == agent)
             .ok_or_else(|| "This terminal is closed.".to_owned())
     }
 
     pub(super) fn input(
         &mut self,
-        agent: AgentId,
+        agent: Option<AgentId>,
         terminal: TerminalId,
         data: String,
     ) -> Result<(), String> {
-        let open = self.of_agent(agent, terminal)?;
+        let open = self.named(agent, terminal)?;
         open.input
             .send(data.into_bytes())
             .map_err(|_| "The terminal's shell ended.".to_owned())
@@ -324,11 +377,11 @@ impl Terminals {
 
     pub(super) fn resize(
         &mut self,
-        agent: AgentId,
+        agent: Option<AgentId>,
         terminal: TerminalId,
         size: TerminalSize,
     ) -> Result<(), String> {
-        let open = self.of_agent(agent, terminal)?;
+        let open = self.named(agent, terminal)?;
         open.master
             .resize(pty_size(size))
             .map_err(|error| format!("cannot resize the terminal: {error}"))?;
@@ -340,14 +393,14 @@ impl Terminals {
     /// PTY took over it.
     pub(super) fn screen(
         &mut self,
-        agent: AgentId,
+        agent: Option<AgentId>,
         terminal: TerminalId,
     ) -> Result<Screen, String> {
         let KeptOutput {
             start,
             bytes,
             sizes,
-        } = self.of_agent(agent, terminal)?.kept();
+        } = self.named(agent, terminal)?.kept();
         Ok(Screen {
             offset: start,
             data: STANDARD.encode(bytes),
@@ -356,8 +409,12 @@ impl Terminals {
     }
 
     /// Ends the shell and forgets the terminal.
-    pub(super) fn close(&mut self, agent: AgentId, terminal: TerminalId) -> Result<(), String> {
-        self.of_agent(agent, terminal)?;
+    pub(super) fn close(
+        &mut self,
+        agent: Option<AgentId>,
+        terminal: TerminalId,
+    ) -> Result<(), String> {
+        self.named(agent, terminal)?;
         if let Some(mut open) = self.open.remove(&terminal) {
             end(&mut open);
         }
@@ -369,7 +426,7 @@ impl Terminals {
         let closed: Vec<TerminalId> = self
             .open
             .iter()
-            .filter(|(_, open)| open.agent == agent)
+            .filter(|(_, open)| open.kind.agent() == Some(agent))
             .map(|(terminal, _)| *terminal)
             .collect();
         for terminal in &closed {
@@ -390,7 +447,7 @@ impl Terminals {
         open.recent.drain(..excess);
         open.trim_sizes();
         Some(TerminalUpdate {
-            agent: open.agent,
+            agent: open.kind.agent(),
             terminal,
             change: TerminalChange::Output {
                 offset,
@@ -408,7 +465,7 @@ impl Terminals {
         let open = self.open.get_mut(&terminal)?;
         open.exited = Some(TerminalExit { code });
         Some(TerminalUpdate {
-            agent: open.agent,
+            agent: open.kind.agent(),
             terminal,
             change: TerminalChange::Exited { code },
         })
@@ -469,6 +526,33 @@ fn spawn_shell(
 ) -> Result<SpawnedShell, String> {
     let shell = shells::pick(shells::find(), program)?;
     spawn(&shell, terminal, folder, size, inputs)
+}
+
+/// The daemon's user's home folder, where a terminal of the machine starts when the client names
+/// no folder. `None` when it is unset or relative.
+pub(super) fn home_folder() -> Option<PathBuf> {
+    std::env::var_os(HOME_ENV)
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+}
+
+/// Refuses a folder the client named that is not an existing folder.
+fn check_folder(folder: &Path) -> Result<(), ErrorBody> {
+    match std::fs::metadata(folder) {
+        Ok(metadata) if metadata.is_dir() => Ok(()),
+        Ok(_) => Err(errors::invalid(format!(
+            "{} is not a folder",
+            folder.display()
+        ))),
+        Err(error) if error.kind() == ErrorKind::NotFound => Err(not_found(format!(
+            "the folder {} does not exist",
+            folder.display()
+        ))),
+        Err(error) => Err(not_found(format!(
+            "cannot open the folder {}: {error}",
+            folder.display()
+        ))),
+    }
 }
 
 /// Starts `shell` in `folder` on a PTY of `size`, with the thread that waits for it.
@@ -590,31 +674,77 @@ fn write_input(
 }
 
 impl Hub {
-    /// Starts the shell asked for, or the default one, in the agent's folder in a task, with the
-    /// time limit of an agent's start. The hub takes the terminal and answers in
-    /// [`Hub::terminal_spawned`].
+    /// Starts the shell asked for, or the default one, in the agent's folder.
     pub(super) fn open_terminal(&mut self, params: TerminalOpenParams, reply: Reply) {
         let TerminalOpenParams { agent, size, shell } = params;
         let folder = match self.agent(agent) {
             Ok(found) => found.record.folder.clone(),
             Err(error) => return respond(reply, Err(error)),
         };
+        self.start_shell(TerminalKind::Agent(agent), folder, size, shell, reply);
+    }
+
+    /// Starts the shell asked for, or the default one, in the folder the client names, or in the
+    /// home folder.
+    pub(super) fn open_machine_terminal(
+        &mut self,
+        params: MachineTerminalOpenParams,
+        reply: Reply,
+    ) {
+        let MachineTerminalOpenParams {
+            owner,
+            folder,
+            size,
+            shell,
+        } = params;
+        let Some(folder) = folder.or_else(|| self.home.clone()) else {
+            let error = errors::invalid(
+                "the daemon's user has no home folder: name the folder to start in".to_owned(),
+            );
+            return respond(reply, Err(error));
+        };
+        if !folder.is_absolute() {
+            let error = errors::invalid(format!("the folder {} is not absolute", folder.display()));
+            return respond(reply, Err(error));
+        }
+        let kind = TerminalKind::Machine {
+            folder: folder.clone(),
+            owner,
+        };
+        self.start_shell(kind, folder, size, shell, reply);
+    }
+
+    /// Starts the shell in `folder` in a task, with the time limit of an agent's start. The hub
+    /// takes the terminal and answers in [`Hub::terminal_spawned`].
+    fn start_shell(
+        &mut self,
+        kind: TerminalKind,
+        folder: PathBuf,
+        size: TerminalSize,
+        shell: Option<PathBuf>,
+        reply: Reply,
+    ) {
         let Some(terminal) = self.terminals.next_id() else {
             return respond(reply, Err(unsupported("no terminal id left".to_owned())));
         };
+        // An agent's start already checks the agent's folder.
+        let named_folder = matches!(kind, TerminalKind::Machine { .. });
         let inputs = self.inputs.clone();
         tokio::spawn(async move {
             let (shell_folder, exits) = (folder.clone(), inputs.clone());
             let deadline = time::Instant::now() + start::FOLDER_TIME;
             // A shell that starts past the limit drops with no terminal, which ends it.
             let spawned = blocking::run(deadline, Scope::Folder(&folder), move || {
+                if named_folder {
+                    check_folder(&shell_folder)?;
+                }
                 spawn_shell(terminal, &shell_folder, size, shell.as_deref(), exits)
                     .map_err(unsupported)
             })
             .await;
             let spawned = spawned.unwrap_or_else(|error| Err(start::not_answered(&folder, &error)));
             let input = HubInput::TerminalSpawned {
-                agent,
+                kind,
                 terminal,
                 spawned,
                 reply,
@@ -630,26 +760,29 @@ impl Hub {
     /// A task started a terminal's shell, or could not.
     pub(super) fn terminal_spawned(
         &mut self,
-        agent: AgentId,
+        kind: TerminalKind,
         terminal: TerminalId,
         spawned: Result<SpawnedShell, ErrorBody>,
         reply: Reply,
     ) {
-        let opened = spawned.and_then(|shell| self.add_terminal(agent, terminal, shell));
+        let opened = spawned.and_then(|shell| self.add_terminal(kind, terminal, shell));
         respond(reply, opened);
     }
 
     fn add_terminal(
         &mut self,
-        agent: AgentId,
+        kind: TerminalKind,
         terminal: TerminalId,
         shell: SpawnedShell,
     ) -> Result<ResponseBody, ErrorBody> {
         // An agent closed meanwhile drops the shell, which ends it.
-        self.agent(agent)?;
+        if let TerminalKind::Agent(agent) = &kind {
+            self.agent(*agent)?;
+        }
+        let agent = kind.agent();
         let title = self
             .terminals
-            .add(agent, terminal, shell, &self.inputs)
+            .add(kind, terminal, shell, &self.inputs)
             .map_err(unsupported)?;
         self.send_terminal(TerminalUpdate {
             agent,
@@ -659,13 +792,23 @@ impl Hub {
         Ok(ResponseBody::TerminalOpened { terminal })
     }
 
-    /// Lists the agent's terminals and the shells a terminal can run. A task finds the shells,
-    /// since it reads files, and the hub answers in [`Hub::shells_found`], with the terminals open
-    /// then.
+    /// Lists the agent's terminals and the shells a terminal can run.
     pub(super) fn list_terminals(&self, agent: AgentId, reply: Reply) {
         if let Err(error) = self.agent(agent) {
             return respond(reply, Err(error));
         }
+        self.find_shells(Some(agent), reply);
+    }
+
+    /// Lists the machine's terminals, the shells a terminal can run, and the home folder.
+    pub(super) fn list_machine_terminals(&self, reply: Reply) {
+        self.find_shells(None, reply);
+    }
+
+    /// Finds the shells for the listing of `agent`'s terminals, or of the machine's for `None`.
+    /// A task finds them, since it reads files, and the hub answers in [`Hub::shells_found`],
+    /// with the terminals open then.
+    fn find_shells(&self, agent: Option<AgentId>, reply: Reply) {
         let inputs = self.inputs.clone();
         tokio::spawn(async move {
             let deadline = time::Instant::now() + start::FOLDER_TIME;
@@ -689,12 +832,24 @@ impl Hub {
         });
     }
 
-    /// A task found the shells that `agent.terminals` lists.
-    pub(super) fn shells_found(&self, agent: AgentId, shells: Vec<ShellChoice>, reply: Reply) {
-        let listed = self.agent(agent).map(|_| ResponseBody::Terminals {
-            terminals: self.terminals.list(agent),
-            shells,
-        });
+    /// A task found the shells that `agent.terminals` lists, or `machine.terminals` for `None`.
+    pub(super) fn shells_found(
+        &self,
+        agent: Option<AgentId>,
+        shells: Vec<ShellChoice>,
+        reply: Reply,
+    ) {
+        let listed = match agent {
+            Some(agent) => self.agent(agent).map(|_| ResponseBody::Terminals {
+                terminals: self.terminals.list(agent),
+                shells,
+            }),
+            None => Ok(ResponseBody::MachineTerminals {
+                terminals: self.terminals.list_machine(),
+                shells,
+                home: self.home.clone(),
+            }),
+        };
         respond(reply, listed);
     }
 
@@ -768,7 +923,7 @@ impl Hub {
             .map_err(not_found)?
         {
             self.send_terminal(TerminalUpdate {
-                agent,
+                agent: Some(agent),
                 terminal,
                 change: TerminalChange::Shared { shared },
             });
@@ -862,7 +1017,7 @@ impl Hub {
     pub(super) fn close_agent_terminals(&mut self, agent: AgentId) {
         for terminal in self.terminals.close_agent(agent) {
             self.send_terminal(TerminalUpdate {
-                agent,
+                agent: Some(agent),
                 terminal,
                 change: TerminalChange::Closed,
             });
@@ -927,7 +1082,7 @@ mod tests {
     use std::time::Duration;
 
     use cockpit_protocol::{
-        AccountId, AgentParams, MAX_TITLE_CHARS, Mark, Position, Request, Timestamp,
+        AccountId, AgentParams, DaemonId, MAX_TITLE_CHARS, Mark, Position, Request, Timestamp,
     };
 
     use crate::store::{AgentRecord, AgentsFile, ResumeAs, StateDir};
@@ -1176,7 +1331,12 @@ mod tests {
         hub.close(agent).unwrap();
         let (reply, mut answered) = oneshot::channel();
 
-        hub.terminal_spawned(agent, terminal, spawned.map_err(unsupported), reply);
+        hub.terminal_spawned(
+            TerminalKind::Agent(agent),
+            terminal,
+            spawned.map_err(unsupported),
+            reply,
+        );
 
         let Ok(ResponseResult::Error(gone)) = answered.try_recv() else {
             panic!("expected the terminal to find no agent");
@@ -1188,6 +1348,11 @@ mod tests {
 
     /// A terminal of agent 3 whose shell already ended.
     fn ended_terminal() -> Terminal {
+        ended_terminal_of(TerminalKind::Agent(AgentId::new(3)))
+    }
+
+    /// A terminal of `kind` whose shell already ended.
+    fn ended_terminal_of(kind: TerminalKind) -> Terminal {
         let (input, _typed) = std_mpsc::channel();
         let pair = native_pty_system()
             .openpty(pty_size(TerminalSize { cols: 80, rows: 24 }))
@@ -1206,7 +1371,7 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         Terminal {
-            agent: AgentId::new(3),
+            kind,
             title: "sh".to_owned(),
             master: pair.master,
             input,
@@ -1243,7 +1408,7 @@ mod tests {
 
     fn sizes(terminals: &mut Terminals) -> Vec<TerminalSizeAt> {
         terminals
-            .screen(AgentId::new(3), TerminalId::new(1))
+            .screen(Some(AgentId::new(3)), TerminalId::new(1))
             .unwrap()
             .sizes
     }
@@ -1261,7 +1426,7 @@ mod tests {
             data: screen,
             ..
         } = terminals
-            .screen(AgentId::new(3), TerminalId::new(1))
+            .screen(Some(AgentId::new(3)), TerminalId::new(1))
             .unwrap();
 
         assert!(matches!(
@@ -1272,7 +1437,7 @@ mod tests {
         assert_eq!(STANDARD.decode(screen).unwrap().len(), RECENT_BYTES);
         assert!(
             terminals
-                .screen(AgentId::new(4), TerminalId::new(1))
+                .screen(Some(AgentId::new(4)), TerminalId::new(1))
                 .is_err()
         );
     }
@@ -1355,7 +1520,7 @@ mod tests {
         terminals.output(TerminalId::new(1), b"ls\r\n");
         terminals
             .resize(
-                AgentId::new(3),
+                Some(AgentId::new(3)),
                 TerminalId::new(1),
                 TerminalSize { cols: 0, rows: 0 },
             )
@@ -1400,14 +1565,20 @@ mod tests {
     }
 
     /// The terminal updates the hub sent a client so far.
-    fn updates(frames: &mut mpsc::Receiver<Frame>) -> Vec<TerminalChange> {
-        let mut changes = Vec::new();
+    fn sent_updates(frames: &mut mpsc::Receiver<Frame>) -> Vec<TerminalUpdate> {
+        let mut sent = Vec::new();
         while let Ok(frame) = frames.try_recv() {
             if let Ok(ServerMessage::Terminal(update)) = serde_json::from_slice(frame.as_bytes()) {
-                changes.push(update.change);
+                sent.push(update);
             }
         }
-        changes
+        sent
+    }
+
+    /// The changes of the terminal updates the hub sent a client so far.
+    fn updates(frames: &mut mpsc::Receiver<Frame>) -> Vec<TerminalChange> {
+        let sent = sent_updates(frames);
+        sent.into_iter().map(|update| update.change).collect()
     }
 
     /// Agent 1 with terminal 1, which wrote two lines, and agent 3's terminal 2.
@@ -1415,9 +1586,10 @@ mod tests {
         let (mut hub, _inputs, agent) = hub_with_agent(temp);
         let (client, frames) = mpsc::channel(16);
         hub.clients.push(client);
-        let mut own = ended_terminal();
-        own.agent = agent;
-        hub.terminals.open.insert(TerminalId::new(1), own);
+        hub.terminals.open.insert(
+            TerminalId::new(1),
+            ended_terminal_of(TerminalKind::Agent(agent)),
+        );
         hub.terminals
             .open
             .insert(TerminalId::new(2), ended_terminal());
@@ -1564,7 +1736,7 @@ mod tests {
         let (mut hub, agent, mut frames) = hub_with_terminals(temp.path());
         let rename = |name: Option<&str>| {
             Request::TerminalRename(TerminalRenameParams {
-                agent,
+                agent: Some(agent),
                 terminal: TerminalId::new(1),
                 name: name.map(str::to_owned),
             })
@@ -1595,6 +1767,397 @@ mod tests {
                 },
                 TerminalChange::Renamed { name: None }
             ]
+        );
+    }
+
+    fn owner() -> TerminalOwner {
+        TerminalOwner {
+            daemon: DaemonId::new("a1b2c3d4e5f60718293a4b5c6d7e8f90".to_owned()),
+            agent: AgentId::new(7),
+        }
+    }
+
+    fn machine_open(folder: Option<PathBuf>, shell: Option<PathBuf>) -> Request {
+        Request::MachineTerminalOpen(MachineTerminalOpenParams {
+            owner: owner(),
+            folder,
+            size: SMALL,
+            shell,
+        })
+    }
+
+    /// The machine's terminals, by id and folder.
+    fn machine_folders(hub: &Hub) -> Vec<(TerminalId, PathBuf)> {
+        let listed = hub.terminals.list_machine();
+        listed
+            .into_iter()
+            .map(|listed| (listed.info.terminal, listed.folder))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_machine_terminal_opens_in_the_folder_the_client_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs, agent) = hub_with_agent(temp.path());
+        let (client, mut frames) = mpsc::channel(16);
+        hub.clients.push(client);
+        let folder = temp.path().join("shop");
+        std::fs::create_dir(&folder).unwrap();
+
+        let opened = hub
+            .ask(&mut inputs, machine_open(Some(folder.clone()), None))
+            .await;
+
+        let Ok(ResponseBody::TerminalOpened { terminal }) = opened else {
+            panic!("expected a terminal, got {opened:?}");
+        };
+        assert_eq!(machine_folders(&hub), [(terminal, folder)]);
+        let listed = hub.terminals.list_machine();
+        assert_eq!(listed.first().map(|listed| &listed.owner), Some(&owner()));
+        assert!(hub.terminals.list(agent).is_empty());
+        let sent = sent_updates(&mut frames);
+        let opened = sent.first().unwrap();
+        assert_eq!((opened.agent, opened.terminal), (None, terminal));
+        assert!(
+            matches!(opened.change, TerminalChange::Opened { .. }),
+            "{opened:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_machine_terminal_without_a_folder_opens_in_the_home_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs, _agent) = hub_with_agent(temp.path());
+        let home = temp.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        hub.home = Some(home.clone());
+
+        let opened = hub.ask(&mut inputs, machine_open(None, None)).await;
+
+        let Ok(ResponseBody::TerminalOpened { terminal }) = opened else {
+            panic!("expected a terminal, got {opened:?}");
+        };
+        assert_eq!(machine_folders(&hub), [(terminal, home)]);
+    }
+
+    /// The folder must be absolute and exist as a folder, and the refusal names it.
+    #[tokio::test]
+    async fn a_machine_terminal_needs_an_absolute_folder_that_exists() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs, _agent) = hub_with_agent(temp.path());
+        let missing = temp.path().join("missing");
+        let file = temp.path().join("notes.txt");
+        std::fs::write(&file, "notes").unwrap();
+
+        let relative = hub
+            .ask(&mut inputs, machine_open(Some(PathBuf::from("shop")), None))
+            .await;
+        let gone = hub
+            .ask(&mut inputs, machine_open(Some(missing.clone()), None))
+            .await;
+        let not_a_folder = hub
+            .ask(&mut inputs, machine_open(Some(file.clone()), None))
+            .await;
+        hub.home = None;
+        let homeless = hub.ask(&mut inputs, machine_open(None, None)).await;
+
+        let relative = relative.unwrap_err();
+        assert_eq!(relative.code, ErrorCode::InvalidRequest);
+        assert_eq!(relative.message, "the folder shop is not absolute");
+        let gone = gone.unwrap_err();
+        assert_eq!(gone.code, ErrorCode::NotFound);
+        assert_eq!(
+            gone.message,
+            format!("the folder {} does not exist", missing.display())
+        );
+        let not_a_folder = not_a_folder.unwrap_err();
+        assert_eq!(not_a_folder.code, ErrorCode::InvalidRequest);
+        assert_eq!(
+            not_a_folder.message,
+            format!("{} is not a folder", file.display())
+        );
+        assert_eq!(
+            homeless.map_err(|error| error.code),
+            Err(ErrorCode::InvalidRequest)
+        );
+        assert!(hub.terminals.open.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_machine_terminal_runs_only_a_shell_of_the_machine() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs, _agent) = hub_with_agent(temp.path());
+        let program = temp.path().join("not-a-shell");
+        let folder = temp.path().to_owned();
+
+        let refused = hub
+            .ask(
+                &mut inputs,
+                machine_open(Some(folder), Some(program.clone())),
+            )
+            .await;
+
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Unsupported);
+        assert_eq!(
+            refused.message,
+            format!("{} is not a shell of this machine", program.display())
+        );
+        assert!(hub.terminals.open.is_empty());
+    }
+
+    /// Agent 1 with terminal 1, and the machine's terminal 2 in `<temp>/shop`, with the inputs the
+    /// hub's tasks send and what a client gets.
+    fn hub_with_machine_terminal(
+        temp: &Path,
+    ) -> (
+        Hub,
+        mpsc::Receiver<HubInput>,
+        AgentId,
+        mpsc::Receiver<Frame>,
+    ) {
+        let (mut hub, inputs, agent) = hub_with_agent(temp);
+        // Output skips a client with less room than half of `CLIENT_QUEUE`.
+        let (client, frames) = mpsc::channel(CLIENT_QUEUE);
+        hub.clients.push(client);
+        hub.terminals.open.insert(
+            TerminalId::new(1),
+            ended_terminal_of(TerminalKind::Agent(agent)),
+        );
+        let machine = TerminalKind::Machine {
+            folder: temp.join("shop"),
+            owner: owner(),
+        };
+        hub.terminals
+            .open
+            .insert(TerminalId::new(2), ended_terminal_of(machine));
+        (hub, inputs, agent, frames)
+    }
+
+    #[tokio::test]
+    async fn the_machine_terminals_list_their_folder_and_owner_with_the_shells_and_home() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs, agent, _frames) = hub_with_machine_terminal(temp.path());
+        hub.home = Some(temp.path().join("home"));
+
+        let listed = hub.ask(&mut inputs, Request::MachineTerminals).await;
+        let agents = hub
+            .ask(&mut inputs, Request::AgentTerminals(AgentParams { agent }))
+            .await;
+
+        let Ok(ResponseBody::MachineTerminals {
+            terminals,
+            shells,
+            home,
+        }) = listed
+        else {
+            panic!("expected the machine's terminals, got {listed:?}");
+        };
+        assert_eq!(
+            terminals,
+            [MachineTerminalInfo {
+                info: TerminalInfo {
+                    terminal: TerminalId::new(2),
+                    title: "sh".to_owned(),
+                    exited: Some(TerminalExit { code: Some(0) }),
+                    shared: false,
+                    name: None,
+                },
+                folder: temp.path().join("shop"),
+                owner: owner(),
+            }]
+        );
+        let defaults = shells.iter().filter(|shell| shell.default).count();
+        assert_eq!(defaults, 1, "{shells:?}");
+        assert_eq!(home, Some(temp.path().join("home")));
+        let Ok(ResponseBody::Terminals { terminals, .. }) = agents else {
+            panic!("expected the agent's terminals, got {agents:?}");
+        };
+        let ids: Vec<TerminalId> = terminals.iter().map(|info| info.terminal).collect();
+        assert_eq!(ids, [TerminalId::new(1)]);
+    }
+
+    /// The error a request for terminal `terminal`, named with `agent`, gets: `None` when it
+    /// reaches the terminal.
+    async fn refusal(
+        hub: &mut Hub,
+        agent: Option<AgentId>,
+        terminal: u32,
+        request: fn(Option<AgentId>, TerminalId) -> Request,
+    ) -> Option<String> {
+        let answered = answer(hub, request(agent, TerminalId::new(terminal))).await;
+        answered.err().map(|error| error.message)
+    }
+
+    fn attach(agent: Option<AgentId>, terminal: TerminalId) -> Request {
+        Request::TerminalAttach(TerminalParams { agent, terminal })
+    }
+
+    fn resize_to_wide(agent: Option<AgentId>, terminal: TerminalId) -> Request {
+        Request::TerminalResize(TerminalResizeParams {
+            agent,
+            terminal,
+            size: WIDE,
+        })
+    }
+
+    fn type_ls(agent: Option<AgentId>, terminal: TerminalId) -> Request {
+        Request::TerminalInput(TerminalInputParams {
+            agent,
+            terminal,
+            data: "ls\r".to_owned(),
+        })
+    }
+
+    fn name_logs(agent: Option<AgentId>, terminal: TerminalId) -> Request {
+        Request::TerminalRename(TerminalRenameParams {
+            agent,
+            terminal,
+            name: Some("logs".to_owned()),
+        })
+    }
+
+    fn close(agent: Option<AgentId>, terminal: TerminalId) -> Request {
+        Request::TerminalClose(TerminalParams { agent, terminal })
+    }
+
+    /// A request without an agent names one of the machine's terminals, and one with an agent
+    /// names one of that agent's: any other reads as a closed terminal.
+    #[tokio::test]
+    async fn a_request_reaches_a_machine_terminal_only_without_an_agent() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, _inputs, agent, mut frames) = hub_with_machine_terminal(temp.path());
+        let closed = Some("This terminal is closed.".to_owned());
+        let requests: [fn(Option<AgentId>, TerminalId) -> Request; 5] =
+            [attach, resize_to_wide, type_ls, name_logs, close];
+
+        for request in requests {
+            assert_eq!(refusal(&mut hub, Some(agent), 2, request).await, closed);
+            assert_eq!(refusal(&mut hub, None, 1, request).await, closed);
+        }
+        let attached = refusal(&mut hub, None, 2, attach).await;
+        let resized = refusal(&mut hub, None, 2, resize_to_wide).await;
+        let typed = refusal(&mut hub, None, 2, type_ls).await;
+        let renamed = refusal(&mut hub, None, 2, name_logs).await;
+        let listed = hub.terminals.list_machine();
+        let closed_now = refusal(&mut hub, None, 2, close).await;
+
+        assert_eq!(attached, None);
+        assert_eq!(resized, None);
+        assert_eq!(
+            typed.as_deref(),
+            Some("The terminal's shell ended."),
+            "the input reached the ended shell"
+        );
+        assert_eq!(renamed, None);
+        assert_eq!(
+            listed
+                .first()
+                .and_then(|listed| listed.info.name.as_deref()),
+            Some("logs")
+        );
+        assert_eq!(closed_now, None);
+        assert!(hub.terminals.list_machine().is_empty());
+        let agents: Vec<TerminalId> = hub
+            .terminals
+            .list(agent)
+            .iter()
+            .map(|info| info.terminal)
+            .collect();
+        assert_eq!(agents, [TerminalId::new(1)]);
+        let sent = sent_updates(&mut frames);
+        assert_eq!(
+            sent,
+            [
+                TerminalUpdate {
+                    agent: None,
+                    terminal: TerminalId::new(2),
+                    change: TerminalChange::Renamed {
+                        name: Some("logs".to_owned())
+                    },
+                },
+                TerminalUpdate {
+                    agent: None,
+                    terminal: TerminalId::new(2),
+                    change: TerminalChange::Closed,
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_machine_terminals_output_and_exit_go_out_without_an_agent() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, _inputs, agent, mut frames) = hub_with_machine_terminal(temp.path());
+
+        hub.terminal_output(TerminalId::new(2), b"ls");
+        hub.terminal_exited(TerminalId::new(2), Some(1));
+        hub.terminal_output(TerminalId::new(1), b"ls");
+
+        let sent = sent_updates(&mut frames);
+        let named: Vec<(Option<AgentId>, TerminalId)> = sent
+            .iter()
+            .map(|update| (update.agent, update.terminal))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                (None, TerminalId::new(2)),
+                (None, TerminalId::new(2)),
+                (Some(agent), TerminalId::new(1)),
+            ]
+        );
+        assert_eq!(
+            sent.get(1).map(|update| &update.change),
+            Some(&TerminalChange::Exited { code: Some(1) })
+        );
+    }
+
+    /// Only an agent's own terminal can be shared with it, so an agent never reads one of the
+    /// machine's.
+    #[tokio::test]
+    async fn a_machine_terminal_is_never_shared() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, _inputs, agent, mut frames) = hub_with_machine_terminal(temp.path());
+
+        let shared = answer(&mut hub, share(agent, 2, true)).await;
+        let read_text = answer(&mut hub, read(agent, 2, 200)).await;
+        let listed = hub.terminals.list_shared(agent);
+
+        assert_eq!(shared.map_err(|error| error.code), Err(ErrorCode::NotFound));
+        let read_text = read_text.unwrap_err();
+        assert_eq!(read_text.code, ErrorCode::InvalidRequest);
+        assert!(
+            read_text
+                .message
+                .starts_with("Terminal 2 is not shared with you"),
+            "{}",
+            read_text.message
+        );
+        assert!(listed.is_empty(), "{listed:?}");
+        assert!(updates(&mut frames).is_empty());
+    }
+
+    #[tokio::test]
+    async fn removing_an_agent_closes_its_terminals_and_leaves_the_machines() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, _inputs, agent, mut frames) = hub_with_machine_terminal(temp.path());
+
+        let removed = answer(&mut hub, Request::AgentRemove(AgentParams { agent })).await;
+
+        assert_eq!(removed, Ok(ResponseBody::Done));
+        assert_eq!(
+            machine_folders(&hub),
+            [(TerminalId::new(2), temp.path().join("shop"))]
+        );
+        assert!(!hub.terminals.open.contains_key(&TerminalId::new(1)));
+        assert_eq!(
+            sent_updates(&mut frames),
+            [TerminalUpdate {
+                agent: Some(agent),
+                terminal: TerminalId::new(1),
+                change: TerminalChange::Closed,
+            }]
         );
     }
 }

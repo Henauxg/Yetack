@@ -27,7 +27,8 @@ use super::transcript::HistoryState;
 use super::ui_state::{Dialog, FolderAction, OpenFileView};
 use super::{
     accounts, actions, chat_images, chat_reveal, details_updates, file_edits, file_tree, git,
-    mcp_reconnect, mcp_sign_in, page_copy, saved_files, terminals, working_folder,
+    machine_terminals, mcp_reconnect, mcp_sign_in, page_copy, saved_files, terminals,
+    working_folder,
 };
 use crate::machine::MachineId;
 use crate::path_style;
@@ -40,7 +41,8 @@ pub const HISTORY_PAGE: u16 = 100;
 pub struct Outgoing {
     pub request: Request,
     pub purpose: Purpose,
-    /// The machine a request about no agent goes to. One about an agent goes to its agent's.
+    /// The machine a request about no agent and no terminal goes to. One about an agent goes to its
+    /// agent's, and one about a terminal of no agent to its terminal's.
     pub to: MachineId,
 }
 
@@ -115,6 +117,15 @@ pub enum Purpose {
     TerminalOpened {
         agent: AgentId,
     },
+    /// `machine.terminal_open`, for `agent`'s docks. `folder` is the one the request named.
+    MachineTerminalOpened {
+        agent: AgentId,
+        folder: Option<PathBuf>,
+    },
+    MachineTerminals,
+    /// `terminal.close` on a terminal whose agent closed: another window may have closed it
+    /// already, so a failure is only logged.
+    LeftoverClose,
     TerminalScreen {
         agent: AgentId,
         terminal: TerminalId,
@@ -235,12 +246,15 @@ impl Outgoing {
         }
     }
 
-    /// The machine the request goes to: its agent's, else `to`.
+    /// The machine the request goes to: its agent's, else its terminal's, else `to`.
     pub fn machine(&mut self) -> MachineId {
+        if let Some(agent) = self.request.agent_mut() {
+            return MachineId::of(*agent);
+        }
         let to = self.to;
         self.request
-            .agent_mut()
-            .map_or(to, |agent| MachineId::of(*agent))
+            .terminal_mut()
+            .map_or(to, |terminal| MachineId::of_terminal(*terminal))
     }
 }
 
@@ -265,6 +279,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     let mut requests = Vec::new();
     requests.extend(mcp_reconnect::status_requests(state));
     requests.extend(terminals::needed_requests(state));
+    requests.extend(machine_terminals::needed_requests(state));
     if let Some(reopening) = &state.ui.reopening {
         let back = state
             .agents
@@ -531,6 +546,14 @@ pub fn apply_response(
     };
     match purpose {
         Purpose::TerminalKeys => {}
+        Purpose::LeftoverClose => {
+            if let Err(failure) = result {
+                tracing::debug!(
+                    "closing a terminal whose agent closed failed: {}",
+                    failure.message
+                );
+            }
+        }
         Purpose::Action => {
             if let Err(failure) = result {
                 state
@@ -690,6 +713,26 @@ pub fn apply_response(
             }
             other => {
                 terminals::listed(state, agent, None, Vec::new());
+                report(state, method, other);
+            }
+        },
+        Purpose::MachineTerminalOpened { agent, folder } => match result {
+            Ok(ResponseBody::TerminalOpened { terminal }) => {
+                machine_terminals::opened(state, agent, folder, Some(terminal));
+            }
+            other => {
+                machine_terminals::opened(state, agent, folder, None);
+                report(state, method, other);
+            }
+        },
+        Purpose::MachineTerminals => match result {
+            Ok(ResponseBody::MachineTerminals {
+                terminals: listed,
+                shells,
+                home,
+            }) => machine_terminals::listed(state, machine, listed, shells, home),
+            other => {
+                machine_terminals::listed(state, machine, Vec::new(), Vec::new(), None);
                 report(state, method, other);
             }
         },

@@ -14,19 +14,20 @@ use cockpit_protocol::{
     BranchState, BuildCommit, ChangedFile, CheckoutKind, CheckoutState, ClaudeCodeVersion,
     ClaudeRoute, ClaudeSessionId, CommandChanges, CommandKind, CommandLoad, Commit, CommitHash,
     CommitTexts, Completeness, ContextCategory, ContextUsage, Cores, CostUsd, CredentialSource,
-    DirEntry, DirListing, EditTexts, Effort, EffortSource, EntryKind, EntryLink,
+    DaemonId, DirEntry, DirListing, EditTexts, Effort, EffortSource, EntryKind, EntryLink,
     EnvironmentCredentials, ErrorBody, ErrorCode, FileChange, FileEdit, FileStatus, GitBlame,
     GitCommitFile, GitFile, GitIgnore, GitStatus, HistoryPage, IgnoredSearch, IgnoredSearched,
     Image, ImageMediaType, ItemBody, ItemId, LineCounts as GitLineCounts, LoadAverage, LoadHistory,
-    LogEntry, MachineLoad, Mark, McpScope, McpServer, McpServerStatus, McpTool, McpTransport,
-    NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PendingId, PermissionMode,
-    Plan, PlanUsage, Position, ProcessId, Prompt, PromptId, Question, QuestionAnswer,
-    QuestionOption, RateLimitStatus, ReleaseVersion, Remote, Repository, Request, ResourceUse,
-    ResponseBody, Selection, ServerLoad, ServerPoint, SessionUse, ShellChoice, SignIn, SignInWait,
-    SlashCommand, Subagent, SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem,
-    TaskProgress, TaskStatus, TerminalChange, TerminalId, TerminalInfo, TerminalUpdate, Timestamp,
-    TokenUsage, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome, Upstream,
-    UsageWindow, UserMessage, WaitingPrompt, WaitingState, WindowUsage, is_pdf_name,
+    LogEntry, MachineLoad, MachineTerminalInfo, Mark, McpScope, McpServer, McpServerStatus,
+    McpTool, McpTransport, NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession,
+    PendingId, PermissionMode, Plan, PlanUsage, Position, ProcessId, Prompt, PromptId, Question,
+    QuestionAnswer, QuestionOption, RateLimitStatus, ReleaseVersion, Remote, Repository, Request,
+    ResourceUse, ResponseBody, Selection, ServerLoad, ServerPoint, SessionUse, ShellChoice, SignIn,
+    SignInWait, SlashCommand, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
+    TaskListItem, TaskProgress, TaskStatus, TerminalChange, TerminalId, TerminalInfo,
+    TerminalOwner, TerminalUpdate, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TranscriptItem,
+    TurnEnd, TurnOutcome, Upstream, UsageWindow, UserMessage, WaitingPrompt, WaitingState,
+    WindowUsage, is_pdf_name,
 };
 use dioxus::prelude::{Signal, WritableExt};
 use serde_json::Value;
@@ -92,6 +93,29 @@ const TERMINAL_AGENT: u32 = 1;
 /// The demo's only terminal, the terminal agent's.
 fn demo_terminal() -> TerminalId {
     TerminalId::new(1)
+}
+
+/// The demo's terminal of this computer that belongs to none of its agents: a shell for the
+/// devbox's invoice agent.
+fn machine_terminal() -> TerminalId {
+    TerminalId::new(2)
+}
+
+/// The agent of the devbox that owns [`machine_terminal`], by the devbox's ids.
+const MACHINE_TERMINAL_OWNER: u32 = 2;
+
+/// What [`machine_terminal`] shows.
+const MACHINE_TERMINAL_OUTPUT: &str = concat!(
+    "\x1b[1;32mdev@laptop\x1b[0m \x1b[1;34m~/projects/shop\x1b[0m $ npm run dev\r\n",
+    "\r\n",
+    "  VITE v5.4.2  ready in 412 ms\r\n",
+    "\r\n",
+    "  \x1b[32m->\x1b[0m  Local:   http://localhost:5173/\r\n",
+);
+
+/// The daemon id of a demo machine.
+fn demo_daemon(host: &str) -> DaemonId {
+    DaemonId::new(format!("demo-{host}"))
 }
 
 /// The shells the demo's machine offers, as a Linux daemon finds them in `/etc/shells`.
@@ -1741,6 +1765,7 @@ pub fn state(daemon: DaemonLabel) -> AppState {
     state.machines.this.daemon_version = Some(ReleaseVersion::new(APP_VERSION.to_owned()));
     state.machines.this.daemon_commit = update_script::app_commit();
     state.machines.this.agent_tools = true;
+    state.machines.this.daemon_id = Some(demo_daemon("laptop"));
     let agents = [
         parser_agent(now),
         question_agent(now),
@@ -1880,6 +1905,7 @@ fn insert_server<const N: usize>(
     server.daemon_version = Some(ReleaseVersion::new(APP_VERSION.to_owned()));
     server.daemon_commit = update_script::app_commit();
     server.agent_tools = true;
+    server.daemon_id = Some(demo_daemon(host));
     server.plan_usage = plan_usage(now);
     server.accounts = accounts().into_iter().take(1).collect();
     server.server = Some(MachineConfig {
@@ -2236,7 +2262,7 @@ pub fn apply(state: &mut AppState, request: &Request) {
         Request::TerminalShare(params) => terminals::apply_update(
             state,
             TerminalUpdate {
-                agent: params.agent,
+                agent: Some(params.agent),
                 terminal: params.terminal,
                 change: TerminalChange::Shared {
                     shared: params.shared,
@@ -2393,6 +2419,14 @@ pub fn answer_from(
             sessions: Vec::new(),
         }),
         Request::FoldersList(params) => list_folders(state, machine, &params.path),
+        Request::MachineTerminals => Ok(ResponseBody::MachineTerminals {
+            terminals: Vec::new(),
+            shells: demo_shells(),
+            home: Some(PathBuf::from("/home/dev")),
+        }),
+        Request::MachineTerminalOpen(_) => {
+            Err(refused(ErrorCode::Unsupported, "The demo runs no shell."))
+        }
         // The server's demo agents run nothing: its load is the machine's alone.
         Request::MachineLoad => {
             let mut load = machine_load(SystemTime::now());
@@ -2479,6 +2513,34 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
                 .collect(),
             shells: demo_shells(),
         }),
+        Request::MachineTerminals => Ok(ResponseBody::MachineTerminals {
+            terminals: vec![MachineTerminalInfo {
+                info: TerminalInfo {
+                    terminal: machine_terminal(),
+                    title: "zsh".to_owned(),
+                    exited: None,
+                    shared: false,
+                    name: None,
+                },
+                folder: PathBuf::from("/home/dev/projects/shop"),
+                owner: TerminalOwner {
+                    daemon: demo_daemon(SERVER_HOST),
+                    agent: AgentId::new(MACHINE_TERMINAL_OWNER),
+                },
+            }],
+            shells: demo_shells(),
+            home: Some(PathBuf::from("/home/dev")),
+        }),
+        Request::TerminalAttach(params) if params.terminal == machine_terminal() => {
+            use base64::Engine;
+            use base64::engine::general_purpose::STANDARD as BASE64;
+
+            Ok(ResponseBody::TerminalScreen {
+                offset: 0,
+                data: BASE64.encode(MACHINE_TERMINAL_OUTPUT),
+                sizes: Vec::new(),
+            })
+        }
         Request::TerminalAttach(params) if params.terminal == demo_terminal() => {
             use base64::Engine;
             use base64::engine::general_purpose::STANDARD as BASE64;
@@ -2490,7 +2552,7 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
                 sizes: Vec::new(),
             })
         }
-        Request::AgentTerminalOpen(_) => {
+        Request::AgentTerminalOpen(_) | Request::MachineTerminalOpen(_) => {
             Err(refused(ErrorCode::Unsupported, "The demo runs no shell."))
         }
         Request::FoldersList(params) => list_folders(state, MachineId::THIS, &params.path),
@@ -5818,7 +5880,7 @@ mod tests {
         let agent = AgentId::new(TERMINAL_AGENT);
         let list = Request::AgentTerminals(AgentParams { agent });
         let attach = Request::TerminalAttach(TerminalParams {
-            agent,
+            agent: Some(agent),
             terminal: demo_terminal(),
         });
 

@@ -504,7 +504,7 @@ mod tests {
         ));
         let output = |offset| {
             ServerMessage::Terminal(TerminalUpdate {
-                agent: AgentId::new(1),
+                agent: Some(AgentId::new(1)),
                 terminal: TerminalId::new(1),
                 change: TerminalChange::Output {
                     offset,

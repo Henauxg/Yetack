@@ -6,23 +6,26 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use cockpit_protocol::{
-    AgentId, AgentParams, Request, ShellChoice, TerminalChange, TerminalExit, TerminalId,
-    TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalParams, TerminalRenameParams,
+    AgentId, AgentParams, MachineTerminalInfo, Request, ShellChoice, TerminalChange, TerminalExit,
+    TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalRenameParams,
     TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate,
 };
+use serde::Serialize;
 
 use super::app_state::AppState;
 use strum::VariantArray;
 
 use super::docks::{self, Dock, TabKey};
+use super::machine_terminals::StartFolder;
+use super::machines::MachineName;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::{MenuSide, Popover};
-use super::{blocks_view, terminal_menu};
+use super::{blocks_view, machine_terminals, terminal_menu};
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
 
 /// The size a terminal opens with, before the pane measures itself.
-const OPENING_SIZE: TerminalSize = TerminalSize { cols: 80, rows: 24 };
+pub(super) const OPENING_SIZE: TerminalSize = TerminalSize { cols: 80, rows: 24 };
 
 /// The shell menu's frame and heading, in pixels, as the style sheet draws them.
 const SHELL_MENU_FRAME: i32 = 36;
@@ -54,9 +57,19 @@ pub struct AgentTerminals {
     pub fresh: BTreeSet<TerminalId>,
 }
 
+/// A terminal in an agent's docks: the agent whose docks show it, and the terminal, which may run
+/// on another machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DockedTerminal {
+    pub agent: AgentId,
+    pub terminal: TerminalId,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalTab {
     pub terminal: TerminalId,
+    /// The folder its shell started in, for a terminal of another machine than the agent's.
+    pub folder: Option<PathBuf>,
     /// The shell's name, then the title the shell sets.
     pub title: String,
     /// `Some` once the shell ended.
@@ -123,6 +136,7 @@ impl AgentTerminals {
         if self.tab_mut(terminal).is_none() {
             self.tabs.push(TerminalTab {
                 terminal,
+                folder: None,
                 title,
                 exited: None,
                 shared: false,
@@ -154,17 +168,26 @@ pub fn selected(state: &AppState) -> Option<(AgentId, &AgentTerminals)> {
 }
 
 /// Every agent's terminals: the page keeps a screen for these and drops the others.
-pub fn live(state: &AppState) -> Vec<TerminalParams> {
+pub fn live(state: &AppState) -> Vec<DockedTerminal> {
     state
         .agents
         .iter()
         .flat_map(|(agent, entry)| {
-            entry.terminals.tabs.iter().map(|tab| TerminalParams {
+            entry.terminals.tabs.iter().map(|tab| DockedTerminal {
                 agent: *agent,
                 terminal: tab.terminal,
             })
         })
         .collect()
+}
+
+/// The agent whose docks show `terminal`.
+pub fn docked_in(state: &AppState, terminal: TerminalId) -> Option<AgentId> {
+    state
+        .agents
+        .iter()
+        .find(|(_, entry)| entry.terminals.tab(terminal).is_some())
+        .map(|(agent, _)| *agent)
 }
 
 fn terminals_mut(state: &mut AppState, agent: AgentId) -> Option<&mut AgentTerminals> {
@@ -473,13 +496,9 @@ pub fn open(
     shell: Option<PathBuf>,
     dock: Dock,
 ) -> Vec<Outgoing> {
-    state.ui.terminal_docks.insert((agent, dock));
-    let Some(terminals) = terminals_mut(state, agent) else {
+    if !start_opening(state, agent, dock) {
         return Vec::new();
-    };
-    terminals.opening = true;
-    terminals.opening_dock = dock;
-    terminals.open_failed = false;
+    }
     vec![outgoing(
         Request::AgentTerminalOpen(TerminalOpenParams {
             agent,
@@ -490,6 +509,74 @@ pub fn open(
     )]
 }
 
+/// Marks a terminal of `agent` as on its way to `dock`, which shows. `false` for an agent the app
+/// does not know.
+pub(super) fn start_opening(state: &mut AppState, agent: AgentId, dock: Dock) -> bool {
+    state.ui.terminal_docks.insert((agent, dock));
+    let Some(terminals) = terminals_mut(state, agent) else {
+        return false;
+    };
+    terminals.opening = true;
+    terminals.opening_dock = dock;
+    terminals.open_failed = false;
+    true
+}
+
+/// Makes `mine`, the terminals of other machines that `agent` owns, its only tabs of other
+/// machines, each with what its machine lists.
+pub(super) fn keep_elsewhere(state: &mut AppState, agent: AgentId, mine: Vec<MachineTerminalInfo>) {
+    let Some(terminals) = terminals_mut(state, agent) else {
+        return;
+    };
+    let kept: BTreeSet<TerminalId> = mine.iter().map(|listed| listed.info.terminal).collect();
+    let gone: Vec<TerminalId> = terminals
+        .tabs
+        .iter()
+        .map(|tab| tab.terminal)
+        .filter(|&terminal| machine_terminals::elsewhere(agent, terminal))
+        .filter(|terminal| !kept.contains(terminal))
+        .collect();
+    let added = mine
+        .iter()
+        .any(|listed| terminals.tab(listed.info.terminal).is_none());
+    for listed in mine {
+        let info = listed.info;
+        terminals.add(info.terminal, info.title.clone());
+        if let Some(tab) = terminals.tab_mut(info.terminal) {
+            if !info.title.is_empty() && tab.title.is_empty() {
+                tab.title = info.title;
+            }
+            tab.folder = Some(listed.folder);
+            tab.exited = info.exited;
+            tab.name = info.name;
+        }
+    }
+    for &terminal in &gone {
+        terminals.remove(terminal);
+    }
+    for &terminal in &gone {
+        let left = DockedTerminal { agent, terminal };
+        state.ui.terminal_rename.take_if(|renamed| *renamed == left);
+        terminal_menu::close_if(state, |spot| {
+            spot.agent == agent && spot.terminal == terminal
+        });
+    }
+    // A terminal whose machine lists its terminals again keeps its place, as the agent's own do.
+    let closed: BTreeSet<TerminalId> = gone
+        .into_iter()
+        .chain(docks::placed_terminals(state, agent))
+        .filter(|&terminal| machine_terminals::elsewhere(agent, terminal))
+        .filter(|terminal| !kept.contains(terminal))
+        .filter(|&terminal| !machine_terminals::relisting(state, terminal))
+        .collect();
+    for terminal in closed {
+        forget_terminal(state, agent, terminal);
+    }
+    if added {
+        docks::settle_terminals(state, agent);
+    }
+}
+
 /// What the shell menu shows, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellMenu {
@@ -498,7 +585,42 @@ pub struct ShellMenu {
     pub x: i32,
     pub y: i32,
     pub side: MenuSide,
+    /// The shells of the agent's machine.
     pub shells: Vec<ShellChoice>,
+    /// With more than one machine, each of them, the agent's first: the menu then has a column
+    /// of machines. Empty with one machine.
+    pub machines: Vec<MenuMachine>,
+}
+
+/// A machine in the shell menu's column of machines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuMachine {
+    pub machine: MachineId,
+    pub name: MachineName,
+    /// The agent's own machine, whose terminals start in the agent's folder.
+    pub own: bool,
+    /// Whether its daemon answers. The menu greys a machine whose daemon does not.
+    pub answers: bool,
+    pub shells: Vec<ShellChoice>,
+    pub start: MenuFolder,
+    /// Its terminals that no dock of this app shows, as those opened from another computer.
+    pub unplaced: Vec<UnplacedTerminal>,
+}
+
+/// Where a terminal of a machine in the shell menu starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuFolder {
+    /// The agent's own folder, on its own machine.
+    Agent(PathBuf),
+    Elsewhere(StartFolder),
+}
+
+/// A terminal of a machine that no dock shows, which the shell menu offers to close.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnplacedTerminal {
+    pub terminal: TerminalId,
+    pub title: String,
+    pub folder: PathBuf,
 }
 
 /// The side of its button the shell menu of `agent` opens on: under the button when its rows fit
@@ -512,10 +634,24 @@ pub fn shell_menu_side(
     bottom: i32,
     window_height: i32,
 ) -> MenuSide {
-    let rows = state
+    let own = state
         .agents
         .get(&agent)
         .map_or(0, |entry| entry.terminals.shells.len());
+    // With a column of machines, the taller column sets the height: the shells come under a
+    // folder line, and the machines under a find field.
+    let rows = if state.machines.others.is_empty() {
+        own
+    } else {
+        let shells = state
+            .machines
+            .all()
+            .map(|(_, known)| known.terminals.shells.len())
+            .chain([own])
+            .max()
+            .unwrap_or(0);
+        (shells + 2).max(state.machines.others.len() + 2)
+    };
     let rows = i32::try_from(rows).unwrap_or(i32::MAX);
     let height = SHELL_MENU_FRAME.saturating_add(rows.saturating_mul(SHELL_MENU_ROW));
     let room = |from: i32, to: i32| {
@@ -555,7 +691,16 @@ pub fn toggle_shell_menu(
     });
 }
 
-/// The open shell menu, while its agent offers a choice of shell.
+/// Whether the tab bar offers the shell menu: a choice of shell, or of machine.
+pub fn offers_menu(state: &AppState, agent: AgentId) -> bool {
+    !state.machines.others.is_empty()
+        || state
+            .agents
+            .get(&agent)
+            .is_some_and(|entry| entry.terminals.offers_shells())
+}
+
+/// The open shell menu, while its agent offers a choice of shell or of machine.
 pub fn shell_menu(state: &AppState) -> Option<ShellMenu> {
     let Some(Popover::ShellMenu {
         agent,
@@ -567,31 +712,88 @@ pub fn shell_menu(state: &AppState) -> Option<ShellMenu> {
     else {
         return None;
     };
-    let terminals = &state.agents.get(&agent)?.terminals;
-    terminals.offers_shells().then(|| ShellMenu {
+    let entry = state.agents.get(&agent)?;
+    if !offers_menu(state, agent) {
+        return None;
+    }
+    let machines = if state.machines.others.is_empty() {
+        Vec::new()
+    } else {
+        machine_terminals::machines_for(state, agent)
+            .into_iter()
+            .filter_map(|machine| menu_machine(state, agent, machine))
+            .collect()
+    };
+    Some(ShellMenu {
         agent,
         dock,
         x,
         y,
         side,
-        shells: terminals.shells.clone(),
+        shells: entry.terminals.shells.clone(),
+        machines,
     })
 }
 
-/// A row of the shell menu: opens a terminal with that shell.
+fn menu_machine(state: &AppState, agent: AgentId, machine: MachineId) -> Option<MenuMachine> {
+    let known = state.machines.get(machine)?;
+    let own = machine == MachineId::of(agent);
+    let entry = state.agents.get(&agent)?;
+    let (shells, start) = if own {
+        (
+            entry.terminals.shells.clone(),
+            MenuFolder::Agent(entry.summary.folder.clone()),
+        )
+    } else {
+        (
+            known.terminals.shells.clone(),
+            MenuFolder::Elsewhere(machine_terminals::start_folder(state, agent, machine)),
+        )
+    };
+    let unplaced = machine_terminals::unplaced(state, machine)
+        .into_iter()
+        .map(|listed| UnplacedTerminal {
+            terminal: listed.info.terminal,
+            title: listed.info.name.unwrap_or(listed.info.title),
+            folder: listed.folder,
+        })
+        .collect();
+    Some(MenuMachine {
+        machine,
+        name: MachineName::of(state, machine),
+        own,
+        answers: known.is_connected(),
+        shells,
+        start,
+        unplaced,
+    })
+}
+
+/// A row of the shell menu: opens a terminal with that shell, on the agent's machine in its folder,
+/// or on another machine in the folder the menu names.
 pub fn pick_shell(
     state: &mut AppState,
     agent: AgentId,
+    machine: MachineId,
     program: PathBuf,
     dock: Dock,
 ) -> Vec<Outgoing> {
     close_shell_menu(state, |shown| shown == agent);
-    open(state, agent, Some(program), dock)
+    if machine == MachineId::of(agent) {
+        return open(state, agent, Some(program), dock);
+    }
+    let folder = machine_terminals::start_folder(state, agent, machine).into_folder();
+    machine_terminals::open(state, agent, machine, Some(program), folder, dock)
+}
+
+/// Closes the shell menu of `agent`, for a pick that does more than open a shell.
+pub fn close_menu(state: &mut AppState, agent: AgentId) {
+    close_shell_menu(state, |shown| shown == agent);
 }
 
 /// Drops a terminal that closed from the layout and from the side dock it showed in.
 fn forget_terminal(state: &mut AppState, agent: AgentId, terminal: TerminalId) {
-    let gone = TerminalParams { agent, terminal };
+    let gone = DockedTerminal { agent, terminal };
     state.ui.terminal_rename.take_if(|renamed| *renamed == gone);
     docks::forget_tab(state, agent, &TabKey::Terminal(terminal));
     if state.ui.side_terminal.get(&agent) == Some(&terminal) {
@@ -646,7 +848,13 @@ pub fn listed(
     if terminals.shown.is_none() {
         terminals.shown = terminals.tabs.last().map(|tab| tab.terminal);
     }
-    let ids: BTreeSet<TerminalId> = terminals.tabs.iter().map(|tab| tab.terminal).collect();
+    let mut ids: BTreeSet<TerminalId> = terminals.tabs.iter().map(|tab| tab.terminal).collect();
+    // The places of the terminals of other machines follow their machines' lists.
+    ids.extend(
+        docks::placed_terminals(state, agent)
+            .into_iter()
+            .filter(|&terminal| machine_terminals::elsewhere(agent, terminal)),
+    );
     docks::keep_terminals(state, agent, &ids);
     docks::settle_terminals(state, agent);
     // Terminals the shortcut asked for while unlisted show in the side dock too, over its files.
@@ -675,8 +883,24 @@ pub fn opened(state: &mut AppState, agent: AgentId, opened: Option<TerminalId>) 
     }
 }
 
+/// An update about one of an agent's own terminals.
+struct AgentUpdate {
+    agent: AgentId,
+    terminal: TerminalId,
+    change: TerminalChange,
+}
+
 /// An opening, an exit or a closing, from any client.
 pub fn apply_update(state: &mut AppState, update: TerminalUpdate) {
+    let Some(agent) = update.agent else {
+        machine_terminals::apply_update(state, &update);
+        return;
+    };
+    let update = AgentUpdate {
+        agent,
+        terminal: update.terminal,
+        change: update.change,
+    };
     let Some(terminals) = terminals_mut(state, update.agent) else {
         return;
     };
@@ -762,7 +986,9 @@ pub fn connected(state: &mut AppState, machine: MachineId) {
             entry.terminals = AgentTerminals::default();
         }
     }
-    terminal_menu::close_if(state, |spot| MachineId::of(spot.agent) == machine);
+    terminal_menu::close_if(state, |spot| {
+        MachineId::of(spot.agent) == machine || MachineId::of_terminal(spot.terminal) == machine
+    });
     close_shell_menu(state, |agent| MachineId::of(agent) == machine);
     state
         .ui
@@ -771,6 +997,7 @@ pub fn connected(state: &mut AppState, machine: MachineId) {
     state.ui.popover.take_if(|popover| {
         matches!(popover, Popover::TerminalTabMenu { agent, .. } if MachineId::of(*agent) == machine)
     });
+    machine_terminals::connected(state, machine);
 }
 
 /// A tab's "×": ends its shell.
@@ -781,12 +1008,15 @@ pub fn close(state: &mut AppState, agent: AgentId, terminal: TerminalId) -> Vec<
     terminals.remove(terminal);
     let last = terminals.tabs.is_empty();
     forget_terminal(state, agent, terminal);
+    if machine_terminals::elsewhere(agent, terminal) {
+        machine_terminals::forget(state, terminal);
+    }
     // The last tab closed: the terminals hide with it, rather than opening another.
     if last {
         hide(state, agent);
     }
     vec![outgoing(
-        Request::TerminalClose(TerminalParams { agent, terminal }),
+        Request::TerminalClose(machine_terminals::params(agent, terminal)),
         Purpose::Action,
     )]
 }
@@ -810,7 +1040,7 @@ pub fn start_rename(state: &mut AppState, agent: AgentId, terminal: TerminalId) 
         terminals_mut(state, agent).is_some_and(|terminals| terminals.tab(terminal).is_some());
     if exists {
         state.ui.popover = None;
-        state.ui.terminal_rename = Some(TerminalParams { agent, terminal });
+        state.ui.terminal_rename = Some(DockedTerminal { agent, terminal });
     }
 }
 
@@ -823,7 +1053,7 @@ pub fn finish_rename(
     opened_with: &str,
     typed: &str,
 ) -> Vec<Outgoing> {
-    if state.ui.terminal_rename != Some(TerminalParams { agent, terminal }) {
+    if state.ui.terminal_rename != Some(DockedTerminal { agent, terminal }) {
         return Vec::new();
     }
     state.ui.terminal_rename = None;
@@ -838,7 +1068,7 @@ pub fn finish_rename(
     }
     vec![outgoing(
         Request::TerminalRename(TerminalRenameParams {
-            agent,
+            agent: machine_terminals::params(agent, terminal).agent,
             terminal,
             name,
         }),
@@ -861,7 +1091,7 @@ pub fn set_title(state: &mut AppState, agent: AgentId, terminal: TerminalId, tit
 pub fn input(agent: AgentId, terminal: TerminalId, data: String) -> Outgoing {
     outgoing(
         Request::TerminalInput(TerminalInputParams {
-            agent,
+            agent: machine_terminals::params(agent, terminal).agent,
             terminal,
             data,
         }),
@@ -872,7 +1102,7 @@ pub fn input(agent: AgentId, terminal: TerminalId, data: String) -> Outgoing {
 pub fn resize(agent: AgentId, terminal: TerminalId, size: TerminalSize) -> Outgoing {
     outgoing(
         Request::TerminalResize(TerminalResizeParams {
-            agent,
+            agent: machine_terminals::params(agent, terminal).agent,
             terminal,
             size,
         }),
@@ -883,7 +1113,7 @@ pub fn resize(agent: AgentId, terminal: TerminalId, size: TerminalSize) -> Outgo
 /// The page shows a terminal it has no output of yet.
 pub fn attach(agent: AgentId, terminal: TerminalId) -> Outgoing {
     outgoing(
-        Request::TerminalAttach(TerminalParams { agent, terminal }),
+        Request::TerminalAttach(machine_terminals::params(agent, terminal)),
         Purpose::TerminalScreen { agent, terminal },
     )
 }
@@ -1014,7 +1244,7 @@ mod tests {
     fn updates_from_other_clients_add_mark_and_remove_tabs() {
         let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
         let update = |terminal, change| TerminalUpdate {
-            agent: agent(),
+            agent: Some(agent()),
             terminal: TerminalId::new(terminal),
             change,
         };
@@ -1140,6 +1370,7 @@ mod tests {
         let picked = pick_shell(
             &mut state,
             agent(),
+            MachineId::of(agent()),
             PathBuf::from("/usr/bin/bash"),
             Dock::Bottom,
         );
@@ -1268,11 +1499,11 @@ mod tests {
         assert_eq!(
             live(&state),
             [
-                TerminalParams {
+                DockedTerminal {
                     agent: agent(),
                     terminal: TerminalId::new(3),
                 },
-                TerminalParams {
+                DockedTerminal {
                     agent: AgentId::new(2),
                     terminal: TerminalId::new(4),
                 },
@@ -1367,7 +1598,7 @@ mod tests {
         apply_update(
             &mut state,
             TerminalUpdate {
-                agent: agent(),
+                agent: Some(agent()),
                 terminal: TerminalId::new(3),
                 change: TerminalChange::Opened {
                     title: "fish".to_owned(),
@@ -1388,7 +1619,7 @@ mod tests {
         apply_update(
             &mut state,
             TerminalUpdate {
-                agent: agent(),
+                agent: Some(agent()),
                 terminal: TerminalId::new(2),
                 change: TerminalChange::Opened {
                     title: "pwsh".to_owned(),
@@ -1908,7 +2139,7 @@ mod tests {
 
     fn renamed(terminal: u32, name: Option<&str>) -> Request {
         Request::TerminalRename(TerminalRenameParams {
-            agent: agent(),
+            agent: Some(agent()),
             terminal: TerminalId::new(terminal),
             name: name.map(str::to_owned),
         })
@@ -1919,7 +2150,7 @@ mod tests {
         let mut state = named_and_shared();
         let listed_named = terminal_tab(&state, 5);
         let update = |change| TerminalUpdate {
-            agent: agent(),
+            agent: Some(agent()),
             terminal: TerminalId::new(6),
             change,
         };
@@ -1956,7 +2187,7 @@ mod tests {
 
         assert_eq!(
             editing,
-            Some(TerminalParams {
+            Some(DockedTerminal {
                 agent: agent(),
                 terminal: TerminalId::new(6),
             })
@@ -2000,7 +2231,7 @@ mod tests {
         apply_update(
             &mut state,
             TerminalUpdate {
-                agent: agent(),
+                agent: Some(agent()),
                 terminal: TerminalId::new(5),
                 change: TerminalChange::Renamed { name: None },
             },
@@ -2056,7 +2287,7 @@ mod tests {
         apply_update(
             &mut state,
             TerminalUpdate {
-                agent: agent(),
+                agent: Some(agent()),
                 terminal: TerminalId::new(6),
                 change: TerminalChange::Closed,
             },

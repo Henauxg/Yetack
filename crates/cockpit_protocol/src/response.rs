@@ -11,7 +11,7 @@ use crate::details::{AgentDetails, ContextUsage, McpServer, SlashCommand};
 use crate::git::{GitBlame, GitCommitFile, GitFile, GitStatus, LogEntry};
 use crate::ids::{AccountId, AgentId, ClaudeSessionId, Seq};
 use crate::machine_load::MachineLoad;
-use crate::terminal::{ShellChoice, TerminalId, TerminalInfo, TerminalSizeAt};
+use crate::terminal::{MachineTerminalInfo, ShellChoice, TerminalId, TerminalInfo, TerminalSizeAt};
 use crate::time::Timestamp;
 use crate::transcript::{FileEdit, Image, TranscriptItem};
 
@@ -100,6 +100,15 @@ pub enum ResponseBody {
         /// predates the field.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         sizes: Vec<TerminalSizeAt>,
+    },
+    /// For `machine.terminals`: the machine's terminals, oldest first, and the shells a terminal
+    /// can run, the default one among them.
+    MachineTerminals {
+        terminals: Vec<MachineTerminalInfo>,
+        shells: Vec<ShellChoice>,
+        /// The folder a terminal opened without one starts in. `None` when the daemon's user has
+        /// none.
+        home: Option<PathBuf>,
     },
     /// For `terminal.list_shared`, oldest first.
     SharedTerminals {

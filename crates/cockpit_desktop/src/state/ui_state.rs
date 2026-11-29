@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use cockpit_protocol::{
     AccountId, AgentId, AgentSummary, ClaudeSessionId, CommitHash, DirListing, Effort, Image,
-    ItemId, PermissionMode, TerminalId, TerminalParams,
+    ItemId, PermissionMode, TerminalId,
 };
 use serde::{Deserialize, Serialize};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -22,7 +22,7 @@ use super::mcp_reconnect::Reconnects;
 use super::mcp_sign_in::SignIns;
 use super::projects::{ProjectKey, RuleKind};
 use super::terminal_menu::MenuSpot;
-use super::terminals::Screen;
+use super::terminals::{DockedTerminal, Screen};
 use super::transcript::{KEPT_ITEMS_AWAY, KEPT_ITEMS_SCROLLED_UP};
 use crate::keymap::{Chord, Command, Refusal};
 use crate::machine::MachineId;
@@ -197,6 +197,8 @@ pub enum Dialog {
     ImageView(ImageView),
     /// Forks or moves an agent's conversation to another working folder, from its row's menu.
     WorkingFolder(WorkingFolderForm),
+    /// The folder a terminal of another machine starts in, from the shell menu's "Change…".
+    TerminalFolder(TerminalFolderForm),
     /// The app's settings, from the gear in the sidebar's foot.
     Settings(SettingsView),
 }
@@ -266,6 +268,21 @@ pub struct WorkingFolderForm {
     pub folders: Option<FolderList>,
     /// The request is on its way.
     pub sending: bool,
+    /// Why the last try failed, shown in the dialog.
+    pub error: Option<String>,
+}
+
+/// The terminal folder dialog. Its field's text is the new agent dialog's draft: one dialog shows
+/// at a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalFolderForm {
+    /// The agent whose dock shows the terminal.
+    pub agent: AgentId,
+    pub dock: Dock,
+    /// The machine the shell runs on, whose folders the field lists.
+    pub machine: MachineId,
+    /// The folders under the field, while it lists some.
+    pub folders: Option<FolderList>,
     /// Why the last try failed, shown in the dialog.
     pub error: Option<String>,
 }
@@ -351,6 +368,7 @@ impl Dialog {
             Self::AgentMap(view) => Some(view.agent),
             Self::ImageView(view) => Some(view.agent),
             Self::WorkingFolder(form) => Some(form.agent),
+            Self::TerminalFolder(form) => Some(form.agent),
             Self::NewAgent(_)
             | Self::Switcher
             | Self::OpenFile(_)
@@ -775,7 +793,7 @@ pub struct UiState {
     /// The kept project whose name the sidebar's header holds in a field.
     pub project_rename: Option<ProjectId>,
     /// The terminal whose tab holds its name in a field.
-    pub terminal_rename: Option<TerminalParams>,
+    pub terminal_rename: Option<DockedTerminal>,
     /// The project picked in the new agent dialog for a started agent whose summary has not
     /// arrived yet.
     pub picked_projects: BTreeMap<AgentId, ProjectKey>,
@@ -1077,6 +1095,10 @@ impl UiState {
                 folders: &mut form.folders,
             }),
             Some(Dialog::WorkingFolder(form)) => Some(FolderField {
+                machine: form.machine,
+                folders: &mut form.folders,
+            }),
+            Some(Dialog::TerminalFolder(form)) => Some(FolderField {
                 machine: form.machine,
                 folders: &mut form.folders,
             }),

@@ -21,17 +21,18 @@ use cockpit_protocol::{
     Account, AccountAddParams, AccountId, AccountParams, AccountPlanUsage, AccountState, AgentId,
     AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState, Approval,
     ApprovalAnswer, ApprovalDecision, BackgroundTaskId, Base64, Catchup, ClaudeSessionId,
-    CommandChanges, CommandKind, CostUsd, CredentialSource, DetailsChange, EditTexts, Effort,
-    EffortSource, EnvironmentCredentials, ErrorCode, Event, EventRecord, FileEdit, HistoryParams,
-    IgnoredSearch, IgnoredSearched, Image, ImageMediaType, ItemBody, McpCallbackParams,
-    McpRemoveParams, McpScope, McpServerParams, McpServerStatus, McpSignIn, McpToggleAction,
-    McpToggleParams, MoveParams, PROTOCOL_VERSION, PendingId, PermissionMode, Plan, PlanAnswer,
-    PlanDecision, PlanUsage, ProcessId, Prompt, PromptDelivery, PromptParams, Question,
-    QuestionAnswer, QueuedPromptParams, ReadFileParams, RenameParams, Request, ResponseBody, Seq,
-    SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams, Settings, SignIn,
-    SignInWait, StartParams, StopProcessParams, StopTaskParams, TerminalInputParams,
-    TerminalOpenParams, TerminalParams, TerminalResizeParams, TerminalSize, TranscriptItem,
-    TurnOutcome, UsageWindow, WaitingPrompt, WaitingState,
+    CommandChanges, CommandKind, CostUsd, CredentialSource, DaemonId, DetailsChange, EditTexts,
+    Effort, EffortSource, EnvironmentCredentials, ErrorCode, Event, EventRecord, FileEdit,
+    HistoryParams, IgnoredSearch, IgnoredSearched, Image, ImageMediaType, ItemBody,
+    MachineTerminalOpenParams, McpCallbackParams, McpRemoveParams, McpScope, McpServerParams,
+    McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, MoveParams, PROTOCOL_VERSION,
+    PendingId, PermissionMode, Plan, PlanAnswer, PlanDecision, PlanUsage, ProcessId, Prompt,
+    PromptDelivery, PromptParams, Question, QuestionAnswer, QueuedPromptParams, ReadFileParams,
+    RenameParams, Request, ResponseBody, Seq, SessionResumeParams, SetEffortParams, SetModeParams,
+    SetModelParams, Settings, SignIn, SignInWait, StartParams, StopProcessParams, StopTaskParams,
+    TerminalId, TerminalInputParams, TerminalOpenParams, TerminalOwner, TerminalParams,
+    TerminalResizeParams, TerminalSize, TranscriptItem, TurnOutcome, UsageWindow, WaitingPrompt,
+    WaitingState,
 };
 use rustix::process::{Pid, Signal};
 use serde_json::{Value, json};
@@ -1933,6 +1934,7 @@ async fn claude_keeps_the_users_umask_and_the_state_stays_private() {
     files.sort();
     let expected = [
         "agents.json",
+        "daemon-id",
         "details/1.json",
         "events/1.jsonl",
         "events/daemon.jsonl",
@@ -3009,14 +3011,17 @@ async fn a_terminal_runs_a_shell_in_the_agents_folder() {
     let ResponseBody::TerminalOpened { terminal } = opened else {
         panic!("expected a terminal, got {opened:?}");
     };
-    let params = TerminalParams { agent, terminal };
+    let params = TerminalParams {
+        agent: Some(agent),
+        terminal,
+    };
     let wide = TerminalSize {
         cols: 120,
         rows: 40,
     };
     client
         .ok(Request::TerminalResize(TerminalResizeParams {
-            agent,
+            agent: Some(agent),
             terminal,
             size: wide,
         }))
@@ -3024,7 +3029,7 @@ async fn a_terminal_runs_a_shell_in_the_agents_folder() {
 
     client
         .ok(Request::TerminalInput(TerminalInputParams {
-            agent,
+            agent: Some(agent),
             terminal,
             data: "pwd; echo marker-$((40 + 2))\n".to_owned(),
         }))
@@ -3066,6 +3071,85 @@ async fn a_terminal_runs_a_shell_in_the_agents_folder() {
         listed,
         ResponseBody::Terminals { ref terminals, .. } if terminals.len() == 1
     ));
+    client.ok(Request::TerminalClose(params)).await;
+    assert_eq!(
+        client.error_code(Request::TerminalAttach(params)).await,
+        ErrorCode::NotFound
+    );
+}
+
+/// A terminal of the machine named without a folder runs its shell in the home folder, outlives
+/// the daemon's agents, and goes when closed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_machine_terminal_runs_a_shell_in_the_home_folder() {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+
+    let setup = Setup::new_with(None, DefaultFolder::Home, vec![("YETACK_SHELL", "/bin/sh")]);
+    let home = setup.temp.path().join("home").canonicalize().unwrap();
+    let mut client = setup.connect().await;
+    let agent = client.start(&setup.work(), "hello").await;
+    let owner = TerminalOwner {
+        daemon: DaemonId::new("a1b2c3d4e5f60718293a4b5c6d7e8f90".to_owned()),
+        agent: AgentId::new(7),
+    };
+    let opened = client
+        .ok(Request::MachineTerminalOpen(MachineTerminalOpenParams {
+            owner: owner.clone(),
+            folder: None,
+            size: TerminalSize { cols: 80, rows: 24 },
+            shell: None,
+        }))
+        .await;
+    let ResponseBody::TerminalOpened { terminal } = opened else {
+        panic!("expected a terminal, got {opened:?}");
+    };
+    let params = TerminalParams {
+        agent: None,
+        terminal,
+    };
+
+    client
+        .ok(Request::TerminalInput(TerminalInputParams {
+            agent: None,
+            terminal,
+            data: "pwd; echo marker-$((40 + 2))\n".to_owned(),
+        }))
+        .await;
+    let deadline = Instant::now() + WAIT;
+    let screen = loop {
+        let ResponseBody::TerminalScreen { data, .. } =
+            client.ok(Request::TerminalAttach(params)).await
+        else {
+            panic!("expected a screen");
+        };
+        let text = String::from_utf8_lossy(&STANDARD.decode(data).unwrap()).into_owned();
+        if text.contains("marker-42") || Instant::now() > deadline {
+            break text;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    client.ok(Request::AgentClose(AgentParams { agent })).await;
+    let listed = client.ok(Request::MachineTerminals).await;
+
+    assert!(screen.contains("marker-42"), "{screen:?}");
+    assert!(screen.contains(&home.display().to_string()), "{screen:?}");
+    let ResponseBody::MachineTerminals {
+        terminals,
+        home: listed_home,
+        ..
+    } = listed
+    else {
+        panic!("expected the machine's terminals, got {listed:?}");
+    };
+    let listed: Vec<(TerminalId, PathBuf, TerminalOwner)> = terminals
+        .into_iter()
+        .map(|listed| (listed.info.terminal, listed.folder, listed.owner))
+        .collect();
+    let home_folder = setup.temp.path().join("home");
+    assert_eq!(listed, [(terminal, home_folder.clone(), owner)]);
+    assert_eq!(listed_home, Some(home_folder));
     client.ok(Request::TerminalClose(params)).await;
     assert_eq!(
         client.error_code(Request::TerminalAttach(params)).await,

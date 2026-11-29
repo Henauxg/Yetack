@@ -32,6 +32,7 @@ mod session;
 mod settings;
 mod stored_bool;
 mod terminal;
+mod terminal_ids;
 mod time;
 mod transcript;
 mod usage;
@@ -90,10 +91,11 @@ pub use session::{
 pub use settings::Settings;
 pub use stored_bool::{FromStoredBool, enum_or_stored_bool};
 pub use terminal::{
-    MAX_TEXT_LINES, SHARE_LABEL, ShellChoice, TERMINAL_WORD, TerminalChange, TerminalExit,
-    TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalParams,
-    TerminalReadParams, TerminalRenameParams, TerminalResizeParams, TerminalShareParams,
-    TerminalSize, TerminalSizeAt, TerminalUpdate,
+    DaemonId, MAX_TEXT_LINES, MachineTerminalInfo, MachineTerminalOpenParams, SHARE_LABEL,
+    ShellChoice, TERMINAL_WORD, TerminalChange, TerminalExit, TerminalId, TerminalInfo,
+    TerminalInputParams, TerminalOpenParams, TerminalOwner, TerminalParams, TerminalReadParams,
+    TerminalRenameParams, TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt,
+    TerminalUpdate,
 };
 pub use time::Timestamp;
 pub use transcript::{

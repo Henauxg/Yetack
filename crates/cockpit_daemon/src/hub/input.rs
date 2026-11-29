@@ -5,16 +5,16 @@ use std::time::Instant;
 #[cfg(unix)]
 use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
-    AccountId, AccountState, AgentId, CostUsd, ErrorBody, Frame, PermissionMode, Repository,
-    Request, ResponseResult, Seq, ShellChoice, SignIn, SlashCommand, Snapshot, TerminalId,
-    Timestamp,
+    AccountId, AccountState, AgentId, CostUsd, DaemonId, ErrorBody, Frame, PermissionMode,
+    Repository, Request, ResponseResult, Seq, ShellChoice, SignIn, SlashCommand, Snapshot,
+    TerminalId, Timestamp,
 };
 use tokio::sync::{mpsc, oneshot};
 
 use crate::blocking::BlockingError;
 use crate::hub::folders::ForkOf;
 use crate::hub::start::{FolderRequest, Start};
-use crate::hub::terminals::SpawnedShell;
+use crate::hub::terminals::{SpawnedShell, TerminalKind};
 use crate::process::{ProcessEvent, Spawned};
 use crate::sessions::FoundSession;
 use crate::store::DetailsFrame;
@@ -97,15 +97,16 @@ pub(crate) enum HubInput {
         generation: u32,
         cost: CostUsd,
     },
-    /// A task found the shells a terminal can run, for `agent.terminals`.
+    /// A task found the shells a terminal can run, for `agent.terminals`, or for
+    /// `machine.terminals` when `agent` is `None`.
     ShellsFound {
-        agent: AgentId,
+        agent: Option<AgentId>,
         shells: Vec<ShellChoice>,
         reply: Reply,
     },
-    /// A task started a terminal's shell in its agent's folder, or could not.
+    /// A task started a terminal's shell in its folder, or could not.
     TerminalSpawned {
-        agent: AgentId,
+        kind: TerminalKind,
         terminal: TerminalId,
         spawned: Result<SpawnedShell, ErrorBody>,
         reply: Reply,
@@ -146,6 +147,7 @@ pub(crate) struct AccountLogin {
 /// A client's place among the hub's clients.
 pub(crate) struct Registration {
     pub(crate) joined: Joined,
+    pub(crate) daemon_id: DaemonId,
     /// Whether each agent's `claude` gets the daemon's MCP server, as the welcome says.
     pub(crate) agent_tools: bool,
     /// Live events, each after the last one the catch-up covers. The hub drops a client whose
@@ -157,6 +159,7 @@ pub(crate) struct Registration {
 #[cfg(unix)]
 pub(crate) struct AgentSession {
     pub(crate) agent: AgentId,
+    pub(crate) daemon_id: DaemonId,
     /// Whether each agent's `claude` gets the daemon's MCP server, as the welcome says.
     pub(crate) agent_tools: bool,
 }

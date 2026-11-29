@@ -6,8 +6,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use claude_protocol::InputLine;
 use cockpit_protocol::{
-    AccountId, AccountPlanUsage, AgentDetails, AgentId, Event, EventRecord, Frame, PlanUsage,
-    Prompt, PromptId, Seq, ServerMessage, SignIn, Snapshot, Timestamp,
+    AccountId, AccountPlanUsage, AgentDetails, AgentId, DaemonId, Event, EventRecord, Frame,
+    PlanUsage, Prompt, PromptId, Seq, ServerMessage, SignIn, Snapshot, Timestamp,
 };
 #[cfg(test)]
 use cockpit_protocol::{ErrorBody, Request, ResponseBody, ResponseResult};
@@ -26,7 +26,7 @@ use crate::hub::input::AgentSession;
 use crate::hub::input::{ControlPurpose, HubInput, Joined, Registration};
 use crate::hub::restore::Restored;
 use crate::hub::start::StartingAgent;
-use crate::hub::terminals::Terminals;
+use crate::hub::terminals::{self, Terminals};
 use crate::machine_load::LoadSampler;
 use crate::process::ProcessHandle;
 use crate::store::{
@@ -51,6 +51,8 @@ const DETAILS_SPACING: Duration = Duration::from_millis(200);
 /// Owns every agent and the daemon's state. Only its task touches them.
 pub(crate) struct Hub {
     pub(super) state: StateDir,
+    /// The id the welcome gives each client.
+    pub(super) daemon_id: DaemonId,
     pub(super) config: DaemonConfig,
     /// The daemon's MCP server each agent's `claude` gets. `None` when the daemon's caller gave
     /// none.
@@ -73,6 +75,8 @@ pub(crate) struct Hub {
     /// A periodic check of the accounts' folders runs.
     pub(super) checking_sign_ins: bool,
     pub(super) terminals: Terminals,
+    /// Where a terminal of the machine starts when the client names no folder.
+    pub(super) home: Option<PathBuf>,
     /// What the agents closed a moment ago were given, for an undo that resumes their session.
     pub(super) closed_choices: ClosedChoices,
     /// The agents' folders whose repository a task reads: one task per folder, however many
@@ -238,6 +242,7 @@ impl Hub {
         let closed_choices = ClosedChoices::load(state.closed_sessions_file());
         Self {
             state,
+            daemon_id: restored.daemon_id,
             config,
             agent_tools,
             agents,
@@ -253,6 +258,7 @@ impl Hub {
             sign_ins: BTreeMap::new(),
             checking_sign_ins: false,
             terminals: Terminals::default(),
+            home: terminals::home_folder(),
             closed_choices,
             repository_reads: BTreeSet::new(),
             new_agents: BTreeMap::new(),
@@ -307,6 +313,7 @@ impl Hub {
                 // The connection may have closed meanwhile.
                 let session = self.agent_of_process(process).map(|agent| AgentSession {
                     agent,
+                    daemon_id: self.daemon_id.clone(),
                     agent_tools: self.agent_tools.is_some(),
                 });
                 let _ = reply.send(session);
@@ -355,11 +362,11 @@ impl Hub {
                 reply,
             } => self.shells_found(agent, shells, reply),
             HubInput::TerminalSpawned {
-                agent,
+                kind,
                 terminal,
                 spawned,
                 reply,
-            } => self.terminal_spawned(agent, terminal, spawned, reply),
+            } => self.terminal_spawned(kind, terminal, spawned, reply),
             HubInput::TerminalOutput { terminal, data } => self.terminal_output(terminal, &data),
             HubInput::TerminalExited { terminal, code } => self.terminal_exited(terminal, code),
         }
@@ -384,6 +391,7 @@ impl Hub {
         self.clients.push(sender);
         Registration {
             joined,
+            daemon_id: self.daemon_id.clone(),
             frames,
             agent_tools: self.agent_tools.is_some(),
         }

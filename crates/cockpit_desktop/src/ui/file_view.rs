@@ -272,6 +272,7 @@ pub fn DockTabRow(agent: AgentId, dock: Dock) -> Element {
                             agent: tab.agent,
                             terminal: tab.terminal,
                             title: tab.title,
+                            machine: tab.machine,
                             exited: tab.exited,
                             selected: tab.selected,
                             pinned: tab.pinned,

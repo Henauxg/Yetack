@@ -1,6 +1,10 @@
 //! Terminals: shells the daemon runs on a PTY in an agent's folder, which a client shows and types
 //! into.
 //!
+//! A terminal of the machine belongs to none of the daemon's agents. It runs in a folder the client
+//! names, for an agent of another daemon: its owner, which the daemon keeps and never reads, so
+//! that every client shows it in that agent's dock.
+//!
 //! Their output does not go out as events: events are numbered, logged and replayed, and a shell
 //! can write megabytes a second. A [`TerminalUpdate`] goes to every client as it comes, and a
 //! client that missed some asks `terminal.attach` for the output the daemon keeps.
@@ -48,6 +52,31 @@ impl TerminalId {
     }
 }
 
+/// Tells daemons apart. A daemon makes its id at random once, and keeps it in its state folder.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DaemonId(String);
+
+impl DaemonId {
+    #[must_use]
+    pub fn new(raw: String) -> Self {
+        Self(raw)
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The agent a terminal of the machine is shown for: an agent of another daemon, by that daemon's
+/// ids.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TerminalOwner {
+    pub daemon: DaemonId,
+    pub agent: AgentId,
+}
+
 /// A terminal's size in character cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -73,6 +102,29 @@ pub struct TerminalOpenParams {
     pub shell: Option<PathBuf>,
 }
 
+/// Opens a terminal of the machine, for an agent of another daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineTerminalOpenParams {
+    pub owner: TerminalOwner,
+    /// An absolute path on the daemon's machine. `None` starts in the home folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
+    pub size: TerminalSize,
+    /// The program of one of the shells `machine.terminals` lists. `None` runs the default one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<PathBuf>,
+}
+
+/// A terminal of the machine, as `machine.terminals` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineTerminalInfo {
+    #[serde(flatten)]
+    pub info: TerminalInfo,
+    /// The folder its shell started in.
+    pub folder: PathBuf,
+    pub owner: TerminalOwner,
+}
+
 /// A shell the daemon found on its machine, which a terminal can run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShellChoice {
@@ -84,16 +136,18 @@ pub struct ShellChoice {
     pub default: bool,
 }
 
-/// Names a terminal. `agent` routes the request to the agent's daemon.
+/// Names a terminal: one of `agent`'s, or one of the machine's when `agent` is `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalParams {
-    pub agent: AgentId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentId>,
     pub terminal: TerminalId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalInputParams {
-    pub agent: AgentId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentId>,
     pub terminal: TerminalId,
     /// What the user typed, as the terminal encodes it: text and escape sequences.
     pub data: String,
@@ -101,7 +155,8 @@ pub struct TerminalInputParams {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalResizeParams {
-    pub agent: AgentId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentId>,
     pub terminal: TerminalId,
     pub size: TerminalSize,
 }
@@ -117,7 +172,8 @@ pub struct TerminalShareParams {
 /// Names a terminal's tab, or gives it back the shell's own title.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalRenameParams {
-    pub agent: AgentId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentId>,
     pub terminal: TerminalId,
     /// At most [`MAX_TITLE_CHARS`](crate::MAX_TITLE_CHARS) characters. `None` drops the name.
     pub name: Option<String>,
@@ -156,10 +212,11 @@ pub struct TerminalExit {
     pub code: Option<i32>,
 }
 
-/// What happened in a terminal.
+/// What happened in a terminal: one of `agent`'s, or one of the machine's when `agent` is `None`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalUpdate {
-    pub agent: AgentId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentId>,
     pub terminal: TerminalId,
     pub change: TerminalChange,
 }

@@ -216,6 +216,8 @@ impl Hub {
                 let roots = self.agent_roots();
                 self.load.query(roots, reply);
             }
+            Request::MachineTerminalOpen(params) => self.open_machine_terminal(params, reply),
+            Request::MachineTerminals => self.list_machine_terminals(reply),
             Request::AccountsList => self.accounts_list(reply),
             Request::AccountsAdd(params) => self.accounts_add(params, reply),
             Request::AccountsChange(params) => self.accounts_change(params, reply),

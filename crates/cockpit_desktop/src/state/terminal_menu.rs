@@ -290,7 +290,7 @@ mod tests {
         terminals::apply_update(
             &mut state,
             TerminalUpdate {
-                agent: AgentId::new(1),
+                agent: Some(AgentId::new(1)),
                 terminal: TerminalId::new(2),
                 change: TerminalChange::Closed,
             },

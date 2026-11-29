@@ -1,8 +1,9 @@
-//! The state folder: the lock, `agents.json`, `settings.json`, `closed-sessions.json`, and the event
-//! and raw logs.
+//! The state folder: the lock, the daemon's id, `agents.json`, `settings.json`,
+//! `closed-sessions.json`, and the event and raw logs.
 
 mod agents_file;
 mod atomic_file;
+mod daemon_id;
 mod daemon_settings;
 mod event_log;
 mod raw_log;
@@ -13,6 +14,7 @@ pub(crate) use agents_file::{
     AgentRecord, AgentsFile, BootId, PastFile, RecordedProcess, ResumeAs,
 };
 pub(crate) use atomic_file::{read_json, write_bytes_unsynced};
+pub(crate) use daemon_id::load_or_make_daemon_id;
 pub(crate) use daemon_settings::DaemonSettings;
 pub(crate) use event_log::{
     DetailsFrame, EventLogs, LatestDetails, LogName, ReplayRead, details_path, for_each_event,

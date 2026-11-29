@@ -481,7 +481,8 @@ pub fn toggle(state: &mut AppState) {
             Dialog::NewAgent(_)
             | Dialog::AddAccount(_)
             | Dialog::Machines(_)
-            | Dialog::WorkingFolder(_),
+            | Dialog::WorkingFolder(_)
+            | Dialog::TerminalFolder(_),
         ) => return,
         Some(
             Dialog::Switcher

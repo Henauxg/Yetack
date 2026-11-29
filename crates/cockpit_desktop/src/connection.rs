@@ -42,6 +42,7 @@ use crate::state::update_plan::{
 use crate::state::{
     self, AgentEntry, AppState, ConnectionState, Dialog, Drafts, MachineState, Outgoing, Purpose,
     TitlePlace, Utf16Offset, actions, file_reread, new_agent_palette, notification_levels,
+    terminals,
 };
 use crate::terminal_feed::{self, FeedSender, Output};
 use crate::update_script::APP_VERSION;
@@ -1585,7 +1586,13 @@ async fn serve(
                     change: TerminalChange::Output { offset, data },
                 }) = update
                 {
-                    task.feed.send(Output { agent, terminal, offset, data });
+                    // A terminal of the machine shows in its owner's docks, or nowhere yet: the
+                    // page asks for its kept output once it shows it.
+                    let agent =
+                        agent.or_else(|| terminals::docked_in(&state.peek(), terminal));
+                    if let Some(agent) = agent {
+                        task.feed.send(Output { agent, terminal, offset, data });
+                    }
                     continue;
                 }
                 match &update {

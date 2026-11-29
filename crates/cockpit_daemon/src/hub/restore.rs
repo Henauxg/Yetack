@@ -1,12 +1,12 @@
-//! The state a restarted daemon reads back: `agents.json`, `settings.json`, the event logs and the
-//! agents' latest details.
+//! The state a restarted daemon reads back: its id, `agents.json`, `settings.json`, the event logs
+//! and the agents' latest details.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use cockpit_protocol::{
-    AccountId, AgentDetails, AgentId, AgentSummary, Event, ItemId, PlanUsage, Seq, SessionUse,
-    SlashCommand, TranscriptItem,
+    AccountId, AgentDetails, AgentId, AgentSummary, DaemonId, Event, ItemId, PlanUsage, Seq,
+    SessionUse, SlashCommand, TranscriptItem,
 };
 
 use crate::hub::agents::initial_summary;
@@ -14,11 +14,13 @@ use crate::hub::errors;
 use crate::sessions;
 use crate::store::{
     AgentRecord, AgentsFile, DaemonSettings, EventLogs, LatestDetails, LogName, StateDir,
-    StoreError, details_path, for_each_event, move_details_out, read_latest_details,
+    StoreError, details_path, for_each_event, load_or_make_daemon_id, move_details_out,
+    read_latest_details,
 };
 use crate::transcript::AgentView;
 
 pub(crate) struct Restored {
+    pub(crate) daemon_id: DaemonId,
     pub(crate) agents: Vec<(AgentRecord, AgentView)>,
     pub(crate) next_agent: AgentId,
     pub(crate) replay_floor: Option<Seq>,
@@ -116,6 +118,7 @@ pub(crate) fn restore(state: &StateDir, default_folder: &Path) -> Result<Restore
         })
         .collect();
     Ok(Restored {
+        daemon_id: load_or_make_daemon_id(&state.daemon_id_file()),
         agents,
         next_agent: file.next_agent,
         replay_floor: file.replay_floor,

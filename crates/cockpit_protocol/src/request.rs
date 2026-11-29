@@ -19,8 +19,8 @@ use crate::ids::{
 };
 use crate::settings::Settings;
 use crate::terminal::{
-    TerminalInputParams, TerminalOpenParams, TerminalParams, TerminalReadParams,
-    TerminalRenameParams, TerminalResizeParams, TerminalShareParams,
+    MachineTerminalOpenParams, TerminalInputParams, TerminalOpenParams, TerminalParams,
+    TerminalReadParams, TerminalRenameParams, TerminalResizeParams, TerminalShareParams,
 };
 use crate::transcript::{ApprovalAnswer, Image, PlanAnswer, QuestionAnswer};
 
@@ -164,6 +164,12 @@ pub enum Request {
     /// The machine's load now and over the last five minutes. Answered by `MachineLoad`, or by
     /// `Unsupported` on a machine without `/proc`. The daemon samples only while clients ask.
     MachineLoad,
+    /// Starts a shell on a PTY in a folder of the machine, for an agent of another daemon.
+    /// Answered by `TerminalOpened`.
+    MachineTerminalOpen(MachineTerminalOpenParams),
+    /// The machine's terminals, and the shells a terminal can run. Answered by
+    /// `MachineTerminals`.
+    MachineTerminals,
     /// Every account, with whether it is signed in. Answered by `Accounts`.
     AccountsList,
     /// Adds an account, which the user then signs in to with its sign-in command. Answered by
@@ -292,6 +298,10 @@ pub enum Method {
     FoldersList,
     #[strum(serialize = "machine.load")]
     MachineLoad,
+    #[strum(serialize = "machine.terminal_open")]
+    MachineTerminalOpen,
+    #[strum(serialize = "machine.terminals")]
+    MachineTerminals,
     #[strum(serialize = "accounts.list")]
     AccountsList,
     #[strum(serialize = "accounts.add")]
@@ -704,6 +714,8 @@ impl Request {
             Self::SessionsResume(_) => Method::SessionsResume,
             Self::FoldersList(_) => Method::FoldersList,
             Self::MachineLoad => Method::MachineLoad,
+            Self::MachineTerminalOpen(_) => Method::MachineTerminalOpen,
+            Self::MachineTerminals => Method::MachineTerminals,
             Self::AccountsList => Method::AccountsList,
             Self::AccountsAdd(_) => Method::AccountsAdd,
             Self::AccountsChange(_) => Method::AccountsChange,
@@ -780,13 +792,17 @@ impl Serialize for Request {
             Self::TerminalReadText(params) => tagged(method, params, serializer),
             Self::McpRemove(params) => tagged(method, params, serializer),
             Self::SettingsSet(params) => tagged(method, params, serializer),
-            Self::SessionsList | Self::MachineLoad | Self::AccountsList => Tagged::<()> {
+            Self::SessionsList
+            | Self::MachineLoad
+            | Self::MachineTerminals
+            | Self::AccountsList => Tagged::<()> {
                 method,
                 params: None,
             }
             .serialize(serializer),
             Self::SessionsResume(params) => tagged(method, params, serializer),
             Self::FoldersList(params) => tagged(method, params, serializer),
+            Self::MachineTerminalOpen(params) => tagged(method, params, serializer),
             Self::AccountsAdd(params) => tagged(method, params, serializer),
             Self::AccountsChange(params) => tagged(method, params, serializer),
             Self::AccountsRemove(params) => tagged(method, params, serializer),
@@ -862,6 +878,8 @@ impl<'de> Deserialize<'de> for Request {
             Method::SessionsResume => Self::SessionsResume(params(raw)?),
             Method::FoldersList => Self::FoldersList(params(raw)?),
             Method::MachineLoad => Self::MachineLoad,
+            Method::MachineTerminalOpen => Self::MachineTerminalOpen(params(raw)?),
+            Method::MachineTerminals => Self::MachineTerminals,
             Method::AccountsList => Self::AccountsList,
             Method::AccountsAdd => Self::AccountsAdd(params(raw)?),
             Method::AccountsChange => Self::AccountsChange(params(raw)?),

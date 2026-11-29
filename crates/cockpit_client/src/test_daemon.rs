@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use cockpit_protocol::{
-    BuildCommit, Catchup, ClientMessage, Event, EventRecord, Frame, FrameReader, PROTOCOL_VERSION,
-    PlanUsage, ReleaseVersion, Request, RequestId, ResponseBody, ResponseResult, Seq,
-    ServerMessage, Settings, Snapshot,
+    BuildCommit, Catchup, ClientMessage, DaemonId, Event, EventRecord, Frame, FrameReader,
+    PROTOCOL_VERSION, PlanUsage, ReleaseVersion, Request, RequestId, ResponseBody, ResponseResult,
+    Seq, ServerMessage, Settings, Snapshot,
 };
 use tempfile::TempDir;
 use tokio::io::BufReader;
@@ -46,6 +46,10 @@ pub(crate) fn daemon_version() -> ReleaseVersion {
 
 pub(crate) fn daemon_commit() -> BuildCommit {
     BuildCommit::new("3f9c2e1a7b4d5c6e8f9a0b1c2d3e4f5a6b7c8d9e".to_owned())
+}
+
+pub(crate) fn daemon_id() -> DaemonId {
+    DaemonId::new("5b1e0c9a2f7d4e3a8c6b1d0e9f2a4c7b".to_owned())
 }
 
 pub(crate) fn snapshot(last_seq: Option<u64>) -> Snapshot {
@@ -103,6 +107,7 @@ impl TestDaemon {
             replayed_through: None,
             agent_tools: false,
             agent_session: None,
+            daemon_id: daemon_id(),
         })
         .await;
         (peer, last_seq)

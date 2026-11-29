@@ -8404,6 +8404,23 @@ html.splitting * {
   color: var(--teal);
 }
 
+/* The machine of a terminal that runs on another machine than its agent's, as the sidebar's rows
+   show a machine. */
+.tab-machine {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  padding: 0 4px 0 3px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  color: var(--dim);
+  font-family: var(--sans);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
 .terminal-tab .terminal-exited {
   color: var(--red);
   font-size: 11px;
@@ -9073,6 +9090,185 @@ html.splitting * {
   text-overflow: ellipsis;
   font-size: 11px;
   color: var(--faint);
+}
+
+/* The shell menu with a column of machines: the machines and their find field on the left, the
+   chosen machine's folder and shells on the right. */
+.popover.row-menu.shell-menu.machine-menu {
+  left: max(8px, min(var(--menu-x), calc(100vw - 588px)));
+  display: flex;
+  flex-direction: row;
+  width: 580px;
+  max-width: calc(100vw - 16px);
+  overflow: hidden;
+}
+
+.machine-menu-side {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: 190px;
+  min-height: 0;
+  padding-right: 4px;
+  border-right: 1px solid var(--line-divider);
+}
+
+.machine-find {
+  flex: none;
+  height: 28px;
+  margin: 2px 2px 6px;
+  padding: 0 8px;
+  border: 1px solid var(--line-control);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12.5px;
+  outline: none;
+  transition:
+    border-color var(--motion-hover) var(--ease),
+    box-shadow var(--motion-hover) var(--ease);
+}
+
+.machine-find:focus {
+  border-color: rgba(45, 212, 191, 0.55);
+  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.12);
+}
+
+.machine-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+}
+
+.machine-menu-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 12.5px;
+  text-align: left;
+  transition:
+    background-color var(--motion-hover) var(--ease),
+    color var(--motion-hover) var(--ease);
+}
+
+.machine-menu-row > svg {
+  flex: none;
+  color: var(--dim);
+}
+
+.machine-menu-row:hover {
+  background: var(--selected);
+}
+
+.machine-menu-row:active {
+  background: var(--pressed);
+}
+
+.machine-menu-row.chosen {
+  background: rgba(45, 212, 191, 0.12);
+  color: var(--text-bright);
+}
+
+.machine-menu-row.down {
+  color: var(--faint);
+}
+
+.machine-menu-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.machine-menu-tag {
+  flex: none;
+  color: var(--dim);
+  font-size: 11px;
+}
+
+.machine-menu-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  padding-left: 4px;
+  overflow-y: auto;
+}
+
+/* Every machine's pane, in one cell: the tallest sets the menu's height. */
+.machine-pane {
+  grid-area: 1 / 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  visibility: hidden;
+}
+
+.machine-pane.chosen {
+  visibility: visible;
+}
+
+.machine-menu-note {
+  padding: 6px 8px;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+/* The folder a terminal of the chosen machine starts in, and why there. */
+.mm-folder {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 1px 8px 4px 9px;
+  color: var(--dim);
+  font-size: 11.5px;
+}
+
+.mm-folder > svg {
+  flex: none;
+}
+
+.mm-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-soft);
+  font-size: 11.5px;
+}
+
+.mm-why {
+  flex: none;
+  white-space: nowrap;
+}
+
+.mm-change {
+  margin: 0 0 0 auto;
+}
+
+/* A terminal of the chosen machine that no dock shows, with its Close. */
+.machine-menu-unplaced {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 4px 8px;
+}
+
+.machine-menu-unplaced-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  font-size: 12.5px;
 }
 
 .terminal-screen {

@@ -15,11 +15,11 @@ use crate::ids::{AgentId, RequestId, Seq};
 use crate::request::Request;
 use crate::response::ResponseResult;
 use crate::settings::Settings;
-use crate::terminal::TerminalUpdate;
+use crate::terminal::{DaemonId, TerminalUpdate};
 use crate::usage::{AccountPlanUsage, PlanUsage};
 
 /// Changes whenever a message changes shape. Client and daemon speak only the same version.
-pub const PROTOCOL_VERSION: u16 = 16;
+pub const PROTOCOL_VERSION: u16 = 17;
 
 /// How many characters of a commit id git shows in its short form.
 const SHORT_COMMIT_CHARS: usize = 7;
@@ -117,6 +117,8 @@ pub enum ServerMessage {
         /// leaves it out.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_session: Option<AgentId>,
+        /// The daemon's id. The owner of a terminal on another machine names its daemon by it.
+        daemon_id: DaemonId,
     },
     /// The daemon closes the connection after it. Its shape stays the same in every protocol, so
     /// that a client of another protocol reads it.

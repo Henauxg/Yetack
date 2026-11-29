@@ -28,6 +28,7 @@ pub mod git;
 pub mod grouping;
 pub mod machine_load;
 pub mod machine_status;
+pub mod machine_terminals;
 pub mod machines;
 pub mod mcp_reconnect;
 pub mod mcp_sign_in;
@@ -51,6 +52,7 @@ mod shortcuts;
 pub mod sidebar_keys;
 pub mod subagent_menu;
 pub mod tab_menu;
+pub mod terminal_folder;
 pub mod terminal_menu;
 pub mod terminal_tab_menu;
 pub mod terminals;
@@ -80,8 +82,8 @@ pub use ui_state::{
     Block, BranchCard, ChatReveal, Dialog, FileSearch, FolderAction, FolderList, FormMenu,
     ImageView, MachineEdit, MachineMenu, MachinesView, McpTab, McpView, MenuSide, NewAgentForm,
     NewAgentTab, NoteKind, OpenFileView, PaletteOrigin, Popover, RefusedChord, RevealPlace,
-    SettingsTab, SettingsView, TabMenuOrigin, TitleEdit, TitlePlace, ToolFilter, Travel, ViewMode,
-    WorkingFolderForm, is_markdown,
+    SettingsTab, SettingsView, TabMenuOrigin, TerminalFolderForm, TitleEdit, TitlePlace,
+    ToolFilter, Travel, ViewMode, WorkingFolderForm, is_markdown,
 };
 pub use utf16_offset::Utf16Offset;
 

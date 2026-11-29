@@ -57,7 +57,7 @@ pub(crate) fn write_bytes_unsynced(path: &Path, bytes: &[u8]) -> io::Result<()> 
 }
 
 /// Writes a temporary file beside `path`, syncs it, then renames it over `path`.
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
 
     let temporary = temporary_path(path);

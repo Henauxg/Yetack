@@ -8,9 +8,7 @@
 
 use std::path::PathBuf;
 
-use cockpit_protocol::{
-    AgentId, MAX_TITLE_CHARS, TerminalId, TerminalParams, TerminalSize, TerminalSizeAt,
-};
+use cockpit_protocol::{AgentId, MAX_TITLE_CHARS, TerminalId, TerminalSize, TerminalSizeAt};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -22,9 +20,12 @@ use crate::path_style::PathStyle;
 use crate::prefs::{DEFAULT_TERMINAL_HEIGHT, MAX_TERMINAL_SIZE, MIN_TERMINAL_SIZE};
 use crate::render::{self, LineRef};
 use crate::state::docks::{self, Dock, TabKey};
+use crate::state::machines::MachineName;
 use crate::state::terminal_menu::{self, MenuSpot, TerminalLink};
-use crate::state::terminals::AgentTerminals;
-use crate::state::{AppState, Popover, actions, terminal_tab_menu, terminals};
+use crate::state::terminals::{AgentTerminals, DockedTerminal};
+use crate::state::{
+    AppState, Popover, actions, grouping, machine_terminals, terminal_tab_menu, terminals,
+};
 use crate::terminal_feed::FeedReceiver;
 use crate::ui::file_view::{DockTabRow, FileShown, close_by_key, focus_files};
 use crate::ui::icons::{Icon, IconKind};
@@ -761,7 +762,7 @@ function terminalFor(agent, terminal) {
           }));
         callback(found.length === 0 ? undefined : found);
       });
-      send({ type: "links", id, agent, text });
+      send({ type: "links", id, agent, terminal, text });
     },
   });
   const scrollbar = scrollbarFor(term, box);
@@ -1045,6 +1046,7 @@ enum FromPage {
     Links {
         id: u64,
         agent: AgentId,
+        terminal: TerminalId,
         text: String,
     },
     /// A Ctrl+click on a `path:line` reference.
@@ -1106,7 +1108,7 @@ enum ToPage {
         fresh: bool,
     },
     /// The terminals the page keeps a screen for.
-    Live { terminals: Vec<TerminalParams> },
+    Live { terminals: Vec<DockedTerminal> },
     /// The answer to [`FromPage::Links`].
     Links { id: u64, links: Vec<PageLink> },
     /// A row of the right-click menu that only the page can run.
@@ -1318,7 +1320,12 @@ pub fn use_terminal_script(cockpit: Cockpit) {
 
 fn receive(cockpit: Cockpit, script: document::Eval, message: FromPage) {
     match message {
-        FromPage::Links { id, agent, text } => {
+        FromPage::Links {
+            id,
+            agent,
+            terminal,
+            text,
+        } => {
             let style = cockpit
                 .state
                 .read()
@@ -1327,10 +1334,16 @@ fn receive(cockpit: Cockpit, script: document::Eval, message: FromPage) {
                 .map_or(PathStyle::Unix, |entry| {
                     PathStyle::of(&entry.summary.folder)
                 });
-            let links = render::line_refs(&text, style)
-                .into_iter()
-                .filter_map(|found| PageLink::in_row(&text, found))
-                .collect();
+            // The file view reads the agent's machine: a path of another machine names no file
+            // there.
+            let links = if machine_terminals::elsewhere(agent, terminal) {
+                Vec::new()
+            } else {
+                render::line_refs(&text, style)
+                    .into_iter()
+                    .filter_map(|found| PageLink::in_row(&text, found))
+                    .collect()
+            };
             if let Err(error) = script.send(ToPage::Links { id, links }) {
                 tracing::warn!("cannot give the terminal its links: {error}");
             }
@@ -1414,11 +1427,6 @@ pub fn TerminalPane(leaving: bool) -> Element {
     let Some((agent, _)) = terminals::selected(&state) else {
         return rsx! {};
     };
-    let machine = state
-        .machines
-        .get(MachineId::of(agent))
-        .map(|machine| machine.daemon.machine.clone())
-        .unwrap_or_default();
     let height = state.prefs.terminal.height;
     let class = if leaving {
         "terminal-pane bottom leaving"
@@ -1428,6 +1436,17 @@ pub fn TerminalPane(leaving: bool) -> Element {
     let style = format!("height: {}px", height.unwrap_or(DEFAULT_TERMINAL_HEIGHT));
     let shown = terminals::bottom_terminal(&state, agent);
     let shows_file = terminals::bottom_shows_file(&state, agent);
+    // The machine of the terminal on screen, which may be another than the agent's.
+    let machine = match shown {
+        Some(terminal) if machine_terminals::elsewhere(agent, terminal) => {
+            MachineName::of(&state, MachineId::of_terminal(terminal)).name
+        }
+        _ => state
+            .machines
+            .get(MachineId::of(agent))
+            .map(|machine| machine.daemon.machine.clone())
+            .unwrap_or_default(),
+    };
     let shown_file = state
         .ui
         .file_view_in(agent, Dock::Bottom)
@@ -1499,17 +1518,60 @@ pub fn tab_view(
         agent,
         terminal,
         title,
+        machine: TabMachine::of(state, agent, terminal),
         exited,
         selected: shown == Some(terminal),
         pinned: docks::is_pinned(state, agent, &TabKey::Terminal(terminal)),
         // The eye would promise a read that a daemon without terminal tools cannot do.
         shared: tab.shared && state.agent_reads_terminals(agent),
-        renaming: state.ui.terminal_rename == Some(TerminalParams { agent, terminal }),
+        renaming: state.ui.terminal_rename == Some(DockedTerminal { agent, terminal }),
     })
 }
 
+/// The machine a terminal runs on, which its tab shows before its title when it is not its agent's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabMachine {
+    /// The start of its name, as the sidebar's rows show it.
+    tag: String,
+    name: String,
+    local: bool,
+}
+
+impl TabMachine {
+    fn of(state: &AppState, agent: AgentId, terminal: TerminalId) -> Option<Self> {
+        if !machine_terminals::elsewhere(agent, terminal) {
+            return None;
+        }
+        let machine = MachineId::of_terminal(terminal);
+        let MachineName { name, local } = MachineName::of(state, machine);
+        let tag = if local {
+            name.clone()
+        } else {
+            grouping::machine_tag(state, machine)?
+        };
+        Some(Self { tag, name, local })
+    }
+}
+
+/// The chip of a terminal of another machine than its agent's.
+#[component]
+fn TabMachineChip(machine: TabMachine) -> Element {
+    let icon = if machine.local {
+        IconKind::Laptop
+    } else {
+        IconKind::Server
+    };
+    rsx! {
+        span { class: "tab-machine", title: "The shell runs on {machine.name}",
+            Icon { kind: icon, size: 11 }
+            "{machine.tag}"
+        }
+    }
+}
+
 /// A terminal's tab, which looks as a file's: its "×" ends the shell, and a pinned tab shows a
-/// pin, which unpins it, in its place. Its tooltip and its menu's title give the terminal's id,
+/// pin, which unpins it, in its place. A terminal of another machine than its agent's shows that
+/// machine's chip before its title. Its tooltip and its menu's title give the terminal's id,
 /// which the user and the agent name it by. A teal eye after the title says the agent may read it.
 /// A double-click on the title, or the menu's Rename, puts the title in a field.
 #[component]
@@ -1517,6 +1579,7 @@ pub fn TerminalTabView(
     agent: AgentId,
     terminal: TerminalId,
     title: String,
+    machine: Option<TabMachine>,
     exited: Option<String>,
     selected: bool,
     pinned: bool,
@@ -1526,7 +1589,7 @@ pub fn TerminalTabView(
     let cockpit: Cockpit = use_context();
     let key = TabKey::Terminal(terminal);
     let page_key = key.to_page();
-    let tooltip = terminal_tab_menu::heading(terminal);
+    let tooltip = terminal_tab_menu::tooltip(&cockpit.state.read(), agent, terminal);
     rsx! {
         div {
             class: if selected { "file-tab terminal-tab selected" } else { "file-tab terminal-tab" },
@@ -1547,6 +1610,9 @@ pub fn TerminalTabView(
                 // A div: a button would take the field's Space and Enter.
                 div { class: "file-tab-name",
                     span { class: "terminal-tab-icon", Icon { kind: IconKind::Terminal, size: 12 } }
+                    if let Some(machine) = machine.clone() {
+                        TabMachineChip { machine }
+                    }
                     TerminalNameField { agent, terminal, title: title.clone() }
                     SharedMarker { shared }
                     if let Some(exited) = exited.clone() {
@@ -1561,6 +1627,9 @@ pub fn TerminalTabView(
                         cockpit.update(|state| terminals::start_rename(state, agent, terminal));
                     },
                     span { class: "terminal-tab-icon", Icon { kind: IconKind::Terminal, size: 12 } }
+                    if let Some(machine) = machine {
+                        TabMachineChip { machine }
+                    }
                     span { class: "terminal-title", "{title}" }
                     SharedMarker { shared }
                     if let Some(exited) = exited {
@@ -1654,7 +1723,7 @@ pub fn NewTerminal(agent: AgentId, dock: Dock) -> Element {
     };
     let terminals = &entry.terminals;
     let opening = terminals.opening;
-    let offers_shells = terminals.offers_shells();
+    let offers_shells = terminals::offers_menu(&state, agent);
     let add_title = terminals.default_shell().map_or_else(
         || "New terminal".to_owned(),
         |shell| format!("New {} terminal", shell.name),
@@ -1756,7 +1825,7 @@ mod tests {
                 fresh: true,
             },
             ToPage::Live {
-                terminals: vec![TerminalParams { agent, terminal }],
+                terminals: vec![DockedTerminal { agent, terminal }],
             },
             ToPage::Links {
                 id: 5,
@@ -1781,7 +1850,7 @@ mod tests {
             r#"{"type":"attach","agent":3,"terminal":2}"#,
             r#"{"type":"toggle"}"#,
             r#"{"type":"size","size":300}"#,
-            r#"{"type":"links","id":5,"agent":3,"text":"a.rs:2"}"#,
+            r#"{"type":"links","id":5,"agent":3,"terminal":2,"text":"a.rs:2"}"#,
             r#"{"type":"open_file","agent":3,"path":"a.rs","line":2}"#,
             r#"{"type":"open_url","url":"https://example.org/login"}"#,
             r#"{"type":"copy","text":"ls"}"#,
@@ -1888,7 +1957,7 @@ mod tests {
             terminals::apply_update(
                 &mut state,
                 TerminalUpdate {
-                    agent,
+                    agent: Some(agent),
                     terminal,
                     change,
                 },

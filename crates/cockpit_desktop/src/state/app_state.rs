@@ -7,9 +7,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_protocol::{
     Account, AccountId, AgentDetails, AgentId, AgentStatus, AgentSummary, AnswerState,
-    BackgroundTask, BackgroundTaskStatus, BuildCommit, ClaudeSessionId, FileEdit, FoundFile,
-    IgnoredSearch, IgnoredSearched, Image, ItemBody, ItemId, PastSession, PendingId, PlanUsage,
-    ReleaseVersion, Seq, SessionUse, Settings, SlashCommand, Timestamp, ToolCallStatus,
+    BackgroundTask, BackgroundTaskStatus, BuildCommit, ClaudeSessionId, DaemonId, FileEdit,
+    FoundFile, IgnoredSearch, IgnoredSearched, Image, ItemBody, ItemId, PastSession, PendingId,
+    PlanUsage, ReleaseVersion, Seq, SessionUse, Settings, SlashCommand, Timestamp, ToolCallStatus,
     TranscriptItem, WaitingPrompt, list_order,
 };
 use strum::VariantArray;
@@ -24,6 +24,7 @@ use super::details_updates::EarlyUpdate;
 use super::file_tree::FileTree;
 use super::git::AgentGit;
 use super::grouping::GroupKey;
+use super::machine_terminals::MachineTerminals;
 use super::no_daemon::{NoDaemon, SERVICE_OFFERED};
 use super::page_copy::PageCopies;
 use super::resume::Resume;
@@ -488,9 +489,18 @@ pub struct MachineState {
     /// while the app was away, so they raise no notification. `None` after a snapshot, and from a
     /// daemon that does not say.
     pub replayed_through: Option<Seq>,
+    /// The last event the app applied from this machine, kept across its connections.
+    pub last_event: Option<Seq>,
+    /// The app holds the daemon's state as of the connection: its snapshot, or the last event its
+    /// replay covers. Until then, an agent missing here may come in the replay.
+    pub caught_up: bool,
     /// Whether the daemon gives each agent's `claude` the MCP server that reads the terminals the
     /// user shares, as its last welcome said. Without it, the app offers no sharing.
     pub agent_tools: bool,
+    /// The daemon's id, which its welcome gives. `None` until the first connection.
+    pub daemon_id: Option<DaemonId>,
+    /// The terminals of this machine that belong to none of its agents, and its shells.
+    pub terminals: MachineTerminals,
     /// The default account's plan usage.
     pub plan_usage: PlanUsage,
     pub settings: Settings,
@@ -545,7 +555,11 @@ impl MachineState {
             daemon_version: None,
             daemon_commit: None,
             replayed_through: None,
+            last_event: None,
+            caught_up: false,
             agent_tools: false,
+            daemon_id: None,
+            terminals: MachineTerminals::default(),
             plan_usage: PlanUsage::default(),
             settings: Settings::default(),
             accounts: Vec::new(),
@@ -976,6 +990,7 @@ pub(crate) mod tests {
             replayed_through: None,
             agent_tools: false,
             agent_session: None,
+            daemon_id: DaemonId::new("this-daemon".to_owned()),
         })
     }
 

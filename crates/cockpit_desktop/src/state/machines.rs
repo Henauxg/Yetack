@@ -17,7 +17,7 @@ use super::server_setup::{self, InstallReport, SetupRun};
 use super::ui_state::{Dialog, MachineEdit, MachineMenu, MachinesView};
 
 use super::update_offer::ProgramBuild;
-use super::{daemon_start, file_tree, saved_files, terminals, update_offer};
+use super::{daemon_start, file_tree, machine_terminals, saved_files, terminals, update_offer};
 use crate::config::{DaemonConfig, MachineConfig};
 use crate::daemon_label::{DaemonLabel, DaemonPlace};
 use crate::format;
@@ -554,6 +554,8 @@ pub fn forget(state: &mut AppState, drafts: &mut Drafts, machine: MachineId) {
     for agent in agents {
         forget_agent(state, drafts, agent);
     }
+    // The other machines' agents lose the tabs of its terminals.
+    machine_terminals::place(state);
     state.ui.closing.retain(|agent| !on_machine(agent));
     state.ui.closed.take_if(|closed| on_machine(&closed.agent));
     state.ui.folded_machines.remove(&machine);
