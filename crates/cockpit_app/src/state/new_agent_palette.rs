@@ -429,6 +429,7 @@ mod tests {
     #[test]
     fn a_folder_typed_in_another_case_is_the_same_folder_on_windows() {
         use crate::daemon_label::DaemonPlace;
+        use crate::state::fixtures::the_machine_mut;
 
         let mut state = state();
         the_machine_mut(&mut state).daemon.place = DaemonPlace::InApp;
