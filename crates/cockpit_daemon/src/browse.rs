@@ -5,7 +5,8 @@
 //! [`read_file`]'s module doc: a path with `..` and, on Windows, a device or a network share the
 //! agent does not work on. The listing shows at most [`MAX_ENTRIES`] entries, and reads at most
 //! [`MAX_READ`] of a folder's, so that a huge folder answers quickly. `agent.find_files` searches
-//! where a relative name is looked up: the agent's folder and the git checkouts it worked in.
+//! where a relative name is looked up: the files the agent touched, then the agent's folder and
+//! the git checkouts it worked in.
 //!
 //! The listing marks the entries the folder's git checkout ignores, and its `.git` entry, as
 //! `git check-ignore` says within [`IGNORE_TIME`]. Without git, or past that time, every other
@@ -418,8 +419,9 @@ fn describe(folder: &File, name: &CStr, listed: FileType) -> DirEntry {
     }
 }
 
-/// The files whose name holds `name`, whatever its case, in the agent's folder and the checkouts
-/// it worked in, as `git ls-files` lists them, within the search's limits.
+/// The files whose name holds `name`, whatever its case, within the search's limits. As the
+/// lookup of a typed name, the files the agent touched come first, the most recent first, then
+/// the agent's folder and the checkouts it worked in, as `git ls-files` lists them.
 pub(crate) async fn find_files(
     folder: PathBuf,
     touched: Vec<PathBuf>,
@@ -432,16 +434,64 @@ pub(crate) async fn find_files(
     }
     let deadline = Instant::now() + SEARCH_TIME;
     let agent_folder = folder.clone();
-    let access = blocking::run(deadline, Scope::Folder(&folder), move || {
-        Access::new(&agent_folder, &touched, home.as_deref())
+    let wanted = needle.clone();
+    let (access, matches) = blocking::run(deadline, Scope::Folder(&folder), move || {
+        let access = Access::new(&agent_folder, &touched, home.as_deref());
+        let matches = touched_matches(&access, touched, &wanted);
+        (access, matches)
     })
     .await?;
-    let name_holds = |relative: &Path| {
-        relative
-            .file_name()
-            .is_some_and(|file| file.to_string_lossy().to_lowercase().contains(&needle))
-    };
-    Ok(read_file::search(&access, folder, name_holds, deadline).await)
+    let TouchedMatches {
+        paths: mut found,
+        resolved,
+    } = matches;
+    let room = read_file::MAX_MATCHES.saturating_sub(found.len());
+    let holds_needle = |path: &Path| name_holds(path, &needle);
+    let listed = read_file::search(&access, folder, holds_needle, resolved, deadline).await;
+    found.extend(listed.into_iter().take(room));
+    Ok(found)
+}
+
+/// The files the agent touched that [`find_files`] lists first.
+#[derive(Debug, Default)]
+struct TouchedMatches {
+    /// As the agent named them, the most recent first.
+    paths: Vec<PathBuf>,
+    /// The same files without their symlinks, which the search of the checkouts leaves out.
+    resolved: Vec<PathBuf>,
+}
+
+/// The files of `touched` whose name holds `needle`, which is in lower case, each once, until
+/// [`read_file::MAX_MATCHES`]. Only the files `agent.read_file` would open count.
+fn touched_matches(access: &Access, touched: Vec<PathBuf>, needle: &str) -> TouchedMatches {
+    let mut matches = TouchedMatches::default();
+    for path in touched {
+        if matches.paths.len() >= read_file::MAX_MATCHES {
+            break;
+        }
+        if !name_holds(&path, needle) || access.check_before_open(&path).is_err() {
+            continue;
+        }
+        let Ok(resolved) = read_file::canonical(&path) else {
+            continue;
+        };
+        // A link may lead to a file named `AUX`, which the path opens as the device.
+        if access.check_before_open(&resolved).is_err()
+            || !resolved.is_file()
+            || matches.resolved.contains(&resolved)
+        {
+            continue;
+        }
+        matches.paths.push(path);
+        matches.resolved.push(resolved);
+    }
+    matches
+}
+
+/// Whether the file name of `path` holds `needle`, which is in lower case.
+fn name_holds(path: &Path, needle: &str) -> bool {
+    path.file_name()
+        .is_some_and(|file| file.to_string_lossy().to_lowercase().contains(needle))
 }
 
 /// The entries of the open folder `folder`, at `path`, its folders first, then the others, each
@@ -937,6 +987,91 @@ mod tests {
             ]
         );
         assert!(find("  ").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn finds_the_files_the_agent_touched_first_as_the_lookup_of_a_name_does() {
+        let layout = Layout::new();
+        layout.init_git();
+        write(&layout.agent.join("src/state_design.rs"), "");
+        let notes = canonical(layout.temp.path()).unwrap().join("notes");
+        write(&notes.join("shared-state-design.md"), "# Notes\n");
+        write(&notes.join("other.md"), "");
+        let gone = notes.join("old-state-design.md");
+        let touched = vec![
+            notes.join("shared-state-design.md"),
+            gone,
+            notes.join("other.md"),
+            layout.agent.join("src/state_design.rs"),
+        ];
+        let home = Some(canonical(layout.temp.path()).unwrap());
+
+        let found = find_files(layout.agent.clone(), touched, home, "STATE".to_owned())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            found,
+            [
+                notes.join("shared-state-design.md"),
+                layout.agent.join("src/state_design.rs"),
+            ]
+        );
+    }
+
+    /// The agent's folder through a symbolic link to it.
+    #[cfg(unix)]
+    fn other_spelling(layout: &Layout) -> PathBuf {
+        let link = layout.home().join("linked_app");
+        symlink(&layout.agent, &link).unwrap();
+        link
+    }
+
+    /// The agent's folder in upper case.
+    #[cfg(windows)]
+    fn other_spelling(layout: &Layout) -> PathBuf {
+        layout.home().join("APP")
+    }
+
+    #[tokio::test]
+    async fn a_touched_file_that_git_lists_under_another_path_is_found_once() {
+        let layout = Layout::new();
+        layout.init_git();
+        write(&layout.agent.join("src/state_design.rs"), "");
+        let touched = vec![other_spelling(&layout).join("src/state_design.rs")];
+
+        let found = find_files(
+            layout.agent.clone(),
+            touched.clone(),
+            Some(layout.home()),
+            "state".to_owned(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(found, touched);
+    }
+
+    /// A device path opens the file it names, but no request takes it.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_touched_file_named_by_a_device_path_is_not_found() {
+        let layout = Layout::new();
+        let notes = layout.home().join("notes");
+        write(&notes.join("state.md"), "");
+        let device = PathBuf::from(format!(r"\\.\{}", notes.join("state.md").display()));
+        assert!(device.is_file(), "{device:?} names no file");
+
+        let found = find_files(
+            layout.agent.clone(),
+            vec![device],
+            Some(layout.home()),
+            "state".to_owned(),
+        )
+        .await
+        .unwrap();
+
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[cfg(windows)]

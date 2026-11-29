@@ -427,6 +427,7 @@ pub(crate) async fn find_and_read(
             &access,
             folder.clone(),
             ends_with_tail,
+            Vec::new(),
             Instant::now() + SEARCH_TIME,
         )
         .await;
@@ -446,6 +447,7 @@ pub(crate) async fn find_and_read(
         folder.clone(),
         &LIST_IGNORED,
         ends_with_tail,
+        Vec::new(),
         Instant::now() + time,
     )
     .await;
@@ -580,13 +582,15 @@ fn name_tail(path: &Path) -> Option<PathBuf> {
 /// checkouts of `access`, each once, until `deadline` or [`MAX_MATCHES`]. `folder` is the agent's
 /// folder as its record names it. `matches_path` gets a path relative to the folder listed. A
 /// folder that is not in a git checkout adds nothing, and neither does a symlink to nothing.
+/// `seen` holds files found before, without their symlinks, which the search leaves out.
 pub(crate) async fn search(
     access: &Access,
     folder: PathBuf,
     matches_path: impl Fn(&Path) -> bool,
+    seen: Vec<PathBuf>,
     deadline: Instant,
 ) -> Vec<PathBuf> {
-    list_matching(access, folder, &LIST_FILES, matches_path, deadline)
+    list_matching(access, folder, &LIST_FILES, matches_path, seen, deadline)
         .await
         .matches
 }
@@ -625,11 +629,10 @@ async fn list_matching(
     folder: PathBuf,
     list: &[&str],
     matches_path: impl Fn(&Path) -> bool,
+    mut seen: Vec<PathBuf>,
     deadline: Instant,
 ) -> Listed {
     let mut listed = Listed::default();
-    // The agent's folder may sit in one of the checkouts: a file found twice is listed once.
-    let mut seen: Vec<PathBuf> = Vec::new();
     let roots = access.search_roots(folder);
     for (index, root) in roots.iter().enumerate() {
         let Some((_child, mut lines)) = listing(root, list) else {
@@ -675,6 +678,7 @@ async fn list_matching(
                     return listed;
                 }
             };
+            // The agent's folder may sit in one of the checkouts: a file found twice is listed once.
             if seen.contains(&resolved) {
                 continue;
             }
