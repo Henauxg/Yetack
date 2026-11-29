@@ -31,6 +31,8 @@ const UPDATE_SCRIPT: &str = concat!(
 /// The file an update runs to start the daemon where no systemd service does, in the server's
 /// folder.
 const START_FILE: &str = "home/config/yetack/start-daemon";
+/// The lock a running daemon holds, in the server's folder.
+const LOCK_FILE: &str = "home/state/yetack/serve.lock";
 
 /// A home folder of its own, where the fake `systemctl` starts the installed daemon. Every command
 /// it runs sees only this folder.
@@ -445,7 +447,7 @@ fn a_daemon_that_stops_as_it_starts_fails_the_start_at_once_with_its_last_word()
     // Another process holds the state folder, as a daemon that no longer answers does.
     let lock = File::options()
         .write(true)
-        .open(server.path("home/state/yetack/serve.lock"))
+        .open(server.path(LOCK_FILE))
         .unwrap();
     lock.try_lock().unwrap();
 
@@ -536,25 +538,25 @@ fn a_check_only_reports_what_the_daemon_needs() {
     );
 }
 
-/// Stops the daemon the test started, and waits until it no longer answers.
+/// Stops the daemon the test started, and waits until it lets go of the state folder's lock, so
+/// that another daemon can start.
+///
+/// The daemon stops answering before then: it removes its socket while it holds the lock, then
+/// empties the lock's file, which waits for the disk.
 fn stop_daemon(server: &Server) {
     let installed = format!("{} serve", server.installed().display());
     let _ = Command::new("pkill").args(["-f", &installed]).status();
     if let Ok(pid) = fs::read_to_string(server.path("daemon.pid")) {
         let _ = Command::new("kill").arg(pid.trim()).status();
     }
-    for _ in 0..50 {
-        let listed = server
-            .command(server.installed().to_str().unwrap())
-            .arg("list")
-            .output()
-            .unwrap();
-        if !listed.status.success() {
-            return;
-        }
+    let lock = File::open(server.path(LOCK_FILE)).unwrap();
+    // As long as the update script waits for a stopped daemon's lock.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while lock.try_lock().is_err() {
+        assert!(Instant::now() < deadline, "the daemon still holds its lock");
         thread::sleep(Duration::from_millis(100));
     }
-    panic!("the daemon still answers");
+    lock.unlock().unwrap();
 }
 
 fn answers(server: &Server) -> bool {

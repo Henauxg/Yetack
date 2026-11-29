@@ -310,6 +310,7 @@ On Linux, start times count from the boot, so the record also holds the boot id.
 
 Once it holds `serve.lock`, the daemon writes its process into the file (module `lock_holder`), and it empties the file as it lets the lock go.
 A daemon older than this record writes nothing, so the file may be empty, or name a killed daemon.
+A stopping daemon removes its socket before it empties the file and lets the lock go, and emptying the file can wait seconds for the disk to write the record. So a daemon that no longer answers may still hold the lock, and a daemon started then refuses to start.
 
 On Unix, the app uses it to stop this computer's background service for an update (see "Updating a machine's daemon" under [Desktop app](#desktop-app-cockpit_desktop)).
 `stop_lock_holder` checks the recorded pid and start time (a record without a start time never passes). It sends SIGTERM through a pidfd, so a process that takes the pid after the check gets no signal, then waits up to 10 seconds for the process to end.
