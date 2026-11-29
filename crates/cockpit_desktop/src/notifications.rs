@@ -160,11 +160,10 @@ fn escaped_body(text: &str) -> String {
     escaped
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn the_body_cannot_carry_markup() {
         assert_eq!(

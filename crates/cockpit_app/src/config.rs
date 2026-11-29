@@ -162,14 +162,15 @@ pub enum ConfigError {
     #[error("{} is not a valid config", path.display())]
     Parse {
         path: PathBuf,
+        // Boxed, as is `Edit`'s: either error would make every `Result` of this type large.
         #[source]
-        source: toml::de::Error,
+        source: Box<toml::de::Error>,
     },
     #[error("{} is not a valid TOML file", path.display())]
     Edit {
         path: PathBuf,
         #[source]
-        source: TomlError,
+        source: Box<TomlError>,
     },
     #[error("cannot encode the daemon's config")]
     Encode(#[source] toml::ser::Error),
@@ -257,8 +258,10 @@ impl Config {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(source) => return Err(ConfigError::Read { path, source }),
         };
-        text.parse::<Self>()
-            .map_err(|source| ConfigError::Parse { path, source })
+        text.parse::<Self>().map_err(|source| ConfigError::Parse {
+            path,
+            source: Box::new(source),
+        })
     }
 }
 
@@ -312,7 +315,7 @@ where
 {
     let edit_error = |source| ConfigError::Edit {
         path: file.to_owned(),
-        source,
+        source: Box::new(source),
     };
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
