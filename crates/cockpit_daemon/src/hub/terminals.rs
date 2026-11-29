@@ -44,6 +44,8 @@ use crate::hub::input::{HubInput, Reply};
 use crate::hub::shells::{self, Shell};
 use crate::hub::state::{CLIENT_QUEUE, Hub};
 use crate::hub::{errors, start, terminal_text};
+#[cfg(windows)]
+use crate::windows_path;
 
 /// The output a terminal keeps for a client that shows it again: a few screens of a busy build.
 const RECENT_BYTES: usize = 512 * 1024;
@@ -706,6 +708,18 @@ impl Hub {
         if !folder.is_absolute() {
             let error = errors::invalid(format!("the folder {} is not absolute", folder.display()));
             return respond(reply, Err(error));
+        }
+        // As for `folders.list`: a device path, or a name such as `NUL`, is no folder, and its
+        // text alone says so, before anything opens it.
+        #[cfg(windows)]
+        {
+            let plain = folder.to_str().is_some_and(|text| {
+                windows_path::may_open(text, [text]) && !windows_path::names_a_device(text)
+            });
+            if !plain {
+                let error = errors::invalid(format!("{} is not a folder", folder.display()));
+                return respond(reply, Err(error));
+            }
         }
         let kind = TerminalKind::Machine {
             folder: folder.clone(),
@@ -1838,6 +1852,37 @@ mod tests {
             panic!("expected a terminal, got {opened:?}");
         };
         assert_eq!(machine_folders(&hub), [(terminal, home)]);
+    }
+
+    /// A device path or a device name is no folder, as `folders.list` says, even one that leads to
+    /// a folder. The daemon refuses it by its text, before it opens anything.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_machine_terminal_refuses_a_device_path_or_name_as_its_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs, _agent) = hub_with_agent(temp.path());
+        let through_devices = PathBuf::from(format!(r"\\.\{}", temp.path().display()));
+        let device_name = temp.path().join("NUL");
+
+        let devices = hub
+            .ask(
+                &mut inputs,
+                machine_open(Some(through_devices.clone()), None),
+            )
+            .await;
+        let nul = hub
+            .ask(&mut inputs, machine_open(Some(device_name.clone()), None))
+            .await;
+
+        for (refused, folder) in [(devices, through_devices), (nul, device_name)] {
+            let refused = refused.unwrap_err();
+            assert_eq!(refused.code, ErrorCode::InvalidRequest);
+            assert_eq!(
+                refused.message,
+                format!("{} is not a folder", folder.display())
+            );
+        }
+        assert!(hub.terminals.open.is_empty());
     }
 
     /// The folder must be absolute and exist as a folder, and the refusal names it.
