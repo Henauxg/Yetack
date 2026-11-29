@@ -44,8 +44,11 @@ enum WindowLevel {
 
 impl WindowLevel {
     /// From 80 %, or when Claude Code warns, the window is close to its limit; at 100 %, or when
-    /// Claude Code refuses, it is at its limit.
-    fn new(usage: &WindowUsage) -> Self {
+    /// Claude Code refuses, it is at its limit. A window that [`accounts::has_reset`] is neither.
+    fn new(usage: &WindowUsage, now: SystemTime) -> Self {
+        if accounts::has_reset(usage, now) {
+            return Self::Normal;
+        }
         let percent = usage.utilization.map(format::percent).unwrap_or(0);
         match usage.status {
             RateLimitStatus::Rejected => Self::AtLimit,
@@ -122,10 +125,24 @@ fn part_class(name: &str) -> &'static str {
 const OUTER_RING: f64 = 62.83;
 const INNER_RING: f64 = 31.42;
 
+/// The time, for a component that should draw again once a minute rather than on each tick.
+fn use_minute() -> SystemTime {
+    let Clock(clock) = use_context::<Clock>();
+    let minute = use_memo(move || {
+        clock()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs() / 60)
+    });
+    minute();
+    *clock.peek()
+}
+
 #[component]
 pub fn Header() -> Element {
     let cockpit: Cockpit = use_context();
     let hover: CardHover = use_context();
+    // The plan chip leaves a window out once it resets.
+    let now = use_minute();
     let state = cockpit.state.read();
     let Some(entry) = state.selected() else {
         return rsx! {
@@ -144,7 +161,7 @@ pub fn Header() -> Element {
     let account = summary.account;
     let machine = MachineId::of(agent);
     let account_label = accounts::label(&state, machine, account);
-    let chip = accounts::plan_chip(&state, machine, account);
+    let chip = accounts::plan_chip(&state, machine, account, now);
     let plan = match chip {
         PlanChip::Percent(percent) => percent,
         PlanChip::Environment | PlanChip::NotSignedIn | PlanChip::Provider(_) => None,
@@ -409,16 +426,19 @@ fn UsageCard() -> Element {
     let agent_account = entry.summary.account;
     let machine = MachineId::of(entry.id());
     let several = accounts::shows_labels(&state, machine);
-    let windows: Vec<(UsageWindow, WindowUsage)> =
-        accounts::plan_usage(&state, machine, agent_account)
-            .map(|usage| {
-                usage
-                    .windows
-                    .iter()
-                    .map(|(window, usage)| (*window, *usage))
-                    .collect()
-            })
-            .unwrap_or_default();
+    let usage = accounts::plan_usage(&state, machine, agent_account);
+    let windows: Vec<(UsageWindow, WindowUsage)> = usage
+        .map(|usage| {
+            usage
+                .windows
+                .iter()
+                .map(|(window, usage)| (*window, *usage))
+                .collect()
+        })
+        .unwrap_or_default();
+    let updated = usage
+        .and_then(accounts::updated_at)
+        .map(|moment| format::ago_in_sentence(moment, now));
     let billed_to_key = accounts::billing(&state, machine, agent_account) == Billing::Environment;
     // Before the connection, the plan's windows are unknown, not missing.
     let plan_loading = !state.selected_machine_state().is_connected();
@@ -449,7 +469,12 @@ fn UsageCard() -> Element {
                 PlanAccounts { machine, agent_account }
             } else {
                 div { class: "card-section",
-                    span { class: "section-title", "Plan, all agents" }
+                    div { class: "card-row",
+                        span { class: "section-title", "Plan, all agents" }
+                        if let Some(updated) = &updated {
+                            span { class: "muted small", "Updated {updated}" }
+                        }
+                    }
                     if windows.is_empty() && plan_loading {
                         for width in ["104px", "92px"] {
                             div { class: "card-row", aria_hidden: true,
@@ -515,10 +540,10 @@ pub fn cache_left(expires_at: Option<Timestamp>, now: SystemTime) -> (String, bo
 
 #[component]
 fn WindowRow(window: UsageWindow, usage: WindowUsage, now: SystemTime) -> Element {
-    let percent = usage.utilization.map(format::percent);
+    let percent = accounts::current_utilization(&usage, now).map(format::percent);
     let shown = percent.map_or_else(|| "?".to_owned(), |percent| format!("{percent}%"));
     let width = percent.unwrap_or(0);
-    let bar_class = WindowLevel::new(&usage).bar_class();
+    let bar_class = WindowLevel::new(&usage, now).bar_class();
     let reset = usage
         .resets_at
         .and_then(|moment| format::reset_time(moment, now));
@@ -584,6 +609,8 @@ fn ContextBar(context: ContextUsage) -> Element {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     /// Claude Code writes these names: a rename here would leave a part grey.
@@ -616,11 +643,13 @@ mod tests {
     #[test]
     fn a_plan_window_turns_amber_near_its_limit_and_red_at_it() {
         let level = |utilization: f64, status: RateLimitStatus| {
-            WindowLevel::new(&WindowUsage {
+            let usage = WindowUsage {
                 utilization: Some(utilization),
                 resets_at: None,
                 status,
-            })
+                updated_at: None,
+            };
+            WindowLevel::new(&usage, SystemTime::UNIX_EPOCH)
         };
 
         assert_eq!(level(0.42, RateLimitStatus::Allowed), WindowLevel::Normal);
@@ -638,5 +667,37 @@ mod tests {
             WindowLevel::AtLimit
         );
         assert_eq!(level(0.5, RateLimitStatus::Rejected), WindowLevel::AtLimit);
+    }
+
+    #[test]
+    fn a_plan_window_that_reset_is_neither_amber_nor_red() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let hour = Duration::from_secs(3600);
+        let level = |resets_at: SystemTime, status: RateLimitStatus| {
+            let usage = WindowUsage {
+                utilization: Some(0.95),
+                resets_at: Timestamp::from_system_time(resets_at),
+                status,
+                updated_at: None,
+            };
+            WindowLevel::new(&usage, now)
+        };
+
+        assert_eq!(
+            level(now - hour, RateLimitStatus::AllowedWarning),
+            WindowLevel::Normal
+        );
+        assert_eq!(
+            level(now - hour, RateLimitStatus::Rejected),
+            WindowLevel::Normal
+        );
+        assert_eq!(
+            level(now + hour, RateLimitStatus::AllowedWarning),
+            WindowLevel::CloseToLimit
+        );
+        assert_eq!(
+            level(now + hour, RateLimitStatus::Rejected),
+            WindowLevel::AtLimit
+        );
     }
 }

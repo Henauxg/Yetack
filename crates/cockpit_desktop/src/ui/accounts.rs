@@ -246,6 +246,9 @@ pub fn AccountPicker(account: AccountId, open: bool) -> Element {
 #[component]
 fn AccountMenu(account: AccountId) -> Element {
     let cockpit: Cockpit = use_context();
+    // The menu is open for a moment: the time as it opens is enough.
+    let Clock(clock) = use_context::<Clock>();
+    let now = *clock.peek();
     let (title, choices) = {
         let state = cockpit.state.read();
         let closed = NewAgentForm::default();
@@ -255,7 +258,7 @@ fn AccountMenu(account: AccountId) -> Element {
         };
         (
             accounts::picker_title(&state, form),
-            accounts::choices(&state, form.machine),
+            accounts::choices(&state, form.machine, now),
         )
     };
     rsx! {
@@ -360,30 +363,33 @@ pub fn PlanAccounts(machine: MachineId, agent_account: AccountId) -> Element {
 fn PlanAccount(machine: MachineId, account: AccountId, current: bool) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
-    let (label, billing, windows) = {
+    let (label, billing, windows, updated_at) = {
         let state = cockpit.state.read();
         let Some(label) = accounts::label_of(&state, machine, account) else {
             return rsx! {};
         };
-        let windows: Vec<(UsageWindow, WindowUsage)> =
-            accounts::plan_usage(&state, machine, account)
-                .map(|usage| {
-                    usage
-                        .windows
-                        .iter()
-                        .map(|(window, usage)| (*window, *usage))
-                        .collect()
-                })
-                .unwrap_or_default();
-        (label, accounts::billing(&state, machine, account), windows)
+        let usage = accounts::plan_usage(&state, machine, account);
+        let windows: Vec<(UsageWindow, WindowUsage)> = usage
+            .map(|usage| {
+                usage
+                    .windows
+                    .iter()
+                    .map(|(window, usage)| (*window, *usage))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let updated_at = usage.and_then(accounts::updated_at);
+        let billing = accounts::billing(&state, machine, account);
+        (label, billing, windows, updated_at)
     };
     let now = now();
+    let updated = updated_at.map(|moment| format::ago_in_sentence(moment, now));
     rsx! {
         div {
             class: if current { "plan-acct current" } else { "plan-acct" },
             div { class: "plan-acct-head",
                 AccountDot { color: label.color }
-                span { class: "name", "{label.name}" }
+                span { class: "name", title: "{label.name}", "{label.name}" }
                 if current {
                     span { class: "this-agent", "This agent" }
                 }
@@ -391,7 +397,11 @@ fn PlanAccount(machine: MachineId, account: AccountId, current: bool) -> Element
                     match billing {
                         Billing::Environment => rsx! { "API key or token from the environment" },
                         Billing::NotSignedIn => rsx! { span { class: "warning", "Not signed in" } },
-                        Billing::Plan => rsx! { "Claude subscription" },
+                        Billing::Plan => match &updated {
+                            // The windows below say it is a subscription.
+                            Some(updated) => rsx! { "Updated {updated}" },
+                            None => rsx! { "Claude subscription" },
+                        },
                         Billing::Provider(route) => rsx! { "{format::route_label(route)}" },
                     }
                 }
@@ -430,7 +440,7 @@ fn PlanAccount(machine: MachineId, account: AccountId, current: bool) -> Element
 
 #[component]
 fn PlanWindow(window: UsageWindow, usage: WindowUsage, now: SystemTime) -> Element {
-    let percent = usage.utilization.map(format::percent);
+    let percent = accounts::current_utilization(&usage, now).map(format::percent);
     let width = percent.unwrap_or(0);
     let near = percent.is_some_and(|percent| percent >= format::CLOSE_TO_LIMIT_PERCENT);
     let reset = usage

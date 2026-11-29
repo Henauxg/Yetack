@@ -533,6 +533,7 @@ pub fn full_time(moment: Timestamp) -> Option<String> {
 }
 
 /// When a plan window resets: "at 16:00, in 3 h 12 min" today, "Monday at 09:00" within a week.
+/// A reset that passed reads "Reset 24 Nov at 01:20".
 pub fn reset_time(moment: Timestamp, now: SystemTime) -> Option<String> {
     let when = clock_time(local(moment)?, local_now(now));
     let remaining = moment.to_system_time()?.duration_since(now).ok();
@@ -541,7 +542,8 @@ pub fn reset_time(moment: Timestamp, now: SystemTime) -> Option<String> {
             let rounded = Duration::from_secs(remaining.as_secs() / 60 * 60);
             format!("Resets {when}, in {}", duration(rounded))
         }
-        Some(_) | None => format!("Resets {when}"),
+        Some(_) => format!("Resets {when}"),
+        None => format!("Reset {when}"),
     })
 }
 
@@ -830,6 +832,16 @@ mod tests {
         assert_eq!(ago_in_sentence(before(10), now), "just now");
         assert_eq!(ago_in_sentence(before(300), now), "5 min ago");
         assert!(ago_in_sentence(before(30 * 86_400), now).starts_with("on "));
+    }
+
+    #[test]
+    fn a_reset_that_passed_reads_in_the_past() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let passed = Timestamp::from_system_time(now - Duration::from_secs(5 * 86_400)).unwrap();
+        let coming = Timestamp::from_system_time(now + Duration::from_secs(3 * 86_400)).unwrap();
+
+        assert!(reset_time(passed, now).is_some_and(|text| text.starts_with("Reset ")));
+        assert!(reset_time(coming, now).is_some_and(|text| text.starts_with("Resets ")));
     }
 
     #[test]

@@ -17,7 +17,7 @@ use crate::accounts::{
 };
 use crate::daemon_config::HOME_ENV;
 use crate::hub::input::{AccountLogin, HubInput, Reply, SignInCheck};
-use crate::hub::state::Hub;
+use crate::hub::state::{self, Hub};
 use crate::hub::{agents, errors};
 use crate::process::program;
 use crate::sessions::AccountFolder;
@@ -276,7 +276,7 @@ impl Hub {
     /// the usage changed: the default account's with the event an older app reads too.
     pub(super) fn plan_usage_reported(&mut self, account: AccountId, info: &RateLimitInfo) {
         let usage = self.plan_usage.entry(account).or_default();
-        if !plan_usage::apply(usage, info) {
+        if !plan_usage::apply(usage, info, state::now()) {
             return;
         }
         let usage = usage.clone();
@@ -427,5 +427,53 @@ mod tests {
             "{added:?}"
         );
         assert!(removed.is_empty(), "{removed:?}");
+    }
+
+    /// A reading goes out with the time it came, the same numbers a moment later do not, and a
+    /// restart reads the last reading's time back from the log.
+    #[test]
+    fn plan_usage_reported_goes_out_and_comes_back_with_its_time() {
+        use claude_protocol::{OutputLine, RateLimitInfo};
+        use cockpit_protocol::{PlanUsage, UsageWindow};
+
+        use crate::store::StateDir;
+
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let mut hub = Hub::for_tests(&state);
+        let (client, mut frames) = mpsc::channel(16);
+        hub.clients.push(client);
+        let info = |utilization: f64| -> RateLimitInfo {
+            let line = format!(
+                r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"allowed","rateLimitType":"five_hour","utilization":{utilization},"resetsAt":1800000000}}}}"#
+            );
+            let OutputLine::RateLimitEvent(event) = line.parse().unwrap() else {
+                panic!("not a rate limit event");
+            };
+            event.rate_limit_info
+        };
+
+        hub.plan_usage_reported(AccountId::DEFAULT, &info(0.4));
+        let first = hub.plan_usage[&AccountId::DEFAULT].clone();
+        hub.plan_usage_reported(AccountId::DEFAULT, &info(0.4));
+        // `updated_at` counts milliseconds.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        hub.plan_usage_reported(AccountId::DEFAULT, &info(0.45));
+        let latest = hub.plan_usage[&AccountId::DEFAULT].clone();
+        let sent = sent(&mut frames);
+        drop(hub);
+        let restored =
+            crate::hub::restore(&StateDir::create(&state).unwrap(), &state.join("claude")).unwrap();
+        let updated = |usage: &PlanUsage| usage.windows[&UsageWindow::FiveHour].updated_at;
+
+        assert!(updated(&latest) > updated(&first));
+        assert_eq!(
+            sent.iter()
+                .filter(|frame| frame.contains(r#""type":"plan_usage_changed""#))
+                .count(),
+            2,
+            "{sent:?}"
+        );
+        assert_eq!(restored.plan_usage.get(&AccountId::DEFAULT), Some(&latest));
     }
 }

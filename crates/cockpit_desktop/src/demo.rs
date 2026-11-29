@@ -5407,6 +5407,7 @@ fn plan_usage(now: SystemTime) -> PlanUsage {
             utilization: Some(0.42),
             resets_at: Some(in_future(now, 3 * 3600 + 12 * 60)),
             status: RateLimitStatus::Allowed,
+            updated_at: Some(at(now, 3 * 60)),
         },
     );
     usage.windows.insert(
@@ -5415,6 +5416,7 @@ fn plan_usage(now: SystemTime) -> PlanUsage {
             utilization: Some(0.86),
             resets_at: Some(in_future(now, 4 * 24 * 3600)),
             status: RateLimitStatus::Allowed,
+            updated_at: Some(at(now, 3 * 60)),
         },
     );
     usage
@@ -5549,6 +5551,7 @@ fn work_plan_usage(now: SystemTime) -> PlanUsage {
             utilization: Some(0.81),
             resets_at: Some(in_future(now, 40 * 60)),
             status: RateLimitStatus::Allowed,
+            updated_at: Some(at(now, 2 * 3600)),
         },
     );
     usage.windows.insert(
@@ -5557,6 +5560,7 @@ fn work_plan_usage(now: SystemTime) -> PlanUsage {
             utilization: Some(0.31),
             resets_at: Some(in_future(now, 6 * 24 * 3600)),
             status: RateLimitStatus::Allowed,
+            updated_at: Some(at(now, 2 * 3600)),
         },
     );
     usage

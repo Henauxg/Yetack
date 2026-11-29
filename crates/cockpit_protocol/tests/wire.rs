@@ -595,14 +595,17 @@ fn plan_usage() -> PlanUsage {
                     utilization: Some(0.25),
                     resets_at: Some(at(1_700_010_000_000)),
                     status: RateLimitStatus::Allowed,
+                    updated_at: Some(at(1_700_000_600_000)),
                 },
             ),
             (
                 UsageWindow::SevenDay,
+                // As a daemon that predates `updated_at` sends it.
                 WindowUsage {
                     utilization: None,
                     resets_at: None,
                     status: RateLimitStatus::AllowedWarning,
+                    updated_at: None,
                 },
             ),
         ]),
@@ -2706,6 +2709,7 @@ fn a_welcome_with_a_snapshot_on_the_wire() {
                             "utilization": 0.25,
                             "resets_at": 1_700_010_000_000_u64,
                             "status": "allowed",
+                            "updated_at": 1_700_000_600_000_u64,
                         },
                         "seven_day": {
                             "utilization": null,

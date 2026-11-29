@@ -64,6 +64,10 @@ pub struct WindowUsage {
     pub utilization: Option<f64>,
     pub resets_at: Option<Timestamp>,
     pub status: RateLimitStatus,
+    /// When the daemon last received this window's state from Claude Code, at a turn of one of
+    /// the account's agents. `None` from a daemon that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, VariantArray)]

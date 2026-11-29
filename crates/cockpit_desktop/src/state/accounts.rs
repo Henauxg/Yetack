@@ -11,8 +11,8 @@ use cockpit_protocol::{
     Account, AccountAddParams, AccountChangeParams, AccountId, AccountParams, AccountState,
     AgentId, AgentStatus, AgentSummary, ClaudeRoute, CredentialSource, EnvironmentCredentials,
     FOLDER_SEPARATOR, ItemBody, ItemId, NoticeKind, PlanUsage, Prompt, PromptDelivery,
-    PromptParams, Request, ResponseBody, SignIn, SignInWait, TranscriptItem, TurnOutcome,
-    UsageWindow, UserMessage, account_folder_name,
+    PromptParams, Request, ResponseBody, SignIn, SignInWait, Timestamp, TranscriptItem,
+    TurnOutcome, UsageWindow, UserMessage, WindowUsage, account_folder_name,
 };
 
 use super::app_state::{AgentEntry, AppState, MachineState};
@@ -165,16 +165,52 @@ pub fn plan_usage(state: &AppState, machine: MachineId, id: AccountId) -> Option
     known.other_plan_usage.get(&id)
 }
 
-pub fn window_percent(usage: Option<&PlanUsage>, window: UsageWindow) -> Option<u8> {
-    let utilization = usage?.windows.get(&window)?.utilization?;
+/// Whether the window reset after Claude Code last reported it: its numbers are from a window
+/// that ended, and no turn of the account has reported the new one yet.
+pub fn has_reset(window: &WindowUsage, now: SystemTime) -> bool {
+    window
+        .resets_at
+        .and_then(Timestamp::to_system_time)
+        .is_some_and(|reset| reset <= now)
+}
+
+/// The window's utilization, unless it [`has_reset`].
+pub fn current_utilization(window: &WindowUsage, now: SystemTime) -> Option<f64> {
+    if has_reset(window, now) {
+        return None;
+    }
+    window.utilization
+}
+
+/// When Claude Code last reported the account's plan: its latest window's update. `None` from a
+/// daemon that predates it.
+pub fn updated_at(usage: &PlanUsage) -> Option<Timestamp> {
+    usage
+        .windows
+        .values()
+        .filter_map(|window| window.updated_at)
+        .max()
+}
+
+pub fn window_percent(
+    usage: Option<&PlanUsage>,
+    window: UsageWindow,
+    now: SystemTime,
+) -> Option<u8> {
+    let utilization = current_utilization(usage?.windows.get(&window)?, now)?;
     Some(format::percent(utilization))
 }
 
 /// The five-hour window, which the chip shows; another window when Claude Code reported only
-/// that one.
-pub fn plan_percent(usage: &PlanUsage) -> Option<u8> {
-    let any = || usage.windows.values().find_map(|window| window.utilization);
-    window_percent(Some(usage), UsageWindow::FiveHour).or_else(|| any().map(format::percent))
+/// that one, or when the five-hour one has reset since.
+pub fn plan_percent(usage: &PlanUsage, now: SystemTime) -> Option<u8> {
+    let any = || {
+        usage
+            .windows
+            .values()
+            .find_map(|window| current_utilization(window, now))
+    };
+    window_percent(Some(usage), UsageWindow::FiveHour, now).or_else(|| any().map(format::percent))
 }
 
 /// What the header's Plan chip shows for the selected agent's account.
@@ -187,12 +223,14 @@ pub enum PlanChip {
     Provider(ClaudeRoute),
 }
 
-pub fn plan_chip(state: &AppState, machine: MachineId, id: AccountId) -> PlanChip {
+pub fn plan_chip(state: &AppState, machine: MachineId, id: AccountId, now: SystemTime) -> PlanChip {
     match billing(state, machine, id) {
         Billing::Environment => PlanChip::Environment,
         Billing::NotSignedIn => PlanChip::NotSignedIn,
         Billing::Provider(route) => PlanChip::Provider(route),
-        Billing::Plan => PlanChip::Percent(plan_usage(state, machine, id).and_then(plan_percent)),
+        Billing::Plan => PlanChip::Percent(
+            plan_usage(state, machine, id).and_then(|usage| plan_percent(usage, now)),
+        ),
     }
 }
 
@@ -284,7 +322,7 @@ pub struct AccountChoice {
     pub detail: ChoiceDetail,
 }
 
-pub fn choices(state: &AppState, machine: MachineId) -> Vec<AccountChoice> {
+pub fn choices(state: &AppState, machine: MachineId, now: SystemTime) -> Vec<AccountChoice> {
     let all = labels(state, machine).into_iter();
     let choices = all.map(|label| {
         let detail = match billing(state, machine, label.id) {
@@ -294,8 +332,8 @@ pub fn choices(state: &AppState, machine: MachineId) -> Vec<AccountChoice> {
             Billing::Plan => {
                 let usage = plan_usage(state, machine, label.id);
                 ChoiceDetail::Plan {
-                    five_hour: window_percent(usage, UsageWindow::FiveHour),
-                    seven_day: window_percent(usage, UsageWindow::SevenDay),
+                    five_hour: window_percent(usage, UsageWindow::FiveHour, now),
+                    seven_day: window_percent(usage, UsageWindow::SevenDay, now),
                 }
             }
         };
@@ -997,11 +1035,17 @@ mod tests {
         summary
     }
 
+    /// The time the tests read plan windows at.
+    fn now() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
+    }
+
     fn usage(five_hour: f64, seven_day: f64) -> PlanUsage {
         let window = |utilization| WindowUsage {
             utilization: Some(utilization),
             resets_at: None,
             status: RateLimitStatus::Allowed,
+            updated_at: None,
         };
         let mut usage = PlanUsage::default();
         usage
@@ -1205,7 +1249,7 @@ mod tests {
             .insert(work(), usage(0.81, 0.34));
         signed(&mut state, AccountId::new(3), SignIn::NotSignedIn);
 
-        let details: Vec<ChoiceDetail> = choices(&state, MachineId::THIS)
+        let details: Vec<ChoiceDetail> = choices(&state, MachineId::THIS, now())
             .into_iter()
             .map(|choice| choice.detail)
             .collect();
@@ -1241,13 +1285,17 @@ mod tests {
             Billing::Provider(ClaudeRoute::Bedrock)
         );
         assert_eq!(
-            plan_chip(&state, MachineId::THIS, work()),
+            plan_chip(&state, MachineId::THIS, work(), now()),
             PlanChip::Provider(ClaudeRoute::Bedrock)
         );
-        assert!(choices(&state, MachineId::THIS).iter().any(|choice| {
-            choice.label.id == work()
-                && choice.detail == ChoiceDetail::Provider(ClaudeRoute::Bedrock)
-        }));
+        assert!(
+            choices(&state, MachineId::THIS, now())
+                .iter()
+                .any(|choice| {
+                    choice.label.id == work()
+                        && choice.detail == ChoiceDetail::Provider(ClaudeRoute::Bedrock)
+                })
+        );
     }
 
     #[test]
@@ -1260,15 +1308,15 @@ mod tests {
             .this
             .other_plan_usage
             .insert(work(), usage(0.81, 0.34));
-        let personal = plan_chip(&state, MachineId::THIS, AccountId::DEFAULT);
-        let job = plan_chip(&state, MachineId::THIS, work());
-        let keyed = plan_chip(&state, MachineId::THIS, lab());
+        let personal = plan_chip(&state, MachineId::THIS, AccountId::DEFAULT, now());
+        let job = plan_chip(&state, MachineId::THIS, work(), now());
+        let keyed = plan_chip(&state, MachineId::THIS, lab(), now());
         signed(&mut state, work(), SignIn::NotSignedIn);
-        let signed_out = plan_chip(&state, MachineId::THIS, work());
+        let signed_out = plan_chip(&state, MachineId::THIS, work(), now());
         signed(&mut state, work(), SignIn::Unknown);
-        let unknown = plan_chip(&state, MachineId::THIS, work());
+        let unknown = plan_chip(&state, MachineId::THIS, work(), now());
         state.machines.this.other_plan_usage.clear();
-        let unreported = plan_chip(&state, MachineId::THIS, work());
+        let unreported = plan_chip(&state, MachineId::THIS, work(), now());
 
         assert_eq!(personal, PlanChip::Percent(Some(42)));
         assert_eq!(job, PlanChip::Percent(Some(81)));
@@ -1284,6 +1332,71 @@ mod tests {
             plan_card_accounts(&state, MachineId::THIS, AccountId::DEFAULT),
             [AccountId::DEFAULT, work(), lab()]
         );
+    }
+
+    #[test]
+    fn a_window_that_reset_since_its_reading_shows_no_percent() {
+        let mut state = state_with(Vec::new());
+        three_accounts(&mut state);
+        let passed = Timestamp::from_system_time(now() - Duration::from_secs(3600));
+        let coming = Timestamp::from_system_time(now() + Duration::from_secs(3600));
+        let mut usage = usage(0.72, 0.27);
+        let mut reset = |window: UsageWindow, at| {
+            if let Some(window) = usage.windows.get_mut(&window) {
+                window.resets_at = at;
+            }
+        };
+        reset(UsageWindow::FiveHour, passed);
+        reset(UsageWindow::SevenDay, coming);
+        state.machines.this.plan_usage = usage.clone();
+        let chip = plan_chip(&state, MachineId::THIS, AccountId::DEFAULT, now());
+        let detail = choices(&state, MachineId::THIS, now())[0].detail;
+        if let Some(window) = usage.windows.get_mut(&UsageWindow::SevenDay) {
+            window.resets_at = passed;
+        }
+        state.machines.this.plan_usage = usage;
+        let both_reset = plan_chip(&state, MachineId::THIS, AccountId::DEFAULT, now());
+
+        assert_eq!(chip, PlanChip::Percent(Some(27)));
+        assert_eq!(
+            detail,
+            ChoiceDetail::Plan {
+                five_hour: None,
+                seven_day: Some(27)
+            }
+        );
+        assert_eq!(both_reset, PlanChip::Percent(None));
+    }
+
+    #[test]
+    fn an_accounts_plan_was_updated_with_its_latest_window() {
+        let earlier = Timestamp::from_system_time(now() - Duration::from_secs(600));
+        let later = Timestamp::from_system_time(now() - Duration::from_secs(60));
+        let mut usage = usage(0.4, 0.2);
+        for (window, at) in [
+            (UsageWindow::FiveHour, earlier),
+            (UsageWindow::SevenDay, later),
+        ] {
+            if let Some(window) = usage.windows.get_mut(&window) {
+                window.updated_at = at;
+            }
+        }
+
+        assert_eq!(updated_at(&usage), later);
+        assert_eq!(updated_at(&PlanUsage::default()), None);
+    }
+
+    #[test]
+    fn a_plan_from_an_older_daemon_has_no_update_time() {
+        let reported = Timestamp::from_system_time(now() - Duration::from_secs(60));
+        let older = usage(0.4, 0.2);
+        let mut partly = older.clone();
+        if let Some(window) = partly.windows.get_mut(&UsageWindow::SevenDay) {
+            window.updated_at = reported;
+        }
+
+        assert_eq!(updated_at(&older), None);
+        assert_eq!(updated_at(&partly), reported);
     }
 
     #[test]

@@ -483,6 +483,7 @@ mod tests {
                     utilization: Some(0.5),
                     resets_at: None,
                     status: RateLimitStatus::Allowed,
+                    updated_at: Some(Timestamp::from_unix_millis(1_795_910_400_000)),
                 },
             )]),
         };
@@ -640,6 +641,7 @@ mod tests {
                     utilization: Some(utilization),
                     resets_at: None,
                     status: RateLimitStatus::Allowed,
+                    updated_at: None,
                 },
             )]),
         };

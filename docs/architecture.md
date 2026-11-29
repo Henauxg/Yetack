@@ -115,6 +115,10 @@ A `Subagent`'s `item` is the `Agent` call that started it, which its own items n
 
 `PlanUsage` holds the latest `rate_limit_event` per window.
 The daemon keeps one per account.
+Claude Code writes such an event only during a turn, so an account's numbers are as old as the last turn of one of its agents on that machine, and another machine's daemon keeps its own.
+Each window says when the daemon last received it (`updated_at`, optional: an older daemon sends none). The same numbers move that time once a minute at most, since each change is a line in the daemon's log, and the app shows it to the minute.
+An event whose reset time is more than a minute past the window's last one is about a new window: it drops the last utilization, which belonged to the window that ended.
+The app shows each account's latest `updated_at`: "Updated 5 min ago" in place of "Claude subscription" on the plan card's account line, whose windows show it is a subscription. A window whose reset time has passed shows no percentage, an empty bar and "Reset 24 Nov at 01:20", and the Plan chip leaves it out.
 
 ### Accounts
 

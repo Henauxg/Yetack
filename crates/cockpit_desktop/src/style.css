@@ -12247,18 +12247,25 @@ button.map-toggle:hover {
   font-size: 13px;
 }
 
+/* The head stays on one line, whatever the minutes since the last update: a long name shortens. */
 .plan-acct-head .name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 600;
 }
 
 .plan-acct-head .kind {
   margin-left: auto;
   font-size: 12px;
+  white-space: nowrap;
   color: var(--dim);
 }
 
 .this-agent {
   font-size: 11px;
+  white-space: nowrap;
   color: var(--teal);
 }
 
