@@ -17,6 +17,10 @@ pub enum VoiceError {
     MissingModel(PathBuf),
     #[error("the speech model: {0}")]
     Model(#[from] transcribe_cpp::Error),
+    #[error("the speech library found no CPU module to run on: {0}")]
+    Backends(String),
+    #[error("the speech library is version {loaded}, and this app needs {built}")]
+    LibraryVersion { loaded: String, built: String },
     #[error("dictation stopped working")]
     WorkerGone,
 }

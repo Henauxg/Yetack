@@ -5,7 +5,8 @@
 #   bin/yetack-x86_64-linux   the static daemon that the app sends to x86_64 servers
 #   bin/yetack-aarch64-linux  the one it sends to ARM servers
 #   bin/yetack                the x86_64 daemon again, which the service and the command line run
-#   lib/yetack/libxdo.so.3    a library the app needs, which recent distros have only as libxdo.so.4
+#   lib/yetack/               the app's speech library, and libxdo.so.3, which recent distros have
+#                             only as libxdo.so.4
 #   share/applications/yetack-desktop.desktop, and the icons under share/icons/hicolor
 # Then it checks that the app finds every library it needs, and names the packages to install
 # when it does not. --uninstall removes the same files.
@@ -28,7 +29,7 @@ while [ $# -gt 0 ]; do
             action=uninstall
             shift ;;
         -h | --help)
-            sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
             exit 0 ;;
         *)
             echo "unknown option: $1" >&2
@@ -72,7 +73,12 @@ put "$here/yetack-desktop" "$bin/yetack-desktop" 755
 put "$here/yetack-x86_64-linux" "$bin/yetack-x86_64-linux" 755
 put "$here/yetack-aarch64-linux" "$bin/yetack-aarch64-linux" 755
 put "$here/yetack-x86_64-linux" "$bin/yetack" 755
-put "$here/lib/libxdo.so.3" "$prefix/lib/yetack/libxdo.so.3" 644
+# A speech library or CPU module of an older release would stay beside the new ones, and the
+# speech library loads every CPU module in its folder.
+rm -f "$prefix/lib/yetack/"libtranscribe.so.* "$prefix/lib/yetack/"libggml*.so*
+for library in "$here"/lib/*; do
+    put "$library" "$prefix/lib/yetack/${library##*/}" 644
+done
 put "$here/yetack.svg" "$icons/scalable/apps/yetack.svg" 644
 put "$here/yetack-256.png" "$icons/256x256/apps/yetack.png" 644
 # The desktop's menu starts the app with the PATH of the session, which may not hold $bin. In a
@@ -133,5 +139,5 @@ if [ -n "$hint" ]; then
 else
     echo "Install WebKitGTK 4.1, GTK 3, libsoup 3, ALSA's library, and the X11 libraries Xtst, Xinerama and xkbcommon with your system's packages."
 fi
-echo "A 'GLIBC_2.xx not found' line means this system is older than the app: it needs glibc 2.35 or newer."
+echo "A 'GLIBC_2.xx not found' line means this system is older than the app: it needs glibc 2.39 or newer."
 exit 3

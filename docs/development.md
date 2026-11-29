@@ -18,10 +18,25 @@ The recipes run cargo with quiet flags, so the output stays short.
 For a quick build without the tests, run `cargo check -q --workspace --all-targets`.
 The coding standard's settings apply on their own: the workspace lints and `.cargo/config.toml` set clippy, and the root `rustfmt.toml` sets rustfmt, which must be the dev shell's nightly one.
 
-Without Nix, install the packages that [install-from-source.md](./install-from-source.md) lists, then `cargo run --release -p cockpit_desktop`.
+Without Nix, install the packages that [install-from-source.md](./install-from-source.md) lists, then `cargo run --release -p cockpit_desktop`. On Windows, run `just speech-dlls` first, or dictation is off.
 
 Dictation's crate, `cockpit_voice`, builds transcribe.cpp from C++ with cmake, which adds a minute or two to a first build. `cargo build -p cockpit_desktop --no-default-features` builds the app without it.
 `cargo run --release -p cockpit_voice --example dictate -- <models folder>` dictates in a terminal. An ignored test runs the real models on a recording: `VOICE_TEST_MODELS=<models folder> VOICE_TEST_WAV=<16 kHz mono 16-bit WAV> cargo test --release -p cockpit_voice -- --ignored --nocapture`. The app keeps the models in `voice-models` in its state folder.
+
+transcribe.cpp builds as shared libraries: its own, ggml's two, and a CPU module for each level of x86_64 instructions, which the library loads from its own folder. Each build finds them in one place:
+
+| Build | The app | The speech library |
+| --- | --- | --- |
+| cargo, on Windows | `target\<profile>\yetack-desktop.exe` | `target\<profile>\speech\`: `transcribe.dll`, `ggml.dll`, `ggml-base.dll` and the `ggml-cpu-*.dll` files, which `just speech-dlls <profile>` copies there, as `just run` and `just build` do. Since Cargo 1.100, transcribe-cpp-sys's own copy of them lands in no program's folder |
+| cargo, on Linux | `target/<profile>/yetack-desktop` | `target/<profile>/build/transcribe-cpp-sys-<hash>/out/lib` (`out/lib64` on Fedora and others), which the build scripts put in the run path of the app, its tests, and the voice crate's tests and examples |
+| The Windows zip | `yetack-desktop.exe` | `speech\` beside the app |
+| The `.deb` and the `.rpm` | `/usr/bin/yetack-desktop` | `/usr/lib/yetack` |
+| The tarball | `yetack-desktop` | `lib/` beside the app, and `~/.local/lib/yetack` once `install.sh` has copied it |
+| Nix | `$out/bin/yetack-desktop` | `$out/lib/yetack` |
+
+On Windows the app starts without the DLLs, with dictation off, and Settings' Voice tab says why.
+The dev shell turns off `NIX_ENFORCE_PURITY`: its check would drop the paths into `target` from the app's link and its run path.
+A build with clang-cl rather than Microsoft's compiler needs `TRANSCRIBE_CMAKE_ARGS` as [releasing.md](./releasing.md) sets it, in step 2.
 
 Releases are built as [releasing.md](./releasing.md) says.
 
@@ -30,6 +45,7 @@ Releases are built as [releasing.md](./releasing.md) says.
 CI (`.github/workflows/ci.yml`) runs on each push to `main` and on each pull request.
 It runs plain cargo, without Nix, on Linux and on Windows: it checks, lints and tests the workspace, and keeps the Windows desktop app's release build as an artifact.
 Its Windows job is the only real Windows test.
+Its Linux job also puts the app in the tarball's layout with `contrib/release/speech-libs.sh`, as the release does, and checks that ldd finds every library there.
 To run it on another branch, use `gh workflow run ci.yml --ref <branch>` or the Actions tab.
 
 ## Checking Unix code from Windows

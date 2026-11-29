@@ -33,7 +33,7 @@ Download the app from the [releases page](https://github.com/Henauxg/yetack/rele
 
 | Your computer | File |
 | --- | --- |
-| Ubuntu 22.04 or newer, Debian 12 | `yetack_<version>_amd64.deb`: `sudo apt install ./yetack_<version>_amd64.deb` |
+| Ubuntu 24.04 or newer, Debian 13 | `yetack_<version>_amd64.deb`: `sudo apt install ./yetack_<version>_amd64.deb` |
 | Fedora, openSUSE | `yetack-<version>-1.x86_64.rpm`: `sudo dnf install` or `sudo zypper install` |
 | Any other Linux x86_64 | `yetack-desktop-<version>-x86_64-linux.tar.gz`: see [docs/install.md](docs/install.md#any-other-linux) |
 | Windows 10 or 11 | `yetack-desktop-<version>-windows-x64.zip`: unzip it and run `yetack-desktop.exe` |

@@ -790,7 +790,7 @@ impl KeyMode {
         // dialog.
         let dictating =
             writing && !matches!(voice.phase, VoicePhase::Finishing { covered: true, .. });
-        let talks = voice.available
+        let talks = voice.available()
             && desktop.prefs.voice.enabled
             && (writing
                 || dictation_target(state).is_some()
@@ -1318,7 +1318,7 @@ mod tests {
         ]);
         state.ui.selected = Some(AgentId::new(1));
         let ready = VoiceState {
-            available: true,
+            dictation: voice_state::Dictation::Available,
             ..VoiceState::default()
         };
         let recording = VoiceState {
@@ -1368,7 +1368,7 @@ mod tests {
         ]);
         state.ui.selected = Some(AgentId::new(1));
         let ready = VoiceState {
-            available: true,
+            dictation: voice_state::Dictation::Available,
             ..VoiceState::default()
         };
         let recording = |to| VoiceState {

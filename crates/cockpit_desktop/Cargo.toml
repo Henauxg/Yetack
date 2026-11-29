@@ -57,9 +57,10 @@ webbrowser = "1.2.6"
 gtk = "0.18.2"
 webkit2gtk = "2.0.1"
 
-# Waits for the app that started an updated one to end, and finds the window under the pointer.
+# Waits for the app that started an updated one to end, finds the window under the pointer, and
+# loads dictation's DLL from the app's folder.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 cockpit_app = { workspace = true, features = ["test-support"] }
@@ -87,9 +88,11 @@ revision = ""
 depends = "$auto"
 # The app shows emoji in agent titles, which a system without an emoji font draws as boxes.
 recommends = "fonts-noto-color-emoji"
+# contrib/release/build.sh puts the files of dist/ there first: the app with its RUNPATH set to
+# /usr/lib/yetack, its speech library, and the static daemons for x86_64 and ARM servers.
 assets = [
-    ["target/release/yetack-desktop", "usr/bin/", "755"],
-    # The static daemon, which contrib/release/build.sh puts there first.
+    ["../../dist/deb/usr/bin/yetack-desktop", "usr/bin/", "755"],
+    ["../../dist/deb/usr/lib/yetack/*", "usr/lib/yetack/", "644"],
     ["../../dist/yetack", "usr/bin/", "755"],
     # The static daemon for ARM servers, which the app sends them.
     ["../../dist/yetack-aarch64-linux", "usr/lib/yetack/", "755"],
@@ -105,13 +108,14 @@ summary = "Watch and steer Claude Code agents"
 license = "MPL-2.0"
 release = "1"
 # The automatic requirements name every library the build machine loads under these, with
-# Ubuntu's version numbers (libicu*.so.70), which Fedora does not have.
+# Ubuntu's version numbers (libicu*.so.74), which Fedora does not have.
 auto-req = "no"
 # contrib/release/build.sh puts the files of dist/ there first: the app with its RUNPATH set to
-# /usr/lib/yetack, Ubuntu 22.04's libxdo.so.3, and the static daemons for x86_64 and ARM servers.
+# /usr/lib/yetack, its speech library and Ubuntu's libxdo.so.3, and the static daemons for x86_64
+# and ARM servers.
 assets = [
     { source = "../../dist/rpm/yetack-desktop", dest = "/usr/bin/yetack-desktop", mode = "755" },
-    { source = "../../dist/rpm/libxdo.so.3", dest = "/usr/lib/yetack/libxdo.so.3", mode = "644" },
+    { source = "../../dist/rpm/lib/*", dest = "/usr/lib/yetack/", mode = "644" },
     { source = "../../dist/yetack", dest = "/usr/bin/yetack", mode = "755" },
     { source = "../../dist/yetack-aarch64-linux", dest = "/usr/lib/yetack/yetack-aarch64-linux", mode = "755" },
     { source = "../../contrib/yetack-desktop.desktop", dest = "/usr/share/applications/yetack-desktop.desktop", mode = "644" },
@@ -119,11 +123,11 @@ assets = [
     { source = "assets/yetack-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/yetack.png", mode = "644" },
 ]
 
-# The libraries the app and its libxdo link (readelf -d), which dnf and zypper resolve to the
-# distro's packages. The .rpm carries libxdo.so.3, because Fedora 45 and openSUSE Tumbleweed have
-# only libxdo.so.4. glibc must be at least Ubuntu 22.04's, which builds the app.
+# The libraries the app, its speech library and its libxdo link (readelf -d), which dnf and zypper
+# resolve to the distro's packages. The .rpm carries libxdo.so.3, because Fedora 45 and openSUSE
+# Tumbleweed have only libxdo.so.4. glibc must be at least Ubuntu 24.04's, which builds the app.
 [package.metadata.generate-rpm.requires]
-"libc.so.6(GLIBC_2.35)(64bit)" = "*"
+"libc.so.6(GLIBC_2.39)(64bit)" = "*"
 "libwebkit2gtk-4.1.so.0()(64bit)" = "*"
 "libjavascriptcoregtk-4.1.so.0()(64bit)" = "*"
 "libsoup-3.0.so.0()(64bit)" = "*"

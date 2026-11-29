@@ -30,6 +30,8 @@ mod service;
 mod service_update;
 mod sign_in_listener;
 mod sign_in_tasks;
+#[cfg(all(windows, feature = "voice"))]
+mod speech_library;
 mod terminal_feed;
 mod ui;
 mod update_script;

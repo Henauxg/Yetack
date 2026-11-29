@@ -14,7 +14,7 @@ use crate::ui::settings::CommandRow;
 use crate::ui::voice::{DownloadBar, language_label, model_name, model_size};
 use crate::voice_desk::{VoiceCommand, VoiceDesk};
 use crate::voice_prefs::{AfterDictation, DictationLanguage, LiveTextRefresh, VoicePrefs};
-use crate::voice_state::{DownloadFrom, MicrophoneList, ModelRowState, ModelStatus};
+use crate::voice_state::{Dictation, DownloadFrom, MicrophoneList, ModelRowState, ModelStatus};
 
 const DICTATION_LABEL_ID: &str = "voice-dictation-label";
 const AFTER_LABEL_ID: &str = "voice-after-label";
@@ -240,8 +240,26 @@ fn MicrophoneChoice(
     }
 }
 
+/// On a computer that cannot dictate, the tab says why and nothing else.
 #[component]
 pub fn VoiceTab(recording: Option<Command>, refused: Option<RefusedChord>) -> Element {
+    let voice: VoiceDesk = use_context();
+    let dictation = use_memo(move || voice.state.read().dictation.clone())();
+    match dictation {
+        Dictation::Unavailable(why) => rsx! {
+            div { class: "dialog-body voice-tab",
+                h3 { class: "settings-title", "Dictation" }
+                p { class: "dialog-note", "Dictation is off on this computer: {why}." }
+            }
+        },
+        Dictation::NotBuilt | Dictation::Available => rsx! {
+            VoiceSettings { recording, refused }
+        },
+    }
+}
+
+#[component]
+fn VoiceSettings(recording: Option<Command>, refused: Option<RefusedChord>) -> Element {
     use strum::VariantArray;
 
     let cockpit: Cockpit = use_context();

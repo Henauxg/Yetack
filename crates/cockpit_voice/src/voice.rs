@@ -69,9 +69,10 @@ pub enum Event {
     Failed(VoiceError),
 }
 
-/// Whether this computer can run the speech model. On x86_64 the build takes Haswell's
-/// instructions: AVX2, FMA, F16C and BMI2 (.cargo/config.toml), plus BMI1, LZCNT, MOVBE and
-/// POPCNT, which clang's `/arch:AVX2` adds. Intel's CPUs have them since 2013 and AMD's since 2015.
+/// Whether this computer can run the speech model fast enough to dictate. On x86_64 the library
+/// runs the CPU module of the highest level this CPU has, and the modules below Haswell's are too
+/// slow. Haswell's takes AVX2, FMA, F16C and BMI2, plus BMI1, LZCNT, MOVBE and POPCNT, which
+/// clang's `/arch:AVX2` adds. Intel's CPUs have them since 2013 and AMD's since 2015.
 pub fn supported() -> bool {
     #[cfg(target_arch = "x86_64")]
     {

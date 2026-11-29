@@ -8,7 +8,7 @@ default:
 # The Linux daemons build first, so that the ones the app carries come from its own commit.
 
 # Runs the app, which also starts the local background service when the config asks for it.
-run: linux-daemon
+run: linux-daemon speech-dlls
     cargo run --release -p cockpit_desktop
 
 # The Rust toolchain's own linker builds the static Linux daemons on any host, Windows included.
@@ -32,7 +32,27 @@ linux-daemon:
     cargo build --release --locked --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl -p yetack --bin yetack
     foreach ($cpu in 'x86_64', 'aarch64') { foreach ($profile in 'debug', 'release') { New-Item -ErrorAction Stop -ItemType Directory -Force "target/$profile" | Out-Null; Copy-Item -ErrorAction Stop "target/$cpu-unknown-linux-musl/release/yetack" "target/$profile/yetack-$cpu-linux" } }
 
+# As in the Windows zip. On Linux the app finds its libraries by the path built into it.
+# Copies the speech library's DLLs into target/<profile>/speech, where the app looks for them.
+[windows]
+speech-dlls profile="release":
+    powershell.exe -NoLogo -ExecutionPolicy Bypass -File contrib/transcribe/speech-dlls.ps1 {{profile}}
+
+# As in the Windows zip. On Linux the app finds its libraries by the path built into it.
+# Copies the speech library's DLLs into target/<profile>/speech, where the app looks for them.
+[unix]
+speech-dlls profile="release":
+    @true
+
+# The script builds the app alone, as `run` does: built with the daemon, the two would unify their
+# features and build the app twice.
 # Builds the daemon program and the app in release mode.
+[windows]
+build: speech-dlls
+    cargo build --release -p yetack
+
+# Builds the daemon program and the app in release mode.
+[unix]
 build:
     cargo build --release -p yetack -p cockpit_desktop
 
@@ -52,7 +72,7 @@ clippy:
 # Checks the shell scripts in contrib/.
 [unix]
 shellcheck:
-    shellcheck -s sh contrib/update-daemon.sh contrib/install-daemon.sh contrib/release/build.sh contrib/release/install.sh contrib/readme-screenshot.sh
+    shellcheck -s sh contrib/update-daemon.sh contrib/install-daemon.sh contrib/release/build.sh contrib/release/install.sh contrib/release/speech-libs.sh contrib/readme-screenshot.sh
 
 # Checks the shell scripts, on Linux only.
 [windows]
@@ -120,7 +140,7 @@ update-server host binary="":
     fi
     exec ssh '{{ host }}' sh -s -- --commit "$(git rev-parse HEAD)" --binary "$binary" <contrib/update-daemon.sh
 
-# The tree must be committed: the files are built from HEAD, in an Ubuntu 22.04 container.
+# The tree must be committed: the files are built from HEAD, in an Ubuntu 24.04 container.
 
 # Builds the Linux release files and SHA256SUMS in dist/. On Windows, run it from Git Bash.
 release:
@@ -161,7 +181,7 @@ release:
         -e YETACK_SOURCE_COMMIT="$(git rev-parse HEAD)" -e OWNER="$(id -u):$(id -g)" \
         -v "$dist:/out" \
         -v yetack-release-registry:/opt/cargo/registry \
-        -v yetack-release-target:/src/target \
+        -v yetack-release-target-24.04:/src/target \
         yetack-release sh -c 'tar -xm && exec sh contrib/release/build.sh'
     ls -l dist
 

@@ -87,8 +87,21 @@
             # Tells the app that Nix installed it, so it says how to update instead of updating.
             YETACK_PACKAGE = "nix";
             # GTK names the window after the binary, so a Wayland desktop finds the entry, and its
-            # icon, by the binary's name.
+            # icon, by the binary's name. The speech library goes to lib/yetack, with the CPU
+            # modules it loads from its own folder, and the app's run path leads there in place of
+            # the build's folder. $releaseDir is cargoInstallHook's.
             postInstall = ''
+              # CMake installs it in lib or lib64, by the distribution it finds: the sandbox gets lib64.
+              speech=($releaseDir/build/transcribe-cpp-sys-*/out/lib*/libtranscribe.so)
+              if [ ''${#speech[@]} != 1 ] || [ ! -e "$speech" ]; then
+                echo "expected one speech library, found: ''${speech[*]}" >&2
+                exit 1
+              fi
+              speech=''${speech%/*}
+              mkdir -p $out/lib/yetack
+              cp -P "$speech"/*.so* $out/lib/yetack/
+              rpath=$(patchelf --print-rpath $out/bin/yetack-desktop | tr : '\n' | { grep "^$NIX_STORE/" || true; } | paste -sd :)
+              patchelf --set-rpath "$out/lib/yetack''${rpath:+:$rpath}" $out/bin/yetack-desktop
               install -Dm644 contrib/yetack-desktop.desktop \
                 $out/share/applications/yetack-desktop.desktop
               install -Dm644 crates/cockpit_desktop/assets/yetack.svg \
@@ -120,9 +133,12 @@
             nativeBuildInputs = [ nightlyRustfmt stable pkgs.pkg-config pkgs.just pkgs.shellcheck pkgs.cmake ];
             buildInputs = desktopLibraries pkgs;
             # Settings another project's environment may export would send builds to its
-            # target folder or replace this repository's clippy config.
+            # target folder or replace this repository's clippy config. The app links the speech
+            # library in the target folder, and finds it there through its run path: the compiler
+            # wrapper's purity check would drop both paths, which are outside the store.
             shellHook = ''
               unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR RUSTFLAGS CLIPPY_CONF_DIR
+              export NIX_ENFORCE_PURITY=0
             '';
           };
         });

@@ -1,3 +1,4 @@
+use std::fmt;
 use std::time::{Duration, Instant};
 
 use cockpit_app::state::quotes::Opening;
@@ -13,8 +14,7 @@ const TAP: Duration = Duration::from_millis(300);
 /// Dictation as the window shows it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct VoiceState {
-    /// This build has dictation, and this computer can run its model.
-    pub available: bool,
+    pub dictation: Dictation,
     pub phase: VoicePhase,
     pub live: LiveWords,
     /// The model of the language chosen in Settings.
@@ -28,6 +28,41 @@ pub struct VoiceState {
     pub card: Option<VoiceCard>,
     /// The microphones Settings lists, once listed.
     pub microphones: Option<MicrophoneList>,
+}
+
+/// Whether dictation can run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Dictation {
+    /// This build has no dictation: the window shows none.
+    #[default]
+    NotBuilt,
+    /// This computer cannot run it. The window shows no mic, and Settings' Voice tab says why.
+    Unavailable(Unavailable),
+    Available,
+}
+
+/// Why this computer cannot run dictation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unavailable {
+    /// The processor lacks the instructions the speech model needs to run fast enough.
+    Processor,
+    /// The app has no state folder to keep the models in.
+    NoFolder,
+    /// The speech library is missing, did not load, or is not the app's version: the text says
+    /// which.
+    Library(String),
+}
+
+impl fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Processor => f.write_str(
+                "the speech model needs a processor with AVX2, as Intel's since 2013 and AMD's since 2015",
+            ),
+            Self::NoFolder => f.write_str("the app has no folder to keep the speech model in"),
+            Self::Library(why) => f.write_str(why),
+        }
+    }
 }
 
 /// The microphones of this computer, by name.
@@ -373,6 +408,11 @@ fn comment_open(drafts: &Drafts, agent: AgentId, opening: Opening) -> bool {
 }
 
 impl VoiceState {
+    /// This build has dictation, and this computer can run it.
+    pub fn available(&self) -> bool {
+        self.dictation == Dictation::Available
+    }
+
     /// The talk key went down. `target` is where a recording would write, as [`target`] gives:
     /// without one, the key only stops a recording.
     pub fn press(&mut self, target: Option<Destination>, now: Instant) -> WorkerOrder {
@@ -592,7 +632,7 @@ impl VoiceState {
 
     /// Without the model, the card offers its download instead.
     fn start(&mut self, to: Destination, now: Instant, latched: bool) -> WorkerOrder {
-        if !self.available {
+        if !self.available() {
             return WorkerOrder::Nothing;
         }
         if self.model != ModelStatus::Ready {
@@ -630,7 +670,7 @@ mod tests {
 
     fn ready() -> VoiceState {
         VoiceState {
-            available: true,
+            dictation: Dictation::Available,
             model: ModelStatus::Ready,
             ..VoiceState::default()
         }
@@ -1468,9 +1508,25 @@ mod tests {
     }
 
     #[test]
+    fn a_computer_that_cannot_dictate_starts_no_recording() {
+        let mut voice = VoiceState {
+            dictation: Dictation::Unavailable(Unavailable::Library(
+                r"speech\transcribe.dll is missing beside the app".to_owned(),
+            )),
+            model: ModelStatus::Ready,
+            ..VoiceState::default()
+        };
+        let now = Instant::now();
+        assert_eq!(voice.press(into_message(), now), WorkerOrder::Nothing);
+        assert_eq!(voice.click(into_message(), now), WorkerOrder::Nothing);
+        assert_eq!(voice.phase, VoicePhase::Idle);
+        assert_eq!(voice.card, None);
+    }
+
+    #[test]
     fn without_the_model_the_card_offers_it() {
         let mut voice = VoiceState {
-            available: true,
+            dictation: Dictation::Available,
             ..VoiceState::default()
         };
         assert_eq!(

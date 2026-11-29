@@ -25,10 +25,10 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # The runner has cmake and a C++ compiler, which the speech model's C++ needs.
-      - name: Install the WebKitGTK and ALSA libraries
+      - name: Install the WebKitGTK and ALSA libraries, and patchelf
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libsoup-3.0-dev libasound2-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libsoup-3.0-dev libasound2-dev patchelf
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
@@ -61,6 +61,17 @@ jobs:
         run: |
           cargo build -p yetack
           YETACK_BINARY="$PWD/target/debug/yetack" cargo test -p cockpit_client --features russh --test russh_sshd -- --ignored
+      # The tarball's layout, with the release's script and no run path into target/. ldd exits 0
+      # when a library is missing, so its output is searched.
+      - name: Check that the app finds its speech library in lib/ beside it
+        run: |
+          cargo build -p cockpit_desktop
+          app=$(mktemp -d)
+          cp target/debug/yetack-desktop "$app/"
+          sh contrib/release/speech-libs.sh target/debug/yetack-desktop "$app/lib"
+          patchelf --set-rpath '$ORIGIN/lib' "$app/yetack-desktop"
+          ldd "$app/yetack-desktop" "$app"/lib/*.so* > "$app/ldd.txt"
+          if grep 'not found' "$app/ldd.txt"; then exit 1; fi
 
   windows:
     runs-on: windows-latest
@@ -74,9 +85,12 @@ jobs:
       - run: cargo build --workspace --all-targets
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
-      - run: cargo build --release --package cockpit_desktop
+      # Builds the app, and copies the speech library's DLLs into target/release/speech.
+      - run: ./contrib/transcribe/speech-dlls.ps1 release
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: yetack-desktop-windows
-          path: target/release/yetack-desktop.exe
+          path: |
+            target/release/yetack-desktop.exe
+            target/release/speech/*.dll
           if-no-files-found: error

@@ -4,7 +4,7 @@ The [README](../README.md) lists the release files for each computer. This page 
 
 ## Any other Linux
 
-The tarball holds the app and the daemon, built for any Linux x86_64 with glibc 2.35 or newer. The app draws with your system's WebKitGTK 4.1, so install it first with your packages. On Gentoo, for example:
+The tarball holds the app and the daemon, built for any Linux x86_64 with glibc 2.39 or newer. The app draws with your system's WebKitGTK 4.1, so install it first with your packages. On Gentoo, for example:
 
 ```sh
 sudo emerge --ask --noreplace net-libs/webkit-gtk:4.1

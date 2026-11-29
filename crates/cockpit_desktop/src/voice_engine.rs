@@ -21,8 +21,8 @@ use crate::voice_desk::VoiceCommand;
 use crate::voice_models::{self, DownloadNews};
 use crate::voice_prefs::{DictationLanguage, LiveTextRefresh};
 use crate::voice_state::{
-    self, Destination, DownloadFrom, Field, Finished, Landing, LiveWords, MicMissing,
-    MicrophoneList, ModelStatus, VoiceCard, VoiceState, WorkerOrder,
+    self, Destination, Dictation, DownloadFrom, Field, Finished, Landing, LiveWords, MicMissing,
+    MicrophoneList, ModelStatus, Unavailable, VoiceCard, VoiceState, WorkerOrder,
 };
 
 /// Tries to delete the models this many times, while the worker lets go of them.
@@ -33,11 +33,37 @@ pub fn initial_state(language: DictationLanguage) -> VoiceState {
     let folder = voice_models::folder();
     let (model, other_model) = on_disk(folder.as_deref(), voice_models::speech_model(language));
     VoiceState {
-        available: cockpit_voice::supported() && folder.is_some(),
+        dictation: dictation(folder.is_some()),
         model,
         other_model,
         ..VoiceState::default()
     }
+}
+
+/// Whether this computer can dictate. The speech library loads here, and nothing calls into it
+/// unless it loads: on Windows a call into a DLL that does not load ends the process.
+fn dictation(has_folder: bool) -> Dictation {
+    let unavailable = if !cockpit_voice::supported() {
+        Unavailable::Processor
+    } else if !has_folder {
+        Unavailable::NoFolder
+    } else {
+        match load_library() {
+            Ok(()) => return Dictation::Available,
+            Err(why) => Unavailable::Library(why),
+        }
+    };
+    tracing::warn!("dictation is off: {unavailable}");
+    Dictation::Unavailable(unavailable)
+}
+
+fn load_library() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let place = crate::speech_library::load().map_err(|error| error.to_string())?;
+        tracing::info!("dictation: loaded {place}");
+    }
+    cockpit_voice::check_library().map_err(|error| error.to_string())
 }
 
 /// Whether `model` is in `folder`, and whether the other model is too.

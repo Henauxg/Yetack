@@ -3,11 +3,13 @@
 # the source tree in the current folder, and writes them to /out:
 #   yetack-<version>-x86_64-linux                 the daemon and command line, static (musl)
 #   yetack-<version>-aarch64-linux                the same for ARM servers
-#   yetack_<version>_amd64.deb                    the app for Ubuntu and Debian, with the daemon
-#                                                 beside it, which its updates send to servers
+#   yetack_<version>_amd64.deb                    the app for Ubuntu and Debian, with its speech
+#                                                 library, and the daemon beside it, which its
+#                                                 updates send to servers
 #   yetack-<version>-1.x86_64.rpm                 the same files and libxdo, for Fedora and openSUSE
-#   yetack-desktop-<version>-x86_64-linux.tar.gz  the app for any other Linux, with the daemon and
-#                                                 an install.sh that copies them to ~/.local
+#   yetack-desktop-<version>-x86_64-linux.tar.gz  the app for any other Linux, with its libraries,
+#                                                 the daemon and an install.sh that copies them to
+#                                                 ~/.local
 #   yetack.service                                the systemd user service, for a server
 #   SHA256SUMS                                    with the Windows zip and app already in /out, if any
 # YETACK_SOURCE_COMMIT is the commit the tree comes from, which the daemon tells the app and the
@@ -41,40 +43,57 @@ cp "target/$arm/release/yetack" dist/yetack-aarch64-linux
 
 # The .deb and the .rpm send this one to an ARM server, and /usr/bin/yetack to the others.
 arm_daemon=/usr/lib/yetack/yetack-aarch64-linux
-YETACK_LINUX_DAEMON=/usr/bin/yetack YETACK_LINUX_DAEMON_AARCH64=$arm_daemon YETACK_PACKAGE=deb \
-    cargo deb -q --locked -p cockpit_desktop --output /out/
 
-# Recent distros no longer have Ubuntu 22.04's libxdo.so.3 (Fedora 45, openSUSE Tumbleweed and
-# Arch have libxdo.so.4), so the .rpm and the tarball carry it. The app finds it through its
-# RUNPATH, before the system's own.
+# Each package builds the app again, for its own YETACK_PACKAGE. The copies in dist/ are stripped
+# and patched, not cargo's own files: cargo's app finds the speech library in the build's folder,
+# and each package sets the folder it installs the library in. speech-libs.sh copies the library
+# from the folder that cargo's app names.
+YETACK_LINUX_DAEMON=/usr/bin/yetack YETACK_LINUX_DAEMON_AARCH64=$arm_daemon YETACK_PACKAGE=deb \
+    cargo build -q --release --locked -p cockpit_desktop
+
+# The .deb's app and libraries go in a package tree, with its DEBIAN folder: there dpkg-shlibdeps,
+# which gives the .deb its dependencies, finds the libraries the app's RUNPATH names, and knows
+# they come with the package.
+rm -rf dist/deb
+mkdir -p dist/deb/DEBIAN dist/deb/usr/bin dist/deb/usr/lib/yetack
+cp target/release/yetack-desktop dist/deb/usr/bin/
+strip dist/deb/usr/bin/yetack-desktop
+# shellcheck disable=SC2016 # $ORIGIN is for the loader, not for the shell.
+patchelf --set-rpath '$ORIGIN/../lib/yetack' dist/deb/usr/bin/yetack-desktop
+sh contrib/release/speech-libs.sh target/release/yetack-desktop dist/deb/usr/lib/yetack
+cargo deb -q --locked --no-build -p cockpit_desktop --output /out/
+
+# Recent distros no longer have Ubuntu's libxdo.so.3 (Fedora 45, openSUSE Tumbleweed and Arch have
+# libxdo.so.4), so the .rpm and the tarball carry it. The app finds it through its RUNPATH, before
+# the system's own.
 libxdo=/usr/lib/x86_64-linux-gnu/libxdo.so.3
 
-# The .rpm holds the .deb's files and libxdo, in /usr/lib/yetack. Each package builds the app
-# again, for its own YETACK_PACKAGE. The copies in dist/ are stripped and patched, not cargo's
-# own files.
+# The .rpm holds the .deb's files and libxdo, in /usr/lib/yetack.
 YETACK_LINUX_DAEMON=/usr/bin/yetack YETACK_LINUX_DAEMON_AARCH64=$arm_daemon YETACK_PACKAGE=rpm \
     cargo build -q --release --locked -p cockpit_desktop
 rm -rf dist/rpm
-mkdir -p dist/rpm
+mkdir -p dist/rpm/lib
 cp target/release/yetack-desktop dist/rpm/
 strip dist/rpm/yetack-desktop
 # shellcheck disable=SC2016 # $ORIGIN is for the loader, not for the shell.
 patchelf --set-rpath '$ORIGIN/../lib/yetack' dist/rpm/yetack-desktop
-cp -L "$libxdo" dist/rpm/
+cp -L "$libxdo" dist/rpm/lib/
+sh contrib/release/speech-libs.sh target/release/yetack-desktop dist/rpm/lib
 cargo generate-rpm -p crates/cockpit_desktop -o /out/
 
-# The tarball's app finds the daemon beside itself, as the Windows zip's does. It finds libxdo in
-# lib/ beside it in the tarball, and in lib/yetack/ once install.sh has copied it.
+# The tarball's app finds the daemon beside itself, as the Windows zip's does. It finds libxdo and
+# the speech library in lib/ beside it in the tarball, and in lib/yetack/ once install.sh has
+# copied them.
 YETACK_PACKAGE=tarball cargo build -q --release --locked -p cockpit_desktop
 folder=yetack-desktop-$version-x86_64-linux
 rm -rf "dist/$folder"
-mkdir -p "dist/$folder"
+mkdir -p "dist/$folder/lib"
 cp target/release/yetack-desktop "dist/$folder/"
 strip "dist/$folder/yetack-desktop"
 # shellcheck disable=SC2016 # $ORIGIN is for the loader, not for the shell.
 patchelf --set-rpath '$ORIGIN/lib:$ORIGIN/../lib/yetack' "dist/$folder/yetack-desktop"
-mkdir -p "dist/$folder/lib"
 cp -L "$libxdo" "dist/$folder/lib/"
+sh contrib/release/speech-libs.sh target/release/yetack-desktop "dist/$folder/lib"
 cp dist/yetack "dist/$folder/yetack-x86_64-linux"
 cp dist/yetack-aarch64-linux "dist/$folder/"
 cp contrib/release/install.sh contrib/yetack-desktop.desktop crates/cockpit_desktop/assets/yetack.svg \

@@ -52,7 +52,7 @@ pub fn MicButton(agent: AgentId, exited: bool) -> Element {
     let (available, phase, missing) = {
         let voice = voice.state.read();
         (
-            voice.available,
+            voice.available(),
             voice.phase,
             voice.model != ModelStatus::Ready,
         )
@@ -456,7 +456,7 @@ pub fn FieldMic(to: Destination) -> Element {
     };
     let (available, phase) = {
         let voice = voice.state.read();
-        (voice.available, voice.phase)
+        (voice.available(), voice.phase)
     };
     if !available || !enabled {
         return rsx! {};

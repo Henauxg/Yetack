@@ -5,6 +5,7 @@ use transcribe_cpp::{
 };
 
 use crate::catalog::{SILERO, SpeechModel};
+use crate::library;
 use crate::utterance::{SpeechCheck, Transcribe};
 use crate::voice_error::VoiceError;
 
@@ -33,18 +34,17 @@ impl Models {
         threads: usize,
     ) -> Result<Self, VoiceError> {
         transcribe_cpp::disable_logging();
-        let parakeet = Model::load_with(
-            present(folder, model.file().name)?,
-            &ModelOptions {
-                backend: Backend::Cpu,
-                ..Default::default()
-            },
-        )?;
+        library::init_backends()?;
+        let on_cpu = ModelOptions {
+            backend: Backend::Cpu,
+            ..Default::default()
+        };
+        let parakeet = Model::load_with(present(folder, model.file().name)?, &on_cpu)?;
         let session = parakeet.session_with(&SessionOptions {
             n_threads: i32::try_from(threads).unwrap_or(4),
             ..Default::default()
         })?;
-        let silero = Model::load(present(folder, SILERO.name)?)?;
+        let silero = Model::load_with(present(folder, SILERO.name)?, &on_cpu)?;
         Ok(Self {
             model,
             speech: Speech { session },

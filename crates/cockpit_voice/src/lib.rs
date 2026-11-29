@@ -12,6 +12,7 @@
 mod catalog;
 mod fillers;
 mod level_control;
+mod library;
 mod live_text;
 mod microphone;
 mod models;
@@ -22,6 +23,7 @@ mod voice;
 mod voice_error;
 
 pub use catalog::{ModelFile, SILERO, SpeechModel};
+pub use library::check_library;
 pub use live_text::LiveText;
 pub use microphone::{Microphones, microphones};
 pub use voice::{Event, LiveRefresh, Missing, RecordingOptions, Voice, supported};

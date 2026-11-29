@@ -1,7 +1,7 @@
 # Builds the Linux release files: the static daemon, and the app's .deb, .rpm and tarball.
-# Ubuntu 22.04 links the app against glibc 2.35: Ubuntu 22.04 and newer, Debian 12, and the other
-# distros of the last few years run it.
-FROM ubuntu:22.04
+# Ubuntu 24.04 links the app against glibc 2.39: Ubuntu 24.04 and newer, Debian 13, and the other
+# distros of the last two years run it.
+FROM ubuntu:24.04
 
 ARG RUST_VERSION=1.99.1
 ARG CARGO_DEB_VERSION=3.8.0

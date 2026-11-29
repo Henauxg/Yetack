@@ -6,6 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 description = "Dictation: records the microphone and turns speech into text on this computer"
+# The build script passes transcribe.cpp's library folder on to the app's build script.
+links = "cockpit_voice"
 
 [dependencies]
 # Records the microphone: WASAPI on Windows, ALSA on Linux.
@@ -13,8 +15,9 @@ cpal = "0.18.2"
 thiserror.workspace = true
 tracing.workspace = true
 # Speech to text on ggml. Its C++ source ships in the crate and builds with cmake, with no
-# download. .cargo/config.toml sets the CPU it builds for.
-transcribe-cpp = { version = "0.4.2", default-features = false }
+# download. `dynamic-backends` builds it as a shared library with one CPU module per x86 level,
+# and the library loads the best module this CPU runs.
+transcribe-cpp = { version = "0.4.2", default-features = false, features = ["dynamic-backends"] }
 
 [lints]
 workspace = true
