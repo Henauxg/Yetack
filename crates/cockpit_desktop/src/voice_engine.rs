@@ -50,20 +50,25 @@ fn dictation(has_folder: bool) -> Dictation {
     } else {
         match load_library() {
             Ok(()) => return Dictation::Available,
-            Err(why) => Unavailable::Library(why),
+            Err(why) => why,
         }
     };
     tracing::warn!("dictation is off: {unavailable}");
     Dictation::Unavailable(unavailable)
 }
 
-fn load_library() -> Result<(), String> {
+fn load_library() -> Result<(), Unavailable> {
     #[cfg(windows)]
     {
-        let place = crate::speech_library::load().map_err(|error| error.to_string())?;
+        use crate::speech_library::SpeechLibraryError;
+
+        let place = crate::speech_library::load().map_err(|error| match error {
+            SpeechLibraryError::Missing => Unavailable::LibraryMissing(error.to_string()),
+            other => Unavailable::Library(other.to_string()),
+        })?;
         tracing::info!("dictation: loaded {place}");
     }
-    cockpit_voice::check_library().map_err(|error| error.to_string())
+    cockpit_voice::check_library().map_err(|error| Unavailable::Library(error.to_string()))
 }
 
 /// Whether `model` is in `folder`, and whether the other model is too.
@@ -190,6 +195,24 @@ impl Desk {
             }
             VoiceCommand::CloseCard => {
                 self.state.write().card = None;
+                WorkerOrder::Nothing
+            }
+            // A missing library loaded nothing, so it loads now as it would have at the start.
+            VoiceCommand::LookForLibrary => {
+                let missing = matches!(
+                    self.state.peek().dictation,
+                    Dictation::Unavailable(Unavailable::LibraryMissing(_))
+                );
+                if missing {
+                    let dictation = dictation(self.folder.is_some());
+                    self.state.write().dictation = dictation;
+                }
+                WorkerOrder::Nothing
+            }
+            VoiceCommand::UpdatePlaced => {
+                if self.state.write().update_placed() {
+                    tracing::info!("dictation is off until the app restarts after its update");
+                }
                 WorkerOrder::Nothing
             }
             VoiceCommand::ListMicrophones => {

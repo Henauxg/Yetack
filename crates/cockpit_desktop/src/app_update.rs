@@ -1,13 +1,13 @@
 //! The app's own update: the latest release GitHub names, whether the app offers it, how this app
-//! was installed, and the steps of the Windows zip's update, which downloads the release, checks
-//! it and puts it in place of the app.
+//! was installed, and the steps of the Windows zip's update, which downloads the release's zip,
+//! checks it and puts its files in place of the app's. A Windows zip that came without dictation's
+//! files takes them the same way from its own release.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use cockpit_app::state::daemon_probe::LinuxCpu;
 use cockpit_app::{format, version_order};
 use cockpit_protocol::{BuildCommit, ReleaseVersion, Timestamp};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
 use crate::desktop_state::{DesktopDialog, DesktopState};
+use crate::voice_state::{Dictation, Unavailable};
 
 /// Whether the app looks for its own new releases, the release the user skipped, and when the app
 /// last looked.
@@ -161,9 +162,9 @@ pub fn build_command(version: &ReleaseVersion) -> String {
     format!("git fetch --tags && git checkout v{version} && just build && just linux-daemon")
 }
 
-/// The release's Windows app alone, which the Windows zip's update downloads.
-pub fn app_asset_name(version: &ReleaseVersion) -> String {
-    format!("yetack-desktop-{version}-windows-x64.exe")
+/// The release's Windows zip, which the Windows zip's update downloads and unpacks.
+pub fn zip_asset_name(version: &ReleaseVersion) -> String {
+    format!("yetack-desktop-{version}-windows-x64.zip")
 }
 
 /// A release, as GitHub's API names it.
@@ -250,8 +251,8 @@ impl Release {
         }
     }
 
-    /// The files the Windows zip's update downloads: the app, the Linux daemons beside it, and the
-    /// checksums. `None` when one is missing, downloads from elsewhere, or they weigh too much.
+    /// The files the Windows zip's update downloads: the release's zip and its checksums. `None`
+    /// when one is missing, downloads from elsewhere, or they weigh too much.
     pub fn windows_assets(&self) -> Option<WindowsAssets> {
         let asset = |name: &str| {
             self.assets
@@ -259,13 +260,8 @@ impl Release {
                 .find(|asset| asset.name == name && asset.url.starts_with(DOWNLOAD_PREFIX))
                 .cloned()
         };
-        let daemons: Option<Vec<ReleaseAsset>> = LinuxCpu::VARIANTS
-            .iter()
-            .map(|cpu| asset(&cpu.release_file_name(&self.version)))
-            .collect();
         let assets = WindowsAssets {
-            app: asset(&app_asset_name(&self.version))?,
-            daemons: daemons?,
+            zip: asset(&zip_asset_name(&self.version))?,
             checksums: asset(CHECKSUMS_NAME)?,
         };
         (assets.total_size() <= MAX_DOWNLOAD_BYTES).then_some(assets)
@@ -275,21 +271,15 @@ impl Release {
 /// The files of a release that the Windows zip's update downloads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowsAssets {
-    pub app: ReleaseAsset,
-    /// A Linux daemon for each CPU, in the order of `LinuxCpu::VARIANTS`.
-    pub daemons: Vec<ReleaseAsset>,
+    /// The Windows zip, with the app, its Linux daemons and dictation's files.
+    pub zip: ReleaseAsset,
     pub checksums: ReleaseAsset,
 }
 
 impl WindowsAssets {
     /// What the release says the files weigh.
     pub fn total_size(&self) -> u64 {
-        self.daemons
-            .iter()
-            .fold(self.app.size, |total, daemon| {
-                total.saturating_add(daemon.size)
-            })
-            .saturating_add(self.checksums.size)
+        self.zip.size.saturating_add(self.checksums.size)
     }
 }
 
@@ -444,9 +434,14 @@ pub struct AppUpdate {
     /// shows again.
     pub not_now: Option<ReleaseVersion>,
     pub run: Option<UpdateRun>,
+    /// The download of dictation's files from this app's own release, which Settings' Voice tab
+    /// offers to a Windows zip that came without them. Its steps are the update's, without the
+    /// restart.
+    pub speech_files: Option<UpdateRun>,
+    /// Numbers the runs of both kinds.
     runs: u32,
-    /// A cancelled run whose task still deletes its downloads. No run starts until it ends, so
-    /// that it deletes none of the next run's files.
+    /// A cancelled run whose task still deletes its downloads. No run of either kind starts until
+    /// it ends, so that it deletes none of the next run's files.
     stopping: Option<RunId>,
     /// A run that no task plays, which a demo screen shows. "Cancel" ends it at once.
     without_task: Option<RunId>,
@@ -462,6 +457,7 @@ impl AppUpdate {
             check: CheckState::NotYet,
             not_now: None,
             run: None,
+            speech_files: None,
             runs: 0,
             stopping: None,
             without_task: None,
@@ -705,16 +701,12 @@ pub struct StartedRun {
 pub fn start(desktop: &mut DesktopState) -> Option<StartedRun> {
     open_card(desktop);
     let update = &mut desktop.app_update;
-    let busy = update.run.as_ref().is_some_and(
-        |run| !matches!(run.phase, RunPhase::Failed { step, .. } if step < AppStep::Restart),
-    );
-    if busy || update.stopping.is_some() {
+    if update_busy(update) || speech_files_running(update) || update.stopping.is_some() {
         return None;
     }
     let assets = update_assets(update)?;
     let version = update.release.as_ref()?.version.clone();
-    update.runs = update.runs.wrapping_add(1);
-    let id = RunId(update.runs);
+    let id = next_id(update);
     update.run = Some(UpdateRun {
         id,
         version,
@@ -725,28 +717,114 @@ pub fn start(desktop: &mut DesktopState) -> Option<StartedRun> {
     Some(StartedRun { id, assets })
 }
 
+/// Whether an update runs, or put its files in place. A run that failed before the restart can
+/// start again.
+fn update_busy(update: &AppUpdate) -> bool {
+    update.run.as_ref().is_some_and(
+        |run| !matches!(run.phase, RunPhase::Failed { step, .. } if step < AppStep::Restart),
+    )
+}
+
+/// Whether the update put its files in place, and this app waits for its restart. A restart that
+/// failed leaves them in place too.
+pub fn files_placed(update: &AppUpdate) -> bool {
+    update.run.as_ref().is_some_and(|run| {
+        matches!(
+            run.phase,
+            RunPhase::Ready(_)
+                | RunPhase::Failed {
+                    step: AppStep::Restart,
+                    ..
+                }
+        )
+    })
+}
+
+/// Whether dictation's files download, which keeps the update from starting.
+pub fn speech_files_running(update: &AppUpdate) -> bool {
+    update
+        .speech_files
+        .as_ref()
+        .is_some_and(|run| matches!(run.phase, RunPhase::Running(_)))
+}
+
+fn next_id(update: &mut AppUpdate) -> RunId {
+    update.runs = update.runs.wrapping_add(1);
+    RunId(update.runs)
+}
+
+/// Whether Settings' Voice tab offers to download dictation's files: this app is the Windows zip,
+/// which updates itself, and its speech library is not in its folder. A zip updated by a version
+/// that downloaded the program alone has no `speech\` folder.
+pub fn offers_speech_files(update: &AppUpdate, dictation: &Dictation) -> bool {
+    update.install.updates_itself()
+        && matches!(
+            dictation,
+            Dictation::Unavailable(Unavailable::LibraryMissing(_))
+        )
+}
+
+/// Whether "download them" starts a run now: no update runs or put its files in place, no run
+/// stops, and dictation's files are not in place yet.
+pub fn can_start_speech_files(update: &AppUpdate) -> bool {
+    let placed_or_running = update
+        .speech_files
+        .as_ref()
+        .is_some_and(|run| !matches!(run.phase, RunPhase::Failed { .. }));
+    update.install.updates_itself()
+        && !update_busy(update)
+        && !placed_or_running
+        && update.stopping.is_none()
+}
+
+/// "download them" in Settings' Voice tab, or again after a failure: the run that takes
+/// dictation's files from this app's own release starts at its download, whose size it learns
+/// from the release (`sized`).
+pub fn start_speech_files(desktop: &mut DesktopState) -> Option<RunId> {
+    let update = &mut desktop.app_update;
+    if !can_start_speech_files(update) {
+        return None;
+    }
+    let id = next_id(update);
+    update.speech_files = Some(UpdateRun {
+        id,
+        version: ReleaseVersion::new(APP_VERSION.to_owned()),
+        downloaded: 0,
+        total: 0,
+        phase: RunPhase::Running(AppStep::Download),
+    });
+    Some(id)
+}
+
+/// The run `id` downloads `total` bytes.
+pub fn sized(desktop: &mut DesktopState, id: RunId, total: u64) {
+    if let Some(run) = running(desktop, id) {
+        run.total = total;
+    }
+}
+
 /// The run `id` has no task: a demo screen shows it. Its "Cancel" ends it at once, since no task
 /// deletes its downloads.
 pub fn mark_without_task(desktop: &mut DesktopState, id: RunId) {
     desktop.app_update.without_task = Some(id);
 }
 
-/// The run `id`, while it is the one under way.
+/// The run `id`, of either kind, while it is under way.
 fn running(desktop: &mut DesktopState, id: RunId) -> Option<&mut UpdateRun> {
-    desktop
-        .app_update
-        .run
-        .as_mut()
-        .filter(|run| run.id == id && matches!(run.phase, RunPhase::Running(_)))
+    let update = &mut desktop.app_update;
+    [update.run.as_mut(), update.speech_files.as_mut()]
+        .into_iter()
+        .flatten()
+        .find(|run| run.id == id && matches!(run.phase, RunPhase::Running(_)))
 }
 
-/// Whether the run `id` still goes on: "Cancel" ends it.
+/// Whether the run `id`, of either kind, still goes on: "Cancel" ends it.
 pub fn is_current(desktop: &DesktopState, id: RunId) -> bool {
-    desktop
-        .app_update
-        .run
-        .as_ref()
-        .is_some_and(|run| run.id == id && matches!(run.phase, RunPhase::Running(_)))
+    let update = &desktop.app_update;
+    [update.run.as_ref(), update.speech_files.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|run| run.id == id && matches!(run.phase, RunPhase::Running(_)))
 }
 
 /// The download of the run `id` reached `bytes`.
@@ -792,7 +870,21 @@ pub fn restart_failed(desktop: &mut DesktopState, message: String) {
 /// task deleted the downloads.
 pub fn cancel(desktop: &mut DesktopState) {
     let update = &mut desktop.app_update;
-    if let Some(run) = update.run.take_if(|run| run.offers_cancel())
+    let cancelled = update.run.take_if(|run| run.offers_cancel());
+    stop(update, cancelled);
+}
+
+/// "Cancel" under the steps of dictation's files: the run ends before anything moved, and the tab
+/// offers the files again once its task deleted what it unpacked.
+pub fn cancel_speech_files(desktop: &mut DesktopState) {
+    let update = &mut desktop.app_update;
+    let cancelled = update.speech_files.take_if(|run| run.offers_cancel());
+    stop(update, cancelled);
+}
+
+/// The `cancelled` run's task still deletes its files, unless it has no task.
+fn stop(update: &mut AppUpdate, cancelled: Option<UpdateRun>) {
+    if let Some(run) = cancelled
         && update.without_task != Some(run.id)
     {
         update.stopping = Some(run.id);
@@ -932,6 +1024,12 @@ mod tests {
   "body": "- Made-up change one.\n- Made-up change two.",
   "assets": [
     {
+      "name": "yetack-desktop-9.1.0-windows-x64.zip",
+      "size": 28000000,
+      "browser_download_url": "https://github.com/Henauxg/yetack/releases/download/v9.1.0/yetack-desktop-9.1.0-windows-x64.zip",
+      "content_type": "application/zip"
+    },
+    {
       "name": "yetack-desktop-9.1.0-windows-x64.exe",
       "size": 14000000,
       "browser_download_url": "https://github.com/Henauxg/yetack/releases/download/v9.1.0/yetack-desktop-9.1.0-windows-x64.exe",
@@ -941,11 +1039,6 @@ mod tests {
       "name": "yetack-9.1.0-x86_64-linux",
       "size": 9000000,
       "browser_download_url": "https://github.com/Henauxg/yetack/releases/download/v9.1.0/yetack-9.1.0-x86_64-linux"
-    },
-    {
-      "name": "yetack-9.1.0-aarch64-linux",
-      "size": 9500000,
-      "browser_download_url": "https://github.com/Henauxg/yetack/releases/download/v9.1.0/yetack-9.1.0-aarch64-linux"
     },
     {
       "name": "SHA256SUMS",
@@ -993,8 +1086,8 @@ mod tests {
             "https://github.com/Henauxg/yetack/releases/tag/v9.1.0"
         );
         assert_eq!(release.assets.len(), 4);
-        assert_eq!(release.assets[1].name, "yetack-9.1.0-x86_64-linux");
-        assert_eq!(release.assets[1].size, 9_000_000);
+        assert_eq!(release.assets[2].name, "yetack-9.1.0-x86_64-linux");
+        assert_eq!(release.assets[2].size, 9_000_000);
     }
 
     #[test]
@@ -1356,32 +1449,24 @@ mod tests {
     fn the_windows_files_must_download_from_the_repository() {
         let good = release("9.1.0");
         let assets = good.windows_assets().unwrap();
-        assert_eq!(assets.app.name, "yetack-desktop-9.1.0-windows-x64.exe");
-        let daemons: Vec<&str> = assets
-            .daemons
-            .iter()
-            .map(|daemon| daemon.name.as_str())
-            .collect();
-        assert_eq!(
-            daemons,
-            ["yetack-9.1.0-x86_64-linux", "yetack-9.1.0-aarch64-linux"]
-        );
-        assert_eq!(assets.total_size(), 32_500_400);
+        assert_eq!(assets.zip.name, "yetack-desktop-9.1.0-windows-x64.zip");
+        assert_eq!(assets.checksums.name, "SHA256SUMS");
+        assert_eq!(assets.total_size(), 28_000_400);
 
         let mut elsewhere = good.clone();
         elsewhere.assets[0].url =
-            "https://example.org/Henauxg/yetack/releases/download/v9.1.0/app.exe".to_owned();
+            "https://example.org/Henauxg/yetack/releases/download/v9.1.0/app.zip".to_owned();
         assert_eq!(elsewhere.windows_assets(), None);
 
         let mut lookalike = good.clone();
         lookalike.assets[0].url =
-            "https://github.com/Henauxg/yetack-fork/releases/download/v9.1.0/app.exe".to_owned();
+            "https://github.com/Henauxg/yetack-fork/releases/download/v9.1.0/app.zip".to_owned();
         assert_eq!(lookalike.windows_assets(), None);
 
-        // The ARM daemon, which the zip carries too.
-        let mut missing = good.clone();
-        missing.assets.remove(2);
-        assert_eq!(missing.windows_assets(), None);
+        // The program alone, which older apps download, does not do.
+        let mut without_zip = good.clone();
+        without_zip.assets.remove(0);
+        assert_eq!(without_zip.windows_assets(), None);
 
         let mut heavy = good;
         heavy.assets[0].size = MAX_DOWNLOAD_BYTES;
@@ -1406,7 +1491,7 @@ mod tests {
         assert!(start(&mut desktop).is_none(), "one run at a time");
         let id = started.id;
 
-        downloaded(&mut desktop, id, 16_250_200);
+        downloaded(&mut desktop, id, 14_000_200);
         let run = desktop.app_update.run.clone().unwrap();
         assert_eq!(run.percent(), 45);
         assert!(run.offers_cancel());
@@ -1740,13 +1825,164 @@ mod tests {
         assert!(start(&mut desktop).is_some());
     }
 
+    fn missing_library() -> Dictation {
+        Dictation::Unavailable(Unavailable::LibraryMissing(
+            r"speech\transcribe.dll is missing beside the app".to_owned(),
+        ))
+    }
+
+    #[test]
+    fn only_the_zip_without_its_speech_library_offers_dictations_files() {
+        let mut desktop = zip_state();
+        let damaged = Dictation::Unavailable(Unavailable::Library(
+            r"speech\ggml.dll is damaged or not made for this computer".to_owned(),
+        ));
+
+        assert!(offers_speech_files(&desktop.app_update, &missing_library()));
+        assert!(!offers_speech_files(&desktop.app_update, &damaged));
+        assert!(!offers_speech_files(
+            &desktop.app_update,
+            &Dictation::Available
+        ));
+        for &install in InstallKind::VARIANTS {
+            desktop.app_update.install = install;
+            assert_eq!(
+                offers_speech_files(&desktop.app_update, &missing_library()),
+                install == InstallKind::Zip,
+                "{install:?}"
+            );
+            assert_eq!(
+                start_speech_files(&mut desktop).is_some(),
+                install == InstallKind::Zip,
+                "{install:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dictations_files_download_check_and_get_in_place() {
+        let mut desktop = zip_state();
+
+        let id = start_speech_files(&mut desktop).unwrap();
+        assert_eq!(desktop.dialog, None, "the Voice tab shows the run");
+        assert!(
+            start_speech_files(&mut desktop).is_none(),
+            "one run at a time"
+        );
+        sized(&mut desktop, id, 28_000_400);
+        downloaded(&mut desktop, id, 14_000_200);
+        let run = desktop.app_update.speech_files.clone().unwrap();
+        assert_eq!(run.version.as_str(), APP_VERSION);
+        assert_eq!((run.downloaded, run.total), (14_000_200, 28_000_400));
+        assert_eq!(notice(&desktop), None, "the sidebar shows only the update");
+
+        step_started(&mut desktop, id, AppStep::Replace);
+        ready(&mut desktop, id, PathBuf::from("/made-up/speech"));
+
+        assert!(matches!(
+            desktop.app_update.speech_files.as_ref().unwrap().phase,
+            RunPhase::Ready(_)
+        ));
+        assert!(
+            !can_start_speech_files(&desktop.app_update),
+            "the files are in place"
+        );
+    }
+
+    #[test]
+    fn dictations_files_and_the_update_never_run_at_once() {
+        let mut desktop = zip_state();
+        found(&mut desktop, release("999.0.0"));
+        let files = start_speech_files(&mut desktop).unwrap();
+
+        assert!(start(&mut desktop).is_none(), "the files' run goes on");
+
+        failed(&mut desktop, files, AppStep::Download, "offline".to_owned());
+        let update = start(&mut desktop).unwrap().id;
+        assert!(
+            start_speech_files(&mut desktop).is_none(),
+            "the update runs"
+        );
+
+        ready(&mut desktop, update, PathBuf::from("/made-up/app.exe"));
+        assert!(
+            start_speech_files(&mut desktop).is_none(),
+            "the next release's files are in place"
+        );
+    }
+
+    #[test]
+    fn the_files_are_in_place_from_the_moves_end_until_the_restart() {
+        let mut desktop = zip_state();
+        found(&mut desktop, release("999.0.0"));
+        let id = start(&mut desktop).unwrap().id;
+        step_started(&mut desktop, id, AppStep::Replace);
+        assert!(!files_placed(&desktop.app_update), "the move runs");
+
+        ready(&mut desktop, id, PathBuf::from("/made-up/app.exe"));
+        assert!(files_placed(&desktop.app_update));
+
+        restart_failed(&mut desktop, "cannot start".to_owned());
+        assert!(files_placed(&desktop.app_update));
+
+        let mut other = zip_state();
+        found(&mut other, release("999.0.0"));
+        let id = start(&mut other).unwrap().id;
+        failed(&mut other, id, AppStep::Check, "No match.".to_owned());
+        assert!(!files_placed(&other.app_update));
+        let files = start_speech_files(&mut other).unwrap();
+        ready(&mut other, files, PathBuf::from("/made-up/speech"));
+        assert!(
+            !files_placed(&other.app_update),
+            "dictation's files are this app's own"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_download_of_dictations_files_offers_them_again_once_it_stopped() {
+        let mut desktop = zip_state();
+        found(&mut desktop, release("999.0.0"));
+        let id = start_speech_files(&mut desktop).unwrap();
+
+        cancel_speech_files(&mut desktop);
+
+        assert_eq!(desktop.app_update.speech_files, None);
+        assert!(!is_current(&desktop, id));
+        assert!(!can_start_speech_files(&desktop.app_update));
+        assert!(start(&mut desktop).is_none(), "its task still deletes");
+
+        ended(&mut desktop, id);
+
+        assert!(can_start_speech_files(&desktop.app_update));
+        assert!(start_speech_files(&mut desktop).is_some());
+    }
+
+    #[test]
+    fn a_failed_download_of_dictations_files_can_start_again() {
+        let mut desktop = zip_state();
+        let first = start_speech_files(&mut desktop).unwrap();
+        step_started(&mut desktop, first, AppStep::Check);
+
+        failed(&mut desktop, first, AppStep::Check, "No match.".to_owned());
+
+        let run = desktop.app_update.speech_files.clone().unwrap();
+        assert_eq!(run.mark(AppStep::Check), StepMark::Failed);
+        let again = start_speech_files(&mut desktop).unwrap();
+        assert_ne!(again, first);
+        ready(&mut desktop, first, PathBuf::from("/made-up/speech"));
+        assert!(
+            is_current(&desktop, again),
+            "the earlier run's news changes nothing"
+        );
+    }
+
     #[test]
     fn the_asset_names_carry_the_version() {
         let version = version("9.1.0");
 
         assert_eq!(
-            app_asset_name(&version),
-            "yetack-desktop-9.1.0-windows-x64.exe"
+            zip_asset_name(&version),
+            "yetack-desktop-9.1.0-windows-x64.zip"
         );
         assert_eq!(RELEASES_URL, "https://github.com/Henauxg/yetack/releases");
         assert_eq!(

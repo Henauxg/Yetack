@@ -7,7 +7,9 @@ use cockpit_app::keymap::Command;
 use cockpit_app::state::RefusedChord;
 use dioxus::prelude::*;
 
+use crate::app_update;
 use crate::connection::Cockpit;
+use crate::ui::app_update::SpeechFilesOffer;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::Presence;
 use crate::ui::settings::CommandRow;
@@ -240,16 +242,24 @@ fn MicrophoneChoice(
     }
 }
 
-/// On a computer that cannot dictate, the tab says why and nothing else.
+/// On a computer that cannot dictate, the tab says why, and offers dictation's files to a Windows
+/// zip that came without them.
 #[component]
 pub fn VoiceTab(recording: Option<Command>, refused: Option<RefusedChord>) -> Element {
+    let cockpit: Cockpit = use_context();
     let voice: VoiceDesk = use_context();
     let dictation = use_memo(move || voice.state.read().dictation.clone())();
+    let offers_files =
+        app_update::offers_speech_files(&cockpit.desktop.read().app_update, &dictation);
     match dictation {
         Dictation::Unavailable(why) => rsx! {
             div { class: "dialog-body voice-tab",
                 h3 { class: "settings-title", "Dictation" }
-                p { class: "dialog-note", "Dictation is off on this computer: {why}." }
+                if offers_files {
+                    SpeechFilesOffer { why: why.to_string() }
+                } else {
+                    p { class: "dialog-note", "Dictation is off on this computer: {why}." }
+                }
             }
         },
         Dictation::NotBuilt | Dictation::Available => rsx! {

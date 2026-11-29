@@ -13975,6 +13975,10 @@ html.splitting .sidebar {
   gap: 8px;
 }
 
+.update-start:disabled {
+  opacity: 0.55;
+}
+
 /* "Cancel" fades once the files move. The buttons sit at the right, so none moves when it goes. */
 .update-card-actions > .presence.leaving > .button {
   animation: fade-out var(--motion-out) var(--ease-in) forwards;
@@ -14271,6 +14275,51 @@ html.splitting .sidebar {
 .release-row-clip {
   min-height: 0;
   overflow: hidden;
+}
+
+/* The offer of dictation's files in Settings' Voice tab, and the steps of their download, which
+   fold open under it and shut with the dialog's gap above them. */
+.speech-files-offer .link-button:disabled {
+  color: var(--dim);
+  text-decoration: none;
+  cursor: default;
+}
+
+.speech-files-fold {
+  --fold-gap: 14px;
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: line-fold-in var(--motion-in) var(--ease-out) backwards;
+}
+
+/* "Cancel" folds shut once the files move. */
+.speech-files-cancel {
+  --fold-gap: 12px;
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: line-fold-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.speech-files-fold.leaving,
+.speech-files-cancel.leaving {
+  animation: line-fold-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.speech-files-clip,
+.speech-files-cancel-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.speech-files-clip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.speech-files-clip .update-steps {
+  margin: 0;
 }
 
 .about-actions {

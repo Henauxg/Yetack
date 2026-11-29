@@ -46,6 +46,7 @@ mod voice_prefs;
 mod voice_state;
 #[cfg(target_os = "linux")]
 mod webview_settings;
+mod zip_archive;
 
 use std::process::ExitCode;
 

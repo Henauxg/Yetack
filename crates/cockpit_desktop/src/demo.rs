@@ -1639,6 +1639,9 @@ pub const APP_UPDATE_PAUSE: Duration = Duration::from_millis(300);
 /// The program the demo's update puts in place, which nothing starts.
 pub const APP_PROGRAM: &str = "yetack-desktop.exe";
 
+/// What the demo's Windows zip weighs, as a release's does.
+pub const APP_ZIP_SIZE: u64 = 28_311_552;
+
 /// The states of the app's own update that `--demo-app-update` names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -1688,7 +1691,11 @@ pub fn app_release() -> Release {
         size,
     };
     let assets = vec![
-        asset(app_update::app_asset_name(&version), 9_961_472),
+        asset(app_update::zip_asset_name(&version), APP_ZIP_SIZE),
+        asset(
+            format!("yetack-desktop-{version}-windows-x64.exe"),
+            9_961_472,
+        ),
         asset(LinuxCpu::X86_64.release_file_name(&version), 4_823_000),
         asset(LinuxCpu::Aarch64.release_file_name(&version), 4_911_000),
         asset(app_update::CHECKSUMS_NAME.to_owned(), 449),
@@ -1747,7 +1754,7 @@ pub fn show_app_update(desktop: &mut DesktopState, screen: AppUpdateScreen) {
         AppUpdateScreen::Failed => {
             app_update::downloaded(desktop, id, total);
             app_update::step_started(desktop, id, AppStep::Check);
-            let message = CheckFileError::Mismatch(started.assets.app.name).to_string();
+            let message = CheckFileError::Mismatch(started.assets.zip.name).to_string();
             app_update::failed(desktop, id, AppStep::Check, message);
         }
         AppUpdateScreen::Offer

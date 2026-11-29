@@ -24,6 +24,9 @@ cockpit_voice = { workspace = true, optional = true }
 # Dioxus 0.7.10 with one change: dioxus-desktop builds its websockets without native-tls, which
 # linked OpenSSL into the app though they are plain TCP. Back to crates.io once Dioxus has it.
 dioxus = { git = "https://github.com/Henauxg/dioxus-fork", rev = "32d8a256298e21a7212b46a7d5268f4d224857b4", version = "0.7.10", default-features = false, features = ["desktop", "launch", "lib"] }
+# Inflates the entries of the release's zip, which the Windows app's update unpacks, and checks
+# their CRC-32. Our own code reads the zip's directory (zip_archive.rs).
+flate2 = "1.1.10"
 futures-util = "0.3.31"
 # Local times in the system's time zone. Linux and macOS keep a time zone database in
 # /usr/share/zoneinfo. Windows has none, so the Windows build bundles a copy.

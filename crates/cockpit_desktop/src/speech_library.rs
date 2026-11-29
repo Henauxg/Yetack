@@ -20,9 +20,8 @@ use windows_sys::Win32::System::LibraryLoader::{
     LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LoadLibraryExW,
 };
 
-/// The release's zip has the DLLs in `speech`.
-const SPEECH_FOLDER: &str = "speech";
-const LIBRARY: &str = "transcribe.dll";
+use crate::self_update::{SPEECH_FOLDER, SPEECH_LIBRARY as LIBRARY};
+
 /// The DLLs of a place, in the order they load: each needs the ones before it.
 const DLLS: [&str; 3] = ["ggml-base.dll", "ggml.dll", LIBRARY];
 

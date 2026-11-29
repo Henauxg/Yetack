@@ -48,9 +48,23 @@ pub enum Unavailable {
     Processor,
     /// The app has no state folder to keep the models in.
     NoFolder,
-    /// The speech library is missing, did not load, or is not the app's version: the text says
-    /// which.
+    /// The speech library is not in the app's folder, as in a Windows zip that the update of an
+    /// older version brought without it: the text says where the app looked. Nothing loaded, so
+    /// the library can still load once it comes.
+    #[cfg_attr(
+        all(not(windows), not(test)),
+        expect(
+            dead_code,
+            reason = "elsewhere the app links the library at its start, so it cannot be missing"
+        )
+    )]
+    LibraryMissing(String),
+    /// A DLL of the speech library is missing or did not load, or the library is not the app's
+    /// version: the text says which.
     Library(String),
+    /// The app's update put the next release's speech library in place, which this app does not
+    /// load. ggml's CPU modules would load from it against the library this app loaded.
+    Updated,
 }
 
 impl fmt::Display for Unavailable {
@@ -60,7 +74,8 @@ impl fmt::Display for Unavailable {
                 "the speech model needs a processor with AVX2, as Intel's since 2013 and AMD's since 2015",
             ),
             Self::NoFolder => f.write_str("the app has no folder to keep the speech model in"),
-            Self::Library(why) => f.write_str(why),
+            Self::LibraryMissing(why) | Self::Library(why) => f.write_str(why),
+            Self::Updated => f.write_str("restart the app to use the updated speech library"),
         }
     }
 }
@@ -411,6 +426,21 @@ impl VoiceState {
     /// This build has dictation, and this computer can run it.
     pub fn available(&self) -> bool {
         self.dictation == Dictation::Available
+    }
+
+    /// The app's update put its files in place: dictation turns off until the restart, unless it
+    /// was off for another reason. A recording that runs goes on: the mic and the talk key would
+    /// go with dictation, so it turns off once the recording ended. Returns whether it turned off.
+    pub fn update_placed(&mut self) -> bool {
+        let loaded_or_missing = matches!(
+            self.dictation,
+            Dictation::Available | Dictation::Unavailable(Unavailable::LibraryMissing(_))
+        );
+        if !loaded_or_missing || self.phase != VoicePhase::Idle {
+            return false;
+        }
+        self.dictation = Dictation::Unavailable(Unavailable::Updated);
+        true
     }
 
     /// The talk key went down. `target` is where a recording would write, as [`target`] gives:
@@ -1510,7 +1540,7 @@ mod tests {
     #[test]
     fn a_computer_that_cannot_dictate_starts_no_recording() {
         let mut voice = VoiceState {
-            dictation: Dictation::Unavailable(Unavailable::Library(
+            dictation: Dictation::Unavailable(Unavailable::LibraryMissing(
                 r"speech\transcribe.dll is missing beside the app".to_owned(),
             )),
             model: ModelStatus::Ready,
@@ -1521,6 +1551,69 @@ mod tests {
         assert_eq!(voice.click(into_message(), now), WorkerOrder::Nothing);
         assert_eq!(voice.phase, VoicePhase::Idle);
         assert_eq!(voice.card, None);
+    }
+
+    #[test]
+    fn the_updates_files_turn_dictation_off_until_the_restart() {
+        let mut voice = ready();
+
+        assert!(voice.update_placed());
+
+        assert_eq!(
+            voice.dictation,
+            Dictation::Unavailable(Unavailable::Updated)
+        );
+        assert_eq!(
+            Unavailable::Updated.to_string(),
+            "restart the app to use the updated speech library"
+        );
+        let now = Instant::now();
+        assert_eq!(voice.press(into_message(), now), WorkerOrder::Nothing);
+        assert_eq!(voice.click(into_message(), now), WorkerOrder::Nothing);
+        assert_eq!(voice.phase, VoicePhase::Idle);
+    }
+
+    #[test]
+    fn a_recording_goes_on_when_the_updates_files_land() {
+        let mut voice = ready();
+        let now = Instant::now();
+        assert_eq!(voice.press(into_message(), now), WorkerOrder::Start);
+
+        assert!(!voice.update_placed(), "it waits for the recording's end");
+        assert!(voice.available());
+        assert_eq!(
+            voice.release(now + Duration::from_secs(2)),
+            WorkerOrder::Stop
+        );
+        assert!(!voice.update_placed(), "its last words are on their way");
+        assert_eq!(
+            voice.done(),
+            Some(finished(Destination::Message { agent: agent() }))
+        );
+
+        assert!(voice.update_placed());
+        assert!(!voice.available());
+    }
+
+    #[test]
+    fn only_a_loaded_or_missing_library_waits_for_the_restart() {
+        let missing = Unavailable::LibraryMissing(r"speech\transcribe.dll is missing".to_owned());
+        let damaged = Unavailable::Library(r"speech\ggml.dll is damaged".to_owned());
+        let cases = [
+            (Dictation::Available, true),
+            (Dictation::Unavailable(missing), true),
+            (Dictation::Unavailable(damaged), false),
+            (Dictation::Unavailable(Unavailable::Processor), false),
+            (Dictation::NotBuilt, false),
+        ];
+
+        for (dictation, turns_off) in cases {
+            let mut voice = VoiceState {
+                dictation: dictation.clone(),
+                ..VoiceState::default()
+            };
+            assert_eq!(voice.update_placed(), turns_off, "{dictation:?}");
+        }
     }
 
     #[test]

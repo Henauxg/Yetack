@@ -1,5 +1,6 @@
-//! The app's own update: the note at the foot of the sidebar, the rows of Settings' About, and the
-//! card that offers a newer release and shows its update.
+//! The app's own update: the note at the foot of the sidebar, the rows of Settings' About, the
+//! card that offers a newer release and shows its update, and the offer of dictation's files in
+//! Settings' Voice tab.
 
 use std::cmp::Ordering;
 use std::time::SystemTime;
@@ -21,6 +22,7 @@ use crate::ui::code::{CopyButton, CopyLook};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::{Presence, use_presence};
 use crate::ui::settings::APP_ICON;
+use crate::voice_desk::{VoiceCommand, VoiceDesk};
 use crate::{APP_NAME, self_update};
 
 const TITLE_ID: &str = "app-update-title";
@@ -607,31 +609,49 @@ fn OfferCard(release: Release, install: InstallKind) -> Element {
     }
 }
 
-/// The button that starts the update. It waits while a cancelled run deletes its downloads.
+/// The button that starts the update. It waits while a cancelled run deletes its downloads, and
+/// while dictation's files download.
 #[component]
 fn StartButton(label: &'static str) -> Element {
     let cockpit: Cockpit = use_context();
-    let stopping = app_update::is_stopping(&cockpit.desktop.read());
+    let (stopping, speech_files) = {
+        let desktop = cockpit.desktop.read();
+        (
+            app_update::is_stopping(&desktop),
+            app_update::speech_files_running(&desktop.app_update),
+        )
+    };
     rsx! {
         button {
-            class: "button primary",
-            disabled: stopping,
+            class: "button primary update-start",
+            disabled: stopping || speech_files,
             onclick: move |_| start_update(cockpit),
             if stopping { "Cancelling…" } else { "{label}" }
         }
     }
 }
 
-/// The steps of an update, each marked done, under way, failed or to come.
+/// What a run does, which names its steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunOf {
+    Update,
+    /// The download of dictation's files, which ends without a restart.
+    SpeechFiles,
+}
+
+/// The steps of a run, each marked done, under way, failed or to come.
 #[component]
-fn Steps(run: UpdateRun) -> Element {
+fn Steps(run: UpdateRun, of: RunOf) -> Element {
+    let steps = AppStep::VARIANTS
+        .iter()
+        .filter(|&&step| of == RunOf::Update || step != AppStep::Restart);
     rsx! {
         ol { class: "update-steps",
-            for &step in AppStep::VARIANTS {
+            for &step in steps {
                 StepRow {
                     key: "{step:?}",
                     mark: run.mark(step),
-                    label: step_label(step, &run.version),
+                    label: step_label(of, step, &run.version),
                     detail: step_detail(step, &run),
                 }
             }
@@ -639,22 +659,28 @@ fn Steps(run: UpdateRun) -> Element {
     }
 }
 
-fn step_label(step: AppStep, version: &ReleaseVersion) -> String {
-    match step {
-        AppStep::Download => format!("Download {version}"),
-        AppStep::Check => "Check it against the release's checksums".to_owned(),
-        AppStep::Replace => "Put it in place of this app".to_owned(),
-        AppStep::Restart => "Restart".to_owned(),
+fn step_label(of: RunOf, step: AppStep, version: &ReleaseVersion) -> String {
+    match (of, step) {
+        (RunOf::Update, AppStep::Download) => format!("Download {version}"),
+        (RunOf::SpeechFiles, AppStep::Download) => format!("Download the zip of {version}"),
+        (_, AppStep::Check) => "Check it and unpack it".to_owned(),
+        (RunOf::Update, AppStep::Replace) => "Put it in place of this app".to_owned(),
+        (RunOf::SpeechFiles, AppStep::Replace) => "Put dictation's files in place".to_owned(),
+        (_, AppStep::Restart) => "Restart".to_owned(),
     }
 }
 
-/// The line under a step: the bytes of the download, or why the step failed.
+/// The line under a step: the bytes of the download, or why the step failed. A download whose
+/// size the run does not know yet says nothing.
 fn step_detail(step: AppStep, run: &UpdateRun) -> Option<String> {
     let current = run.current_step();
     if step == current
         && let Some(failure) = run.failure()
     {
         return Some(failure.to_owned());
+    }
+    if run.total == 0 {
+        return None;
     }
     match (step, step.cmp(&current)) {
         (AppStep::Download, Ordering::Equal) => Some(format!(
@@ -720,7 +746,7 @@ fn RunningCard(run: UpdateRun) -> Element {
     let cancels = run.offers_cancel();
     rsx! {
         CardHead { title: "Updating Yetack".to_owned(), lead }
-        Steps { run }
+        Steps { run, of: RunOf::Update }
         div { class: "update-card-actions",
             Presence { open: cancels,
                 button {
@@ -746,7 +772,7 @@ fn ReadyCard(run: UpdateRun) -> Element {
             title: format!("Yetack {} is ready", run.version),
             lead: format!("Restart to run it. {AGENTS_RESTART}"),
         }
-        Steps { run }
+        Steps { run, of: RunOf::Update }
         div { class: "update-card-actions",
             button {
                 class: "button",
@@ -777,7 +803,7 @@ fn FailedCard(run: UpdateRun, step: AppStep) -> Element {
     };
     rsx! {
         CardHead { title: "The update failed".to_owned(), lead }
-        Steps { run }
+        Steps { run, of: RunOf::Update }
         div { class: "update-card-actions",
             button {
                 class: if step == AppStep::Restart { "button primary" } else { "button" },
@@ -786,6 +812,92 @@ fn FailedCard(run: UpdateRun, step: AppStep) -> Element {
             }
             if step != AppStep::Restart {
                 StartButton { label: "Try again" }
+            }
+        }
+    }
+}
+
+/// "download them": the download of dictation's files runs beside the window, and once they are in
+/// place the speech library loads. A run that failed may have left part of them, and a load would
+/// keep that part until the app ends. The demo plays made-up steps.
+fn start_speech_files(cockpit: Cockpit, voice: VoiceDesk) {
+    let (started, demo) = cockpit.change_desktop(|desktop| {
+        (
+            app_update::start_speech_files(desktop),
+            desktop.app_update.demo,
+        )
+    });
+    let Some(id) = started else {
+        return;
+    };
+    spawn_forever(async move {
+        if demo {
+            self_update::play_speech_demo(cockpit.desktop, id).await;
+        } else {
+            self_update::fetch_speech_files(cockpit.desktop, id).await;
+        }
+        let placed = cockpit
+            .desktop
+            .peek()
+            .app_update
+            .speech_files
+            .as_ref()
+            .is_some_and(|run| run.id == id && matches!(run.phase, RunPhase::Ready(_)));
+        if placed {
+            voice.send(VoiceCommand::LookForLibrary);
+        }
+    });
+}
+
+/// Settings' Voice tab, on a Windows zip that came without dictation's files: `why` dictation is
+/// off, the line that offers them, then the steps of their download as the update's card shows its
+/// own. The link starts the download again after a failure.
+#[component]
+pub fn SpeechFilesOffer(why: String) -> Element {
+    let cockpit: Cockpit = use_context();
+    let voice: VoiceDesk = use_context();
+    let (run, can_start) = {
+        let desktop = cockpit.desktop.read();
+        (
+            desktop.app_update.speech_files.clone(),
+            app_update::can_start_speech_files(&desktop.app_update),
+        )
+    };
+    let cancels = run.as_ref().is_some_and(UpdateRun::offers_cancel);
+    let shown = use_presence(run);
+    let cancel = use_presence(cancels.then_some(()));
+    rsx! {
+        p { class: "dialog-note speech-files-offer",
+            "Dictation is off on this computer: {why}."
+            br {}
+            "Dictation's files are missing: "
+            button {
+                class: "link-button",
+                disabled: !can_start,
+                onclick: move |_| start_speech_files(cockpit, voice),
+                "download them"
+            }
+        }
+        if let Some(shown) = shown {
+            div {
+                class: if shown.leaving { "speech-files-fold leaving" } else { "speech-files-fold" },
+                inert: shown.leaving.then_some(true),
+                div { class: "speech-files-clip",
+                    Steps { run: shown.value, of: RunOf::SpeechFiles }
+                    if let Some(cancel) = cancel {
+                        div {
+                            class: if cancel.leaving { "speech-files-cancel leaving" } else { "speech-files-cancel" },
+                            inert: cancel.leaving.then_some(true),
+                            div { class: "speech-files-cancel-clip",
+                                button {
+                                    class: "button small",
+                                    onclick: move |_| cockpit.change_desktop(app_update::cancel_speech_files),
+                                    "Cancel"
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -833,7 +945,36 @@ mod tests {
             Some("No match.")
         );
         let version = ReleaseVersion::new("9.1.0".to_owned());
-        assert_eq!(step_label(AppStep::Download, &version), "Download 9.1.0");
+        assert_eq!(
+            step_label(RunOf::Update, AppStep::Download, &version),
+            "Download 9.1.0"
+        );
+        assert_eq!(
+            step_label(RunOf::SpeechFiles, AppStep::Download, &version),
+            "Download the zip of 9.1.0"
+        );
+        for of in [RunOf::Update, RunOf::SpeechFiles] {
+            assert_eq!(
+                step_label(of, AppStep::Check, &version),
+                "Check it and unpack it"
+            );
+        }
+    }
+
+    #[test]
+    fn dictations_files_say_no_bytes_until_their_release_gives_the_size() {
+        let mut desktop = DesktopState::default();
+        desktop.app_update.install = InstallKind::Zip;
+        let id = app_update::start_speech_files(&mut desktop).unwrap();
+        let detail = |desktop: &DesktopState| {
+            let run = desktop.app_update.speech_files.as_ref().unwrap();
+            step_detail(AppStep::Download, run)
+        };
+
+        assert_eq!(detail(&desktop), None);
+
+        app_update::sized(&mut desktop, id, 28_311_552);
+        assert_eq!(detail(&desktop).as_deref(), Some("0 B of 27 MB"));
     }
 
     #[test]

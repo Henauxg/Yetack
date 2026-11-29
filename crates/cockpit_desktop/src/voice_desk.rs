@@ -7,9 +7,10 @@
 
 use dioxus::prelude::*;
 
+use crate::app_update;
 use crate::connection::Cockpit;
 use crate::voice_prefs::DictationLanguage;
-use crate::voice_state::{self, DownloadFrom, Field, FieldState, VoiceState};
+use crate::voice_state::{self, DownloadFrom, Field, FieldState, VoicePhase, VoiceState};
 
 /// What the window asks of dictation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +41,10 @@ pub enum VoiceCommand {
     CloseCard,
     /// Settings' Voice tab opened: it lists the microphones.
     ListMicrophones,
+    /// Dictation's files are in place: a speech library that was missing loads.
+    LookForLibrary,
+    /// The update put its files in place, and dictation is idle: it turns off until the restart.
+    UpdatePlaced,
 }
 
 #[derive(Clone, Copy)]
@@ -77,6 +82,13 @@ pub fn use_voice(cockpit: Cockpit) -> VoiceDesk {
     use_effect(move || {
         if field().is_some_and(|field| field != FieldState::Open) {
             commands.send(VoiceCommand::FieldChanged);
+        }
+    });
+    let placed = use_memo(move || app_update::files_placed(&cockpit.desktop.read().app_update));
+    let idle = use_memo(move || state.read().phase == VoicePhase::Idle);
+    use_effect(move || {
+        if placed() && idle() {
+            commands.send(VoiceCommand::UpdatePlaced);
         }
     });
     use_context_provider(|| VoiceDesk {
