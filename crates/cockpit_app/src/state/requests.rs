@@ -1,0 +1,2372 @@
+//! The requests the app sends, and how each answer updates the state.
+
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime};
+
+use cockpit_client::RequestError;
+use cockpit_protocol::{
+    AccountId, AgentDetails, AgentId, AgentParams, ClaudeSessionId, ErrorCode, FileEdit,
+    FindFilesParams, FoldersListParams, HistoryParams, IgnoredSearch, ItemId, ListDirParams,
+    Method, PendingId, Position, ReadFileParams, Request, ResponseBody, Seq, TerminalId, Timestamp,
+};
+
+use super::app_state::{
+    self, AgentEntry, AppState, FileRead, FoundAmong, IgnoredSearchRun, Loadable, MachineState,
+    NotFound, Reread,
+};
+use super::chat_images::ImageKey;
+use super::drafts::{Draft, Drafts};
+use super::file_tree::Gone;
+use super::git::GitPurpose;
+use super::page_copy::CopyId;
+use super::projects::{self, ProjectKey};
+use super::reload::{self, Reload};
+use super::resume::{self, FolderState, Refusal};
+use super::sending::{self, SendingId};
+use super::transcript::HistoryState;
+use super::ui_state::{Dialog, FolderAction, OpenFileView};
+use super::{
+    account_copy, accounts, actions, chat_images, chat_reveal, details_updates, file_edits,
+    file_tree, git, machine_terminals, mcp_reconnect, mcp_sign_in, page_copy, saved_files,
+    terminals, working_folder,
+};
+use crate::machine::MachineId;
+use crate::path_style;
+use crate::prefs::{AccountColor, ClearedFolders};
+
+/// The most transcript items one history request asks for.
+pub const HISTORY_PAGE: u16 = 100;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outgoing {
+    pub request: Request,
+    pub purpose: Purpose,
+    /// The machine a request about no agent and no terminal goes to. One about an agent goes to its
+    /// agent's, and one about a terminal of no agent to its terminal's.
+    pub to: MachineId,
+}
+
+/// What to do with the answer.
+///
+/// A `details_seq` is the agent's when the request left. The answer goes into the details only
+/// when it has not moved since (`details_updates::unchanged_since`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Purpose {
+    /// Answered by `Done`: only a failure shows.
+    Action,
+    /// A key typed in a terminal, or its new size. Its answer does not touch the state, since each
+    /// write renders the window again. A failure, as on an ended shell, is only logged.
+    TerminalKeys,
+    /// `agent.answer` for a card, which a failure lets answer again.
+    Answer {
+        agent: AgentId,
+        pending: PendingId,
+    },
+    History {
+        agent: AgentId,
+        older: bool,
+    },
+    Details {
+        agent: AgentId,
+    },
+    ContextUsage {
+        agent: AgentId,
+        details_seq: Option<Seq>,
+    },
+    McpStatus {
+        agent: AgentId,
+        details_seq: Option<Seq>,
+    },
+    /// `agent.mcp_reconnect` from a server's page, which shows how it goes.
+    McpReconnect {
+        agent: AgentId,
+        server: String,
+    },
+    /// The servers' status once Claude Code tried to reconnect `server`.
+    McpReconnected {
+        agent: AgentId,
+        server: String,
+        details_seq: Option<Seq>,
+    },
+    /// `agent.mcp_sign_in` from a server's page, which shows how it goes.
+    McpSignIn {
+        agent: AgentId,
+        server: String,
+    },
+    /// `agent.mcp_sign_in_callback`, with the browser's address for `server`.
+    McpSignInCallback {
+        agent: AgentId,
+        server: String,
+    },
+    /// The servers' status while the app waits for `server` to connect after its sign-in.
+    McpSignInStatus {
+        agent: AgentId,
+        server: String,
+        details_seq: Option<Seq>,
+    },
+    Commands {
+        agent: AgentId,
+    },
+    /// `agent.reload_skills` or `agent.reload_plugins`: a note says what the reload found.
+    Reload {
+        reload: Reload,
+    },
+    Terminals {
+        agent: AgentId,
+    },
+    TerminalOpened {
+        agent: AgentId,
+    },
+    /// `machine.terminal_open`, for `agent`'s docks. `folder` is the one the request named.
+    MachineTerminalOpened {
+        agent: AgentId,
+        folder: Option<PathBuf>,
+    },
+    MachineTerminals,
+    /// `terminal.close` on a terminal whose agent closed: another window may have closed it
+    /// already, so a failure is only logged.
+    LeftoverClose,
+    TerminalScreen {
+        agent: AgentId,
+        terminal: TerminalId,
+    },
+    /// `search` is the search of the files git ignores that the user asked for, and `None` for
+    /// the lookup the view runs itself.
+    ReadFile {
+        agent: AgentId,
+        path: PathBuf,
+        search: Option<IgnoredSearchRun>,
+    },
+    Git(GitPurpose),
+    /// An image a message shows.
+    ChatImage {
+        agent: AgentId,
+        key: ImageKey,
+    },
+    /// A file a server's page names, for its copy on this computer.
+    PageCopy {
+        copy: CopyId,
+        path: String,
+    },
+    Sessions,
+    /// A folder for the "Open file" dialog.
+    ListDir {
+        agent: AgentId,
+        folder: PathBuf,
+    },
+    /// The project's files for the "Open file" dialog's bare name.
+    FindFiles {
+        agent: AgentId,
+        name: String,
+    },
+    /// A folder of the files pane's tree.
+    TreeListing {
+        agent: AgentId,
+        folder: PathBuf,
+    },
+    /// The project's files for the files pane's search.
+    TreeSearch {
+        agent: AgentId,
+        name: String,
+    },
+    /// The folders under the new agent dialog's folder field.
+    Folders {
+        folder: PathBuf,
+    },
+    /// `agent.start` or `sessions.resume`: the new agent opens, in the project picked for it.
+    Start {
+        project: Option<ProjectKey>,
+    },
+    /// `sessions.resume` from the new agent dialog, as `Start`. When the exited agent that holds
+    /// the session cannot resume because its folder is gone, that agent opens, and its bar offers
+    /// to move it.
+    ResumeSession {
+        project: Option<ProjectKey>,
+        session: ClaudeSessionId,
+        account: AccountId,
+    },
+    /// `agent.fork` or `agent.change_folder` from the working folder dialog.
+    WorkingFolder {
+        action: FolderAction,
+    },
+    /// `agent.resume` from the exited agent's bar, for the agent in `folder`: a refusal shows in
+    /// the bar.
+    Resume {
+        agent: AgentId,
+        folder: PathBuf,
+    },
+    /// The draft comes back to the composer when the prompt fails.
+    Prompt {
+        agent: AgentId,
+        draft: Draft,
+        /// The message shown on its way, which a refusal takes away.
+        sending: SendingId,
+    },
+    /// `agent.move`, whose positions the sidebar already shows. They go back when the move
+    /// fails, unless an event changed them meanwhile.
+    Move {
+        shifts: Vec<Shift>,
+    },
+    /// `agent.close`, whose agent the app already took off. It comes back when the close fails,
+    /// unless the daemon has no such agent.
+    Close {
+        entry: Box<AgentEntry>,
+    },
+    /// `sessions.resume` from the undo note: the agent opens, then goes back to its place.
+    Reopen,
+    /// `accounts.list`: whether each account is signed in.
+    Accounts,
+    /// `accounts.add` from the "Add an account" dialog, with the color picked there.
+    AccountAdded {
+        color: AccountColor,
+    },
+    /// `accounts.change`: a rename or the environment choice.
+    AccountChanged,
+    /// `accounts.add` or `accounts.change` from the "Copy accounts" dialog: the account `name`
+    /// of the machine `from`, with its color there.
+    AccountCopied {
+        from: MachineId,
+        name: String,
+        color: AccountColor,
+    },
+    /// The sign-in card's "Send the message again", which it offers again when the prompt fails.
+    SendAgain {
+        agent: AgentId,
+        turn_end: ItemId,
+    },
+}
+
+/// An agent's position before and after a move the daemon has not answered yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shift {
+    pub agent: AgentId,
+    pub from: Position,
+    pub to: Position,
+}
+
+impl Outgoing {
+    /// A request about `agent` whose answer only shows when it fails. It goes to the agent's
+    /// machine.
+    pub fn action(agent: AgentId, request: Request) -> Self {
+        Self {
+            request,
+            purpose: Purpose::Action,
+            to: MachineId::of(agent),
+        }
+    }
+
+    /// The machine the request goes to: its agent's, else its terminal's, else `to`.
+    pub fn machine(&mut self) -> MachineId {
+        if let Some(agent) = self.request.agent_mut() {
+            return MachineId::of(*agent);
+        }
+        let to = self.to;
+        self.request
+            .terminal_mut()
+            .map_or(to, |terminal| MachineId::of_terminal(*terminal))
+    }
+}
+
+/// Drops an answer to a card whose answer is on its way, as a second Enter before the daemon's
+/// update sends, and marks the others as sent.
+pub fn keep_first_answers(state: &mut AppState, requests: &mut Vec<Outgoing>) {
+    requests.retain(|outgoing| {
+        let Purpose::Answer { agent, pending } = &outgoing.purpose else {
+            return true;
+        };
+        state
+            .agents
+            .get_mut(agent)
+            .is_none_or(|entry| entry.answers_sent.insert(pending.clone()))
+    });
+}
+
+/// The requests the open views need and that are not on their way yet: the selected agent's
+/// history, details and open file, the files the pop-out windows show, and the past sessions and
+/// the folder field's list while the new agent dialog is open.
+pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
+    let mut requests = Vec::new();
+    requests.extend(mcp_reconnect::status_requests(state));
+    requests.extend(terminals::needed_requests(state));
+    requests.extend(machine_terminals::needed_requests(state));
+    if let Some(reopening) = &state.ui.reopening {
+        let back = state
+            .agents
+            .values()
+            .find(|entry| {
+                MachineId::of(entry.id()) == reopening.machine
+                    && entry.summary.account == reopening.account
+                    && app_state::own_session(&entry.summary) == Some(&reopening.session)
+            })
+            .map(AgentEntry::id);
+        if let Some(agent) = back {
+            let before = reopening.before;
+            let project = reopening.project.clone();
+            state.ui.reopening = None;
+            if let Some(project) = project {
+                projects::move_agent(state, agent, &project);
+            }
+            requests.extend(actions::move_agent(state, agent, before));
+        }
+    }
+    let answering: Vec<MachineId> = state
+        .machines
+        .all()
+        .filter(|(_, known)| known.is_connected())
+        .map(|(machine, _)| machine)
+        .collect();
+    for machine in answering {
+        requests.extend(accounts::list_request(state, machine));
+    }
+    let form_machine = match &state.ui.dialog {
+        Some(Dialog::NewAgent(form)) => Some(form.machine),
+        _ => None,
+    };
+    if let Some(machine) = form_machine
+        && let Some(known) = state.machines.get_mut(machine)
+        && known.is_connected()
+        && known.sessions == Loadable::NotRequested
+    {
+        known.sessions = Loadable::Loading;
+        requests.push(Outgoing {
+            request: Request::SessionsList,
+            purpose: Purpose::Sessions,
+            to: machine,
+        });
+    }
+    let connected = |state: &AppState, machine| {
+        state
+            .machines
+            .get(machine)
+            .is_some_and(MachineState::is_connected)
+    };
+    let field_machine = state.ui.folder_field().map(|field| field.machine);
+    let field_answers = field_machine.is_some_and(|machine| connected(state, machine));
+    if field_answers
+        && let Some(field) = state.ui.folder_field()
+        && let Some(list) = field.folders
+        && list.listing == Loadable::NotRequested
+    {
+        list.listing = Loadable::Loading;
+        let folder = list.folder.clone();
+        requests.push(Outgoing {
+            request: Request::FoldersList(FoldersListParams {
+                path: folder.clone(),
+            }),
+            purpose: Purpose::Folders { folder },
+            to: field.machine,
+        });
+    }
+    let open_file_agent = match &state.ui.dialog {
+        Some(Dialog::OpenFile(view)) => Some(view.agent),
+        _ => None,
+    };
+    if open_file_agent.is_some_and(|agent| state.reaches_agent(agent))
+        && let Some(Dialog::OpenFile(view)) = &mut state.ui.dialog
+    {
+        open_file_requests(view, &mut requests);
+    }
+    requests.extend(chat_reveal::requests(state));
+    requests.extend(git::card_requests(state));
+    // A pop-out window shows its agent's file whatever agent the main window shows.
+    let windowed = state.ui.popout_agents();
+    for agent in windowed {
+        if state.ui.selected != Some(agent) && state.reaches_agent(agent) {
+            requests.extend(window_requests(state, agent));
+        }
+    }
+    let Some(agent) = state
+        .ui
+        .selected
+        .filter(|agent| state.reaches_agent(*agent))
+    else {
+        return requests;
+    };
+    let files_pane_open = file_tree::pane_open(state, agent);
+    let cleared = file_tree::cleared(state, agent).cloned();
+    let open_files = state.ui.shown_files(agent);
+    let Some(entry) = state.agents.get_mut(&agent) else {
+        return requests;
+    };
+    if entry.transcript.history() == &HistoryState::NotLoaded {
+        entry.transcript.set_history(HistoryState::Loading);
+        requests.push(history_request(agent, None));
+    }
+    details_request(entry, agent, &mut requests);
+    read_requests(entry, agent, open_files, &mut requests);
+    if files_pane_open {
+        tree_requests(entry, agent, cleared.as_ref(), &mut requests);
+    }
+    chat_images::requests(entry, agent, &mut requests);
+    requests.extend(git::requests(state, agent));
+    requests
+}
+
+/// The requests the pop-out windows of `agent`, which the main window does not show, need: its
+/// details, the files the windows show, the images of their previews, and their git.
+fn window_requests(state: &mut AppState, agent: AgentId) -> Vec<Outgoing> {
+    let mut requests = Vec::new();
+    let shown = state.ui.window_files(agent);
+    let Some(entry) = state.agents.get_mut(&agent) else {
+        return requests;
+    };
+    details_request(entry, agent, &mut requests);
+    read_requests(entry, agent, shown, &mut requests);
+    chat_images::requests(entry, agent, &mut requests);
+    requests.extend(git::requests(state, agent));
+    requests
+}
+
+/// The agent's details, when not asked for yet.
+fn details_request(entry: &mut AgentEntry, agent: AgentId, requests: &mut Vec<Outgoing>) {
+    if entry.details == Loadable::NotRequested {
+        entry.details = Loadable::Loading;
+        requests.push(Outgoing {
+            request: Request::AgentDetails(AgentParams { agent }),
+            purpose: Purpose::Details { agent },
+            to: MachineId::of(agent),
+        });
+    }
+}
+
+/// The texts of `shown`, when not asked for yet or when a read again is due.
+fn read_requests(
+    entry: &mut AgentEntry,
+    agent: AgentId,
+    shown: Vec<PathBuf>,
+    requests: &mut Vec<Outgoing>,
+) {
+    for path in shown {
+        let text = entry.files.entry(path.clone()).or_default();
+        let freshness = entry.file_freshness.entry(path.clone()).or_default();
+        let first = *text == Loadable::NotRequested;
+        // A read again keeps the text on screen until the new one arrives.
+        let again = matches!(text, Loadable::Loaded(_)) && freshness.reread == Reread::Wanted;
+        if first {
+            *text = Loadable::Loading;
+        }
+        if again {
+            freshness.reread = Reread::Reading { again: false };
+        }
+        if first || again {
+            requests.push(Outgoing {
+                request: Request::AgentReadFile(ReadFileParams {
+                    agent,
+                    path: path.clone(),
+                    ignored: IgnoredSearch::Quick,
+                }),
+                purpose: Purpose::ReadFile {
+                    agent,
+                    path,
+                    search: None,
+                },
+                to: MachineId::of(agent),
+            });
+        }
+    }
+}
+
+/// The files pane's listings and search, when not asked for yet or when a listing is stale. The
+/// folders of "Also worked in" are also listed while closed, to tell whether they still exist
+/// (`file_tree::roots_to_check`).
+fn tree_requests(
+    entry: &mut AgentEntry,
+    agent: AgentId,
+    cleared: Option<&ClearedFolders>,
+    requests: &mut Vec<Outgoing>,
+) {
+    let footprint = file_tree::footprint(entry, cleared);
+    let folder = &entry.summary.folder;
+    let mut folders: Vec<(PathBuf, bool)> =
+        file_tree::shown_folders(&entry.tree, folder, &footprint)
+            .into_iter()
+            .map(|shown| (shown, false))
+            .collect();
+    for root in file_tree::roots_to_check(&entry.tree, folder, &footprint) {
+        match folders.iter_mut().find(|(shown, _)| *shown == root) {
+            Some((_, check)) => *check = true,
+            None => folders.push((root, true)),
+        }
+    }
+    for (folder, check) in folders {
+        let listing = entry.tree.listings.entry(folder.clone()).or_default();
+        let first = listing.entries == Loadable::NotRequested;
+        if listing.reading || !(first || listing.stale || check) {
+            continue;
+        }
+        listing.stale = false;
+        listing.reading = true;
+        if first {
+            listing.entries = Loadable::Loading;
+        }
+        requests.push(Outgoing {
+            request: Request::AgentListDir(ListDirParams {
+                agent,
+                path: folder.clone(),
+            }),
+            purpose: Purpose::TreeListing { agent, folder },
+            to: MachineId::of(agent),
+        });
+    }
+    if let Some(search) = &mut entry.tree.search
+        && search.found == Loadable::NotRequested
+    {
+        search.found = Loadable::Loading;
+        let name = search.name.clone();
+        requests.push(Outgoing {
+            request: Request::AgentFindFiles(FindFilesParams {
+                agent,
+                name: name.clone(),
+            }),
+            purpose: Purpose::TreeSearch { agent, name },
+            to: MachineId::of(agent),
+        });
+    }
+}
+
+/// The "Open file" dialog's folder and search, when not asked for yet.
+fn open_file_requests(view: &mut OpenFileView, requests: &mut Vec<Outgoing>) {
+    let agent = view.agent;
+    if view.listing == Loadable::NotRequested {
+        view.listing = Loadable::Loading;
+        let folder = view.folder.clone();
+        requests.push(Outgoing {
+            request: Request::AgentListDir(ListDirParams {
+                agent,
+                path: folder.clone(),
+            }),
+            purpose: Purpose::ListDir { agent, folder },
+            to: MachineId::of(agent),
+        });
+    }
+    if let Some(search) = &mut view.search
+        && search.found == Loadable::NotRequested
+    {
+        search.found = Loadable::Loading;
+        let name = search.name.clone();
+        requests.push(Outgoing {
+            request: Request::AgentFindFiles(FindFilesParams {
+                agent,
+                name: name.clone(),
+            }),
+            purpose: Purpose::FindFiles { agent, name },
+            to: MachineId::of(agent),
+        });
+    }
+}
+
+/// The page of items before `before`, or the latest page.
+pub fn history_request(agent: AgentId, before: Option<ItemId>) -> Outgoing {
+    Outgoing {
+        request: Request::AgentHistory(HistoryParams {
+            agent,
+            before,
+            limit: HISTORY_PAGE,
+        }),
+        purpose: Purpose::History {
+            agent,
+            older: before.is_some(),
+        },
+        to: MachineId::of(agent),
+    }
+}
+
+pub fn apply_response(
+    state: &mut AppState,
+    drafts: &mut Drafts,
+    method: Method,
+    purpose: Purpose,
+    result: Result<ResponseBody, RequestError>,
+    machine: MachineId,
+) {
+    // The machine was removed while the request was on its way.
+    if state.machines.get(machine).is_none() {
+        return;
+    }
+    let result = match result {
+        Ok(body) => Ok(body),
+        Err(error) => Err(Failure::from_request(&error, method)),
+    };
+    match purpose {
+        Purpose::TerminalKeys => {}
+        Purpose::LeftoverClose => {
+            if let Err(failure) = result {
+                tracing::debug!(
+                    "closing a terminal whose agent closed failed: {}",
+                    failure.message
+                );
+            }
+        }
+        Purpose::Action => {
+            if let Err(failure) = result {
+                state
+                    .ui
+                    .report(format!("{method} failed: {}", failure.message));
+            }
+        }
+        Purpose::Resume { agent, folder } => match result {
+            Ok(_) => {}
+            // It says nothing about the agent: the bar offers Resume again.
+            Err(failure) if failure.transient => {
+                resume::not_sent(state, agent);
+                state
+                    .ui
+                    .report(format!("{method} failed: {}", failure.message));
+            }
+            Err(failure) => {
+                let folder_state = if failure.not_found {
+                    FolderState::Gone
+                } else {
+                    FolderState::Unknown
+                };
+                let refusal = Refusal {
+                    reason: failure.message,
+                    folder_state,
+                };
+                resume::refused(state, agent, folder, refusal);
+            }
+        },
+        Purpose::Answer { agent, pending } => {
+            if let Err(failure) = result {
+                if let Some(entry) = state.agents.get_mut(&agent) {
+                    entry.answers_sent.remove(&pending);
+                }
+                state
+                    .ui
+                    .report(format!("{method} failed: {}", failure.message));
+            }
+        }
+        Purpose::History { agent, older } => {
+            let Some(entry) = state.agents.get_mut(&agent) else {
+                return;
+            };
+            match result {
+                Ok(ResponseBody::History(page)) => entry.transcript.merge_page(page),
+                other => {
+                    let failure = Failure::from_result(other);
+                    let history = match (older, failure.transient) {
+                        (true, _) => HistoryState::OlderFailed(failure.message),
+                        (false, true) => HistoryState::NotLoaded,
+                        (false, false) => HistoryState::Failed(failure.message),
+                    };
+                    entry.transcript.set_history(history);
+                }
+            }
+        }
+        Purpose::Details { agent } => {
+            let Some(entry) = state.agents.get_mut(&agent) else {
+                return;
+            };
+            match result {
+                Ok(ResponseBody::Details { details, last_seq }) => {
+                    details_updates::answered(entry, details, last_seq);
+                }
+                other => {
+                    details_updates::failed(entry, Failure::from_result(other).into_loadable());
+                    sending::details_loaded(entry);
+                }
+            }
+            sending::waiting_changed(entry);
+        }
+        Purpose::ContextUsage { agent, details_seq } => {
+            if let Some(entry) = state.agents.get_mut(&agent) {
+                entry.context_loading = false;
+            }
+            match result {
+                Ok(ResponseBody::ContextUsage(context)) => {
+                    if let Some(details) = details_unchanged_since(state, agent, details_seq) {
+                        details.context = Some(context);
+                    }
+                }
+                other => report(state, method, other),
+            }
+        }
+        Purpose::McpStatus { agent, details_seq } => match result {
+            Ok(ResponseBody::McpServers { servers }) => {
+                if let Some(details) = details_unchanged_since(state, agent, details_seq) {
+                    details.mcp_servers = servers;
+                }
+            }
+            other => report(state, method, other),
+        },
+        Purpose::McpReconnect { agent, server } => {
+            let refusal = result.err().map(|failure| failure.message);
+            mcp_reconnect::answered(state, agent, &server, refusal);
+        }
+        Purpose::McpReconnected {
+            agent,
+            server,
+            details_seq,
+        } => match result {
+            Ok(ResponseBody::McpServers { servers }) => {
+                mcp_reconnect::checked(state, agent, &server, Ok(&servers), Instant::now());
+                if let Some(details) = details_unchanged_since(state, agent, details_seq) {
+                    details.mcp_servers = servers;
+                }
+            }
+            Ok(_) => {
+                let unexpected = format!("{method} gave an unexpected answer.");
+                mcp_reconnect::checked(state, agent, &server, Err(unexpected), Instant::now());
+            }
+            Err(failure) => {
+                mcp_reconnect::checked(state, agent, &server, Err(failure.message), Instant::now());
+            }
+        },
+        Purpose::McpSignIn { agent, server } => {
+            let answer = match result {
+                Ok(ResponseBody::McpSignIn(sign_in)) => Ok(sign_in),
+                Ok(_) => Err(format!("{method} gave an unexpected answer.")),
+                Err(failure) if failure.unknown_method => Err(
+                    "This machine's daemon is older than the app: update it to sign in from here."
+                        .to_owned(),
+                ),
+                Err(failure) => Err(failure.message),
+            };
+            mcp_sign_in::started(state, agent, &server, answer, Instant::now());
+        }
+        Purpose::McpSignInCallback { agent, server } => {
+            let refusal = result.err().map(|failure| failure.message);
+            mcp_sign_in::callback_answered(state, agent, &server, refusal, Instant::now());
+        }
+        Purpose::McpSignInStatus {
+            agent,
+            server,
+            details_seq,
+        } => match result {
+            Ok(ResponseBody::McpServers { servers }) => {
+                mcp_sign_in::polled(state, agent, &server, Ok(&servers), Instant::now());
+                if let Some(details) = details_unchanged_since(state, agent, details_seq) {
+                    details.mcp_servers = servers;
+                }
+            }
+            Ok(_) => {
+                let unexpected = format!("{method} gave an unexpected answer.");
+                mcp_sign_in::polled(state, agent, &server, Err(unexpected), Instant::now());
+            }
+            Err(failure) => {
+                mcp_sign_in::polled(state, agent, &server, Err(failure.message), Instant::now());
+            }
+        },
+        Purpose::Terminals { agent } => match result {
+            Ok(ResponseBody::Terminals {
+                terminals: listed,
+                shells,
+            }) => {
+                terminals::listed(state, agent, Some(listed), shells);
+            }
+            other => {
+                terminals::listed(state, agent, None, Vec::new());
+                report(state, method, other);
+            }
+        },
+        Purpose::MachineTerminalOpened { agent, folder } => match result {
+            Ok(ResponseBody::TerminalOpened { terminal }) => {
+                machine_terminals::opened(state, agent, folder, Some(terminal));
+            }
+            other => {
+                machine_terminals::opened(state, agent, folder, None);
+                report(state, method, other);
+            }
+        },
+        Purpose::MachineTerminals => match result {
+            Ok(ResponseBody::MachineTerminals {
+                terminals: listed,
+                shells,
+                home,
+            }) => machine_terminals::listed(state, machine, listed, shells, home),
+            other => {
+                machine_terminals::listed(state, machine, Vec::new(), Vec::new(), None);
+                report(state, method, other);
+            }
+        },
+        Purpose::TerminalOpened { agent } => match result {
+            Ok(ResponseBody::TerminalOpened { terminal }) => {
+                terminals::opened(state, agent, Some(terminal));
+            }
+            other => {
+                terminals::opened(state, agent, None);
+                report(state, method, other);
+            }
+        },
+        Purpose::TerminalScreen { agent, terminal } => match result {
+            Ok(ResponseBody::TerminalScreen {
+                offset,
+                data,
+                sizes,
+            }) => terminals::screen(
+                state,
+                terminals::Screen {
+                    agent,
+                    terminal,
+                    offset,
+                    data,
+                    sizes,
+                    fresh: false,
+                },
+            ),
+            other => report(state, method, other),
+        },
+        Purpose::Commands { agent } => {
+            if let Some(entry) = state.agents.get_mut(&agent) {
+                entry.commands_requested = false;
+            }
+            match result {
+                Ok(ResponseBody::Commands { commands }) => {
+                    if let Some(entry) = state.agents.get_mut(&agent) {
+                        entry.commands = commands;
+                    }
+                }
+                other => report(state, method, other),
+            }
+        }
+        Purpose::Reload { reload } => {
+            let answer = result.as_ref().map_err(|failure| failure.message.as_str());
+            reload::answered(state, reload, answer);
+        }
+        Purpose::ChatImage { agent, key } => {
+            let answer = match result {
+                Ok(ResponseBody::Image { image, .. }) => Ok(image),
+                Ok(ResponseBody::File { .. } | ResponseBody::Pdf { .. }) => {
+                    Err("This file is not an image.".to_owned())
+                }
+                Ok(ResponseBody::FileMatches { .. } | ResponseBody::IgnoredFileMatches { .. }) => {
+                    Err("Several files have this name: give its full path.".to_owned())
+                }
+                Ok(ResponseBody::FileNotFound { .. }) => Err("No file has this name.".to_owned()),
+                Ok(_) => Err(format!("{method} gave an unexpected answer.")),
+                Err(failure) => Err(failure.message),
+            };
+            chat_images::answered(state, agent, &key, answer);
+        }
+        Purpose::PageCopy { copy, path } => {
+            page_copy::answered(state, copy, &path, result.ok());
+        }
+        Purpose::ReadFile {
+            agent,
+            path,
+            search,
+        } => {
+            // A search the user stopped, or that the view no longer waits for, is not shown.
+            if let Some(run) = search
+                && !actions::waits_for_search(state, agent, &path, run)
+            {
+                return;
+            }
+            let now = Timestamp::from_system_time(SystemTime::now());
+            let read = match result {
+                Ok(ResponseBody::File {
+                    path: found,
+                    text,
+                    edits,
+                    ignored,
+                }) => {
+                    let found = found.unwrap_or_else(|| path.clone());
+                    // A daemon that predates the edits leaves the ones of the loaded messages.
+                    let edits = edits.unwrap_or_else(|| loaded_edits(state, agent, &found));
+                    let read = FileRead::Text { text, edits };
+                    let among = FoundAmong::of(ignored);
+                    actions::show_read_file(state, agent, &path, &found, read, now, among);
+                    return;
+                }
+                Ok(ResponseBody::Image {
+                    path: found,
+                    image,
+                    ignored,
+                }) => {
+                    let read = FileRead::Image(image);
+                    let among = FoundAmong::of(ignored);
+                    actions::show_read_file(state, agent, &path, &found, read, now, among);
+                    return;
+                }
+                Ok(ResponseBody::Pdf {
+                    path: found,
+                    data,
+                    ignored,
+                }) => match data.decode() {
+                    Ok(bytes) => {
+                        let read = FileRead::Pdf(bytes.into());
+                        let among = FoundAmong::of(ignored);
+                        actions::show_read_file(state, agent, &path, &found, read, now, among);
+                        return;
+                    }
+                    Err(_) => Loadable::Failed(format!("{method} sent a PDF that is not base64")),
+                },
+                Ok(ResponseBody::FileMatches { matches }) => {
+                    Loadable::Loaded(FileRead::Choices(matches))
+                }
+                Ok(ResponseBody::IgnoredFileMatches { matches, cut_short }) => {
+                    Loadable::Loaded(FileRead::IgnoredChoices { matches, cut_short })
+                }
+                Ok(ResponseBody::FileNotFound { ignored }) => {
+                    if search.is_some() && actions::looks_again(state, agent, &path) {
+                        Loadable::NotRequested
+                    } else {
+                        Loadable::Loaded(FileRead::NotFound(NotFound::new(ignored)))
+                    }
+                }
+                Err(failure) if failure.not_found => {
+                    Loadable::Loaded(FileRead::Missing(failure.message))
+                }
+                other => {
+                    let failure = Failure::from_result(other);
+                    if search.is_some() {
+                        actions::search_failed(state, agent, &path, &failure.message);
+                        return;
+                    }
+                    if reread_failed(state, agent, &path, &failure) {
+                        return;
+                    }
+                    failure.into_loadable()
+                }
+            };
+            // A file the view no longer shows is not kept.
+            let Some(entry) = state.agents.get_mut(&agent) else {
+                return;
+            };
+            if let Some(held) = entry.files.get_mut(&path) {
+                *held = read;
+                entry.file_freshness.entry(path).or_default().reread = Reread::Idle;
+            }
+        }
+        Purpose::Accounts => match result {
+            Err(failure) if failure.transient => {
+                if let Some(known) = state.machines.get_mut(machine) {
+                    known.sign_ins.checking = false;
+                }
+            }
+            other => accounts::listed(state, machine, other.map_err(|failure| failure.message)),
+        },
+        Purpose::AccountAdded { color } => {
+            accounts::added(
+                state,
+                machine,
+                color,
+                result.map_err(|failure| failure.message),
+            );
+        }
+        Purpose::AccountChanged => {
+            accounts::changed(state, machine, result.map_err(|failure| failure.message));
+        }
+        Purpose::AccountCopied { from, name, color } => {
+            let result = result.map_err(|failure| failure.message);
+            account_copy::copied(state, machine, from, &name, color, result);
+        }
+        Purpose::SendAgain { agent, turn_end } => {
+            if let Err(failure) = result {
+                accounts::send_again_failed(state, agent, turn_end, &failure.message);
+            }
+        }
+        Purpose::Sessions => {
+            if let Some(known) = state.machines.get_mut(machine) {
+                known.sessions = match result {
+                    Ok(ResponseBody::Sessions { sessions }) => Loadable::Loaded(sessions),
+                    other => Failure::from_result(other).into_loadable(),
+                };
+            }
+        }
+        // An answer for a folder or a name the dialog no longer shows is dropped.
+        Purpose::ListDir { agent, folder } => {
+            if let Some(Dialog::OpenFile(view)) = &mut state.ui.dialog
+                && view.agent == agent
+                && view.folder == folder
+            {
+                view.listing = match result {
+                    Ok(ResponseBody::Directory(listing)) => Loadable::Loaded(listing),
+                    other => Failure::from_result(other).into_loadable(),
+                };
+            }
+        }
+        // A listing replaces the old one, which showed meanwhile. A failure keeps the old one.
+        Purpose::TreeListing { agent, folder } => {
+            if let Some(entry) = state.agents.get_mut(&agent)
+                && let Some(listing) = entry.tree.listings.get_mut(&folder)
+            {
+                listing.reading = false;
+                match result {
+                    Ok(ResponseBody::Directory(found)) => {
+                        listing.entries = Loadable::Loaded(found);
+                        listing.gone = None;
+                    }
+                    other => {
+                        let failure = Failure::from_result(other);
+                        // A lost connection says nothing of the folder.
+                        if failure.not_found {
+                            let after = entry.transcript.last_id();
+                            listing.gone = Some(Gone { after });
+                        } else if !failure.transient {
+                            listing.gone = None;
+                        }
+                        if !matches!(listing.entries, Loadable::Loaded(_)) {
+                            listing.entries = failure.into_loadable();
+                        }
+                    }
+                }
+            }
+        }
+        Purpose::Git(purpose) => {
+            git::arrived(state, purpose, result.map_err(|failure| failure.message));
+        }
+        Purpose::TreeSearch { agent, name } => {
+            if let Some(entry) = state.agents.get_mut(&agent)
+                && let Some(search) = &mut entry.tree.search
+                && search.name == name
+            {
+                search.found = match result {
+                    Ok(ResponseBody::FileMatches { matches }) => Loadable::Loaded(matches),
+                    other => Failure::from_result(other).into_loadable(),
+                };
+            }
+        }
+        Purpose::FindFiles { agent, name } => {
+            if let Some(Dialog::OpenFile(view)) = &mut state.ui.dialog
+                && view.agent == agent
+                && let Some(search) = &mut view.search
+                && search.name == name
+            {
+                search.found = match result {
+                    Ok(ResponseBody::FileMatches { matches }) => Loadable::Loaded(matches),
+                    other => Failure::from_result(other).into_loadable(),
+                };
+            }
+        }
+        Purpose::Folders { folder } => {
+            if let Err(failure) = &result
+                && failure.unknown_method
+            {
+                if let Some(known) = state.machines.get_mut(machine) {
+                    known.folders_unknown = true;
+                }
+                if let Some(field) = state.ui.folder_field()
+                    && field.machine == machine
+                {
+                    *field.folders = None;
+                }
+                return;
+            }
+            // The new agent dialog's list may wait behind the "Accounts" dialog.
+            let folders = if state.ui.folder_field().is_some() {
+                state
+                    .ui
+                    .folder_field()
+                    .filter(|field| field.machine == machine)
+                    .map(|field| field.folders)
+            } else {
+                state
+                    .ui
+                    .new_agent_form_mut()
+                    .filter(|form| form.machine == machine)
+                    .map(|form| &mut form.folders)
+            };
+            if let Some(Some(list)) = folders
+                && list.folder == folder
+            {
+                list.listing = match result {
+                    Ok(ResponseBody::Directory(listing)) => Loadable::Loaded(listing),
+                    other => Failure::from_result(other).into_loadable(),
+                };
+            }
+        }
+        Purpose::WorkingFolder { action } => {
+            working_folder::answered(state, action, result.map_err(|failure| failure.message));
+        }
+        Purpose::Start { project } => started(state, method, project, result),
+        Purpose::ResumeSession {
+            project,
+            session,
+            account,
+        } => {
+            let opened = match &result {
+                Err(failure) if failure.not_found => {
+                    resume::session_refused(state, machine, &session, account, &failure.message)
+                }
+                _ => false,
+            };
+            if !opened {
+                started(state, method, project, result);
+            }
+        }
+        Purpose::Prompt {
+            agent,
+            draft,
+            sending: sent,
+        } => {
+            if let Err(failure) = result {
+                if let Some(entry) = state.agents.get_mut(&agent) {
+                    sending::failed(entry, sent);
+                }
+                // A held message took seconds to leave: the composer may hold new text by now.
+                sending::restore_draft(drafts, agent, draft);
+                state
+                    .ui
+                    .report(format!("The message was not sent: {}", failure.message));
+            }
+        }
+        Purpose::Move { shifts } => {
+            if let Err(failure) = result {
+                for shift in shifts {
+                    let entry = state
+                        .agents
+                        .get_mut(&shift.agent)
+                        .filter(|entry| entry.summary.position == shift.to);
+                    if let Some(entry) = entry {
+                        entry.summary.position = shift.from;
+                    }
+                }
+                state
+                    .ui
+                    .report(format!("The agent was not moved: {}", failure.message));
+            }
+        }
+        // On success the agent stays among the closing ones until its `AgentRemoved`, so that an
+        // event sent before the close does not bring it back.
+        Purpose::Close { entry } => {
+            if let Err(failure) = result {
+                let agent = entry.id();
+                state.ui.closing.remove(&agent);
+                state.ui.closed.take_if(|closed| closed.agent == agent);
+                if !failure.not_found {
+                    let mut entry = *entry;
+                    // The app dropped the agent's details events while it was closing.
+                    details_updates::forget(&mut entry);
+                    state.agents.entry(agent).or_insert(entry);
+                    // The close dropped what the window held of the agent: its files open again.
+                    saved_files::restore(state, agent);
+                    state
+                        .ui
+                        .report(format!("The agent was not closed: {}", failure.message));
+                }
+            }
+        }
+        Purpose::Reopen => match result {
+            Ok(ResponseBody::AgentStarted { agent }) => actions::select_agent(state, agent),
+            other => {
+                state.ui.reopening = None;
+                let failure = Failure::from_result(other);
+                state
+                    .ui
+                    .report(format!("The agent did not come back: {}", failure.message));
+            }
+        },
+    }
+}
+
+fn details_unchanged_since(
+    state: &mut AppState,
+    agent: AgentId,
+    asked: Option<Seq>,
+) -> Option<&mut AgentDetails> {
+    details_updates::unchanged_since(state.agents.get_mut(&agent)?, asked)
+}
+
+/// The edits of the file at `path` in `agent`'s loaded messages.
+fn loaded_edits(state: &AppState, agent: AgentId, path: &Path) -> Vec<FileEdit> {
+    let Some(entry) = state.agents.get(&agent) else {
+        return Vec::new();
+    };
+    let folder = &entry.summary.folder;
+    let path = file_edits::relative_path(folder, path);
+    file_edits::edits_for(&entry.transcript, folder, &path)
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+/// A read again of the shown file failed, but for a missing file: the text read before stays, and
+/// a note says why it did not update.
+fn reread_failed(state: &mut AppState, agent: AgentId, path: &Path, failure: &Failure) -> bool {
+    let Some(entry) = state.agents.get_mut(&agent) else {
+        return false;
+    };
+    let shown = matches!(entry.files.get(path), Some(Loadable::Loaded(_)));
+    let Some(freshness) = entry.file_freshness.get_mut(path) else {
+        return false;
+    };
+    if !shown || !matches!(freshness.reread, Reread::Reading { .. }) {
+        return false;
+    }
+    freshness.reread = Reread::Idle;
+    state.ui.report(format!(
+        "Cannot read {} again: {}",
+        path_style::shown(path),
+        failure.message
+    ));
+    true
+}
+
+/// `agent.start` or `sessions.resume` answered: the agent opens, in the project picked for it.
+fn started(
+    state: &mut AppState,
+    method: Method,
+    project: Option<ProjectKey>,
+    result: Result<ResponseBody, Failure>,
+) {
+    match result {
+        Ok(ResponseBody::AgentStarted { agent }) => {
+            if let Some(project) = project {
+                projects::pick_for_new_agent(state, agent, project);
+            }
+            actions::select_agent(state, agent);
+            state.ui.new_agent_started();
+        }
+        other => {
+            if let Some(form) = state.ui.new_agent_form_mut() {
+                form.starting = false;
+            }
+            report(state, method, other);
+        }
+    }
+}
+
+fn report(state: &mut AppState, method: Method, result: Result<ResponseBody, Failure>) {
+    let failure = Failure::from_result(result);
+    state
+        .ui
+        .report(format!("{method} failed: {}", failure.message));
+}
+
+/// Why a request brought nothing usable.
+struct Failure {
+    message: String,
+    /// The connection was missing or dropped: asking again after it comes back may work.
+    transient: bool,
+    /// The daemon found nothing by that name.
+    not_found: bool,
+    /// The daemon is older than the method.
+    unknown_method: bool,
+}
+
+impl Failure {
+    fn from_request(error: &RequestError, method: Method) -> Self {
+        // A daemon that does not know the method cannot decode the request. The error code alone
+        // also answers parameters that do not fit, but only this decode error names the method.
+        let unknown = Method::unknown_message(method.as_str());
+        Self {
+            message: error.to_string(),
+            transient: matches!(
+                error,
+                RequestError::NotConnected | RequestError::Disconnected
+            ),
+            not_found: matches!(
+                error,
+                RequestError::Failed(body) if body.code == ErrorCode::NotFound
+            ),
+            unknown_method: matches!(
+                error,
+                RequestError::Failed(body)
+                    if body.code == ErrorCode::InvalidRequest && body.message.starts_with(&unknown)
+            ),
+        }
+    }
+
+    /// For a result whose expected body was already matched: any other body is unexpected.
+    fn from_result(result: Result<ResponseBody, Failure>) -> Self {
+        match result {
+            Ok(_) => Self {
+                message: "the daemon answered with an unexpected response".to_owned(),
+                transient: false,
+                not_found: false,
+                unknown_method: false,
+            },
+            Err(failure) => failure,
+        }
+    }
+
+    fn into_loadable<T>(self) -> Loadable<T> {
+        if self.transient {
+            Loadable::NotRequested
+        } else {
+            Loadable::Failed(self.message)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use cockpit_protocol::{
+        AgentStatus, ApprovalDecision, Catchup, Completeness, DirListing, ErrorBody, ErrorCode,
+        FoundFile, HistoryPage, IgnoredSearched, ItemBody, NoticeKind, OlderItems, PlanUsage,
+        Settings, Snapshot, TranscriptItem,
+    };
+
+    use super::*;
+    use crate::daemon_label::DaemonLabel;
+    use crate::machine::MachineId;
+    use crate::prefs::CommentPlacement;
+    use crate::state::app_state::ConnectionState;
+    use crate::state::docks::Dock;
+    use crate::state::fixtures::{MACHINE, state_with, summary, the_machine_mut};
+    use crate::state::folder_field;
+    use crate::state::quotes::{self, Passage, QuoteAnchor};
+    use crate::state::ui_state::{Block, FileView};
+    use crate::state::utf16_offset::Utf16Offset;
+
+    fn connected_with_selection() -> AppState {
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        the_machine_mut(&mut state).connection = ConnectionState::Connected;
+        state.ui.selected = Some(AgentId::new(1));
+        state
+    }
+
+    fn methods(requests: &[Outgoing]) -> Vec<Method> {
+        requests
+            .iter()
+            .map(|outgoing| outgoing.request.method())
+            .collect()
+    }
+
+    #[test]
+    fn opening_an_agent_asks_for_its_history_details_and_git_once() {
+        let mut state = connected_with_selection();
+
+        let first = needed_requests(&mut state);
+        let second = needed_requests(&mut state);
+
+        assert_eq!(
+            methods(&first),
+            [
+                Method::AgentHistory,
+                Method::AgentDetails,
+                Method::AgentGitStatus
+            ]
+        );
+        assert!(second.is_empty());
+    }
+
+    #[test]
+    fn nothing_is_asked_while_disconnected() {
+        let mut state = connected_with_selection();
+        the_machine_mut(&mut state).connection = ConnectionState::Connecting { attempt: 1 };
+
+        assert!(needed_requests(&mut state).is_empty());
+    }
+
+    #[test]
+    fn the_open_file_dialog_asks_for_its_folder_and_drops_a_late_answer() {
+        let mut state = connected_with_selection();
+        let agent = AgentId::new(1);
+        needed_requests(&mut state);
+        crate::state::open_file::toggle(&mut state, &mut Drafts::default());
+
+        let requests = needed_requests(&mut state);
+
+        assert_eq!(methods(&requests), [Method::AgentListDir]);
+        let answer = |state: &mut AppState, folder: &str| {
+            let listing = DirListing {
+                path: PathBuf::from(folder),
+                entries: Vec::new(),
+                completeness: Completeness::Complete,
+            };
+            apply_response(
+                state,
+                &mut Drafts::default(),
+                Method::AgentListDir,
+                Purpose::ListDir {
+                    agent,
+                    folder: PathBuf::from(folder),
+                },
+                Ok(ResponseBody::Directory(listing)),
+                MACHINE,
+            );
+        };
+        answer(&mut state, "/work/project-1/src");
+        let Some(Dialog::OpenFile(view)) = &state.ui.dialog else {
+            panic!("the dialog stays open");
+        };
+        assert_eq!(view.listing, Loadable::Loading);
+
+        answer(&mut state, "/work/project-1");
+        let Some(Dialog::OpenFile(view)) = &state.ui.dialog else {
+            panic!("the dialog stays open");
+        };
+        assert!(matches!(view.listing, Loadable::Loaded(_)));
+    }
+
+    #[test]
+    fn the_folder_field_asks_for_its_folder_once_and_drops_a_late_answer() {
+        let mut state = connected_with_selection();
+        let mut drafts = Drafts::default();
+        needed_requests(&mut state);
+        actions::open_new_agent(&mut state, &mut drafts);
+        assert_eq!(
+            methods(&needed_requests(&mut state)),
+            [Method::SessionsList]
+        );
+        drafts.new_agent.folder = "/home/dev/".to_owned();
+        crate::state::folder_field::follow(&mut state, &drafts);
+
+        let first = needed_requests(&mut state);
+        let second = needed_requests(&mut state);
+
+        assert_eq!(
+            first,
+            [Outgoing {
+                request: Request::FoldersList(FoldersListParams {
+                    path: PathBuf::from("/home/dev"),
+                }),
+                purpose: Purpose::Folders {
+                    folder: PathBuf::from("/home/dev"),
+                },
+                to: MACHINE,
+            }]
+        );
+        assert!(second.is_empty());
+        let answer = |state: &mut AppState, folder: &str| {
+            let listing = DirListing {
+                path: PathBuf::from(folder),
+                entries: Vec::new(),
+                completeness: Completeness::Complete,
+            };
+            apply_response(
+                state,
+                &mut Drafts::default(),
+                Method::FoldersList,
+                Purpose::Folders {
+                    folder: PathBuf::from(folder),
+                },
+                Ok(ResponseBody::Directory(listing)),
+                MACHINE,
+            );
+        };
+        let listing = |state: &AppState| match &state.ui.dialog {
+            Some(Dialog::NewAgent(form)) => form.folders.as_ref().map(|list| list.listing.clone()),
+            _ => None,
+        };
+        answer(&mut state, "/home");
+        assert_eq!(listing(&state), Some(Loadable::Loading));
+
+        answer(&mut state, "/home/dev");
+        assert!(matches!(listing(&state), Some(Loadable::Loaded(_))));
+    }
+
+    #[test]
+    fn an_answer_goes_to_the_machine_it_was_asked_for() {
+        let devbox = MachineId::new(1);
+        let gone = MachineId::new(2);
+        let mut state = connected_with_selection();
+        let mut drafts = Drafts::default();
+        let mut known = MachineState::new(DaemonLabel::ssh("devbox".to_owned()));
+        known.connection = ConnectionState::Connected;
+        state.machines.insert(devbox, known);
+        actions::open_new_agent(&mut state, &mut drafts);
+        drafts.new_agent.folder = "/srv/".to_owned();
+        folder_field::follow(&mut state, &drafts);
+        needed_requests(&mut state);
+        // The machine changed while this computer listed the same folder.
+        actions::pick_new_agent_machine(&mut state, &mut drafts, devbox);
+        folder_field::follow(&mut state, &drafts);
+        let asked = needed_requests(&mut state);
+        let listing = DirListing {
+            path: PathBuf::from("/srv"),
+            entries: Vec::new(),
+            completeness: Completeness::Complete,
+        };
+        let answer = |state: &mut AppState, machine: MachineId, purpose: Purpose, body| {
+            let method = Method::FoldersList;
+            apply_response(
+                state,
+                &mut Drafts::default(),
+                method,
+                purpose,
+                Ok(body),
+                machine,
+            );
+        };
+        let folders = Purpose::Folders {
+            folder: PathBuf::from("/srv"),
+        };
+
+        answer(
+            &mut state,
+            MACHINE,
+            folders.clone(),
+            ResponseBody::Directory(listing),
+        );
+        let after_this_computer = folder_field::list(&state).map(|list| list.listing.clone());
+        let started = devbox.app_agent(AgentId::new(5));
+        answer(
+            &mut state,
+            gone,
+            Purpose::Start { project: None },
+            ResponseBody::AgentStarted {
+                agent: gone.app_agent(AgentId::new(5)),
+            },
+        );
+        let after_a_removed_machine = state.ui.selected;
+        answer(
+            &mut state,
+            devbox,
+            Purpose::Start { project: None },
+            ResponseBody::AgentStarted { agent: started },
+        );
+
+        assert!(asked.iter().any(|outgoing| outgoing.to == devbox));
+        assert_eq!(after_this_computer, Some(Loadable::Loading));
+        assert_eq!(after_a_removed_machine, Some(AgentId::new(1)));
+        assert_eq!(state.ui.selected, Some(started));
+    }
+
+    #[test]
+    fn a_daemon_without_folders_list_leaves_the_recent_folders_until_it_reconnects() {
+        let mut state = connected_with_selection();
+        let mut drafts = Drafts::default();
+        actions::open_new_agent(&mut state, &mut drafts);
+        let mut type_folder = |state: &mut AppState, text: &str| {
+            drafts.new_agent.folder = text.to_owned();
+            folder_field::follow(state, &drafts);
+            needed_requests(state)
+        };
+        let refuse = |state: &mut AppState, folder: &str, message: &str| {
+            let body = ErrorBody::new(ErrorCode::InvalidRequest, message.to_owned());
+            apply_response(
+                state,
+                &mut Drafts::default(),
+                Method::FoldersList,
+                Purpose::Folders {
+                    folder: PathBuf::from(folder),
+                },
+                Err(RequestError::Failed(body)),
+                MACHINE,
+            );
+        };
+        let list = |state: &AppState| folder_field::list(state).cloned();
+        needed_requests(&mut state);
+
+        // A folder the daemon refuses shows why.
+        type_folder(&mut state, "/home/dev/notes.txt/");
+        refuse(&mut state, "/home/dev/notes.txt", "not a folder");
+        let failed = list(&state).map(|list| list.listing);
+        assert_eq!(failed, Some(Loadable::Failed("not a folder".to_owned())));
+
+        type_folder(&mut state, "/home/dev/");
+        let unknown = "unknown method `folders.list` at line 1 column 61";
+        refuse(&mut state, "/home/dev", unknown);
+        assert_eq!(list(&state), None);
+        assert!(type_folder(&mut state, "/home/").is_empty());
+        assert_eq!(list(&state), None);
+
+        crate::state::apply::apply_update(
+            &mut state,
+            &mut Drafts::default(),
+            crate::state::connected_update(Catchup::Replay),
+            Instant::now(),
+            MACHINE,
+        );
+        assert_eq!(
+            methods(&type_folder(&mut state, "/srv/")),
+            [Method::FoldersList]
+        );
+    }
+
+    #[test]
+    fn a_read_again_that_finds_no_file_shows_it_missing_and_ends() {
+        let mut state = connected_with_selection();
+        let agent = AgentId::new(1);
+        let path = PathBuf::from("notes.md");
+        actions::open_file(&mut state, agent, path.clone(), None);
+        let text = FileRead::unedited("one\n");
+        actions::show_read_file(
+            &mut state,
+            agent,
+            &path,
+            &path,
+            text,
+            None,
+            FoundAmong::ListedFiles,
+        );
+        crate::state::file_reread::reread(&mut state, agent);
+        needed_requests(&mut state);
+        let gone = ErrorBody::new(ErrorCode::NotFound, "notes.md does not exist".to_owned());
+
+        apply_response(
+            &mut state,
+            &mut Drafts::default(),
+            Method::AgentReadFile,
+            Purpose::ReadFile {
+                agent,
+                path: path.clone(),
+                search: None,
+            },
+            Err(RequestError::Failed(gone)),
+            MACHINE,
+        );
+
+        let entry = &state.agents[&agent];
+        assert_eq!(
+            entry.files[&path],
+            Loadable::Loaded(FileRead::Missing("notes.md does not exist".to_owned()))
+        );
+        assert_eq!(entry.file_freshness[&path].reread, Reread::Idle);
+    }
+
+    fn read_answer(
+        state: &mut AppState,
+        path: &Path,
+        search: Option<IgnoredSearchRun>,
+        answer: Result<ResponseBody, RequestError>,
+    ) {
+        let purpose = Purpose::ReadFile {
+            agent: AgentId::new(1),
+            path: path.to_owned(),
+            search,
+        };
+        let (method, machine) = (Method::AgentReadFile, MACHINE);
+        apply_response(
+            state,
+            &mut Drafts::default(),
+            method,
+            purpose,
+            answer,
+            machine,
+        );
+    }
+
+    fn quick_not_found() -> ResponseBody {
+        ResponseBody::FileNotFound {
+            ignored: IgnoredSearched::Quick,
+        }
+    }
+
+    /// The file view of `report.csv`, which the quick lookup found nowhere.
+    fn not_found_yet() -> (AppState, PathBuf) {
+        let mut state = connected_with_selection();
+        let path = PathBuf::from("report.csv");
+        actions::open_file(&mut state, AgentId::new(1), path.clone(), None);
+        needed_requests(&mut state);
+        read_answer(&mut state, &path, None, Ok(quick_not_found()));
+        (state, path)
+    }
+
+    fn not_found(state: &AppState, path: &Path) -> NotFound {
+        match &state.agents[&AgentId::new(1)].files[path] {
+            Loadable::Loaded(FileRead::NotFound(not_found)) => not_found.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Starts the search of the ignored files for `path`, as far as `level` goes.
+    fn start(state: &mut AppState, path: &Path, level: IgnoredSearch) -> Option<IgnoredSearchRun> {
+        let outgoing = actions::search_ignored(state, AgentId::new(1), path, level);
+        match outgoing.as_slice() {
+            [
+                Outgoing {
+                    purpose: Purpose::ReadFile { search, .. },
+                    ..
+                },
+            ] => *search,
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_search_of_the_ignored_files_runs_once_and_stop_drops_its_answer() {
+        let (mut state, path) = not_found_yet();
+        let agent = AgentId::new(1);
+
+        let first = start(&mut state, &path, IgnoredSearch::All);
+        let again = start(&mut state, &path, IgnoredSearch::All);
+        actions::stop_search(&mut state, agent, &path);
+        let late = ResponseBody::IgnoredFileMatches {
+            matches: Vec::new(),
+            cut_short: false,
+        };
+        read_answer(&mut state, &path, first, Ok(late));
+
+        assert_eq!(first.map(|run| run.level), Some(IgnoredSearch::All));
+        assert_eq!(again, None);
+        assert_eq!(not_found(&state, &path).search, None);
+        assert_eq!(not_found(&state, &path).searched, IgnoredSearched::Quick);
+    }
+
+    /// The first search, stopped, may have missed a file that the second one finds.
+    #[test]
+    fn a_search_started_again_takes_only_its_own_answer() {
+        let (mut state, path) = not_found_yet();
+        let agent = AgentId::new(1);
+        let first = start(&mut state, &path, IgnoredSearch::All);
+        actions::stop_search(&mut state, agent, &path);
+        let second = start(&mut state, &path, IgnoredSearch::All);
+        let nothing = ResponseBody::FileNotFound {
+            ignored: IgnoredSearched::All { files: 9 },
+        };
+
+        read_answer(&mut state, &path, first, Ok(nothing));
+
+        assert_eq!(not_found(&state, &path).search, second);
+    }
+
+    #[test]
+    fn a_search_that_finds_nothing_says_how_far_it_went() {
+        let (mut state, path) = not_found_yet();
+        let run = start(&mut state, &path, IgnoredSearch::All);
+        let cut_short = IgnoredSearched::CutShort {
+            files: 2_100_000,
+            seconds: 15,
+        };
+
+        let answer = ResponseBody::FileNotFound { ignored: cut_short };
+        read_answer(&mut state, &path, run, Ok(answer));
+
+        assert_eq!(not_found(&state, &path), NotFound::new(cut_short));
+    }
+
+    /// A search cut short found one file: the view lists it, and says that others may exist.
+    #[test]
+    fn a_file_found_by_a_search_cut_short_is_listed_with_a_warning() {
+        let (mut state, path) = not_found_yet();
+        let run = start(&mut state, &path, IgnoredSearch::All);
+        let matches = vec![FoundFile {
+            path: PathBuf::from("/work/out/report.csv"),
+            modified: None,
+            bytes: Some(4),
+        }];
+        let answer = ResponseBody::IgnoredFileMatches {
+            matches: matches.clone(),
+            cut_short: true,
+        };
+
+        read_answer(&mut state, &path, run, Ok(answer));
+
+        assert_eq!(
+            state.agents[&AgentId::new(1)].files[&path],
+            Loadable::Loaded(FileRead::IgnoredChoices {
+                matches,
+                cut_short: true
+            })
+        );
+    }
+
+    #[test]
+    fn a_failed_search_keeps_the_card_and_says_why() {
+        let (mut state, path) = not_found_yet();
+        let run = start(&mut state, &path, IgnoredSearch::All);
+        let failure = ErrorBody::new(ErrorCode::Internal, "the daemon is busy".to_owned());
+
+        read_answer(&mut state, &path, run, Err(RequestError::Failed(failure)));
+
+        assert_eq!(not_found(&state, &path).search, None);
+        assert!(state.ui.errors.iter().any(|note| {
+            note.text
+                .contains("The search of the git-ignored files failed: the daemon is busy")
+        }));
+    }
+
+    /// The bar says the file is git-ignored, and still does once another tab showed and the file
+    /// reads again by its full path, which needs no lookup.
+    #[test]
+    fn an_ignored_file_found_takes_the_tab_and_keeps_its_chip() {
+        let (mut state, path) = not_found_yet();
+        let agent = AgentId::new(1);
+        // As the agent's daemon writes it, on Linux, whatever the app's platform.
+        let found = PathBuf::from("/work/project-1/.db/report.csv");
+        let relative = PathBuf::from(".db/report.csv");
+        let run = start(&mut state, &path, IgnoredSearch::Longer);
+        let file = |ignored: bool| ResponseBody::File {
+            path: Some(found.clone()),
+            text: "a,b\n".to_owned(),
+            edits: Some(Vec::new()),
+            ignored,
+        };
+
+        read_answer(&mut state, &path, run, Ok(file(true)));
+        let shown = state.ui.file_view(agent).map(|view| view.path.clone());
+        actions::open_file(&mut state, agent, PathBuf::from("src/main.rs"), None);
+        needed_requests(&mut state);
+        actions::open_file(&mut state, agent, relative.clone(), None);
+        needed_requests(&mut state);
+        read_answer(&mut state, &relative, None, Ok(file(false)));
+
+        let entry = &state.agents[&agent];
+        assert_eq!(shown, Some(relative.clone()));
+        assert_eq!(
+            entry.files[&relative],
+            Loadable::Loaded(FileRead::unedited("a,b\n"))
+        );
+        assert!(entry.ignored_files.contains(&relative));
+    }
+
+    /// The agent's change may have made the file: a name found nowhere looks again. A search,
+    /// which looks only at the ignored files, runs on, and the lookup follows it.
+    #[test]
+    fn a_change_looks_again_for_a_name_once_the_search_ends() {
+        let (mut state, path) = not_found_yet();
+        let agent = AgentId::new(1);
+
+        crate::state::file_reread::reread(&mut state, agent);
+        let looked_again = state.agents[&agent].files[&path].clone();
+        needed_requests(&mut state);
+        read_answer(&mut state, &path, None, Ok(quick_not_found()));
+        let run = start(&mut state, &path, IgnoredSearch::All);
+        crate::state::file_reread::reread(&mut state, agent);
+        let during = not_found(&state, &path);
+        let nothing = ResponseBody::FileNotFound {
+            ignored: IgnoredSearched::All { files: 9 },
+        };
+        read_answer(&mut state, &path, run, Ok(nothing));
+
+        assert_eq!(looked_again, Loadable::NotRequested);
+        assert_eq!(during.search, run);
+        assert!(during.look_again);
+        assert_eq!(state.agents[&agent].files[&path], Loadable::NotRequested);
+    }
+
+    #[test]
+    fn stop_runs_the_lookup_the_agents_change_asked_for() {
+        let (mut state, path) = not_found_yet();
+        let agent = AgentId::new(1);
+        start(&mut state, &path, IgnoredSearch::All);
+        crate::state::file_reread::reread(&mut state, agent);
+
+        actions::stop_search(&mut state, agent, &path);
+
+        assert_eq!(state.agents[&agent].files[&path], Loadable::NotRequested);
+    }
+
+    #[test]
+    fn asking_the_agent_puts_the_question_after_the_draft() {
+        let (state, path) = not_found_yet();
+        let agent = AgentId::new(1);
+        let mut drafts = Drafts::default();
+        drafts.draft_mut(agent).text = "Thanks.".to_owned();
+
+        actions::ask_where_file_is(&state, &mut drafts, agent, &path);
+
+        assert_eq!(
+            drafts.draft(agent).map(|draft| draft.text.as_str()),
+            Some("Thanks. Where is report.csv? Give me its full path.")
+        );
+    }
+
+    #[test]
+    fn an_open_file_view_asks_for_the_file() {
+        let mut state = connected_with_selection();
+        let agent = AgentId::new(1);
+        state.ui.file_views.insert(
+            (agent, Dock::Side),
+            FileView::new(PathBuf::from("src/main.rs"), Some(3), Default::default()),
+        );
+
+        let requests = needed_requests(&mut state);
+
+        let read = Purpose::ReadFile {
+            agent,
+            path: PathBuf::from("src/main.rs"),
+            search: None,
+        };
+        assert!(requests.iter().any(|outgoing| outgoing.purpose == read));
+    }
+
+    /// Agent 1's `notes.md`, read, in a window of its own, while the main window shows agent 2.
+    fn popped_out_behind_another_agent() -> (AppState, AgentId, PathBuf) {
+        let mut state = state_with(vec![
+            summary(1, AgentStatus::Idle),
+            summary(2, AgentStatus::Idle),
+        ]);
+        the_machine_mut(&mut state).connection = ConnectionState::Connected;
+        let (agent, path) = (AgentId::new(1), PathBuf::from("notes.md"));
+        state.ui.selected = Some(agent);
+        actions::open_file(&mut state, agent, path.clone(), None);
+        let text = FileRead::unedited("one\n");
+        actions::show_read_file(
+            &mut state,
+            agent,
+            &path,
+            &path,
+            text,
+            None,
+            FoundAmong::ListedFiles,
+        );
+        actions::pop_out_file(&mut state, agent, &path);
+        actions::select_agent(&mut state, AgentId::new(2));
+        needed_requests(&mut state);
+        (state, agent, path)
+    }
+
+    #[test]
+    fn a_window_reads_its_file_again_while_the_main_window_shows_another_agent() {
+        let (mut state, agent, path) = popped_out_behind_another_agent();
+
+        crate::state::file_reread::reread(&mut state, agent);
+        let requests = needed_requests(&mut state);
+
+        let read = Purpose::ReadFile {
+            agent,
+            path,
+            search: None,
+        };
+        assert!(requests.iter().any(|outgoing| outgoing.purpose == read));
+    }
+
+    #[test]
+    fn a_windows_preview_asks_for_its_images_while_the_main_window_shows_another_agent() {
+        let (mut state, agent, _) = popped_out_behind_another_agent();
+        let key = ImageKey::new(None, PathBuf::from("docs/plan.png"));
+
+        chat_images::show(&mut state, agent, &key);
+        let requests = needed_requests(&mut state);
+
+        let image = Purpose::ChatImage { agent, key };
+        assert!(requests.iter().any(|outgoing| outgoing.purpose == image));
+    }
+
+    #[test]
+    fn a_window_asks_for_its_file_and_details_after_a_snapshot() {
+        let (mut state, agent, path) = popped_out_behind_another_agent();
+
+        crate::state::apply::apply_catchup(
+            &mut state,
+            &mut Drafts::default(),
+            Catchup::Snapshot(Snapshot {
+                agents: vec![summary(1, AgentStatus::Idle), summary(2, AgentStatus::Idle)],
+                plan_usage: PlanUsage::default(),
+                settings: Settings::default(),
+                last_seq: None,
+                accounts: Vec::new(),
+                other_plan_usage: Vec::new(),
+            }),
+            MACHINE,
+        );
+        let requests = needed_requests(&mut state);
+
+        let read = Purpose::ReadFile {
+            agent,
+            path,
+            search: None,
+        };
+        assert!(requests.iter().any(|outgoing| outgoing.purpose == read));
+        assert!(
+            requests
+                .iter()
+                .any(|outgoing| outgoing.purpose == Purpose::Details { agent })
+        );
+        let asks_history = |outgoing: &Outgoing| match outgoing.purpose {
+            Purpose::History { agent: asked, .. } => asked == agent,
+            _ => false,
+        };
+        assert!(!requests.iter().any(asks_history), "a window shows no chat");
+    }
+
+    #[test]
+    fn an_older_page_that_fails_keeps_its_error_until_a_retry_asks_again() {
+        let mut state = connected_with_selection();
+        let agent = AgentId::new(1);
+        needed_requests(&mut state);
+        let page = HistoryPage {
+            items: vec![TranscriptItem {
+                id: ItemId::new(40),
+                parent: None,
+                body: ItemBody::Notice {
+                    text: "compacted".to_owned(),
+                    detail: None,
+                    kind: NoticeKind::Plain,
+                },
+            }],
+            older_items: OlderItems::Exist,
+            ancestors: Vec::new(),
+        };
+        let answer = |state: &mut AppState, older: bool, result| {
+            apply_response(
+                state,
+                &mut Drafts::default(),
+                Method::AgentHistory,
+                Purpose::History { agent, older },
+                result,
+                MACHINE,
+            );
+        };
+        answer(&mut state, false, Ok(ResponseBody::History(page)));
+
+        let first = actions::load_older(&mut state, agent);
+        let while_loading = actions::load_older(&mut state, agent);
+        let busy = ErrorBody::new(ErrorCode::Internal, "the daemon is busy".to_owned());
+        answer(&mut state, true, Err(RequestError::Failed(busy)));
+        let failed = state.agents[&agent].transcript.history().clone();
+        let retry = actions::load_older(&mut state, agent);
+
+        assert_eq!(methods(&first), [Method::AgentHistory]);
+        assert!(while_loading.is_empty());
+        assert_eq!(
+            failed,
+            HistoryState::OlderFailed("the daemon is busy".to_owned())
+        );
+        assert_eq!(methods(&retry), [Method::AgentHistory]);
+        assert_eq!(
+            state.agents[&agent].transcript.history(),
+            &HistoryState::LoadingOlder
+        );
+    }
+
+    #[test]
+    fn a_history_page_loads_and_a_dropped_connection_asks_again() {
+        let mut state = connected_with_selection();
+        let agent = AgentId::new(1);
+        needed_requests(&mut state);
+        let page = HistoryPage {
+            items: vec![TranscriptItem {
+                id: ItemId::new(1),
+                parent: None,
+                body: ItemBody::Notice {
+                    text: "compacted".to_owned(),
+                    detail: None,
+                    kind: NoticeKind::Plain,
+                },
+            }],
+            older_items: OlderItems::None,
+            ancestors: Vec::new(),
+        };
+
+        apply_response(
+            &mut state,
+            &mut Drafts::default(),
+            Method::AgentHistory,
+            Purpose::History {
+                agent,
+                older: false,
+            },
+            Ok(ResponseBody::History(page)),
+            MACHINE,
+        );
+        apply_response(
+            &mut state,
+            &mut Drafts::default(),
+            Method::AgentDetails,
+            Purpose::Details { agent },
+            Err(RequestError::Disconnected),
+            MACHINE,
+        );
+
+        let entry = &state.agents[&agent];
+        assert_eq!(
+            entry.transcript.history(),
+            &HistoryState::Loaded { has_older: false }
+        );
+        assert_eq!(entry.details, Loadable::NotRequested);
+        assert_eq!(
+            methods(&needed_requests(&mut state)),
+            [Method::AgentDetails]
+        );
+    }
+
+    #[test]
+    fn a_refused_request_shows_an_error_note() {
+        let mut state = connected_with_selection();
+
+        apply_response(
+            &mut state,
+            &mut Drafts::default(),
+            Method::AgentInterrupt,
+            Purpose::Action,
+            Err(RequestError::Failed(ErrorBody::new(
+                ErrorCode::AgentExited,
+                "the agent exited".to_owned(),
+            ))),
+            MACHINE,
+        );
+
+        let texts: Vec<&str> = state
+            .ui
+            .errors
+            .iter()
+            .map(|note| note.text.as_str())
+            .collect();
+        assert_eq!(texts, ["agent.interrupt failed: the agent exited"]);
+    }
+
+    #[test]
+    fn a_failed_prompt_gives_the_draft_back() {
+        let mut state = connected_with_selection();
+        let agent = AgentId::new(1);
+        let mut quoted = Drafts::default();
+        quotes::start(
+            &mut quoted,
+            agent,
+            Passage {
+                anchor: QuoteAnchor {
+                    item: ItemId::new(4),
+                    start: Utf16Offset::new(0),
+                    end: Utf16Offset::new(5),
+                },
+                raw: "cache".to_owned(),
+                text: "cache".to_owned(),
+                code: false,
+            },
+        );
+        quotes::commit(&mut quoted, CommentPlacement::Beside);
+        let draft = Draft {
+            text: "Run the tests".to_owned(),
+            images: Vec::new(),
+            quotes: quoted
+                .draft(agent)
+                .map(|draft| draft.quotes.clone())
+                .unwrap_or_default(),
+        };
+        assert_eq!(draft.quotes.len(), 1);
+        let mut drafts = Drafts::default();
+
+        apply_response(
+            &mut state,
+            &mut drafts,
+            Method::AgentPrompt,
+            Purpose::Prompt {
+                agent,
+                draft: draft.clone(),
+                sending: SendingId::first(),
+            },
+            Err(RequestError::NotConnected),
+            MACHINE,
+        );
+
+        assert_eq!(drafts.draft(agent), Some(&draft));
+        assert_eq!(drafts.composer_writes(agent), 1);
+        assert_eq!(state.ui.errors.len(), 1);
+    }
+
+    /// The composer shows another agent: a restored draft must not rewrite its text while its
+    /// keystrokes are on their way.
+    #[test]
+    fn a_failed_prompt_for_another_agent_leaves_the_composer_alone() {
+        let mut state = connected_with_selection();
+        let mut drafts = Drafts::default();
+        let shown = state.ui.selected.expect("the helper selects an agent");
+        let other = AgentId::new(shown.get() + 1);
+
+        apply_response(
+            &mut state,
+            &mut drafts,
+            Method::AgentPrompt,
+            Purpose::Prompt {
+                agent: other,
+                draft: Draft {
+                    text: "Run the tests".to_owned(),
+                    images: Vec::new(),
+                    quotes: Vec::new(),
+                },
+                sending: SendingId::first(),
+            },
+            Err(RequestError::NotConnected),
+            MACHINE,
+        );
+
+        assert_eq!(drafts.composer_writes(shown), 0);
+        assert_eq!(drafts.composer_writes(other), 1);
+    }
+
+    #[test]
+    fn a_started_agent_opens_and_closes_the_dialog() {
+        let mut state = connected_with_selection();
+        state.ui.dialog = Some(Dialog::NewAgent(Default::default()));
+        // What the agent shown before had open.
+        state.ui.badge = Some(Block::Mcp);
+        state.ui.mcp.detail = Some("search".to_owned());
+
+        apply_response(
+            &mut state,
+            &mut Drafts::default(),
+            Method::AgentStart,
+            Purpose::Start { project: None },
+            Ok(ResponseBody::AgentStarted {
+                agent: AgentId::new(9),
+            }),
+            MACHINE,
+        );
+
+        assert_eq!(state.ui.selected, Some(AgentId::new(9)));
+        assert_eq!(state.ui.dialog, None);
+        assert_eq!(state.ui.badge, None);
+        assert_eq!(state.ui.mcp.detail, None);
+    }
+
+    #[test]
+    fn mcp_status_updates_loaded_details() {
+        let mut state = connected_with_selection();
+        let agent = AgentId::new(1);
+        if let Some(entry) = state.agents.get_mut(&agent) {
+            entry.details = Loadable::Loaded(AgentDetails::default());
+        }
+
+        apply_response(
+            &mut state,
+            &mut Drafts::default(),
+            Method::AgentCommands,
+            Purpose::Commands { agent },
+            Ok(ResponseBody::Done),
+            MACHINE,
+        );
+
+        assert_eq!(
+            state.ui.errors.first().map(|note| note.text.as_str()),
+            Some("agent.commands failed: the daemon answered with an unexpected response")
+        );
+    }
+
+    #[test]
+    fn a_card_sends_its_answer_once_unless_the_daemon_refuses_it() {
+        let agent = AgentId::new(1);
+        let pending = PendingId::new("request-7".to_owned());
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let allow = || actions::answer_approval(agent, pending.clone(), ApprovalDecision::Allow);
+        let sent = |state: &mut AppState, mut requests: Vec<Outgoing>| {
+            keep_first_answers(state, &mut requests);
+            requests.len()
+        };
+        let reply = |state: &mut AppState, result: Result<ResponseBody, RequestError>| {
+            apply_response(
+                state,
+                &mut Drafts::default(),
+                Method::AgentAnswer,
+                Purpose::Answer {
+                    agent,
+                    pending: pending.clone(),
+                },
+                result,
+                MACHINE,
+            );
+        };
+
+        let first = sent(&mut state, allow());
+        let second = sent(&mut state, allow());
+        reply(
+            &mut state,
+            Err(RequestError::Failed(ErrorBody::new(
+                ErrorCode::Internal,
+                "claude is gone".to_owned(),
+            ))),
+        );
+        let after_refusal = sent(&mut state, allow());
+        reply(&mut state, Ok(ResponseBody::Done));
+        let after_done = sent(&mut state, allow());
+
+        assert_eq!(first, 1);
+        assert_eq!(second, 0, "a second Enter before the update sends nothing");
+        assert_eq!(after_refusal, 1, "a refused answer can be sent again");
+        assert_eq!(after_done, 0, "the daemon's update closes the card");
+    }
+
+    /// The daemon answers a folder that is gone with `NotFound`: the bar then offers to move the
+    /// agent. Any other refusal only says why.
+    #[test]
+    fn a_refused_resume_says_whether_the_folder_is_gone() {
+        use crate::state::resume::{self, FolderState, Resume};
+
+        let agent = AgentId::new(1);
+        let folder = PathBuf::from("/work/shop");
+        let mut exited = summary(1, AgentStatus::Exited);
+        exited.folder.clone_from(&folder);
+        let mut state = state_with(vec![exited]);
+        let reply = |state: &mut AppState, result: Result<ResponseBody, RequestError>| {
+            let _ = resume::send(state, agent);
+            apply_response(
+                state,
+                &mut Drafts::default(),
+                Method::AgentResume,
+                Purpose::Resume {
+                    agent,
+                    folder: folder.clone(),
+                },
+                result,
+                MACHINE,
+            );
+            resume::refusal(&state.agents[&agent]).map(|refusal| refusal.folder_state)
+        };
+        let refused = |code: ErrorCode, message: &str| {
+            Err(RequestError::Failed(ErrorBody::new(
+                code,
+                message.to_owned(),
+            )))
+        };
+
+        let gone = reply(
+            &mut state,
+            refused(
+                ErrorCode::NotFound,
+                "the folder /work/shop no longer exists",
+            ),
+        );
+        let failed = reply(
+            &mut state,
+            refused(ErrorCode::ClaudeFailed, "cannot start claude"),
+        );
+        let done = reply(&mut state, Ok(ResponseBody::Done));
+
+        assert_eq!(gone, Some(FolderState::Gone));
+        assert_eq!(failed, Some(FolderState::Unknown));
+        assert_eq!(done, None);
+        assert_eq!(
+            state.agents[&agent].resume,
+            Resume::Sending,
+            "Resuming… stays until the agent's update"
+        );
+        assert!(state.ui.errors.is_empty(), "the bar says it, not a note");
+    }
+
+    /// A Resume that never reached the daemon says nothing about the agent: the bar offers Resume
+    /// again, and a note says why it did not go.
+    #[test]
+    fn a_resume_without_a_connection_leaves_the_bar_as_it_was() {
+        use crate::state::resume::{self, Resume};
+
+        let agent = AgentId::new(1);
+        let mut state = state_with(vec![summary(1, AgentStatus::Exited)]);
+        let _ = resume::send(&mut state, agent);
+        let folder = state.agents[&agent].summary.folder.clone();
+
+        apply_response(
+            &mut state,
+            &mut Drafts::default(),
+            Method::AgentResume,
+            Purpose::Resume { agent, folder },
+            Err(RequestError::NotConnected),
+            MACHINE,
+        );
+
+        assert_eq!(state.agents[&agent].resume, Resume::NotAsked);
+        assert_eq!(
+            state.ui.errors.first().map(|note| note.text.as_str()),
+            Some("agent.resume failed: not connected to the daemon")
+        );
+    }
+
+    /// The session picked in "Resume a session" belongs to an exited agent whose folder is gone:
+    /// that agent opens, and its bar says why and offers to move it.
+    #[test]
+    fn a_session_whose_agent_lost_its_folder_opens_that_agent() {
+        use crate::state::resume::{self, FolderState};
+
+        let session = ClaudeSessionId::new("session-1".to_owned());
+        let mut exited = summary(1, AgentStatus::Exited);
+        exited.session = Some(session.clone());
+        let mut state = state_with(vec![summary(2, AgentStatus::Idle), exited]);
+        state.ui.selected = Some(AgentId::new(2));
+        let resume_session = |state: &mut AppState, session: ClaudeSessionId| {
+            let gone = ErrorBody::new(
+                ErrorCode::NotFound,
+                "the folder /work/project-1 no longer exists".to_owned(),
+            );
+            apply_response(
+                state,
+                &mut Drafts::default(),
+                Method::SessionsResume,
+                Purpose::ResumeSession {
+                    project: None,
+                    session,
+                    account: AccountId::DEFAULT,
+                },
+                Err(RequestError::Failed(gone)),
+                MACHINE,
+            );
+        };
+
+        resume_session(&mut state, ClaudeSessionId::new("session-9".to_owned()));
+        let notes_for_another_session = state.ui.errors.len();
+        resume_session(&mut state, session);
+
+        assert_eq!(notes_for_another_session, 1, "no agent holds it: a note");
+        assert_eq!(state.ui.selected, Some(AgentId::new(1)));
+        assert_eq!(
+            resume::refusal(&state.agents[&AgentId::new(1)]).map(|refusal| refusal.folder_state),
+            Some(FolderState::Gone)
+        );
+        assert_eq!(state.ui.errors.len(), 1, "the bar says it, not a note");
+    }
+}

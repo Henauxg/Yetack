@@ -7,6 +7,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use cockpit_app::keymap::Command;
+use cockpit_app::perf::{self, Timed};
+use cockpit_app::prefs::ToolCallDetail;
+use cockpit_app::render::{self, Diff, Found, Language, OutputPart, SearchTool, diff_lines};
+use cockpit_app::state::sending::{SendingPlace, SendingPrompt};
+use cockpit_app::state::{
+    self, AgentEntry, AppState, CARD_EXIT, ChatReveal, HistoryState, Revision, TurnStart, accounts,
+    actions, chat_images, file_edits,
+};
+use cockpit_app::{format, path_style};
 use cockpit_protocol::{
     AgentId, AgentStatus, AnswerState, Approval, ApprovalAnswer, ApprovalDecision, EditTexts,
     ItemBody, ItemId, NoticeKind, SignInWait, Timestamp, ToolCall, ToolCallStatus, TranscriptItem,
@@ -17,16 +27,9 @@ use jiff::civil::Date;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::bridge;
 use crate::connection::{Clock, Cockpit, Today};
-use crate::keymap::Command;
-use crate::perf::{self, ChatStage, Timed};
-use crate::prefs::ToolCallDetail;
-use crate::render::{self, Diff, Found, Language, OutputPart, SearchTool, diff_lines};
-use crate::state::sending::{SendingPlace, SendingPrompt};
-use crate::state::{
-    self, AgentEntry, AppState, CARD_EXIT, ChatReveal, HistoryState, Revision, TurnStart, accounts,
-    actions, chat_images, file_edits,
-};
+use crate::perf_box::{self, ChatStage};
 use crate::ui::accounts::SignInCard;
 use crate::ui::cards::{self, ApprovalCard, PlanCard};
 use crate::ui::chat_scroll::{
@@ -43,7 +46,6 @@ use crate::ui::presence::{Shown, use_presence};
 use crate::ui::question_card::{CardPlace, QuestionCard};
 use crate::ui::tool_rows::{self, ExploredView, Row, SkillView};
 use crate::ui::work_runs::{self, Unit, WorkSummary};
-use crate::{bridge, format, path_style};
 
 /// What a call's line says while it runs, before its time or its count of calls.
 const RUNNING_WORD: &str = "running";
@@ -925,10 +927,10 @@ pub fn TranscriptView(in_view: Signal<Option<InView>>) -> Element {
         let drawn = view.early.len() + view.top.len();
         if agent != Some(view.agent) {
             timed.set((Some(view.agent), view.named));
-            perf::chat_drawn(drawn, rows, ChatStage::First);
+            perf_box::chat_drawn(drawn, rows, ChatStage::First);
         } else if view.named && !opened {
             timed.set((Some(view.agent), true));
-            perf::chat_drawn(drawn, rows, ChatStage::Opened);
+            perf_box::chat_drawn(drawn, rows, ChatStage::Opened);
         }
     });
     let new_agent_keys = use_memo(move || {

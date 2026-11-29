@@ -1,12 +1,12 @@
 //! The "Copy accounts" dialog: the accounts of one machine, ticked to copy to another, with what
 //! the copy does with each.
 
+use cockpit_app::state::account_copy::{self, CopyAccountsForm, CopyRow};
+use cockpit_app::state::accounts::AccountsView;
+use cockpit_app::state::machines::MachineName;
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
-use crate::state::account_copy::{self, CopyAccountsForm, CopyRow};
-use crate::state::accounts::AccountsView;
-use crate::state::machines::MachineName;
 use crate::ui::accounts::color_style;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machines::machine_choices;
@@ -21,13 +21,7 @@ pub fn CopyAccountsDialog(form: CopyAccountsForm) -> Element {
     } = form;
     let (from_name, to_name, targets, rows) = {
         let state = cockpit.state.read();
-        let name = |machine| {
-            state
-                .machines
-                .get(machine)
-                .map(|known| MachineName::new(machine, known).name)
-                .unwrap_or_default()
-        };
+        let name = |machine| MachineName::of(&state, machine).name;
         let targets: Vec<_> = machine_choices(&state, to.unwrap_or(from))
             .into_iter()
             .filter(|choice| choice.machine != from)

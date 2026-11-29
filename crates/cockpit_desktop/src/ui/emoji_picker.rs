@@ -3,12 +3,12 @@
 
 use std::rc::Rc;
 
+use cockpit_app::state::actions;
+use cockpit_app::state::title_emoji::TITLE_EMOJI;
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
-use crate::state::actions;
-use crate::state::title_emoji::TITLE_EMOJI;
 
 /// The emoji in a row of the grid.
 const COLUMNS: usize = 8;

@@ -5,14 +5,14 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use cockpit_app::render::{self, Block, FileRef, Inline, parse_markdown, parse_markdown_file};
+use cockpit_app::state::chat_images::{self, ImageKey, ImageSize};
+use cockpit_app::state::{Loadable, actions};
 use cockpit_protocol::{AgentId, ItemId};
 use dioxus::prelude::*;
 
 use crate::bridge;
 use crate::connection::Cockpit;
-use crate::render::{self, Block, FileRef, Inline, parse_markdown, parse_markdown_file};
-use crate::state::chat_images::{self, ImageKey, ImageSize};
-use crate::state::{Loadable, actions};
 use crate::ui::code::CodeBlock;
 use crate::ui::icons::{Icon, IconKind};
 

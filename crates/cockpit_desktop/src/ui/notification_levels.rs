@@ -1,13 +1,13 @@
 //! The notification levels in the window: the sidebar's bell for the whole app, the header's tag
 //! for the selected agent, and the choices both open, which the row menu shows too.
 
+use cockpit_app::prefs::NotificationLevel;
+use cockpit_app::state::{Popover, notification_levels};
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 use strum::VariantArray;
 
 use crate::connection::Cockpit;
-use crate::prefs::NotificationLevel;
-use crate::state::{Popover, notification_levels};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::{Presence, use_presence};
 

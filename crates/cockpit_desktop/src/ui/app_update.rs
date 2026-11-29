@@ -4,24 +4,24 @@
 use std::cmp::Ordering;
 use std::time::SystemTime;
 
+use cockpit_app::format;
 use cockpit_protocol::ReleaseVersion;
 use dioxus::dioxus_core::spawn_forever;
 use dioxus::prelude::*;
 use strum::VariantArray;
 
-use crate::connection::{Clock, Cockpit};
-use crate::state::AppState;
-use crate::state::app_update::{
-    self, AppStep, CheckAsk, CheckState, InstallKind, NoteBlock, Release, Released, RunPhase,
-    SidebarNotice, StepMark, UpdateRun,
+use crate::app_update::{
+    self, APP_VERSION, AppStep, CheckAsk, CheckState, InstallKind, NoteBlock, Release, Released,
+    RunPhase, SidebarNotice, StepMark, UpdateRun,
 };
+use crate::connection::{Clock, Cockpit};
+use crate::desktop_state::DesktopState;
 use crate::ui::accounts::CommandBox;
 use crate::ui::code::{CopyButton, CopyLook};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::{Presence, use_presence};
 use crate::ui::settings::APP_ICON;
-use crate::update_script::{APP_VERSION, app_commit};
-use crate::{APP_NAME, format, self_update};
+use crate::{APP_NAME, self_update};
 
 const TITLE_ID: &str = "app-update-title";
 const CHECK_LABEL_ID: &str = "setting-release-check";
@@ -36,25 +36,22 @@ pub struct ReleaseChecks(Coroutine<CheckAsk>);
 /// Starts the release check, and provides what asks it to look now.
 pub fn use_release_checks(cockpit: Cockpit) -> ReleaseChecks {
     let checks = use_coroutine(move |asked: UnboundedReceiver<CheckAsk>| {
-        self_update::check_releases(cockpit.state, asked)
+        self_update::check_releases(cockpit.desktop, asked)
     });
     use_context_provider(|| ReleaseChecks(checks))
 }
 
 /// "Update and restart", or "Try again": the update runs beside the window, and the card shows it.
 fn start_update(cockpit: Cockpit) {
-    let mut signal = cockpit.state;
-    let (started, demo) = {
-        let mut state = signal.write();
-        (app_update::start(&mut state), state.app_update.demo)
-    };
+    let (started, demo) =
+        cockpit.change_desktop(|desktop| (app_update::start(desktop), desktop.app_update.demo));
     let Some(started) = started else {
         return;
     };
     if demo {
-        spawn_forever(self_update::play_demo(signal, started));
+        spawn_forever(self_update::play_demo(cockpit.desktop, started));
     } else {
-        spawn_forever(self_update::run(signal, started));
+        spawn_forever(self_update::run(cockpit.desktop, started));
     }
 }
 
@@ -62,26 +59,26 @@ fn start_update(cockpit: Cockpit) {
 /// that run in the app. The demo only closes the card.
 fn restart_now(cockpit: Cockpit) {
     let (app, demo) = {
-        let state = cockpit.state.read();
+        let desktop = cockpit.desktop.read();
         let Some(UpdateRun {
             phase: RunPhase::Ready(app),
             ..
-        }) = &state.app_update.run
+        }) = &desktop.app_update.run
         else {
             return;
         };
-        (app.clone(), state.app_update.demo)
+        (app.clone(), desktop.app_update.demo)
     };
     if demo {
-        cockpit.update(|state| state.ui.close_dialog());
+        cockpit.change_desktop(|desktop| desktop.dialog = None);
         return;
     }
     match self_update::start_new_app(&app) {
         Ok(()) => dioxus::desktop::window().close(),
-        Err(error) => cockpit.update(|state| {
+        Err(error) => cockpit.change_desktop(|desktop| {
             let message = format!("Cannot start {}: {error}.", app.display());
-            app_update::restart_failed(state, message);
-            app_update::open_card(state);
+            app_update::restart_failed(desktop, message);
+            app_update::open_card(desktop);
         }),
     }
 }
@@ -110,7 +107,7 @@ fn released_sentence(released: Released) -> String {
 #[component]
 pub fn ReleaseNotice() -> Element {
     let cockpit: Cockpit = use_context();
-    let notice = app_update::notice(&cockpit.state.read());
+    let notice = app_update::notice(&cockpit.desktop.read());
     let percent = match &notice {
         Some(SidebarNotice::Progress { percent, .. }) => Some(*percent),
         Some(SidebarNotice::Out(_) | SidebarNotice::Ready(_) | SidebarNotice::Failed) | None => {
@@ -126,18 +123,18 @@ pub fn ReleaseNotice() -> Element {
             button { class: "link-button", onclick: move |_| action(cockpit), "{label}" }
         }
     };
-    let cross = |title: &'static str, action: fn(&mut AppState)| {
+    let cross = |title: &'static str, action: fn(&mut DesktopState)| {
         rsx! {
             button {
                 class: "icon-button tiny release-note-close",
                 title,
                 aria_label: title,
-                onclick: move |_| cockpit.update(action),
+                onclick: move |_| cockpit.change_desktop(action),
                 Icon { kind: IconKind::Close, size: 12 }
             }
         }
     };
-    let open: fn(Cockpit) = |cockpit| cockpit.update(app_update::open_card);
+    let open: fn(Cockpit) = |cockpit| cockpit.change_desktop(app_update::open_card);
     rsx! {
         div {
             class: if shown.leaving { "release-note-fold leaving" } else { "release-note-fold" },
@@ -189,24 +186,24 @@ pub fn AboutRelease() -> Element {
     let checks: ReleaseChecks = use_context();
     let Clock(now) = use_context::<Clock>();
     let (offered, check, line, spoken, checking) = {
-        let state = cockpit.state.read();
+        let desktop = cockpit.desktop.read();
         (
-            app_update::offered(&state).cloned(),
-            state.prefs.updates.check,
-            app_update::check_line(&state, now()),
-            app_update::check_spoken(&state),
-            state.app_update.check == CheckState::Running,
+            app_update::offered(&desktop).cloned(),
+            desktop.prefs.updates.check,
+            app_update::check_line(&desktop, now()),
+            app_update::check_spoken(&desktop),
+            desktop.app_update.check == CheckState::Running,
         )
     };
     let shown = use_presence(offered);
     let set_check = move |on: bool| {
-        cockpit.update(|state| app_update::set_check(state, on));
+        cockpit.change_desktop(|desktop| app_update::set_check(desktop, on));
         if on && !check {
             checks.0.send(CheckAsk::SettingOn);
         }
     };
     let check_now = move |_| {
-        cockpit.update(app_update::check_started);
+        cockpit.change_desktop(app_update::check_started);
         checks.0.send(CheckAsk::Now);
     };
     rsx! {
@@ -281,11 +278,11 @@ pub fn AboutRelease() -> Element {
 fn ReleaseRow(release: Release, now: SystemTime) -> Element {
     let cockpit: Cockpit = use_context();
     let (install, running, updates) = {
-        let state = cockpit.state.read();
+        let desktop = cockpit.desktop.read();
         (
-            state.app_update.install,
-            state.app_update.run.is_some(),
-            app_update::can_update(&state),
+            desktop.app_update.install,
+            desktop.app_update.run.is_some(),
+            app_update::can_update(&desktop),
         )
     };
     let help = match release.published {
@@ -312,7 +309,7 @@ fn ReleaseRow(release: Release, now: SystemTime) -> Element {
                 if running {
                     button {
                         class: "button primary",
-                        onclick: move |_| cockpit.update(app_update::open_card),
+                        onclick: move |_| cockpit.change_desktop(app_update::open_card),
                         "Show"
                     }
                 } else if updates {
@@ -320,7 +317,7 @@ fn ReleaseRow(release: Release, now: SystemTime) -> Element {
                 } else {
                     button {
                         class: "button primary",
-                        onclick: move |_| cockpit.update(app_update::open_card),
+                        onclick: move |_| cockpit.change_desktop(app_update::open_card),
                         "See how"
                     }
                 }
@@ -333,7 +330,7 @@ fn ReleaseRow(release: Release, now: SystemTime) -> Element {
 #[component]
 pub fn AppUpdateCard() -> Element {
     let cockpit: Cockpit = use_context();
-    let update = cockpit.state.read().app_update.clone();
+    let update = cockpit.desktop.read().app_update.clone();
     let body = match (update.run, update.release) {
         (Some(run), _) => match run.phase.clone() {
             RunPhase::Running(_) => rsx! {
@@ -394,7 +391,7 @@ fn Callout(text: String) -> Element {
 #[component]
 fn VersionPair(release: Release) -> Element {
     let Clock(now) = use_context::<Clock>();
-    let commit = app_commit();
+    let commit = app_update::app_commit();
     let released = release
         .published
         .map(|published| released_words(app_update::released(published, now())));
@@ -467,7 +464,7 @@ fn SkipButton() -> Element {
     rsx! {
         button {
             class: "details-link",
-            onclick: move |_| cockpit.update(app_update::skip),
+            onclick: move |_| cockpit.change_desktop(app_update::skip),
             "Skip this version"
         }
     }
@@ -480,7 +477,7 @@ fn NotNowButton(class: &'static str) -> Element {
     rsx! {
         button {
             class,
-            onclick: move |_| cockpit.update(app_update::not_now),
+            onclick: move |_| cockpit.change_desktop(app_update::not_now),
             "Not now"
         }
     }
@@ -518,7 +515,7 @@ fn OfferCard(release: Release, install: InstallKind) -> Element {
     let cockpit: Cockpit = use_context();
     let version = release.version.clone();
     let page = release.page().to_owned();
-    let updates = app_update::can_update(&cockpit.state.read());
+    let updates = app_update::can_update(&cockpit.desktop.read());
     rsx! {
         CardHead { title: format!("Yetack {version} is out"), lead: install.lead(APP_VERSION) }
         if install == InstallKind::Zip {
@@ -614,7 +611,7 @@ fn OfferCard(release: Release, install: InstallKind) -> Element {
 #[component]
 fn StartButton(label: &'static str) -> Element {
     let cockpit: Cockpit = use_context();
-    let stopping = app_update::is_stopping(&cockpit.state.read());
+    let stopping = app_update::is_stopping(&cockpit.desktop.read());
     rsx! {
         button {
             class: "button primary",
@@ -728,13 +725,13 @@ fn RunningCard(run: UpdateRun) -> Element {
             Presence { open: cancels,
                 button {
                     class: "button",
-                    onclick: move |_| cockpit.update(app_update::cancel),
+                    onclick: move |_| cockpit.change_desktop(app_update::cancel),
                     "Cancel"
                 }
             }
             button {
                 class: "button primary",
-                onclick: move |_| cockpit.update(|state| state.ui.close_dialog()),
+                onclick: move |_| cockpit.change_desktop(|desktop| desktop.dialog = None),
                 "Hide"
             }
         }
@@ -753,7 +750,7 @@ fn ReadyCard(run: UpdateRun) -> Element {
         div { class: "update-card-actions",
             button {
                 class: "button",
-                onclick: move |_| cockpit.update(|state| state.ui.close_dialog()),
+                onclick: move |_| cockpit.change_desktop(|desktop| desktop.dialog = None),
                 "Restart later"
             }
             button {
@@ -784,7 +781,7 @@ fn FailedCard(run: UpdateRun, step: AppStep) -> Element {
         div { class: "update-card-actions",
             button {
                 class: if step == AppStep::Restart { "button primary" } else { "button" },
-                onclick: move |_| cockpit.update(|state| state.ui.close_dialog()),
+                onclick: move |_| cockpit.change_desktop(|desktop| desktop.dialog = None),
                 "Close"
             }
             if step != AppStep::Restart {
@@ -799,16 +796,15 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::daemon_label::DaemonLabel;
     use crate::demo;
 
     /// A run of the demo's release, under way at its download.
     fn run() -> UpdateRun {
-        let mut state = AppState::new(DaemonLabel::in_app());
-        state.app_update.install = InstallKind::Zip;
-        state.app_update.release = Some(demo::app_release());
-        app_update::start(&mut state).unwrap();
-        state.app_update.run.unwrap()
+        let mut desktop = DesktopState::default();
+        desktop.app_update.install = InstallKind::Zip;
+        desktop.app_update.release = Some(demo::app_release());
+        app_update::start(&mut desktop).unwrap();
+        desktop.app_update.run.unwrap()
     }
 
     #[test]

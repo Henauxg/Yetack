@@ -4,11 +4,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use cockpit_app::state::mcp_sign_in::{self, Effects, Listen};
 use dioxus::dioxus_core::spawn_forever;
 use dioxus::prelude::ReadableExt;
 
 use crate::connection::Cockpit;
-use crate::state::mcp_sign_in::{self, Effects, Listen};
 use crate::{browser, sign_in_listener};
 
 /// How often the loop looks at the sign-ins.

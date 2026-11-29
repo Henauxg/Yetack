@@ -9,11 +9,11 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::PathBuf;
 
+use cockpit_app::format;
+use cockpit_app::render::SearchTool;
+use cockpit_app::state::{actions, file_edits};
 use cockpit_protocol::{ItemBody, ItemId, NoticeKind, ToolCall, TranscriptItem};
 
-use crate::format;
-use crate::render::SearchTool;
-use crate::state::{actions, file_edits};
 use crate::ui::tool_rows::Row;
 use crate::ui::transcript::CallStage;
 

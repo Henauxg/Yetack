@@ -17,6 +17,7 @@ mod account;
 mod agent;
 mod agent_ids;
 mod base64_bytes;
+mod build_commit;
 mod details;
 mod details_change;
 mod event;
@@ -25,6 +26,7 @@ mod git;
 mod ids;
 mod machine_load;
 mod position;
+mod program;
 mod repository;
 mod request;
 mod response;
@@ -38,14 +40,15 @@ mod transcript;
 mod usage;
 
 pub use account::{
-    Account, AccountState, ClaudeRoute, CredentialSource, EnvironmentCredentials, FOLDER_SEPARATOR,
-    MAX_ACCOUNT_NAME_CHARS, SignIn, account_folder_name,
+    Account, AccountState, CLAUDE_HOME_FOLDER, ClaudeRoute, CredentialSource,
+    EnvironmentCredentials, FOLDER_SEPARATOR, MAX_ACCOUNT_NAME_CHARS, SignIn, account_folder_name,
 };
 pub use agent::{
     AgentStatus, AgentSummary, ClaudeCodeVersion, Effort, EffortSource, Mark, PermissionMode,
     SessionUse, SignInWait, TaskProgress,
 };
 pub use base64_bytes::{Base64, NotBase64};
+pub use build_commit::{RELEASE_VERSION, build_commit, version_text};
 pub use details::{
     AgentDetails, BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ChangedFile,
     CommandKind, ContextCategory, ContextUsage, McpScope, McpServer, McpServerStatus, McpTool,
@@ -70,6 +73,7 @@ pub use machine_load::{
     ResourceUse, ServerLoad, ServerPoint,
 };
 pub use position::{Placed, Position, list_order, move_agent, place_on_top};
+pub use program::{NOT_SERVING_HINT, PROGRAM, SERVE_SUBCOMMAND};
 pub use repository::Repository;
 pub use request::{
     AccountAddParams, AccountChangeParams, AccountParams, AgentParams, Answer, AnswerParams,

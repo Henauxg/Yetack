@@ -5,13 +5,13 @@
 //! Each agent shows its own: a switch shows the other agent's at once, and only the agent that
 //! resumes sees the bar leave.
 
+use cockpit_app::format;
+use cockpit_app::state::resume::{self, FolderState, Resume};
+use cockpit_app::state::{FolderAction, working_folder};
 use cockpit_protocol::{AgentId, AgentStatus};
 use dioxus::prelude::*;
 
 use crate::connection::{Clock, Cockpit};
-use crate::format;
-use crate::state::resume::{self, FolderState, Resume};
-use crate::state::{FolderAction, working_folder};
 use crate::ui::presence::use_agent_presence;
 
 /// The bar's main button.

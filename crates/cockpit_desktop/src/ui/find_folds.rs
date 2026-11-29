@@ -13,15 +13,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
+use cockpit_app::render::{self, DiffRow, SearchTool};
+use cockpit_app::state::find::{FindPane, Needle};
+use cockpit_app::state::{AgentEntry, Revision, accounts, actions, awaiting_approval};
 use cockpit_protocol::{
     AgentId, EditTexts, ItemBody, ItemId, ToolCall, ToolCallStatus, TranscriptItem,
 };
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
-use crate::render::{self, DiffRow, SearchTool};
-use crate::state::find::{FindPane, Needle};
-use crate::state::{AgentEntry, Revision, accounts, actions, awaiting_approval};
 use crate::ui::code::TOO_LARGE_TO_SHOW;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::tool_rows::{self, Row};

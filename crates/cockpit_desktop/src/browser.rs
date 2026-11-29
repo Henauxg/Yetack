@@ -13,13 +13,12 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::process::{ExitStatus, Stdio};
 
+use cockpit_app::path_style;
+use cockpit_app::state::page_copy;
 use cockpit_protocol::is_pdf_name;
 #[cfg(target_os = "linux")]
 use tokio::process::Command;
 use url::Url;
-
-use crate::path_style;
-use crate::state::page_copy;
 
 #[cfg(target_os = "linux")]
 const OPENER: &str = "xdg-open";

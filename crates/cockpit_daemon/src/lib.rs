@@ -8,7 +8,6 @@ mod accounts;
 mod agent_tools;
 mod blocking;
 mod browse;
-mod build_commit;
 mod daemon;
 mod daemon_config;
 mod error_chain;
@@ -39,10 +38,8 @@ pub use accounts::{API_KEY_ENV, AUTH_TOKEN_ENV, ENVIRONMENT_CREDENTIALS_ENV};
 pub use agent_tools::{
     AGENT_ENV, LIST_TERMINALS_TOOL, MCP_SERVER_NAME, MCP_SUBCOMMAND, McpCommand, READ_TERMINAL_TOOL,
 };
-pub use build_commit::{RELEASE_VERSION, build_commit, version_text};
 pub use daemon_config::{
-    CLAUDE_CONFIG_DIR_ENV, CLAUDE_HOME_FOLDER, CLAUDE_PROGRAM_ENV, DaemonConfig, HOME_ENV,
-    NOT_SERVING_HINT, PROGRAM, SERVE_SUBCOMMAND, STATE_DIR_FLAG,
+    CLAUDE_CONFIG_DIR_ENV, CLAUDE_PROGRAM_ENV, DaemonConfig, HOME_ENV, STATE_DIR_FLAG,
 };
 pub use in_app_daemon::InAppDaemon;
 #[cfg(unix)]

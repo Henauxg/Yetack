@@ -20,13 +20,13 @@
 //! asks for nothing until the first entry past them shows: a page would arrive below the view and
 //! leave it where it is. A click on such a call's fold keeps the call where it is as it opens.
 
+use cockpit_app::state::{ChatReveal, RevealPlace, actions};
 use cockpit_protocol::{AgentId, ItemId};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::bridge::RECORDS_KEYS_ATTRIBUTE;
 use crate::connection::Cockpit;
-use crate::state::{ChatReveal, RevealPlace, actions};
 use crate::ui::find::REVEAL_EVENT;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::splitter::FILE_VIEW_ATTRIBUTE;
@@ -723,7 +723,9 @@ pub fn use_chat_scroll(
     });
     let blocked = use_memo(move || {
         let state = cockpit.state.read();
-        state.ui.dialog.is_some() || state.ui.popover.is_some()
+        state.ui.dialog.is_some()
+            || state.ui.popover.is_some()
+            || cockpit.desktop.read().dialog.is_some()
     });
     use_effect(move || {
         let command = ScrollCommand::KeysBlocked { blocked: blocked() };

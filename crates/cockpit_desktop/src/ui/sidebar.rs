@@ -4,24 +4,26 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
-use cockpit_protocol::{AgentId, AgentStatus, AgentSummary, MAX_TITLE_CHARS, Mark, Timestamp};
-use dioxus::prelude::*;
-
-use crate::bridge::{self, ROW_TITLE_FIELD_ID};
-use crate::connection::{Clock, Cockpit};
-use crate::keymap::{Command, Keymap};
-use crate::machine::MachineId;
-use crate::prefs::{AccountColor, NotificationLevel, StatusFilter};
-use crate::state::accounts::{self, AccountLabel, SignInLine};
-use crate::state::grouping::GroupKey;
-use crate::state::machine_status::{self, StatusLine, Tone};
-use crate::state::machines::MachineName;
-use crate::state::projects::ProjectKey;
-use crate::state::sidebar_keys::SidebarItem;
-use crate::state::{
+use cockpit_app::format;
+use cockpit_app::keymap::{Command, Keymap};
+use cockpit_app::machine::MachineId;
+use cockpit_app::prefs::{AccountColor, NotificationLevel, StatusFilter};
+use cockpit_app::state::accounts::{self, AccountLabel, SignInLine};
+use cockpit_app::state::grouping::GroupKey;
+use cockpit_app::state::machine_status::{self, StatusLine, Tone};
+use cockpit_app::state::machines::MachineName;
+use cockpit_app::state::projects::ProjectKey;
+use cockpit_app::state::sidebar_keys::SidebarItem;
+use cockpit_app::state::{
     AgentEntry, AppState, Dialog, TitleEdit, TitlePlace, actions, grouping, machines,
     notification_levels, project_menu, projects, settings, to_handle,
 };
+use cockpit_protocol::{AgentId, AgentStatus, AgentSummary, MAX_TITLE_CHARS, Mark, Timestamp};
+use dioxus::prelude::*;
+
+use crate::APP_NAME;
+use crate::bridge::{self, ROW_TITLE_FIELD_ID};
+use crate::connection::{Clock, Cockpit};
 use crate::ui::accounts::{AccountLetter, AccountsButton};
 use crate::ui::app_update::ReleaseNotice;
 use crate::ui::branch_card::CardHover;
@@ -38,7 +40,6 @@ use crate::ui::reorder::{
 };
 use crate::ui::splitter::SIDEBAR_ID;
 use crate::voice_desk::VoiceDesk;
-use crate::{APP_NAME, format};
 
 #[derive(Debug, Clone, PartialEq)]
 struct AgentRow {
@@ -1114,8 +1115,9 @@ fn SidebarFoot() -> Element {
 mod tests {
     use std::time::Duration;
 
+    use cockpit_app::state::summary;
+
     use super::*;
-    use crate::state::summary;
 
     fn at(seconds: u64) -> Timestamp {
         Timestamp::from_unix_millis(seconds * 1000)

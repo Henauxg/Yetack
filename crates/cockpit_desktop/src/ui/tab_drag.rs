@@ -8,15 +8,15 @@
 //!
 //! Once the pointer leaves the window, [`TabDragRelay`] follows the drag across windows.
 
+use cockpit_app::state::actions::{self, TabDrop};
+use cockpit_app::state::docks::{Dock, PopoutId, TabKey};
+use cockpit_app::state::terminals;
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use strum::IntoStaticStr;
 
 use crate::connection::Cockpit;
-use crate::state::actions::{self, TabDrop};
-use crate::state::docks::{Dock, PopoutId, TabKey};
-use crate::state::terminals;
 use crate::ui::tab_drag_relay::{Lifted, TabDragRelay};
 use crate::ui::terminal_pane::TERMINAL_NAME_FIELD_ID;
 

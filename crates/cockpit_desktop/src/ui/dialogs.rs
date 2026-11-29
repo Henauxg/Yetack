@@ -3,6 +3,23 @@
 
 use std::path::{Path, PathBuf};
 
+use cockpit_app::daemon_label::DaemonPlace;
+use cockpit_app::format::{self, MODE_CHOICES, MODEL_CHOICES};
+use cockpit_app::keymap::Command;
+use cockpit_app::machine::MachineId;
+use cockpit_app::path_style::{self, PathStyle};
+use cockpit_app::prefs::{AccountColor, EscStop};
+use cockpit_app::state::accounts::{self, AccountLabel};
+use cockpit_app::state::actions::{self, Direction, StartField};
+use cockpit_app::state::folder_field::{self, FolderRow};
+use cockpit_app::state::machines::MachineName;
+use cockpit_app::state::new_agent_palette::{self, KeyResult, PaletteKey, Written};
+use cockpit_app::state::projects::{self, ProjectKey};
+use cockpit_app::state::{
+    AppState, Dialog, FolderAction, FolderList, FormMenu, ImageView, Loadable, NewAgentForm,
+    NewAgentTab, TerminalFolderForm, Utf16Offset, WorkingFolderForm, terminal_folder,
+    working_folder,
+};
 use cockpit_protocol::{
     AgentId, AgentStatus, Completeness, Effort, MAX_TITLE_CHARS, PastSession, PermissionMode,
     Timestamp,
@@ -17,24 +34,8 @@ use crate::bridge::{
     self, COMPOSER_ID, FOLDER_FIELD_ID, HIGHLIGHTED_CLASS, HighlightedList, NEW_AGENT_PROMPT_ID,
 };
 use crate::connection::{Clock, Cockpit};
-use crate::daemon_label::DaemonPlace;
-use crate::format::{self, MODE_CHOICES, MODEL_CHOICES};
-use crate::keymap::Command;
-use crate::machine::MachineId;
-use crate::path_style::{self, PathStyle};
-use crate::prefs::{AccountColor, EscStop};
-use crate::state::accounts::AccountLabel;
-use crate::state::actions::{Direction, StartField};
-use crate::state::folder_field::{self, FolderRow};
-use crate::state::machines::MachineName;
-use crate::state::new_agent_palette::{KeyResult, PaletteKey, Written};
-use crate::state::projects::ProjectKey;
-use crate::state::voice::Destination;
-use crate::state::{
-    AppState, Dialog, FolderAction, FolderList, FormMenu, ImageView, Loadable, NewAgentForm,
-    NewAgentTab, TerminalFolderForm, Utf16Offset, WorkingFolderForm, accounts, actions,
-    new_agent_palette, projects, terminal_folder, working_folder,
-};
+use crate::desktop_state::DesktopDialog;
+use crate::local;
 use crate::ui::accounts::{self as accounts_view, AccountMini, AccountPicker};
 use crate::ui::agent_map::AgentMapDialog;
 use crate::ui::app_update::AppUpdateCard;
@@ -51,6 +52,7 @@ use crate::ui::voice::{FieldMic, FieldWordsRow, stop_dictation_first};
 use crate::ui::zoom::ZoomImage;
 use crate::ui::{dialog_height, projects_tab};
 use crate::voice_desk::VoiceDesk;
+use crate::voice_state::Destination;
 
 /// The class of the box over the window that holds the open dialog. `dialog_height` finds the
 /// dialogs in it.
@@ -98,6 +100,13 @@ impl PointerMoves {
     }
 }
 
+/// The dialog the window shows: the shared state's, or one of the desktop's own.
+#[derive(Debug, Clone, PartialEq)]
+enum WindowDialog {
+    Shared(Box<Dialog>),
+    Desktop(DesktopDialog),
+}
+
 #[component]
 pub fn Dialogs() -> Element {
     let cockpit: Cockpit = use_context();
@@ -105,7 +114,16 @@ pub fn Dialogs() -> Element {
     // A click beside the dialog closes it only when its press reached the overlay. The full view
     // of an image stops its presses, since a drag of the image may end beside it.
     let mut pressed_beside = use_signal(|| false);
-    let dialog = cockpit.state.read().ui.dialog.clone();
+    // The window shows one dialog at a time (`Cockpit::change` and `Cockpit::change_desktop`):
+    // should both be open for a moment, the shared one shows.
+    let dialog = match (
+        cockpit.state.read().ui.dialog.clone(),
+        cockpit.desktop.read().dialog,
+    ) {
+        (Some(dialog), _) => Some(WindowDialog::Shared(Box::new(dialog))),
+        (None, Some(dialog)) => Some(WindowDialog::Desktop(dialog)),
+        (None, None) => None,
+    };
     let Some(Shown {
         value: dialog,
         leaving,
@@ -115,7 +133,13 @@ pub fn Dialogs() -> Element {
         return rsx! {};
     };
     let mut overlay_class = vec![OVERLAY_CLASS];
-    if matches!(dialog, Dialog::AgentMap(_) | Dialog::ImageView(_)) {
+    let tall = match &dialog {
+        WindowDialog::Shared(shared) => {
+            matches!(shared.as_ref(), Dialog::AgentMap(_) | Dialog::ImageView(_))
+        }
+        WindowDialog::Desktop(_) => false,
+    };
+    if tall {
         overlay_class.push("tall-overlay");
     }
     if leaving {
@@ -136,60 +160,68 @@ pub fn Dialogs() -> Element {
                 onclick: move |_| {
                     if pressed_beside.take() {
                         cockpit.update(|state| state.ui.close_dialog());
+                        cockpit.change_desktop(|desktop| desktop.dialog = None);
                     }
                 },
                 match dialog.clone() {
-                    Dialog::Switcher => rsx! {
-                        SwitcherDialog {}
-                    },
-                    Dialog::NewAgent(form) => rsx! {
-                        NewAgentDialog { form }
-                    },
-                    Dialog::OpenFile(view) => rsx! {
-                        OpenFileDialog { view }
-                    },
-                    Dialog::CloseAgent(agent) => rsx! {
-                        CloseAgentDialog { agent }
-                    },
-                    Dialog::StopAgent(agent) => rsx! {
-                        StopAgentDialog { agent }
-                    },
-                    Dialog::AgentMap(view) => rsx! {
-                        AgentMapDialog { view }
-                    },
-                    dialog @ (Dialog::Accounts(_) | Dialog::AddAccount(_) | Dialog::CopyAccounts(_)) => {
-                        accounts_view::dialog(dialog)
-                    }
-                    Dialog::Machines(view) => rsx! {
-                        MachinesDialog { view }
-                    },
-                    Dialog::NoDaemon => rsx! {
-                        NoDaemonCard {}
-                    },
-                    Dialog::DaemonUpdate(machine) => rsx! {
-                        DaemonUpdateScreens { machine }
-                    },
-                    Dialog::ConfirmUpdate(machine) => rsx! {
-                        ConfirmUpdateDialog { machine }
-                    },
-                    Dialog::AppUpdate => rsx! {
+                    WindowDialog::Desktop(DesktopDialog::AppUpdate) => rsx! {
                         AppUpdateCard {}
                     },
-                    Dialog::ImageView(view) => rsx! {
-                        ImageViewDialog { view }
-                    },
-                    Dialog::WorkingFolder(form) => rsx! {
-                        WorkingFolderDialog { form }
-                    },
-                    Dialog::TerminalFolder(form) => rsx! {
-                        TerminalFolderDialog { form }
-                    },
-                    Dialog::Settings(view) => rsx! {
-                        SettingsDialog { view }
-                    },
+                    WindowDialog::Shared(dialog) => shared_dialog(*dialog),
                 }
             }
         }
+    }
+}
+
+/// A dialog of the shared state, as the window shows it.
+fn shared_dialog(dialog: Dialog) -> Element {
+    match dialog {
+        Dialog::Switcher => rsx! {
+            SwitcherDialog {}
+        },
+        Dialog::NewAgent(form) => rsx! {
+            NewAgentDialog { form }
+        },
+        Dialog::OpenFile(view) => rsx! {
+            OpenFileDialog { view }
+        },
+        Dialog::CloseAgent(agent) => rsx! {
+            CloseAgentDialog { agent }
+        },
+        Dialog::StopAgent(agent) => rsx! {
+            StopAgentDialog { agent }
+        },
+        Dialog::AgentMap(view) => rsx! {
+            AgentMapDialog { view }
+        },
+        dialog @ (Dialog::Accounts(_) | Dialog::AddAccount(_) | Dialog::CopyAccounts(_)) => {
+            accounts_view::dialog(dialog)
+        }
+        Dialog::Machines(view) => rsx! {
+            MachinesDialog { view }
+        },
+        Dialog::NoDaemon => rsx! {
+            NoDaemonCard {}
+        },
+        Dialog::DaemonUpdate(machine) => rsx! {
+            DaemonUpdateScreens { machine }
+        },
+        Dialog::ConfirmUpdate(machine) => rsx! {
+            ConfirmUpdateDialog { machine }
+        },
+        Dialog::ImageView(view) => rsx! {
+            ImageViewDialog { view }
+        },
+        Dialog::WorkingFolder(form) => rsx! {
+            WorkingFolderDialog { form }
+        },
+        Dialog::TerminalFolder(form) => rsx! {
+            TerminalFolderDialog { form }
+        },
+        Dialog::Settings(view) => rsx! {
+            SettingsDialog { view }
+        },
     }
 }
 
@@ -1704,7 +1736,7 @@ fn ResumeList(starting: bool) -> Element {
         let known = state
             .machines
             .get(form_machine)
-            .unwrap_or(&state.machines.this);
+            .unwrap_or(local::this(&state));
         let sessions = match &known.sessions {
             Loadable::Loaded(_) => Loadable::Loaded(
                 actions::listed_sessions(&state, &drafts)

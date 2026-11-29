@@ -6,29 +6,31 @@
 
 use std::cmp::Ordering;
 
-use cockpit_daemon::PROGRAM;
-use cockpit_protocol::{AgentId, AgentStatus, PROTOCOL_VERSION};
+use cockpit_app::daemon_label::DaemonPlace;
+use cockpit_app::format;
+use cockpit_app::machine::MachineId;
+use cockpit_app::state::daemon_probe::{
+    APP_BIN_FOLDER, DaemonOwner, DaemonProbe, PackageFormat, USER_BIN_FOLDER,
+};
+use cockpit_app::state::daemon_update::{
+    self, Confirmation, DaemonUpdate, FailedUpdate, UpdateProgress,
+};
+use cockpit_app::state::machines::MachineName;
+use cockpit_app::state::no_daemon::{self, DaemonChoice};
+use cockpit_app::state::update_offer::{self, GapKind, ProgramBuild, UpdateOffer};
+use cockpit_app::state::update_plan::{SendProgress, UpdatePlan, UpdateStep};
+use cockpit_app::state::{AppState, ConnectionState, accounts};
+use cockpit_protocol::{AgentId, AgentStatus, PROGRAM, PROTOCOL_VERSION};
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
-use crate::daemon_label::DaemonPlace;
-use crate::format;
-use crate::machine::MachineId;
-use crate::state::daemon_probe::{
-    APP_BIN_FOLDER, DaemonOwner, DaemonProbe, PackageFormat, USER_BIN_FOLDER,
-};
-use crate::state::daemon_update::{self, Confirmation, DaemonUpdate, FailedUpdate, UpdateProgress};
-use crate::state::machines::MachineName;
-use crate::state::no_daemon::{self, DaemonChoice};
-use crate::state::update_offer::{self, GapKind, ProgramBuild, UpdateOffer};
-use crate::state::update_plan::{SendProgress, UpdatePlan, UpdateStep};
-use crate::state::{AppState, ConnectionState, accounts, app_update};
 use crate::ui::accounts::CommandBox;
 use crate::ui::app_update::ZypperNote;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machines::machine_icon;
 use crate::ui::no_daemon::{EveryTimeTick, IN_APP_DETAIL};
 use crate::ui::presence::use_presence;
+use crate::{app_update, local};
 
 const TITLE_ID: &str = "no-daemon-title";
 
@@ -55,7 +57,7 @@ pub fn DaemonUpdateScreens(machine: MachineId) -> Element {
     let Some(known) = state.machines.get(machine) else {
         return rsx! {};
     };
-    let MachineName { name, local } = MachineName::new(machine, known);
+    let MachineName { name, local } = MachineName::new(known);
     let offer = update_offer::offer(&state, machine);
     let body = match (known.update.clone(), offer) {
         (Some(DaemonUpdate::Running(progress) | DaemonUpdate::Reconnecting(progress)), _) => {
@@ -102,7 +104,7 @@ fn screen_choice(cockpit: Cockpit, machine: MachineId) -> (Option<DaemonChoice>,
         return (None, false);
     }
     let state = cockpit.state.read();
-    match &state.machines.this.connection {
+    match &local::this(&state).connection {
         ConnectionState::NoDaemon(screen) => (screen.busy, no_daemon::every_time(&state)),
         ConnectionState::Connecting { .. }
         | ConnectionState::Connected
@@ -668,7 +670,7 @@ pub fn ConfirmUpdateDialog(machine: MachineId) -> Element {
         let Some(known) = state.machines.get(machine) else {
             return rsx! {};
         };
-        let name = MachineName::new(machine, known).name;
+        let name = MachineName::new(known).name;
         let Some(confirmation) = daemon_update::confirmation(&state, machine, &name) else {
             return rsx! {};
         };

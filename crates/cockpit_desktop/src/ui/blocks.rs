@@ -6,6 +6,12 @@
 use std::cmp::Reverse;
 use std::time::{Duration, SystemTime};
 
+use cockpit_app::format;
+use cockpit_app::keymap::{Command, SPACE};
+use cockpit_app::machine::MachineId;
+use cockpit_app::state::actions::{self, Direction};
+use cockpit_app::state::blocks_view::{self, BlocksView, ChatRoom};
+use cockpit_app::state::{Block, agent_map, subagent_menu};
 use cockpit_protocol::{
     AgentId, AgentStatus, BackgroundTask, BackgroundTaskId, BackgroundTaskKind,
     BackgroundTaskStatus, ItemId, TaskListItem, TaskStatus,
@@ -14,11 +20,6 @@ use dioxus::prelude::*;
 use serde::Serialize;
 
 use crate::connection::{Clock, Cockpit};
-use crate::keymap::{Command, SPACE};
-use crate::machine::MachineId;
-use crate::state::actions::Direction;
-use crate::state::blocks_view::{self, BlocksView, ChatRoom};
-use crate::state::{Block, actions, agent_map, subagent_menu};
 use crate::ui::app::SWITCHING_CLASS;
 use crate::ui::chat_scroll::InView;
 use crate::ui::icons::{Icon, IconKind};
@@ -27,7 +28,7 @@ use crate::ui::messages::MessagesBody;
 use crate::ui::presence::use_agent_presence;
 use crate::ui::reorder::block_id;
 use crate::ui::splitter::APP_ID;
-use crate::{bridge, format};
+use crate::{bridge, local};
 
 /// The floating blocks' box. The quotes' notes go below its cards.
 pub const BLOCKS_CLASS: &str = "blocks";
@@ -295,7 +296,7 @@ pub fn FloatingBlocks(in_view: Signal<Option<InView>>) -> Element {
     let known = state
         .machines
         .get(MachineId::of(agent))
-        .unwrap_or(&state.machines.this);
+        .unwrap_or(local::this(&state));
     let hidden = known.settings.hidden_mcp_servers.clone();
     let mcp_view = state.ui.mcp.clone();
     let machine = known.daemon.machine.clone();

@@ -4,14 +4,15 @@
 
 use std::time::{Duration, SystemTime};
 
+use cockpit_app::state::{AgentEntry, BranchCard, Loadable, file_tree, git};
+use cockpit_app::{format, path_style};
 use cockpit_protocol::{AgentId, CheckoutKind, CheckoutState, FileChange};
 use dioxus::prelude::*;
 
+use crate::bridge;
 use crate::connection::Cockpit;
-use crate::state::{AgentEntry, BranchCard, Loadable, file_tree, git};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::use_presence;
-use crate::{bridge, format, path_style};
 
 /// How long the pointer rests on a row before its card shows.
 const SHOW_AFTER: Duration = Duration::from_millis(600);
@@ -322,7 +323,7 @@ mod tests {
 
     #[test]
     fn the_card_says_nothing_of_a_checkout_it_cannot_know() {
-        let mut entry = AgentEntry::new(crate::state::summary(1, AgentStatus::Idle));
+        let mut entry = AgentEntry::new(cockpit_app::state::summary(1, AgentStatus::Idle));
         let reading = card_status(&entry, true);
         let away = card_status(&entry, false);
         entry.git.status.value = Loadable::Failed("unknown method `agent.git_status`".to_owned());

@@ -6,23 +6,23 @@
 
 use std::time::Instant;
 
+use cockpit_app::format;
+use cockpit_app::keymap::Command;
+use cockpit_app::state::actions;
 use cockpit_protocol::{AgentId, AgentStatus};
 use dioxus::prelude::*;
 
 use crate::bridge::{self, NEW_AGENT_PROMPT_ID};
 use crate::connection::{Clock, Cockpit};
-use crate::format;
-use crate::keymap::Command;
-use crate::prefs::{AfterDictation, DictationLanguage};
-use crate::state::actions;
-use crate::state::voice::{
-    self, Destination, DownloadFrom, Field, LiveWords, MicMissing, ModelStatus, VoiceCard,
-    VoicePhase, VoiceState,
-};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::{use_agent_presence, use_presence};
 use crate::ui::{COMMENT_FIELD_ID, answer_field_id, dialog_height};
 use crate::voice_desk::{VoiceCommand, VoiceDesk};
+use crate::voice_prefs::{AfterDictation, DictationLanguage};
+use crate::voice_state::{
+    self, Destination, DownloadFrom, Field, LiveWords, MicMissing, ModelStatus, VoiceCard,
+    VoicePhase, VoiceState,
+};
 
 /// How the level meter's bars stand against each other, so that one level reads as a voice.
 const BARS: [f32; 12] = [
@@ -41,11 +41,12 @@ pub fn MicButton(agent: AgentId, exited: bool) -> Element {
     let voice: VoiceDesk = use_context();
     let (enabled, after, keys, card) = {
         let state = cockpit.state.read();
+        let voice_prefs = &cockpit.desktop.read().prefs.voice;
         (
-            state.prefs.voice.enabled,
-            state.prefs.voice.after,
+            voice_prefs.enabled,
+            voice_prefs.after,
             state.prefs.keys.shown(Command::Talk),
-            !voice::new_agent_prompt_shown(&state),
+            !voice_state::new_agent_prompt_shown(&state),
         )
     };
     let (available, phase, missing) = {
@@ -119,7 +120,7 @@ fn VoiceCardPopover() -> Element {
         let state = cockpit.state.read();
         (
             state.prefs.keys.shown(Command::Talk),
-            state.prefs.voice.language,
+            cockpit.desktop.read().prefs.voice.language,
         )
     };
     let class = if shown.leaving {
@@ -279,7 +280,7 @@ pub fn VoiceStrip(agent: AgentId) -> Element {
         let state = cockpit.state.read();
         stop_hint(
             phase,
-            state.prefs.voice.after,
+            cockpit.desktop.read().prefs.voice.after,
             &state.prefs.keys.shown(Command::Talk),
         )
     };
@@ -350,7 +351,7 @@ pub fn AwayStrip(agent: AgentId) -> Element {
             .map(|entry| entry.summary.title.clone());
         let hint = away_hint(
             phase,
-            state.prefs.voice.after,
+            cockpit.desktop.read().prefs.voice.after,
             &state.prefs.keys.shown(Command::Talk),
         );
         (title, hint)
@@ -448,7 +449,7 @@ pub fn FieldMic(to: Destination) -> Element {
                 .is_some_and(|entry| entry.summary.status == AgentStatus::Exited)
         });
         (
-            state.prefs.voice.enabled,
+            cockpit.desktop.read().prefs.voice.enabled,
             exited,
             state.prefs.keys.shown(Command::Talk),
         )

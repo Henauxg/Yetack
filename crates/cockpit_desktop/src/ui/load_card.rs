@@ -2,14 +2,14 @@
 //! share, what the other processes use, and the selected agent's heaviest commands. Both read the
 //! load's own signal, so a new sample renders them and nothing else.
 
+use cockpit_app::format;
+use cockpit_app::machine::MachineId;
+use cockpit_app::state::machine_load::{self, AgentLine, IdleAgent, LoadLevel, LoadView};
+use cockpit_app::state::{AppState, Popover};
 use cockpit_protocol::{AgentId, AgentLoad, MachineLoad};
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
-use crate::format;
-use crate::machine::MachineId;
-use crate::state::machine_load::{self, AgentLine, IdleAgent, LoadLevel, LoadView};
-use crate::state::{AppState, Popover};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::use_presence;
 

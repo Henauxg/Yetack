@@ -5,6 +5,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
+use cockpit_app::format;
+use cockpit_app::keymap::Command;
+use cockpit_app::state::agent_map::{self, MapRow, MapTab, MapView, OutlineRow, RowKind, StopKind};
+use cockpit_app::state::{self, actions, subagent_menu};
 use cockpit_protocol::{
     AgentId, AgentStatus, ItemBody, ItemId, Subagent, SubagentRun, SubagentStatus, Timestamp,
     ToolCall, TranscriptItem,
@@ -13,10 +17,6 @@ use dioxus::prelude::*;
 
 use crate::bridge::{self, HIGHLIGHTED_CLASS, HighlightedList};
 use crate::connection::{Clock, Cockpit};
-use crate::format;
-use crate::keymap::Command;
-use crate::state::agent_map::{self, MapRow, MapTab, MapView, OutlineRow, RowKind, StopKind};
-use crate::state::{self, actions, subagent_menu};
 use crate::ui::cards::{ApprovalCard, PlanCard};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::markdown::MarkdownView;

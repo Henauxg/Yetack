@@ -2915,7 +2915,7 @@ async fn the_daemon_names_itself_in_its_lock_and_stops_when_asked() {
         .unwrap();
 
     let status = setup.daemon.take().unwrap().wait().unwrap();
-    assert_eq!(welcome.daemon_commit, cockpit_daemon::build_commit());
+    assert_eq!(welcome.daemon_commit, cockpit_protocol::build_commit());
     assert_eq!(holder.pid(), pid);
     assert!(ran, "the daemon is the recorded process");
     assert!(!holder.runs(), "it ended");

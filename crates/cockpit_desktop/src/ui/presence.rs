@@ -193,8 +193,9 @@ pub fn Presence(open: bool, children: Element) -> Element {
 
 #[cfg(test)]
 mod tests {
+    use cockpit_app::state::CARD_EXIT;
+
     use super::*;
-    use crate::state::CARD_EXIT;
 
     /// The app draws agent 1, whose element is closed, then switches to agent 2, whose element
     /// is open: that element draws at once while it stays open. Closed and opened again on the

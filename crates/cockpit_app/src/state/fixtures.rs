@@ -1,0 +1,119 @@
+//! Values the tests build a state from, for this crate's tests and the apps'.
+
+use std::path::PathBuf;
+
+use cockpit_client::{SessionUpdate, Welcome};
+use cockpit_protocol::{
+    AccountId, AgentId, AgentStatus, AgentSummary, BuildCommit, Catchup, CostUsd, DaemonId,
+    EffortSource, Mark, PermissionMode, Position, ReleaseVersion, SessionUse, SignInWait,
+    Timestamp,
+};
+
+use super::app_state::{AgentEntry, AppState, MachineState};
+use super::update_offer::ProgramBuild;
+use crate::daemon_label::DaemonLabel;
+use crate::machine::MachineId;
+
+pub fn summary(id: u32, status: AgentStatus) -> AgentSummary {
+    AgentSummary {
+        id: AgentId::new(id),
+        title: format!("Agent {id}"),
+        folder: PathBuf::from(format!("/work/project-{id}")),
+        status,
+        activity: None,
+        pending_count: 0,
+        model: None,
+        effort: None,
+        effort_source: EffortSource::Chosen,
+        mode: PermissionMode::Default,
+        task_progress: None,
+        context_percent: None,
+        cache_expires_at: None,
+        turns: 0,
+        cost: CostUsd::new(0.0),
+        started_at: Timestamp::from_unix_millis(u64::from(id) * 1000),
+        last_activity_at: None,
+        quiet_since: None,
+        turn_started_at: None,
+        session: None,
+        session_use: SessionUse::Own,
+        position: Position::default(),
+        account: AccountId::DEFAULT,
+        sign_in_wait: SignInWait::NotWaiting,
+        background_running: 0,
+        mark: Mark::Unmarked,
+        repository: None,
+        claude_code_version: None,
+    }
+}
+
+/// The app with `summaries`, built as the daemon of `connected_update`, so that a connection
+/// finds nothing to update.
+pub fn state_with(summaries: Vec<AgentSummary>) -> AppState {
+    let mut state = state_on(DaemonLabel::ssh("build-box".to_owned()));
+    state.app_build = ProgramBuild {
+        version: ReleaseVersion::new(DAEMON_VERSION.to_owned()),
+        commit: Some(BuildCommit::new(DAEMON_COMMIT.to_owned())),
+    };
+    for summary in summaries {
+        state.agents.insert(summary.id, AgentEntry::new(summary));
+    }
+    state
+}
+
+/// The release of the daemon in `connected_update`.
+pub const DAEMON_VERSION: &str = "0.4.2";
+/// The commit of the daemon in `connected_update`.
+pub const DAEMON_COMMIT: &str = "3f9c2e1a7b4d5c6e8f9a0b1c2d3e4f5a6b7c8d9e";
+
+/// A daemon of release `DAEMON_VERSION`, built from `DAEMON_COMMIT`, accepted the connection
+/// with `catchup`.
+pub fn connected_update(catchup: Catchup) -> SessionUpdate {
+    SessionUpdate::Connected(Welcome {
+        daemon_version: ReleaseVersion::new(DAEMON_VERSION.to_owned()),
+        daemon_commit: Some(BuildCommit::new(DAEMON_COMMIT.to_owned())),
+        catchup,
+        replayed_through: None,
+        agent_tools: false,
+        agent_session: None,
+        daemon_id: DaemonId::new("this-daemon".to_owned()),
+    })
+}
+
+pub fn ids(entries: &[&AgentEntry]) -> Vec<u32> {
+    entries.iter().map(|entry| entry.id().get()).collect()
+}
+
+/// A summary at `position` in the list.
+pub fn placed(id: u32, status: AgentStatus, position: u32) -> AgentSummary {
+    AgentSummary {
+        position: Position::new(position),
+        ..summary(id, status)
+    }
+}
+
+/// The one machine of `state_with` and `state_on`, which every agent of `summary` runs on.
+pub const MACHINE: MachineId = MachineId::new(0);
+
+/// An app that reaches one machine, [`MACHINE`], whose daemon `daemon` names.
+pub fn state_on(daemon: DaemonLabel) -> AppState {
+    let mut state = AppState::new();
+    state.machines.insert(MACHINE, MachineState::new(daemon));
+    state
+}
+
+/// What the app knows of [`MACHINE`].
+pub fn the_machine(state: &AppState) -> &MachineState {
+    state
+        .machines
+        .get(MACHINE)
+        .unwrap_or_else(|| MachineState::unknown())
+}
+
+/// What the app knows of [`MACHINE`], to change. A state without it gets one, as `state_with`
+/// makes it.
+pub fn the_machine_mut(state: &mut AppState) -> &mut MachineState {
+    state.machines.get_or_insert(MACHINE, || {
+        MachineState::new(DaemonLabel::ssh("build-box".to_owned()))
+    })
+}

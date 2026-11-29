@@ -4,17 +4,17 @@
 use std::path::Path;
 use std::time::Duration;
 
+use cockpit_app::format;
+use cockpit_app::keymap::Command;
+use cockpit_app::path_style::PathStyle;
+use cockpit_app::state::actions::Direction;
+use cockpit_app::state::open_file::{self, NameSearch, Row, Take};
+use cockpit_app::state::{FileSearch, Loadable, OpenFileView};
 use cockpit_protocol::{Completeness, DirEntry, EntryKind, EntryLink};
 use dioxus::prelude::*;
 
 use crate::bridge::{self, HIGHLIGHTED_CLASS, HighlightedList, OPEN_FILE_FIELD_ID};
 use crate::connection::Cockpit;
-use crate::format;
-use crate::keymap::Command;
-use crate::path_style::PathStyle;
-use crate::state::actions::Direction;
-use crate::state::open_file::{self, NameSearch, Row, Take};
-use crate::state::{FileSearch, Loadable, OpenFileView};
 use crate::ui::dialogs::{PointerMoves, use_pointer_moves};
 use crate::ui::file_view::{ShortPath, short_path};
 use crate::ui::icons::{Icon, IconKind};

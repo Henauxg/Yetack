@@ -7,10 +7,9 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+use cockpit_app::state::daemon_update::{RestartFailure, StopFailure};
+use cockpit_app::state::update_plan::{ServicePlan, UpdateStep};
 use cockpit_protocol::AgentId;
-
-use crate::state::daemon_update::{RestartFailure, StopFailure};
-use crate::state::update_plan::{ServicePlan, UpdateStep};
 
 /// What the service writes to stderr, in the app's state folder.
 pub const SERVICE_LOG: &str = "serve.log";
@@ -164,7 +163,7 @@ impl ServiceControl for SystemService {
 fn job_holders(state_dir: &Path, agents: &[AgentId]) -> Vec<AgentId> {
     use std::time::SystemTime;
 
-    use crate::machine::MachineId;
+    use cockpit_app::machine::MachineId;
 
     let since = match cockpit_daemon::lock_held_since(state_dir) {
         Ok(Some(since)) => since,
@@ -189,9 +188,8 @@ fn job_holders(_state_dir: &Path, _agents: &[AgentId]) -> Vec<AgentId> {
 /// Stops the daemon as systemd stops the service, after checking that the lock names it.
 #[cfg(unix)]
 fn stop_lock_holder(state_dir: &Path) -> Result<(), StopFailure> {
+    use cockpit_app::state::daemon_update::HandStop;
     use cockpit_daemon::{LockHolderError, StopLockHolderError};
-
-    use crate::state::daemon_update::HandStop;
 
     let error = match cockpit_daemon::stop_lock_holder(state_dir) {
         Ok(()) | Err(StopLockHolderError::NoDaemon) => return Ok(()),
@@ -208,7 +206,7 @@ fn stop_lock_holder(state_dir: &Path) -> Result<(), StopFailure> {
         | StopLockHolderError::Holder(LockHolderError::Read { .. }) => None,
     };
     Err(StopFailure {
-        reason: crate::state::error_chain(&error),
+        reason: cockpit_app::state::error_chain(&error),
         by_hand,
     })
 }
@@ -226,7 +224,7 @@ async fn start_service(state_dir: &Path, log_folder: &Path) -> Result<(), String
     crate::service::ensure(state_dir, log_folder)
         .await
         .map(drop)
-        .map_err(|error| crate::state::error_chain(&error))
+        .map_err(|error| cockpit_app::state::error_chain(&error))
 }
 
 #[cfg(not(unix))]
@@ -240,11 +238,11 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
+    use cockpit_app::state::daemon_update::HandStop;
     use cockpit_protocol::ProcessId;
     use tempfile::TempDir;
 
     use super::*;
-    use crate::state::daemon_update::HandStop;
 
     /// A system whose stop and start give the answers the test sets, and that records the calls.
     #[derive(Clone)]

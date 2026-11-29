@@ -2,24 +2,25 @@
 //! prevented only in the page, so the script decides which key presses to take, from the mode
 //! Rust sends it, and passes them on with the window's focus and pasted images.
 
+use cockpit_app::keymap::{Command, Reach};
+use cockpit_app::state::sidebar_keys::{self, SidebarItem};
+use cockpit_app::state::{
+    ANSWER_KEYS, AppState, Dialog, KeyPress, PAGE_RELOAD_KEY, PaletteOrigin, Popover, Travel,
+    Utf16Offset, WaitingKind, accounts, actions, agent_map, escape_under_cover, find, handle_key,
+};
 use cockpit_protocol::{AgentId, Base64, Image, ImageMediaType, ItemBody};
 use dioxus::dioxus_core::{queue_effect, spawn_forever};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::connection::Cockpit;
-use crate::keymap::{Command, Reach};
-use crate::state::sidebar_keys::SidebarItem;
-use crate::state::voice::{self, Destination, Field, VoicePhase, VoiceState, dictation_target};
-use crate::state::{
-    ANSWER_KEYS, AppState, Dialog, KeyPress, PAGE_RELOAD_KEY, PaletteOrigin, Popover, Travel,
-    Utf16Offset, WaitingKind, accounts, actions, agent_map, find, handle_key, sidebar_keys,
-};
+use crate::desktop_state::DesktopState;
 use crate::ui::{
     COMMENT_FIELD_ID, FILE_VIEW_ATTRIBUTE, FILES_PANE_ID, FIND_FIELD_IDS, focus_after_find,
     sidebar_item_id,
 };
 use crate::voice_desk::{VoiceCommand, VoiceDesk};
+use crate::voice_state::{self, Destination, Field, VoicePhase, VoiceState, dictation_target};
 
 /// The composer's text area, whose keys the script treats apart.
 pub const COMPOSER_ID: &str = "composer";
@@ -764,7 +765,7 @@ struct KeyMode {
 }
 
 impl KeyMode {
-    fn new(state: &AppState, voice: &VoiceState) -> Self {
+    fn new(state: &AppState, desktop: &DesktopState, voice: &VoiceState) -> Self {
         let map = matches!(state.ui.dialog, Some(Dialog::AgentMap(_)));
         // In the map, the keys answer the selected subagent's card, not the agent's newest one.
         let waiting = if map {
@@ -790,16 +791,16 @@ impl KeyMode {
         let dictating =
             writing && !matches!(voice.phase, VoicePhase::Finishing { covered: true, .. });
         let talks = voice.available
-            && state.prefs.voice.enabled
+            && desktop.prefs.voice.enabled
             && (writing
                 || dictation_target(state).is_some()
-                || voice::new_agent_prompt_shown(state));
+                || voice_state::new_agent_prompt_shown(state));
         Self {
             answer_letters: matches!(waiting, Some(WaitingKind::Approval | WaitingKind::Plan)),
             answer_numbers: !map && waiting == Some(WaitingKind::Question),
             question_tabs,
             palette: state.ui.popover == Some(Popover::Palette(PaletteOrigin::Typed)),
-            dialog: state.ui.dialog.is_some(),
+            dialog: state.ui.dialog.is_some() || desktop.dialog.is_some(),
             map,
             send_again: state
                 .ui
@@ -935,7 +936,13 @@ pub fn use_bridge(cockpit: Cockpit, voice: VoiceDesk) {
         });
         script
     });
-    let mode = use_memo(move || KeyMode::new(&cockpit.state.read(), &voice.state.read()));
+    let mode = use_memo(move || {
+        KeyMode::new(
+            &cockpit.state.read(),
+            &cockpit.desktop.read(),
+            &voice.state.read(),
+        )
+    });
     use_effect(move || {
         if let Err(error) = script.send(mode()) {
             tracing::warn!("cannot update the page's script: {error}");
@@ -952,8 +959,11 @@ fn receive(cockpit: Cockpit, voice: VoiceDesk, message: BridgeMessage) {
             TalkAction::Cancel => VoiceCommand::Cancel,
             TalkAction::Stop => VoiceCommand::Stop,
         }),
-        BridgeMessage::Key(press) => {
+        BridgeMessage::Key(mut press) => {
+            // The desktop's own dialog gates the keys as a shared one does.
+            press.covered = cockpit.desktop.peek().dialog.is_some();
             let mut find_closed = false;
+            let mut uncovered = false;
             cockpit.change_with_drafts(|state, drafts| {
                 let open = |state: &AppState| {
                     state
@@ -962,10 +972,18 @@ fn receive(cockpit: Cockpit, voice: VoiceDesk, message: BridgeMessage) {
                         .is_some_and(|agent| find::is_open(state, press.pane, agent))
                 };
                 let was_open = open(state);
-                let requests = handle_key(state, drafts, &press);
+                let requests = if press.covered && press.is_escape() {
+                    uncovered = escape_under_cover(state, drafts);
+                    Vec::new()
+                } else {
+                    handle_key(state, drafts, &press)
+                };
                 find_closed = press.in_find && was_open && !open(state);
                 requests
             });
+            if uncovered {
+                cockpit.change_desktop(|desktop| desktop.dialog = None);
+            }
             // The field leaves with its find: the focus goes back to the pane.
             if find_closed {
                 focus_after_find(press.pane);
@@ -1229,6 +1247,11 @@ pub fn give_focus_back(element_id: Option<&'static str>) {
 mod tests {
     use std::time::Instant;
 
+    use cockpit_app::machine::MachineId;
+    use cockpit_app::state::find::FindPane;
+    use cockpit_app::state::projects::ProjectKey;
+    use cockpit_app::state::quotes::Opening;
+    use cockpit_app::state::{NewAgentForm, state_with, summary};
     use cockpit_protocol::{
         AgentStatus, AnswerState, AskedQuestion, ItemId, PendingId, Question, Selection,
         TranscriptItem,
@@ -1236,12 +1259,7 @@ mod tests {
     use strum::VariantArray;
 
     use super::*;
-    use crate::machine::MachineId;
-    use crate::state::find::FindPane;
-    use crate::state::projects::ProjectKey;
-    use crate::state::quotes::Opening;
-    use crate::state::voice::VoicePhase;
-    use crate::state::{NewAgentForm, state_with, summary};
+    use crate::voice_state::VoicePhase;
 
     #[test]
     fn the_files_pane_scrolls_its_own_highlighted_row() {
@@ -1287,9 +1305,9 @@ mod tests {
         agent_map::toggle(&mut mapped);
 
         let voice = VoiceState::default();
-        assert!(KeyMode::new(&with_questions(2), &voice).question_tabs);
-        assert!(!KeyMode::new(&with_questions(1), &voice).question_tabs);
-        assert!(!KeyMode::new(&mapped, &voice).question_tabs);
+        assert!(KeyMode::new(&with_questions(2), &DesktopState::default(), &voice).question_tabs);
+        assert!(!KeyMode::new(&with_questions(1), &DesktopState::default(), &voice).question_tabs);
+        assert!(!KeyMode::new(&mapped, &DesktopState::default(), &voice).question_tabs);
     }
 
     #[test]
@@ -1314,18 +1332,19 @@ mod tests {
             ..ready.clone()
         };
 
-        let on = KeyMode::new(&state, &ready);
-        let unavailable = KeyMode::new(&state, &VoiceState::default());
+        let on = KeyMode::new(&state, &DesktopState::default(), &ready);
+        let unavailable = KeyMode::new(&state, &DesktopState::default(), &VoiceState::default());
         state.ui.selected = Some(AgentId::new(2));
-        let exited = KeyMode::new(&state, &ready);
+        let exited = KeyMode::new(&state, &DesktopState::default(), &ready);
         // A recording that runs still stops from an exited agent.
-        let exited_recording = KeyMode::new(&state, &recording);
+        let exited_recording = KeyMode::new(&state, &DesktopState::default(), &recording);
         // The new agent dialog's first message takes dictation with no agent to write for.
         state.ui.selected = None;
         state.ui.dialog = Some(Dialog::NewAgent(NewAgentForm::default()));
-        let new_agent = KeyMode::new(&state, &ready);
-        state.prefs.voice.enabled = false;
-        let off = KeyMode::new(&state, &recording);
+        let new_agent = KeyMode::new(&state, &DesktopState::default(), &ready);
+        let mut voice_off = DesktopState::default();
+        voice_off.prefs.voice.enabled = false;
+        let off = KeyMode::new(&state, &voice_off, &recording);
 
         assert_eq!(
             on.talk.map(|talk| (talk.ctrl, talk.key)),
@@ -1376,8 +1395,9 @@ mod tests {
             item,
             asked: 1,
         };
-        let enter_stops =
-            |state: &AppState, voice: &VoiceState| KeyMode::new(state, voice).enter_stops;
+        let enter_stops = |state: &AppState, voice: &VoiceState| {
+            KeyMode::new(state, &DesktopState::default(), voice).enter_stops
+        };
 
         assert_eq!(enter_stops(&state, &ready), None);
         assert_eq!(
@@ -1409,7 +1429,14 @@ mod tests {
             Some(Field::NewAgent)
         );
         // Esc cancels a dictation for no agent too, rather than close the dialog.
-        assert!(KeyMode::new(&state, &recording(Destination::NewAgent)).dictating);
+        assert!(
+            KeyMode::new(
+                &state,
+                &DesktopState::default(),
+                &recording(Destination::NewAgent)
+            )
+            .dictating
+        );
         // The last words of a dictation a dialog stopped land anyway: Esc goes to the dialog.
         let covered = VoiceState {
             phase: VoicePhase::Finishing {
@@ -1418,8 +1445,8 @@ mod tests {
             },
             ..ready.clone()
         };
-        assert!(!KeyMode::new(&state, &covered).dictating);
-        assert!(KeyMode::new(&state, &finishing(message)).dictating);
+        assert!(!KeyMode::new(&state, &DesktopState::default(), &covered).dictating);
+        assert!(KeyMode::new(&state, &DesktopState::default(), &finishing(message)).dictating);
     }
 
     #[test]

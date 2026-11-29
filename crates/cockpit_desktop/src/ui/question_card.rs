@@ -2,6 +2,7 @@
 //! tabs. Once answered or withdrawn, it folds to one line, and a click on the line shows every
 //! question with its answer.
 
+use cockpit_app::state::{QuestionDraft, actions};
 use cockpit_protocol::{
     AgentId, AnswerState, AskedQuestion, ItemId, Question, QuestionAnswer, QuestionOption,
     Selection,
@@ -10,13 +11,12 @@ use dioxus::prelude::*;
 
 use crate::bridge;
 use crate::connection::Cockpit;
-use crate::state::voice::Destination;
-use crate::state::{QuestionDraft, actions};
 use crate::ui::cards::{WaitingPill, use_answer_sent};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::use_presence;
 use crate::ui::voice::{FieldMic, FieldWordsRow, stop_dictation_first};
 use crate::voice_desk::VoiceDesk;
+use crate::voice_state::Destination;
 
 /// Where a question card shows. The agent map takes the arrows and Enter for itself, so its
 /// cards show no key hints. Only the chat's cards take dictation.

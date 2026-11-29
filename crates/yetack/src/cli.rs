@@ -11,12 +11,15 @@ use cockpit_client::BRIDGE_SUBCOMMAND;
 use cockpit_client::Transport;
 #[cfg(unix)]
 use cockpit_daemon::MCP_SUBCOMMAND;
-use cockpit_daemon::{HOME_ENV, RELEASE_VERSION, STATE_DIR_FLAG, build_commit, version_text};
-use cockpit_protocol::{AccountId, AgentId, Effort, PendingId, PermissionMode, PlanDecision};
+use cockpit_daemon::{HOME_ENV, STATE_DIR_FLAG};
+use cockpit_protocol::{
+    AccountId, AgentId, Effort, PendingId, PermissionMode, PlanDecision, RELEASE_VERSION,
+    build_commit, version_text,
+};
 
-pub(crate) use cockpit_daemon::PROGRAM;
+pub(crate) use cockpit_protocol::PROGRAM;
 #[cfg(unix)]
-pub(crate) use cockpit_daemon::SERVE_SUBCOMMAND;
+pub(crate) use cockpit_protocol::SERVE_SUBCOMMAND;
 pub(crate) const SSH_FLAG: &str = "ssh";
 const DEFAULT_REMOTE_COMMAND: &str = PROGRAM;
 

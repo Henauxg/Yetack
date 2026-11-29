@@ -6,8 +6,9 @@ use std::fs::File;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use cockpit_app::state::page_copy::ReadyCopy;
+
 use crate::browser::{self, OpenError};
-use crate::state::page_copy::ReadyCopy;
 
 /// The start of the name of the folder each copy goes in.
 const COPY_PREFIX: &str = "yetack-page-";
@@ -110,8 +111,9 @@ fn names_a_device(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use cockpit_app::state::page_copy::ReadyFile;
+
     use super::*;
-    use crate::state::page_copy::ReadyFile;
 
     fn names(path: &str) -> Vec<String> {
         path.split('/').map(str::to_owned).collect()

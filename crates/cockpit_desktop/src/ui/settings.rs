@@ -9,21 +9,19 @@
 use std::sync::LazyLock;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
+use cockpit_app::format;
+use cockpit_app::keymap::{self, Chord, Command, FixedShortcut, Group, Keymap, Refusal};
+use cockpit_app::prefs::{
+    CommentPlacement, EscStop, FirstMark, GroupBy, NotificationLevel, PaneState, ProjectSplit,
+    Scrollback, SteerHold, ToolCallDetail,
+};
+use cockpit_app::state::machines::THIS_COMPUTER;
+use cockpit_app::state::settings::{self, LocalStart, StartDaemon};
+use cockpit_app::state::{RefusedChord, SettingsTab, SettingsView, grouping, notification_levels};
 use dioxus::prelude::*;
 use strum::VariantArray;
 
 use crate::connection::Cockpit;
-use crate::format;
-use crate::keymap::{self, Chord, Command, FixedShortcut, Group, Keymap, Refusal};
-use crate::prefs::{
-    CommentPlacement, EscStop, FirstMark, GroupBy, NotificationLevel, PaneState, ProjectSplit,
-    Scrollback, SteerHold, ToolCallDetail,
-};
-use crate::state::machines::THIS_COMPUTER;
-use crate::state::settings::{LocalStart, StartDaemon};
-use crate::state::{
-    RefusedChord, SettingsTab, SettingsView, grouping, notification_levels, settings,
-};
 use crate::ui::app_update::AboutRelease;
 use crate::ui::grouping::{group_by_label, project_split_label};
 use crate::ui::icons::{Icon, IconKind};

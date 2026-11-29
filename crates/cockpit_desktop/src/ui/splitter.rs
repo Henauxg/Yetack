@@ -5,12 +5,12 @@
 //! window's root, and Rust hears of it once, when the button is released: a render of the window
 //! per mouse move would make it lag.
 
+use cockpit_app::prefs::{MAX_FILES_WIDTH, MAX_SIDEBAR_WIDTH, MIN_FILES_WIDTH, MIN_SIDEBAR_WIDTH};
+use cockpit_app::state::{actions, file_tree};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::connection::Cockpit;
-use crate::prefs::{MAX_FILES_WIDTH, MAX_SIDEBAR_WIDTH, MIN_FILES_WIDTH, MIN_SIDEBAR_WIDTH};
-use crate::state::{actions, file_tree};
 
 /// The window's root element, which holds each pane's property.
 pub const APP_ID: &str = "app";

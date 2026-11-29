@@ -8,14 +8,13 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use cockpit_app::config::Environment;
+use cockpit_app::state::daemon_probe::LinuxCpu;
 use sha2::{Digest, Sha256};
 
-use crate::config::Environment;
-use crate::prefs::PREFS_FOLDER;
+use crate::app_update::{self, APP_VERSION, CHECKSUMS_NAME, Checksums, MAX_DOWNLOAD_BYTES};
+use crate::prefs_file::PREFS_FOLDER;
 use crate::self_update::{self, DOWNLOAD_TIME, MAX_ANSWER_BYTES};
-use crate::state::app_update::{self, CHECKSUMS_NAME, Checksums, MAX_DOWNLOAD_BYTES};
-use crate::state::daemon_probe::LinuxCpu;
-use crate::update_script::{self, APP_VERSION};
 
 const DOWNLOADS: &str = concat!(
     "https://github.com/",
@@ -70,8 +69,8 @@ pub fn known_release_build() -> bool {
 
 /// Asks GitHub which commit the release's tag names, and whether it is this app's.
 fn ask_tag() -> Result<bool, String> {
-    let commit = update_script::app_commit()
-        .ok_or("This app does not know the commit it was built from.")?;
+    let commit =
+        app_update::app_commit().ok_or("This app does not know the commit it was built from.")?;
     let tag = format!("v{APP_VERSION}");
     let client = self_update::http_client(Some(DOWNLOAD_TIME));
     let tagged = read_text(

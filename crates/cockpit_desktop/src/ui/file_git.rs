@@ -6,6 +6,12 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
+use cockpit_app::format;
+use cockpit_app::render::{self, Language, MAX_RENDERED_LINES, diff_lines};
+use cockpit_app::state::docks::PopoutId;
+use cockpit_app::state::git::{self, DiffBase, GitHubLinks};
+use cockpit_app::state::menu_keys::MenuKey;
+use cockpit_app::state::{AppState, FileRead, Loadable, Popover, ViewMode};
 use cockpit_protocol::{
     AgentId, Commit, CommitHash, CommitTexts, GitBlame, GitCommitFile, LogEntry, MAX_LOG_COMMITS,
     OnRemote,
@@ -14,12 +20,6 @@ use dioxus::prelude::*;
 
 use crate::bridge::HIGHLIGHTED_CLASS;
 use crate::connection::Cockpit;
-use crate::format;
-use crate::render::{self, Language, MAX_RENDERED_LINES, diff_lines};
-use crate::state::docks::PopoutId;
-use crate::state::git::{self, DiffBase, GitHubLinks};
-use crate::state::menu_keys::MenuKey;
-use crate::state::{AppState, FileRead, Loadable, Popover, ViewMode};
 use crate::ui::code::{LineMarks, LineNumbers, diff_row, lines_not_shown};
 use crate::ui::file_view::{FILE_DIFF_CONTEXT, FILE_LOADING_CLASS};
 use crate::ui::icons::{Icon, IconKind};

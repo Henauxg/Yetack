@@ -4,13 +4,13 @@
 
 use std::path::PathBuf;
 
+use cockpit_app::state::terminal_menu::{self, MenuSpot, TerminalItem, TerminalLink};
+use cockpit_app::state::{actions, docks, terminals};
 use cockpit_protocol::{AgentId, TerminalId};
 use dioxus::prelude::*;
 
 use crate::bridge;
 use crate::connection::Cockpit;
-use crate::state::terminal_menu::{self, MenuSpot, TerminalItem, TerminalLink};
-use crate::state::{actions, docks, terminals};
 use crate::ui::menu::{FlatMenu, FlatRow};
 use crate::ui::presence::use_presence;
 use crate::ui::terminal_pane::{self, PageAction, TerminalScript};

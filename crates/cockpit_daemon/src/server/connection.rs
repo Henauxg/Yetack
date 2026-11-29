@@ -13,14 +13,13 @@ use std::time::Duration;
 use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
     AgentId, Catchup, ClientMessage, DaemonId, ErrorBody, ErrorCode, Frame, FrameError,
-    FrameReader, PROTOCOL_VERSION, ReleaseVersion, Request, RequestId, ResponseResult, Seq,
-    ServerMessage, Snapshot,
+    FrameReader, PROTOCOL_VERSION, RELEASE_VERSION, ReleaseVersion, Request, RequestId,
+    ResponseResult, Seq, ServerMessage, Snapshot, build_commit,
 };
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
-use crate::build_commit::{RELEASE_VERSION, build_commit};
 #[cfg(unix)]
 use crate::hub::AgentSession;
 use crate::hub::{HubInput, Joined, Registration};

@@ -2,16 +2,18 @@
 
 use std::time::{Duration, Instant};
 
+use cockpit_app::perf;
+use cockpit_app::prefs::Dock;
+use cockpit_app::state::{
+    ConnectionState, NoteKind, actions, blocks_view, daemon_update, file_tree, sending, terminals,
+};
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
 use crate::bridge::use_bridge;
 use crate::connection::{Cockpit, Startup, use_clock, use_cockpit};
-use crate::perf::{self, PerfBox};
-use crate::prefs::{Dock, use_prefs_saver};
-use crate::state::{
-    ConnectionState, NoteKind, actions, blocks_view, daemon_update, file_tree, sending, terminals,
-};
+use crate::local;
+use crate::perf_box::PerfBox;
 use crate::ui::app_update::use_release_checks;
 use crate::ui::blocks::{CHAT_STAGE_ID, FloatingBlocks, use_chat_room};
 use crate::ui::branch_card::{BranchCardView, use_card_hover};
@@ -27,6 +29,7 @@ use crate::ui::icons::{Icon, IconKind};
 use crate::ui::kept_folds::use_kept_folds;
 use crate::ui::no_daemon::NoDaemonScreen;
 use crate::ui::popout::use_popout_windows;
+use crate::ui::prefs_saver::use_prefs_saver;
 use crate::ui::presence::{Shown, use_presence};
 use crate::ui::project_menu::ProjectMenu;
 use crate::ui::quotes::{QuoteLayer, use_quotes};
@@ -149,9 +152,9 @@ pub fn App() -> Element {
     }
     let app_class = app_classes.join(" ");
     // With servers, the question shows from this computer's panel, and the servers stay in use.
-    let no_daemon = matches!(state.machines.this.connection, ConnectionState::NoDaemon(_))
-        || daemon_update::takes_the_window(&state.machines.this);
-    if no_daemon && state.machines.others.is_empty() {
+    let no_daemon = matches!(local::this(&state).connection, ConnectionState::NoDaemon(_))
+        || daemon_update::takes_the_window(local::this(&state));
+    if no_daemon && !state.machines.several() {
         return rsx! {
             NoDaemonScreen {}
         };

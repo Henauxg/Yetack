@@ -6,29 +6,30 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 use std::time::Instant;
 
-use cockpit_daemon::PROGRAM;
-use dioxus::prelude::*;
-
-use crate::connection::{Clock, Cockpit};
-use crate::machine::MachineId;
-use crate::state::daemon_probe::{APP_BIN_FOLDER, LinuxCpu, UNIT_FILE};
-use crate::state::machine_status::StatusAction;
-use crate::state::machines::{
+use cockpit_app::format;
+use cockpit_app::machine::MachineId;
+use cockpit_app::state::daemon_probe::{APP_BIN_FOLDER, LinuxCpu, UNIT_FILE};
+use cockpit_app::state::machine_status::StatusAction;
+use cockpit_app::state::machines::{
     self, MachineChange, MachineName, MachineRow, RowNote, RowVersion, ServerRow, UpdateLine,
     VersionCell,
 };
-use crate::state::server_setup::{
+use cockpit_app::state::server_setup::{
     self, BootStart, InstallReport, InstallStep, ServerSetup, SetupStage, Starter,
 };
-use crate::state::update_offer::ProgramBuild;
-use crate::state::update_plan::SendProgress;
-use crate::state::{AppState, Dialog, MachineEdit, MachineMenu, MachinesView, daemon_update};
+use cockpit_app::state::update_offer::ProgramBuild;
+use cockpit_app::state::update_plan::SendProgress;
+use cockpit_app::state::{AppState, Dialog, MachineEdit, MachineMenu, MachinesView, daemon_update};
+use cockpit_protocol::PROGRAM;
+use dioxus::prelude::*;
+
+use crate::bridge;
+use crate::connection::{Clock, Cockpit};
 use crate::ui::accounts::CommandBox;
 use crate::ui::field_help::FieldHelp;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::menu::{FlatMenu, FlatRow};
 use crate::ui::presence::use_presence;
-use crate::{bridge, format};
 
 /// Between the parts of a machine row's detail line.
 const DETAIL_SEPARATOR: &str = " · ";
@@ -93,14 +94,14 @@ pub struct MachineChoice {
 /// The machines a dialog offers, this computer first. None while the app reaches this computer
 /// alone.
 pub fn machine_choices(state: &AppState, chosen: MachineId) -> Vec<MachineChoice> {
-    if state.machines.others.is_empty() {
+    if !state.machines.several() {
         return Vec::new();
     }
     state
         .machines
         .all()
         .map(|(machine, known)| {
-            let MachineName { name, local } = MachineName::new(machine, known);
+            let MachineName { name, local } = MachineName::new(known);
             MachineChoice {
                 machine,
                 name,
@@ -1060,16 +1061,18 @@ fn MachineEditView(name: String, agents: usize, edit: MachineEdit) -> Element {
 
 #[cfg(test)]
 mod tests {
+    use cockpit_app::daemon_label::DaemonLabel;
+    use cockpit_app::state::MachineState;
+    use cockpit_app::state::machines::THIS_COMPUTER;
+
     use super::*;
-    use crate::daemon_label::DaemonLabel;
-    use crate::state::MachineState;
-    use crate::state::machines::THIS_COMPUTER;
+    use crate::local;
 
     #[test]
     fn a_machine_button_shows_a_laptop_for_this_computer_and_a_server_otherwise() {
         let choices = |this: DaemonLabel| -> Vec<(String, IconKind)> {
-            let mut state = AppState::new(this);
-            state.machines.others.insert(
+            let mut state = local::new_state(this);
+            state.machines.insert(
                 MachineId::new(1),
                 MachineState::new(DaemonLabel::ssh("devbox".to_owned())),
             );

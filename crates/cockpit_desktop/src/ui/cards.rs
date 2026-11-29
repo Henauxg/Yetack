@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use cockpit_app::render::{Diff, Language, MAX_RENDERED_LINES, diff_lines};
+use cockpit_app::state::{actions, file_edits};
 use cockpit_protocol::{
     AgentId, AnswerState, Approval, ApprovalDecision, EditTexts, ItemId, PendingId, Plan,
     PlanDecision,
@@ -10,8 +12,6 @@ use cockpit_protocol::{
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
-use crate::render::{Diff, Language, MAX_RENDERED_LINES, diff_lines};
-use crate::state::{actions, file_edits};
 use crate::ui::code::{LineMarks, LineNumbers, diff_row, lines_not_shown, too_large_to_show};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::markdown::MarkdownView;

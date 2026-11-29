@@ -6,16 +6,16 @@ use std::io;
 use std::process::ExitStatus;
 use std::time::Duration;
 
+use cockpit_app::state::daemon_update::{OutputLine, OutputStream};
+use cockpit_app::state::error_chain;
+use cockpit_app::state::update_plan::{BusyAgents, ServerPlan};
 use cockpit_client::ssh_script_command;
-use cockpit_protocol::BuildCommit;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
+use crate::app_update::APP_VERSION;
 use crate::server_daemon::SentDaemon;
-use crate::state::daemon_update::{OutputLine, OutputStream};
-use crate::state::error_chain;
-use crate::state::update_plan::{BusyAgents, ServerPlan};
 
 const SCRIPT: &str = include_str!("../../../contrib/update-daemon.sh");
 
@@ -54,16 +54,6 @@ const OUTPUT_BATCH: usize = 256;
 /// never ends its line cannot fill the app's memory.
 const MAX_LINE_BYTES: usize = 64 * 1024;
 
-/// The release this app was built from. The app builds the daemon from its own tree, so the daemon
-/// in the app tells the same release.
-pub const APP_VERSION: &str = cockpit_daemon::RELEASE_VERSION;
-
-/// The commit this app was built from, when its build knew it. The app builds the daemon from its
-/// own tree, so the daemon in the app tells the same commit.
-pub fn app_commit() -> Option<BuildCommit> {
-    cockpit_daemon::build_commit()
-}
-
 /// Runs the update on its server, streaming the lines to `on_lines`, and returns the script's exit
 /// code: 255 or `None` when ssh lost the connection or could not start. With `sent`, the script
 /// installs that daemon in place of a build.
@@ -73,7 +63,7 @@ pub async fn update(
     sent: Option<&SentDaemon>,
     mut on_lines: impl FnMut(Vec<OutputLine>),
 ) -> Option<i32> {
-    let version = cockpit_daemon::version_text(APP_VERSION, Some(&plan.commit));
+    let version = cockpit_protocol::version_text(APP_VERSION, Some(&plan.commit));
     let arguments = update_arguments(plan, busy, sent, &version);
     let command = match ssh_script_command(&plan.host, &arguments) {
         Ok(command) => command,
@@ -220,10 +210,12 @@ fn output_line(stream: OutputStream, bytes: &[u8]) -> OutputLine {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::state::update_plan::{
+    use cockpit_app::state::update_plan::{
         BUILDING_LINE, CHECKING_LINE, CarriedDaemons, DAEMON_RUNS_LINE, RESTARTING_LINE,
     };
+    use cockpit_protocol::BuildCommit;
+
+    use super::*;
 
     fn plan(source_dir: Option<&str>) -> ServerPlan {
         ServerPlan {

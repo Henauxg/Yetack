@@ -6,21 +6,21 @@
 
 use std::time::Duration;
 
+use cockpit_app::keymap::{Command, Keymap};
+use cockpit_app::path_style;
+use cockpit_app::prefs::{AccountColor, NotificationLevel};
+use cockpit_app::state::actions::Direction;
+use cockpit_app::state::menu_keys::{self, MenuKey};
+use cockpit_app::state::{
+    AgentEntry, AppState, FolderAction, Loadable, Popover, actions, file_tree, git,
+    notification_levels, projects, settings, to_handle, unread, working_folder,
+};
 use cockpit_protocol::{AgentId, Mark};
 use dioxus::prelude::*;
 use strum::VariantArray;
 
 use crate::bridge::{self, HIGHLIGHTED_CLASS};
 use crate::connection::Cockpit;
-use crate::keymap::{Command, Keymap};
-use crate::path_style;
-use crate::prefs::{AccountColor, NotificationLevel};
-use crate::state::actions::Direction;
-use crate::state::menu_keys::{self, MenuKey};
-use crate::state::{
-    AgentEntry, AppState, FolderAction, Loadable, Popover, actions, file_tree, git,
-    notification_levels, projects, settings, to_handle, unread, working_folder,
-};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::menu::KeyedMenu;
 use crate::ui::presence::{Presence, use_presence};
@@ -980,7 +980,7 @@ mod tests {
             Completeness, GitStatus, Timestamp,
         };
 
-        let mut entry = AgentEntry::new(crate::state::summary(1, AgentStatus::Idle));
+        let mut entry = AgentEntry::new(cockpit_app::state::summary(1, AgentStatus::Idle));
         entry.summary.folder = "/work/project".into();
         let head = Commit {
             hash: CommitHash::new(&"9".repeat(40)).unwrap(),

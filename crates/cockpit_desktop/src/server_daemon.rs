@@ -4,16 +4,17 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use cockpit_app::state::daemon_probe::{LinuxCpu, ServerInstall};
+use cockpit_app::state::daemon_update::OutputLine;
+use cockpit_app::state::error_chain;
+use cockpit_app::state::update_plan::{CarriedDaemons, SendProgress};
 use cockpit_client::{ssh_inline_command, ssh_script_command};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::state::daemon_probe::{LinuxCpu, ServerInstall};
-use crate::state::daemon_update::OutputLine;
-use crate::state::error_chain;
-use crate::state::update_plan::{CarriedDaemons, SendProgress};
+use crate::app_update::{self, APP_VERSION};
 use crate::update_script::{
-    self, APP_VERSION, BINARY_OPTION, BOOT_START_OPTION, BUILT_OPTION, CHECK_OPTION, SHA256_OPTION,
+    self, BINARY_OPTION, BOOT_START_OPTION, BUILT_OPTION, CHECK_OPTION, SHA256_OPTION,
     START_OPTION, VERSION_OPTION,
 };
 use crate::{release_daemon, self_update};
@@ -102,8 +103,8 @@ pub async fn install(
     sent: &SentDaemon,
     on_lines: impl FnMut(Vec<OutputLine>),
 ) -> Option<i32> {
-    let version = match update_script::app_commit() {
-        Some(commit) => cockpit_daemon::version_text(APP_VERSION, Some(&commit)),
+    let version = match app_update::app_commit() {
+        Some(commit) => cockpit_protocol::version_text(APP_VERSION, Some(&commit)),
         None => APP_VERSION.to_owned(),
     };
     let arguments = [
@@ -204,7 +205,7 @@ pub async fn probe(host: &str, binary: &str) -> Result<ServerInstall, String> {
 pub async fn carried_daemons() -> CarriedDaemons {
     let mut daemons = carried_daemons_now();
     let lacks_one = daemons.x86_64.is_none() || daemons.aarch64.is_none();
-    if lacks_one && update_script::app_commit().is_some() {
+    if lacks_one && app_update::app_commit().is_some() {
         daemons.release = release_daemon::is_release_build().await;
     }
     daemons
@@ -379,7 +380,7 @@ mod tests {
 
     #[test]
     fn the_probe_prints_each_key_and_owner_that_server_install_reads() {
-        use crate::state::daemon_probe::{OwnerWord, PACKAGE_OWNER, PackageFormat, ProbeKey};
+        use cockpit_app::state::daemon_probe::{OwnerWord, PACKAGE_OWNER, PackageFormat, ProbeKey};
         use strum::VariantArray;
 
         for &key in ProbeKey::VARIANTS {
@@ -402,7 +403,7 @@ mod tests {
 
     #[test]
     fn the_probe_owns_a_daemon_in_the_folders_the_screens_name() {
-        use crate::state::daemon_probe::{APP_BIN_FOLDER, USER_BIN_FOLDER};
+        use cockpit_app::state::daemon_probe::{APP_BIN_FOLDER, USER_BIN_FOLDER};
 
         for folder in [APP_BIN_FOLDER, USER_BIN_FOLDER] {
             let in_home = folder.strip_prefix("~/").unwrap();
@@ -415,9 +416,8 @@ mod tests {
 
     #[test]
     fn the_install_writes_the_files_the_screens_name() {
-        use cockpit_daemon::PROGRAM;
-
-        use crate::state::daemon_probe::{APP_BIN_FOLDER, UNIT_FILE};
+        use cockpit_app::state::daemon_probe::{APP_BIN_FOLDER, UNIT_FILE};
+        use cockpit_protocol::PROGRAM;
 
         let folder = APP_BIN_FOLDER.strip_prefix("~/").unwrap();
         let exec_start = format!("ExecStart=%h/{folder}/{PROGRAM} serve");
@@ -481,7 +481,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_probe_owns_a_daemon_in_the_users_bin_folder_and_reads_its_version() {
-        use crate::state::daemon_probe::DaemonOwner;
+        use cockpit_app::state::daemon_probe::DaemonOwner;
 
         let home = tempfile::tempdir().unwrap();
         let daemon = home.path().join(".local/bin/yetack");
@@ -497,7 +497,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_probe_leaves_a_daemon_elsewhere_or_behind_a_link_to_elsewhere_to_the_user() {
-        use crate::state::daemon_probe::DaemonOwner;
+        use cockpit_app::state::daemon_probe::DaemonOwner;
 
         let home = tempfile::tempdir().unwrap();
         let elsewhere = home.path().join("tools/yetack");

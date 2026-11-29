@@ -1,11 +1,12 @@
 //! The "No daemon answers" screen, in place of the window's panes.
 
+use cockpit_app::machine::MachineId;
+use cockpit_app::state::no_daemon::{self, Absence, DaemonChoice, NoDaemon};
+use cockpit_app::state::{ConnectionState, settings};
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
-use crate::machine::MachineId;
-use crate::state::no_daemon::{self, Absence, DaemonChoice, NoDaemon};
-use crate::state::{ConnectionState, settings};
+use crate::local;
 use crate::ui::daemon_update::DaemonUpdateScreens;
 use crate::ui::presence::use_presence;
 
@@ -36,7 +37,7 @@ pub fn NoDaemonCard() -> Element {
     let cockpit: Cockpit = use_context();
     let update_screens = {
         let state = cockpit.state.read();
-        state.machines.this.update.is_some() || state.machines.this.version_gap.is_some()
+        local::this(&state).update.is_some() || local::this(&state).version_gap.is_some()
     };
     if update_screens {
         return rsx! {
@@ -45,7 +46,7 @@ pub fn NoDaemonCard() -> Element {
     }
     let (screen, every_time, service_offered) = {
         let state = cockpit.state.read();
-        let screen = match &state.machines.this.connection {
+        let screen = match &local::this(&state).connection {
             ConnectionState::NoDaemon(screen) => screen.clone(),
             ConnectionState::Connecting { .. }
             | ConnectionState::Connected

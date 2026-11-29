@@ -10,11 +10,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use cockpit_app::path_style::{self, PathStyle};
 use cockpit_protocol::is_pdf_name;
 
 use crate::browser::{self, OpenError};
 use crate::page_files;
-use crate::path_style::{self, PathStyle};
 
 /// What the button that opens a PDF says on this system.
 pub const OPEN_LABEL: &str = if cfg!(target_os = "linux") {

@@ -33,8 +33,12 @@ jobs:
         with:
           toolchain: stable
           components: clippy
+          # The phone's target, for the state the mobile app shares.
+          targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check --workspace --all-targets
+      # The shared state builds for Android, where the mobile app runs.
+      - run: cargo check -p cockpit_app --target aarch64-linux-android
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # The app without dictation, which builds without its C++.
       - run: cargo clippy -p cockpit_desktop --no-default-features --all-targets -- -D warnings

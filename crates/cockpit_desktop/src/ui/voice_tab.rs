@@ -2,19 +2,19 @@
 //! microphone, the language and with it the speech model, and how often the live text comes up
 //! to date.
 
+use cockpit_app::format;
+use cockpit_app::keymap::Command;
+use cockpit_app::state::RefusedChord;
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
-use crate::format;
-use crate::keymap::Command;
-use crate::prefs::{AfterDictation, DictationLanguage, LiveTextRefresh, VoicePrefs};
-use crate::state::voice::{DownloadFrom, MicrophoneList, ModelRowState, ModelStatus};
-use crate::state::{RefusedChord, settings};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::Presence;
 use crate::ui::settings::CommandRow;
 use crate::ui::voice::{DownloadBar, language_label, model_name, model_size};
 use crate::voice_desk::{VoiceCommand, VoiceDesk};
+use crate::voice_prefs::{AfterDictation, DictationLanguage, LiveTextRefresh, VoicePrefs};
+use crate::voice_state::{DownloadFrom, MicrophoneList, ModelRowState, ModelStatus};
 
 const DICTATION_LABEL_ID: &str = "voice-dictation-label";
 const AFTER_LABEL_ID: &str = "voice-after-label";
@@ -64,7 +64,7 @@ fn ModelRow(
                 aria_checked: chosen,
                 onclick: move |_| {
                     if !chosen {
-                        cockpit.update(|state| settings::set_voice_language(state, language));
+                        cockpit.change_desktop(|desktop| desktop.prefs.voice.language = language);
                         voice.send(VoiceCommand::LanguageChanged);
                     }
                 },
@@ -161,7 +161,8 @@ fn MicrophoneChoice(
     let open = menu();
     let mut pick = move |microphone: Option<String>| {
         menu.set(false);
-        cockpit.update(|state| settings::set_microphone(state, microphone));
+        // `None` records from the system default.
+        cockpit.change_desktop(|desktop| desktop.prefs.voice.microphone = microphone);
     };
     rsx! {
         span { class: "mic-choice-anchor",
@@ -246,8 +247,8 @@ pub fn VoiceTab(recording: Option<Command>, refused: Option<RefusedChord>) -> El
     let cockpit: Cockpit = use_context();
     let voice: VoiceDesk = use_context();
     let (prefs, keys): (VoicePrefs, _) = {
-        let state = cockpit.state.read();
-        (state.prefs.voice.clone(), state.prefs.keys.clone())
+        let keys = cockpit.state.read().prefs.keys.clone();
+        (cockpit.desktop.read().prefs.voice.clone(), keys)
     };
     let language = prefs.language;
     let (rows, microphones) = {
@@ -284,7 +285,7 @@ pub fn VoiceTab(recording: Option<Command>, refused: Option<RefusedChord>) -> El
                             class: if enabled == prefs.enabled { "segment chosen" } else { "segment" },
                             aria_pressed: enabled == prefs.enabled,
                             onclick: move |_| {
-                                cockpit.update(|state| settings::set_voice_enabled(state, enabled));
+                                cockpit.change_desktop(|desktop| desktop.prefs.voice.enabled = enabled);
                                 // Off hides the mic and frees the key that could stop it.
                                 if !enabled {
                                     voice.send(VoiceCommand::Cancel);
@@ -315,7 +316,7 @@ pub fn VoiceTab(recording: Option<Command>, refused: Option<RefusedChord>) -> El
                             key: "{after_label(after)}",
                             class: if after == prefs.after { "segment chosen" } else { "segment" },
                             aria_pressed: after == prefs.after,
-                            onclick: move |_| cockpit.update(|state| settings::set_voice_after(state, after)),
+                            onclick: move |_| cockpit.change_desktop(|desktop| desktop.prefs.voice.after = after),
                             "{after_label(after)}"
                         }
                     }
@@ -358,7 +359,7 @@ pub fn VoiceTab(recording: Option<Command>, refused: Option<RefusedChord>) -> El
                             key: "{live_label(live)}",
                             class: if live == prefs.live { "segment chosen" } else { "segment" },
                             aria_pressed: live == prefs.live,
-                            onclick: move |_| cockpit.update(|state| settings::set_voice_live(state, live)),
+                            onclick: move |_| cockpit.change_desktop(|desktop| desktop.prefs.voice.live = live),
                             "{live_label(live)}"
                         }
                     }

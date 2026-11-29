@@ -4,6 +4,15 @@
 
 use std::time::{Duration, SystemTime};
 
+use cockpit_app::format;
+use cockpit_app::machine::MachineId;
+use cockpit_app::path_style::{self, PathStyle};
+use cockpit_app::prefs::AccountColor;
+use cockpit_app::state::accounts::{
+    self, AccountChoice, AccountLabel, AccountsView, AddAccountForm, Billing, ChoiceDetail,
+    RemoveBlock,
+};
+use cockpit_app::state::{AppState, Dialog, FormMenu, NewAgentForm, account_copy, actions};
 use cockpit_daemon::{API_KEY_ENV, AUTH_TOKEN_ENV, CLAUDE_CONFIG_DIR_ENV};
 use cockpit_protocol::{
     AccountId, AgentId, ClaudeRoute, CredentialSource, EnvironmentCredentials, SignIn, SignInWait,
@@ -12,20 +21,12 @@ use cockpit_protocol::{
 use dioxus::prelude::*;
 
 use crate::connection::{Clock, Cockpit};
-use crate::machine::MachineId;
-use crate::path_style::{self, PathStyle};
-use crate::prefs::AccountColor;
-use crate::state::accounts::{
-    self, AccountChoice, AccountLabel, AccountsView, AddAccountForm, Billing, ChoiceDetail,
-    RemoveBlock,
-};
-use crate::state::{AppState, Dialog, FormMenu, NewAgentForm, account_copy, actions};
 use crate::ui::account_copy::CopyAccountsDialog;
 use crate::ui::code::{CopyButton, CopyLook};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machines::machine_choices;
 use crate::ui::presence::Presence;
-use crate::{bridge, format};
+use crate::{bridge, local};
 
 /// The add dialog's fields, which the page's script fills.
 const ADD_NAME_FIELD_ID: &str = "add-account-name";
@@ -822,7 +823,7 @@ pub fn AddAccountDialog(form: AddAccountForm) -> Element {
         let known = state
             .machines
             .get(form.machine)
-            .unwrap_or(&state.machines.this);
+            .unwrap_or(local::this(&state));
         (
             known.daemon.machine.clone(),
             known.sign_ins.environment_credentials == EnvironmentCredentials::Set,
@@ -1139,7 +1140,6 @@ pub fn dialog(dialog: Dialog) -> Element {
         | Dialog::NoDaemon
         | Dialog::DaemonUpdate(_)
         | Dialog::ConfirmUpdate(_)
-        | Dialog::AppUpdate
         | Dialog::ImageView(_)
         | Dialog::WorkingFolder(_)
         | Dialog::TerminalFolder(_)

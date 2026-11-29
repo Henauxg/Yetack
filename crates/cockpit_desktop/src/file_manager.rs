@@ -9,20 +9,10 @@ use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::process::Stdio;
 
+#[cfg(any(windows, test))]
+use cockpit_app::path_style;
 #[cfg(target_os = "macos")]
 use tokio::process::Command;
-
-#[cfg(any(windows, test))]
-use crate::path_style;
-
-/// What the menu item that shows a file says on this system.
-pub const SHOW_LABEL: &str = if cfg!(windows) {
-    "Show in Explorer"
-} else if cfg!(target_os = "macos") {
-    "Show in Finder"
-} else {
-    "Show in the file manager"
-};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ShowError {

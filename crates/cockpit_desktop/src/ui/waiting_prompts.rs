@@ -4,17 +4,18 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use cockpit_app::format;
+use cockpit_app::state::sending::{self, SendingPrompt};
+use cockpit_app::state::{MessageHold, RevealPlace, actions, chat_images};
 use cockpit_protocol::{AgentId, COMMAND_PREFIX, Image, PromptId, WaitingPrompt, WaitingState};
 use dioxus::prelude::*;
 
+use crate::bridge;
 use crate::connection::{Clock, Cockpit};
-use crate::state::sending::{self, SendingPrompt};
-use crate::state::{MessageHold, RevealPlace, actions, chat_images};
 use crate::ui::find_folds::FoldKey;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::kept_folds::KeptFolds;
 use crate::ui::transcript;
-use crate::{bridge, format};
 
 /// `sending` are the messages on their way that the daemon will most likely add here.
 /// `hold` is what a message Claude has waits for. `images` are the images of the waiting messages

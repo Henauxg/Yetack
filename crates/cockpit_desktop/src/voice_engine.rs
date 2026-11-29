@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use cockpit_app::state::{AppState, Drafts, actions};
 use cockpit_protocol::{AgentId, ItemId, PromptDelivery};
 use cockpit_voice::{
     Event, LiveRefresh, Microphones, Missing, RecordingOptions, SpeechModel, Voice, VoiceError,
@@ -15,15 +16,14 @@ use tokio::sync::mpsc::{self, UnboundedReceiver as Receiver};
 
 use crate::bridge::{self, COMPOSER_ID, Focus, NEW_AGENT_PROMPT_ID};
 use crate::connection::Cockpit;
-use crate::prefs::{DictationLanguage, LiveTextRefresh};
-use crate::state::voice::{
-    self, Destination, DownloadFrom, Field, Finished, Landing, LiveWords, MicMissing,
-    MicrophoneList, ModelStatus, VoiceCard, VoiceState, WorkerOrder,
-};
-use crate::state::{AppState, Drafts, actions};
 use crate::ui::{COMMENT_FIELD_ID, answer_field_id};
 use crate::voice_desk::VoiceCommand;
 use crate::voice_models::{self, DownloadNews};
+use crate::voice_prefs::{DictationLanguage, LiveTextRefresh};
+use crate::voice_state::{
+    self, Destination, DownloadFrom, Field, Finished, Landing, LiveWords, MicMissing,
+    MicrophoneList, ModelStatus, VoiceCard, VoiceState, WorkerOrder,
+};
 
 /// Tries to delete the models this many times, while the worker lets go of them.
 const REMOVE_TRIES: u32 = 20;
@@ -130,10 +130,11 @@ impl Desk {
             VoiceCommand::Blur => self.state.write().blur(),
             VoiceCommand::Cancel => self.state.write().cancel(),
             VoiceCommand::Stop => self.state.write().stop(),
-            VoiceCommand::FieldChanged => self
-                .state
-                .write()
-                .fields_changed(&self.cockpit.state.peek(), &self.cockpit.drafts.peek()),
+            VoiceCommand::FieldChanged => self.state.write().fields_changed(
+                &self.cockpit.state.peek(),
+                &self.cockpit.drafts.peek(),
+                self.cockpit.desktop.peek().dialog.is_some(),
+            ),
             VoiceCommand::Download(from) => {
                 self.start_download(from);
                 WorkerOrder::Nothing
@@ -185,7 +186,7 @@ impl Desk {
 
     /// Where a press or a click in `field` would write.
     fn target(&self, field: Field) -> Option<Destination> {
-        voice::target(
+        voice_state::target(
             field,
             &self.cockpit.state.peek(),
             &self.cockpit.drafts.peek(),
@@ -205,16 +206,16 @@ impl Desk {
                 let events = self.events.clone();
                 let recording = self.recording;
                 let options = {
-                    let state = self.cockpit.state.peek();
-                    let refresh = match state.prefs.voice.live {
+                    let desktop = self.cockpit.desktop.peek();
+                    let refresh = match desktop.prefs.voice.live {
                         LiveTextRefresh::Auto => LiveRefresh::Auto,
                         LiveTextRefresh::EverySecond => LiveRefresh::EverySecond,
                         LiveTextRefresh::Off => LiveRefresh::Off,
                     };
                     RecordingOptions {
                         refresh,
-                        microphone: state.prefs.voice.microphone.clone(),
-                        model: voice_models::speech_model(state.prefs.voice.language),
+                        microphone: desktop.prefs.voice.microphone.clone(),
+                        model: voice_models::speech_model(desktop.prefs.voice.language),
                     }
                 };
                 let started = voice.start(options, move |event| {
@@ -281,7 +282,7 @@ impl Desk {
 
     /// The model of the language chosen in Settings.
     fn chosen(&self) -> SpeechModel {
-        voice_models::speech_model(self.cockpit.state.peek().prefs.voice.language)
+        voice_models::speech_model(self.cockpit.desktop.peek().prefs.voice.language)
     }
 
     /// Reads again which models are on this computer.
@@ -379,20 +380,27 @@ fn remove_when_free(folder: &Path, model: SpeechModel) -> io::Result<()> {
     }
 }
 
-/// The text goes in the field it was dictated into, as [`voice::landing`] decides: at the cursor
-/// when that field shows, at its end otherwise, or at the message's end and sent. A field gone
-/// with its agent or its dialog drops it.
+/// The text goes in the field it was dictated into, as [`voice_state::landing`] decides: at the
+/// cursor when that field shows, at its end otherwise, or at the message's end and sent. A field
+/// gone with its agent or its dialog drops it.
 fn insert(cockpit: Cockpit, finished: Finished, text: &str) {
     let text = text.trim();
     if text.is_empty() {
         return;
     }
-    let Some(landing) = voice::landing(finished, &cockpit.state.peek(), &cockpit.drafts.peek())
-    else {
+    let Some(landing) = voice_state::landing(
+        finished,
+        cockpit.desktop.peek().prefs.voice.after,
+        &cockpit.state.peek(),
+        &cockpit.drafts.peek(),
+        cockpit.desktop.peek().dialog.is_some(),
+    ) else {
         return;
     };
     // A field under a dialog takes the text and leaves the dialog the focus.
-    let focus = if cockpit.state.peek().ui.dialog.is_none() {
+    let shows_dialog =
+        cockpit.state.peek().ui.dialog.is_some() || cockpit.desktop.peek().dialog.is_some();
+    let focus = if !shows_dialog {
         Focus::Take
     } else {
         Focus::Leave
@@ -514,8 +522,8 @@ mod tests {
 
     #[test]
     fn a_comment_out_of_sight_takes_the_text_at_its_end() {
-        use crate::state::Utf16Offset;
-        use crate::state::quotes::{self, Passage, QuoteAnchor};
+        use cockpit_app::state::Utf16Offset;
+        use cockpit_app::state::quotes::{self, Passage, QuoteAnchor};
         use cockpit_protocol::ItemId;
 
         let agent = AgentId::new(2);
@@ -548,12 +556,11 @@ mod tests {
 
     #[test]
     fn an_answer_out_of_sight_takes_the_text_at_its_end_in_place_of_the_pick() {
+        use cockpit_app::state::{state_with, summary};
         use cockpit_protocol::{
             AgentStatus, AnswerState, AskedQuestion, ItemBody, PendingId, Question, QuestionOption,
             Selection, TranscriptItem,
         };
-
-        use crate::state::{state_with, summary};
 
         let agent = AgentId::new(2);
         let item = ItemId::new(9);
@@ -604,7 +611,7 @@ mod tests {
 
     #[test]
     fn a_download_that_brings_silero_in_shows_the_other_model_whole() {
-        use crate::state::voice::DownloadFrom;
+        use crate::voice_state::DownloadFrom;
 
         let folder = tempfile::tempdir().unwrap();
         let mut state = VoiceState::default();

@@ -5,13 +5,13 @@
 
 use std::path::{Path, PathBuf};
 
+use cockpit_app::format;
+use cockpit_app::render::{blocks_plain_text, parse_markdown};
+use cockpit_app::state::RevealPlace;
 use cockpit_protocol::{AgentId, ItemId, Timestamp, WaitingPrompt};
 use dioxus::prelude::*;
 
 use crate::connection::{Clock, Cockpit};
-use crate::format;
-use crate::render::{blocks_plain_text, parse_markdown};
-use crate::state::RevealPlace;
 use crate::ui::blocks::KEPT_ROWS;
 use crate::ui::chat_scroll::InView;
 

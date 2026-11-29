@@ -4,6 +4,14 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use cockpit_app::keymap::Command;
+use cockpit_app::path_style::{self, PathStyle};
+use cockpit_app::state::actions::Direction;
+use cockpit_app::state::file_tree::{
+    self, MenuPlace, RowKind, Sideways, TreeFilter, TreeMenuItem, TreeRow,
+};
+use cockpit_app::state::git::{self, PageKind};
+use cockpit_app::state::{AppState, Popover, file_edits, machines, tab_menu, terminals};
 use cockpit_protocol::{AgentId, FileChange};
 use dioxus::dioxus_core::spawn_forever;
 use dioxus::prelude::*;
@@ -11,14 +19,6 @@ use dioxus::prelude::*;
 use crate::bridge::{self, COMPOSER_ID, HIGHLIGHTED_CLASS, HighlightedList};
 use crate::connection::Cockpit;
 use crate::file_manager;
-use crate::keymap::Command;
-use crate::path_style::{self, PathStyle};
-use crate::state::actions::Direction;
-use crate::state::file_tree::{
-    self, MenuPlace, RowKind, Sideways, TreeFilter, TreeMenuItem, TreeRow,
-};
-use crate::state::git::{self, PageKind};
-use crate::state::{AppState, Popover, file_edits, machines, tab_menu, terminals};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::menu::{FlatMenu, FlatRow};
 use crate::ui::presence::use_presence;
@@ -453,7 +453,7 @@ pub fn TreeMenu() -> Element {
                 TreeMenuItem::OpenDiff => ("Open on its diff", ""),
                 TreeMenuItem::ShowHistory => (git::SHOW_HISTORY_LABEL, ""),
                 TreeMenuItem::OpenOnGitHub => (git::OPEN_ON_GITHUB_LABEL, ""),
-                TreeMenuItem::ShowInFileManager => (file_manager::SHOW_LABEL, ""),
+                TreeMenuItem::ShowInFileManager => (tab_menu::SHOW_IN_FILE_MANAGER_LABEL, ""),
                 TreeMenuItem::Mention => {
                     (tab_menu::MENTION_LABEL, "Alt+Enter in the tree does this")
                 }

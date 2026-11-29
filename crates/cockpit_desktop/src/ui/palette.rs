@@ -5,6 +5,14 @@
 //! The new agent dialog's first message has one too, on the commands of another agent
 //! ([`new_agent_palette`]).
 
+use cockpit_app::path_style::{self, PathStyle};
+use cockpit_app::state::actions::{
+    self, CommandMatch, Direction, MenuAction, MenuSection, PaletteEntry, SettingChoice, Step,
+    WindowAction,
+};
+use cockpit_app::state::new_agent_palette::{self, SourcePlace, Written};
+use cockpit_app::state::reload::Reload;
+use cockpit_app::state::{AgentEntry, Drafts, PaletteOrigin};
 use cockpit_protocol::{AgentId, AgentStatus, CommandKind, SlashCommand};
 use dioxus::prelude::*;
 
@@ -13,14 +21,6 @@ use crate::bridge::{
     NEW_AGENT_PROMPT_ID, PALETTE_FILTER_ID,
 };
 use crate::connection::Cockpit;
-use crate::path_style::{self, PathStyle};
-use crate::state::actions::{
-    self, CommandMatch, Direction, MenuAction, MenuSection, PaletteEntry, SettingChoice, Step,
-    WindowAction,
-};
-use crate::state::new_agent_palette::{self, SourcePlace, Written};
-use crate::state::reload::Reload;
-use crate::state::{AgentEntry, Drafts, PaletteOrigin};
 use crate::ui::dialogs::{PointerMoves, use_pointer_moves};
 use crate::ui::icons::{Icon, IconKind};
 
@@ -609,10 +609,10 @@ impl BorrowedFrom {
 
 #[cfg(test)]
 mod tests {
+    use cockpit_app::state::{Loadable, summary};
     use cockpit_protocol::AgentDetails;
 
     use super::*;
-    use crate::state::{Loadable, summary};
 
     #[test]
     fn only_the_menu_has_sections_and_loading_rows_come_last() {

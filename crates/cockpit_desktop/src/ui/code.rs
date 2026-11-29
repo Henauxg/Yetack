@@ -3,13 +3,14 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use cockpit_app::format;
+use cockpit_app::render::{self, DiffLine, DiffRow, Language, LineKind, MAX_RENDERED_LINES};
 use dioxus::html::ScrollBehavior;
 use dioxus::prelude::*;
 
-use crate::render::{self, DiffLine, DiffRow, Language, LineKind, MAX_RENDERED_LINES};
+use crate::bridge;
 use crate::ui::file_git::BlameCell;
 use crate::ui::icons::{Icon, IconKind};
-use crate::{bridge, format};
 
 /// How long the copy button says "Copied".
 const COPIED_FOR: Duration = Duration::from_secs(1);

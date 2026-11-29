@@ -5,11 +5,33 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+use cockpit_app::config::{DaemonConfig, MachineConfig, save_daemon, save_machines};
+use cockpit_app::daemon_label::{DaemonLabel, DaemonPlace};
+use cockpit_app::machine::MachineId;
+use cockpit_app::prefs::NotificationLevel;
+use cockpit_app::state::daemon_probe::{LinuxCpu, ProbeTarget};
+use cockpit_app::state::daemon_start::{self, StartRun};
+use cockpit_app::state::daemon_update::{self, OutputLine, OutputStream};
+use cockpit_app::state::machine_load::{LOAD_POLL, LoadView, ShownLoad};
+use cockpit_app::state::machines::{self, Adding, MachineChange};
+use cockpit_app::state::no_daemon::{self, Absence, Chosen, DaemonChoice, SERVICE_OFFERED};
+use cockpit_app::state::server_setup::{self, InstallReport, SetupRun};
+use cockpit_app::state::settings::{self, StartDaemon};
+use cockpit_app::state::update_offer::{self, VersionGap};
+use cockpit_app::state::update_plan::{
+    BusyAgents, DaemonSource, JobCheck, SendProgress, ServerPlan, ServicePlan, UpdatePlan,
+    UpdateRun, UpdateStep,
+};
+use cockpit_app::state::{
+    self, AgentEntry, AppState, ConnectionState, Dialog, Drafts, MachineState, Outgoing, Purpose,
+    TitlePlace, Utf16Offset, actions, file_reread, new_agent_palette, notification_levels,
+    terminals,
+};
+use cockpit_app::{format, perf};
 use cockpit_client::{
     Backoff, RequestError, Requester, Session, SessionError, SessionUpdate, Transport,
 };
-use cockpit_daemon::PROGRAM;
-use cockpit_protocol::{AgentId, Catchup, Request, TerminalChange, TerminalUpdate};
+use cockpit_protocol::{AgentId, Catchup, PROGRAM, Request, TerminalChange, TerminalUpdate};
 use dioxus::desktop::DesktopContext;
 use dioxus::dioxus_core::spawn_forever;
 use dioxus::prelude::*;
@@ -17,42 +39,23 @@ use jiff::civil::Date;
 use jiff::tz;
 use tokio::sync::mpsc;
 
-use crate::config::{DaemonConfig, MachineConfig, save_daemon, save_machines};
-use crate::daemon_label::{DaemonLabel, DaemonPlace};
-use crate::demo::LocalScene;
+use crate::app_update::{self, APP_VERSION};
+use crate::demo::{self, LocalScene};
+use crate::desktop_state::DesktopState;
 use crate::in_app_host::InAppHost;
-use crate::machine::MachineId;
 use crate::notifications::Notifier;
-use crate::prefs::NotificationLevel;
 use crate::reach::{self, Places, Reached, Unreached};
 use crate::service_update::{self, BusyCheck, SystemService};
-use crate::state::daemon_probe::{LinuxCpu, ProbeTarget};
-use crate::state::daemon_start::{self, StartRun};
-use crate::state::daemon_update::{self, OutputLine, OutputStream};
-use crate::state::machine_load::{LOAD_POLL, LoadView, ShownLoad};
-use crate::state::machines::{self, Adding, MachineChange};
-use crate::state::no_daemon::{self, Absence, Chosen, DaemonChoice, SERVICE_OFFERED};
-use crate::state::server_setup::{self, InstallReport, SetupRun};
-use crate::state::settings::{self, StartDaemon};
-use crate::state::update_offer::{self, VersionGap};
-use crate::state::update_plan::{
-    BusyAgents, DaemonSource, JobCheck, SendProgress, ServerPlan, ServicePlan, UpdatePlan,
-    UpdateRun, UpdateStep,
-};
-use crate::state::{
-    self, AgentEntry, AppState, ConnectionState, Dialog, Drafts, MachineState, Outgoing, Purpose,
-    TitlePlace, Utf16Offset, actions, file_reread, new_agent_palette, notification_levels,
-    terminals,
-};
 use crate::terminal_feed::{self, FeedSender, Output};
-use crate::update_script::APP_VERSION;
-use crate::{bridge, browser, demo, format, release_daemon, server_daemon, update_script};
+use crate::{bridge, browser, local, release_daemon, server_daemon, update_script};
 
 /// What the window was started with.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Startup {
     /// The state to start from. It holds this computer's daemon as the config names it.
     pub state: AppState,
+    /// The desktop's own state to start from.
+    pub desktop: DesktopState,
     /// The other machines the config names, reached over SSH.
     pub machines: Vec<(MachineId, MachineConfig)>,
     pub places: Places,
@@ -119,6 +122,8 @@ pub enum UpdateCommand {
 #[derive(Clone, Copy)]
 pub struct Cockpit {
     pub state: Signal<AppState>,
+    /// What only the desktop has, beside the shared state.
+    pub desktop: Signal<DesktopState>,
     pub drafts: Signal<Drafts>,
     pub load: Signal<ShownLoad>,
     daemon: Coroutine<ToDaemon>,
@@ -137,6 +142,7 @@ impl Cockpit {
             state::keep_first_answers(&mut state, &mut requests);
             requests
         };
+        shared_dialog_wins(self.state, self.desktop);
         for request in requests {
             self.daemon.send(ToDaemon::Send(request));
         }
@@ -349,6 +355,23 @@ impl Cockpit {
         });
     }
 
+    /// Changes the desktop's own state, which asks the daemon nothing. A dialog of the desktop
+    /// that opens takes the place of the shared state's: the window shows one dialog at a time,
+    /// as `change` keeps it the other way.
+    pub fn change_desktop<R>(&self, change: impl FnOnce(&mut DesktopState) -> R) -> R {
+        let mut desktop = self.desktop;
+        let (result, opened) = {
+            let mut desktop = desktop.write();
+            let before = desktop.dialog;
+            let result = change(&mut desktop);
+            (result, desktop.dialog.is_some() && desktop.dialog != before)
+        };
+        if opened && self.state.peek().ui.dialog.is_some() {
+            self.update(|state| state.ui.dialog = None);
+        }
+        result
+    }
+
     /// Opens `url` in the browser, and reports a failure. The opening outlives the control that
     /// asked for it, which may leave the screen first.
     pub fn open_in_browser(self, url: String) {
@@ -440,7 +463,7 @@ impl Cockpit {
 /// choice its connection task waits for. Otherwise the connection task starts a new attempt.
 fn retry_message(state: &mut AppState, machine: MachineId) -> Option<ToDaemon> {
     let on_its_screen = machine == MachineId::THIS
-        && matches!(state.machines.this.connection, ConnectionState::NoDaemon(_));
+        && matches!(local::this(state).connection, ConnectionState::NoDaemon(_));
     if on_its_screen {
         no_daemon::choose(state, DaemonChoice::Retry).map(ToDaemon::Choose)
     } else {
@@ -482,6 +505,7 @@ fn use_today(now: Signal<SystemTime>) -> Today {
 pub fn use_cockpit(startup: Startup) -> Cockpit {
     let Startup {
         state: initial,
+        desktop: initial_desktop,
         machines,
         places,
         in_app,
@@ -491,6 +515,7 @@ pub fn use_cockpit(startup: Startup) -> Cockpit {
         prefs_file: _,
     } = startup;
     let state = use_signal(move || initial);
+    let desktop = use_signal(move || initial_desktop);
     let drafts = use_signal(move || {
         if demo {
             demo::drafts()
@@ -517,12 +542,30 @@ pub fn use_cockpit(startup: Startup) -> Cockpit {
             }
         }
     });
+    // The connection tasks and a few helpers write the state past `Cockpit::change`: a shared
+    // dialog they open takes the desktop's place too, once the window has drawn it.
+    let shared_open = use_memo(move || state.read().ui.dialog.is_some());
+    use_effect(move || {
+        if shared_open() {
+            shared_dialog_wins(state, desktop);
+        }
+    });
     use_context_provider(|| Cockpit {
         state,
+        desktop,
         drafts,
         load,
         daemon,
     })
+}
+
+/// The window shows one dialog at a time: a shared dialog that opens takes the place of the
+/// desktop's, which does not come back when the shared one closes. `Cockpit::change_desktop` keeps
+/// the rule the other way.
+fn shared_dialog_wins(state: Signal<AppState>, mut desktop: Signal<DesktopState>) {
+    if state.peek().ui.dialog.is_some() && desktop.peek().dialog.is_some() {
+        desktop.write().dialog = None;
+    }
 }
 
 /// Starts a connection task per machine, and hands each request to the task of the machine its
@@ -596,7 +639,10 @@ async fn route(
                 // Its task ends with its requests.
                 servers.tasks.remove(&machine);
                 servers.configs.retain(|(id, _)| *id != machine);
-                machines::forget(&mut state.write(), &mut drafts.write(), machine);
+                // This computer stays, whatever a change says.
+                if machine != MachineId::THIS {
+                    machines::forget(&mut state.write(), &mut drafts.write(), machine);
+                }
                 servers.save(state, &config_file);
                 continue;
             }
@@ -654,9 +700,7 @@ impl Servers {
         state
             .write()
             .machines
-            .others
-            .entry(machine)
-            .or_insert_with(|| MachineState::new(label))
+            .get_or_insert(machine, || MachineState::new(label))
             .server = Some(remote.clone());
         self.spawn_task(state, drafts, load, notify, machine, remote.clone());
         self.configs.push((machine, remote));
@@ -1363,12 +1407,13 @@ async fn run(
             Ok(reached) => {
                 {
                     let mut state = state.write();
-                    state.machines.this.daemon = reached.label.clone();
-                    state.machines.this.update_plan =
+                    local::this_mut(&mut state).daemon = reached.label.clone();
+                    local::this_mut(&mut state).update_plan =
                         plan_for_this(&daemon, reached.label.place, &places);
-                    state.machines.this.connection = ConnectionState::Connecting { attempt: 1 };
+                    local::this_mut(&mut state).connection =
+                        ConnectionState::Connecting { attempt: 1 };
                     // An update under way keeps its screen until the new daemon answers.
-                    if state.machines.this.update.is_none() {
+                    if local::this(&state).update.is_none() {
                         state
                             .ui
                             .dialog
@@ -1394,7 +1439,7 @@ async fn run(
         show_no_daemon(state, unreached, absence, every_time);
         {
             let mut state = state.write();
-            state.machines.this.update_plan = plan;
+            local::this_mut(&mut state).update_plan = plan;
             daemon_update::attempt_failed(&mut state, MachineId::THIS, gap);
         }
         let Some(chosen) = next_choice(state, drafts, &mut requests).await else {
@@ -1463,7 +1508,7 @@ fn server_plan(host: &str, remote_command: &str, source_dir: Option<String>) -> 
         host: host.to_owned(),
         remote_command: remote_command.to_owned(),
         source_dir,
-        commit: update_script::app_commit()?,
+        commit: app_update::app_commit()?,
         carried: server_daemon::carried_daemons_now(),
         daemon: None,
     }))
@@ -1478,7 +1523,7 @@ fn show_no_daemon(
     let Unreached { label, error } = unreached;
     let mut state = state.write();
     no_daemon::show(&mut state, &label, error, absence, every_time);
-    state.machines.this.daemon = label;
+    local::this_mut(&mut state).daemon = label;
 }
 
 /// Waits for a choice on the screen. No daemon answers the requests that come meanwhile.
@@ -1597,13 +1642,13 @@ async fn serve(
                 }
                 match &update {
                     SessionUpdate::Connected(welcome) => {
-                        crate::perf::connection(match welcome.catchup {
+                        perf::connection(match welcome.catchup {
                             Catchup::Snapshot(_) => "connected: snapshot, every transcript reloads",
                             Catchup::Replay => "connected: replay, transcripts kept",
                         });
                     }
                     SessionUpdate::Disconnected { error, .. } => {
-                        crate::perf::connection(format_args!("disconnected: {error}"));
+                        perf::connection(format_args!("disconnected: {error}"));
                     }
                     SessionUpdate::Connecting { .. }
                     | SessionUpdate::Event(_)
@@ -1638,7 +1683,7 @@ async fn serve(
                     let wait_probe = daemon_update::probe_for_wait(&mut state, machine);
                     (alerts, state::needed_requests(&mut state), (idle_update, wait_probe))
                 };
-                crate::perf::event(applying.elapsed());
+                perf::event(applying.elapsed());
                 let (idle_update, wait_probe) = idle_update;
                 // The window closed: nothing runs the update or the probe.
                 if let Some(run) = idle_update {
@@ -1759,7 +1804,7 @@ fn send(
             }
             return;
         }
-        crate::perf::answered(method, sent.elapsed(), &result);
+        perf::answered(method, sent.elapsed(), &result);
         let applying = Instant::now();
         let follow_up = {
             let mut state = state.write();
@@ -1773,7 +1818,7 @@ fn send(
             );
             state::needed_requests(&mut state)
         };
-        crate::perf::applied(method, applying.elapsed());
+        perf::applied(method, applying.elapsed());
         send_all(state, drafts, &requester, &task, follow_up);
     });
 }
@@ -1790,12 +1835,14 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::time::UNIX_EPOCH;
 
+    use cockpit_app::state::actions::Direction;
+    use cockpit_app::state::{Dialog, state_with, summary};
     use cockpit_protocol::{AgentStatus, Method};
     use dioxus::dioxus_core::NoOpMutations;
 
     use super::*;
-    use crate::state::actions::Direction;
-    use crate::state::{state_with, summary};
+    use crate::app_update;
+    use crate::desktop_state::DesktopDialog;
 
     thread_local! {
         static COCKPIT: RefCell<Option<Cockpit>> = const { RefCell::new(None) };
@@ -1810,11 +1857,13 @@ mod tests {
             state.ui.selected = Some(AgentId::new(1));
             state
         });
+        let desktop = use_signal(DesktopState::default);
         let drafts = use_signal(Drafts::default);
         let load = use_signal(ShownLoad::default);
         let daemon = use_coroutine(|_: UnboundedReceiver<ToDaemon>| async {});
         let cockpit = use_context_provider(|| Cockpit {
             state,
+            desktop,
             drafts,
             load,
             daemon,
@@ -1840,7 +1889,7 @@ mod tests {
     #[test]
     fn retry_now_restarts_this_computers_connection_after_a_drop() {
         let mut state = state_with(Vec::new());
-        state.machines.this.connection = ConnectionState::Disconnected {
+        local::this_mut(&mut state).connection = ConnectionState::Disconnected {
             error: "connection reset".to_owned(),
             retry_at: Instant::now(),
         };
@@ -1925,7 +1974,7 @@ mod tests {
 
         assert_eq!(
             plan_for_this(&ssh, DaemonPlace::Ssh, &places).is_some(),
-            update_script::app_commit().is_some(),
+            app_update::app_commit().is_some(),
             "the script needs the app's commit"
         );
         assert_eq!(
@@ -2043,10 +2092,10 @@ mod tests {
     fn a_task_hands_the_requests_for_another_machine_to_the_router() {
         let devbox = MachineId::new(1);
         let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
-        state.machines.this.connection = ConnectionState::Connected;
+        local::this_mut(&mut state).connection = ConnectionState::Connected;
         let mut known = MachineState::new(DaemonLabel::ssh("devbox".to_owned()));
         known.connection = ConnectionState::Connected;
-        state.machines.others.insert(devbox, known);
+        state.machines.insert(devbox, known);
         let mut remote = summary(1, AgentStatus::Idle);
         remote.id = devbox.app_agent(AgentId::new(1));
         state
@@ -2112,6 +2161,36 @@ mod tests {
 
         assert_eq!(after_a_tick, opened);
         assert_eq!(renders(), opened + 1);
+    }
+
+    /// The window shows one dialog at a time, whichever opened last: the desktop's own or the
+    /// shared state's.
+    #[test]
+    fn the_desktops_dialog_and_a_shared_one_take_each_others_place() {
+        let mut dom = VirtualDom::new(Window);
+        dom.rebuild_in_place();
+        let cockpit = COCKPIT
+            .with(|slot| *slot.borrow())
+            .expect("the window provides the cockpit");
+        let dialogs = || {
+            dom.in_runtime(|| {
+                (
+                    cockpit.state.peek().ui.dialog.clone(),
+                    cockpit.desktop.peek().dialog,
+                )
+            })
+        };
+
+        dom.in_runtime(|| cockpit.update_with_drafts(actions::toggle_switcher));
+        dom.in_runtime(|| cockpit.change_desktop(app_update::open_card));
+        let desktop_over_shared = dialogs();
+        dom.in_runtime(|| cockpit.update_with_drafts(actions::toggle_switcher));
+        let shared_over_desktop = dialogs();
+        dom.in_runtime(|| cockpit.update_with_drafts(actions::toggle_switcher));
+
+        assert_eq!(desktop_over_shared, (None, Some(DesktopDialog::AppUpdate)));
+        assert_eq!(shared_over_desktop, (Some(Dialog::Switcher), None));
+        assert_eq!(dialogs(), (None, None), "the desktop's does not come back");
     }
 
     #[test]

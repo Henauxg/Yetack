@@ -8,8 +8,8 @@
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
-use crate::prefs::DictationLanguage;
-use crate::state::voice::{self, DownloadFrom, Field, FieldState, VoiceState};
+use crate::voice_prefs::DictationLanguage;
+use crate::voice_state::{self, DownloadFrom, Field, FieldState, VoiceState};
 
 /// What the window asks of dictation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +58,7 @@ impl VoiceDesk {
 
 /// Starts dictation's task, and provides the [`VoiceDesk`] to every component.
 pub fn use_voice(cockpit: Cockpit) -> VoiceDesk {
-    let state = use_signal(move || initial_state(cockpit.state.peek().prefs.voice.language));
+    let state = use_signal(move || initial_state(cockpit.desktop.peek().prefs.voice.language));
     let level = use_signal(|| 0.0_f32);
     let commands = use_coroutine(move |commands: UnboundedReceiver<VoiceCommand>| {
         run(cockpit, state, level, commands)
@@ -67,10 +67,11 @@ pub fn use_voice(cockpit: Cockpit) -> VoiceDesk {
     // its agent or its dialog cancels the recording and drops its text.
     let field = use_memo(move || {
         let to = state.read().writing()?;
-        Some(voice::field_state(
+        Some(voice_state::field_state(
             to,
             &cockpit.state.read(),
             &cockpit.drafts.read(),
+            cockpit.desktop.read().dialog.is_some(),
         ))
     });
     use_effect(move || {

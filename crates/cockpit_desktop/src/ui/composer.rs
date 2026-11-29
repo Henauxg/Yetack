@@ -5,6 +5,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use cockpit_app::format::{self, MODE_CHOICES, MODEL_CHOICES};
+use cockpit_app::keymap::Command;
+use cockpit_app::state::actions::ImageTooLarge;
+use cockpit_app::state::sending::{SendingPlace, SendingPrompt};
+use cockpit_app::state::{
+    Draft, PaletteOrigin, Popover, accounts, actions, agent_map, chat_images,
+};
 use cockpit_protocol::{
     AgentId, AgentStatus, Base64, Effort, Image, ImageMediaType, PermissionMode, PromptDelivery,
     PromptId, SubagentStatus,
@@ -14,11 +21,6 @@ use dioxus::prelude::*;
 
 use crate::bridge::{self, ATTACH_INPUT_ID, COMPOSER_ID};
 use crate::connection::{Clock, Cockpit};
-use crate::format::{self, MODE_CHOICES, MODEL_CHOICES};
-use crate::keymap::Command;
-use crate::state::actions::ImageTooLarge;
-use crate::state::sending::{SendingPlace, SendingPrompt};
-use crate::state::{Draft, PaletteOrigin, Popover, accounts, actions, agent_map, chat_images};
 use crate::ui::exited_bar::ExitedBar;
 use crate::ui::header::cache_left;
 use crate::ui::icons::{Icon, IconKind};

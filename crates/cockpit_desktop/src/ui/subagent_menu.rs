@@ -1,12 +1,12 @@
 //! The right-click menu of a subagent, at the pointer: on its row in the agent map's outline, or
 //! in the chat's Running block.
 
+use cockpit_app::state::agent_map;
+use cockpit_app::state::subagent_menu::{self, MenuOrigin, SubagentItem, SubagentTarget};
 use dioxus::prelude::*;
 
 use crate::bridge;
 use crate::connection::Cockpit;
-use crate::state::agent_map;
-use crate::state::subagent_menu::{self, MenuOrigin, SubagentItem, SubagentTarget};
 use crate::ui::menu::{FlatMenu, FlatRow};
 use crate::ui::presence::use_presence;
 

@@ -4,29 +4,25 @@
 // console, which shows its log.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod app_update;
 mod bridge;
 mod browser;
 mod command_line;
-mod config;
 mod connection;
-mod daemon_label;
 mod demo;
+mod desktop_state;
 mod file_manager;
 mod fonts;
-mod format;
 mod in_app_host;
-mod keymap;
+mod local;
 mod logging;
-mod machine;
 mod notifications;
 mod page_files;
-mod path_style;
 mod pdf_files;
-mod perf;
-mod prefs;
+mod perf_box;
+mod prefs_file;
 mod reach;
 mod release_daemon;
-mod render;
 mod self_update;
 mod server_daemon;
 #[cfg(unix)]
@@ -34,35 +30,38 @@ mod service;
 mod service_update;
 mod sign_in_listener;
 mod sign_in_tasks;
-mod state;
 mod terminal_feed;
 mod ui;
 mod update_script;
-mod version_order;
 mod voice_desk;
 #[cfg(feature = "voice")]
 mod voice_engine;
 #[cfg(feature = "voice")]
 mod voice_models;
+mod voice_prefs;
+// A build without the `voice` feature never records, and shows no mic.
+#[cfg_attr(not(feature = "voice"), allow(dead_code))]
+mod voice_state;
 #[cfg(target_os = "linux")]
 mod webview_settings;
 
 use std::process::ExitCode;
 
+use cockpit_app::config::{Config, ConfigError, DaemonConfig, Environment, MachineConfig};
+use cockpit_app::daemon_label::DaemonLabel;
+use cockpit_app::machine::MachineId;
+use cockpit_app::state::{self, MachineState, WindowSpot};
 use dioxus::LaunchBuilder;
 use dioxus::desktop::tao::dpi::PhysicalPosition;
 use dioxus::desktop::tao::event::Event;
 use dioxus::desktop::tao::window::Icon;
 use dioxus::desktop::{LogicalSize, WindowBuilder};
 
-use crate::config::{Config, ConfigError, DaemonConfig, Environment, MachineConfig};
 use crate::connection::Startup;
-use crate::daemon_label::DaemonLabel;
+use crate::desktop_state::DesktopState;
 use crate::in_app_host::InAppHost;
-use crate::machine::MachineId;
-use crate::prefs::Prefs;
+use crate::prefs_file::PrefsFile;
 use crate::reach::Places;
-use crate::state::{AppState, MachineState, WindowSpot};
 
 const STYLESHEET: &str = include_str!("style.css");
 
@@ -106,7 +105,7 @@ fn main() -> anyhow::Result<ExitCode> {
     let mut state = if demo {
         demo::state(label)
     } else {
-        AppState::new(label)
+        local::new_state(label)
     };
     state.machines.configured = config.daemon;
     if let Some(screen) = demo::update_screen(&arguments) {
@@ -118,8 +117,13 @@ fn main() -> anyhow::Result<ExitCode> {
     if let Some(scene) = demo::machines_scene(&arguments) {
         demo::show_machines(&mut state, scene);
     }
+    let mut desktop = if demo {
+        demo::desktop()
+    } else {
+        DesktopState::default()
+    };
     if let Some(screen) = demo::app_update_screen(&arguments) {
-        demo::show_app_update(&mut state, screen);
+        demo::show_app_update(&mut desktop, screen);
     }
     let demo_local = demo::local_scene(&arguments);
     if let Some(scene) = demo_local {
@@ -129,7 +133,7 @@ fn main() -> anyhow::Result<ExitCode> {
         (1..).map(MachineId::new).zip(config.machines).collect();
     if !demo {
         for (machine, remote) in &machines {
-            state.machines.others.insert(
+            state.machines.insert(
                 *machine,
                 MachineState::new(DaemonLabel::ssh(remote.name.clone())),
             );
@@ -137,9 +141,11 @@ fn main() -> anyhow::Result<ExitCode> {
     }
     // The demo's agents take the ids of real ones: its choices, a muted agent first, stay out of
     // the real preferences.
-    let prefs_file = prefs::file(&environment).filter(|_| !demo);
+    let prefs_file = prefs_file::file(&environment).filter(|_| !demo);
     if let Some(file) = &prefs_file {
-        state.prefs = Prefs::load(file);
+        let saved = PrefsFile::load(file);
+        state.prefs = saved.app;
+        desktop.prefs = saved.desktop;
     }
     state::notification_levels::start_from_config(&mut state, config.notifications.enabled);
     let in_app = InAppHost::default();
@@ -147,6 +153,7 @@ fn main() -> anyhow::Result<ExitCode> {
     in_app_host::stop_on_panic(in_app.clone());
     let startup = Startup {
         state,
+        desktop,
         machines,
         places,
         in_app: in_app.clone(),

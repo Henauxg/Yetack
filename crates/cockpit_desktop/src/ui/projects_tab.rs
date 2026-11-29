@@ -4,18 +4,18 @@
 
 use std::collections::HashMap;
 
+use cockpit_app::format;
+use cockpit_app::prefs::{AccountColor, GroupBy, ProjectId, ProjectRule};
+use cockpit_app::state::projects::{self, ProjectKey, RuleKind};
+use cockpit_app::state::{AppState, SettingsView, grouping, settings};
 use cockpit_protocol::Repository;
-
 use dioxus::prelude::*;
 
+use crate::bridge;
 use crate::connection::Cockpit;
-use crate::prefs::{AccountColor, GroupBy, ProjectId, ProjectRule};
-use crate::state::projects::{self, ProjectKey, RuleKind};
-use crate::state::{AppState, SettingsView, grouping, settings};
 use crate::ui::accounts::{self, Swatches};
 use crate::ui::grouping::group_by_label;
 use crate::ui::icons::{Icon, IconKind};
-use crate::{bridge, format};
 
 /// The open card's fields: one card opens at a time.
 const NAME_FIELD_ID: &str = "project-name-field";

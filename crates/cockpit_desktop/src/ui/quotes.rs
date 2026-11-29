@@ -7,6 +7,11 @@
 //! the passages, which only the page knows, and draws their highlights with the CSS Custom
 //! Highlight API, which leaves the chat's own elements as Dioxus rendered them.
 
+use cockpit_app::prefs::CommentPlacement;
+use cockpit_app::state::quotes::{
+    self, EditorTarget, Passage, Quote, QuoteAnchor, QuoteEditor, QuoteId,
+};
+use cockpit_app::state::{AppState, Drafts, blocks_view};
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -14,10 +19,6 @@ use strum::{IntoStaticStr, VariantArray};
 
 use crate::bridge::{self, COMPOSER_ID};
 use crate::connection::Cockpit;
-use crate::prefs::CommentPlacement;
-use crate::state::quotes::{self, EditorTarget, Passage, Quote, QuoteAnchor, QuoteEditor, QuoteId};
-use crate::state::voice::Destination;
-use crate::state::{AppState, Drafts, blocks_view};
 use crate::ui::blocks::{BLOCK_CARD_CLASS, BLOCKS_CLASS};
 use crate::ui::chat_scroll::{CHAT_SCROLL_ID, ENTRY_CLASS, REVEALED_CLASS};
 use crate::ui::dialog_height;
@@ -27,6 +28,7 @@ use crate::ui::presence::{LEAVING, Shown, use_presence};
 use crate::ui::transcript::USER_BUBBLE_CLASS;
 use crate::ui::voice::{FieldMic, FieldWords};
 use crate::voice_desk::VoiceDesk;
+use crate::voice_state::Destination;
 
 /// The field where a comment is written.
 pub const COMMENT_FIELD_ID: &str = "quote-comment";
@@ -1666,11 +1668,11 @@ pub fn QuoteRows(agent: AgentId, quotes: Vec<Quote>, wide: bool) -> Element {
 mod tests {
     use std::collections::BTreeSet;
 
+    use cockpit_app::state::quotes::QuoteAnchor;
+    use cockpit_app::state::{Utf16Offset, state_with, summary};
     use cockpit_protocol::{AgentStatus, ItemId};
 
     use super::*;
-    use crate::state::quotes::QuoteAnchor;
-    use crate::state::{Utf16Offset, state_with, summary};
 
     fn passage(item: u32, text: &str) -> Passage {
         Passage {

@@ -15,19 +15,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
+use cockpit_app::state::daemon_probe::LinuxCpu;
 use dioxus::prelude::{ReadableExt, Signal, UnboundedReceiver, WritableExt};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
-use crate::state::AppState;
-use crate::state::app_update::{
-    self, AppStep, CHECKSUMS_NAME, CheckAsk, Checksums, DAY, InstallKind, MAX_DOWNLOAD_BYTES,
-    Release, ReleaseAsset, RunId, StartedRun, WindowsAssets,
+use crate::app_update::{
+    self, APP_VERSION, AppStep, CHECKSUMS_NAME, CheckAsk, Checksums, DAY, InstallKind,
+    MAX_DOWNLOAD_BYTES, Release, ReleaseAsset, RunId, StartedRun, WindowsAssets,
 };
-use crate::state::daemon_probe::LinuxCpu;
-use crate::update_script::APP_VERSION;
+use crate::desktop_state::DesktopState;
 use crate::{command_line, demo, server_daemon};
 
 const LATEST_URL: &str = concat!(
@@ -177,12 +176,15 @@ pub async fn latest_release() -> Result<Release, CheckError> {
 /// setting is on, and at once when `asked` says so: "Check now", or the setting turned on. The
 /// demo makes one up and never touches the network. A failed check goes to the log and to About,
 /// and the next round tries again.
-pub async fn check_releases(mut state: Signal<AppState>, mut asked: UnboundedReceiver<CheckAsk>) {
+pub async fn check_releases(
+    mut desktop: Signal<DesktopState>,
+    mut asked: UnboundedReceiver<CheckAsk>,
+) {
     use futures_util::StreamExt;
 
     let (demo, last_check) = {
-        let state = state.peek();
-        (state.app_update.demo, state.prefs.updates.last_check)
+        let desktop = desktop.peek();
+        (desktop.app_update.demo, desktop.prefs.updates.last_check)
     };
     let first = if demo {
         demo::APP_RELEASE_DELAY
@@ -199,10 +201,10 @@ pub async fn check_releases(mut state: Signal<AppState>, mut asked: UnboundedRec
             },
         };
         next = Instant::now() + DAY;
-        if ask.is_none() && !state.peek().prefs.updates.check {
+        if ask.is_none() && !desktop.peek().prefs.updates.check {
             continue;
         }
-        app_update::check_started(&mut state.write());
+        app_update::check_started(&mut desktop.write());
         let latest = if demo {
             Ok(demo::app_release())
         } else {
@@ -214,15 +216,15 @@ pub async fn check_releases(mut state: Signal<AppState>, mut asked: UnboundedRec
                 ask = Some(more);
             }
         }
-        let mut state = state.write();
+        let mut desktop = desktop.write();
         match latest {
             Ok(release) => {
                 tracing::info!("the latest release of the app is {}", release.version);
-                app_update::answered(&mut state, release, SystemTime::now(), ask);
+                app_update::answered(&mut desktop, release, SystemTime::now(), ask);
             }
             Err(error) => {
                 tracing::warn!("cannot check for a new release of the app: {error}");
-                app_update::check_failed(&mut state, error.reason());
+                app_update::check_failed(&mut desktop, error.reason());
             }
         }
     }
@@ -630,19 +632,19 @@ fn replace_step(
 
 /// Runs the update `started` to its end: downloads, checks, then puts the files in place. A
 /// "Cancel" before the move ends it and deletes the downloads.
-pub async fn run(mut state: Signal<AppState>, started: StartedRun) {
+pub async fn run(mut desktop: Signal<DesktopState>, started: StartedRun) {
     let id = started.id;
-    run_steps(state, started).await;
-    app_update::ended(&mut state.write(), id);
+    run_steps(desktop, started).await;
+    app_update::ended(&mut desktop.write(), id);
 }
 
-async fn run_steps(mut state: Signal<AppState>, started: StartedRun) {
+async fn run_steps(mut desktop: Signal<DesktopState>, started: StartedRun) {
     let StartedRun { id, assets } = started;
     let placement = match Placement::of_this_app() {
         Ok(placement) => placement,
         Err(error) => {
             let message = format!("Cannot find the app's program: {error}.");
-            fail(state, id, AppStep::Download, message);
+            fail(desktop, id, AppStep::Download, message);
             return;
         }
     };
@@ -653,29 +655,29 @@ async fn run_steps(mut state: Signal<AppState>, started: StartedRun) {
         tokio::task::spawn_blocking(move || download(&placement, &assets, &sender))
     };
     while let Some(bytes) = receiver.recv().await {
-        if !app_update::is_current(&state.peek(), id) {
+        if !app_update::is_current(&desktop.peek(), id) {
             break;
         }
-        app_update::downloaded(&mut state.write(), id, bytes);
+        app_update::downloaded(&mut desktop.write(), id, bytes);
     }
     // A closed channel stops the download before its next read.
     drop(receiver);
     let ControlFlow::Continue(checksums) =
-        finish_step(state, id, AppStep::Download, &placement, downloading).await
+        finish_step(desktop, id, AppStep::Download, &placement, downloading).await
     else {
         return;
     };
-    app_update::step_started(&mut state.write(), id, AppStep::Check);
+    app_update::step_started(&mut desktop.write(), id, AppStep::Check);
     let checking = {
         let placement = placement.clone();
         tokio::task::spawn_blocking(move || check_step(&placement, &assets, &checksums))
     };
     let ControlFlow::Continue(()) =
-        finish_step(state, id, AppStep::Check, &placement, checking).await
+        finish_step(desktop, id, AppStep::Check, &placement, checking).await
     else {
         return;
     };
-    app_update::step_started(&mut state.write(), id, AppStep::Replace);
+    app_update::step_started(&mut desktop.write(), id, AppStep::Replace);
     let replacing = {
         let placement = placement.clone();
         tokio::task::spawn_blocking(move || {
@@ -683,7 +685,7 @@ async fn run_steps(mut state: Signal<AppState>, started: StartedRun) {
         })
     };
     let ControlFlow::Continue(()) =
-        finish_step(state, id, AppStep::Replace, &placement, replacing).await
+        finish_step(desktop, id, AppStep::Replace, &placement, replacing).await
     else {
         return;
     };
@@ -691,14 +693,14 @@ async fn run_steps(mut state: Signal<AppState>, started: StartedRun) {
         "the app's update is in place at {}",
         placement.app.display()
     );
-    app_update::ready(&mut state.write(), id, placement.app);
+    app_update::ready(&mut desktop.write(), id, placement.app);
 }
 
 /// Waits for `task`, the blocking work of `step`, and gives its result. `Break` when the run ends
 /// there: a "Cancel" came, and the downloads go, or the step failed, and the card says why. The
 /// steps before the move delete their downloads when they fail.
 async fn finish_step<T, E: Display>(
-    state: Signal<AppState>,
+    desktop: Signal<DesktopState>,
     id: RunId,
     step: AppStep,
     placement: &Placement,
@@ -714,49 +716,49 @@ async fn finish_step<T, E: Display>(
             Err(format!("The step stopped: {error}."))
         }
     };
-    if before_the_move && !app_update::is_current(&state.peek(), id) {
+    if before_the_move && !app_update::is_current(&desktop.peek(), id) {
         placement.remove_new_files();
         return ControlFlow::Break(());
     }
     match result {
         Ok(value) => ControlFlow::Continue(value),
         Err(message) => {
-            fail(state, id, step, message);
+            fail(desktop, id, step, message);
             ControlFlow::Break(())
         }
     }
 }
 
-fn fail(mut state: Signal<AppState>, id: RunId, step: AppStep, message: String) {
+fn fail(mut desktop: Signal<DesktopState>, id: RunId, step: AppStep, message: String) {
     tracing::warn!("the app's update failed: {message}");
-    app_update::failed(&mut state.write(), id, step, message);
+    app_update::failed(&mut desktop.write(), id, step, message);
 }
 
 /// The demo's update: made-up bytes, then the checks, ending ready. Nothing is downloaded.
-pub async fn play_demo(mut state: Signal<AppState>, started: StartedRun) {
+pub async fn play_demo(mut desktop: Signal<DesktopState>, started: StartedRun) {
     let id = started.id;
-    play_demo_steps(state, started).await;
-    app_update::ended(&mut state.write(), id);
+    play_demo_steps(desktop, started).await;
+    app_update::ended(&mut desktop.write(), id);
 }
 
-async fn play_demo_steps(mut state: Signal<AppState>, started: StartedRun) {
+async fn play_demo_steps(mut desktop: Signal<DesktopState>, started: StartedRun) {
     let id = started.id;
     let total = started.assets.total_size();
     for tenth in 1..=10 {
         tokio::time::sleep(demo::APP_UPDATE_PAUSE).await;
-        if !app_update::is_current(&state.peek(), id) {
+        if !app_update::is_current(&desktop.peek(), id) {
             return;
         }
-        app_update::downloaded(&mut state.write(), id, total * tenth / 10);
+        app_update::downloaded(&mut desktop.write(), id, total * tenth / 10);
     }
     for step in [AppStep::Check, AppStep::Replace] {
-        app_update::step_started(&mut state.write(), id, step);
+        app_update::step_started(&mut desktop.write(), id, step);
         tokio::time::sleep(demo::APP_UPDATE_PAUSE * 3).await;
-        if !app_update::is_current(&state.peek(), id) {
+        if !app_update::is_current(&desktop.peek(), id) {
             return;
         }
     }
-    app_update::ready(&mut state.write(), id, PathBuf::from(demo::APP_PROGRAM));
+    app_update::ready(&mut desktop.write(), id, PathBuf::from(demo::APP_PROGRAM));
 }
 
 /// Starts the new app at `app`. It waits for this process to end before it opens its window.

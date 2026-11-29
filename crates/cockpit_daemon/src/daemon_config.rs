@@ -3,15 +3,10 @@
 use std::env;
 use std::path::PathBuf;
 
+use cockpit_protocol::CLAUDE_HOME_FOLDER;
+
 use crate::store::default_state_dir;
 
-/// The command line's program, which the app also runs over SSH and names on its screens.
-pub const PROGRAM: &str = "yetack";
-/// The `yetack` subcommand that runs the daemon behind its socket.
-pub const SERVE_SUBCOMMAND: &str = "serve";
-/// The end of what `yetack bridge` says when no daemon listens on its socket, which the app looks
-/// for to offer a start of the daemon.
-pub const NOT_SERVING_HINT: &str = "is `yetack serve` running?";
 /// The `yetack` option that names the state folder, without its leading `--`.
 pub const STATE_DIR_FLAG: &str = "state-dir";
 
@@ -20,8 +15,6 @@ pub const CLAUDE_PROGRAM_ENV: &str = "YETACK_CLAUDE";
 pub(crate) const DEFAULT_CLAUDE_PROGRAM: &str = "claude";
 /// Claude Code's own setting for its folder, which holds its login, settings and sessions.
 pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
-/// The name of Claude Code's own config folder, in the home folder.
-pub const CLAUDE_HOME_FOLDER: &str = ".claude";
 /// Names the home folder, which the default state folder and Claude Code's folder need.
 #[cfg(unix)]
 pub const HOME_ENV: &str = "HOME";
@@ -62,15 +55,5 @@ impl DaemonConfig {
             claude_program,
             claude_config_dir,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_bridges_hint_names_the_command_that_runs_the_daemon() {
-        assert!(NOT_SERVING_HINT.contains(&format!("`{PROGRAM} {SERVE_SUBCOMMAND}`")));
     }
 }

@@ -6,15 +6,15 @@
 //! row the dragged one goes above: a render per mouse move would make the drag lag. A press that
 //! moves less than `THRESHOLD_PX` stays a click, which selects the agent or folds the block.
 
+use cockpit_app::prefs::ProjectId;
+use cockpit_app::state::projects::{self, ProjectKey};
+use cockpit_app::state::{Block, accounts, actions};
 use cockpit_protocol::{AccountId, AgentId};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
 use crate::connection::Cockpit;
-use crate::prefs::ProjectId;
-use crate::state::projects::{self, ProjectKey};
-use crate::state::{Block, accounts, actions};
 use crate::ui::accounts::{
     ACCOUNT_CARD_CLASS, ACCOUNT_CARD_ID_PREFIX, ACCOUNT_HEAD_CLASS, ACCOUNTS_LIST_ID,
 };

@@ -11,6 +11,8 @@ use crate::stored_bool::{FromStoredBool, enum_or_stored_bool};
 
 /// The longest account name the daemon keeps: every snapshot carries the accounts.
 pub const MAX_ACCOUNT_NAME_CHARS: usize = 60;
+/// The name of Claude Code's own config folder, in the home folder.
+pub const CLAUDE_HOME_FOLDER: &str = ".claude";
 /// A proposed folder's name: this, then the account's name made safe.
 const FOLDER_PREFIX: &str = ".claude-";
 /// Takes the place of each run of characters a folder name should not hold.

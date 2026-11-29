@@ -4,13 +4,13 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use cockpit_app::format;
+use cockpit_app::render::SearchTool;
+use cockpit_app::state::file_edits;
 use cockpit_protocol::{AgentId, ItemBody, ItemId, ToolCall, TranscriptItem};
 use dioxus::prelude::*;
 use serde_json::Value;
 
-use crate::format;
-use crate::render::SearchTool;
-use crate::state::file_edits;
 use crate::ui::find_folds::{FoldChip, FoldKey};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::kept_folds::use_kept_fold;

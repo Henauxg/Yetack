@@ -4,6 +4,9 @@
 //! how many it found. In the chat, a fold that is closed counts the matches it hides on a chip
 //! (`find_folds`), and the script opens the fold when the find reaches it.
 
+use cockpit_app::state::docks::{Dock, PopoutId};
+use cockpit_app::state::find::{self, FindDraft, FindPane, FindReport};
+use cockpit_app::state::{AppState, Drafts, HistoryState, actions};
 use cockpit_protocol::AgentId;
 use dioxus::document::Eval;
 use dioxus::prelude::*;
@@ -11,9 +14,6 @@ use serde::Serialize;
 
 use crate::bridge::{self, COMPOSER_ID};
 use crate::connection::Cockpit;
-use crate::state::docks::{Dock, PopoutId};
-use crate::state::find::{self, FindDraft, FindPane, FindReport};
-use crate::state::{AppState, Drafts, HistoryState, actions};
 use crate::ui::chat_scroll::{CHAT_SCROLL_ID, ENTRY_CLASS, FOLD_BUTTON_CLASS};
 use crate::ui::dialogs::OVERLAY_CLASS;
 use crate::ui::file_view::{FILE_BODY_CLASS, FILE_LOADING_CLASS};
@@ -1059,10 +1059,10 @@ fn count_text(draft: &FindDraft) -> String {
 
 #[cfg(test)]
 mod tests {
+    use cockpit_app::state::find::Found;
     use serde_json::json;
 
     use super::*;
-    use crate::state::find::Found;
 
     #[test]
     fn the_count_says_where_the_find_is() {

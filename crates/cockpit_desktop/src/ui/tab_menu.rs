@@ -2,13 +2,13 @@
 //! the pointer: pin it, close it or a group of tabs around it, copy its path, put it in the
 //! message, or show it in the files pane.
 
+use cockpit_app::state::docks::{self, PopoutId, TabKey};
+use cockpit_app::state::tab_menu::{self, TabGroup, TabItem, TabTarget};
+use cockpit_app::state::{TabMenuOrigin, actions, file_tree, git};
 use dioxus::prelude::*;
 
 use crate::bridge::{self, COMPOSER_ID};
 use crate::connection::Cockpit;
-use crate::state::docks::{self, PopoutId, TabKey};
-use crate::state::tab_menu::{self, TabGroup, TabItem, TabTarget};
-use crate::state::{TabMenuOrigin, actions, file_tree, git};
 use crate::ui::file_list::FILTER_ID;
 use crate::ui::files_pane;
 use crate::ui::menu::{FlatMenu, FlatRow};

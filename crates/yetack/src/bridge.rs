@@ -4,10 +4,9 @@
 use std::io;
 use std::path::Path;
 
+use cockpit_protocol::NOT_SERVING_HINT;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixStream;
-
-use cockpit_daemon::NOT_SERVING_HINT;
 
 const BUFFER_BYTES: usize = 64 * 1024;
 

@@ -3,13 +3,13 @@
 
 use std::path::{Path, PathBuf};
 
+use cockpit_app::state::actions::Direction;
+use cockpit_app::state::{file_list, terminals};
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
 use crate::bridge::{self, HIGHLIGHTED_CLASS, HIGHLIGHTED_ENTRY_ID};
 use crate::connection::Cockpit;
-use crate::state::actions::Direction;
-use crate::state::{file_list, terminals};
 use crate::ui::dialogs::{PointerMoves, use_pointer_moves};
 use crate::ui::file_view::{self, CLOSE_TAB_KEY, ShortPath};
 use crate::ui::icons::{Icon, IconKind};

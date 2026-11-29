@@ -41,6 +41,7 @@ mod notification_levels;
 mod open_file;
 mod palette;
 mod popout;
+mod prefs_saver;
 mod presence;
 mod project_menu;
 mod projects_tab;

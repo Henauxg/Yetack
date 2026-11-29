@@ -4,6 +4,9 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
+use cockpit_app::format;
+use cockpit_app::state::mcp_reconnect::{self, Reconnect};
+use cockpit_app::state::{McpTab, McpView, ToolFilter, actions, mcp_sign_in};
 use cockpit_daemon::MCP_SERVER_NAME;
 use cockpit_protocol::{
     AgentId, McpScope, McpServer, McpServerStatus, McpToggleAction, McpTool, McpTransport,
@@ -11,9 +14,6 @@ use cockpit_protocol::{
 use dioxus::prelude::*;
 
 use crate::connection::{Clock, Cockpit};
-use crate::format;
-use crate::state::mcp_reconnect::{self, Reconnect};
-use crate::state::{McpTab, McpView, ToolFilter, actions, mcp_sign_in};
 use crate::ui::blocks::KEPT_ROWS;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::mcp_sign_in::SignInBox;

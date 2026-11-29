@@ -311,7 +311,7 @@ fn initialize(params: &Value) -> Value {
     json!({
         PROTOCOL_VERSION_KEY: version,
         "capabilities": { "tools": {} },
-        "serverInfo": { NAME_KEY: MCP_SERVER_NAME, "version": cockpit_daemon::RELEASE_VERSION },
+        "serverInfo": { NAME_KEY: MCP_SERVER_NAME, "version": cockpit_protocol::RELEASE_VERSION },
         "instructions": INSTRUCTIONS,
     })
 }

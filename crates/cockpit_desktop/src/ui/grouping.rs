@@ -1,11 +1,11 @@
 //! The line above the sidebar's list that says what its panels group, and opens the choices.
 
+use cockpit_app::prefs::{GroupBy, ProjectSplit};
+use cockpit_app::state::{Popover, grouping};
 use dioxus::prelude::*;
 use strum::VariantArray;
 
 use crate::connection::Cockpit;
-use crate::prefs::{GroupBy, ProjectSplit};
-use crate::state::{Popover, grouping};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::Presence;
 
@@ -42,7 +42,7 @@ pub fn GroupSwitch() -> Element {
     let group_by = state.prefs.sidebar.group_by;
     let split = state.prefs.sidebar.project_split;
     // A split needs a second machine.
-    let splits = group_by == GroupBy::Project && !state.machines.others.is_empty();
+    let splits = group_by == GroupBy::Project && state.machines.several();
     let words = if grouping::splits_by_machine(&state) {
         "by project and machine"
     } else {

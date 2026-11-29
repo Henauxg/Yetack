@@ -3,15 +3,15 @@
 
 use std::path::{Path, PathBuf};
 
+use cockpit_app::config::{ConfigError, DaemonConfig, Environment, save_daemon};
+use cockpit_app::daemon_label::DaemonLabel;
+use cockpit_app::state::error_chain;
+use cockpit_app::state::no_daemon::{self, Chosen};
 use cockpit_client::Transport;
 use cockpit_daemon::{ServeError, StoreError};
 
-use crate::config::{ConfigError, DaemonConfig, Environment, save_daemon};
-use crate::daemon_label::DaemonLabel;
 use crate::in_app_host::InAppHost;
-use crate::prefs::PREFS_FOLDER;
-use crate::state::error_chain;
-use crate::state::no_daemon::{self, Chosen};
+use crate::prefs_file::PREFS_FOLDER;
 
 /// Says why the app reaches another daemon than the one in the app.
 const ANOTHER_DAEMON_RUNS: &str = "Another daemon already runs on this machine, such as the background service: the app connects to it instead of running agents itself.";
@@ -246,10 +246,12 @@ pub fn settle(
 
 #[cfg(test)]
 mod tests {
+    use cockpit_app::config::Config;
+    use cockpit_app::state::AppState;
+    use cockpit_app::state::no_daemon::{Absence, DaemonChoice};
+
     use super::*;
-    use crate::config::Config;
-    use crate::state::AppState;
-    use crate::state::no_daemon::{Absence, DaemonChoice};
+    use crate::local;
 
     fn places(root: &Path) -> Places {
         Places {
@@ -502,7 +504,7 @@ mod tests {
 
     /// The state at a start with the config file `file`, which may not exist yet.
     fn started_with(file: &Path) -> AppState {
-        let mut state = AppState::new(DaemonLabel::socket());
+        let mut state = local::new_state(DaemonLabel::socket());
         let text = std::fs::read_to_string(file).unwrap_or_default();
         state.machines.configured = text.parse::<Config>().unwrap().daemon;
         state

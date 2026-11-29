@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use cockpit_app::state::{AppState, docks};
 use cockpit_protocol::{AgentId, Image};
 use dioxus::html::geometry::{ClientPoint, ElementPoint, PixelsSize, PixelsVector2D, WheelDelta};
 use dioxus::html::input_data::MouseButton;
@@ -15,7 +16,6 @@ use dioxus::prelude::*;
 
 use crate::bridge;
 use crate::connection::Cockpit;
-use crate::state::{AppState, docks};
 
 /// The image's first size is 1: fitted to its frame when large, its own size when small. It goes no
 /// further than 8 times that.
@@ -537,9 +537,8 @@ mod tests {
 
     #[test]
     fn a_tab_that_closes_forgets_its_zoom() {
+        use cockpit_app::state::{actions, state_with, summary};
         use cockpit_protocol::AgentStatus;
-
-        use crate::state::{actions, state_with, summary};
 
         let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
         let agent = AgentId::new(1);

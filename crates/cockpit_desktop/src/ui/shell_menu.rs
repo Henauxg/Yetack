@@ -5,18 +5,18 @@
 
 use std::rc::Rc;
 
+use cockpit_app::machine::MachineId;
+use cockpit_app::path_style;
+use cockpit_app::state::docks::Dock;
+use cockpit_app::state::machine_terminals::{self, StartFolder};
+use cockpit_app::state::menu_keys::MenuKey;
+use cockpit_app::state::terminals::{self, MenuFolder, MenuMachine};
+use cockpit_app::state::{MenuSide, terminal_folder};
 use cockpit_protocol::{AgentId, ShellChoice};
 use dioxus::prelude::*;
 
 use crate::bridge::{self, HIGHLIGHTED_CLASS};
 use crate::connection::Cockpit;
-use crate::machine::MachineId;
-use crate::path_style;
-use crate::state::docks::Dock;
-use crate::state::machine_terminals::{self, StartFolder};
-use crate::state::menu_keys::MenuKey;
-use crate::state::terminals::{MenuFolder, MenuMachine};
-use crate::state::{MenuSide, terminal_folder, terminals};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::menu::KeyedMenu;
 use crate::ui::presence::{use_agent_presence, use_presence};

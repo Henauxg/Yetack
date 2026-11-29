@@ -1,0 +1,44 @@
+[package]
+name = "cockpit_app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "The app's state and logic, shared by the desktop and mobile apps"
+
+[dependencies]
+cockpit_client.workspace = true
+cockpit_protocol.workspace = true
+# Reads the size of an image a message shows, with the formats dioxus-desktop already builds.
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+# Local times in the system's time zone. Linux and macOS keep a time zone database in
+# /usr/share/zoneinfo. Windows has none, so the Windows build bundles a copy.
+jiff = { version = "1.0.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+pulldown-cmark = { version = "0.13.6", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+similar = { version = "3.2.1", features = ["inline"] }
+strum.workspace = true
+# The pure Rust regex engine: no C library to build.
+syntect = { version = "5.3.0", default-features = false, features = ["regex-fancy"] }
+thiserror.workspace = true
+toml = "1.2.0"
+# Writes the daemon the user picks into the config, keeping the file's comments.
+toml_edit = "0.25.18"
+tracing.workspace = true
+# Syntect's syntaxes with the ones it lacks (Protobuf, TypeScript, TOML, ...), for the same
+# regex engine.
+two-face = { version = "0.5.2", default-features = false, features = ["syntect-fancy"] }
+# The parser Dioxus opens links with: an address it cannot parse would open as a local file.
+url = "2.5.8"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[features]
+# The fixtures the apps' tests build a state from.
+test-support = []
+
+[lints]
+workspace = true

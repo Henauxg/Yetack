@@ -3,15 +3,16 @@
 
 use std::time::Instant;
 
+use cockpit_app::format;
+use cockpit_app::state::mcp_reconnect;
+use cockpit_app::state::mcp_sign_in::{self, Finish, SignIn};
 use cockpit_protocol::{AgentId, McpServerStatus};
 use dioxus::dioxus_core::spawn_forever;
 use dioxus::prelude::*;
 
 use crate::connection::{Clock, Cockpit};
-use crate::state::mcp_reconnect;
-use crate::state::mcp_sign_in::{self, Finish, SignIn};
 use crate::ui::presence::use_presence;
-use crate::{browser, format, sign_in_tasks};
+use crate::{browser, sign_in_tasks};
 
 /// What the box shows.
 #[derive(Debug, Clone, PartialEq, Eq)]

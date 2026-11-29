@@ -13,11 +13,10 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
+use cockpit_app::state::mcp_sign_in;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
-
-use crate::state::mcp_sign_in;
 
 /// The path Claude Code's redirect address names.
 const CALLBACK_PATH: &str = "/callback";

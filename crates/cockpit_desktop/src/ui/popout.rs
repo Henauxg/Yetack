@@ -10,15 +10,16 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use cockpit_app::machine::MachineId;
+use cockpit_app::state::docks::{self, Dock, PopoutId};
+use cockpit_app::state::machines::MachineName;
+use cockpit_app::state::{actions, file_reread, find};
+use cockpit_app::{format, path_style};
 use cockpit_protocol::AgentId;
 use dioxus::desktop::DesktopContext;
 use dioxus::prelude::*;
 
 use crate::connection::{Clock, Cockpit};
-use crate::machine::MachineId;
-use crate::state::docks::{self, Dock, PopoutId};
-use crate::state::machines::MachineName;
-use crate::state::{actions, file_reread, find};
 use crate::ui::file_git::FileHistory;
 use crate::ui::file_view::{DockTabRow, FileShown, close_by_key, focus_files};
 use crate::ui::find::use_window_find;
@@ -27,7 +28,6 @@ use crate::ui::tab_drag::use_tab_drag;
 use crate::ui::tab_drag_relay::TabDragRelay;
 use crate::ui::tab_menu::TabMenu;
 use crate::ui::zoom::KeptZooms;
-use crate::{format, path_style};
 
 /// The main window, which a pop-out's strip brings to the front.
 #[derive(Clone)]

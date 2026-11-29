@@ -4,10 +4,10 @@
 
 use std::borrow::Cow;
 
+use cockpit_app::state::menu_keys::{self, KeyedRow, MenuKey};
 use dioxus::prelude::*;
 
 use crate::bridge::{self, HIGHLIGHTED_CLASS};
-use crate::state::menu_keys::{self, KeyedRow, MenuKey};
 
 /// The key a key press is to a menu. Digits come from the key's place, since some layouts
 /// (AZERTY) need Shift to type them.

@@ -4,16 +4,16 @@
 //! The pointer and the arrows move one highlight through the rows. A letter picks the row that
 //! shows it, and a digit from 1 to 6 picks a color.
 
+use cockpit_app::prefs::{AccountColor, ProjectId};
+use cockpit_app::state::grouping::{self, GroupKey};
+use cockpit_app::state::menu_keys::{self, KeyedRow, MenuKey};
+use cockpit_app::state::projects::{self, ProjectKey};
+use cockpit_app::state::{AppState, Popover, project_menu};
 use dioxus::prelude::*;
 use strum::VariantArray;
 
 use crate::bridge::{self, HIGHLIGHTED_CLASS};
 use crate::connection::Cockpit;
-use crate::prefs::{AccountColor, ProjectId};
-use crate::state::grouping::{self, GroupKey};
-use crate::state::menu_keys::{self, KeyedRow, MenuKey};
-use crate::state::projects::{self, ProjectKey};
-use crate::state::{AppState, Popover, project_menu};
 use crate::ui::menu::KeyedMenu;
 use crate::ui::presence::use_presence;
 use crate::ui::{accounts, projects_tab};

@@ -5,14 +5,14 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use cockpit_app::format;
+use cockpit_app::path_style::PathStyle;
+use cockpit_app::state::{IgnoredSearchRun, NotFound, actions, file_edits};
 use cockpit_protocol::{AgentId, FoundFile, IgnoredSearch, IgnoredSearched};
 use dioxus::prelude::*;
 
 use crate::bridge::{self, COMPOSER_ID};
 use crate::connection::{Clock, Cockpit};
-use crate::format;
-use crate::path_style::PathStyle;
-use crate::state::{IgnoredSearchRun, NotFound, actions, file_edits};
 use crate::ui::icons::{Icon, IconKind};
 
 /// Where the lookup looked, and what it says about it. The card keeps its four checks in every

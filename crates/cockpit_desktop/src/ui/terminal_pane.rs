@@ -8,24 +8,24 @@
 
 use std::path::PathBuf;
 
+use cockpit_app::keymap::{Chord, Command};
+use cockpit_app::machine::MachineId;
+use cockpit_app::path_style::PathStyle;
+use cockpit_app::prefs::{DEFAULT_TERMINAL_HEIGHT, MAX_TERMINAL_SIZE, MIN_TERMINAL_SIZE};
+use cockpit_app::render::{self, LineRef};
+use cockpit_app::state::docks::{self, Dock, TabKey};
+use cockpit_app::state::machines::MachineName;
+use cockpit_app::state::terminal_menu::{self, MenuSpot, TerminalLink};
+use cockpit_app::state::terminals::{self, AgentTerminals, DockedTerminal};
+use cockpit_app::state::{
+    AppState, Popover, actions, grouping, machine_terminals, terminal_tab_menu,
+};
 use cockpit_protocol::{AgentId, MAX_TITLE_CHARS, TerminalId, TerminalSize, TerminalSizeAt};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::bridge;
 use crate::connection::Cockpit;
-use crate::keymap::{Chord, Command};
-use crate::machine::MachineId;
-use crate::path_style::PathStyle;
-use crate::prefs::{DEFAULT_TERMINAL_HEIGHT, MAX_TERMINAL_SIZE, MIN_TERMINAL_SIZE};
-use crate::render::{self, LineRef};
-use crate::state::docks::{self, Dock, TabKey};
-use crate::state::machines::MachineName;
-use crate::state::terminal_menu::{self, MenuSpot, TerminalLink};
-use crate::state::terminals::{AgentTerminals, DockedTerminal};
-use crate::state::{
-    AppState, Popover, actions, grouping, machine_terminals, terminal_tab_menu, terminals,
-};
 use crate::terminal_feed::FeedReceiver;
 use crate::ui::file_view::{DockTabRow, FileShown, close_by_key, focus_files};
 use crate::ui::icons::{Icon, IconKind};
@@ -1005,7 +1005,7 @@ struct Settings {
     settle_ms: u32,
     min: u16,
     max: u16,
-    /// [`crate::prefs::Scrollback::bytes`] as the script starts: the pane may open a terminal
+    /// [`cockpit_app::prefs::Scrollback::bytes`] as the script starts: the pane may open a terminal
     /// before the script reads its first message.
     scrollback_bytes: u32,
 }
@@ -1090,7 +1090,8 @@ enum ToPage {
         shift: bool,
         key: String,
     },
-    /// The history the terminals opened from now on keep: [`crate::prefs::Scrollback::bytes`].
+    /// The history the terminals opened from now on keep:
+    /// [`cockpit_app::prefs::Scrollback::bytes`].
     Scrollback { bytes: u32 },
     Output {
         agent: AgentId,
@@ -1782,6 +1783,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::local;
 
     #[test]
     fn a_reference_after_characters_past_ascii_keeps_its_columns() {
@@ -1929,14 +1931,13 @@ mod tests {
     /// The tab's eye and its field follow the state: the daemon's flag, and the rename under way.
     #[test]
     fn the_tab_shows_the_marker_from_the_flag_and_the_users_name() {
+        use cockpit_app::state::{state_with, summary};
         use cockpit_protocol::{AgentStatus, TerminalChange, TerminalInfo, TerminalUpdate};
-
-        use crate::state::{state_with, summary};
 
         let agent = AgentId::new(1);
         let terminal = TerminalId::new(7);
         let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
-        state.machines.this.agent_tools = true;
+        local::this_mut(&mut state).agent_tools = true;
         let info = TerminalInfo {
             terminal,
             title: "zsh".to_owned(),
@@ -1968,7 +1969,7 @@ mod tests {
         }
         terminals::start_rename(&mut state, agent, terminal);
         let after = view(&state);
-        state.machines.this.agent_tools = false;
+        local::this_mut(&mut state).agent_tools = false;
         let without_tools = view(&state);
 
         assert!(!before.shared && !before.renaming);

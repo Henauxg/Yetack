@@ -11,6 +11,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
 
+use cockpit_app::format;
+use cockpit_app::state::actions::{self, TabDrop};
+use cockpit_app::state::docks::{self, Dock, PopoutId, TabKey};
+use cockpit_app::state::{AppState, WindowSpot};
 use cockpit_protocol::AgentId;
 use dioxus::desktop::DesktopContext;
 use dioxus::desktop::tao::dpi::{LogicalPosition, PhysicalPosition, PhysicalSize};
@@ -18,10 +22,6 @@ use dioxus::prelude::document::Eval;
 use serde::{Deserialize, Serialize};
 
 use crate::connection::Cockpit;
-use crate::format;
-use crate::state::actions::{self, TabDrop};
-use crate::state::docks::{self, Dock, PopoutId, TabKey};
-use crate::state::{AppState, WindowSpot};
 use crate::ui::tab_drag::{self, Landing};
 
 /// Where the pointer sits, from the outer corner, in a window opened by a tab dropped outside
@@ -494,7 +494,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::state::{state_with, summary};
+    use cockpit_app::state::{state_with, summary};
 
     /// The script reads these fields and words by name: a rename in Rust would make it read
     /// `undefined`, with no error.

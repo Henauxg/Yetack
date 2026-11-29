@@ -5,21 +5,23 @@
 
 use std::time::SystemTime;
 
+use cockpit_app::keymap::Command;
+use cockpit_app::machine::MachineId;
+use cockpit_app::state::accounts::{self, Billing, PlanChip};
+use cockpit_app::state::file_tree::LineTotals;
+use cockpit_app::state::{
+    AgentEntry, Loadable, Popover, TitlePlace, actions, claude_code_version, file_tree, git,
+    terminals, title_emoji,
+};
+use cockpit_app::{format, path_style};
 use cockpit_protocol::{
     AgentId, ContextUsage, MAX_TITLE_CHARS, RateLimitStatus, Timestamp, UsageWindow, WindowUsage,
 };
 use dioxus::prelude::*;
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
+use crate::bridge;
 use crate::connection::{Clock, Cockpit};
-use crate::keymap::Command;
-use crate::machine::MachineId;
-use crate::state::accounts::{self, Billing, PlanChip};
-use crate::state::file_tree::LineTotals;
-use crate::state::{
-    AgentEntry, Loadable, Popover, TitlePlace, actions, claude_code_version, file_tree, git,
-    terminals, title_emoji,
-};
 use crate::ui::accounts::{AccountDot, AccountTag, PlanAccounts};
 use crate::ui::branch_card::CardHover;
 use crate::ui::emoji_picker::EmojiPicker;
@@ -27,7 +29,6 @@ use crate::ui::icons::{Icon, IconKind};
 use crate::ui::load_card::{LoadCard, LoadChip};
 use crate::ui::notification_levels::AgentNotificationTag;
 use crate::ui::presence::{Presence, use_presence};
-use crate::{bridge, format, path_style};
 
 const AT_LIMIT_PERCENT: u8 = 100;
 

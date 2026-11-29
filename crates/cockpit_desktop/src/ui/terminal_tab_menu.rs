@@ -2,11 +2,11 @@
 //! the agent read the terminal or stop it, rename the tab, copy the id, pin or unpin the tab, move
 //! the terminal to the other dock, or close it.
 
+use cockpit_app::state::terminal_tab_menu::{self, TerminalTabItem, TerminalTabTarget};
 use dioxus::prelude::*;
 
 use crate::bridge;
 use crate::connection::Cockpit;
-use crate::state::terminal_tab_menu::{self, TerminalTabItem, TerminalTabTarget};
 use crate::ui::menu::{FlatMenu, FlatRow};
 use crate::ui::presence::use_presence;
 

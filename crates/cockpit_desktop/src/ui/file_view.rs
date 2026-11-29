@@ -6,25 +6,26 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use cockpit_app::daemon_label::DaemonPlace;
+use cockpit_app::format;
+use cockpit_app::keymap::Command;
+use cockpit_app::machine::MachineId;
+use cockpit_app::path_style::PathStyle;
+use cockpit_app::render::{self, Diff, Language, MAX_RENDERED_LINES, diff_lines};
+use cockpit_app::state::docks::{self, Dock, TabKey};
+use cockpit_app::state::git::{self, DiffBase, GitHubLinks};
+use cockpit_app::state::{
+    FileFreshness, FileRead, FileUpdate, Loadable, Popover, Reread, TabMenuOrigin, ViewMode,
+    actions, chat_images, file_edits, file_reread, file_tree, is_markdown, page_copy, tab_menu,
+    terminals,
+};
 use cockpit_protocol::{AgentId, FileEdit, GitBlame};
 use dioxus::dioxus_core::spawn_forever;
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 
 use crate::connection::{Clock, Cockpit};
-use crate::daemon_label::DaemonPlace;
-use crate::keymap::Command;
-use crate::machine::MachineId;
-use crate::path_style::PathStyle;
 use crate::pdf_files::{self, PdfSource};
-use crate::render::{self, Diff, Language, MAX_RENDERED_LINES, diff_lines};
-use crate::state::docks::{self, Dock, TabKey};
-use crate::state::git::{self, DiffBase, GitHubLinks};
-use crate::state::{
-    FileFreshness, FileRead, FileUpdate, Loadable, Popover, Reread, TabMenuOrigin, ViewMode,
-    actions, chat_images, file_edits, file_reread, file_tree, is_markdown, page_copy, tab_menu,
-    terminals,
-};
 use crate::ui::code::{
     CopyButton, CopyLook, LineMarks, LineNumbers, diff_line, diff_row, lines_not_shown,
 };
@@ -43,7 +44,7 @@ use crate::ui::terminal_pane::{
     self, NewTerminal, TerminalScreen, TerminalTabView, TerminalTabViewProps,
 };
 use crate::ui::zoom::{ZoomImage, ZoomKey};
-use crate::{bridge, browser, format, page_files};
+use crate::{bridge, browser, page_files};
 
 /// The id of the file tab `dock` shows, which keeps it in view in a long row of tabs.
 fn shown_tab_id(dock: Dock) -> &'static str {
