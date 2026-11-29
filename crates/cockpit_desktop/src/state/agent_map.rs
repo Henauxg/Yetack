@@ -480,6 +480,7 @@ pub fn toggle(state: &mut AppState) {
         Some(
             Dialog::NewAgent(_)
             | Dialog::AddAccount(_)
+            | Dialog::CopyAccounts(_)
             | Dialog::Machines(_)
             | Dialog::WorkingFolder(_)
             | Dialog::TerminalFolder(_),

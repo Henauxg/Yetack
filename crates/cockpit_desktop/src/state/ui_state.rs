@@ -12,6 +12,7 @@ use cockpit_protocol::{
 use serde::{Deserialize, Serialize};
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
+use super::account_copy::CopyAccountsForm;
 use super::accounts::{AccountsView, AddAccountForm};
 use super::agent_map::MapView;
 use super::app_state::{self, Loadable};
@@ -183,6 +184,8 @@ pub enum Dialog {
     /// Every Claude account, from the sidebar's foot.
     Accounts(AccountsView),
     AddAccount(AddAccountForm),
+    /// Copies the accounts the "Accounts" dialog showed to another machine.
+    CopyAccounts(CopyAccountsForm),
     /// The machines the app reaches, with a form that adds a server.
     Machines(MachinesView),
     /// "Where should agents run?" for this computer, while servers are in use.
@@ -374,6 +377,7 @@ impl Dialog {
             | Self::OpenFile(_)
             | Self::Accounts(_)
             | Self::AddAccount(_)
+            | Self::CopyAccounts(_)
             | Self::Machines(_)
             | Self::NoDaemon
             | Self::DaemonUpdate(_)
@@ -1145,8 +1149,8 @@ impl UiState {
         self.mcp_sign_ins.retain(|_, sign_in| sign_in.is_running());
     }
 
-    /// Closes the dialog. The "Accounts" and "Add an account" dialogs go back to the new agent
-    /// dialog they were opened from, as it was.
+    /// Closes the dialog. The "Accounts", "Add an account" and "Copy accounts" dialogs go back to
+    /// the new agent dialog they were opened from, as it was.
     pub fn close_dialog(&mut self) {
         self.dialog = match self.dialog.take() {
             Some(
@@ -1156,6 +1160,14 @@ impl UiState {
                 })
                 | Dialog::AddAccount(AddAccountForm {
                     from_new_agent: Some(form),
+                    ..
+                })
+                | Dialog::CopyAccounts(CopyAccountsForm {
+                    back:
+                        AccountsView {
+                            from_new_agent: Some(form),
+                            ..
+                        },
                     ..
                 }),
             ) => Some(Dialog::NewAgent(form)),
@@ -1168,9 +1180,11 @@ impl UiState {
         match &self.dialog {
             Some(Dialog::NewAgent(_)) => true,
             Some(Dialog::Accounts(AccountsView { from_new_agent, .. }))
-            | Some(Dialog::AddAccount(AddAccountForm { from_new_agent, .. })) => {
-                from_new_agent.is_some()
-            }
+            | Some(Dialog::AddAccount(AddAccountForm { from_new_agent, .. }))
+            | Some(Dialog::CopyAccounts(CopyAccountsForm {
+                back: AccountsView { from_new_agent, .. },
+                ..
+            })) => from_new_agent.is_some(),
             Some(_) | None => false,
         }
     }
@@ -1200,9 +1214,11 @@ impl UiState {
         match &mut self.dialog {
             Some(Dialog::NewAgent(form)) => Some(form),
             Some(Dialog::Accounts(AccountsView { from_new_agent, .. }))
-            | Some(Dialog::AddAccount(AddAccountForm { from_new_agent, .. })) => {
-                from_new_agent.as_mut()
-            }
+            | Some(Dialog::AddAccount(AddAccountForm { from_new_agent, .. }))
+            | Some(Dialog::CopyAccounts(CopyAccountsForm {
+                back: AccountsView { from_new_agent, .. },
+                ..
+            })) => from_new_agent.as_mut(),
             Some(_) | None => None,
         }
     }
@@ -1213,7 +1229,11 @@ impl UiState {
         match &mut self.dialog {
             Some(Dialog::NewAgent(_)) => self.dialog = None,
             Some(Dialog::Accounts(AccountsView { from_new_agent, .. }))
-            | Some(Dialog::AddAccount(AddAccountForm { from_new_agent, .. })) => {
+            | Some(Dialog::AddAccount(AddAccountForm { from_new_agent, .. }))
+            | Some(Dialog::CopyAccounts(CopyAccountsForm {
+                back: AccountsView { from_new_agent, .. },
+                ..
+            })) => {
                 *from_new_agent = None;
             }
             Some(_) | None => {}

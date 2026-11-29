@@ -19,7 +19,8 @@ use crate::state::accounts::{
     self, AccountChoice, AccountLabel, AccountsView, AddAccountForm, Billing, ChoiceDetail,
     RemoveBlock,
 };
-use crate::state::{AppState, Dialog, FormMenu, NewAgentForm, actions};
+use crate::state::{AppState, Dialog, FormMenu, NewAgentForm, account_copy, actions};
+use crate::ui::account_copy::CopyAccountsDialog;
 use crate::ui::code::{CopyButton, CopyLook};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machines::machine_choices;
@@ -545,6 +546,7 @@ pub fn AccountsDialog(view: AccountsView) -> Element {
     };
     let single = ids.len() < 2;
     let older_daemon = ids.is_empty();
+    let other_machines = !machines.is_empty();
     let close = move |_| cockpit.update(|state| state.ui.close_dialog());
     rsx! {
         div {
@@ -609,6 +611,13 @@ pub fn AccountsDialog(view: AccountsView) -> Element {
                         onclick: move |_| cockpit.update_with_drafts(accounts::open_add_account),
                         Icon { kind: IconKind::Plus, size: 14 }
                         "Add an account"
+                    }
+                }
+                if !older_daemon && other_machines {
+                    button {
+                        class: "button",
+                        onclick: move |_| cockpit.update(account_copy::open),
+                        "Copy to another machine"
                     }
                 }
                 span { class: "spacer" }
@@ -1116,6 +1125,9 @@ pub fn dialog(dialog: Dialog) -> Element {
         },
         Dialog::AddAccount(form) => rsx! {
             AddAccountDialog { form }
+        },
+        Dialog::CopyAccounts(form) => rsx! {
+            CopyAccountsDialog { form }
         },
         Dialog::Switcher
         | Dialog::NewAgent(_)

@@ -12070,6 +12070,38 @@ button.map-toggle:hover {
   background: var(--hover);
 }
 
+/* A row of the "Copy accounts" dialog: a tick, the account, and what the copy does with it. */
+.copy-row {
+  padding: 10px 12px;
+  transition: background var(--motion-hover) var(--ease);
+}
+
+.copy-row:hover {
+  background: var(--hover);
+}
+
+.copy-row:not(.already):active {
+  background: var(--pressed);
+}
+
+.copy-row.already {
+  cursor: default;
+}
+
+.copy-row.already:hover {
+  background: var(--well);
+}
+
+.copy-row.already .check-text {
+  opacity: 0.55;
+}
+
+.copy-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .acct-swatch {
   flex: none;
   width: 12px;
@@ -12566,6 +12598,16 @@ label.icon-button,
   color: var(--text);
 }
 
+.machine-option:not(.checked, :disabled):hover {
+  border-color: #525252;
+  background: var(--hover);
+  color: var(--text);
+}
+
+.machine-option.checked:not(:disabled):hover {
+  border-color: rgba(45, 212, 191, 0.8);
+}
+
 .badge:hover {
   background: var(--hover);
   color: var(--text);
@@ -12738,6 +12780,7 @@ label.icon-button,
 .stop-button:active,
 .effort:active,
 .segment:active,
+.machine-option:not(:disabled):active,
 .filter:active,
 .mcp-tab:active,
 .copy-button:not(:disabled):active,

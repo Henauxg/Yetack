@@ -1,5 +1,6 @@
 //! The components, matching the round 5 mockups.
 
+mod account_copy;
 mod accounts;
 mod agent_map;
 mod app;

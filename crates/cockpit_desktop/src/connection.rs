@@ -1257,7 +1257,7 @@ async fn run_demo(
                         .unwrap_or_else(|| demo::answer_from(&state.read(), machine, &request));
                     let mut state = state.write();
                     if result.is_ok() {
-                        demo::apply(&mut state, &request);
+                        demo::apply(&mut state, machine, &request);
                     }
                     let method = request.method();
                     state::apply_response(

@@ -75,7 +75,7 @@ pub struct AccountLabel {
 
 /// What the app knows of `machine`, whose daemon has the accounts. Each machine numbers its own
 /// accounts, so an account id means something only with its machine.
-fn known(state: &AppState, machine: MachineId) -> &MachineState {
+pub(super) fn known(state: &AppState, machine: MachineId) -> &MachineState {
     state.machines.get(machine).unwrap_or(&state.machines.this)
 }
 
@@ -171,7 +171,7 @@ pub fn step_account(
     save_order(state, machine, order);
 }
 
-fn save_order(state: &mut AppState, machine: MachineId, order: Vec<AccountId>) {
+pub(super) fn save_order(state: &mut AppState, machine: MachineId, order: Vec<AccountId>) {
     let name = known(state, machine).daemon.machine.clone();
     state.prefs.accounts.set_order(&name, order);
 }
@@ -814,6 +814,17 @@ pub fn free_color(state: &AppState, machine: MachineId) -> AccountColor {
 /// has it. `None` when the default account's folder is elsewhere, as with `CLAUDE_CONFIG_DIR`,
 /// or relative, as from a home folder that is: the daemon then proposes none.
 pub fn proposed_folder(state: &AppState, machine: MachineId, name: &str) -> Option<String> {
+    proposed_folder_after(state, machine, name, &[])
+}
+
+/// The folder the daemon proposes, as [`proposed_folder`] says, once it has added accounts in the
+/// folders `added`.
+pub(super) fn proposed_folder_after(
+    state: &AppState,
+    machine: MachineId,
+    name: &str,
+    added: &[String],
+) -> Option<String> {
     let default = account(state, machine, AccountId::DEFAULT)?;
     let text = default.folder.to_string_lossy();
     let style = PathStyle::of_text(&text);
@@ -825,6 +836,7 @@ pub fn proposed_folder(state: &AppState, machine: MachineId, name: &str) -> Opti
     let taken = |folder: &str| {
         let mut folders = known(state, machine).accounts.iter();
         folders.any(|account| style.same_path(&account.folder.to_string_lossy(), folder))
+            || added.iter().any(|other| style.same_path(other, folder))
     };
     let mut folder = style.join(home, &folder_name);
     let mut number: u32 = 2;
@@ -900,7 +912,7 @@ pub fn close_add_account(state: &mut AppState) {
 
 /// Keeps what the daemon says of an account, and the account itself, which the
 /// `AccountsChanged` event also brings.
-fn keep_state(state: &mut AppState, machine: MachineId, account_state: AccountState) {
+pub(super) fn keep_state(state: &mut AppState, machine: MachineId, account_state: AccountState) {
     let Some(known) = state.machines.get_mut(machine) else {
         return;
     };

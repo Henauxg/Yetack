@@ -2255,9 +2255,9 @@ pub fn latency(request: &Request) -> Duration {
 /// title, a terminal's share and name on its tab, a mark on the row, which a prompt clears
 /// unless it is kept, an answered approval and a stopped task show in the agent map, a
 /// reconnected MCP server connects, and the accounts change.
-pub fn apply(state: &mut AppState, request: &Request) {
+pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
     apply_map_request(state, request);
-    apply_account_request(state, request);
+    apply_account_request(state, machine, request);
     match request {
         Request::TerminalShare(params) => terminals::apply_update(
             state,
@@ -2433,22 +2433,9 @@ pub fn answer_from(
             load.agents.clear();
             Ok(ResponseBody::MachineLoad(load))
         }
-        Request::AccountsList => Ok(ResponseBody::Accounts {
-            accounts: state
-                .machines
-                .get(machine)
-                .map(|known| known.accounts.clone())
-                .unwrap_or_default()
-                .into_iter()
-                .map(|account| account_state(state, account))
-                .collect(),
-            environment_credentials: EnvironmentCredentials::Set,
-        }),
+        Request::AccountsList => Ok(accounts_list(state, machine)),
         Request::AccountsAdd(_) | Request::AccountsChange(_) | Request::AccountsRemove(_) => {
-            Err(refused(
-                ErrorCode::InvalidRequest,
-                "The demo changes the accounts of this computer only.",
-            ))
+            account_answer(state, machine, request)
         }
         Request::AgentListDir(_) | Request::AgentReadFile(_) | Request::AgentFindFiles(_) => Err(
             refused(ErrorCode::NotFound, "The demo has no files on its server."),
@@ -2609,61 +2596,9 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
             ErrorCode::InvalidRequest,
             "The demo does not start agents.",
         )),
-        Request::AccountsList => Ok(ResponseBody::Accounts {
-            accounts: state
-                .machines
-                .this
-                .accounts
-                .iter()
-                .map(|account| account_state(state, account.clone()))
-                .collect(),
-            environment_credentials: EnvironmentCredentials::Set,
-        }),
-        Request::AccountsAdd(params) => {
-            let id = state
-                .machines
-                .this
-                .accounts
-                .iter()
-                .map(|account| account.id)
-                .max()
-                .and_then(AccountId::next)
-                .unwrap_or(AccountId::DEFAULT);
-            let folder = params.folder.clone().unwrap_or_else(|| {
-                in_folder(
-                    DEMO_HOME,
-                    cockpit_protocol::account_folder_name(&params.name),
-                )
-            });
-            let account = Account {
-                id,
-                name: params.name.trim().to_owned(),
-                folder,
-                credentials: params.credentials,
-            };
-            Ok(ResponseBody::Account(account_state(state, account)))
-        }
-        Request::AccountsChange(params) => {
-            let Some(mut account) = state
-                .machines
-                .this
-                .accounts
-                .iter()
-                .find(|account| account.id == params.account)
-                .cloned()
-            else {
-                return Err(refused(
-                    ErrorCode::NotFound,
-                    "The demo has no such account.",
-                ));
-            };
-            if let Some(name) = &params.name {
-                account.name.clone_from(name);
-            }
-            if let Some(credentials) = params.credentials {
-                account.credentials = credentials;
-            }
-            Ok(ResponseBody::Account(account_state(state, account)))
+        Request::AccountsList => Ok(accounts_list(state, MachineId::THIS)),
+        Request::AccountsAdd(_) | Request::AccountsChange(_) => {
+            account_answer(state, MachineId::THIS, request)
         }
         Request::AgentGitStatus(params) => Ok(ResponseBody::GitStatus(demo_git_status(
             state,
@@ -5454,15 +5389,22 @@ fn accounts() -> Vec<Account> {
     ]
 }
 
-/// Whether the demo's daemon finds a login. The client account signs in once its card asks
-/// again, and an added account once it is asked a second time: the demo's stand-in for the user
-/// running the command in a terminal.
-fn account_state(state: &AppState, account: Account) -> AccountState {
+/// Whether `machine`'s demo daemon finds a login. On this computer, the client account signs in
+/// once its card asks again, and an added account once it is asked a second time: the demo's
+/// stand-in for the user running the command in a terminal. On a server, an account signs in
+/// once the server lists it: an added one at the next listing.
+fn account_state(state: &AppState, machine: MachineId, account: Account) -> AccountState {
+    let this = machine == MachineId::THIS;
     let known = state.machines.this.sign_ins.sign_in(account.id);
     let card_asks = state.ui.selected == Some(AgentId::new(SIGN_IN_AGENT))
         && state.ui.dialog.is_none()
         && !state.machines.this.sign_ins.states.is_empty();
+    let listed = state
+        .machines
+        .get(machine)
+        .is_some_and(|known| known.accounts.iter().any(|kept| kept.id == account.id));
     let signed_in = match account.id.get() {
+        _ if !this => listed,
         CLIENT_ACCOUNT => known == Some(SignIn::SignedIn) || card_asks,
         id if id > CLIENT_ACCOUNT => known.is_some(),
         _ => true,
@@ -5478,8 +5420,8 @@ fn account_state(state: &AppState, account: Account) -> AccountState {
     } else {
         format!("CLAUDE_CONFIG_DIR='{folder}' claude auth login")
     };
-    // The work account runs through Amazon Bedrock, which its settings choose.
-    let route = if account.id.get() == WORK_ACCOUNT {
+    // This computer's work account runs through Amazon Bedrock, which its settings choose.
+    let route = if this && account.id.get() == WORK_ACCOUNT {
         ClaudeRoute::Bedrock
     } else {
         ClaudeRoute::Anthropic
@@ -5492,18 +5434,95 @@ fn account_state(state: &AppState, account: Account) -> AccountState {
     }
 }
 
-/// What the daemon would change after an account request: its accounts, and the agents whose
-/// account signed in.
-fn apply_account_request(state: &mut AppState, request: &Request) {
+/// The list `machine`'s demo daemon answers.
+fn accounts_list(state: &AppState, machine: MachineId) -> ResponseBody {
+    let accounts = state
+        .machines
+        .get(machine)
+        .map(|known| known.accounts.clone())
+        .unwrap_or_default();
+    ResponseBody::Accounts {
+        accounts: accounts
+            .into_iter()
+            .map(|account| account_state(state, machine, account))
+            .collect(),
+        environment_credentials: EnvironmentCredentials::Set,
+    }
+}
+
+/// What `machine`'s demo daemon answers to an account's addition or change: the account, made
+/// from that machine's accounts. A removal needs only an answer.
+fn account_answer(
+    state: &AppState,
+    machine: MachineId,
+    request: &Request,
+) -> Result<ResponseBody, RequestError> {
+    let accounts = state
+        .machines
+        .get(machine)
+        .map(|known| known.accounts.as_slice())
+        .unwrap_or_default();
     match request {
-        Request::AccountsList => {
+        Request::AccountsAdd(params) => {
+            let id = accounts
+                .iter()
+                .map(|account| account.id)
+                .max()
+                .and_then(AccountId::next)
+                .unwrap_or(AccountId::DEFAULT);
+            let folder = params.folder.clone().unwrap_or_else(|| {
+                in_folder(
+                    DEMO_HOME,
+                    cockpit_protocol::account_folder_name(&params.name),
+                )
+            });
+            let account = Account {
+                id,
+                name: params.name.trim().to_owned(),
+                folder,
+                credentials: params.credentials,
+            };
+            Ok(ResponseBody::Account(account_state(
+                state, machine, account,
+            )))
+        }
+        Request::AccountsChange(params) => {
+            let Some(mut account) = accounts
+                .iter()
+                .find(|account| account.id == params.account)
+                .cloned()
+            else {
+                return Err(refused(
+                    ErrorCode::NotFound,
+                    "The demo has no such account.",
+                ));
+            };
+            if let Some(name) = &params.name {
+                account.name.clone_from(name);
+            }
+            if let Some(credentials) = params.credentials {
+                account.credentials = credentials;
+            }
+            Ok(ResponseBody::Account(account_state(
+                state, machine, account,
+            )))
+        }
+        _ => Ok(ResponseBody::Done),
+    }
+}
+
+/// What `machine`'s daemon would change after an account request: its accounts, and on this
+/// computer the agents whose account signed in.
+fn apply_account_request(state: &mut AppState, machine: MachineId, request: &Request) {
+    match request {
+        Request::AccountsList if machine == MachineId::THIS => {
             let signed_in: Vec<AccountId> = state
                 .machines
                 .this
                 .accounts
                 .iter()
                 .filter(|account| {
-                    account_state(state, (*account).clone()).sign_in == SignIn::SignedIn
+                    account_state(state, machine, (*account).clone()).sign_in == SignIn::SignedIn
                 })
                 .map(|account| account.id)
                 .collect();
@@ -5518,26 +5537,24 @@ fn apply_account_request(state: &mut AppState, request: &Request) {
             }
         }
         Request::AccountsAdd(_) | Request::AccountsChange(_) => {
-            if let Ok(ResponseBody::Account(added)) = answer(state, request) {
-                let account = added.account;
-                match state
-                    .machines
-                    .this
-                    .accounts
-                    .iter_mut()
-                    .find(|kept| kept.id == account.id)
-                {
-                    Some(kept) => *kept = account,
-                    None => state.machines.this.accounts.push(account),
-                }
+            let Ok(ResponseBody::Account(added)) = account_answer(state, machine, request) else {
+                return;
+            };
+            let account = added.account;
+            let Some(known) = state.machines.get_mut(machine) else {
+                return;
+            };
+            match known.accounts.iter_mut().find(|kept| kept.id == account.id) {
+                Some(kept) => *kept = account,
+                None => known.accounts.push(account),
             }
         }
         Request::AccountsRemove(params) => {
-            state
-                .machines
-                .this
-                .accounts
-                .retain(|account| account.id != params.account);
+            if let Some(known) = state.machines.get_mut(machine) {
+                known
+                    .accounts
+                    .retain(|account| account.id != params.account);
+            }
         }
         _ => {}
     }
@@ -5840,6 +5857,52 @@ mod tests {
     }
 
     #[test]
+    fn this_computers_accounts_copy_to_the_demo_server() {
+        use crate::state::accounts::{self, AccountsView};
+        use crate::state::{Dialog, Drafts, account_copy, apply_response};
+
+        let mut state = state(label());
+        let mut drafts = Drafts::default();
+        state.ui.dialog = Some(Dialog::Accounts(AccountsView {
+            machine: MachineId::THIS,
+            expanded: None,
+            from_new_agent: None,
+        }));
+        account_copy::open(&mut state);
+
+        // As the demo's connection runs each request.
+        for outgoing in account_copy::copy(&mut state) {
+            let machine = outgoing.to;
+            let result = answer_from(&state, machine, &outgoing.request);
+            if result.is_ok() {
+                apply(&mut state, machine, &outgoing.request);
+            }
+            let method = outgoing.request.method();
+            apply_response(
+                &mut state,
+                &mut drafts,
+                method,
+                outgoing.purpose,
+                result,
+                machine,
+            );
+        }
+        let names: Vec<String> = accounts::labels(&state, SERVER)
+            .into_iter()
+            .map(|label| label.name)
+            .collect();
+        let errors: Vec<&str> = state
+            .ui
+            .errors
+            .iter()
+            .map(|note| note.text.as_str())
+            .collect();
+
+        assert_eq!(names, ["Personal", "Work", "Lab", "Client"]);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
     fn a_rename_shows_in_the_demo_title() {
         let mut state = state(label());
         let agent = AgentId::new(LIVE_AGENT);
@@ -5849,7 +5912,7 @@ mod tests {
         });
 
         assert!(answer(&state, &rename).is_ok());
-        apply(&mut state, &rename);
+        apply(&mut state, MachineId::THIS, &rename);
 
         assert_eq!(state.agents[&agent].summary.title, "🚀 Stream the input");
     }
@@ -5921,7 +5984,7 @@ mod tests {
         });
 
         assert!(answer(&state, &accept).is_ok());
-        apply(&mut state, &accept);
+        apply(&mut state, MachineId::THIS, &accept);
 
         assert!(state.agents[&agent].transcript.waiting().is_none());
     }
@@ -5931,9 +5994,14 @@ mod tests {
         let mut state = state(label());
         let agent = AgentId::new(LIVE_AGENT);
         let mark_then_prompt = |state: &mut AppState, mark: Mark| {
-            apply(state, &Request::AgentMark(MarkParams { agent, mark }));
             apply(
                 state,
+                MachineId::THIS,
+                &Request::AgentMark(MarkParams { agent, mark }),
+            );
+            apply(
+                state,
+                MachineId::THIS,
                 &Request::AgentPrompt(PromptParams {
                     agent,
                     prompt: Prompt {

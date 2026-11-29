@@ -26,9 +26,9 @@ use super::sending::{self, SendingId};
 use super::transcript::HistoryState;
 use super::ui_state::{Dialog, FolderAction, OpenFileView};
 use super::{
-    accounts, actions, chat_images, chat_reveal, details_updates, file_edits, file_tree, git,
-    machine_terminals, mcp_reconnect, mcp_sign_in, page_copy, saved_files, terminals,
-    working_folder,
+    account_copy, accounts, actions, chat_images, chat_reveal, details_updates, file_edits,
+    file_tree, git, machine_terminals, mcp_reconnect, mcp_sign_in, page_copy, saved_files,
+    terminals, working_folder,
 };
 use crate::machine::MachineId;
 use crate::path_style;
@@ -222,6 +222,13 @@ pub enum Purpose {
     },
     /// `accounts.change`: a rename or the environment choice.
     AccountChanged,
+    /// `accounts.add` or `accounts.change` from the "Copy accounts" dialog: the account `name`
+    /// of the machine `from`, with its color there.
+    AccountCopied {
+        from: MachineId,
+        name: String,
+        color: AccountColor,
+    },
     /// The sign-in card's "Send the message again", which it offers again when the prompt fails.
     SendAgain {
         agent: AgentId,
@@ -940,6 +947,10 @@ pub fn apply_response(
         }
         Purpose::AccountChanged => {
             accounts::changed(state, machine, result.map_err(|failure| failure.message));
+        }
+        Purpose::AccountCopied { from, name, color } => {
+            let result = result.map_err(|failure| failure.message);
+            account_copy::copied(state, machine, from, &name, color, result);
         }
         Purpose::SendAgain { agent, turn_end } => {
             if let Err(failure) = result {

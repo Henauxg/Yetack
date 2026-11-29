@@ -157,7 +157,9 @@ pub fn Dialogs() -> Element {
                     Dialog::AgentMap(view) => rsx! {
                         AgentMapDialog { view }
                     },
-                    dialog @ (Dialog::Accounts(_) | Dialog::AddAccount(_)) => accounts_view::dialog(dialog),
+                    dialog @ (Dialog::Accounts(_) | Dialog::AddAccount(_) | Dialog::CopyAccounts(_)) => {
+                        accounts_view::dialog(dialog)
+                    }
                     Dialog::Machines(view) => rsx! {
                         MachinesDialog { view }
                     },
