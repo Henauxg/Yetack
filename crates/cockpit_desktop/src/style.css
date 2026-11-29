@@ -3816,6 +3816,22 @@ html.reordering * {
   overflow-wrap: anywhere;
 }
 
+/* A call's summary, such as a command, stays on the call's line and ends with an ellipsis. The
+   other parts of the line keep their width. */
+:is(.tool-head, .compact-tool):has(> .tool-summary) {
+  flex-wrap: nowrap;
+}
+
+:is(.tool-head, .compact-tool):has(> .tool-summary) > :not(.tool-summary) {
+  flex: none;
+}
+
+:is(.tool-head, .compact-tool) > .tool-summary {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .tool-meta {
   font-size: 12px;
   color: var(--dim);
