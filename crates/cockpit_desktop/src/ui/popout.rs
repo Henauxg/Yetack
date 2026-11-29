@@ -23,6 +23,8 @@ use crate::ui::file_git::FileHistory;
 use crate::ui::file_view::{DockTabRow, FileShown, close_by_key, focus_files};
 use crate::ui::find::use_window_find;
 use crate::ui::icons::{Icon, IconKind};
+use crate::ui::tab_drag::use_tab_drag;
+use crate::ui::tab_drag_relay::TabDragRelay;
 use crate::ui::tab_menu::TabMenu;
 use crate::ui::zoom::KeptZooms;
 use crate::{format, path_style};
@@ -75,6 +77,7 @@ pub fn use_popout_windows(cockpit: Cockpit) {
     let windows = use_context_provider(PopoutWindows::default);
     let clock: Clock = use_context();
     let zooms: KeptZooms = use_context();
+    let relay: TabDragRelay = use_context();
     let main = use_hook(|| MainWindow(dioxus::desktop::window()));
     let ids = use_memo(move || {
         cockpit
@@ -106,10 +109,19 @@ pub fn use_popout_windows(cockpit: Cockpit) {
                 .with_root_context(cockpit)
                 .with_root_context(clock)
                 .with_root_context(zooms)
+                .with_root_context(relay.clone())
                 .with_root_context(main.clone())
                 .with_root_context(follow.clone());
             let title = window_title(cockpit, id);
-            let pending = dioxus::desktop::window().new_window(dom, crate::popout_config(&title));
+            let spot = cockpit
+                .state
+                .peek()
+                .ui
+                .popouts
+                .get(&id)
+                .and_then(|popout| popout.opens_at);
+            let config = crate::popout_config(&title, spot);
+            let pending = dioxus::desktop::window().new_window(dom, config);
             let created = follow.clone();
             spawn(async move {
                 let window = pending.await;
@@ -192,6 +204,7 @@ fn PopoutBody(id: PopoutId, agent: AgentId, agents: Vec<AgentId>) -> Element {
     let cockpit: Cockpit = use_context();
     let windows: PopoutWindows = use_context();
     use_window_find(cockpit, id);
+    use_tab_drag(cockpit, Some(id));
     use_hook(|| {
         let mut script = document::eval(FOCUS_SCRIPT);
         spawn(async move {

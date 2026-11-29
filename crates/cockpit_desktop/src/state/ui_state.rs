@@ -581,6 +581,16 @@ pub struct Popout {
     pub shown: AgentId,
     /// The main window's dock each tab goes back to.
     pub back_to: BTreeMap<(AgentId, TabKey), Dock>,
+    /// Where its window opens on the screen, as when a tab dropped outside every window made it.
+    /// `None` leaves it to the system.
+    pub opens_at: Option<WindowSpot>,
+}
+
+/// A point on the screen, in the system's pixels, as the windows place themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowSpot {
+    pub x: i32,
+    pub y: i32,
 }
 
 impl Popout {

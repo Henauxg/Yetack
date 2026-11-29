@@ -507,9 +507,12 @@ mod tests {
     use cockpit_protocol::{AgentDetails, AgentStatus, ChangedFile};
 
     use super::*;
+    use crate::state::actions::TabDrop;
     use crate::state::tab_menu::TabGroup;
+    use crate::state::ui_state::Popout;
     use crate::state::{
-        AgentEntry, Drafts, Loadable, TabMenuOrigin, ViewMode, actions, state_with, summary,
+        AgentEntry, Drafts, Loadable, TabMenuOrigin, ViewMode, WindowSpot, actions, state_with,
+        summary,
     };
 
     fn agent() -> AgentId {
@@ -775,6 +778,173 @@ mod tests {
                 Some(PathBuf::from("notes.md"))
             );
         }
+    }
+
+    fn dropped(dock: Dock, before: Option<&str>, group_before: Option<AgentId>) -> TabDrop {
+        TabDrop::Dock {
+            dock,
+            before: before.map(file),
+            group_before,
+        }
+    }
+
+    #[test]
+    fn a_tab_dropped_on_a_window_lands_before_the_tab_it_was_dropped_on() {
+        let mut state = with_tabs();
+        let id = popped(&mut state, "a.rs");
+        let window = Dock::Window(id);
+
+        actions::drop_file(
+            &mut state,
+            agent(),
+            Path::new("c.rs"),
+            dropped(window, Some("a.rs"), None),
+        );
+        let arrived = files_in(&state, window);
+        actions::drop_file(
+            &mut state,
+            agent(),
+            Path::new("a.rs"),
+            dropped(window, Some("c.rs"), None),
+        );
+
+        assert_eq!(arrived, ["c.rs", "a.rs"]);
+        assert_eq!(files_in(&state, window), ["a.rs", "c.rs"]);
+        assert_eq!(files_in(&state, Dock::Side), ["b.rs", "d.rs"]);
+        let popout = state.ui.popouts.get(&id);
+        assert_eq!(
+            popout.map(|popout| popout.back_of(agent(), &file("c.rs"))),
+            Some(Dock::Side)
+        );
+    }
+
+    #[test]
+    fn a_tab_dropped_from_one_window_on_another_keeps_the_dock_it_goes_back_to() {
+        let mut state = with_tabs();
+        actions::move_file(&mut state, agent(), Path::new("b.rs"), Dock::Bottom, None);
+        let first = popped(&mut state, "a.rs");
+        let second = popped(&mut state, "b.rs");
+
+        actions::drop_file(
+            &mut state,
+            agent(),
+            Path::new("b.rs"),
+            dropped(Dock::Window(first), None, None),
+        );
+
+        let open: Vec<PopoutId> = state.ui.popouts.keys().copied().collect();
+        assert_eq!(open, [first], "the window left empty closes");
+        assert_ne!(first, second);
+        assert_eq!(files_in(&state, Dock::Window(first)), ["a.rs", "b.rs"]);
+        let popout = state.ui.popouts.get(&first);
+        assert_eq!(
+            popout.map(|popout| popout.back_of(agent(), &file("b.rs"))),
+            Some(Dock::Bottom)
+        );
+    }
+
+    #[test]
+    fn the_tab_of_an_agent_new_to_a_window_opens_its_group_where_it_was_dropped() {
+        let (mut state, id) = shared_window();
+        let third = AgentId::new(3);
+        state
+            .agents
+            .insert(third, AgentEntry::new(summary(3, AgentStatus::Idle)));
+        actions::open_file(&mut state, third, PathBuf::from("x.md"), None);
+        let mut last = state.clone();
+
+        actions::drop_file(
+            &mut state,
+            third,
+            Path::new("x.md"),
+            dropped(Dock::Window(id), None, Some(second())),
+        );
+        actions::drop_file(
+            &mut last,
+            third,
+            Path::new("x.md"),
+            dropped(Dock::Window(id), None, None),
+        );
+
+        let agents = |state: &AppState| {
+            state
+                .ui
+                .popouts
+                .get(&id)
+                .map(|popout| popout.agents.clone())
+        };
+        assert_eq!(agents(&state), Some(vec![agent(), third, second()]));
+        assert_eq!(agents(&last), Some(vec![agent(), second(), third]));
+        assert_eq!(shown_agent(&state, id), Some(third));
+    }
+
+    #[test]
+    fn another_agents_tab_dropped_on_the_main_window_goes_back_to_its_dock_and_shows_there() {
+        let (mut state, id) = shared_window();
+        state.ui.selected = Some(agent());
+
+        actions::drop_file(
+            &mut state,
+            agent(),
+            Path::new("a.rs"),
+            dropped(Dock::Side, Some("c.rs"), None),
+        );
+        actions::drop_file(
+            &mut state,
+            second(),
+            Path::new("plan.md"),
+            dropped(Dock::Bottom, None, None),
+        );
+
+        assert_eq!(
+            files_in(&state, Dock::Side),
+            ["b.rs", "a.rs", "c.rs", "d.rs"]
+        );
+        let back: Vec<PathBuf> = file_tabs_in(&state, second(), Dock::Side);
+        assert_eq!(
+            back,
+            [PathBuf::from("plan.md")],
+            "back to its own side dock"
+        );
+        assert_eq!(
+            state.ui.selected,
+            Some(second()),
+            "the main window shows it"
+        );
+        let popout = state.ui.popouts.get(&id);
+        assert_eq!(
+            popout.map(|popout| popout.agents.clone()),
+            Some(vec![second()])
+        );
+        assert_eq!(
+            file_tabs_in(&state, second(), Dock::Window(id)),
+            [PathBuf::from("notes.md")]
+        );
+    }
+
+    #[test]
+    fn a_tab_dropped_outside_every_window_opens_a_window_there() {
+        let mut state = with_tabs();
+        let spot = WindowSpot { x: -1200, y: 300 };
+
+        actions::drop_file(
+            &mut state,
+            agent(),
+            Path::new("b.rs"),
+            TabDrop::NewWindow(Some(spot)),
+        );
+
+        let popouts: Vec<&Popout> = state.ui.popouts.values().collect();
+        assert_eq!(popouts.len(), 1);
+        assert_eq!(
+            popouts.first().and_then(|popout| popout.opens_at),
+            Some(spot)
+        );
+        let id = state.ui.popouts.keys().next().copied();
+        assert_eq!(
+            id.map(|id| files_in(&state, Dock::Window(id))),
+            Some(vec!["b.rs".to_owned()])
+        );
     }
 
     #[test]

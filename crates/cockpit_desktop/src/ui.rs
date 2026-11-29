@@ -54,6 +54,7 @@ mod sidebar;
 mod splitter;
 mod subagent_menu;
 mod tab_drag;
+mod tab_drag_relay;
 mod tab_menu;
 mod terminal_menu;
 mod terminal_pane;

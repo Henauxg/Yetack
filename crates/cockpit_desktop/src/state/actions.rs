@@ -31,7 +31,7 @@ use super::requests::{Outgoing, Purpose, Shift, history_request};
 use super::transcript::HistoryState;
 use super::ui_state::{
     Block, Dialog, FileView, NewAgentForm, NewAgentTab, PaletteOrigin, Popout, Popover, Reopening,
-    TitleEdit, TitlePlace, Travel, ViewMode, is_markdown,
+    TitleEdit, TitlePlace, Travel, ViewMode, WindowSpot, is_markdown,
 };
 use super::utf16_offset::Utf16Offset;
 use super::{
@@ -2119,6 +2119,7 @@ pub fn move_file_to_window(
         agents: Vec::new(),
         shown: agent,
         back_to: BTreeMap::new(),
+        opens_at: None,
     });
     if !popout.agents.contains(&agent) {
         popout.agents.push(agent);
@@ -2132,6 +2133,82 @@ pub fn move_file_to_window(
         None => state.ui.pressed_dock.remove(&agent),
     };
     Some(id)
+}
+
+/// Where a dragged file tab lands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabDrop {
+    /// In `dock`, before the tab `before`, or last. In a pop-out window that has no group for the
+    /// agent yet, its group goes before the group of `group_before`, or last.
+    Dock {
+        dock: Dock,
+        before: Option<TabKey>,
+        group_before: Option<AgentId>,
+    },
+    /// Back in the main window's dock it came from, as "Move to the main window" puts it, and the
+    /// main window shows its agent.
+    Home,
+    /// In a new window at `spot`, or where the system puts it: the tab was dropped outside every
+    /// window.
+    NewWindow(Option<WindowSpot>),
+}
+
+/// Puts the dragged file tab `path` where `drop` says, in any window.
+pub fn drop_file(state: &mut AppState, agent: AgentId, path: &Path, drop: TabDrop) {
+    let tab = TabKey::File(path.to_owned());
+    let from = docks::dock_of_file(state, agent, path);
+    match drop {
+        TabDrop::Dock {
+            dock: Dock::Window(id),
+            before,
+            group_before,
+        } => {
+            let Some(joined) = state
+                .ui
+                .popouts
+                .get(&id)
+                .map(|popout| popout.agents.contains(&agent))
+            else {
+                return;
+            };
+            if from != Dock::Window(id)
+                && move_file_to_window(state, agent, path, Some(id)).is_none()
+            {
+                return;
+            }
+            docks::move_tab(state, agent, &tab, Dock::Window(id), before.as_ref());
+            if !joined && let Some(popout) = state.ui.popouts.get_mut(&id) {
+                popout.agents.retain(|kept| *kept != agent);
+                let at = group_before
+                    .and_then(|next| popout.agents.iter().position(|kept| *kept == next))
+                    .unwrap_or(popout.agents.len());
+                popout.agents.insert(at, agent);
+            }
+        }
+        TabDrop::Dock { dock, before, .. } if state.ui.selected == Some(agent) => {
+            if let Dock::Window(left) = from
+                && let Some(popout) = state.ui.popouts.get_mut(&left)
+            {
+                popout.back_to.remove(&(agent, tab));
+            }
+            move_file(state, agent, path, dock, before.as_ref());
+        }
+        // The main window's docks are the shown agent's: another agent's tab goes back to its
+        // own, and the main window shows that agent.
+        TabDrop::Home | TabDrop::Dock { .. } => {
+            move_file_to_main(state, agent, path);
+            if state.ui.selected != Some(agent) {
+                select_agent(state, agent);
+            }
+        }
+        TabDrop::NewWindow(spot) => {
+            if let Some(id) = move_file_to_window(state, agent, path, None)
+                && let Some(popout) = state.ui.popouts.get_mut(&id)
+            {
+                popout.opens_at = spot;
+            }
+        }
+    }
 }
 
 /// Moves the file tab `path` from its pop-out window back to the main window's dock it came from.

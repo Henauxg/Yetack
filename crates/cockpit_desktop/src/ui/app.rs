@@ -40,6 +40,7 @@ use crate::ui::splitter::{
 };
 use crate::ui::subagent_menu::BlockSubagentMenu;
 use crate::ui::tab_drag::use_tab_drag;
+use crate::ui::tab_drag_relay::TabDragRelay;
 use crate::ui::tab_menu::TabMenu;
 use crate::ui::terminal_menu::TerminalMenu;
 use crate::ui::terminal_pane::{TerminalPane, use_terminal_script};
@@ -66,10 +67,11 @@ pub fn App() -> Element {
     use_call_detail(cockpit);
     use_kept_folds();
     use_kept_zooms(cockpit);
+    use_context_provider(TabDragRelay::default);
     use_popout_windows(cockpit);
     use_splitter(cockpit);
     use_reorder(cockpit);
-    use_tab_drag(cockpit);
+    use_tab_drag(cockpit, None);
     use_held_release(cockpit);
     use_page_copies(cockpit);
     use_undrawn_rows();

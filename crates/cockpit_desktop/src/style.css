@@ -8428,14 +8428,121 @@ html.splitting * {
   animation: lift var(--motion-in) var(--ease-out);
 }
 
-/* Where a dragged tab lands, between two tabs. */
-.tab-drop-line {
+/* Where a dragged tab lands opens: the tab after it moves aside, or the row grows after its last
+   tab. The drag script sets the widths, and draws the slot in the space. */
+@property --slot-before {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --slot-after {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+[data-slot] {
+  margin-left: var(--slot-before);
+  margin-right: var(--slot-after);
+  transition: --slot-before var(--motion-in) var(--ease-out), --slot-after var(--motion-in) var(--ease-out);
+}
+
+.tab-slot {
+  position: fixed;
+  z-index: 48;
+  box-sizing: border-box;
+  border: 1.5px dashed color-mix(in srgb, var(--teal) 65%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--teal) 8%, transparent);
+  pointer-events: none;
+}
+
+/* In a window without the dragged tab's agent: a new group, its chip and the slot. */
+.tab-slot-group {
+  position: fixed;
+  z-index: 48;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.tab-slot-group .tab-slot {
+  position: static;
+  flex: none;
+  align-self: stretch;
+  margin: 3px 0;
+}
+
+.agent-chip.arriving {
+  border-style: dashed;
+  opacity: 0.75;
+}
+
+/* Beside a tab dragged into a window that has no group of its agent: the agent. */
+.agent-chip.tab-ghost-tag {
+  position: fixed;
+  z-index: 51;
+  margin: 0;
+  box-shadow: var(--shadow);
+  pointer-events: none;
+}
+
+/* What a release does, under the dragged tab. */
+.tab-drag-hint {
+  position: fixed;
+  z-index: 51;
+  max-width: 420px;
+  padding: 5px 10px;
+  border: 1px solid var(--line-control);
+  border-radius: 6px;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: 12.5px;
+  pointer-events: none;
+  animation: fade-in var(--motion-in) var(--ease-out);
+}
+
+/* The window's edge the tab left by, where a release opens a window of its own. */
+.tab-drag-edge {
   position: fixed;
   z-index: 49;
-  width: 2px;
-  border-radius: 1px;
   background: var(--teal);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--teal) 60%, transparent);
   pointer-events: none;
+  animation: fade-in var(--motion-in) var(--ease-out);
+}
+
+.tab-drag-edge.left,
+.tab-drag-edge.right {
+  top: 0;
+  bottom: 0;
+  width: 3px;
+}
+
+.tab-drag-edge.top,
+.tab-drag-edge.bottom {
+  left: 0;
+  right: 0;
+  height: 3px;
+}
+
+.tab-drag-edge.left {
+  left: 0;
+}
+
+.tab-drag-edge.right {
+  right: 0;
+}
+
+.tab-drag-edge.top {
+  top: 0;
+}
+
+.tab-drag-edge.bottom {
+  bottom: 0;
 }
 
 /* A terminal's tab: a teal prompt before its title, and its exit once the shell ended. */
@@ -14297,16 +14404,13 @@ html.splitting .sidebar {
   min-width: 0;
   display: flex;
   align-items: flex-end;
+  gap: 14px;
 }
 
 .tab-group {
   flex: none;
   display: flex;
   align-items: flex-end;
-}
-
-.tab-group + .tab-group {
-  margin-left: 14px;
 }
 
 .tab-group > .tab-list {

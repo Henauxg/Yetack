@@ -67,9 +67,9 @@ webbrowser = "1.2.6"
 gtk = "0.18.2"
 webkit2gtk = "2.0.1"
 
-# Waits for the app that started an updated one to end.
+# Waits for the app that started an updated one to end, and finds the window under the pointer.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
 default = ["voice"]

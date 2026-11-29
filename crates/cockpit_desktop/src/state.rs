@@ -84,7 +84,7 @@ pub use ui_state::{
     ImageView, MachineEdit, MachineMenu, MachinesView, McpTab, McpView, MenuSide, NewAgentForm,
     NewAgentTab, NoteKind, OpenFileView, PaletteOrigin, Popover, RefusedChord, RevealPlace,
     SettingsTab, SettingsView, TabMenuOrigin, TerminalFolderForm, TitleEdit, TitlePlace,
-    ToolFilter, Travel, ViewMode, WorkingFolderForm, is_markdown,
+    ToolFilter, Travel, ViewMode, WindowSpot, WorkingFolderForm, is_markdown,
 };
 pub use utf16_offset::Utf16Offset;
 

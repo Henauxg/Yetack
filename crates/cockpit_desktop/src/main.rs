@@ -50,6 +50,7 @@ mod webview_settings;
 use std::process::ExitCode;
 
 use dioxus::LaunchBuilder;
+use dioxus::desktop::tao::dpi::PhysicalPosition;
 use dioxus::desktop::tao::event::Event;
 use dioxus::desktop::tao::window::Icon;
 use dioxus::desktop::{LogicalSize, WindowBuilder};
@@ -61,7 +62,7 @@ use crate::in_app_host::InAppHost;
 use crate::machine::MachineId;
 use crate::prefs::Prefs;
 use crate::reach::Places;
-use crate::state::{AppState, MachineState};
+use crate::state::{AppState, MachineState, WindowSpot};
 
 const STYLESHEET: &str = include_str!("style.css");
 
@@ -74,6 +75,9 @@ pub(crate) const ICON_PNG: &[u8] = include_bytes!("../assets/yetack-256.png");
 
 /// The theme's background, so the window does not flash white before the page draws.
 const BACKGROUND: (u8, u8, u8, u8) = (24, 24, 24, 255);
+
+/// A popped-out window's size when it opens.
+pub(crate) const POPOUT_SIZE: LogicalSize<f64> = LogicalSize::new(900.0, 800.0);
 
 fn main() -> anyhow::Result<ExitCode> {
     #[cfg(unix)]
@@ -182,12 +186,15 @@ fn page_head() -> String {
     format!("<style>{}{STYLESHEET}</style>", fonts::font_faces())
 }
 
-/// A popped-out window, with the main window's look.
-pub(crate) fn popout_config(title: &str) -> dioxus::desktop::Config {
-    let window = WindowBuilder::new()
+/// A popped-out window, with the main window's look, at `spot` or where the system puts it.
+pub(crate) fn popout_config(title: &str, spot: Option<WindowSpot>) -> dioxus::desktop::Config {
+    let mut window = WindowBuilder::new()
         .with_title(title)
-        .with_inner_size(LogicalSize::new(900.0, 800.0))
+        .with_inner_size(POPOUT_SIZE)
         .with_min_inner_size(LogicalSize::new(360.0, 240.0));
+    if let Some(spot) = spot {
+        window = window.with_position(PhysicalPosition::new(spot.x, spot.y));
+    }
     let mut config = dioxus::desktop::Config::new()
         .with_window(window)
         .with_menu(None)
