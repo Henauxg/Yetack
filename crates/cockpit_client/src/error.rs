@@ -5,6 +5,9 @@ use std::path::PathBuf;
 
 use cockpit_protocol::{BuildCommit, ErrorBody, FrameError, PROTOCOL_VERSION, ReleaseVersion};
 
+#[cfg(feature = "russh")]
+use crate::in_process_ssh::InProcessSshError;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
     #[error("cannot connect to the daemon's socket {}", path.display())]
@@ -23,6 +26,10 @@ pub enum ConnectError {
     /// "Permission denied (publickey)".
     #[error("ssh failed: {stderr}")]
     Ssh { stderr: String },
+    /// The SSH client in this process failed before the bridge ran.
+    #[cfg(feature = "russh")]
+    #[error(transparent)]
+    InProcessSsh(#[from] InProcessSshError),
     #[error("the daemon refused the connection: {reason}")]
     Refused {
         reason: String,
@@ -69,6 +76,8 @@ impl ConnectError {
             | Self::Unexpected
             | Self::Timeout
             | Self::Frame(_) => None,
+            #[cfg(feature = "russh")]
+            Self::InProcessSsh(_) => None,
         }
     }
 }

@@ -12,9 +12,11 @@ use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::error::{CloseError, ConnectError, RequestError};
+#[cfg(feature = "russh")]
+use crate::in_process_ssh;
 use crate::lossy_channel::{LossyReceiver, LossySender, Received, Sent};
 use crate::requester::{Command, Requester};
-use crate::transport::{SshProcess, Transport};
+use crate::transport::{SshGuard, Transport};
 use crate::{lossy_channel, transport};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -87,7 +89,12 @@ impl Connection {
                 remote_command,
             } => {
                 let ssh = transport::spawn_ssh(host, remote_command)?;
-                establish(ssh.stdout, ssh.stdin, Some(ssh.process), last_seq).await
+                establish(ssh.stdout, ssh.stdin, Some(ssh.guard), last_seq).await
+            }
+            #[cfg(feature = "russh")]
+            Transport::InProcessSsh(target) => {
+                let ssh = in_process_ssh::connect(target).await?;
+                establish(ssh.stdout, ssh.stdin, Some(ssh.guard), last_seq).await
             }
             Transport::InApp(link) => {
                 let (read, write) = tokio::io::split(transport::connect_in_app(link)?);
@@ -149,7 +156,7 @@ pub(crate) async fn next_terminal(
 async fn establish<R, W>(
     read: R,
     write: W,
-    ssh: Option<SshProcess>,
+    ssh: Option<SshGuard>,
     last_seq: Option<Seq>,
 ) -> Result<(Connection, Welcome), ConnectError>
 where
@@ -241,7 +248,7 @@ where
 }
 
 /// When ssh ended the connection, what it wrote to stderr says why.
-async fn explain_with_ssh(error: ConnectError, ssh: Option<SshProcess>) -> ConnectError {
+async fn explain_with_ssh(error: ConnectError, ssh: Option<SshGuard>) -> ConnectError {
     let Some(ssh) = ssh else {
         return error;
     };
@@ -268,7 +275,7 @@ async fn run<R, W>(
     writer: FrameWriter<W>,
     mut commands: mpsc::UnboundedReceiver<Command>,
     ends: Ends,
-    ssh: Option<SshProcess>,
+    ssh: Option<SshGuard>,
 ) where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,

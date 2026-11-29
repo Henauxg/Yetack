@@ -42,10 +42,12 @@ check: test clippy shellcheck
 # Runs the workspace's tests.
 test:
     cargo test -q --workspace
+    cargo test -q -p cockpit_client --features russh
 
 # Runs clippy as CI does.
 clippy:
     cargo clippy -q --workspace --all-targets -- -D warnings
+    cargo clippy -q -p cockpit_client --features russh --all-targets -- -D warnings
 
 # Checks the shell scripts in contrib/.
 [unix]

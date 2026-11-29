@@ -13,6 +13,8 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::error::ConnectError;
+#[cfg(feature = "russh")]
+use crate::in_process_ssh::{InProcessConnection, SshTarget};
 
 /// The `yetack` subcommand that copies bytes between its stdin and stdout and the
 /// daemon's socket.
@@ -43,6 +45,10 @@ pub enum Transport {
         host: String,
         remote_command: String,
     },
+    /// Speaks SSH in this process, without the `ssh` program, and runs `<remote_command> bridge`
+    /// as `Ssh` does.
+    #[cfg(feature = "russh")]
+    InProcessSsh(SshTarget),
     /// The daemon runs in this process. Each connection is an in-memory stream that carries the
     /// same frames as a socket.
     InApp(InAppLink),
@@ -73,21 +79,45 @@ impl PartialEq for InAppLink {
 
 impl Eq for InAppLink {}
 
-pub(crate) struct SshLink {
-    pub(crate) stdin: ChildStdin,
-    pub(crate) stdout: ChildStdout,
-    pub(crate) process: SshProcess,
+/// The bridge's stdin and stdout on the host, and what keeps them open.
+pub(crate) struct SshLink<R, W> {
+    pub(crate) stdout: R,
+    pub(crate) stdin: W,
+    pub(crate) guard: SshGuard,
 }
 
-/// The ssh child process. Dropping it kills ssh.
-pub(crate) struct SshProcess {
-    _child: Child,
+/// The ssh child process, or the SSH connection in this process. Dropping it ends either.
+pub(crate) struct SshGuard {
+    _owner: SshOwner,
     stderr_tail: oneshot::Receiver<String>,
 }
 
-impl SshProcess {
-    /// The end of what ssh wrote to stderr, once ssh closed it. `None` when ssh wrote nothing or
-    /// still runs.
+enum SshOwner {
+    Program {
+        _child: Child,
+    },
+    #[cfg(feature = "russh")]
+    InProcess {
+        _connection: InProcessConnection,
+    },
+}
+
+impl SshGuard {
+    #[cfg(feature = "russh")]
+    pub(crate) fn in_process(
+        connection: InProcessConnection,
+        stderr_tail: oneshot::Receiver<String>,
+    ) -> Self {
+        Self {
+            _owner: SshOwner::InProcess {
+                _connection: connection,
+            },
+            stderr_tail,
+        }
+    }
+
+    /// The end of what ssh, or the bridge on the host, wrote to stderr, once it closed it. `None`
+    /// when nothing was written or the link still runs.
     pub(crate) async fn stderr_tail(self) -> Option<String> {
         let tail = tokio::time::timeout(STDERR_WAIT, self.stderr_tail)
             .await
@@ -139,7 +169,10 @@ fn check_host(host: &str) -> Result<(), ConnectError> {
 }
 
 /// Starts ssh. Its stdin and stdout carry the protocol.
-pub(crate) fn spawn_ssh(host: &str, remote_command: &str) -> Result<SshLink, ConnectError> {
+pub(crate) fn spawn_ssh(
+    host: &str,
+    remote_command: &str,
+) -> Result<SshLink<ChildStdout, ChildStdin>, ConnectError> {
     check_host(host)?;
     let mut child = ssh_command(host, remote_command)
         .spawn()
@@ -154,10 +187,10 @@ pub(crate) fn spawn_ssh(host: &str, remote_command: &str) -> Result<SshLink, Con
     let (tail_sender, stderr_tail) = oneshot::channel();
     tokio::spawn(collect_stderr(stderr, tail_sender));
     Ok(SshLink {
-        stdin,
         stdout,
-        process: SshProcess {
-            _child: child,
+        stdin,
+        guard: SshGuard {
+            _owner: SshOwner::Program { _child: child },
             stderr_tail,
         },
     })
@@ -191,10 +224,14 @@ pub fn ssh_inline_command(
 
 fn ssh_command(host: &str, remote_command: &str) -> Command {
     let mut command = ssh_to(host);
+    command.args(bridge_words(remote_command));
     command
-        .arg(shell_quoted(remote_command))
-        .arg(BRIDGE_SUBCOMMAND);
-    command
+}
+
+/// The command that runs the bridge on the host, as words that ssh joins with spaces for the
+/// host's shell.
+pub(crate) fn bridge_words(remote_command: &str) -> [String; 2] {
+    [shell_quoted(remote_command), BRIDGE_SUBCOMMAND.to_owned()]
 }
 
 /// The options, which win over the user's ssh config:
@@ -254,7 +291,7 @@ fn shell_quoted(word: &str) -> String {
 async fn collect_stderr(mut stderr: ChildStderr, tail_sender: oneshot::Sender<String>) {
     use tokio::io::AsyncReadExt;
 
-    let mut tail = Vec::new();
+    let mut tail = StderrTail::default();
     let mut chunk = [0; 1024];
     loop {
         let read = match stderr.read(&mut chunk).await {
@@ -264,13 +301,29 @@ async fn collect_stderr(mut stderr: ChildStderr, tail_sender: oneshot::Sender<St
         let Some(bytes) = chunk.get(..read) else {
             break;
         };
-        tracing::warn!("ssh: {}", String::from_utf8_lossy(bytes).trim_end());
-        tail.extend_from_slice(bytes);
-        let excess = tail.len().saturating_sub(STDERR_TAIL_BYTES);
-        tail.drain(..excess);
+        tail.push(bytes);
     }
     // The connection may not wait for it.
-    let _ = tail_sender.send(String::from_utf8_lossy(&tail).trim().to_owned());
+    let _ = tail_sender.send(tail.into_text());
+}
+
+/// Logs what ssh writes to stderr, and keeps the end of it.
+#[derive(Default)]
+pub(crate) struct StderrTail {
+    bytes: Vec<u8>,
+}
+
+impl StderrTail {
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
+        tracing::warn!("ssh: {}", String::from_utf8_lossy(bytes).trim_end());
+        self.bytes.extend_from_slice(bytes);
+        let excess = self.bytes.len().saturating_sub(STDERR_TAIL_BYTES);
+        self.bytes.drain(..excess);
+    }
+
+    pub(crate) fn into_text(self) -> String {
+        String::from_utf8_lossy(&self.bytes).trim().to_owned()
+    }
 }
 
 #[cfg(test)]

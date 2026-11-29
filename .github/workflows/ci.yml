@@ -38,7 +38,25 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # The app without dictation, which builds without its C++.
       - run: cargo clippy -p cockpit_desktop --no-default-features --all-targets -- -D warnings
+      # The SSH client in the process, which no build turns on yet.
+      - run: cargo clippy -p cockpit_client --features russh --all-targets -- -D warnings
       - run: cargo test --workspace
+      - run: cargo test -p cockpit_client --features russh
+      - name: Install sshd if the runner lacks it
+        run: |
+          if [ ! -x /usr/sbin/sshd ]; then
+            sudo apt-get update
+            sudo apt-get install -y openssh-server
+          fi
+          if [ ! -x /usr/sbin/sshd ] || ! command -v ssh-keygen; then
+            echo "::error::sshd or ssh-keygen is missing: the SSH client is not tested against sshd"
+            exit 1
+          fi
+      # A minute: one test waits for a dead link to end.
+      - name: Test the SSH client against sshd
+        run: |
+          cargo build -p yetack
+          YETACK_BINARY="$PWD/target/debug/yetack" cargo test -p cockpit_client --features russh --test russh_sshd -- --ignored
 
   windows:
     runs-on: windows-latest
