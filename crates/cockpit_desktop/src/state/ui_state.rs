@@ -16,7 +16,7 @@ use super::accounts::{AccountsView, AddAccountForm};
 use super::agent_map::MapView;
 use super::app_state::{self, Loadable};
 use super::blocks_view::ChatRoom;
-use super::docks::{AgentLayout, Dock};
+use super::docks::{AgentLayout, Dock, MAIN_DOCKS, PopoutId, TabKey};
 use super::find::FindFocus;
 use super::mcp_reconnect::Reconnects;
 use super::mcp_sign_in::SignIns;
@@ -566,6 +566,37 @@ pub struct FileView {
     pub mode_settled: bool,
 }
 
+/// A window popped out of the main window: a dock of tabs from any agents. Switching agents in the
+/// main window leaves it as it is. Each agent's tabs there have the agent's own file view, by
+/// agent and `Dock::Window`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Popout {
+    /// The agents whose tabs it holds, in the order their groups show.
+    pub agents: Vec<AgentId>,
+    /// The agent whose tab shows.
+    pub shown: AgentId,
+    /// The main window's dock each tab goes back to.
+    pub back_to: BTreeMap<(AgentId, TabKey), Dock>,
+}
+
+impl Popout {
+    /// The dock the agent's `tab` goes back to: the one it left, else the side dock.
+    pub fn back_of(&self, agent: AgentId, tab: &TabKey) -> Dock {
+        self.back_to
+            .get(&(agent, tab.clone()))
+            .copied()
+            .unwrap_or(Dock::Side)
+    }
+}
+
+/// A request to bring a pop-out window to the front. Its count makes a second request for the same
+/// window a change too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowRaise {
+    pub window: PopoutId,
+    pub serial: u32,
+}
+
 /// A place the file view showed: the file, the line a link marked, the mode once settled, and
 /// the commit whose change showed in place of the mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -776,6 +807,8 @@ pub struct UiState {
     pub terminal_docks: BTreeSet<(AgentId, Dock)>,
     /// The terminal each agent's side dock shows over its files.
     pub side_terminal: BTreeMap<AgentId, TerminalId>,
+    /// The terminal each pop-out window shows over its files.
+    pub window_terminal: BTreeMap<PopoutId, TerminalId>,
     /// The agents whose terminals the shortcut showed before they were listed: once listed, the
     /// side dock shows one of its own over its files.
     pub side_terminal_wanted: BTreeSet<AgentId>,
@@ -826,6 +859,12 @@ pub struct UiState {
     pub closed_files: BTreeMap<AgentId, BTreeSet<PathBuf>>,
     /// Each agent's docks: where its terminals sit, and the order and the pins of the tabs.
     pub layouts: BTreeMap<AgentId, AgentLayout>,
+    /// The windows popped out of the main window, each a dock of tabs from any agents.
+    pub popouts: BTreeMap<PopoutId, Popout>,
+    /// The last pop-out id given out.
+    pub popout_serial: u32,
+    /// The last request to bring a pop-out window to the front.
+    pub raise: Option<WindowRaise>,
     pub mcp: McpView,
     /// The MCP reconnects running, and the outcomes their servers' pages show.
     pub mcp_reconnects: Reconnects,
@@ -871,6 +910,7 @@ impl Default for UiState {
             selected: None,
             terminal_docks: BTreeSet::new(),
             side_terminal: BTreeMap::new(),
+            window_terminal: BTreeMap::new(),
             side_terminal_wanted: BTreeSet::new(),
             terminal_menu: None,
             terminal_screens: Vec::new(),
@@ -894,6 +934,9 @@ impl Default for UiState {
             bottom_picks_file: BTreeSet::new(),
             closed_files: BTreeMap::new(),
             layouts: BTreeMap::new(),
+            popouts: BTreeMap::new(),
+            popout_serial: 0,
+            raise: None,
             mcp: McpView::default(),
             mcp_reconnects: Reconnects::new(),
             mcp_sign_ins: SignIns::new(),
@@ -1031,11 +1074,56 @@ impl UiState {
 
     /// The files `agent`'s views show, one per dock that shows files.
     pub fn shown_files(&self, agent: AgentId) -> Vec<PathBuf> {
-        Dock::VARIANTS
-            .iter()
-            .filter_map(|&dock| self.file_view_in(agent, dock))
+        self.docks_of(agent)
+            .into_iter()
+            .filter_map(|dock| self.file_view_in(agent, dock))
             .map(|view| view.path.clone())
             .collect()
+    }
+
+    /// The files `agent`'s pop-out windows show.
+    pub fn window_files(&self, agent: AgentId) -> Vec<PathBuf> {
+        self.docks_of(agent)
+            .into_iter()
+            .filter(|dock| matches!(dock, Dock::Window(_)))
+            .filter_map(|dock| self.file_view_in(agent, dock))
+            .map(|view| view.path.clone())
+            .collect()
+    }
+
+    /// The agents that have tabs in a pop-out window, each once.
+    pub fn popout_agents(&self) -> BTreeSet<AgentId> {
+        self.popouts
+            .values()
+            .flat_map(|popout| popout.agents.iter().copied())
+            .collect()
+    }
+
+    /// The files the agent's docks other than `dock` show.
+    pub fn shown_elsewhere(&self, agent: AgentId, dock: Dock) -> Vec<PathBuf> {
+        self.docks_of(agent)
+            .into_iter()
+            .filter(|&other| other != dock)
+            .filter_map(|other| self.file_view_in(agent, other))
+            .map(|view| view.path.clone())
+            .collect()
+    }
+
+    /// Asks the pop-out window `window` to come to the front, as when it shows a file opened from
+    /// the main window.
+    pub fn raise_window(&mut self, window: PopoutId) {
+        let serial = self.raise.map_or(0, |raise| raise.serial.wrapping_add(1));
+        self.raise = Some(WindowRaise { window, serial });
+    }
+
+    /// The agent's docks: the main window's two, then its pop-out windows.
+    pub fn docks_of(&self, agent: AgentId) -> Vec<Dock> {
+        let windows = self
+            .popouts
+            .iter()
+            .filter(|(_, popout)| popout.agents.contains(&agent))
+            .map(|(&id, _)| Dock::Window(id));
+        MAIN_DOCKS.into_iter().chain(windows).collect()
     }
 
     pub fn toggle_finished_tasks(&mut self, agent: AgentId) {
@@ -1193,6 +1281,19 @@ impl UiState {
     pub fn popover_closes_on_click(&self) -> bool {
         self.popover
             .is_some_and(|popover| popover != Popover::Palette(PaletteOrigin::Typed))
+    }
+
+    /// The pop-out window that draws the open popover, or `None` for the main window: a tab menu
+    /// and a file's history draw in the window of the dock they act on.
+    pub fn popover_window(&self) -> Option<PopoutId> {
+        let agent = match self.popover? {
+            Popover::TabMenu { agent, .. } | Popover::FileHistory { agent, .. } => agent,
+            _ => return None,
+        };
+        match self.active_files_dock(agent) {
+            Dock::Window(id) => Some(id),
+            Dock::Side | Dock::Bottom => None,
+        }
     }
 
     /// Closes the open popover. A tab menu opened from the list of open files goes back to the

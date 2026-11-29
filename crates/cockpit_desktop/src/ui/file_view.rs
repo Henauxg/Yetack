@@ -36,6 +36,7 @@ use crate::ui::file_lookup::{IgnoredChoices, NotFoundCard};
 use crate::ui::find::FileFindBox;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::markdown::MarkdownView;
+use crate::ui::popout::AwayChip;
 use crate::ui::presence::use_agent_presence;
 use crate::ui::splitter::FILE_VIEW_ID;
 use crate::ui::terminal_pane::{
@@ -49,6 +50,7 @@ fn shown_tab_id(dock: Dock) -> &'static str {
     match dock {
         Dock::Side => "file-tab-shown-side",
         Dock::Bottom => "file-tab-shown-bottom",
+        Dock::Window(_) => "file-tab-shown-window",
     }
 }
 
@@ -136,6 +138,7 @@ pub fn FileViewPanel() -> Element {
             onkeydown: move |event| close_by_key(cockpit, agent, shown.clone(), &event),
             div { class: "file-tabs",
                 DockTabRow { agent, dock: Dock::Side }
+                AwayChip { agent, dock: Dock::Side }
                 NewTerminal { agent, dock: Dock::Side }
                 if has_files {
                     FileListButton { agent, count: tab_count, open: list_open, covered: list_menu }
@@ -214,6 +217,20 @@ pub fn DockTabRow(agent: AgentId, dock: Dock) -> Element {
                 .filter(|_| terminals::bottom_shows_file(&state, agent));
             (file, terminals::bottom_terminal(&state, agent))
         }
+        // A window shows one tab, of the agent it shows.
+        Dock::Window(id) => {
+            let shown = state
+                .ui
+                .popouts
+                .get(&id)
+                .is_some_and(|popout| popout.shown == agent);
+            let terminal = state.ui.window_terminal.get(&id).copied().filter(|_| shown);
+            let file = state
+                .ui
+                .file_view_in(agent, dock)
+                .filter(|_| shown && terminal.is_none());
+            (file, terminal)
+        }
     };
     let shown_file = shown_file.map(|view| view.path.clone());
     let folder = entry.summary.folder.clone();
@@ -243,7 +260,7 @@ pub fn DockTabRow(agent: AgentId, dock: Dock) -> Element {
     drop(state);
     let label = match dock {
         Dock::Side => "Files changed by this agent, and terminals",
-        Dock::Bottom => "Terminals and files",
+        Dock::Bottom | Dock::Window(_) => "Terminals and files",
     };
     rsx! {
         div {

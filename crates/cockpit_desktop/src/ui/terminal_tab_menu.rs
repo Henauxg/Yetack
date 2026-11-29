@@ -31,7 +31,7 @@ pub fn TerminalTabMenu() -> Element {
         .iter()
         .enumerate()
         .map(|(index, item)| FlatRow {
-            label: item.label(),
+            label: item.label().into(),
             key: item.key(),
             enabled: true,
             title: item.title().to_owned(),

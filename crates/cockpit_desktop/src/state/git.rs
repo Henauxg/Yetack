@@ -11,11 +11,10 @@ use cockpit_protocol::{
     GitCommitFile, GitFile, GitFileParams, GitIgnore, GitShowParams, GitStatus, LogEntry, Request,
     ResponseBody, Upstream,
 };
-use strum::{IntoStaticStr, VariantArray};
+use strum::IntoStaticStr;
 use url::Url;
 
 use super::app_state::{AgentEntry, AppState, FileRead, Loadable};
-use super::docks::Dock;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::{Popover, ShownCommit, ViewMode, is_markdown};
 use crate::machine::MachineId;
@@ -168,9 +167,11 @@ pub fn requests(state: &mut AppState, agent: AgentId) -> Vec<Outgoing> {
         state.ui.popover,
         Some(Popover::FileHistory { agent: shown, .. }) if shown == agent
     );
-    let views: Vec<ShownView> = Dock::VARIANTS
-        .iter()
-        .filter_map(|&dock| {
+    let views: Vec<ShownView> = state
+        .ui
+        .docks_of(agent)
+        .into_iter()
+        .filter_map(|dock| {
             let view = state.ui.file_view_in(agent, dock)?;
             Some(ShownView {
                 path: view.path.clone(),

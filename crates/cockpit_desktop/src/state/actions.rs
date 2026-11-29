@@ -2,7 +2,7 @@
 //! returned requests, then the ones `needed_requests` adds.
 
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
@@ -23,14 +23,14 @@ use super::app_state::{
     self, AgentEntry, AppState, FileRead, FoundAmong, IgnoredSearchRun, Loadable, MachineState,
 };
 use super::apply::forget_agent;
-use super::docks::{Dock, TabKey};
+use super::docks::{Dock, PopoutId, TabKey};
 use super::drafts::{Drafts, NewAgentDraft, Palette, QuestionDraft, SlashWord, SwitcherDraft};
 use super::projects::ProjectKey;
 use super::reload::{self, Reload};
 use super::requests::{Outgoing, Purpose, Shift, history_request};
 use super::transcript::HistoryState;
 use super::ui_state::{
-    Block, Dialog, FileView, NewAgentForm, NewAgentTab, PaletteOrigin, Popover, Reopening,
+    Block, Dialog, FileView, NewAgentForm, NewAgentTab, PaletteOrigin, Popout, Popover, Reopening,
     TitleEdit, TitlePlace, Travel, ViewMode, is_markdown,
 };
 use super::utf16_offset::Utf16Offset;
@@ -1578,12 +1578,19 @@ pub fn travel_files(state: &mut AppState, agent: AgentId, travel: Travel) {
     let covered = match dock {
         Dock::Side => terminals::side_terminal(state, agent).is_some(),
         Dock::Bottom => !terminals::bottom_shows_file(state, agent),
+        Dock::Window(id) => state.ui.window_terminal.contains_key(&id),
     };
     if travel == Travel::Back && covered {
         uncover_file(state, agent, dock);
         return;
     }
-    let elsewhere = docks::file_tabs_in(state, agent, dock.other());
+    let elsewhere: Vec<PathBuf> = state
+        .ui
+        .docks_of(agent)
+        .into_iter()
+        .filter(|&other| other != dock)
+        .flat_map(|other| docks::file_tabs_in(state, agent, other))
+        .collect();
     let Some(view) = state.ui.file_view_in_mut(agent, dock) else {
         return;
     };
@@ -1592,7 +1599,7 @@ pub fn travel_files(state: &mut AppState, agent: AgentId, travel: Travel) {
         Travel::Back => (&mut view.back, &mut view.forward),
         Travel::Forward => (&mut view.forward, &mut view.back),
     };
-    // A file whose tab is in the other dock is no step of this one.
+    // A file whose tab is in another dock is no step of this one.
     from.retain(|place| !elsewhere.contains(&place.path));
     let Some(place) = from.pop() else {
         return;
@@ -1630,6 +1637,9 @@ fn uncover_file(state: &mut AppState, agent: AgentId, dock: Dock) {
         }
         Dock::Bottom => {
             state.ui.bottom_picks_file.insert(agent);
+        }
+        Dock::Window(id) => {
+            state.ui.window_terminal.remove(&id);
         }
     }
 }
@@ -1680,16 +1690,14 @@ fn open_place_in(
     arrival: Arrival,
     dock: Dock,
 ) {
-    let other = state
-        .ui
-        .file_view_in(agent, dock.other())
-        .map(|view| view.path.clone());
+    let others = state.ui.shown_elsewhere(agent, dock);
     let Some(entry) = state.agents.get_mut(&agent) else {
         return;
     };
+    // The side dock lists the changed files. The other docks list only the files opened there.
     let changed_paths = match dock {
         Dock::Side => entry.changed_paths(),
-        Dock::Bottom => Vec::new(),
+        Dock::Bottom | Dock::Window(_) => Vec::new(),
     };
     // The changed files cover the whole session, and the loaded messages an edit that just
     // finished.
@@ -1702,11 +1710,9 @@ fn open_place_in(
             opening_mode(&path, line, changed, shown_mode)
         }
     };
-    // Keep the text of the file the other dock shows. Drop the text this dock showed.
-    entry.files.retain(|kept, _| Some(kept) == other.as_ref());
-    entry
-        .file_freshness
-        .retain(|kept, _| Some(kept) == other.as_ref());
+    // Keep the text of the files the other docks show. Drop the text this dock showed.
+    entry.files.retain(|kept, _| others.contains(kept));
+    entry.file_freshness.retain(|kept, _| others.contains(kept));
     entry.files.insert(path.clone(), Loadable::NotRequested);
     let shown = state.ui.file_views.contains_key(&(agent, dock));
     let view = state.ui.file_views.entry((agent, dock)).or_insert_with(|| {
@@ -1729,6 +1735,9 @@ fn open_place_in(
     view.mode_settled = matches!(arrival, Arrival::Travelled(Some(_)));
     state.ui.pressed_dock.insert(agent, dock);
     uncover_file(state, agent, dock);
+    if let Dock::Window(id) = dock {
+        show_in_window(state, agent, id);
+    }
     state.ui.popover = None;
     state.ui.badge = None;
     // A link in the agent map opens the file view, which the map would cover.
@@ -1749,6 +1758,9 @@ pub fn show_file(state: &mut AppState, agent: AgentId, path: PathBuf) {
     {
         state.ui.pressed_dock.insert(agent, dock);
         uncover_file(state, agent, dock);
+        if let Dock::Window(id) = dock {
+            show_in_window(state, agent, id);
+        }
         state.ui.popover = None;
     } else {
         open_file(state, agent, path, None);
@@ -1967,10 +1979,11 @@ pub fn close_tab(state: &mut AppState, agent: AgentId, path: &Path) {
     let before = index.checked_sub(1).and_then(|before| tabs.get(before));
     let side_terminal = state.ui.side_terminal.get(&agent).copied();
     let picks_file = state.ui.bottom_picks_file.contains(&agent);
-    match after.or(before) {
-        Some(next) => open_place_in(state, agent, next.clone(), None, Arrival::Opened, dock),
+    let next = after.or(before).cloned();
+    keeping_window_shown(state, dock, |state| match next {
+        Some(next) => open_place_in(state, agent, next, None, Arrival::Opened, dock),
         None => close_file_view(state, agent, dock),
-    }
+    });
     // A file closed behind a terminal's tab leaves the terminal shown.
     if let Some(terminal) = side_terminal {
         state.ui.side_terminal.insert(agent, terminal);
@@ -2030,6 +2043,197 @@ pub fn move_file(
         }
     }
     docks::move_tab(state, agent, &tab, to, before);
+}
+
+/// The pop-out window `id` shows `agent`'s tab, and comes to the front. A file that comes back on
+/// screen there reads again.
+fn show_in_window(state: &mut AppState, agent: AgentId, id: PopoutId) {
+    if let Some(popout) = state.ui.popouts.get_mut(&id)
+        && popout.shown != agent
+    {
+        popout.shown = agent;
+        file_reread::shown_again(state, agent, Dock::Window(id));
+    }
+    state.ui.raise_window(id);
+}
+
+/// Runs `change` on tabs of `dock`. When `dock` is a pop-out window, it goes on showing the agent
+/// it showed, while that agent keeps tabs there: closing another agent's tab does not switch it.
+pub fn keeping_window_shown(state: &mut AppState, dock: Dock, change: impl FnOnce(&mut AppState)) {
+    let Dock::Window(id) = dock else {
+        change(state);
+        return;
+    };
+    let shown = state.ui.popouts.get(&id).map(|popout| popout.shown);
+    change(state);
+    if let Some(shown) = shown
+        && let Some(popout) = state.ui.popouts.get_mut(&id)
+        && popout.agents.contains(&shown)
+    {
+        popout.shown = shown;
+    }
+}
+
+/// Moves the file tab `path` into a window of its own, and returns the window.
+pub fn pop_out_file(state: &mut AppState, agent: AgentId, path: &Path) -> Option<PopoutId> {
+    move_file_to_window(state, agent, path, None)
+}
+
+/// Moves the file tab `path` into the pop-out window `window`, or into a new one with `None`, and
+/// returns the window. The tab keeps the main window's dock it goes back to. The main window's
+/// file actions stay on the dock the user pressed in.
+pub fn move_file_to_window(
+    state: &mut AppState,
+    agent: AgentId,
+    path: &Path,
+    window: Option<PopoutId>,
+) -> Option<PopoutId> {
+    let from = docks::dock_of_file(state, agent, path);
+    let tab = TabKey::File(path.to_owned());
+    if !docks::file_tabs_in(state, agent, from)
+        .iter()
+        .any(|shown| shown == path)
+        || window.is_some_and(|window| from == Dock::Window(window))
+        || window.is_some_and(|window| !state.ui.popouts.contains_key(&window))
+    {
+        return None;
+    }
+    let back_to = match from {
+        Dock::Window(left) => {
+            let left = state.ui.popouts.get_mut(&left);
+            let back = left
+                .as_ref()
+                .map_or(Dock::Side, |left| left.back_of(agent, &tab));
+            if let Some(left) = left {
+                left.back_to.remove(&(agent, tab.clone()));
+            }
+            back
+        }
+        Dock::Side | Dock::Bottom => from,
+    };
+    let id = window.unwrap_or_else(|| {
+        state.ui.popout_serial = state.ui.popout_serial.wrapping_add(1);
+        PopoutId::new(state.ui.popout_serial)
+    });
+    let popout = state.ui.popouts.entry(id).or_insert_with(|| Popout {
+        agents: Vec::new(),
+        shown: agent,
+        back_to: BTreeMap::new(),
+    });
+    if !popout.agents.contains(&agent) {
+        popout.agents.push(agent);
+    }
+    popout.back_to.insert((agent, tab), back_to);
+    popout.shown = agent;
+    let pressed = state.ui.pressed_dock.get(&agent).copied();
+    move_file(state, agent, path, Dock::Window(id), None);
+    match pressed {
+        Some(dock) => state.ui.pressed_dock.insert(agent, dock),
+        None => state.ui.pressed_dock.remove(&agent),
+    };
+    Some(id)
+}
+
+/// Moves the file tab `path` from its pop-out window back to the main window's dock it came from.
+/// A window left without tabs closes, as `close_file_view` does.
+pub fn move_file_to_main(state: &mut AppState, agent: AgentId, path: &Path) {
+    let Dock::Window(id) = docks::dock_of_file(state, agent, path) else {
+        return;
+    };
+    let tab = TabKey::File(path.to_owned());
+    let Some(popout) = state.ui.popouts.get_mut(&id) else {
+        return;
+    };
+    let back_to = popout.back_of(agent, &tab);
+    popout.back_to.remove(&(agent, tab));
+    move_file(state, agent, path, back_to, None);
+}
+
+/// Closes the pop-out window `id`: each tab goes back to the main window's dock it came from, in
+/// its order, and each dock shows the file the window showed of its agent.
+pub fn close_popout(state: &mut AppState, id: PopoutId) {
+    let Some(popout) = state.ui.popouts.get(&id).cloned() else {
+        return;
+    };
+    let dock = Dock::Window(id);
+    for agent in popout.agents.iter().copied() {
+        let shown = state
+            .ui
+            .file_view_in(agent, dock)
+            .map(|view| view.path.clone());
+        let tabs = docks::tabs(state, agent, dock);
+        let mut shown_next = None;
+        for (index, tab) in tabs.iter().enumerate() {
+            let back_to = popout.back_of(agent, tab);
+            match tab {
+                TabKey::File(path) if Some(path) == shown.as_ref() => {
+                    shown_next = Some((back_to, tabs.get(index + 1).cloned()));
+                }
+                TabKey::File(path) => move_file(state, agent, path, back_to, None),
+                TabKey::Terminal(_) => docks::move_tab(state, agent, tab, back_to, None),
+            }
+        }
+        // The shown file moves last, so that its dock shows it, and goes back to its place.
+        if let (Some(path), Some((back_to, next))) = (shown, shown_next) {
+            move_file(state, agent, &path, back_to, next.as_ref());
+        }
+    }
+    forget_popout(state, id);
+}
+
+/// The agent's tabs left the pop-out window `id`: the window forgets the agent, and closes once it
+/// holds no tab.
+fn leave_window(state: &mut AppState, agent: AgentId, id: PopoutId) {
+    let Some(popout) = state.ui.popouts.get_mut(&id) else {
+        return;
+    };
+    popout.agents.retain(|kept| *kept != agent);
+    popout.back_to.retain(|(owner, _), _| *owner != agent);
+    let next = popout
+        .agents
+        .first()
+        .copied()
+        .filter(|_| popout.shown == agent);
+    if let Some(next) = next {
+        popout.shown = next;
+    }
+    let empty = popout.agents.is_empty();
+    state.ui.file_views.remove(&(agent, Dock::Window(id)));
+    docks::forget_window(state, agent, id);
+    if let Some(next) = next {
+        file_reread::shown_again(state, next, Dock::Window(id));
+    }
+    if empty {
+        forget_popout(state, id);
+    }
+}
+
+/// Drops the pop-out window `id`, whose tabs left.
+fn forget_popout(state: &mut AppState, id: PopoutId) {
+    let Some(popout) = state.ui.popouts.remove(&id) else {
+        return;
+    };
+    let dock = Dock::Window(id);
+    for agent in popout.agents {
+        state.ui.file_views.remove(&(agent, dock));
+        docks::forget_window(state, agent, id);
+    }
+    state.ui.window_terminal.remove(&id);
+    state.ui.pressed_dock.retain(|_, pressed| *pressed != dock);
+}
+
+/// Forgets `agent` in every pop-out window, as when it closes: a window left without tabs closes.
+pub fn forget_in_windows(state: &mut AppState, agent: AgentId) {
+    let windows: Vec<PopoutId> = state
+        .ui
+        .popouts
+        .iter()
+        .filter(|(_, popout)| popout.agents.contains(&agent))
+        .map(|(&id, _)| id)
+        .collect();
+    for id in windows {
+        leave_window(state, agent, id);
+    }
 }
 
 /// Shows the text the daemon read for `requested` at `found`. When the daemon looked a name up and
@@ -2115,18 +2319,19 @@ pub fn close_file_view(state: &mut AppState, agent: AgentId, dock: Dock) {
         }
         _ => false,
     });
-    let other = state
-        .ui
-        .file_view_in(agent, dock.other())
-        .map(|view| view.path.clone());
+    let others = state.ui.shown_elsewhere(agent, dock);
     if let Some(entry) = state.agents.get_mut(&agent) {
-        entry.files.retain(|kept, _| Some(kept) == other.as_ref());
-        entry
-            .file_freshness
-            .retain(|kept, _| Some(kept) == other.as_ref());
-        if other.is_none() {
+        entry.files.retain(|kept, _| others.contains(kept));
+        entry.file_freshness.retain(|kept, _| others.contains(kept));
+        if others.is_empty() {
             entry.git.forget_files();
         }
+    }
+    // An agent whose last tab left a pop-out window leaves the window, which closes once empty.
+    if let Dock::Window(id) = dock
+        && docks::tabs(state, agent, dock).is_empty()
+    {
+        leave_window(state, agent, id);
     }
 }
 

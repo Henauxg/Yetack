@@ -21,11 +21,12 @@ use crate::ui::dialogs::Dialogs;
 use crate::ui::file_git::FileHistory;
 use crate::ui::file_view::{FileViewPanel, use_page_copies};
 use crate::ui::files_pane::{FilesPane, TreeMenu};
-use crate::ui::find::{ChatFindBar, use_find};
+use crate::ui::find::{ChatFindBar, FindPlace, use_find};
 use crate::ui::header::Header;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::kept_folds::use_kept_folds;
 use crate::ui::no_daemon::NoDaemonScreen;
+use crate::ui::popout::use_popout_windows;
 use crate::ui::presence::{Shown, use_presence};
 use crate::ui::project_menu::ProjectMenu;
 use crate::ui::quotes::{QuoteLayer, use_quotes};
@@ -61,10 +62,11 @@ pub fn App() -> Element {
     use_bridge(cockpit, voice);
     use_terminal_script(cockpit);
     use_quotes(cockpit);
-    use_find(cockpit);
+    use_find(cockpit, FindPlace::Main);
     use_call_detail(cockpit);
     use_kept_folds();
     use_kept_zooms(cockpit);
+    use_popout_windows(cockpit);
     use_splitter(cockpit);
     use_reorder(cockpit);
     use_tab_drag(cockpit);
@@ -226,12 +228,12 @@ pub fn App() -> Element {
             RowMenu {}
             ProjectMenu {}
             TreeMenu {}
-            TabMenu {}
+            TabMenu { window: None }
             TerminalTabMenu {}
             TerminalMenu {}
             ShellMenu {}
             BlockSubagentMenu {}
-            FileHistory {}
+            FileHistory { window: None }
             BranchCardView {}
             Dialogs {}
         }
@@ -245,6 +247,7 @@ fn DockZone(dock: Dock) -> Element {
     let label = match dock {
         Dock::Bottom => "Drop here to open it below the chat",
         Dock::Side => "Drop here to open it beside the chat",
+        Dock::Window(_) => "Drop here to open it in its window",
     };
     rsx! {
         div { class: "dock-zone {name}", "data-dock": name, "data-dock-zone": "", aria_hidden: true,

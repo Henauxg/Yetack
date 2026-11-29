@@ -968,8 +968,12 @@ impl TerminalPrefs {
             .or_insert(place);
     }
 
-    /// Moves the agent's terminal to `place`, which the next agents take too.
+    /// Moves the agent's terminal to `place`, which the next agents take too. A pop-out window is
+    /// no place to keep: its window goes when the app ends.
     pub fn set_agent(&mut self, machine: &str, agent: AgentId, place: Dock) {
+        if matches!(place, Dock::Window(_)) {
+            return;
+        }
         self.agents
             .entry(machine.to_owned())
             .or_default()
@@ -1010,7 +1014,6 @@ impl TerminalPrefs {
     Serialize,
     Deserialize,
     IntoStaticStr,
-    VariantArray,
 )]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
@@ -1022,14 +1025,36 @@ pub enum Dock {
     /// words of older preference files.
     #[serde(alias = "right", alias = "file_view")]
     Side,
+    /// A window of its own, popped out of the main window. It is never saved: the saved layout puts
+    /// its tabs back in the dock they came from.
+    #[serde(skip)]
+    Window(PopoutId),
 }
 
+/// The main window's docks.
+pub const MAIN_DOCKS: [Dock; 2] = [Dock::Bottom, Dock::Side];
+
 impl Dock {
+    /// The main window's other dock. A pop-out window's other dock is the bottom dock.
     pub fn other(self) -> Self {
         match self {
             Self::Bottom => Self::Side,
-            Self::Side => Self::Bottom,
+            Self::Side | Self::Window(_) => Self::Bottom,
         }
+    }
+}
+
+/// A window popped out of the main window, while the app runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PopoutId(u32);
+
+impl PopoutId {
+    pub const fn new(id: u32) -> Self {
+        Self(id)
+    }
+
+    pub const fn get(self) -> u32 {
+        self.0
     }
 }
 

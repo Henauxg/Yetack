@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::bridge::{self, COMPOSER_ID};
 use crate::connection::Cockpit;
+use crate::state::docks::{Dock, PopoutId};
 use crate::state::find::{self, FindDraft, FindPane, FindReport};
 use crate::state::{AppState, Drafts, HistoryState, actions};
 use crate::ui::chat_scroll::{CHAT_SCROLL_ID, ENTRY_CLASS, FOLD_BUTTON_CLASS};
@@ -694,9 +695,14 @@ enum FindCommand {
 }
 
 impl FindCommand {
-    fn of(state: &AppState, drafts: &Drafts, pane: FindPane) -> Self {
-        let agent = state.ui.selected;
-        let open = agent.is_some_and(|agent| find::is_open(state, pane, agent));
+    fn of(state: &AppState, drafts: &Drafts, pane: FindPane, place: FindPlace) -> Self {
+        let agent = match place {
+            FindPlace::Main => state.ui.selected,
+            FindPlace::Window { id } => state.ui.popouts.get(&id).map(|popout| popout.shown),
+        };
+        let open = agent.is_some_and(|agent| {
+            find::is_open(state, pane, agent) && place.finds_in(state, pane, agent)
+        });
         let draft = agent
             .filter(|_| open)
             .and_then(|agent| drafts.finds.get(pane, agent));
@@ -718,6 +724,35 @@ impl FindCommand {
     }
 }
 
+/// The window a find's script runs in. The file's find follows the dock the file actions act on,
+/// and only that dock's window finds in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FindPlace {
+    Main,
+    /// A pop-out window, which finds in the tab it shows and has no chat.
+    Window {
+        id: PopoutId,
+    },
+}
+
+impl FindPlace {
+    /// Whether this window's script finds in `agent`'s `pane`.
+    fn finds_in(self, state: &AppState, pane: FindPane, agent: AgentId) -> bool {
+        let dock = state.ui.active_files_dock(agent);
+        match (self, pane) {
+            (Self::Main, FindPane::Chat) => true,
+            (Self::Main, FindPane::File) => !matches!(dock, Dock::Window(_)),
+            (Self::Window { .. }, FindPane::Chat) => false,
+            (Self::Window { id }, FindPane::File) => dock == Dock::Window(id),
+        }
+    }
+}
+
+/// In a pop-out window, the find's field takes Esc itself. In the main window, the page script
+/// takes it. The find's own script takes Enter in every window.
+#[derive(Clone, Copy)]
+struct OwnFieldKeys;
+
 /// The running script, for the bars' buttons, and the last request for the focus a field took.
 #[derive(Clone, Copy)]
 struct FindScript {
@@ -734,7 +769,7 @@ impl FindScript {
 }
 
 /// Runs the find's script for the window's life, and keeps it in step with the finds.
-pub(super) fn use_find(cockpit: Cockpit) {
+pub(super) fn use_find(cockpit: Cockpit, place: FindPlace) {
     let script = use_hook(|| {
         let mut script = document::eval(SCRIPT);
         if let Err(error) = script.send(Settings::new()) {
@@ -759,8 +794,9 @@ pub(super) fn use_find(cockpit: Cockpit) {
         focus_taken,
     });
     for pane in [FindPane::Chat, FindPane::File] {
-        let command =
-            use_memo(move || FindCommand::of(&cockpit.state.read(), &cockpit.drafts.read(), pane));
+        let command = use_memo(move || {
+            FindCommand::of(&cockpit.state.read(), &cockpit.drafts.read(), pane, place)
+        });
         use_effect(move || {
             if let Err(error) = script.send(command()) {
                 tracing::warn!("cannot update the find: {error}");
@@ -849,6 +885,12 @@ pub(super) fn ChatFindBar() -> Element {
     }
 }
 
+/// The find of a pop-out window's file: its script, and the keys of its field.
+pub(super) fn use_window_find(cockpit: Cockpit, id: PopoutId) {
+    use_find(cockpit, FindPlace::Window { id });
+    use_context_provider(|| OwnFieldKeys);
+}
+
 /// The file view's find, over the top right of the file. As the chat's, a switch shows the other
 /// agent's at once, and only the agent that closes its find sees it leave.
 #[component]
@@ -876,6 +918,7 @@ pub(super) fn FileFindBox(agent: AgentId, open: bool) -> Element {
 fn FindControls(pane: FindPane, agent: AgentId) -> Element {
     let cockpit: Cockpit = use_context();
     let finder: FindScript = use_context();
+    let own_keys = try_use_context::<OwnFieldKeys>().is_some();
     let field_id = field_id(pane);
     let drafts = cockpit.drafts.read();
     let draft = drafts.finds.get(pane, agent).cloned().unwrap_or_default();
@@ -918,6 +961,13 @@ fn FindControls(pane: FindPane, agent: AgentId) -> Element {
                     oninput: move |event| {
                         let query = event.value();
                         cockpit.with_drafts(|_, drafts| drafts.finds.get_mut(pane, agent).query = query);
+                    },
+                    onkeydown: move |event: KeyboardEvent| {
+                        if own_keys && event.key() == Key::Escape {
+                            event.prevent_default();
+                            event.stop_propagation();
+                            close(cockpit, pane, agent);
+                        }
                     },
                 }
             }

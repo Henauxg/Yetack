@@ -159,10 +159,7 @@ fn main() -> anyhow::Result<ExitCode> {
         .with_window(window)
         .with_menu(None)
         .with_background_color(BACKGROUND)
-        .with_custom_head(format!(
-            "<style>{}{STYLESHEET}</style>",
-            fonts::font_faces()
-        ))
+        .with_custom_head(page_head())
         .with_custom_event_handler(move |event, _| {
             // The event loop ends the process right after this event, without dropping anything.
             if let Event::LoopDestroyed = event {
@@ -178,6 +175,28 @@ fn main() -> anyhow::Result<ExitCode> {
         .with_context(startup)
         .launch(ui::App);
     Ok(ExitCode::SUCCESS)
+}
+
+/// The page's head, the same in every window: the fonts and the style sheet.
+fn page_head() -> String {
+    format!("<style>{}{STYLESHEET}</style>", fonts::font_faces())
+}
+
+/// A popped-out window, with the main window's look.
+pub(crate) fn popout_config(title: &str) -> dioxus::desktop::Config {
+    let window = WindowBuilder::new()
+        .with_title(title)
+        .with_inner_size(LogicalSize::new(900.0, 800.0))
+        .with_min_inner_size(LogicalSize::new(360.0, 240.0));
+    let mut config = dioxus::desktop::Config::new()
+        .with_window(window)
+        .with_menu(None)
+        .with_background_color(BACKGROUND)
+        .with_custom_head(page_head());
+    if let Ok(icon) = dioxus::desktop::icon_from_memory::<Icon>(ICON_PNG) {
+        config = config.with_icon(icon);
+    }
+    config
 }
 
 #[cfg(test)]

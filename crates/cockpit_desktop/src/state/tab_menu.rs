@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use cockpit_protocol::AgentId;
 
 use super::app_state::AppState;
-use super::docks::TabKey;
+use super::docks::{Dock, PopoutId, TabKey};
 use super::drafts::Drafts;
 use super::git::PageKind;
 use super::ui_state::{Popover, TabMenuOrigin};
@@ -35,6 +35,15 @@ pub enum TabGroup {
 pub enum TabItem {
     Pin,
     Unpin,
+    /// In a dock of the main window: into a window of its own.
+    PopOut,
+    /// In a pop-out window: back to the main window.
+    MoveToMain,
+    /// Into another pop-out window, which the row names. `number` is its row's digit, from 1.
+    MoveToWindow {
+        window: PopoutId,
+        number: u8,
+    },
     Close(TabGroup),
     CopyPath,
     CopyRelativePath,
@@ -59,6 +68,9 @@ impl TabItem {
         match self {
             Self::Pin => PIN_LABEL,
             Self::Unpin => UNPIN_LABEL,
+            Self::PopOut => "Open in a new window",
+            Self::MoveToMain => "Move to the main window",
+            Self::MoveToWindow { .. } => "Move to another window",
             Self::Close(TabGroup::This) => "Close",
             Self::Close(TabGroup::Others) => "Close the others",
             Self::Close(TabGroup::Before) if list => "Close the files above",
@@ -81,6 +93,11 @@ impl TabItem {
         let list = origin == TabMenuOrigin::List;
         match self {
             Self::Pin | Self::Unpin => 'p',
+            Self::PopOut => 'n',
+            Self::MoveToMain => 'b',
+            Self::MoveToWindow { number, .. } => {
+                char::from_digit(u32::from(number), 10).unwrap_or('0')
+            }
             Self::Close(TabGroup::This) => 'w',
             Self::Close(TabGroup::Others) => 'o',
             Self::Close(TabGroup::Before) if list => 'u',
@@ -100,10 +117,12 @@ impl TabItem {
 }
 
 /// A row of the menu, and whether it can run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabRow {
     pub item: TabItem,
     pub enabled: bool,
+    /// The label, where the item's own does not say enough: the window a move goes to.
+    pub name: Option<String>,
 }
 
 /// What the open menu is about.
@@ -179,16 +198,44 @@ pub fn target(state: &AppState, drafts: &Drafts) -> Option<TabTarget> {
     let absolute = PathBuf::from(style.resolve(&folder.to_string_lossy(), &path.to_string_lossy()));
     let relative = file_edits::shown_path(folder, &absolute);
     let relative = (!style.is_absolute(&relative)).then_some(relative);
-    let row = |item: TabItem, enabled: bool| TabRow { item, enabled };
-    let mut rows = vec![
-        row(if pinned { TabItem::Unpin } else { TabItem::Pin }, true),
+    let row = |item: TabItem, enabled: bool| TabRow {
+        item,
+        enabled,
+        name: None,
+    };
+    let dock = docks::dock_of_file(state, agent, &path);
+    let mut rows = vec![row(
+        if pinned { TabItem::Unpin } else { TabItem::Pin },
+        true,
+    )];
+    if matches!(dock, Dock::Window(_)) {
+        rows.push(row(TabItem::MoveToMain, true));
+    }
+    rows.push(row(TabItem::PopOut, true));
+    let others = state
+        .ui
+        .popouts
+        .keys()
+        .copied()
+        .filter(|&window| Dock::Window(window) != dock);
+    for (number, window) in (1..=9).zip(others) {
+        rows.push(TabRow {
+            item: TabItem::MoveToWindow { window, number },
+            enabled: true,
+            name: Some(format!(
+                "Move to the window of {}",
+                window_name(state, window)
+            )),
+        });
+    }
+    rows.extend([
         row(TabItem::Close(TabGroup::This), true),
         row(TabItem::Close(TabGroup::Others), before || after),
         row(TabItem::Close(TabGroup::Before), before),
         row(TabItem::Close(TabGroup::After), after),
         row(TabItem::Close(TabGroup::All), true),
         row(TabItem::CopyPath, true),
-    ];
+    ]);
     if relative.is_some() {
         rows.push(row(TabItem::CopyRelativePath, true));
     }
@@ -221,6 +268,44 @@ pub fn target(state: &AppState, drafts: &Drafts) -> Option<TabTarget> {
         absolute,
         rows,
     })
+}
+
+/// A pop-out window as a menu names it: the names of its first two tabs.
+fn window_name(state: &AppState, window: PopoutId) -> String {
+    let Some(popout) = state.ui.popouts.get(&window) else {
+        return String::new();
+    };
+    let mut names = Vec::new();
+    for &agent in &popout.agents {
+        for tab in docks::tabs(state, agent, Dock::Window(window)) {
+            names.push(match tab {
+                TabKey::File(path) => path
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                TabKey::Terminal(terminal) => state
+                    .agents
+                    .get(&agent)
+                    .and_then(|entry| {
+                        entry
+                            .terminals
+                            .tabs
+                            .iter()
+                            .find(|shown| shown.terminal == terminal)
+                    })
+                    .map_or_else(
+                        || "a terminal".to_owned(),
+                        |shown| shown.shown_title().to_owned(),
+                    ),
+            });
+        }
+    }
+    let more = names.len() > 2;
+    names.truncate(2);
+    let mut name = names.join(", ");
+    if more {
+        name.push_str(", …");
+    }
+    name
 }
 
 /// The agent's tabs, in their order.
@@ -274,23 +359,26 @@ pub fn close(
     }
     close_menu(state);
     let terminal_shown = state.ui.side_terminal.get(&agent).copied();
-    let shown = |state: &AppState| state.ui.file_view(agent).map(|view| view.path.clone());
-    if shown(state).is_some_and(|shown| closing.contains(&shown))
-        && !closing.iter().any(|tab| tab == path)
-    {
-        actions::open_file(state, agent, path.to_owned(), None);
-    }
-    // The shown tab goes last: closing it shows a neighbour, which would read that file first.
-    let shown_now = shown(state);
-    for tab in closing
-        .iter()
-        .filter(|tab| Some(*tab) != shown_now.as_ref())
-    {
-        actions::close_tab(state, agent, tab);
-    }
-    if let Some(shown_now) = shown_now.filter(|shown_now| closing.contains(shown_now)) {
-        actions::close_tab(state, agent, &shown_now);
-    }
+    let dock = state.ui.active_files_dock(agent);
+    actions::keeping_window_shown(state, dock, |state| {
+        let shown = |state: &AppState| state.ui.file_view(agent).map(|view| view.path.clone());
+        if shown(state).is_some_and(|shown| closing.contains(&shown))
+            && !closing.iter().any(|tab| tab == path)
+        {
+            actions::open_file(state, agent, path.to_owned(), None);
+        }
+        // The shown tab goes last: closing it shows a neighbour, which would read that file first.
+        let shown_now = shown(state);
+        for tab in closing
+            .iter()
+            .filter(|tab| Some(*tab) != shown_now.as_ref())
+        {
+            actions::close_tab(state, agent, tab);
+        }
+        if let Some(shown_now) = shown_now.filter(|shown_now| closing.contains(shown_now)) {
+            actions::close_tab(state, agent, &shown_now);
+        }
+    });
     // Files closed behind a terminal's tab leave the terminal shown.
     if let Some(terminal) = terminal_shown {
         state.ui.side_terminal.insert(agent, terminal);
@@ -572,6 +660,31 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_in_a_window_moves_back_from_its_menu() {
+        let mut state = with_tabs("a.rs");
+        actions::pop_out_file(&mut state, agent(), Path::new("a.rs"));
+        state.ui.pressed_dock.insert(
+            agent(),
+            docks::dock_of_file(&state, agent(), Path::new("a.rs")),
+        );
+        open(
+            &mut state,
+            agent(),
+            Path::new("a.rs"),
+            10,
+            20,
+            TabMenuOrigin::Tabs,
+        );
+
+        let rows = menu(&state, &Drafts::default());
+
+        assert_eq!(
+            rows.get(1).map(String::as_str),
+            Some("Move to the main window")
+        );
+    }
+
+    #[test]
     fn the_menu_greys_out_a_group_with_no_tab() {
         let mut state = with_tabs("a.rs");
         open(
@@ -587,6 +700,7 @@ mod tests {
             menu(&state, &Drafts::default()),
             [
                 "Pin",
+                "Open in a new window",
                 "Close",
                 "Close the others",
                 "(Close the tabs on the left)",
@@ -642,7 +756,10 @@ mod tests {
 
     #[test]
     fn each_menu_gives_each_row_its_own_letter() {
-        let items = [
+        let mut items = vec![
+            TabItem::Pin,
+            TabItem::PopOut,
+            TabItem::MoveToMain,
             TabItem::Close(TabGroup::This),
             TabItem::Close(TabGroup::Others),
             TabItem::Close(TabGroup::Before),
@@ -656,6 +773,10 @@ mod tests {
             TabItem::OpenOnGitHub,
             TabItem::ShowInFileManager,
         ];
+        items.extend((1..=9).map(|number| TabItem::MoveToWindow {
+            window: PopoutId::new(u32::from(number)),
+            number,
+        }));
         for origin in [TabMenuOrigin::Tabs, TabMenuOrigin::List] {
             let mut letters: Vec<char> = items.iter().map(|item| item.key(origin)).collect();
             letters.sort_unstable();
@@ -694,7 +815,7 @@ mod tests {
         );
 
         assert_eq!(
-            rows.get(3..5).unwrap(),
+            rows.get(4..6).unwrap(),
             ["(Close the files above)", "Close the files below"]
         );
         assert_eq!(names(&state).0, ["src/lexer.rs", "tests/lexer.rs"]);

@@ -3,7 +3,7 @@
 //! place after the moved ones, in the order it came.
 //!
 //! The side dock holds the file view's files and the terminals moved there. The bottom dock holds
-//! the other terminals.
+//! the other terminals. A pop-out window is a dock of its own, which the preferences never keep.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::app_state::AppState;
 use crate::machine::MachineId;
-pub use crate::prefs::Dock;
+pub use crate::prefs::{Dock, MAIN_DOCKS, PopoutId};
 
 /// A tab, as the order and the pins name it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -97,11 +97,17 @@ pub struct AgentLayout {
     /// The dock each terminal sits in. A terminal missing here sits in the agent's default dock.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub terminals: BTreeMap<TerminalId, Dock>,
+    /// The order and the pins of the pop-out windows' tabs.
+    #[serde(skip)]
+    pub windows: BTreeMap<PopoutId, DockTabs>,
 }
 
 impl AgentLayout {
     pub fn is_empty(&self) -> bool {
-        self.side.is_empty() && self.bottom.is_empty() && self.terminals.is_empty()
+        self.side.is_empty()
+            && self.bottom.is_empty()
+            && self.terminals.is_empty()
+            && self.windows.is_empty()
     }
 
     /// The layout as the preferences keep it, for an agent of `machine`: its terminals by their
@@ -137,13 +143,16 @@ impl AgentLayout {
                 .iter()
                 .filter_map(|(terminal, place)| Some((map(*terminal)?, *place)))
                 .collect(),
+            windows: BTreeMap::new(),
         }
     }
 
-    fn dock(&self, dock: Dock) -> &DockTabs {
+    /// The dock's order and pins, or `None` for a pop-out window that has none yet.
+    fn dock(&self, dock: Dock) -> Option<&DockTabs> {
         match dock {
-            Dock::Side => &self.side,
-            Dock::Bottom => &self.bottom,
+            Dock::Side => Some(&self.side),
+            Dock::Bottom => Some(&self.bottom),
+            Dock::Window(id) => self.windows.get(&id),
         }
     }
 
@@ -151,7 +160,14 @@ impl AgentLayout {
         match dock {
             Dock::Side => &mut self.side,
             Dock::Bottom => &mut self.bottom,
+            Dock::Window(id) => self.windows.entry(id).or_default(),
         }
+    }
+
+    fn all_docks_mut(&mut self) -> impl Iterator<Item = &mut DockTabs> {
+        [&mut self.side, &mut self.bottom]
+            .into_iter()
+            .chain(self.windows.values_mut())
     }
 }
 
@@ -195,14 +211,25 @@ pub fn tab_dock(state: &AppState, agent: AgentId, tab: &TabKey) -> Dock {
     }
 }
 
-/// The dock that holds the tab of `path`: the bottom dock when its file view has it, else the
-/// side dock.
+/// The dock that holds the tab of `path`: the bottom dock or a pop-out window when its file view
+/// has it, else the side dock.
 pub fn dock_of_file(state: &AppState, agent: AgentId, path: &Path) -> Dock {
-    let in_bottom = state
+    state
         .ui
-        .file_view_in(agent, Dock::Bottom)
-        .is_some_and(|view| view.tabs(&[]).iter().any(|tab| tab == path));
-    if in_bottom { Dock::Bottom } else { Dock::Side }
+        .docks_of(agent)
+        .into_iter()
+        .filter(|&dock| dock != Dock::Side)
+        .find(|&dock| opened_in(state, agent, dock).iter().any(|tab| tab == path))
+        .unwrap_or(Dock::Side)
+}
+
+/// The files opened in `dock`'s file view, the changed files aside.
+fn opened_in(state: &AppState, agent: AgentId, dock: Dock) -> Vec<PathBuf> {
+    state
+        .ui
+        .file_view_in(agent, dock)
+        .map(|view| view.tabs(&[]))
+        .unwrap_or_default()
 }
 
 /// The agent's terminals in `dock`, in the order they opened.
@@ -219,9 +246,9 @@ pub fn terminals_in(state: &AppState, agent: AgentId, dock: Dock) -> Vec<Termina
         .collect()
 }
 
-/// Whether the terminals of `agent`'s `dock` show.
+/// Whether the terminals of `agent`'s `dock` show. A pop-out window's always do.
 pub fn terminals_shown(state: &AppState, agent: AgentId, dock: Dock) -> bool {
-    state.ui.terminal_docks.contains(&(agent, dock))
+    matches!(dock, Dock::Window(_)) || state.ui.terminal_docks.contains(&(agent, dock))
 }
 
 /// The tabs `dock` shows, in its order: its files, and its terminals when they show. The side
@@ -231,19 +258,21 @@ pub fn tabs(state: &AppState, agent: AgentId, dock: Dock) -> Vec<TabKey> {
     if let (Some(entry), Some(view)) =
         (state.agents.get(&agent), state.ui.file_view_in(agent, dock))
     {
-        // A changed file whose tab is in the bottom dock is not the side dock's.
+        // A changed file whose tab is in another dock is not the side dock's.
         let changed = match dock {
             Dock::Side => {
-                let bottom = state
+                let elsewhere: Vec<PathBuf> = state
                     .ui
-                    .file_view_in(agent, Dock::Bottom)
-                    .map(|view| view.tabs(&[]))
-                    .unwrap_or_default();
+                    .docks_of(agent)
+                    .into_iter()
+                    .filter(|&other| other != Dock::Side)
+                    .flat_map(|other| opened_in(state, agent, other))
+                    .collect();
                 let mut changed = entry.changed_paths();
-                changed.retain(|path| !bottom.contains(path));
+                changed.retain(|path| !elsewhere.contains(path));
                 changed
             }
-            Dock::Bottom => Vec::new(),
+            Dock::Bottom | Dock::Window(_) => Vec::new(),
         };
         tabs.extend(view.tabs(&changed).into_iter().map(TabKey::File));
     }
@@ -254,8 +283,8 @@ pub fn tabs(state: &AppState, agent: AgentId, dock: Dock) -> Vec<TabKey> {
                 .map(TabKey::Terminal),
         );
     }
-    match layout(state, agent) {
-        Some(layout) => layout.dock(dock).arrange(tabs),
+    match layout(state, agent).and_then(|layout| layout.dock(dock)) {
+        Some(order) => order.arrange(tabs),
         None => tabs,
     }
 }
@@ -278,7 +307,9 @@ pub fn file_tabs_in(state: &AppState, agent: AgentId, dock: Dock) -> Vec<PathBuf
 
 pub fn is_pinned(state: &AppState, agent: AgentId, tab: &TabKey) -> bool {
     let dock = tab_dock(state, agent, tab);
-    layout(state, agent).is_some_and(|layout| layout.dock(dock).pinned.contains(tab))
+    layout(state, agent)
+        .and_then(|layout| layout.dock(dock))
+        .is_some_and(|order| order.pinned.contains(tab))
 }
 
 /// Puts `tab` in `to`, just before `before`, or at the end when `before` is `None`. A pinned tab
@@ -408,8 +439,9 @@ pub fn placed_terminals(state: &AppState, agent: AgentId) -> Vec<TerminalId> {
 /// Drops a closed tab from its dock's order and pins.
 pub fn forget_tab(state: &mut AppState, agent: AgentId, tab: &TabKey) {
     change_layout(state, agent, |layout| {
-        layout.side.forget(tab);
-        layout.bottom.forget(tab);
+        for dock in layout.all_docks_mut() {
+            dock.forget(tab);
+        }
         if let TabKey::Terminal(terminal) = tab {
             layout.terminals.remove(terminal);
         }
@@ -425,6 +457,32 @@ pub fn forget_files(state: &mut AppState, agent: AgentId, dock: Dock) {
     });
 }
 
+/// The pop-out windows that hold tabs of `agent` that go back to the main window's `dock`, each
+/// with how many.
+pub fn away_tabs(state: &AppState, agent: AgentId, dock: Dock) -> Vec<(PopoutId, usize)> {
+    state
+        .ui
+        .popouts
+        .iter()
+        .filter(|(_, popout)| popout.agents.contains(&agent))
+        .map(|(&id, popout)| {
+            let tabs = tabs(state, agent, Dock::Window(id))
+                .iter()
+                .filter(|tab| popout.back_of(agent, tab) == dock)
+                .count();
+            (id, tabs)
+        })
+        .filter(|&(_, tabs)| tabs > 0)
+        .collect()
+}
+
+/// Drops the order and the pins of `agent`'s tabs in the pop-out window `id`, which they left.
+pub fn forget_window(state: &mut AppState, agent: AgentId, id: PopoutId) {
+    change_layout(state, agent, |layout| {
+        layout.windows.remove(&id);
+    });
+}
+
 /// Keeps the terminals the daemon lists: a terminal that ended while the app was away goes from
 /// the layout.
 pub fn keep_terminals(state: &mut AppState, agent: AgentId, listed: &BTreeSet<TerminalId>) {
@@ -433,8 +491,9 @@ pub fn keep_terminals(state: &mut AppState, agent: AgentId, listed: &BTreeSet<Te
         TabKey::Terminal(terminal) => listed.contains(terminal),
     };
     change_layout(state, agent, |layout| {
-        layout.side.retain(kept);
-        layout.bottom.retain(kept);
+        for dock in layout.all_docks_mut() {
+            dock.retain(kept);
+        }
         layout
             .terminals
             .retain(|terminal, _| listed.contains(terminal));
@@ -445,10 +504,13 @@ pub fn keep_terminals(state: &mut AppState, agent: AgentId, listed: &BTreeSet<Te
 mod tests {
     use std::path::Path;
 
-    use cockpit_protocol::AgentStatus;
+    use cockpit_protocol::{AgentDetails, AgentStatus, ChangedFile};
 
     use super::*;
-    use crate::state::{ViewMode, actions, state_with, summary};
+    use crate::state::tab_menu::TabGroup;
+    use crate::state::{
+        AgentEntry, Drafts, Loadable, TabMenuOrigin, ViewMode, actions, state_with, summary,
+    };
 
     fn agent() -> AgentId {
         AgentId::new(1)
@@ -556,6 +618,297 @@ mod tests {
 
         assert_eq!(files_in(&state, Dock::Side), ["a.rs", "c.rs", "d.rs"]);
         assert_eq!(files_in(&state, Dock::Bottom), ["b.rs"]);
+    }
+
+    /// Pops `name` out of its dock, and returns the window.
+    fn popped(state: &mut AppState, name: &str) -> PopoutId {
+        actions::pop_out_file(state, agent(), Path::new(name)).unwrap()
+    }
+
+    #[test]
+    fn a_file_popped_out_comes_back_and_shows_when_its_window_closes() {
+        let mut state = with_tabs();
+        let id = popped(&mut state, "b.rs");
+        let window = Dock::Window(id);
+        let (side, in_window) = (files_in(&state, Dock::Side), files_in(&state, window));
+
+        actions::close_popout(&mut state, id);
+
+        assert_eq!(side, ["a.rs", "c.rs", "d.rs"]);
+        assert_eq!(in_window, ["b.rs"]);
+        assert_eq!(
+            files_in(&state, Dock::Side),
+            ["a.rs", "c.rs", "d.rs", "b.rs"]
+        );
+        assert_eq!(shown(&state, Dock::Side).as_deref(), Some("b.rs"));
+        assert!(state.ui.popouts.is_empty());
+        assert_eq!(state.ui.docks_of(agent()), MAIN_DOCKS);
+        assert_eq!(shown(&state, window), None, "the window's view goes");
+    }
+
+    #[test]
+    fn a_tab_moves_between_windows_and_back_to_the_dock_it_first_left() {
+        let mut state = with_tabs();
+        let first = popped(&mut state, "c.rs");
+        let second = actions::pop_out_file(&mut state, agent(), Path::new("c.rs"));
+        let open: Vec<PopoutId> = state.ui.popouts.keys().copied().collect();
+
+        actions::move_file_to_main(&mut state, agent(), Path::new("c.rs"));
+
+        assert!(second.is_some_and(|second| second != first));
+        assert_eq!(
+            open,
+            second.into_iter().collect::<Vec<_>>(),
+            "the first one closed"
+        );
+        assert!(state.ui.popouts.is_empty());
+        assert_eq!(
+            files_in(&state, Dock::Side),
+            ["a.rs", "b.rs", "d.rs", "c.rs"]
+        );
+    }
+
+    #[test]
+    fn a_window_holds_the_tabs_of_several_agents_and_each_goes_back_to_its_own() {
+        let mut state = with_tabs();
+        state.agents.insert(
+            AgentId::new(2),
+            AgentEntry::new(summary(2, AgentStatus::Idle)),
+        );
+        actions::open_file(&mut state, AgentId::new(2), PathBuf::from("notes.md"), None);
+        let id = popped(&mut state, "a.rs");
+
+        let joined = actions::move_file_to_window(
+            &mut state,
+            AgentId::new(2),
+            Path::new("notes.md"),
+            Some(id),
+        );
+        let popout = state.ui.popouts.get(&id).cloned();
+        actions::close_popout(&mut state, id);
+
+        assert_eq!(joined, Some(id));
+        assert_eq!(
+            popout.as_ref().map(|popout| popout.agents.clone()),
+            Some(vec![agent(), AgentId::new(2)])
+        );
+        assert_eq!(popout.map(|popout| popout.shown), Some(AgentId::new(2)));
+        assert!(state.ui.popouts.is_empty());
+        assert_eq!(
+            files_in(&state, Dock::Side),
+            ["b.rs", "c.rs", "d.rs", "a.rs"]
+        );
+        let second: Vec<PathBuf> = file_tabs_in(&state, AgentId::new(2), Dock::Side);
+        assert_eq!(second, [PathBuf::from("notes.md")]);
+    }
+
+    #[test]
+    fn an_agent_whose_last_tab_leaves_a_shared_window_leaves_the_window() {
+        let mut state = with_tabs();
+        state.agents.insert(
+            AgentId::new(2),
+            AgentEntry::new(summary(2, AgentStatus::Idle)),
+        );
+        actions::open_file(&mut state, AgentId::new(2), PathBuf::from("notes.md"), None);
+        let id = popped(&mut state, "a.rs");
+        actions::move_file_to_window(&mut state, AgentId::new(2), Path::new("notes.md"), Some(id));
+
+        actions::close_tab(&mut state, AgentId::new(2), Path::new("notes.md"));
+
+        let popout = state.ui.popouts.get(&id);
+        assert_eq!(
+            popout.map(|popout| popout.agents.clone()),
+            Some(vec![agent()])
+        );
+        assert_eq!(popout.map(|popout| popout.shown), Some(agent()));
+    }
+
+    fn second() -> AgentId {
+        AgentId::new(2)
+    }
+
+    /// The first agent's a.rs popped out, then the second agent's notes.md and plan.md moved into
+    /// its window, which shows a.rs again.
+    fn shared_window() -> (AppState, PopoutId) {
+        let mut state = with_tabs();
+        state
+            .agents
+            .insert(second(), AgentEntry::new(summary(2, AgentStatus::Idle)));
+        for name in ["notes.md", "plan.md"] {
+            actions::open_file(&mut state, second(), PathBuf::from(name), None);
+        }
+        let id = popped(&mut state, "a.rs");
+        for name in ["notes.md", "plan.md"] {
+            actions::move_file_to_window(&mut state, second(), Path::new(name), Some(id));
+        }
+        actions::show_file(&mut state, agent(), PathBuf::from("a.rs"));
+        (state, id)
+    }
+
+    fn shown_agent(state: &AppState, id: PopoutId) -> Option<AgentId> {
+        state.ui.popouts.get(&id).map(|popout| popout.shown)
+    }
+
+    #[test]
+    fn closing_or_moving_a_tab_of_an_agent_a_window_does_not_show_leaves_the_window_as_it_is() {
+        let (mut closed, id) = shared_window();
+        let (mut moved, _) = shared_window();
+        let (mut others, _) = shared_window();
+
+        actions::close_tab(&mut closed, second(), Path::new("plan.md"));
+        actions::move_file_to_main(&mut moved, second(), Path::new("plan.md"));
+        others.ui.pressed_dock.insert(second(), Dock::Window(id));
+        crate::state::tab_menu::close(
+            &mut others,
+            &mut Drafts::default(),
+            second(),
+            Path::new("notes.md"),
+            TabGroup::Others,
+            TabMenuOrigin::Tabs,
+        );
+
+        for state in [&closed, &moved, &others] {
+            assert_eq!(shown_agent(state, id), Some(agent()));
+            let view = state.ui.file_view_in(second(), Dock::Window(id));
+            assert_eq!(
+                view.map(|view| view.path.clone()),
+                Some(PathBuf::from("notes.md"))
+            );
+        }
+    }
+
+    #[test]
+    fn the_main_windows_chip_counts_only_the_tabs_still_in_windows() {
+        let mut state = with_tabs();
+        let id = popped(&mut state, "a.rs");
+        actions::move_file_to_window(&mut state, agent(), Path::new("b.rs"), Some(id));
+
+        actions::close_tab(&mut state, agent(), Path::new("b.rs"));
+
+        assert_eq!(away_tabs(&state, agent(), Dock::Side), [(id, 1)]);
+    }
+
+    #[test]
+    fn a_window_that_shows_another_agents_tab_reads_its_file_again() {
+        use crate::state::app_state::FoundAmong;
+        use crate::state::{FileRead, Reread};
+
+        let (mut state, id) = shared_window();
+        for (owner, name) in [(agent(), "a.rs"), (second(), "plan.md")] {
+            let path = Path::new(name);
+            let read = FileRead::unedited("one\n");
+            actions::show_read_file(
+                &mut state,
+                owner,
+                path,
+                path,
+                read,
+                None,
+                FoundAmong::ListedFiles,
+            );
+        }
+
+        let mut closed = state.clone();
+        actions::show_file(&mut state, second(), PathBuf::from("plan.md"));
+        actions::close_tab(&mut closed, agent(), Path::new("a.rs"));
+
+        for state in [&state, &closed] {
+            assert_eq!(shown_agent(state, id), Some(second()));
+            let entry = &state.agents[&second()];
+            assert_eq!(
+                entry.file_freshness[Path::new("plan.md")].reread,
+                Reread::Wanted
+            );
+        }
+    }
+
+    #[test]
+    fn a_changed_file_in_a_window_has_no_tab_in_the_side_dock() {
+        let mut state = with_tabs();
+        let window = Dock::Window(popped(&mut state, "b.rs"));
+
+        let entry = state.agents.get_mut(&agent()).unwrap();
+        entry.details = Loadable::Loaded(AgentDetails {
+            changed_files: vec![ChangedFile {
+                path: PathBuf::from("/work/project-1/b.rs"),
+                lines_added: 1,
+                lines_removed: 0,
+            }],
+            ..AgentDetails::default()
+        });
+
+        assert_eq!(files_in(&state, Dock::Side), ["a.rs", "c.rs", "d.rs"]);
+        assert_eq!(files_in(&state, window), ["b.rs"]);
+    }
+
+    #[test]
+    fn opening_a_file_whose_tab_is_in_a_window_brings_the_window_forward() {
+        let mut state = with_tabs();
+        let id = popped(&mut state, "b.rs");
+        state.ui.raise = None;
+
+        actions::open_file(&mut state, agent(), PathBuf::from("b.rs"), Some(3));
+        let first = state.ui.raise;
+        actions::show_file(&mut state, agent(), PathBuf::from("b.rs"));
+
+        assert_eq!(first.map(|raise| raise.window), Some(id));
+        assert_ne!(state.ui.raise, first, "a second request is a change too");
+        assert_eq!(shown(&state, Dock::Window(id)).as_deref(), Some("b.rs"));
+    }
+
+    #[test]
+    fn closing_a_windows_last_tab_closes_the_window() {
+        let mut state = with_tabs();
+        popped(&mut state, "d.rs");
+
+        actions::close_tab(&mut state, agent(), Path::new("d.rs"));
+
+        assert!(state.ui.popouts.is_empty());
+        assert_eq!(files_in(&state, Dock::Side), ["a.rs", "b.rs", "c.rs"]);
+    }
+
+    #[test]
+    fn the_main_windows_ctrl_f_finds_in_its_dock_after_a_pop_out() {
+        use crate::state::find::{self, FindPane};
+
+        let mut state = with_tabs();
+        state.ui.selected = Some(agent());
+        let window = Dock::Window(popped(&mut state, "b.rs"));
+
+        find::open(&mut state, &mut Drafts::default(), FindPane::File, "");
+
+        let finds = |dock| state.ui.file_view_in(agent(), dock).map(|view| view.find);
+        assert_eq!(state.ui.active_files_dock(agent()), Dock::Side);
+        assert_eq!(finds(Dock::Side), Some(true));
+        assert_eq!(finds(window), Some(false));
+    }
+
+    #[test]
+    fn a_tab_menu_and_a_history_draw_in_the_window_of_the_dock_they_act_on() {
+        let mut state = with_tabs();
+        let id = popped(&mut state, "b.rs");
+        state.ui.pressed_dock.insert(agent(), Dock::Window(id));
+        crate::state::git::toggle_history(&mut state, agent(), 10, 20);
+        let history = state.ui.popover_window();
+
+        state.ui.pressed_dock.insert(agent(), Dock::Side);
+        let origin = TabMenuOrigin::Tabs;
+        crate::state::tab_menu::open(&mut state, agent(), Path::new("a.rs"), 10, 20, origin);
+
+        assert_eq!(history, Some(id));
+        assert_eq!(state.ui.popover_window(), None);
+    }
+
+    #[test]
+    fn a_closed_agents_windows_go_with_it() {
+        let mut state = with_tabs();
+        popped(&mut state, "a.rs");
+        let mut drafts = Drafts::default();
+
+        crate::state::apply::forget_agent(&mut state, &mut drafts, agent());
+
+        assert!(state.ui.popouts.is_empty());
+        assert!(state.ui.file_views.is_empty());
     }
 
     #[test]
@@ -710,6 +1063,7 @@ mod tests {
             },
             bottom: DockTabs::default(),
             terminals: BTreeMap::from([(own, Dock::Side), (elsewhere, Dock::Side)]),
+            windows: BTreeMap::new(),
         };
 
         let saved = layout.to_daemon(devbox);

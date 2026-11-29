@@ -13,11 +13,8 @@ use dioxus::html::geometry::{ClientPoint, ElementPoint, PixelsSize, PixelsVector
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 
-use strum::VariantArray;
-
 use crate::bridge;
 use crate::connection::Cockpit;
-use crate::prefs::Dock;
 use crate::state::{AppState, docks};
 
 /// The image's first size is 1: fitted to its frame when large, its own size when small. It goes no
@@ -133,9 +130,11 @@ fn forget_closed(zooms: &mut BTreeMap<ZoomKey, Zoom>, state: &AppState) {
 
 /// Whether the image's file has a tab in one of its agent's docks.
 fn tab_open(state: &AppState, key: &ZoomKey) -> bool {
-    Dock::VARIANTS
-        .iter()
-        .any(|&dock| docks::file_tabs_in(state, key.agent, dock).contains(&key.path))
+    state
+        .ui
+        .docks_of(key.agent)
+        .into_iter()
+        .any(|dock| docks::file_tabs_in(state, key.agent, dock).contains(&key.path))
 }
 
 /// Keeps `zoom` for `key`. An image that fits keeps nothing, so that the map holds the zoomed

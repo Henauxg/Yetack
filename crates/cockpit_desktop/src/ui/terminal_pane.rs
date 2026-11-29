@@ -29,6 +29,7 @@ use crate::state::{
 use crate::terminal_feed::FeedReceiver;
 use crate::ui::file_view::{DockTabRow, FileShown, close_by_key, focus_files};
 use crate::ui::icons::{Icon, IconKind};
+use crate::ui::popout::AwayChip;
 use crate::ui::shell_menu::ShellButton;
 use crate::ui::splitter::BOTTOM_FILE_VIEW_ID;
 
@@ -1463,6 +1464,7 @@ pub fn TerminalPane(leaving: bool) -> Element {
             div { class: "terminal-grip", "data-terminal-grip": "bottom", aria_hidden: true }
             div { class: "terminal-bar",
                 DockTabRow { agent, dock: Dock::Bottom }
+                AwayChip { agent, dock: Dock::Bottom }
                 NewTerminal { agent, dock: Dock::Bottom }
                 div { class: "terminal-controls",
                     if !machine.is_empty() {
@@ -1757,9 +1759,10 @@ pub fn TerminalScreen(
     dock: Dock,
     #[props(default)] leaving: bool,
 ) -> Element {
+    // A pop-out window has a page of its own, without a side dock.
     let id = match dock {
         Dock::Bottom => SCREEN_ID,
-        Dock::Side => SIDE_SCREEN_ID,
+        Dock::Side | Dock::Window(_) => SIDE_SCREEN_ID,
     };
     let shown = terminal.map_or(0, TerminalId::get);
     rsx! {

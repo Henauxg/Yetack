@@ -273,8 +273,8 @@ pub fn keep_first_answers(state: &mut AppState, requests: &mut Vec<Outgoing>) {
 }
 
 /// The requests the open views need and that are not on their way yet: the selected agent's
-/// history, details and open file, and the past sessions and the folder field's list while the new
-/// agent dialog is open.
+/// history, details and open file, the files the pop-out windows show, and the past sessions and
+/// the folder field's list while the new agent dialog is open.
 pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     let mut requests = Vec::new();
     requests.extend(mcp_reconnect::status_requests(state));
@@ -362,6 +362,13 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     }
     requests.extend(chat_reveal::requests(state));
     requests.extend(git::card_requests(state));
+    // A pop-out window shows its agent's file whatever agent the main window shows.
+    let windowed = state.ui.popout_agents();
+    for agent in windowed {
+        if state.ui.selected != Some(agent) && state.reaches_agent(agent) {
+            requests.extend(window_requests(state, agent));
+        }
+    }
     let Some(agent) = state
         .ui
         .selected
@@ -379,6 +386,33 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
         entry.transcript.set_history(HistoryState::Loading);
         requests.push(history_request(agent, None));
     }
+    details_request(entry, agent, &mut requests);
+    read_requests(entry, agent, open_files, &mut requests);
+    if files_pane_open {
+        tree_requests(entry, agent, cleared.as_ref(), &mut requests);
+    }
+    chat_images::requests(entry, agent, &mut requests);
+    requests.extend(git::requests(state, agent));
+    requests
+}
+
+/// The requests the pop-out windows of `agent`, which the main window does not show, need: its
+/// details, the files the windows show, the images of their previews, and their git.
+fn window_requests(state: &mut AppState, agent: AgentId) -> Vec<Outgoing> {
+    let mut requests = Vec::new();
+    let shown = state.ui.window_files(agent);
+    let Some(entry) = state.agents.get_mut(&agent) else {
+        return requests;
+    };
+    details_request(entry, agent, &mut requests);
+    read_requests(entry, agent, shown, &mut requests);
+    chat_images::requests(entry, agent, &mut requests);
+    requests.extend(git::requests(state, agent));
+    requests
+}
+
+/// The agent's details, when not asked for yet.
+fn details_request(entry: &mut AgentEntry, agent: AgentId, requests: &mut Vec<Outgoing>) {
     if entry.details == Loadable::NotRequested {
         entry.details = Loadable::Loading;
         requests.push(Outgoing {
@@ -387,7 +421,16 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
             to: MachineId::THIS,
         });
     }
-    for path in open_files {
+}
+
+/// The texts of `shown`, when not asked for yet or when a read again is due.
+fn read_requests(
+    entry: &mut AgentEntry,
+    agent: AgentId,
+    shown: Vec<PathBuf>,
+    requests: &mut Vec<Outgoing>,
+) {
+    for path in shown {
         let text = entry.files.entry(path.clone()).or_default();
         let freshness = entry.file_freshness.entry(path.clone()).or_default();
         let first = *text == Loadable::NotRequested;
@@ -415,12 +458,6 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
             });
         }
     }
-    if files_pane_open {
-        tree_requests(entry, agent, cleared.as_ref(), &mut requests);
-    }
-    chat_images::requests(entry, agent, &mut requests);
-    requests.extend(git::requests(state, agent));
-    requests
 }
 
 /// The files pane's listings and search, when not asked for yet or when a listing is stale. The
@@ -1239,7 +1276,8 @@ mod tests {
 
     use cockpit_protocol::{
         AgentStatus, ApprovalDecision, Catchup, Completeness, DirListing, ErrorBody, ErrorCode,
-        FoundFile, HistoryPage, IgnoredSearched, ItemBody, NoticeKind, OlderItems, TranscriptItem,
+        FoundFile, HistoryPage, IgnoredSearched, ItemBody, NoticeKind, OlderItems, PlanUsage,
+        Settings, Snapshot, TranscriptItem,
     };
 
     use super::*;
@@ -1807,6 +1845,96 @@ mod tests {
             search: None,
         };
         assert!(requests.iter().any(|outgoing| outgoing.purpose == read));
+    }
+
+    /// Agent 1's `notes.md`, read, in a window of its own, while the main window shows agent 2.
+    fn popped_out_behind_another_agent() -> (AppState, AgentId, PathBuf) {
+        let mut state = state_with(vec![
+            summary(1, AgentStatus::Idle),
+            summary(2, AgentStatus::Idle),
+        ]);
+        state.machines.this.connection = ConnectionState::Connected;
+        let (agent, path) = (AgentId::new(1), PathBuf::from("notes.md"));
+        state.ui.selected = Some(agent);
+        actions::open_file(&mut state, agent, path.clone(), None);
+        let text = FileRead::unedited("one\n");
+        actions::show_read_file(
+            &mut state,
+            agent,
+            &path,
+            &path,
+            text,
+            None,
+            FoundAmong::ListedFiles,
+        );
+        actions::pop_out_file(&mut state, agent, &path);
+        actions::select_agent(&mut state, AgentId::new(2));
+        needed_requests(&mut state);
+        (state, agent, path)
+    }
+
+    #[test]
+    fn a_window_reads_its_file_again_while_the_main_window_shows_another_agent() {
+        let (mut state, agent, path) = popped_out_behind_another_agent();
+
+        crate::state::file_reread::reread(&mut state, agent);
+        let requests = needed_requests(&mut state);
+
+        let read = Purpose::ReadFile {
+            agent,
+            path,
+            search: None,
+        };
+        assert!(requests.iter().any(|outgoing| outgoing.purpose == read));
+    }
+
+    #[test]
+    fn a_windows_preview_asks_for_its_images_while_the_main_window_shows_another_agent() {
+        let (mut state, agent, _) = popped_out_behind_another_agent();
+        let key = ImageKey::new(None, PathBuf::from("docs/plan.png"));
+
+        chat_images::show(&mut state, agent, &key);
+        let requests = needed_requests(&mut state);
+
+        let image = Purpose::ChatImage { agent, key };
+        assert!(requests.iter().any(|outgoing| outgoing.purpose == image));
+    }
+
+    #[test]
+    fn a_window_asks_for_its_file_and_details_after_a_snapshot() {
+        let (mut state, agent, path) = popped_out_behind_another_agent();
+
+        crate::state::apply::apply_catchup(
+            &mut state,
+            &mut Drafts::default(),
+            Catchup::Snapshot(Snapshot {
+                agents: vec![summary(1, AgentStatus::Idle), summary(2, AgentStatus::Idle)],
+                plan_usage: PlanUsage::default(),
+                settings: Settings::default(),
+                last_seq: None,
+                accounts: Vec::new(),
+                other_plan_usage: Vec::new(),
+            }),
+            MachineId::THIS,
+        );
+        let requests = needed_requests(&mut state);
+
+        let read = Purpose::ReadFile {
+            agent,
+            path,
+            search: None,
+        };
+        assert!(requests.iter().any(|outgoing| outgoing.purpose == read));
+        assert!(
+            requests
+                .iter()
+                .any(|outgoing| outgoing.purpose == Purpose::Details { agent })
+        );
+        let asks_history = |outgoing: &Outgoing| match outgoing.purpose {
+            Purpose::History { agent: asked, .. } => asked == agent,
+            _ => false,
+        };
+        assert!(!requests.iter().any(asks_history), "a window shows no chat");
     }
 
     #[test]

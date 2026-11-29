@@ -46,6 +46,7 @@ pub fn move_label(dock: Dock) -> &'static str {
     match dock {
         Dock::Bottom => "Move to the bottom panel",
         Dock::Side => "Move to the side panel",
+        Dock::Window(_) => "Move to its window",
     }
 }
 

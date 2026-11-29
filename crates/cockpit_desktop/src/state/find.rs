@@ -8,6 +8,7 @@ use cockpit_protocol::AgentId;
 use serde::{Deserialize, Serialize};
 
 use super::app_state::AppState;
+use super::docks::Dock;
 use super::drafts::Drafts;
 use super::terminals;
 
@@ -166,6 +167,22 @@ pub fn open(state: &mut AppState, drafts: &mut Drafts, pane: FindPane, selection
     }
     state.ui.find_focus = FindFocus {
         pane,
+        serial: state.ui.find_focus.serial.wrapping_add(1),
+    };
+}
+
+/// Ctrl+F in a pop-out window: opens the find of the file `agent`'s `dock` shows, and gives its
+/// field the focus with its text selected.
+pub fn open_in_dock(state: &mut AppState, agent: AgentId, dock: Dock) {
+    state.ui.pressed_dock.insert(agent, dock);
+    if terminals::shown_file(state, agent).is_none() {
+        return;
+    }
+    if let Some(view) = state.ui.file_view_mut(agent) {
+        view.find = true;
+    }
+    state.ui.find_focus = FindFocus {
+        pane: FindPane::File,
         serial: state.ui.find_focus.serial.wrapping_add(1),
     };
 }

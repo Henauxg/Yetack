@@ -30,7 +30,7 @@ pub fn TerminalMenu() -> Element {
     let flat: Vec<FlatRow> = rows
         .iter()
         .map(|row| FlatRow {
-            label: row.item.label(link),
+            label: row.item.label(link).into(),
             key: row.item.key(),
             enabled: row.enabled,
             title: title(row.item, row.enabled, link),

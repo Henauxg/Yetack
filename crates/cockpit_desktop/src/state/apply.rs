@@ -283,6 +283,12 @@ pub fn apply_catchup(
         .ui
         .layouts
         .retain(|agent, _| agents.contains_key(agent));
+    let gone: Vec<AgentId> = state
+        .ui
+        .popout_agents()
+        .into_iter()
+        .filter(|agent| !agents.contains_key(agent))
+        .collect();
     state
         .page_copies
         .retain_agents(|agent| agents.contains_key(&agent));
@@ -303,6 +309,9 @@ pub fn apply_catchup(
         .chat_finds
         .retain(|agent| agents.contains_key(agent));
     drafts.retain_agents(|agent| agents.contains_key(&agent));
+    for agent in gone {
+        actions::forget_in_windows(state, agent);
+    }
     forget_unlisted_agents(state, machine);
     let arrived: Vec<AgentId> = state
         .ui
@@ -556,6 +565,7 @@ pub fn forget_agent(
     state.ui.terminal_docks.retain(|(shown, _)| *shown != agent);
     state.ui.side_terminal.remove(&agent);
     state.ui.side_terminal_wanted.remove(&agent);
+    actions::forget_in_windows(state, agent);
     state.page_copies.retain_agents(|kept| kept != agent);
     state.ui.finished_tasks_unfolded.remove(&agent);
     state.ui.chat_scrolled_up.remove(&agent);
@@ -716,7 +726,7 @@ pub fn error_chain(error: &dyn Error) -> String {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -939,6 +949,36 @@ mod tests {
             state.ui.terminal_docks,
             BTreeSet::from([(AgentId::new(2), Dock::Side)])
         );
+    }
+
+    #[test]
+    fn a_snapshot_closes_the_windows_of_agents_the_daemon_no_longer_has() {
+        let mut state = state_with(vec![
+            summary(1, AgentStatus::Idle),
+            summary(2, AgentStatus::Idle),
+        ]);
+        for agent in [AgentId::new(1), AgentId::new(2)] {
+            let path = Path::new("notes.md");
+            actions::open_file(&mut state, agent, path.to_owned(), None);
+            actions::pop_out_file(&mut state, agent, path);
+        }
+
+        apply_catchup(
+            &mut state,
+            &mut Drafts::default(),
+            Catchup::Snapshot(Snapshot {
+                agents: vec![summary(2, AgentStatus::Idle)],
+                plan_usage: PlanUsage::default(),
+                settings: Settings::default(),
+                last_seq: None,
+                accounts: Vec::new(),
+                other_plan_usage: Vec::new(),
+            }),
+            MachineId::THIS,
+        );
+
+        let kept: Vec<AgentId> = state.ui.popout_agents().into_iter().collect();
+        assert_eq!(kept, [AgentId::new(2)]);
     }
 
     /// The agent's terminals open in the side dock, and show.

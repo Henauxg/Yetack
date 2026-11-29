@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 
 use crate::bridge::{self, COMPOSER_ID};
 use crate::connection::Cockpit;
-use crate::state::docks::{self, TabKey};
+use crate::state::docks::{self, PopoutId, TabKey};
 use crate::state::tab_menu::{self, TabGroup, TabItem, TabTarget};
 use crate::state::{TabMenuOrigin, actions, file_tree, git};
 use crate::ui::file_list::FILTER_ID;
@@ -14,10 +14,16 @@ use crate::ui::files_pane;
 use crate::ui::menu::{FlatMenu, FlatRow};
 use crate::ui::presence::use_presence;
 
+/// The menu of a tab in `window`'s dock, or with `None`, in a dock of the main window: each window
+/// draws the menus of its own tabs.
 #[component]
-pub fn TabMenu() -> Element {
+pub fn TabMenu(window: Option<PopoutId>) -> Element {
     let cockpit: Cockpit = use_context();
-    let open = tab_menu::target(&cockpit.state.read(), &cockpit.drafts.read());
+    let open = {
+        let state = cockpit.state.read();
+        tab_menu::target(&state, &cockpit.drafts.read())
+            .filter(|_| state.ui.popover_window() == window)
+    };
     let Some(shown) = use_presence(open) else {
         return rsx! {};
     };
@@ -40,7 +46,10 @@ pub fn TabMenu() -> Element {
         .rows
         .iter()
         .map(|row| FlatRow {
-            label: row.item.label(target.origin),
+            label: row
+                .name
+                .clone()
+                .map_or_else(|| row.item.label(target.origin).into(), Into::into),
             key: row.item.key(target.origin),
             enabled: row.enabled,
             title: title(row.item, row.enabled),
@@ -93,6 +102,18 @@ fn run(cockpit: Cockpit, target: &TabTarget, item: TabItem) {
         TabItem::Pin | TabItem::Unpin => cockpit.update(|state| {
             tab_menu::close_menu(state);
             docks::toggle_pin(state, agent, &TabKey::File(path.clone()));
+        }),
+        TabItem::PopOut => cockpit.update(|state| {
+            tab_menu::close_menu(state);
+            actions::pop_out_file(state, agent, path);
+        }),
+        TabItem::MoveToWindow { window, .. } => cockpit.update(|state| {
+            tab_menu::close_menu(state);
+            actions::move_file_to_window(state, agent, path, Some(window));
+        }),
+        TabItem::MoveToMain => cockpit.update(|state| {
+            tab_menu::close_menu(state);
+            actions::move_file_to_main(state, agent, path);
         }),
         TabItem::Close(group) => cockpit.update_with_drafts(|state, drafts| {
             tab_menu::close(state, drafts, agent, path, group, target.origin);

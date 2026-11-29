@@ -356,7 +356,7 @@ impl ServerItem {
             Self::Remove => "Forget the server. Its agents keep running there.",
         };
         FlatRow {
-            label,
+            label: label.into(),
             key,
             enabled: self != Self::Edit || server.editable,
             title: title.to_owned(),

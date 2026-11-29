@@ -2,6 +2,8 @@
 //! one highlight that the pointer moves too, Enter or a row's letter picks a row, and Esc closes
 //! the menu and gives the focus back.
 
+use std::borrow::Cow;
+
 use dioxus::prelude::*;
 
 use crate::bridge::{self, HIGHLIGHTED_CLASS};
@@ -106,7 +108,7 @@ pub fn KeyedMenu(
 /// A row of a menu without submenus.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlatRow {
-    pub label: &'static str,
+    pub label: Cow<'static, str>,
     /// The letter that picks it, in lower case.
     pub key: char,
     pub enabled: bool,

@@ -13,9 +13,8 @@ use cockpit_protocol::{
 use serde::Serialize;
 
 use super::app_state::AppState;
-use strum::VariantArray;
 
-use super::docks::{self, Dock, TabKey};
+use super::docks::{self, Dock, MAIN_DOCKS, TabKey};
 use super::machine_terminals::StartFolder;
 use super::machines::MachineName;
 use super::requests::{Outgoing, Purpose};
@@ -232,7 +231,7 @@ pub fn on_screen(state: &AppState) -> bool {
 fn on_screen_for(state: &AppState, agent: AgentId) -> bool {
     bottom_terminal(state, agent).is_some()
         || side_terminal(state, agent).is_some()
-        || Dock::VARIANTS
+        || MAIN_DOCKS
             .iter()
             .any(|&dock| docks::terminals_shown(state, agent, dock) && waits_in(state, agent, dock))
 }
@@ -311,6 +310,7 @@ pub fn shown_file(state: &AppState, agent: AgentId) -> Option<&Path> {
     let covered = match state.ui.active_files_dock(agent) {
         Dock::Side => side_terminal(state, agent).is_some(),
         Dock::Bottom => !bottom_shows_file(state, agent),
+        Dock::Window(id) => state.ui.window_terminal.contains_key(&id),
     };
     (!covered).then_some(view.path.as_path())
 }
@@ -336,6 +336,9 @@ pub fn show(state: &mut AppState, agent: AgentId, terminal: TerminalId) {
         }
         Dock::Side => {
             state.ui.side_terminal.insert(agent, terminal);
+        }
+        Dock::Window(id) => {
+            state.ui.window_terminal.insert(id, terminal);
         }
     }
 }

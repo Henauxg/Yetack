@@ -49,7 +49,7 @@ fn SubagentMenu(open: Option<SubagentTarget>) -> Element {
         .rows
         .iter()
         .map(|row| FlatRow {
-            label: row.item.label(),
+            label: row.item.label().into(),
             key: row.item.key(),
             enabled: row.enabled,
             title: row.item.title(row.enabled).to_owned(),

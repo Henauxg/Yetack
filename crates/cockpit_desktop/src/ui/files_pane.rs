@@ -461,7 +461,7 @@ pub fn TreeMenu() -> Element {
                 TreeMenuItem::CopyRelativePath => (tab_menu::COPY_RELATIVE_PATH_LABEL, ""),
             };
             FlatRow {
-                label,
+                label: label.into(),
                 key: item.key(),
                 enabled: true,
                 title: title.to_owned(),

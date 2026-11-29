@@ -16,6 +16,7 @@ use crate::bridge::HIGHLIGHTED_CLASS;
 use crate::connection::Cockpit;
 use crate::format;
 use crate::render::{self, Language, MAX_RENDERED_LINES, diff_lines};
+use crate::state::docks::PopoutId;
 use crate::state::git::{self, DiffBase, GitHubLinks};
 use crate::state::menu_keys::MenuKey;
 use crate::state::{AppState, FileRead, Loadable, Popover, ViewMode};
@@ -379,14 +380,17 @@ struct HistoryShown {
     log: Loadable<Vec<LogEntry>>,
 }
 
-/// The commits that changed the shown file, newest first, one line each.
+/// The commits that changed the shown file, newest first, one line each. It draws in `window`, a
+/// pop-out window, or with `None` in the main window: the window of the dock it acts on.
 #[component]
-pub fn FileHistory() -> Element {
+pub fn FileHistory(window: Option<PopoutId>) -> Element {
     let cockpit: Cockpit = use_context();
     let open = {
         let state = cockpit.state.read();
         match state.ui.popover {
-            Some(Popover::FileHistory { agent, x, y }) => history_shown(&state, agent, x, y),
+            Some(Popover::FileHistory { agent, x, y }) if state.ui.popover_window() == window => {
+                history_shown(&state, agent, x, y)
+            }
             _ => None,
         }
     };

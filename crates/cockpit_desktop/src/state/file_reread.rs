@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use cockpit_protocol::{AgentId, ItemBody, Timestamp, ToolCallStatus, TranscriptItem};
 
 use super::app_state::{AppState, FileFreshness, FileRead, FileUpdate, Loadable, Reread};
+use super::docks::{Dock, PopoutId};
 use super::file_edits;
 use crate::path_style::PathStyle;
 use crate::render;
@@ -56,9 +57,15 @@ fn reread_path(state: &mut AppState, agent: AgentId, path: &Path) {
 }
 
 /// `agent` finished `item`. An edit of a file one of its views shows reads the file again while
-/// it is on screen: the agent is the selected one. Off screen, coming back reads it.
+/// it is on screen: the agent is the selected one, or a pop-out window shows the file. Off screen,
+/// coming back reads it.
 pub fn item_finished(state: &mut AppState, agent: AgentId, item: &TranscriptItem) {
-    if state.ui.selected != Some(agent) {
+    let on_screen = if state.ui.selected == Some(agent) {
+        state.ui.shown_files(agent)
+    } else {
+        state.ui.window_files(agent)
+    };
+    if on_screen.is_empty() {
         return;
     }
     let (ItemBody::ToolCall(call) | ItemBody::Subagent(call)) = &item.body else {
@@ -77,9 +84,7 @@ pub fn item_finished(state: &mut AppState, agent: AgentId, item: &TranscriptItem
     let folder = &entry.summary.folder;
     let edited = file_edits::relative_path(folder, &edit.path);
     let style = PathStyle::of(folder);
-    let shown: Vec<PathBuf> = state
-        .ui
-        .shown_files(agent)
+    let shown: Vec<PathBuf> = on_screen
         .into_iter()
         .filter(|path| style.same_path(&edited.to_string_lossy(), &path.to_string_lossy()))
         .collect();
@@ -97,6 +102,25 @@ pub fn window_focused(state: &mut AppState, focused: bool) {
     }
     if back && let Some(agent) = state.ui.selected {
         reread(state, agent);
+    }
+}
+
+/// The pop-out window `id` came back in front: it reads the file it shows again.
+pub fn popout_focused(state: &mut AppState, id: PopoutId) {
+    let Some(agent) = state.ui.popouts.get(&id).map(|popout| popout.shown) else {
+        return;
+    };
+    shown_again(state, agent, Dock::Window(id));
+}
+
+/// The file `agent`'s `dock` shows came back on screen: it reads again.
+pub fn shown_again(state: &mut AppState, agent: AgentId, dock: Dock) {
+    let shown = state
+        .ui
+        .file_view_in(agent, dock)
+        .map(|view| view.path.clone());
+    if let Some(path) = shown {
+        reread_path(state, agent, &path);
     }
 }
 
@@ -444,6 +468,36 @@ mod tests {
             &edit_of(absolute, ToolCallStatus::Done),
         );
         assert_eq!(freshness(&state).reread, Reread::Wanted);
+    }
+
+    #[test]
+    fn an_edit_reads_again_the_file_a_window_shows_while_the_agent_is_not_selected() {
+        let mut state = showing("src/notes.md", "one\n");
+        let path = Path::new("src/notes.md");
+        actions::pop_out_file(&mut state, agent(), path);
+        state.ui.selected = None;
+
+        item_finished(
+            &mut state,
+            agent(),
+            &edit_of("src/notes.md", ToolCallStatus::Done),
+        );
+
+        let entry = &state.agents[&agent()];
+        assert_eq!(entry.file_freshness[path].reread, Reread::Wanted);
+    }
+
+    #[test]
+    fn a_window_back_in_front_reads_its_file_again() {
+        let mut state = showing("notes.md", "one\n");
+        let path = Path::new("notes.md");
+        let id = actions::pop_out_file(&mut state, agent(), path).unwrap();
+        state.ui.selected = None;
+
+        popout_focused(&mut state, id);
+
+        let entry = &state.agents[&agent()];
+        assert_eq!(entry.file_freshness[path].reread, Reread::Wanted);
     }
 
     #[test]

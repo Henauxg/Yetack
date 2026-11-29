@@ -3,12 +3,13 @@
 //! user closed, the dock each terminal sits in, and the order and the pins of the tabs.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use cockpit_protocol::AgentId;
 
 use super::app_state::AppState;
-use super::docks::Dock;
-use super::ui_state::FileView;
+use super::docks::{Dock, PopoutId, TabKey};
+use super::ui_state::{FileView, ViewMode};
 use crate::machine::MachineId;
 use crate::prefs::{SavedFiles, SavedView};
 
@@ -41,41 +42,103 @@ pub fn save(state: &mut AppState) {
 }
 
 fn saved_now(state: &AppState, agent: AgentId) -> SavedFiles {
-    let layout = state
-        .ui
-        .layouts
-        .get(&agent)
-        .map(|layout| layout.to_daemon(MachineId::of(agent)))
-        .unwrap_or_default();
-    let bottom = state
-        .ui
-        .file_view_in(agent, Dock::Bottom)
-        .map(|view| SavedView {
+    let mut layout = state.ui.layouts.get(&agent).cloned().unwrap_or_default();
+    // A pop-out window is not kept: each of its tabs goes back to the dock it came from.
+    let back_of = |id: PopoutId, tab: &TabKey| {
+        state
+            .ui
+            .popouts
+            .get(&id)
+            .map_or(Dock::Side, |popout| popout.back_of(agent, tab))
+    };
+    for (terminal, dock) in &mut layout.terminals {
+        if let Dock::Window(id) = *dock {
+            *dock = back_of(id, &TabKey::Terminal(*terminal));
+        }
+    }
+    for (id, tabs) in std::mem::take(&mut layout.windows) {
+        for pinned in tabs.pinned {
+            let back = match back_of(id, &pinned) {
+                Dock::Bottom => &mut layout.bottom,
+                Dock::Side | Dock::Window(_) => &mut layout.side,
+            };
+            back.pinned.insert(pinned);
+        }
+    }
+    let mut side_files = Vec::new();
+    let mut bottom_files = Vec::new();
+    for dock in state.ui.docks_of(agent) {
+        let Dock::Window(id) = dock else {
+            continue;
+        };
+        let files = state
+            .ui
+            .file_view_in(agent, dock)
+            .map(|view| view.opened.clone())
+            .unwrap_or_default();
+        for file in files {
+            match back_of(id, &TabKey::File(file.clone())) {
+                Dock::Bottom => bottom_files.push(file),
+                Dock::Side | Dock::Window(_) => side_files.push(file),
+            }
+        }
+    }
+    // The preferences keep a terminal by its daemon's id.
+    let layout = layout.to_daemon(MachineId::of(agent));
+    let bottom = match state.ui.file_view_in(agent, Dock::Bottom) {
+        Some(view) => Some(SavedView {
             shown: view.path.clone(),
             mode: view.mode,
-            opened: view.opened.clone(),
-        });
+            opened: with_files(&view.opened, bottom_files),
+        }),
+        None => bottom_files.first().cloned().map(|shown| SavedView {
+            shown,
+            mode: ViewMode::default(),
+            opened: bottom_files,
+        }),
+    };
+    // A changed file moved to a window left the side dock as a closed tab.
+    let not_in_windows = |closed: &BTreeSet<PathBuf>| -> BTreeSet<PathBuf> {
+        closed
+            .iter()
+            .filter(|path| !side_files.contains(path))
+            .cloned()
+            .collect()
+    };
     match state.ui.file_view_in(agent, Dock::Side) {
         Some(view) => SavedFiles {
             shown: Some(view.path.clone()),
             mode: view.mode,
-            opened: view.opened.clone(),
-            closed: view.closed.clone(),
+            closed: not_in_windows(&view.closed),
+            opened: with_files(&view.opened, side_files),
             layout,
             bottom,
         },
         None => SavedFiles {
-            layout,
-            bottom,
             closed: state
                 .ui
                 .closed_files
                 .get(&agent)
-                .cloned()
+                .map(not_in_windows)
                 .unwrap_or_default(),
+            shown: side_files.first().cloned(),
+            opened: side_files,
+            layout,
+            bottom,
             ..SavedFiles::default()
         },
     }
+}
+
+/// `opened`, then the `files` it lacks.
+fn with_files(opened: &[PathBuf], files: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut all = opened.to_vec();
+    for file in files {
+        if !all.contains(&file) {
+            all.push(file);
+        }
+    }
+    all
 }
 
 /// Opens the files the preferences keep for an agent the app has just listed, in each dock whose
@@ -232,6 +295,60 @@ mod tests {
             tabs(&restarted),
             [PathBuf::from("src/cart.rs"), PathBuf::from("notes.md")]
         );
+    }
+
+    #[test]
+    fn a_popped_out_file_opens_in_its_dock_after_a_restart() {
+        let mut state = state();
+        actions::open_file(&mut state, agent(), PathBuf::from("notes.md"), None);
+        actions::pop_out_file(&mut state, agent(), Path::new("notes.md"));
+        actions::pop_out_file(&mut state, agent(), Path::new("src/cart.rs"));
+
+        let restarted = restarted(&mut state);
+
+        assert!(restarted.ui.popouts.is_empty());
+        assert_eq!(
+            tabs(&restarted),
+            [
+                PathBuf::from("src/cart.rs"),
+                PathBuf::from("src/tax.rs"),
+                PathBuf::from("notes.md"),
+            ]
+        );
+    }
+
+    #[test]
+    fn changed_files_popped_out_of_a_side_dock_left_empty_open_there_after_a_restart() {
+        let mut state = state();
+        actions::open_file(&mut state, agent(), PathBuf::from("src/cart.rs"), None);
+        actions::pop_out_file(&mut state, agent(), Path::new("src/cart.rs"));
+        actions::pop_out_file(&mut state, agent(), Path::new("src/tax.rs"));
+        let side_closed = state.ui.file_view_in(agent(), Dock::Side).is_none();
+
+        let restarted = restarted(&mut state);
+
+        assert!(side_closed);
+        assert_eq!(
+            tabs(&restarted),
+            [PathBuf::from("src/cart.rs"), PathBuf::from("src/tax.rs")]
+        );
+    }
+
+    #[test]
+    fn a_pinned_tab_in_a_window_stays_pinned_after_a_restart() {
+        use crate::state::docks::{self, TabKey};
+
+        let mut state = state();
+        actions::open_file(&mut state, agent(), PathBuf::from("notes.md"), None);
+        let notes = TabKey::File(PathBuf::from("notes.md"));
+        docks::toggle_pin(&mut state, agent(), &notes);
+        actions::pop_out_file(&mut state, agent(), Path::new("notes.md"));
+        let pinned_in_window = docks::is_pinned(&state, agent(), &notes);
+
+        let restarted = restarted(&mut state);
+
+        assert!(pinned_in_window);
+        assert!(docks::is_pinned(&restarted, agent(), &notes));
     }
 
     #[test]
