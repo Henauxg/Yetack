@@ -26,7 +26,7 @@ All three carry the same protocol, so everything above the transport is identica
 - The bridge does the job of `socat - UNIX-CONNECT:<socket>`, so the server needs no socat and the app's config needs no socket path. Forwarding the socket with `ssh -L` would leave a socket file on the laptop that any of its processes could use.
 - The app is a desktop app in a webview. A web UI in a browser would need a port on the laptop, and any website open in that browser can send requests to localhost ports. Dioxus native (Blitz) has incomplete CSS support and cannot use the browser's libraries for markdown, code highlighting or diffs.
 - Dioxus comes from a fork, `Henauxg/dioxus-fork`: 0.7.10 with `dioxus-desktop`'s websockets built without TLS. Upstream turns on tungstenite's `native-tls`, which links OpenSSL, though both websockets are plain TCP. With the fork and rustls for the app's own HTTPS, no build links OpenSSL. Cargo resolves the whole workspace, so even a server that builds only the daemon downloads the fork from GitHub, about 80 MB, once. [todos.md](todos.md) says when Dioxus comes back from crates.io.
-- Out of scope: a git worktree per agent (the user picks the folder), and access from a phone or a browser.
+- Out of scope: a git worktree per agent (the user picks the folder), and access from a browser. A phone app is planned (see [Mobile app](#mobile-app)).
 
 ## Crates
 
@@ -691,6 +691,43 @@ The daemon in the app has no socket to check (see [The daemon in the app](#the-d
   The daemon also sends its answers to `agent.context_usage` and `agent.mcp_status` as details events. The app writes such an answer into the details only when no details event reached them since the request left, since that event may be newer.
 - **Agent map** (`Dialog::AgentMap`, logic in `state/agent_map.rs`): an outline of an agent's subagents, built from each one's `parent` in the transcript the app holds. "Show its call in the chat" scrolls the chat to the call (`ChatReveal`). The scroll script then keeps the revealed entry at its height, since an entry out of view has a guessed height until it comes into view. The outline takes the focus when the map opens, so Enter never presses a button left focused behind the dialog.
 - **Shortcuts** (`keymap.rs`): the Settings dialog changes each command's shortcut, saved under `keys` in `prefs.json`. A new shortcut needs Ctrl or Alt, or is an F key, so it never takes a key typed in a field. Ctrl+Alt with a character is refused, since AltGr types it. The page script takes Ctrl+R and F5 everywhere, so the webview never reloads.
+
+## Mobile app
+
+Planned, nothing built yet. An Android app, in Dioxus like the desktop app, that reuses its state and logic with its own interface.
+
+### Decisions
+
+- **A client only.** Claude Code does not run on Android, so the phone runs no daemon, in it or beside it. It reaches each server's daemon through `yetack bridge`, as the desktop app does, and the server changes nothing.
+- **SSH inside the app.** Android has no `ssh` program, so the phone uses `russh` (`Transport::InProcessSsh` in `cockpit_client`, behind the `russh` feature). It reads no ssh config: the app keeps each server's host, port, user and known host key itself. On the first connection it shows the host key's fingerprint and records the key once the user confirms it. A key that changed later is refused.
+- **The key stays in the phone.** The app makes its SSH key in the Android Keystore (ECDSA P-256), which never lets it out, and signs through it (`authenticate_publickey_with`). The user copies the public key into the server's `authorized_keys`, one key per phone, so removing that line revokes the phone.
+- **An app lock** with the fingerprint or the phone's PIN, when the app opens and after a time away.
+- **Notifications only while the app is open** at first: a banner when another agent needs an answer. Android stops a link in the background within minutes. On return, `Session` reconnects and catches up from `last_seq`. A foreground service that holds the link, and so notifies in the background, can come later without other changes.
+- **Versions.** A new app speaks to an older daemon, down to a minimum it chooses, and adapts to that daemon's protocol version. A daemon refuses an app older than itself, so an old app updates. Until the first release with the phone app, both minimums equal the current version.
+- **Not on the phone at first:** installing and updating daemons, which stays on a computer, and dictation, beyond the keyboard's own microphone.
+
+### Building
+
+- The APK builds with `dx` for `aarch64-linux-android`. An x86_64 Linux host uses the stock Android SDK and NDK.
+- An aarch64 Linux host needs workarounds, since Google ships the NDK's tools and `aapt2` for x86_64 only: the NDK's sysroot with LLVM's ARM64 tools, and a community `aapt2`. It suits quick builds. Releases are built on x86_64.
+
+### Testing
+
+The plan (only the state's and the transport's tests exist so far).
+
+On the build host, without a phone:
+
+- The desktop's state has unit tests, which will move with it into a crate the phone shares.
+- The SSH transport has tests against a throwaway `sshd`, which run as the user on 127.0.0.1 (`crates/cockpit_client/tests/russh_sshd.rs`). They are ignored by default, and CI runs them.
+- The mobile interface will also build as a desktop window of a phone's size, and run with the demo's agents under Xvfb for screenshots, as `just readme-screenshot` does for the desktop app.
+- What only Android has (the Keystore, the fingerprint, the banner) will sit behind a trait. The desktop window will use a key file and no lock in its place.
+- An APK that builds is checked with `aapt2 dump badging`.
+
+On a Windows computer:
+
+- The phone-sized window will build and run on Windows, as the desktop app does: the quickest look at the interface.
+- The Android emulator of Android Studio runs an x86_64 system image, so a debug APK will also carry an x86_64 library.
+- On a phone, `adb install` installs the APK over USB or wireless debugging, and `adb logcat` shows the app's log. A debug build will turn on WebView debugging, so Chrome's `chrome://inspect` shows the page, its styles and its console.
 
 ## Security
 
