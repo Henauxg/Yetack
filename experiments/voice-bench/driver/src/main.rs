@@ -54,12 +54,14 @@ fn main() -> Result<()> {
     }
 }
 
+/// An absolute path: the engines start in the bench's folder, not in the driver's.
 fn data_dir(args: &Args) -> Result<PathBuf> {
     if let Some(dir) = args.get("data") {
-        return Ok(dir.into());
+        return std::path::absolute(dir).with_context(|| format!("the data folder {dir}"));
     }
     if let Some(dir) = std::env::var_os("VOICE_BENCH_DATA") {
-        return Ok(dir.into());
+        return std::path::absolute(&dir)
+            .with_context(|| format!("the data folder {}", dir.display()));
     }
     #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
@@ -87,4 +89,21 @@ fn stdin_lines() -> Receiver<String> {
         }
     });
     receiver
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relative_data_folder_becomes_absolute() {
+        let args = Args::parse(
+            ["run", "--data", "bench-data"]
+                .into_iter()
+                .map(str::to_owned),
+        );
+        let data = data_dir(&args).unwrap();
+        assert!(data.is_absolute(), "{}", data.display());
+        assert!(data.ends_with("bench-data"), "{}", data.display());
+    }
 }

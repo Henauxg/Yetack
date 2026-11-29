@@ -50,7 +50,9 @@ impl EngineProcess {
             final_model.push(flag.into());
             final_model.push(model.load_path(data).into_os_string());
         }
+        // A config names its files, such as a list of hints, from the bench's folder.
         let mut child = Command::new(&exe)
+            .current_dir(crate::bench_dir())
             .arg("--model")
             .arg(model.load_path(data))
             .arg("--threads")

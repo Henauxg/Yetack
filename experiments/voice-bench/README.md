@@ -79,6 +79,8 @@ Options of `run`:
 - `--only 01-check,24-reconnect`: some of the recordings.
 - `--pace fast`: sends the audio as fast as the engine takes it. The delays then mean nothing, but the run is quicker.
 
+`hints/` holds lists of terms for the models that take hints: `prompt-terms.txt` has every term of the prompts, and `hints-40.txt` and `hints-150.txt` the project's names, as its own agent could list them. A config passes one with `--terms hints/<file>`: the paths in a config, and in `--engine-args`, start from the bench's folder.
+
 Each run prints a table, writes it as Markdown to `<data>/results/`, and appends every detail, down to each live text and when it arrived, to `<data>/results/results.jsonl`.
 
 ## What the numbers mean

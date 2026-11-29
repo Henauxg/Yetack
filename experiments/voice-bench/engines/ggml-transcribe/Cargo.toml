@@ -9,6 +9,7 @@ anyhow.workspace = true
 bench_core.workspace = true
 # The ggml runtime: its C++ source ships in the crate and builds with cmake, with no download.
 transcribe-cpp = { version = "=0.4.2", default-features = false }
+log = "0.4"
 
 [features]
 vulkan = ["transcribe-cpp/vulkan"]

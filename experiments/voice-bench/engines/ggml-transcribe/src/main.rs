@@ -4,7 +4,11 @@
 //! [--strategy auto|stream|rerun|segmented|offline] [--step-ms 500] [--terms <file>]
 //! [--att-right <frames>] [--buffer <left,chunk,right ms>] [--final-pass]
 //! [--final-model <file.gguf>] [--pause-ms 400] [--min-segment-ms 1000] [--vad <silero.gguf>]
-//! [--vad-mode cut|check]`
+//! [--vad-mode cut|check] [--language en|auto|<code>] [--warnings] [--no-fallback]`
+//!
+//! `--language` applies to multilingual models only: `auto` lets the model find the language.
+//! `--no-fallback` makes Whisper decode once at temperature 0, without its retries at higher ones.
+//! `--warnings` writes transcribe.cpp's warnings and errors to stderr.
 //!
 //! With `--vad`, Silero either finds the pauses (`cut`), or only checks each finished segment
 //! for speech while the audio's level finds the pauses (`check`).
@@ -36,6 +40,9 @@ const FEATURES: &[(Feature, &str)] = &[
     (Feature::LongForm, "long form"),
 ];
 
+/// The `--language` that lets a multilingual model find the language.
+const AUTO_LANGUAGE: &str = "auto";
+
 fn main() -> Result<()> {
     let args = Args::from_env();
     let started = Instant::now();
@@ -48,7 +55,14 @@ fn main() -> Result<()> {
         "auto" => Backend::Auto,
         other => bail!("unknown backend {other}"),
     };
-    transcribe_cpp::disable_logging();
+    if args.has("warnings") {
+        log::set_logger(&WARNINGS).map_err(|error| anyhow::anyhow!("{error}"))?;
+        log::set_max_level(log::LevelFilter::Warn);
+        transcribe_cpp::init_logging();
+    } else {
+        transcribe_cpp::disable_logging();
+    }
+    let language = args.get("language").unwrap_or("en");
     let model = Model::load_with(path, &ModelOptions { backend, ..Default::default() })
         .with_context(|| format!("loading {path}"))?;
     let capabilities = model.capabilities()?;
@@ -71,9 +85,7 @@ fn main() -> Result<()> {
     if timestamps {
         run.timestamps = TimestampKind::Word;
     }
-    if capabilities.languages.len() > 1 && capabilities.languages.iter().any(|l| l == "en") {
-        run.language = Some("en".to_owned());
-    }
+    run.language = pick_language(&capabilities.languages, language)?;
     let terms = match args.get("terms") {
         Some(file) => read_terms(Path::new(file))?,
         None => Vec::new(),
@@ -95,6 +107,18 @@ fn main() -> Result<()> {
         }
     }
 
+    let no_fallback = args.has("no-fallback") && model.supports(Feature::InitialPrompt);
+    if no_fallback {
+        if let Some(RunExtension::Whisper(options)) = &mut run.family {
+            options.temperature_inc = Some(0.0);
+        } else {
+            run.family = Some(RunExtension::Whisper(WhisperRunOptions {
+                temperature_inc: Some(0.0),
+                ..Default::default()
+            }));
+        }
+    }
+
     let strategy = match args.get("strategy").unwrap_or("auto") {
         "auto" if capabilities.supports_streaming => "stream",
         "auto" => "rerun",
@@ -102,6 +126,15 @@ fn main() -> Result<()> {
     }
     .to_owned();
     let mut settings = vec![format!("hints: {hints}")];
+    if capabilities.languages.len() > 1 {
+        settings.push(format!(
+            "language {}",
+            run.language.as_deref().unwrap_or(AUTO_LANGUAGE)
+        ));
+    }
+    if no_fallback {
+        settings.push("no temperature fallback".to_owned());
+    }
     let mut stream_options = StreamOptions {
         commit_policy: CommitPolicy::Auto,
         ..Default::default()
@@ -138,7 +171,14 @@ fn main() -> Result<()> {
     let mut speech: Box<dyn Speech> = Box::new(Level::default());
     let mut gate: Option<Box<dyn Gate>> = None;
     if let Some(path) = args.get("vad") {
-        let model = Model::load(path).with_context(|| format!("loading {path}"))?;
+        let model = Model::load_with(
+            path,
+            &ModelOptions {
+                backend,
+                ..Default::default()
+            },
+        )
+        .with_context(|| format!("loading {path}"))?;
         let session = model.vad_session()?;
         match args.get("vad-mode").unwrap_or("cut") {
             "cut" => {
@@ -161,11 +201,10 @@ fn main() -> Result<()> {
                 n_threads: i32::try_from(threads)?,
                 ..Default::default()
             })?;
-            let mut final_run = RunOptions::default();
-            let capabilities = model.capabilities()?;
-            if capabilities.languages.len() > 1 && capabilities.languages.iter().any(|l| l == "en") {
-                final_run.language = Some("en".to_owned());
-            }
+            let final_run = RunOptions {
+                language: pick_language(&model.capabilities()?.languages, language)?,
+                ..Default::default()
+            };
             settings.push(format!("final text by {} between pauses", file_stem(path)));
             Some(Gguf { session, run: final_run, timestamps: false })
         }
@@ -227,7 +266,21 @@ struct Gguf {
 
 impl Offline for Gguf {
     fn transcribe(&mut self, pcm: &[f32]) -> Result<String> {
-        let transcript = self.session.run(pcm, &self.run)?;
+        let transcript = match self.session.run(pcm, &self.run) {
+            Ok(transcript) => transcript,
+            // A model with hints can write them out until it reaches its output limit.
+            Err(
+                error @ (transcribe_cpp::Error::OutputTruncated { .. }
+                | transcribe_cpp::Error::OutputRepetition { .. }),
+            ) => {
+                eprintln!("cut short: {error}");
+                match error.partial() {
+                    Some(partial) => partial.clone(),
+                    None => return Ok(String::new()),
+                }
+            }
+            Err(error) => return Err(error.into()),
+        };
         if self.timestamps {
             let words = transcript
                 .words
@@ -366,6 +419,36 @@ impl Gate for SileroGate {
     }
 }
 
+/// The language a multilingual model is held to, or `None` to let it find the language.
+fn pick_language(languages: &[String], language: &str) -> Result<Option<String>> {
+    if languages.len() <= 1 || language == AUTO_LANGUAGE {
+        return Ok(None);
+    }
+    if !languages.iter().any(|code| code == language) {
+        bail!("the model has no language {language}");
+    }
+    Ok(Some(language.to_owned()))
+}
+
+/// Writes the library's warnings and errors to stderr, which the driver keeps in a log file.
+struct Warnings;
+
+static WARNINGS: Warnings = Warnings;
+
+impl log::Log for Warnings {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Warn
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!("{}: {}", record.level(), record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
 fn read_terms(path: &Path) -> Result<Vec<String>> {
     let text = std::fs::read_to_string(path).with_context(|| format!("{}", path.display()))?;
     Ok(text
@@ -380,4 +463,33 @@ fn file_stem(path: &str) -> String {
     Path::new(path)
         .file_stem()
         .map_or_else(|| path.to_owned(), |stem| stem.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn languages(codes: &[&str]) -> Vec<String> {
+        codes.iter().map(|code| (*code).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_multilingual_model_is_held_to_the_language_asked() {
+        let model = languages(&["en", "fr", "de"]);
+        assert_eq!(pick_language(&model, "en").unwrap().as_deref(), Some("en"));
+        assert_eq!(pick_language(&model, "fr").unwrap().as_deref(), Some("fr"));
+        assert_eq!(pick_language(&model, "auto").unwrap(), None);
+    }
+
+    #[test]
+    fn a_language_the_model_lacks_is_an_error() {
+        let picked = pick_language(&languages(&["en", "fr"]), "xx");
+        assert!(picked.is_err(), "{picked:?}");
+    }
+
+    #[test]
+    fn a_model_with_one_language_or_none_takes_no_language() {
+        assert_eq!(pick_language(&languages(&["en"]), "fr").unwrap(), None);
+        assert_eq!(pick_language(&[], "en").unwrap(), None);
+    }
 }

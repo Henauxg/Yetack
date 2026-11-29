@@ -1,0 +1,77 @@
+# Every term of prompts.toml, as the driver's --terms passes them.
+Arch
+CSS
+Cargo.toml
+Dioxus
+Fedora
+Gentoo
+GitHub Actions
+JSON
+Nix
+OSC 52
+OpenSSL
+README
+RPM
+SSH
+String
+TCP
+WSL
+WebKitGTK
+Windows
+accounts.rs
+agent map
+allow
+alsa-lib
+anyhow
+apply_item
+apply_transcript_item
+backslashes
+banner
+bracketed paste
+buffer
+callback
+cargo deny
+cargo test
+clipboard
+clippy
+cockpit_daemon
+cockpit_desktop
+colons
+cpal
+daemon
+diff
+drafts
+ease out
+expect
+exponential backoff
+flake
+format.rs
+heartbeat
+just check
+main
+mpsc
+musl
+native TLS
+origin
+passages
+path join
+pkg-config
+plan
+platform verifier
+pull request
+quotes
+regex
+rustls
+serde
+serve.lock
+session
+sidebar
+squash
+store.rs
+str
+subagents
+tokio
+tool use ID
+unwrap
+update-daemon.sh
+web view

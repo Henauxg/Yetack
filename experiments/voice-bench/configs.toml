@@ -213,3 +213,147 @@ engine = "engine_transcribe_cpp"
 model = "ultra-q8"
 vad_model = "silero-vad"
 args = ["--strategy", "segmented", "--step-ms", "2000", "--vad-mode", "check"]
+
+# GPU bench: the app's models on Vulkan, and hints and languages for Whisper and Qwen3.
+[[config]]
+name = "vk-unified-en-segmented-check"
+engine = "engine_transcribe_cpp"
+model = "unified-en-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "500", "--vad-mode", "check", "--backend", "vulkan"]
+
+[[config]]
+name = "vk-ultra-segmented-check"
+engine = "engine_transcribe_cpp"
+model = "ultra-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "500", "--vad-mode", "check", "--backend", "vulkan"]
+
+[[config]]
+name = "vk-whisper-rerun"
+engine = "engine_transcribe_cpp"
+model = "whisper-turbo-q8"
+args = ["--strategy", "rerun", "--step-ms", "1000", "--backend", "vulkan"]
+
+[[config]]
+name = "vk-whisper-seg"
+engine = "engine_transcribe_cpp"
+model = "whisper-turbo-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "1000", "--vad-mode", "check", "--backend", "vulkan"]
+
+[[config]]
+name = "vk-qwen3-seg"
+engine = "engine_transcribe_cpp"
+model = "qwen3-asr-0.6b-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "1000", "--vad-mode", "check", "--backend", "vulkan"]
+
+[[config]]
+name = "vk-whisper-rerun-prompts"
+engine = "engine_transcribe_cpp"
+model = "whisper-turbo-q8"
+args = ["--strategy", "rerun", "--step-ms", "1000", "--backend", "vulkan", "--terms", "hints/prompt-terms.txt"]
+
+[[config]]
+name = "vk-whisper-seg-prompts"
+engine = "engine_transcribe_cpp"
+model = "whisper-turbo-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "1000", "--vad-mode", "check", "--backend", "vulkan", "--terms", "hints/prompt-terms.txt"]
+
+[[config]]
+name = "vk-qwen3-seg-prompts"
+engine = "engine_transcribe_cpp"
+model = "qwen3-asr-0.6b-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "1000", "--vad-mode", "check", "--backend", "vulkan", "--terms", "hints/prompt-terms.txt"]
+
+[[config]]
+name = "vk-whisper-rerun-h40"
+engine = "engine_transcribe_cpp"
+model = "whisper-turbo-q8"
+args = ["--strategy", "rerun", "--step-ms", "1000", "--backend", "vulkan", "--terms", "hints/hints-40.txt"]
+
+[[config]]
+name = "vk-whisper-seg-h40"
+engine = "engine_transcribe_cpp"
+model = "whisper-turbo-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "1000", "--vad-mode", "check", "--backend", "vulkan", "--terms", "hints/hints-40.txt"]
+
+[[config]]
+name = "vk-qwen3-seg-h40"
+engine = "engine_transcribe_cpp"
+model = "qwen3-asr-0.6b-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "1000", "--vad-mode", "check", "--backend", "vulkan", "--terms", "hints/hints-40.txt"]
+
+[[config]]
+name = "vk-whisper-rerun-h150"
+engine = "engine_transcribe_cpp"
+model = "whisper-turbo-q8"
+args = ["--strategy", "rerun", "--step-ms", "1000", "--backend", "vulkan", "--terms", "hints/hints-150.txt"]
+
+[[config]]
+name = "vk-whisper-seg-h150"
+engine = "engine_transcribe_cpp"
+model = "whisper-turbo-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "1000", "--vad-mode", "check", "--backend", "vulkan", "--terms", "hints/hints-150.txt"]
+
+[[config]]
+name = "vk-qwen3-seg-h150"
+engine = "engine_transcribe_cpp"
+model = "qwen3-asr-0.6b-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "1000", "--vad-mode", "check", "--backend", "vulkan", "--terms", "hints/hints-150.txt"]
+
+[[config]]
+name = "vk-whisper-rerun-auto"
+engine = "engine_transcribe_cpp"
+model = "whisper-turbo-q8"
+args = ["--strategy", "rerun", "--step-ms", "1000", "--backend", "vulkan", "--language", "auto"]
+
+[[config]]
+name = "vk-whisper-seg-auto"
+engine = "engine_transcribe_cpp"
+model = "whisper-turbo-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "1000", "--vad-mode", "check", "--backend", "vulkan", "--language", "auto"]
+
+[[config]]
+name = "vk-qwen3-seg-auto"
+engine = "engine_transcribe_cpp"
+model = "qwen3-asr-0.6b-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "1000", "--vad-mode", "check", "--backend", "vulkan", "--language", "auto"]
+
+# Whisper cut at pauses, decoding once without the temperature fallback.
+[[config]]
+name = "vk-whisper-seg-nofb"
+engine = "engine_transcribe_cpp"
+model = "whisper-turbo-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "1000", "--vad-mode", "check", "--backend", "vulkan", "--no-fallback"]
+
+[[config]]
+name = "vk-whisper-seg-prompts-nofb"
+engine = "engine_transcribe_cpp"
+model = "whisper-turbo-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "1000", "--vad-mode", "check", "--backend", "vulkan", "--no-fallback", "--terms", "hints/prompt-terms.txt"]
+
+[[config]]
+name = "vk-whisper-seg-h40-nofb"
+engine = "engine_transcribe_cpp"
+model = "whisper-turbo-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "1000", "--vad-mode", "check", "--backend", "vulkan", "--no-fallback", "--terms", "hints/hints-40.txt"]
+
+[[config]]
+name = "vk-whisper-seg-h150-nofb"
+engine = "engine_transcribe_cpp"
+model = "whisper-turbo-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "1000", "--vad-mode", "check", "--backend", "vulkan", "--no-fallback", "--terms", "hints/hints-150.txt"]

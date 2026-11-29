@@ -185,6 +185,47 @@ On four efficiency cores, the final WER is the same:
 - Unified EN is under the NVIDIA Open Model License, Ultra and v2 under CC-BY-4.0.
 - One speaker and 24 prompts: 3 errors apart is within what another reading could change. The language switches are the clear difference.
 
+### The GPU for the app's models, hints and languages
+
+Measured in late November 2026 on the same set, with the app's level control. Each row of a table comes from one run. Builds of other work started during some runs and make their CPU times less exact. The first table's fast-core run had none.
+
+The app's own models, cut at pauses with the Silero check, on the CPU and through Vulkan, no hints:
+
+| Model | Where | WER | Live WER | Final (p90) | Busy | Cores | Private |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Parakeet unified EN | 4 fast cores | 10.7% | 10.2% | 0.21 s (0.50 s) | 34% | 1.2 | 596 MB |
+| Parakeet unified EN | Vulkan | 10.7% | 10.5% | 0.04 s (0.13 s) | 19% | 0.1 | 1263 MB |
+| Parakeet Ultra | 4 fast cores | 11.4% | 11.9% | 0.22 s (0.46 s) | 35% | 1.3 | 633 MB |
+| Parakeet Ultra | Vulkan | 11.2% | 11.2% | 0.00 s (0.12 s) | 20% | 0.2 | 1291 MB |
+
+On four efficiency cores, unified EN's final text takes 0.95 s (p90 1.95 s) on the CPU and 0.05 s (p90 0.15 s) through Vulkan, and its live WER falls from 17.7% to 10.5%.
+
+Hints from a realistic list. `hints/` in the bench holds three lists: every term of the prompts (the best case, as in "GPU: RTX 4070 through Vulkan" above), and 40 and 150 of the project's names as its own agent could list them, which hold 19 and 27 of the prompts' terms. Fast cores, Vulkan, WER and terms recognized:
+
+| Model | No hints | Prompts' terms | 40 names | 150 names |
+| --- | --- | --- | --- | --- |
+| Whisper turbo, cut at pauses, one decode per segment | 10.0%, 79% | 6.7%, 87% | 7.7%, 86% | 8.1%, 84% |
+| Whisper turbo, again every 1 s | 9.5%, 79% | 6.3%, 88% | 7.9%, 86% | 7.7%, 84% |
+| Qwen3-ASR, cut at pauses | 12.3%, 76% | 8.8%, 88% | 9.8%, 91% | 11.4%, 84% |
+
+- A short list does almost as well as the exact terms. The long one does worse with Qwen3 and with Whisper cut at pauses, and about the same with Whisper every 1 s.
+- Whisper cut at pauses must decode each segment once, at temperature 0. With hints, its fallback to higher temperatures decoded short segments up to 6 times, and with the prompts' terms its final text took 14.7 s (p90 29.6 s). Decoded once, it takes 0.06 to 0.09 s (p90 0.15 to 0.17 s), with the same WER. Qwen3's takes 0.02 to 0.07 s (p90 0.14 to 0.20 s), on fast and slow cores alike.
+- Whisper's prompt holds 223 tokens. A longer list loses its end, with one warning: 68 of the prompts' terms fit, and tokio was among those dropped, so "GPU: RTX 4070 through Vulkan" ran without it. 54 of the 150 names fit.
+- Qwen3 takes the whole list in its system message. With 150 names it once wrote the list out until its output limit.
+- Words of the hints where nobody said them: Qwen3 wrote "Fedora" once in a final text. In live texts, Whisper with 150 names wrote "JSON" and "rfd" at cut-off ends in 6 to 8 recordings, and Qwen3 "Yetack" at segment ends in 3.
+- Whisper still writes "Tokyo" and "muzzle" with tokio and musl in its hints. Qwen3 with hints gets tokio, musl and rustls.
+
+Languages, with the language left to the model:
+
+| Model | English forced | Language detected | Recordings with French |
+| --- | --- | --- | --- |
+| Whisper turbo, again every 1 s | 9.5% | 9.5% | 0 of 24 |
+| Whisper turbo, cut at pauses | 10.0% | 10.0% | 0 of 24 |
+| Qwen3-ASR, cut at pauses | 12.3% | 14.0% | 2 of 24 |
+| Parakeet Ultra | | 11.2% | 1 of 24 |
+
+The GPU memory each model takes, per process: Parakeet Ultra 757 MB, Whisper turbo 1.02 GB, Qwen3-ASR 1.1 to 1.3 GB, more with hints. Parakeet unified EN was not measured per process, but it grew the GPU's memory as much as Ultra did when loaded alone (714 MiB against 710 MiB).
+
 ## Findings
 
 - **The level matters.** Nemotron returned nothing on the quietest recording. The app must even out the microphone's level before the model.
@@ -192,6 +233,8 @@ On four efficiency cores, the final WER is the same:
 - **Silero belongs on the finished segments.** Finding the pauses with Silero delayed the final text (0.44 s instead of 0.25 s on the fast CPU, 2.20 s instead of 1.44 s on the slow one). Checking each segment costs nothing measurable, and it stops a model with hints from writing them out on silence.
 - **Whisper needs a GPU.** On the CPU, its final text takes 7.8 s: it always computes 30 s windows.
 - **The GPU removes every limit.** The most accurate designs, with hints, give their final text in 0.1 to 0.2 s and leave the CPU almost idle.
+- **On a GPU, Parakeet keeps its accuracy and drops its delay.** Its final text comes in 0.04 s instead of 0.21 s (0.95 s on slow cores), and the CPU stays almost idle.
+- **Hints pay off with a short list.** 40 of the project's names gave Whisper cut at pauses 7.7% against 10.0% without, and 150 did worse. Whisper keeps only the first 223 tokens of its prompt.
 - **On Windows, clang builds faster ggml code than Microsoft's compiler**: 13 to 20% less CPU in the whole model.
 - **One model can serve every CPU** if the live text's step adapts to the machine: 0.5 s on a fast CPU, 1 s on a slow one.
 - **An English-only model avoids the switches to French.** Parakeet unified EN, cut at pauses, is as fast as Ultra, as accurate or a little more, and never left English. Parakeet TDT 0.6B v2 is less accurate.
@@ -201,6 +244,15 @@ On four efficiency cores, the final WER is the same:
 - **transcribe.cpp** pulls 19 Rust crates. Its C++ source ships in the crate, and it builds with cmake and a C++ compiler, with no download. The first build takes about 1 min 20 s. On Windows, the crate builds with Microsoft's compiler unless `CC`, `CXX` and `CMAKE_GENERATOR` point cmake at clang-cl.
 - **Skipping the C++ build.** With `TRANSCRIBE_DIR` set to a copy of the library installed by cmake, `cargo build` only links it. CI or Nix would build that copy once per version, and nobody else's build would need a C++ compiler. The `shared` feature does not help: it still compiles the C++.
 - **Vulkan.** The Vulkan SDK is needed only to build: it holds the headers, the shader compiler and the import library. Users need only the Vulkan loader, `vulkan-1.dll`, which GPU drivers install. A static build imports `vulkan-1.dll` directly, so the app would not start on a machine without it. A build with `dynamic-backends` loads the Vulkan module only when it can.
+- **The `dynamic-backends` build, measured** (clang-cl, Windows):
+  - transcribe.dll, ggml.dll and ggml-base.dll take 3.2 MB, the nine CPU modules 11 MB, and the Vulkan module 44 MB: 58 MB in all, 19 MB zipped. The exe shrinks by 4 MB.
+  - The exe imports `transcribe.dll` at start, so it does not start without it unless the DLL is delay-loaded.
+  - `init_backends` must run before any model loads. It takes 90 to 140 ms with the Vulkan module, which loads the GPU driver into the process (26 MB more working set), and 10 ms without.
+  - Ultra's first run through Vulkan after an install or a driver update took 8.4 s while the driver compiled its pipelines. The driver keeps them, and the first run of a later process took 84 ms.
+  - ggml picked its alderlake module here, 10 to 15% faster than today's static build for a baseline AVX2 CPU.
+  - Without the Vulkan module, or without a GPU driver, the models run on the CPU. Without the module, a model asked for on Vulkan fails at once with a backend error. A missing driver logs nothing.
+  - clang-cl fails on the alderlake module (`-mavxvnni` missing) and builds the sse42 module for SSE2 only (`-msse4.2` missing): llama.cpp #26187 and #33271.
+  - Ubuntu 22.04's Vulkan headers are too old for ggml, and it has no `glslc`. Ubuntu 24.04 and nixpkgs have both.
 - **CPU tuning.** By default, ggml is tuned for the CPU of the machine that builds it, so a release could crash on an older CPU. `dynamic-backends` ships one CPU module per processor generation and picks one at run time. The project's own Windows bundle shows the cost: 56 MB in all, of which the Vulkan module is 44 MB and the nine CPU modules about 10 MB.
 - **C++ runtime.** transcribe.cpp adds `MSVCP140.dll` to the DLLs the Windows app needs, besides the `VCRUNTIME140.dll` it already needs. Both come with Microsoft's Visual C++ Redistributable.
 - **Maintenance.** transcribe.cpp is young and mostly the work of one author. The crate pins the C++ source, and the MIT license allows a fork.
@@ -218,11 +270,11 @@ candle has no Vulkan backend, so such a port would run on the CPU on most laptop
 - Build on transcribe.cpp, with `dynamic-backends` for releases, and with clang on Windows.
 - Even out the level, cut at pauses by level, and let Silero check each segment.
 - Without a usable GPU: Ultra cut at pauses, with the live text's step set by the machine's speed, or Parakeet unified EN for English alone. The hybrid stays an option for very slow CPUs.
-- With a GPU: Qwen3 or Whisper, with the project's terms as hints.
+- With a GPU: the same Parakeet model on the GPU, and Whisper turbo with the agent's speech hints (a short list, one decode per segment) as the most accurate choice.
 - Code terms on the CPU: the cleanup pass by an AI model, with the same file of terms as the hints. A list of replacements per user was set aside: too much to maintain.
 
 ## Open questions
 
 - Why ggml's Nemotron is less accurate than ONNX Runtime's.
-- How the app gets the hints: the project's crates, files and identifiers, or a list the user's own agent writes.
+- Integrated graphics: not measured, since this machine has none. On a laptop they may be slower than its CPU.
 - Linux and macOS: not measured yet.

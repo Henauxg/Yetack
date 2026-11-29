@@ -1,0 +1,42 @@
+# The project's terms a speech model would mishear, most important first: crate names,
+# dependencies, tools and platforms the docs name, and file names.
+Yetack
+cockpit_daemon
+cockpit_desktop
+cockpit_protocol
+cockpit_client
+cockpit_voice
+claude_protocol
+Claude Code
+tokio
+serde
+serde_json
+anyhow
+thiserror
+Dioxus
+WebView2
+WebKitGTK
+musl
+Nix
+NixOS
+pkg-config
+alsa-lib
+cpal
+rustls
+native-tls
+OpenSSL
+transcribe-cpp
+ggml
+Vulkan
+Parakeet
+Silero
+syntect
+pulldown-cmark
+portable-pty
+systemd
+WSL
+clippy
+rustfmt
+Cargo.toml
+serve.lock
+prefs.json
