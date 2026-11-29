@@ -179,6 +179,7 @@ lists_locks() {
 # The pids that took a lock on the file of inode $1, from /proc/locks, which gives the file as
 # device:inode. A waiter's line has `->` first. On Btrfs, stat gives another device than
 # /proc/locks, so only the inode is compared.
+# shellcheck disable=SC2016 # The program is awk's: its $2, $5 and $6 are fields, not variables.
 lockers_program='$2 == "FLOCK" && $6 ~ (":" inode "$") { print $5 }'
 lockers() {
     awk -v inode="$1" "$lockers_program" /proc/locks

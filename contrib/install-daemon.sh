@@ -225,7 +225,8 @@ write_start_file() {
         printf '# An update of the daemon runs this file to start the new one apart from its session.\n'
         printf 'PATH=%s %s %s serve >>%s 2>&1 </dev/null &\n' "$(shell_word "$(service_path)")" \
             "$(shell_word "$launcher")" "$(shell_word "$binary")" "$(shell_word "$(daemon_log)")"
-    } >"$file.new" && mv -f "$file.new" "$file" || die_installing "cannot write $file"
+    } >"$file.new" || die_installing "cannot write $file"
+    mv -f "$file.new" "$file" || die_installing "cannot write $file"
     say "wrote $file"
 }
 
