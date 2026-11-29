@@ -554,7 +554,7 @@ The paths below are in `crates/cockpit_desktop/src/`, except `state/`, `render/`
   - The C++ builds as shared libraries (transcribe-cpp's `dynamic-backends`): transcribe.cpp's own, ggml's two, and one CPU module for each level of x86_64 instructions, from plain x86_64 to AVX-512. Before the first model loads, the worker registers the modules beside the library (`init_backends_default`, once per process), and ggml runs the best one this CPU has. Every model loads on the CPU. `cockpit_voice::supported` hides dictation on a CPU without AVX2 and FMA, whose modules are too slow to dictate. On Windows, `UseMultiToolTask` in `.cargo/config.toml` makes Visual Studio's build compile the files in parallel. The release's clang-cl needs [contrib/transcribe/clang-cl.cmake](../contrib/transcribe/clang-cl.cmake) for two modules ([releasing.md](releasing.md)).
   - The libraries stay together in one folder, and the app finds them there:
     - the Windows zip: `speech\` beside `yetack-desktop.exe`;
-    - a Windows build from cargo: `target\<profile>\speech\`, where `just speech-dlls` (`contrib/transcribe/speech-dlls.ps1`) copies them after the build, as `just run` and `just build` do;
+    - a Windows build from cargo: `target\<profile>\speech\`, where `just speech-dlls` (`contrib/transcribe/speech-dlls.ps1`) copies them after the build, as `just run` and `just build` do, or else `target\<profile>\`, beside the app, where transcribe-cpp-sys's build copies them;
     - the `.deb` and the `.rpm`: `/usr/lib/yetack`, which the app's run path names (`$ORIGIN/../lib/yetack`);
     - the tarball: `lib/` beside the app, then `lib/yetack/` beside `bin/` once `install.sh` has copied them;
     - Nix: `$out/lib/yetack`, in the app's run path;

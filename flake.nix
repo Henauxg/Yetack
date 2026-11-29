@@ -92,8 +92,12 @@
             # the build's folder. $releaseDir is cargoInstallHook's.
             postInstall = ''
               # CMake installs it in lib or lib64, by the distribution it finds: the sandbox gets lib64.
-              speech=($releaseDir/build/transcribe-cpp-sys-*/out/lib*/libtranscribe.so)
-              if [ ''${#speech[@]} != 1 ] || [ ! -e "$speech" ]; then
+              # Cargo 1.100 moved a build script's folder from build/<crate>-<hash> to
+              # build/<crate>/<hash>. stdenv turns nullglob on for every phase, so the layout
+              # that is absent gives no path.
+              speech=($releaseDir/build/transcribe-cpp-sys-*/out/lib*/libtranscribe.so \
+                $releaseDir/build/transcribe-cpp-sys/*/out/lib*/libtranscribe.so)
+              if [ ''${#speech[@]} != 1 ]; then
                 echo "expected one speech library, found: ''${speech[*]}" >&2
                 exit 1
               fi

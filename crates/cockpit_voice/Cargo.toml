@@ -17,7 +17,7 @@ tracing.workspace = true
 # Speech to text on ggml. Its C++ source ships in the crate and builds with cmake, with no
 # download. `dynamic-backends` builds it as a shared library with one CPU module per x86 level,
 # and the library loads the best module this CPU runs.
-transcribe-cpp = { version = "0.4.2", default-features = false, features = ["dynamic-backends"] }
+transcribe-cpp = { version = "0.5.2", default-features = false, features = ["dynamic-backends"] }
 
 [lints]
 workspace = true
