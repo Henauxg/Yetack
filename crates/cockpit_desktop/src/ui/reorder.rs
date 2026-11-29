@@ -1,11 +1,12 @@
-//! Dragging a sidebar row, or a floating block by its head, to another place in its list.
+//! Dragging a sidebar row, or a floating block or an account card by its head, to another place
+//! in its list.
 //!
 //! The page's script follows the pointer: a lifted copy of the row moves with it, and a line
 //! between two rows shows where the row will land. Rust hears of it once, on release, with the
 //! row the dragged one goes above: a render per mouse move would make the drag lag. A press that
 //! moves less than `THRESHOLD_PX` stays a click, which selects the agent or folds the block.
 
-use cockpit_protocol::AgentId;
+use cockpit_protocol::{AccountId, AgentId};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
@@ -13,7 +14,10 @@ use strum::VariantArray;
 use crate::connection::Cockpit;
 use crate::prefs::ProjectId;
 use crate::state::projects::{self, ProjectKey};
-use crate::state::{Block, actions};
+use crate::state::{Block, accounts, actions};
+use crate::ui::accounts::{
+    ACCOUNT_CARD_CLASS, ACCOUNT_CARD_ID_PREFIX, ACCOUNT_HEAD_CLASS, ACCOUNTS_LIST_ID,
+};
 use crate::ui::blocks::{BLOCK_CARD_CLASS, BLOCK_HEAD_CLASS, BLOCKS_LIST_ID};
 
 /// The sidebar's list of rows.
@@ -285,6 +289,16 @@ impl Settings {
         )
     }
 
+    /// The Accounts dialog's cards, dragged by their heads: an open card's body holds fields.
+    fn accounts() -> Self {
+        Self::of(
+            ACCOUNTS_LIST_ID,
+            ACCOUNT_CARD_CLASS,
+            ACCOUNT_CARD_ID_PREFIX,
+            Some(ACCOUNT_HEAD_CLASS),
+        )
+    }
+
     fn of(
         list_id: &'static str,
         row_class: &'static str,
@@ -337,8 +351,8 @@ fn block_of(index: u32) -> Option<Block> {
     Block::VARIANTS.get(usize::try_from(index).ok()?).copied()
 }
 
-/// Runs the drag's script for the window's life, once for the sidebar and once for the floating
-/// blocks. It finds the rows by their class, so it keeps working as rows come and go.
+/// Runs the drag's script for the window's life, once for each list. It finds the rows by their
+/// class, so it keeps working as rows come and go, and as the Accounts dialog opens and closes.
 pub fn use_reorder(cockpit: Cockpit) {
     use_hook(|| {
         follow_drops(Settings::sidebar(), "sidebar", move |dropped| {
@@ -358,6 +372,11 @@ pub fn use_reorder(cockpit: Cockpit) {
             };
             let before = dropped.before.and_then(block_of);
             cockpit.update(|state| actions::drop_block(state, block, before));
+        });
+        follow_drops(Settings::accounts(), "accounts", move |dropped| {
+            let account = AccountId::new(dropped.item);
+            let before = dropped.before.map(AccountId::new);
+            cockpit.update(|state| accounts::drop_account(state, account, before));
         });
     });
 }

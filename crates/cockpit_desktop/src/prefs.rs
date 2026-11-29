@@ -679,9 +679,38 @@ impl<'de> Deserialize<'de> for NotificationLevel {
 pub struct AccountPrefs {
     /// The colors chosen, by the daemon's machine as the app names it, then by account id.
     pub colors: BTreeMap<String, BTreeMap<AccountId, AccountColor>>,
+    /// The order the Accounts dialog's drags and Alt+Up and Alt+Down set, by machine.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub order: BTreeMap<String, Vec<AccountId>>,
 }
 
 impl AccountPrefs {
+    /// `accounts`, in the daemon's order, put in the order chosen on `machine`. An account the
+    /// order does not name, such as a new one, comes after, in the daemon's order.
+    pub fn ordered(&self, machine: &str, accounts: &[AccountId]) -> Vec<AccountId> {
+        let chosen = self
+            .order
+            .get(machine)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut ordered: Vec<AccountId> = chosen
+            .iter()
+            .filter(|id| accounts.contains(id))
+            .copied()
+            .collect();
+        let rest: Vec<AccountId> = accounts
+            .iter()
+            .filter(|id| !ordered.contains(id))
+            .copied()
+            .collect();
+        ordered.extend(rest);
+        ordered
+    }
+
+    pub fn set_order(&mut self, machine: &str, order: Vec<AccountId>) {
+        self.order.insert(machine.to_owned(), order);
+    }
+
     /// The account's chosen color, else the one its id gives.
     pub fn color(&self, machine: &str, account: AccountId) -> AccountColor {
         self.colors
@@ -1604,6 +1633,12 @@ mod tests {
         "0": "sand",
         "1": "violet"
       }
+    },
+    "order": {
+      "build-box": [
+        1,
+        0
+      ]
     }
   },
   "notifications": {
@@ -1754,6 +1789,10 @@ mod tests {
                             (AccountId::DEFAULT, AccountColor::Sand),
                             (AccountId::new(1), AccountColor::Violet),
                         ]),
+                    )]),
+                    order: BTreeMap::from([(
+                        "build-box".to_owned(),
+                        vec![AccountId::new(1), AccountId::DEFAULT],
                     )]),
                 },
                 notifications: NotificationPrefs {
@@ -2235,6 +2274,21 @@ mod tests {
 
         assert_eq!(words, ["cards", "badges"]);
         assert_eq!(unknown.blocks.form, BlocksForm::Cards);
+    }
+
+    #[test]
+    fn the_accounts_order_puts_an_account_it_does_not_name_last() {
+        let id = AccountId::new;
+        let mut prefs = AccountPrefs::default();
+        // Account 7 was removed since the order was saved.
+        prefs.set_order("build-box", vec![id(2), id(7), id(0)]);
+        let daemon = [id(0), id(1), id(2), id(3)];
+
+        assert_eq!(
+            prefs.ordered("build-box", &daemon),
+            [id(2), id(0), id(1), id(3)]
+        );
+        assert_eq!(prefs.ordered("laptop", &daemon), daemon);
     }
 
     #[test]

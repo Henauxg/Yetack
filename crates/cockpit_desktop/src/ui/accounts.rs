@@ -30,6 +30,27 @@ use crate::{bridge, format};
 const ADD_NAME_FIELD_ID: &str = "add-account-name";
 const ADD_FOLDER_FIELD_ID: &str = "add-account-folder";
 
+/// The Accounts dialog's list, which the drag script finds the cards in.
+pub const ACCOUNTS_LIST_ID: &str = "account-list";
+
+/// The class every account card carries, which the drag script finds the cards by.
+pub const ACCOUNT_CARD_CLASS: &str = "acct-card";
+
+/// An account card's id is this prefix and the account's id.
+pub const ACCOUNT_CARD_ID_PREFIX: &str = "acct-card-";
+
+/// A card's head: a click opens the card, a drag moves it.
+pub const ACCOUNT_HEAD_CLASS: &str = "acct-card-head";
+
+fn account_card_id(account: AccountId) -> String {
+    format!("{ACCOUNT_CARD_ID_PREFIX}{}", account.get())
+}
+
+/// The id of the account card's head, which keeps the focus as Alt+Up and Alt+Down move it.
+fn account_head_id(account: AccountId) -> String {
+    format!("{}-head", account_card_id(account))
+}
+
 pub fn color_style(color: AccountColor) -> String {
     format!("--acct: {}", color.css())
 }
@@ -515,11 +536,11 @@ pub fn AccountsDialog(view: AccountsView) -> Element {
     let machine = view.machine;
     let (ids, machines) = {
         let state = cockpit.state.read();
-        let ids: Vec<AccountId> = state
-            .machines
-            .get(machine)
-            .map(|known| known.accounts.iter().map(|account| account.id).collect())
-            .unwrap_or_default();
+        let ids = if state.machines.get(machine).is_some() {
+            accounts::ordered_ids(&state, machine)
+        } else {
+            Vec::new()
+        };
         (ids, machine_choices(&state, machine))
     };
     let single = ids.len() < 2;
@@ -547,6 +568,8 @@ pub fn AccountsDialog(view: AccountsView) -> Element {
                     "Each account has its own sign-in, Claude Code settings and plan limits. An agent keeps the account it started with."
                     if single {
                         " Add a second account to pick one for each agent."
+                    } else {
+                        " Drag an account, or press Alt+Up or Alt+Down on it, to change its place: the plan card and the account menus follow this order."
                     }
                 }
                 if !machines.is_empty() {
@@ -573,7 +596,7 @@ pub fn AccountsDialog(view: AccountsView) -> Element {
                 if older_daemon {
                     span { class: "dialog-note", "This daemon is older than accounts: it runs every agent with its own login." }
                 }
-                div { class: "acct-list",
+                div { id: ACCOUNTS_LIST_ID, class: "acct-list",
                     for id in ids {
                         AccountCard { key: "{id.get()}", machine, account: id, open: view.expanded == Some(id) }
                     }
@@ -651,12 +674,31 @@ fn AccountCard(machine: MachineId, account: AccountId, open: bool) -> Element {
     let name = data.label.name.clone();
     rsx! {
         div {
+            id: account_card_id(account),
             class: if open { "acct-card open" } else { "acct-card" },
             style: color_style(data.label.color),
             button {
-                class: "acct-card-head",
+                id: account_head_id(account),
+                class: ACCOUNT_HEAD_CLASS,
                 aria_expanded: open,
+                title: "Drag, or Alt+Up and Alt+Down, to move the account",
+                // Alt+Up and Alt+Down move the account here, not the selected agent.
+                "data-own-moves": true,
                 onclick: move |_| cockpit.update(|state| accounts::toggle_account(state, account)),
+                onkeydown: move |event| {
+                    let modifiers = event.modifiers();
+                    if !modifiers.alt() || modifiers.ctrl() || modifiers.shift() || modifiers.meta() {
+                        return;
+                    }
+                    let direction = match event.key() {
+                        Key::ArrowUp => actions::Direction::Up,
+                        Key::ArrowDown => actions::Direction::Down,
+                        _ => return,
+                    };
+                    event.prevent_default();
+                    cockpit.update(|state| accounts::step_account(state, machine, account, direction));
+                    bridge::keep_focus(account_head_id(account));
+                },
                 span { class: "acct-swatch", aria_hidden: true }
                 span { class: "acct-card-name",
                     b {

@@ -1722,8 +1722,22 @@ button:disabled {
 }
 
 .block-card[data-dragged],
-.project-group[data-dragged] {
+.project-group[data-dragged],
+.acct-card[data-dragged] {
   opacity: 0.35;
+}
+
+/* An account card's lifted copy, over the Accounts dialog. */
+.acct-card.drag-ghost {
+  position: fixed;
+  z-index: 50;
+  transform: translateX(12px) scale(1.01);
+  border-color: rgba(45, 212, 191, 0.45);
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  pointer-events: none;
+  transition: none;
+  animation: lift var(--motion-in) var(--ease-out);
 }
 
 /* A project group's lifted copy shows its header alone, whatever the group's height. */

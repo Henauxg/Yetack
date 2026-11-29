@@ -354,7 +354,8 @@ document.addEventListener("keydown", (event) => {
   const bound = mode.bindings.find((binding) => binding.key === pressed && binding.ctrl === command
     && binding.alt === event.altKey && binding.shift === event.shiftKey);
   const titleField = target !== null && settings.title_field_ids.includes(target.id);
-  // A block's head moves the block with Alt+Up and Alt+Down, rather than the selected agent.
+  // A block's or an account card's head moves it with Alt+Up and Alt+Down, rather than the
+  // selected agent.
   const moves = event.altKey && !command && !event.shiftKey && (key === "ArrowUp" || key === "ArrowDown");
   if (moves && target !== null && target.closest("[data-own-moves]") !== null) {
     return;

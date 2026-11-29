@@ -15,6 +15,7 @@ use cockpit_protocol::{
     TurnOutcome, UsageWindow, UserMessage, WindowUsage, account_folder_name,
 };
 
+use super::actions::Direction;
 use super::app_state::{AgentEntry, AppState, MachineState};
 use super::drafts::Drafts;
 use super::requests::{Outgoing, Purpose};
@@ -114,13 +115,65 @@ pub fn label(state: &AppState, machine: MachineId, id: AccountId) -> Option<Acco
         .flatten()
 }
 
-/// Every account's label, the default one first.
+/// Every account's label, in the order chosen in the Accounts dialog.
 pub fn labels(state: &AppState, machine: MachineId) -> Vec<AccountLabel> {
-    known(state, machine)
-        .accounts
-        .iter()
-        .filter_map(|account| label_of(state, machine, account.id))
+    ordered_ids(state, machine)
+        .into_iter()
+        .filter_map(|id| label_of(state, machine, id))
         .collect()
+}
+
+/// The machine's accounts in the order chosen in the Accounts dialog, else the daemon's.
+pub fn ordered_ids(state: &AppState, machine: MachineId) -> Vec<AccountId> {
+    let known = known(state, machine);
+    let ids: Vec<AccountId> = known.accounts.iter().map(|account| account.id).collect();
+    state.prefs.accounts.ordered(&known.daemon.machine, &ids)
+}
+
+/// Puts `account` just above `before`, or last, in the order of the machine the Accounts dialog
+/// shows, as a drop there does.
+pub fn drop_account(state: &mut AppState, account: AccountId, before: Option<AccountId>) {
+    let Some(Dialog::Accounts(view)) = &state.ui.dialog else {
+        return;
+    };
+    let machine = view.machine;
+    let mut order = ordered_ids(state, machine);
+    if !order.contains(&account) {
+        return;
+    }
+    order.retain(|other| *other != account);
+    let at = before
+        .and_then(|before| order.iter().position(|other| *other == before))
+        .unwrap_or(order.len());
+    order.insert(at, account);
+    save_order(state, machine, order);
+}
+
+/// Moves `account` past the next account up or down, as Alt+Up and Alt+Down on its card do.
+pub fn step_account(
+    state: &mut AppState,
+    machine: MachineId,
+    account: AccountId,
+    direction: Direction,
+) {
+    let mut order = ordered_ids(state, machine);
+    let Some(at) = order.iter().position(|other| *other == account) else {
+        return;
+    };
+    let to = match direction {
+        Direction::Up => at.checked_sub(1),
+        Direction::Down => Some(at + 1).filter(|to| *to < order.len()),
+    };
+    let Some(to) = to else {
+        return;
+    };
+    order.swap(at, to);
+    save_order(state, machine, order);
+}
+
+fn save_order(state: &mut AppState, machine: MachineId, order: Vec<AccountId>) {
+    let name = known(state, machine).daemon.machine.clone();
+    state.prefs.accounts.set_order(&name, order);
 }
 
 /// How an account's agents pay for Claude.
@@ -234,22 +287,18 @@ pub fn plan_chip(state: &AppState, machine: MachineId, id: AccountId, now: Syste
     }
 }
 
-/// The plan card's accounts: the agent's first, then the others in the daemon's order.
+/// The plan card's accounts: the agent's first, then the others in the chosen order.
 pub fn plan_card_accounts(
     state: &AppState,
     machine: MachineId,
     agent_account: AccountId,
 ) -> Vec<AccountId> {
-    let accounts = &known(state, machine).accounts;
-    let mut ids: Vec<AccountId> = Vec::with_capacity(accounts.len());
-    if account(state, machine, agent_account).is_some() {
+    let ordered = ordered_ids(state, machine);
+    let mut ids: Vec<AccountId> = Vec::with_capacity(ordered.len());
+    if ordered.contains(&agent_account) {
         ids.push(agent_account);
     }
-    let others = accounts
-        .iter()
-        .map(|account| account.id)
-        .filter(|&id| id != agent_account);
-    ids.extend(others);
+    ids.extend(ordered.into_iter().filter(|&id| id != agent_account));
     ids
 }
 
@@ -1295,6 +1344,61 @@ mod tests {
                     choice.label.id == work()
                         && choice.detail == ChoiceDetail::Provider(ClaudeRoute::Bedrock)
                 })
+        );
+    }
+
+    #[test]
+    fn a_drop_and_the_keys_order_the_accounts_everywhere() {
+        let mut state = state_with(Vec::new());
+        three_accounts(&mut state);
+        let order = |state: &AppState| ordered_ids(state, MachineId::THIS);
+        // Without the dialog, a drop lands nowhere.
+        drop_account(&mut state, lab(), Some(AccountId::DEFAULT));
+        let closed = order(&state);
+        state.ui.dialog = Some(Dialog::Accounts(AccountsView {
+            machine: MachineId::THIS,
+            expanded: None,
+            from_new_agent: None,
+        }));
+
+        drop_account(&mut state, lab(), Some(AccountId::DEFAULT));
+        let dropped = order(&state);
+        let names: Vec<String> = labels(&state, MachineId::THIS)
+            .into_iter()
+            .map(|label| label.name)
+            .collect();
+        let menu: Vec<AccountId> = choices(&state, MachineId::THIS, now())
+            .into_iter()
+            .map(|choice| choice.label.id)
+            .collect();
+        let card = plan_card_accounts(&state, MachineId::THIS, work());
+        step_account(&mut state, MachineId::THIS, lab(), Direction::Up);
+        let at_top = order(&state);
+        step_account(
+            &mut state,
+            MachineId::THIS,
+            AccountId::DEFAULT,
+            Direction::Down,
+        );
+        let stepped = order(&state);
+        drop_account(&mut state, lab(), None);
+        let last = order(&state);
+
+        assert_eq!(closed, [AccountId::DEFAULT, work(), lab()]);
+        assert_eq!(dropped, [lab(), AccountId::DEFAULT, work()]);
+        assert_eq!(names, ["Lab", "Personal", "Work"]);
+        assert_eq!(menu, dropped);
+        assert_eq!(card, [work(), lab(), AccountId::DEFAULT]);
+        assert_eq!(at_top, dropped);
+        assert_eq!(stepped, [lab(), work(), AccountId::DEFAULT]);
+        assert_eq!(last, [work(), AccountId::DEFAULT, lab()]);
+        assert_eq!(
+            state
+                .prefs
+                .accounts
+                .order
+                .get(&state.machines.this.daemon.machine),
+            Some(&last)
         );
     }
 
