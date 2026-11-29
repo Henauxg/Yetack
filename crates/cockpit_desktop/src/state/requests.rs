@@ -1748,9 +1748,9 @@ mod tests {
     fn an_ignored_file_found_takes_the_tab_and_keeps_its_chip() {
         let (mut state, path) = not_found_yet();
         let agent = AgentId::new(1);
-        let folder = state.agents[&agent].summary.folder.clone();
-        let found = folder.join(".db").join("report.csv");
-        let relative = PathBuf::from(".db").join("report.csv");
+        // As the agent's daemon writes it, on Linux, whatever the app's platform.
+        let found = PathBuf::from("/work/project-1/.db/report.csv");
+        let relative = PathBuf::from(".db/report.csv");
         let run = start(&mut state, &path, IgnoredSearch::Longer);
         let file = |ignored: bool| ResponseBody::File {
             path: Some(found.clone()),

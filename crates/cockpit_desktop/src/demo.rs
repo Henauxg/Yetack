@@ -3464,7 +3464,7 @@ fn read_file(path: &Path, ignored: IgnoredSearch) -> Result<ResponseBody, Reques
             .collect(),
     };
     match matches.as_slice() {
-        [] if path.is_absolute() => Err(refused(
+        [] if PathStyle::Unix.is_absolute(&path.to_string_lossy()) => Err(refused(
             ErrorCode::NotFound,
             &format!("{} does not exist", path.display()),
         )),
