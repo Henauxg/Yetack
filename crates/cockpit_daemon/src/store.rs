@@ -23,6 +23,6 @@ pub(crate) use event_log::{
 pub(crate) use raw_log::{Direction, LoggedLine, RawLog};
 #[cfg(unix)]
 pub(crate) use state_dir::lock_path;
-pub(crate) use state_dir::{ServeLock, StateDir, raw_log_path};
+pub(crate) use state_dir::{ServeLock, StateDir, create_private_folder, owner_only, raw_log_path};
 pub use state_dir::{default_state_dir, socket_path};
 pub use store_error::StoreError;

@@ -2,7 +2,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::{env, io};
 
-use cockpit_protocol::AgentId;
+use cockpit_protocol::{AgentId, TransferId};
 
 use crate::daemon_config::HOME_ENV;
 #[cfg(windows)]
@@ -31,6 +31,8 @@ const CLOSED_SESSIONS_FILE: &str = "closed-sessions.json";
 const EVENTS_FOLDER: &str = "events";
 const RAW_FOLDER: &str = "raw";
 const DETAILS_FOLDER: &str = "details";
+const SET_ASIDE_FOLDER: &str = "set-aside";
+const INCOMING_FOLDER: &str = "incoming";
 const RAW_LOG_EXTENSION: &str = "jsonl";
 
 /// Only the owner may enter the folders.
@@ -165,6 +167,28 @@ impl StateDir {
         self.root.join(DETAILS_FOLDER)
     }
 
+    /// `set-aside/`: the originals of the conversations moved away, kept for 30 days.
+    pub(crate) fn set_aside(&self) -> PathBuf {
+        self.root.join(SET_ASIDE_FOLDER)
+    }
+
+    /// `incoming/<transfer>/`: a conversation on its way from another machine.
+    pub(crate) fn incoming(&self, transfer: TransferId) -> PathBuf {
+        self.incoming_root().join(transfer.get().to_string())
+    }
+
+    fn incoming_root(&self) -> PathBuf {
+        self.root.join(INCOMING_FOLDER)
+    }
+
+    /// Deletes what the transfers of an earlier daemon left.
+    pub(crate) fn clear_incoming(&self) -> io::Result<()> {
+        match std::fs::remove_dir_all(self.incoming_root()) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
     /// `raw/<agent-id>.jsonl`.
     pub(crate) fn raw_log(&self, agent: AgentId) -> PathBuf {
         raw_log_path(&self.root, agent)
@@ -204,7 +228,7 @@ pub(crate) fn owner_only() -> OpenOptions {
 }
 
 #[cfg(unix)]
-fn create_private_folder(path: &Path) -> Result<(), StoreError> {
+pub(crate) fn create_private_folder(path: &Path) -> Result<(), StoreError> {
     use std::fs::{DirBuilder, Permissions};
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
@@ -222,7 +246,7 @@ fn create_private_folder(path: &Path) -> Result<(), StoreError> {
 }
 
 #[cfg(windows)]
-fn create_private_folder(path: &Path) -> Result<(), StoreError> {
+pub(crate) fn create_private_folder(path: &Path) -> Result<(), StoreError> {
     std::fs::create_dir_all(path).map_err(|source| StoreError::CreateFolder {
         path: path.to_owned(),
         source,

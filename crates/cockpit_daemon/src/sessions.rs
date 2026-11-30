@@ -31,15 +31,13 @@ use crate::read_file;
 use crate::store::PastFile;
 use crate::transcript::{PastTranscript, words};
 
-const PROJECTS_FOLDER: &str = "projects";
+pub(crate) const PROJECTS_FOLDER: &str = "projects";
 const SESSION_EXTENSION: &str = "jsonl";
 /// What Claude Code writes in a project's name for each character of its path that is not an
 /// ASCII letter or digit.
 const PROJECT_NAME_FILL: char = '-';
 /// The longest project folder name Claude Code writes as it is.
 const MAX_PROJECT_NAME_CHARS: usize = 200;
-/// Added to a session file's name while it is copied.
-const PARTIAL_SUFFIX: &str = ".partial";
 /// The bytes read from each end of a file for its title and folder.
 const CHUNK_BYTES: u64 = 64 * 1024;
 /// The newest sessions listed.
@@ -169,6 +167,11 @@ pub(crate) fn past_items(
         return Vec::new();
     };
     read_past(&path, folder, &file.session, Some(file.bytes)).items
+}
+
+/// The transcript of the session `id` in the file `path`, which an agent in `folder` takes over.
+pub(crate) fn past_of(path: &Path, folder: &Path, id: &ClaudeSessionId) -> SessionPast {
+    read_past(path, folder, id, None)
 }
 
 /// The transcript of the file's whole lines, within its first `limit` bytes when given. It has no
@@ -357,7 +360,7 @@ fn next_line(
 }
 
 /// The session's file in any project, the newest when a fork or a move copied it to several.
-fn find_file(claude_folder: &Path, id: &ClaudeSessionId) -> Option<PathBuf> {
+pub(crate) fn find_file(claude_folder: &Path, id: &ClaudeSessionId) -> Option<PathBuf> {
     if !is_session_id(id.as_str()) {
         return None;
     }
@@ -374,7 +377,7 @@ fn find_file(claude_folder: &Path, id: &ClaudeSessionId) -> Option<PathBuf> {
         .map(|(_, path)| path)
 }
 
-fn session_file_name(id: &ClaudeSessionId) -> String {
+pub(crate) fn session_file_name(id: &ClaudeSessionId) -> String {
     format!("{}.{SESSION_EXTENSION}", id.as_str())
 }
 
@@ -395,69 +398,6 @@ pub(crate) fn project_name(folder: &Path) -> Option<String> {
         })
         .collect();
     (name.chars().count() <= MAX_PROJECT_NAME_CHARS).then_some(name)
-}
-
-/// Copies a session from the project of `from` to the project of `to`, where a `claude` started
-/// in `to` finds it: its file, and the folder of its side files (subagents, saved tool outputs,
-/// its title). The originals stay: the conversation names some side files by their path. A file
-/// already in `to`'s project, an older copy, is replaced.
-pub(crate) fn copy_to_project(
-    claude_folder: &Path,
-    id: &ClaudeSessionId,
-    from: &Path,
-    to: &Path,
-) -> Result<(), String> {
-    if !is_session_id(id.as_str()) {
-        return Err(format!("{} is not a Claude session id", id.as_str()));
-    }
-    let projects = claude_folder.join(PROJECTS_FOLDER);
-    let target_name = project_name(to).ok_or_else(|| {
-        format!(
-            "{} is too long a path for Claude Code's project folder",
-            to.display()
-        )
-    })?;
-    let source = project_name(from)
-        .map(|name| projects.join(name).join(session_file_name(id)))
-        .filter(|path| path.is_file())
-        .or_else(|| find_file(claude_folder, id))
-        .ok_or_else(|| format!("Claude Code has no file for the session {}", id.as_str()))?;
-    let target_project = projects.join(target_name);
-    let target = target_project.join(session_file_name(id));
-    if target == source {
-        return Ok(());
-    }
-    let fail = |what: &str, error: io::Error| format!("cannot {what}: {error}");
-    std::fs::create_dir_all(&target_project)
-        .map_err(|error| fail("create Claude Code's project folder", error))?;
-    // Through a temporary name, so that a `claude` never reads half a file.
-    let partial = target_project.join(format!("{}{PARTIAL_SUFFIX}", session_file_name(id)));
-    std::fs::copy(&source, &partial).map_err(|error| fail("copy the session file", error))?;
-    std::fs::rename(&partial, &target).map_err(|error| fail("copy the session file", error))?;
-    if let Some(side_folder) = source.parent().map(|project| project.join(id.as_str()))
-        && side_folder.is_dir()
-    {
-        copy_folder(&side_folder, &target_project.join(id.as_str()))
-            .map_err(|error| fail("copy the session's side files", error))?;
-    }
-    Ok(())
-}
-
-/// Copies a folder's files and folders into `to`, replacing the files already there. Symbolic
-/// links are skipped: Claude Code writes none there, and one could lead out of the folder.
-fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        let target = to.join(entry.file_name());
-        if kind.is_dir() {
-            copy_folder(&entry.path(), &target)?;
-        } else if kind.is_file() {
-            std::fs::copy(entry.path(), target)?;
-        }
-    }
-    Ok(())
 }
 
 fn read_session(path: &Path, account: AccountId) -> Option<PastSession> {
@@ -482,10 +422,7 @@ fn read_session(path: &Path, account: AccountId) -> Option<PastSession> {
     {
         return None;
     }
-    let folder = head_lines
-        .iter()
-        .find_map(|line| line.get(CWD_KEY)?.as_str())
-        .map(PathBuf::from)?;
+    let folder = session_folder(path, &head_lines, &tail_lines)?;
     let title = title(&head_lines, &tail_lines)?;
     let last_activity = metadata
         .modified()
@@ -499,6 +436,20 @@ fn read_session(path: &Path, account: AccountId) -> Option<PastSession> {
         turns: count_prompts(file),
         account,
     })
+}
+
+/// The last folder the lines name whose project holds the file, since a moved conversation's first
+/// lines name the folder it left. Else the first folder they name.
+fn session_folder(path: &Path, head: &[Value], tail: &[Value]) -> Option<PathBuf> {
+    let cwd = |line: &Value| line.get(CWD_KEY)?.as_str().map(PathBuf::from);
+    let project = path.parent()?.file_name()?.to_str()?;
+    let in_project = tail
+        .iter()
+        .rev()
+        .chain(head.iter().rev())
+        .filter_map(cwd)
+        .find(|folder| project_name(folder).as_deref() == Some(project));
+    in_project.or_else(|| head.iter().find_map(cwd))
 }
 
 fn title(head: &[Value], tail: &[Value]) -> Option<String> {
@@ -610,7 +561,7 @@ fn session_id(path: &Path) -> Option<String> {
 }
 
 /// A UUID, as Claude Code names sessions. It also keeps a client's id from naming another path.
-fn is_session_id(text: &str) -> bool {
+pub(crate) fn is_session_id(text: &str) -> bool {
     const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
     let groups: Vec<&str> = text.split('-').collect();
     groups.len() == GROUPS.len()
@@ -1232,53 +1183,24 @@ mod tests {
         assert_eq!(project_name(Path::new(&deep)), None);
     }
 
+    /// Its first lines name the folder it was moved from.
     #[test]
-    fn a_session_copies_to_another_folder_with_its_side_files() {
+    fn a_moved_session_is_in_the_folder_of_its_project() {
         let temp = tempfile::tempdir().unwrap();
-        let claude = temp.path();
-        let id = ClaudeSessionId::new(FIRST.to_owned());
+        let mut later = prompt("Then the checkout");
+        later["cwd"] = json!("/srv/work/shop-fix");
+        let mut elsewhere = prompt("And the docs");
+        elsewhere["cwd"] = json!("/srv/work/docs");
         write_session(
-            claude,
-            "-srv-work-shop",
+            temp.path(),
+            "-srv-work-shop-fix",
             FIRST,
-            &[prompt("Fix the cart total")],
+            &[prompt("Fix the cart"), later, elsewhere],
         );
-        let side = claude
-            .join(PROJECTS_FOLDER)
-            .join("-srv-work-shop")
-            .join(FIRST);
-        std::fs::create_dir_all(side.join("tool-results")).unwrap();
-        std::fs::write(side.join("tool-results/b1.txt"), "long output").unwrap();
-        // An older copy in the target project is replaced.
-        write_session(claude, "-srv-work-shop-fix", FIRST, &[]);
 
-        copy_to_project(
-            claude,
-            &id,
-            Path::new("/srv/work/shop"),
-            Path::new("/srv/work/shop_fix"),
-        )
-        .unwrap();
+        let listed = list(&[default_account(temp.path())]);
 
-        let target = claude.join(PROJECTS_FOLDER).join("-srv-work-shop-fix");
-        let copied = std::fs::read_to_string(target.join(format!("{FIRST}.jsonl"))).unwrap();
-        assert!(copied.contains("Fix the cart total"));
-        assert_eq!(
-            std::fs::read_to_string(target.join(FIRST).join("tool-results/b1.txt")).unwrap(),
-            "long output"
-        );
-        assert!(
-            side.join("tool-results/b1.txt").exists(),
-            "the original stays"
-        );
-        let names: Vec<String> = std::fs::read_dir(&target)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert!(
-            !names.iter().any(|name| name.ends_with(PARTIAL_SUFFIX)),
-            "{names:?}"
-        );
+        assert_eq!(listed[0].folder, PathBuf::from("/srv/work/shop-fix"));
     }
 
     #[test]

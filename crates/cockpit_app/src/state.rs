@@ -45,6 +45,7 @@ pub mod project_menu;
 pub mod projects;
 pub mod quotes;
 pub mod reload;
+pub mod relocate;
 mod requests;
 pub mod resume;
 pub mod saved_files;
@@ -62,12 +63,12 @@ pub mod terminals;
 pub mod title_emoji;
 pub mod to_handle;
 mod transcript;
+pub mod transfer;
 mod ui_state;
 pub mod unread;
 pub mod update_offer;
 pub mod update_plan;
 mod utf16_offset;
-pub mod working_folder;
 
 pub use app_state::{
     AgentEntry, AppState, CARD_EXIT, ConnectionState, FileFreshness, FileRead, FileUpdate,
@@ -79,11 +80,11 @@ pub use requests::{Outgoing, Purpose, apply_response, keep_first_answers, needed
 pub use shortcuts::{ANSWER_KEYS, KeyPress, PAGE_RELOAD_KEY, escape_under_cover, handle_key};
 pub use transcript::{HistoryState, Revision, WaitingKind, awaiting_approval};
 pub use ui_state::{
-    Block, BranchCard, ChatReveal, Dialog, FileSearch, FolderAction, FolderList, FormMenu,
-    ImageView, MachineEdit, MachineMenu, MachinesView, McpTab, McpView, MenuSide, NewAgentForm,
-    NewAgentTab, NoteKind, OpenFileView, PaletteOrigin, Popover, RefusedChord, RevealPlace,
-    SettingsTab, SettingsView, TabMenuOrigin, TerminalFolderForm, TitleEdit, TitlePlace,
-    ToolFilter, Travel, ViewMode, WindowSpot, WorkingFolderForm, is_markdown,
+    Block, BranchCard, ChatReveal, Dialog, FileSearch, FolderList, FormMenu, ImageView,
+    MachineEdit, MachineMenu, MachinesView, McpTab, McpView, MenuSide, NewAgentForm, NewAgentTab,
+    NoteKind, OpenFileView, PaletteOrigin, Popover, RefusedChord, RelocateAction, RelocateForm,
+    RelocateMenu, RevealPlace, SettingsTab, SettingsView, TabMenuOrigin, TerminalFolderForm,
+    TitleEdit, TitlePlace, ToolFilter, Travel, ViewMode, WindowSpot, is_markdown,
 };
 pub use utf16_offset::Utf16Offset;
 

@@ -22,16 +22,18 @@ use cockpit_protocol::{
     AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState, Approval,
     ApprovalAnswer, ApprovalDecision, BackgroundTaskId, Base64, Catchup, ClaudeSessionId,
     CommandChanges, CommandKind, CostUsd, CredentialSource, DaemonId, DetailsChange, EditTexts,
-    Effort, EffortSource, EnvironmentCredentials, ErrorCode, Event, EventRecord, FileEdit,
-    HistoryParams, IgnoredSearch, IgnoredSearched, Image, ImageMediaType, ItemBody,
-    MachineTerminalOpenParams, McpCallbackParams, McpRemoveParams, McpScope, McpServerParams,
-    McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, MoveParams, PROTOCOL_VERSION,
-    PendingId, PermissionMode, Plan, PlanAnswer, PlanDecision, PlanUsage, ProcessId, Prompt,
-    PromptDelivery, PromptParams, Question, QuestionAnswer, QueuedPromptParams, ReadFileParams,
-    RenameParams, Request, ResponseBody, Seq, SessionResumeParams, SetEffortParams, SetModeParams,
-    SetModelParams, Settings, SignIn, SignInWait, StartParams, StopProcessParams, StopTaskParams,
-    TerminalId, TerminalInputParams, TerminalOpenParams, TerminalOwner, TerminalParams,
-    TerminalResizeParams, TerminalSize, TranscriptItem, TurnOutcome, UsageWindow, WaitingPrompt,
+    Effort, EffortSource, EnvironmentCredentials, ErrorCode, Event, EventRecord, ExportEndParams,
+    ExportOutcome, ExportReadParams, ExportStartParams, FileEdit, HistoryParams, IgnoredSearch,
+    IgnoredSearched, Image, ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody,
+    MAX_CHUNK_BYTES, MachineTerminalOpenParams, McpCallbackParams, McpRemoveParams, McpScope,
+    McpServerParams, McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, MemoryCopy,
+    MoveParams, PROTOCOL_VERSION, PendingId, PermissionMode, Plan, PlanAnswer, PlanDecision,
+    PlanUsage, ProcessId, Prompt, PromptDelivery, PromptParams, Question, QuestionAnswer,
+    QueuedPromptParams, ReadFileParams, RenameParams, Request, ResponseBody, Seq,
+    SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams, Settings, SignIn,
+    SignInWait, StartParams, StopProcessParams, StopTaskParams, TerminalId, TerminalInputParams,
+    TerminalOpenParams, TerminalOwner, TerminalParams, TerminalResizeParams, TerminalSize,
+    TranscriptItem, TransferAction, TransferParams, TurnOutcome, UsageWindow, WaitingPrompt,
     WaitingState,
 };
 use rustix::process::{Pid, Signal};
@@ -3180,4 +3182,145 @@ async fn a_sign_in_whose_reconnect_fails_still_ends_with_the_token_kept() {
         .await;
 
     assert_eq!(finished, ResponseBody::Done);
+}
+
+/// Two daemons, and a session of several chunks: the app's part of a move to another machine.
+#[tokio::test]
+async fn a_conversation_moves_from_one_daemon_to_another_and_survives_its_restart() {
+    use std::fmt::Write;
+
+    let here = Setup::new();
+    let mut there = Setup::new();
+    let session = || ClaudeSessionId::new(SESSION_ID.to_owned());
+    write_session(
+        &here.default_folder(),
+        &here.work(),
+        SESSION_ID,
+        "Fix the cart",
+    );
+    let source = here
+        .default_folder()
+        .join(format!("projects/-srv-work/{SESSION_ID}.jsonl"));
+    let mut text = std::fs::read_to_string(&source).unwrap();
+    while text.len() < 2 * MAX_CHUNK_BYTES + 1000 {
+        let line = json!({
+            "type": "user", "cwd": here.work(),
+            "message": {"role": "user", "content": "word ".repeat(20_000)}
+        });
+        writeln!(text, "{line}").unwrap();
+    }
+    std::fs::write(&source, &text).unwrap();
+    let from = here.connect().await;
+    let to = there.connect().await;
+    let resumed = from
+        .ok(Request::SessionsResume(SessionResumeParams {
+            session: session(),
+            account: AccountId::DEFAULT,
+        }))
+        .await;
+    let ResponseBody::AgentStarted { agent } = resumed else {
+        panic!("expected AgentStarted, got {resumed:?}");
+    };
+
+    let started = from
+        .ok(Request::AgentExportStart(ExportStartParams {
+            agent,
+            action: TransferAction::Move,
+            memory: MemoryCopy::Leave,
+        }))
+        .await;
+    let ResponseBody::ExportStarted {
+        transfer: export,
+        conversation,
+    } = started
+    else {
+        panic!("expected ExportStarted, got {started:?}");
+    };
+    let started = to
+        .ok(Request::SessionsImportStart(ImportStartParams {
+            conversation: conversation.clone(),
+            action: TransferAction::Move,
+            account: AccountId::DEFAULT,
+            folder: there.work(),
+            memory: MemoryCopy::Leave,
+        }))
+        .await;
+    let ResponseBody::ImportStarted { transfer: import } = started else {
+        panic!("expected ImportStarted, got {started:?}");
+    };
+    let mut chunks = 0;
+    for (index, file) in (0_u32..).zip(&conversation.files) {
+        let mut offset = 0;
+        while offset < file.bytes {
+            let read = from
+                .ok(Request::SessionsExportRead(ExportReadParams {
+                    transfer: export,
+                    file: index,
+                    offset,
+                }))
+                .await;
+            let ResponseBody::TransferChunk { data } = read else {
+                panic!("expected a chunk, got another answer");
+            };
+            let length = u64::try_from(data.decoded_len()).unwrap();
+            to.ok(Request::SessionsImportWrite(ImportWriteParams {
+                transfer: import,
+                file: index,
+                offset,
+                data,
+            }))
+            .await;
+            offset += length;
+            chunks += 1;
+        }
+    }
+    let arrived = to
+        .ok(Request::SessionsImportFinish(TransferParams {
+            transfer: import,
+        }))
+        .await;
+    from.ok(Request::SessionsExportEnd(ExportEndParams {
+        transfer: export,
+        outcome: ExportOutcome::Arrived,
+    }))
+    .await;
+
+    let ResponseBody::AgentStarted { agent: moved } = arrived else {
+        panic!("expected AgentStarted, got {arrived:?}");
+    };
+    assert!(chunks >= 3, "{chunks} chunks");
+    let (_, left) = here.connect_after(None).await;
+    let Catchup::Snapshot(left) = left else {
+        panic!("expected a snapshot");
+    };
+    assert!(left.agents.is_empty());
+    assert!(!source.exists(), "the original is set aside");
+    there.restart();
+    let (_, kept) = there.connect_after(None).await;
+    let Catchup::Snapshot(kept) = kept else {
+        panic!("expected a snapshot");
+    };
+    let summary = kept
+        .agents
+        .iter()
+        .find(|summary| summary.id == moved)
+        .expect("the moved agent is still listed");
+    assert_eq!(summary.session, Some(session()));
+    assert_eq!(summary.folder, there.work());
+    let project: String = there
+        .work()
+        .to_string_lossy()
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let target = there
+        .default_folder()
+        .join(format!("projects/{project}/{SESSION_ID}.jsonl"));
+    assert_eq!(std::fs::read_to_string(target).unwrap(), text);
 }

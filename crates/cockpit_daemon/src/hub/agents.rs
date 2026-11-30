@@ -19,6 +19,7 @@ use tokio::time;
 
 use crate::blocking::{self, BlockingError, Scope};
 use crate::hub::closed_choices::{Choices, Found};
+use crate::hub::folders::{PendingMove, Place};
 use crate::hub::input::{ControlPurpose, HubInput, Reply};
 use crate::hub::start::{AfterStart, FolderRequest, Opening};
 use crate::hub::state::{Agent, DetailsOut, Hub, QueuedPrompt};
@@ -34,6 +35,8 @@ use crate::{repository, sessions};
 const MODEL_MAX_CHARS: usize = 100;
 /// How long reading the repository of an agent's folder may take.
 const REPOSITORY_TIME: Duration = Duration::from_secs(10);
+/// The notice of an agent that came stopped from another machine.
+const STOPPED_ELSEWHERE: &str = "moved here while it was stopped";
 /// The notice of an agent stopped while its `claude` started.
 const STOPPED_WHILE_STARTING: &str = "stopped before claude started";
 
@@ -113,14 +116,14 @@ impl Hub {
         self.start_new_agent(record, None, opening, reply);
     }
 
-    /// Lists a new agent on top of the others, with the process that started for it. `past` is
-    /// the transcript of the session the agent takes over, which shows above its own items
-    /// without any event: clients read it with `agent.history`.
+    /// Lists a new agent on top of the others, with the process that started for it, or stopped
+    /// without one. `past` is the transcript of the session the agent takes over, which shows above
+    /// its own items without any event: clients read it with `agent.history`.
     pub(super) fn add_agent(
         &mut self,
         mut record: AgentRecord,
         past: Option<Vec<TranscriptItem>>,
-        spawned: Spawned<ControlPurpose>,
+        spawned: Option<Spawned<ControlPurpose>>,
     ) {
         let id = record.id;
         let mut places = cockpit_protocol::place_on_top(&self.places(), id);
@@ -146,13 +149,22 @@ impl Hub {
                 view,
                 process: None,
                 generation: start::FIRST_GENERATION,
-                starting: true,
+                starting: spawned.is_some(),
                 queue: VecDeque::new(),
                 moving: None,
                 details_out: DetailsOut::default(),
             },
         );
-        self.attach(id, spawned);
+        match spawned {
+            Some(spawned) => self.attach(id, spawned),
+            None => {
+                if let Some(agent) = self.agents.get_mut(&id) {
+                    agent
+                        .view
+                        .process_exited(STOPPED_ELSEWHERE.to_owned(), state::now());
+                }
+            }
+        }
         // The agents below the new one, renumbered when it found no room above them.
         self.set_places(&places);
         self.save_agents();
@@ -189,7 +201,7 @@ impl Hub {
                     self.closed_choices.forget(session, agent.record.account);
                 }
             }
-            Opening::Fork => {}
+            Opening::Fork(_) | Opening::Import(_) => {}
         }
         Ok(())
     }
@@ -413,6 +425,9 @@ impl Hub {
         if process.is_none() && !agent.starting {
             return Err(errors::agent_exited(id));
         }
+        if agent.moving.as_ref().is_some_and(PendingMove::is_stopping) {
+            return Err(errors::agent_moving(id));
+        }
         let line = prompts::prompt_line(&prompt)
             .ok_or_else(|| errors::internal("cannot encode the prompt".to_owned()))?;
         let mark = agent.record.mark.after_prompt();
@@ -582,12 +597,16 @@ impl Hub {
             agent.record.running = false;
             self.save_agents();
             self.publish(id);
+            // Its conversation is in the new place already.
+            self.move_arrived(id);
             return Ok(ResponseBody::Done);
         }
-        let Some(process) = &agent.process else {
-            return Err(errors::agent_exited(id));
-        };
-        process.stop();
+        match &agent.process {
+            Some(process) => process.stop(),
+            // Its process ended for a move: it stays stopped.
+            None if agent.moving.is_some() && agent.record.running => {}
+            None => return Err(errors::agent_exited(id)),
+        }
         agent.record.running = false;
         self.save_agents();
         Ok(ResponseBody::Done)
@@ -650,10 +669,12 @@ impl Hub {
 
     /// Takes the agent out of the hub, with its logs, and tells the clients. A move that waits
     /// for its process gets `NotFound`.
-    fn discard(&mut self, id: AgentId) {
-        let moving = self.agents.remove(&id).and_then(|agent| agent.moving);
-        if let Some(moving) = moving {
-            moving.agent_gone(id);
+    pub(super) fn discard(&mut self, id: AgentId) {
+        self.drop_exports_of(id);
+        if let Some(agent) = self.agents.remove(&id)
+            && let Some(moving) = agent.moving
+        {
+            self.moving_agent_gone(id, agent.record.session, moving);
         }
         self.close_agent_terminals(id);
         if let Err(error) = self.logs.remove(LogName::Agent(id)) {
@@ -764,6 +785,19 @@ impl Hub {
             Ok(folder) => folder,
             Err(error) => return respond(reply, Err(error)),
         };
+        let place = Place {
+            folder,
+            account: account.id,
+        };
+        if self.is_on_its_way(&session.id, &place) {
+            return respond(
+                reply,
+                Err(errors::invalid(
+                    "the conversation is on its way: wait for it to arrive".to_owned(),
+                )),
+            );
+        }
+        let folder = place.folder;
         let kept = self.closed_choices.find(&session.id, account.id, asked_at);
         let choices = resumed_choices(kept, &past);
         let record = AgentRecord {
@@ -997,6 +1031,7 @@ mod tests {
     use cockpit_protocol::{AgentParams, ItemBody, PastSession, Request, Timestamp};
     use tokio::sync::{mpsc, oneshot};
 
+    use crate::hub::folders::Target;
     use crate::sessions::SessionPast;
     use crate::store::{AgentsFile, PastFile, StateDir};
     #[cfg(unix)]
@@ -1353,7 +1388,7 @@ mod tests {
         let mut resumed = ask_resume(&mut hub, agent);
         let removed = hub.remove(agent);
         let (reply, mut moved) = oneshot::channel();
-        hub.move_to(agent, target, reply);
+        hub.move_to(Target::here(agent), target, reply);
         let start = next_start(&mut hub, &mut inputs).await;
         hub.handle(start);
 

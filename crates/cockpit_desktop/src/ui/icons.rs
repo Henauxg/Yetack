@@ -24,6 +24,7 @@ pub enum IconKind {
     PanelRightOpen,
     Copy,
     Check,
+    Minus,
     /// A target, to show the file view's file in the tree.
     Target,
     /// Two arrows that meet, to close every folder.
@@ -118,6 +119,7 @@ impl IconKind {
             Self::Copy => {
                 r#"<rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15V6a2 2 0 0 1 2-2h9"></path>"#
             }
+            Self::Minus => r#"<path d="M6 12h12"></path>"#,
             Self::Check => r#"<path d="M5 12l5 5 9-10"></path>"#,
             Self::Target => {
                 r#"<circle cx="12" cy="12" r="7"></circle><circle cx="12" cy="12" r="2"></circle>"#

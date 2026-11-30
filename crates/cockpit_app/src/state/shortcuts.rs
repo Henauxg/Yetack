@@ -13,8 +13,8 @@ use super::transcript::WaitingKind;
 use super::ui_state::{Dialog, PaletteOrigin, Popover, Travel};
 use super::utf16_offset::Utf16Offset;
 use super::{
-    accounts, agent_map, blocks_view, file_reread, file_tree, open_file, quotes, terminals,
-    to_handle,
+    accounts, agent_map, blocks_view, file_reread, file_tree, open_file, quotes, relocate,
+    terminals, to_handle,
 };
 use crate::keymap::{Chord, Command};
 use crate::prefs::EscStop;
@@ -183,6 +183,9 @@ pub fn handle_key(state: &mut AppState, drafts: &mut Drafts, press: &KeyPress) -
         }
         // The comment field closes first, and alone: a dialog behind it stays.
         if quotes::cancel(drafts, state.ui.selected) {
+            return Vec::new();
+        }
+        if relocate::step_back(state) {
             return Vec::new();
         }
         keep_palette_dismissed(state, drafts);
@@ -632,6 +635,33 @@ mod tests {
             keeping.is_empty(),
             "Esc on the dialog keeps the agent working"
         );
+        assert_eq!(state.ui.dialog, None);
+    }
+
+    /// The dialog that moves a conversation: Esc closes its dropdown, then the dialog.
+    #[test]
+    fn escape_closes_the_move_dialogs_dropdown_before_the_dialog() {
+        use cockpit_protocol::ClaudeSessionId;
+
+        use crate::state::{RelocateAction, RelocateMenu};
+
+        let mut drafts = Drafts::default();
+        let mut state = state(AgentStatus::Working, None);
+        let agent = AgentId::new(1);
+        if let Some(entry) = state.agents.get_mut(&agent) {
+            entry.summary.session = Some(ClaudeSessionId::new("session-1".to_owned()));
+        }
+        relocate::open(&mut state, &mut drafts, agent, RelocateAction::Fork);
+        relocate::toggle_menu(&mut state, RelocateMenu::Account);
+        let mut escape = |state: &mut AppState| {
+            handle_key(state, &mut drafts, &press(KEY_ESCAPE, KeyTarget::Field))
+        };
+
+        escape(&mut state);
+        let first = state.ui.dialog.clone();
+        escape(&mut state);
+
+        assert!(matches!(first, Some(Dialog::Relocate(form)) if form.menu.is_none()));
         assert_eq!(state.ui.dialog, None);
     }
 

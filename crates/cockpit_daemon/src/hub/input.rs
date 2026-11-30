@@ -6,16 +6,19 @@ use std::time::Instant;
 use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
     AccountId, AccountState, AgentId, CostUsd, DaemonId, ErrorBody, Frame, PermissionMode,
-    Repository, Request, ResponseResult, Seq, ShellChoice, SignIn, SlashCommand, Snapshot,
-    TerminalId, Timestamp,
+    Repository, Request, ResponseBody, ResponseResult, Seq, ShellChoice, SignIn, SlashCommand,
+    Snapshot, TerminalId, Timestamp, TransferAction, TransferId,
 };
 use tokio::sync::{mpsc, oneshot};
 
 use crate::blocking::BlockingError;
-use crate::hub::folders::ForkOf;
+use crate::hub::folders::{BeforeMove, Clearing, ForkCopied, ForkOf};
 use crate::hub::start::{FolderRequest, Start};
 use crate::hub::terminals::{SpawnedShell, TerminalKind};
+use crate::hub::transfers::Landed;
 use crate::process::{ProcessEvent, Spawned};
+use crate::session_copy::Copied;
+use crate::session_transfer::{Incoming, Outgoing};
 use crate::sessions::FoundSession;
 use crate::store::DetailsFrame;
 
@@ -74,19 +77,56 @@ pub(crate) enum HubInput {
         start: Box<Start>,
         started: Result<Spawned<ControlPurpose>, ErrorBody>,
     },
-    /// `agent.fork` copied the session to the fork's folder, and read its transcript there.
+    /// `agent.fork` copied the session to the fork's place, and read its transcript there.
     ForkCopied {
         fork: Box<ForkOf>,
-        found: Result<Box<FoundSession>, String>,
+        copied: Result<ForkCopied, String>,
         reply: Reply,
     },
-    /// `agent.change_folder` copied the agent's session to its new folder, or failed to.
+    /// `agent.change_folder` copied the agent's session to its new place, or failed to.
     MoveCopied {
         agent: AgentId,
-        folder: PathBuf,
-        /// The agent ran before the move, and runs again after it.
-        restart: bool,
-        copied: Result<(), String>,
+        before: BeforeMove,
+        /// Where the copy is, for a close that came meanwhile.
+        there: Option<Clearing>,
+        copied: Result<Copied, String>,
+        reply: Reply,
+    },
+    /// An agent moved, and the original of its conversation was set aside, or could not be.
+    OriginalSetAside {
+        agent: AgentId,
+        clearing: Clearing,
+        kept: Result<(), String>,
+        reply: Reply,
+    },
+    /// A session's file left its place, or could not.
+    PlaceCleared {
+        clearing: Clearing,
+    },
+    /// The files of a conversation that leaves are listed, or could not be.
+    ExportListed {
+        agent: AgentId,
+        action: TransferAction,
+        files: Result<Vec<Outgoing>, ErrorBody>,
+        reply: Reply,
+    },
+    /// The conversation of an agent that left is set aside, or could not be.
+    Left {
+        agent: AgentId,
+        kept: Result<(), ErrorBody>,
+        reply: Reply,
+    },
+    /// An import's folder was made, or a chunk written to it.
+    ImportWritten {
+        transfer: TransferId,
+        incoming: Result<Incoming, ErrorBody>,
+        answer: ResponseBody,
+        reply: Reply,
+    },
+    /// An import is whole and in place.
+    ImportLanded {
+        transfer: TransferId,
+        landed: Result<Landed, ErrorBody>,
         reply: Reply,
     },
     /// The periodic check read the accounts' folders. `None` when it could not run.

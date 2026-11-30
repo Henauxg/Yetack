@@ -45,6 +45,22 @@ pub(crate) fn linked_remote(folder: &Path) -> Option<ConfigRemote> {
     remotes.into_iter().nth(linked)
 }
 
+/// The top folder of the main checkout of the repository that holds `folder`: for a linked
+/// worktree, the checkout whose `.git` folder it shares. `None` outside git.
+pub(crate) fn main_checkout(folder: &Path) -> Option<PathBuf> {
+    let checkout = folder
+        .ancestors()
+        .find(|ancestor| ancestor.join(GIT_ENTRY).symlink_metadata().is_ok())?;
+    let common = git_dir(&checkout.join(GIT_ENTRY))
+        .and_then(|git_dir| common_dir(&git_dir, checkout))
+        // `commondir` is relative: its `..` would otherwise stay in the path.
+        .and_then(|common| read_file::canonical(&common).ok());
+    let main = common
+        .filter(|common| common.file_name().is_some_and(|name| name == GIT_ENTRY))
+        .and_then(|common| common.parent().map(Path::to_owned));
+    Some(main.unwrap_or_else(|| checkout.to_owned()))
+}
+
 /// Whether the checkout whose top folder is `checkout` is a linked worktree: its `.git` file
 /// names a git folder with a `commondir`, which a submodule's git folder lacks.
 pub(crate) fn is_linked_worktree(checkout: &Path) -> bool {

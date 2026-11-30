@@ -46,6 +46,8 @@ impl Request {
             Self::AgentRename(params) => &mut params.agent,
             Self::AgentMark(params) => &mut params.agent,
             Self::AgentFork(params) | Self::AgentChangeFolder(params) => &mut params.agent,
+            Self::AgentConversation(params) => &mut params.agent,
+            Self::AgentExportStart(params) => &mut params.agent,
             Self::AgentMove(params) => &mut params.agent,
             Self::AgentStopTask(params) => &mut params.agent,
             Self::AgentStopProcess(params) => &mut params.agent,
@@ -65,6 +67,12 @@ impl Request {
             | Self::SettingsSet(_)
             | Self::SessionsList
             | Self::SessionsResume(_)
+            | Self::SessionsExportRead(_)
+            | Self::SessionsExportEnd(_)
+            | Self::SessionsImportStart(_)
+            | Self::SessionsImportWrite(_)
+            | Self::SessionsImportFinish(_)
+            | Self::SessionsImportCancel(_)
             | Self::FoldersList(_)
             // The owner is an agent of another daemon, by that daemon's id.
             | Self::MachineTerminalOpen(_)
@@ -96,6 +104,10 @@ impl ResponseBody {
             Self::AgentStarted { agent } => *agent = map(*agent),
             Self::MachineLoad(load) => load.map_agents(map),
             Self::Done
+            | Self::Conversation(_)
+            | Self::ExportStarted { .. }
+            | Self::TransferChunk { .. }
+            | Self::ImportStarted { .. }
             | Self::History(_)
             | Self::Details { .. }
             | Self::ContextUsage(_)

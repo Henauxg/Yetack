@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use claude_protocol::ControlRequest;
 use cockpit_protocol::{
-    AccountId, AgentId, ErrorBody, ErrorCode, Prompt, ResponseBody, StartParams, TranscriptItem,
+    AccountId, AgentId, ErrorBody, ErrorCode, ImportStartParams, Prompt, ResponseBody, StartParams,
+    TranscriptItem,
 };
 use tokio::sync::mpsc;
 use tokio::time;
@@ -20,8 +21,10 @@ use tokio::time;
 use crate::accounts::ClaudeEnv;
 use crate::blocking::{self, BlockingError, Scope};
 use crate::hub::agents::respond;
+use crate::hub::folders::{PlacedCopy, Target};
 use crate::hub::input::{ControlPurpose, HubInput, Reply};
 use crate::hub::state::{Agent, Hub};
+use crate::hub::transfers::{self, Arrival};
 use crate::hub::{errors, state};
 use crate::process::{ClaudeCommand, InterruptedTurn, Spawned};
 use crate::store::{AgentRecord, RawLog};
@@ -38,10 +41,12 @@ pub(super) const FIRST_GENERATION: u32 = 1;
 pub(crate) enum FolderRequest {
     /// `agent.start`, whose title and model were checked.
     Start(StartParams),
-    /// `agent.fork` of the agent.
-    Fork(AgentId),
-    /// `agent.change_folder` of the agent.
-    Move(AgentId),
+    /// `agent.fork`.
+    Fork(Target),
+    /// `agent.change_folder`.
+    Move(Target),
+    /// `sessions.import_start`.
+    Import(Box<ImportStartParams>),
 }
 
 /// A start of an agent's `claude`, from the hub to the task that starts it, and back.
@@ -62,12 +67,11 @@ pub(crate) enum AfterStart {
     /// `agent.resume`, or `sessions.resume` of an agent that has the session: `answer` once
     /// `claude` runs.
     Resume { answer: ResponseBody, reply: Reply },
-    /// `agent.change_folder` runs the agent again once the session is copied. `copied` is the
-    /// copy's outcome, which the answer gives first.
-    Move {
-        copied: Result<(), ErrorBody>,
-        reply: Reply,
-    },
+    /// `agent.change_folder` runs the agent in its new place. The move keeps its reply until
+    /// Claude Code answers there.
+    Arrive,
+    /// The move failed with `error`, and the agent runs in its old place again.
+    Back { error: ErrorBody, reply: Reply },
 }
 
 /// A new agent whose first `claude` starts. It is listed once `claude` runs.
@@ -90,13 +94,13 @@ pub(crate) struct NewAgent {
 /// What a new agent does once it is listed.
 pub(crate) enum Opening {
     /// `agent.start`: the name the client gave goes into the session, then the first prompt.
-    Start {
-        named: bool,
-        prompt: Option<Prompt>,
-    },
+    Start { named: bool, prompt: Option<Prompt> },
     /// `sessions.resume`: the choices kept from an agent closed with the session are used up.
     Session,
-    Fork,
+    /// `agent.fork`, with the copy it made of the session.
+    Fork(Option<PlacedCopy>),
+    /// `sessions.import_finish`: the answer waits for Claude Code.
+    Import(Box<Arrival>),
 }
 
 impl AfterStart {
@@ -104,10 +108,10 @@ impl AfterStart {
     fn stopping(self) {
         match self {
             Self::New(new) => respond(new.reply, Err(errors::stopping())),
-            Self::Resume { reply, .. } | Self::Move { reply, .. } => {
+            Self::Resume { reply, .. } | Self::Back { reply, .. } => {
                 respond(reply, Err(errors::stopping()));
             }
-            Self::Restored => {}
+            Self::Restored | Self::Arrive => {}
         }
     }
 }
@@ -143,8 +147,9 @@ impl Hub {
         };
         match request {
             FolderRequest::Start(params) => self.start_agent_in(params, folder, reply),
-            FolderRequest::Fork(agent) => self.fork_to(agent, folder, reply),
-            FolderRequest::Move(agent) => self.move_to(agent, folder, reply),
+            FolderRequest::Fork(target) => self.fork_to(target, folder, reply),
+            FolderRequest::Move(target) => self.move_to(target, folder, reply),
+            FolderRequest::Import(params) => self.import_to(*params, folder, reply),
         }
     }
 
@@ -322,19 +327,34 @@ impl Hub {
                 }
                 respond(reply, self.unless_gone(id, result.map(|()| answer)));
             }
-            AfterStart::Move { copied, reply } => {
+            AfterStart::Arrive => {
                 let result = self.finish_start(id, current, started);
-                if current && let Some(agent) = self.agents.get_mut(&id) {
-                    if result.is_ok() {
-                        agent.view.resumed_by_user(state::now());
-                    } else {
-                        agent.view.drop_waiting_prompts();
+                if current {
+                    self.run_again(id, &result);
+                    if let Err(error) = result {
+                        self.arrival_failed(id, error);
                     }
-                    self.publish(id);
                 }
-                let moved = copied.and(result).map(|()| ResponseBody::Done);
-                respond(reply, self.unless_gone(id, moved));
             }
+            AfterStart::Back { error, reply } => {
+                let result = self.finish_start(id, current, started);
+                if current {
+                    self.run_again(id, &result);
+                }
+                respond(reply, self.unless_gone(id, Err(error)));
+            }
+        }
+    }
+
+    /// Shows the agent as running again after a move, or its waiting prompts as not sent.
+    fn run_again(&mut self, id: AgentId, result: &Result<(), ErrorBody>) {
+        if let Some(agent) = self.agents.get_mut(&id) {
+            if result.is_ok() {
+                agent.view.resumed_by_user(state::now());
+            } else {
+                agent.view.drop_waiting_prompts();
+            }
+            self.publish(id);
         }
     }
 
@@ -412,8 +432,15 @@ impl Hub {
         else {
             return respond(reply, Err(errors::agent_not_found(id)));
         };
+        let cancelled = match &opening {
+            Opening::Import(arrival) => !self.transfers.started(arrival.transfer),
+            Opening::Start { .. } | Opening::Session | Opening::Fork(_) => false,
+        };
         // `accounts.remove` does not see an agent before it is listed.
         let started = started.and_then(|spawned| {
+            if cancelled {
+                return Err(transfers::no_transfer());
+            }
             self.account(record.account)
                 .map_err(|_| account_gone(record.account))?;
             Ok(spawned)
@@ -422,10 +449,21 @@ impl Hub {
             Ok(spawned) => spawned,
             Err(error) => {
                 self.remove_raw_log(id);
+                match opening {
+                    Opening::Import(arrival) => self.take_back(arrival.copy),
+                    Opening::Fork(Some(copy)) => self.take_back(copy),
+                    Opening::Fork(None) | Opening::Session | Opening::Start { .. } => {}
+                }
                 return answer_all(reply, also_waiting, Err(error));
             }
         };
-        self.add_agent(record, past, spawned);
+        self.add_agent(record, past, Some(spawned));
+        let opening = match opening {
+            Opening::Import(arrival) => {
+                return self.await_arrival(id, *arrival, reply, also_waiting);
+            }
+            other => other,
+        };
         let opened = self.open_agent(id, opening);
         let answer = opened.map(|()| ResponseBody::AgentStarted { agent: id });
         answer_all(reply, also_waiting, answer);

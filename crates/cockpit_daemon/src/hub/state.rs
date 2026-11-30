@@ -20,15 +20,17 @@ use tokio::time::MissedTickBehavior;
 use crate::agent_tools::AgentTools;
 use crate::daemon_config::DaemonConfig;
 use crate::hub::closed_choices::ClosedChoices;
-use crate::hub::folders::{ForkCopy, PendingMove};
+use crate::hub::folders::{Clearing, ForkCopy, PendingMove};
 #[cfg(unix)]
 use crate::hub::input::AgentSession;
 use crate::hub::input::{ControlPurpose, HubInput, Joined, Registration};
 use crate::hub::restore::Restored;
 use crate::hub::start::StartingAgent;
 use crate::hub::terminals::{self, Terminals};
+use crate::hub::transfers::Transfers;
 use crate::machine_load::LoadSampler;
 use crate::process::ProcessHandle;
+use crate::session_copy;
 use crate::store::{
     AgentRecord, AgentsFile, DaemonSettings, DetailsFrame, EventLogs, LogName, StateDir,
 };
@@ -43,6 +45,8 @@ pub(super) const CLIENT_QUEUE: usize = 4096;
 const SIGN_IN_CHECK: Duration = Duration::from_secs(3);
 /// How often the hub looks for working agents that turned quiet.
 const QUIET_CHECK: Duration = Duration::from_secs(1);
+/// How often the hub deletes the sessions set aside long ago.
+const ASIDE_CHECK: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The least time between two details events of one agent. A subagent's burst of tool calls
 /// changes the details many times a second.
@@ -86,6 +90,9 @@ pub(crate) struct Hub {
     pub(super) new_agents: BTreeMap<AgentId, StartingAgent>,
     /// The forks whose copy of the session is under way. They are not agents yet.
     pub(super) fork_copies: Vec<ForkCopy>,
+    /// The places a task takes a session out of.
+    pub(super) clearing: Vec<Clearing>,
+    pub(super) transfers: Transfers,
 }
 
 pub(super) struct Agent {
@@ -101,7 +108,7 @@ pub(super) struct Agent {
     pub(super) starting: bool,
     /// Prompts held while the agent works, sent one per turn.
     pub(super) queue: VecDeque<QueuedPrompt>,
-    /// The folder `agent.change_folder` moves the agent to once its process exits.
+    /// The move `agent.change_folder` asked for, until the agent runs in its new place.
     pub(super) moving: Option<PendingMove>,
     pub(super) details_out: DetailsOut,
 }
@@ -263,17 +270,24 @@ impl Hub {
             repository_reads: BTreeSet::new(),
             new_agents: BTreeMap::new(),
             fork_copies: Vec::new(),
+            clearing: Vec::new(),
+            transfers: Transfers::default(),
         }
     }
 
     /// Resumes the agents that were running, then serves inputs until the daemon stops. Every
     /// [`SIGN_IN_CHECK`], it checks whether each account signed in or out.
     pub(crate) async fn run(mut self, mut inputs: mpsc::Receiver<HubInput>) {
+        if let Err(error) = self.state.clear_incoming() {
+            tracing::warn!(%error, "cannot delete the transfers of an earlier daemon");
+        }
         self.start_restored_agents();
         let mut checks = tokio::time::interval(SIGN_IN_CHECK);
         checks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut quiet = tokio::time::interval(QUIET_CHECK);
         quiet.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut aside = tokio::time::interval(ASIDE_CHECK);
+        aside.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 input = inputs.recv() => match input {
@@ -281,9 +295,23 @@ impl Hub {
                     None => return,
                 },
                 _ = checks.tick() => self.check_sign_ins(),
-                _ = quiet.tick() => self.check_quiet(),
+                _ = quiet.tick() => {
+                    self.check_quiet();
+                    self.end_idle_transfers(Instant::now());
+                }
+                _ = aside.tick() => self.clean_set_aside(),
             }
         }
+    }
+
+    /// Deletes the sessions set aside long ago, in a task.
+    fn clean_set_aside(&self) {
+        let folder = self.state.set_aside();
+        tokio::task::spawn_blocking(move || {
+            if let Err(error) = session_copy::clean_aside(&folder, SystemTime::now()) {
+                tracing::warn!(%error, "cannot delete the sessions set aside");
+            }
+        });
     }
 
     /// Marks the working agents that turned quiet, and publishes each one that did.
@@ -335,14 +363,46 @@ impl Hub {
                 reply,
             } => self.folder_resolved(folder, request, reply),
             HubInput::ProcessStarted { start, started } => self.process_started(*start, started),
-            HubInput::ForkCopied { fork, found, reply } => self.fork_copied(*fork, found, reply),
-            HubInput::MoveCopied {
-                agent,
-                folder,
-                restart,
+            HubInput::ForkCopied {
+                fork,
                 copied,
                 reply,
-            } => self.move_copied(agent, folder, restart, copied, reply),
+            } => self.fork_copied(*fork, copied, reply),
+            HubInput::MoveCopied {
+                agent,
+                before,
+                there,
+                copied,
+                reply,
+            } => self.move_copied(agent, before, there, copied, reply),
+            HubInput::OriginalSetAside {
+                agent,
+                clearing,
+                kept,
+                reply,
+            } => {
+                self.place_cleared(&clearing);
+                self.original_set_aside(agent, kept, reply);
+            }
+            HubInput::PlaceCleared { clearing } => self.place_cleared(&clearing),
+            HubInput::ExportListed {
+                agent,
+                action,
+                files,
+                reply,
+            } => self.export_listed(agent, action, files, reply),
+            HubInput::Left { agent, kept, reply } => self.left(agent, kept, reply),
+            HubInput::ImportWritten {
+                transfer,
+                incoming,
+                answer,
+                reply,
+            } => self.import_written(transfer, incoming, answer, reply),
+            HubInput::ImportLanded {
+                transfer,
+                landed,
+                reply,
+            } => self.import_landed(transfer, landed, reply),
             HubInput::AccountsChecked {
                 accounts,
                 logins,
@@ -593,11 +653,7 @@ impl Hub {
         let file = AgentsFile {
             next_agent: self.next_agent,
             replay_floor: self.replay_floor,
-            agents: self
-                .agents
-                .values()
-                .map(|agent| agent.record.clone())
-                .collect(),
+            agents: self.agents.values().filter_map(saved_record).collect(),
         };
         if let Err(error) = file.save(&self.state.agents_file()) {
             tracing::error!(error = %crate::hub::errors::chain(&error), "cannot save the agents");
@@ -638,14 +694,19 @@ impl Hub {
         mut answered: oneshot::Receiver<ResponseResult>,
     ) -> Result<ResponseBody, ErrorBody> {
         loop {
-            if let Ok(result) = answered.try_recv() {
-                return result.into_result();
+            // A task may answer by itself, with no input to the hub.
+            tokio::select! {
+                biased;
+                result = &mut answered => {
+                    return result.expect("the request was dropped").into_result();
+                }
+                input = tokio::time::timeout(Duration::from_secs(10), inputs.recv()) => {
+                    let input = input
+                        .expect("the hub got no input in time")
+                        .expect("the hub's inputs closed");
+                    self.handle(input);
+                }
             }
-            let input = tokio::time::timeout(Duration::from_secs(10), inputs.recv())
-                .await
-                .expect("the hub got no input in time")
-                .expect("the hub's inputs closed");
-            self.handle(input);
         }
     }
 
@@ -660,6 +721,22 @@ impl Hub {
         self.request(request, reply);
         self.await_answer(inputs, answered).await
     }
+}
+
+/// The record a restarted daemon goes on with. Until Claude Code answers, an agent that moves is
+/// still in its old place, and one that comes from another machine still there.
+fn saved_record(agent: &Agent) -> Option<AgentRecord> {
+    let mut record = agent.record.clone();
+    if let Some(pending) = &agent.moving {
+        if pending.is_landing() {
+            return None;
+        }
+        if let Some(place) = pending.goes_back_to() {
+            record.folder.clone_from(&place.folder);
+            record.account = place.account;
+        }
+    }
+    Some(record)
 }
 
 pub(super) fn now() -> Timestamp {

@@ -7,13 +7,12 @@
 use std::time::Duration;
 
 use cockpit_app::keymap::{Command, Keymap};
-use cockpit_app::path_style;
 use cockpit_app::prefs::{AccountColor, NotificationLevel};
 use cockpit_app::state::actions::Direction;
 use cockpit_app::state::menu_keys::{self, MenuKey};
 use cockpit_app::state::{
-    AgentEntry, AppState, FolderAction, Loadable, Popover, actions, file_tree, git,
-    notification_levels, projects, settings, to_handle, unread, working_folder,
+    AgentEntry, AppState, Loadable, Popover, RelocateAction, actions, file_tree, git,
+    notification_levels, projects, relocate, settings, to_handle, unread,
 };
 use cockpit_protocol::{AgentId, Mark};
 use dioxus::prelude::*;
@@ -38,20 +37,22 @@ enum Item {
     Rename,
     Project,
     Notifications,
-    Folder,
     Git,
+    Fork,
+    Move,
     Close,
 }
 
 /// The menu's rows, in order.
-const ITEMS: [Item; 8] = [
+const ITEMS: [Item; 9] = [
     Item::Mark,
     Item::Unread,
     Item::Rename,
     Item::Project,
     Item::Notifications,
-    Item::Folder,
     Item::Git,
+    Item::Fork,
+    Item::Move,
     Item::Close,
 ];
 
@@ -60,9 +61,10 @@ impl Item {
         match self {
             Self::Project => Some(Submenu::Project),
             Self::Notifications => Some(Submenu::Notifications),
-            Self::Folder => Some(Submenu::Folder),
             Self::Git => Some(Submenu::Git),
-            Self::Mark | Self::Unread | Self::Rename | Self::Close => None,
+            Self::Mark | Self::Unread | Self::Rename | Self::Fork | Self::Move | Self::Close => {
+                None
+            }
         }
     }
 
@@ -72,8 +74,10 @@ impl Item {
             Self::Mark => Some(Pick::Mark),
             Self::Unread => Some(Pick::Unread),
             Self::Rename => Some(Pick::Rename),
+            Self::Fork => Some(Pick::Relocate(RelocateAction::Fork)),
+            Self::Move => Some(Pick::Relocate(RelocateAction::Move)),
             Self::Close => Some(Pick::Close),
-            Self::Project | Self::Notifications | Self::Folder | Self::Git => None,
+            Self::Project | Self::Notifications | Self::Git => None,
         }
     }
 
@@ -83,8 +87,10 @@ impl Item {
             Self::Mark => Some('h'),
             Self::Unread => Some('u'),
             Self::Rename => Some('r'),
+            Self::Fork => Some('f'),
+            Self::Move => Some('m'),
             Self::Close => Some('w'),
-            Self::Project | Self::Notifications | Self::Folder | Self::Git => None,
+            Self::Project | Self::Notifications | Self::Git => None,
         }
     }
 
@@ -97,7 +103,6 @@ impl Item {
 enum Submenu {
     Project,
     Notifications,
-    Folder,
     Git,
 }
 
@@ -107,7 +112,6 @@ impl Submenu {
         match self {
             Self::Project => Item::Project,
             Self::Notifications => Item::Notifications,
-            Self::Folder => Item::Folder,
             Self::Git => Item::Git,
         }
     }
@@ -124,7 +128,7 @@ enum Pick {
     Project(usize),
     NewProject,
     Level(NotificationLevel),
-    Folder(FolderAction),
+    Relocate(RelocateAction),
     CopyBranch,
     ShowUncommitted,
     OpenBranch,
@@ -137,8 +141,6 @@ impl Pick {
             Self::Level(NotificationLevel::All) => Some('1'),
             Self::Level(NotificationLevel::NeedsYou) => Some('2'),
             Self::Level(NotificationLevel::Off) => Some('3'),
-            Self::Folder(FolderAction::Fork) => Some('f'),
-            Self::Folder(FolderAction::Move) => Some('m'),
             Self::CopyBranch => Some('b'),
             Self::ShowUncommitted => Some('c'),
             Self::OpenBranch => Some('g'),
@@ -147,7 +149,8 @@ impl Pick {
             | Self::Rename
             | Self::Close
             | Self::Project(_)
-            | Self::NewProject => None,
+            | Self::NewProject
+            | Self::Relocate(_) => None,
         }
     }
 }
@@ -201,8 +204,6 @@ struct RowMenuShown {
     project: String,
     projects: Vec<ProjectChoice>,
     notifications: NotificationLevel,
-    /// The agent's working folder, as paths show.
-    folder: String,
     /// Why the fork or the move cannot run now.
     fork_blocked: Option<&'static str>,
     move_blocked: Option<&'static str>,
@@ -247,16 +248,6 @@ impl RowMenuShown {
                     enabled: true,
                 })
                 .collect(),
-            Submenu::Folder => vec![
-                SubRow {
-                    pick: Pick::Folder(FolderAction::Fork),
-                    enabled: self.fork_blocked.is_none(),
-                },
-                SubRow {
-                    pick: Pick::Folder(FolderAction::Move),
-                    enabled: self.move_blocked.is_none(),
-                },
-            ],
             Submenu::Git => {
                 let (branch, uncommitted, on_github) = match &self.git {
                     RowGit::Branch {
@@ -287,9 +278,32 @@ impl RowMenuShown {
         }
     }
 
-    /// The menu's rows the arrows reach: all but a Git row the menu does not show.
+    /// Why the row cannot run now.
+    fn blocked(&self, item: Item) -> Option<&'static str> {
+        match item {
+            Item::Fork => self.fork_blocked,
+            Item::Move => self.move_blocked,
+            Item::Mark
+            | Item::Unread
+            | Item::Rename
+            | Item::Project
+            | Item::Notifications
+            | Item::Git
+            | Item::Close => None,
+        }
+    }
+
+    /// What the row does when picked, unless it cannot run now.
+    fn pick(&self, item: Item) -> Option<Pick> {
+        item.pick().filter(|_| self.blocked(item).is_none())
+    }
+
+    /// The menu's rows the arrows reach: all but a Git row the menu does not show, and those that
+    /// cannot run.
     fn items_shown(&self) -> [bool; ITEMS.len()] {
-        ITEMS.map(|item| item != Item::Git || self.git != RowGit::Unavailable)
+        ITEMS.map(|item| {
+            (item != Item::Git || self.git != RowGit::Unavailable) && self.blocked(item).is_none()
+        })
     }
 }
 
@@ -343,7 +357,7 @@ impl Cursor {
                 }
                 None => {
                     let item = self.item.and_then(|index| ITEMS.get(index)).copied();
-                    match item.and_then(Item::pick) {
+                    match item.and_then(|item| shown.pick(item)) {
                         Some(pick) => (self, Some(pick)),
                         None => (self.opened(shown), None),
                     }
@@ -360,7 +374,7 @@ impl Cursor {
                     ITEMS
                         .into_iter()
                         .find(|item| item.key() == Some(*letter))
-                        .and_then(Item::pick)
+                        .and_then(|item| shown.pick(item))
                 };
                 (self, in_open.or_else(in_menu))
             }
@@ -432,7 +446,13 @@ fn shortcut_title(item: Item, keys: &Keymap) -> String {
         Item::Mark => Command::MarkToHandle,
         Item::Rename => Command::Rename,
         Item::Close => Command::CloseAgent,
-        Item::Unread | Item::Project | Item::Notifications | Item::Folder | Item::Git => {
+        Item::Fork => {
+            return "A new agent carries on this conversation, here or elsewhere".to_owned();
+        }
+        Item::Move => {
+            return "This conversation goes to another machine, account or folder".to_owned();
+        }
+        Item::Unread | Item::Project | Item::Notifications | Item::Git => {
             return String::new();
         }
     };
@@ -458,9 +478,8 @@ pub fn RowMenu() -> Element {
                     project: projects::look(&state, &projects::project_of(&state, entry)).name,
                     projects: project_choices(&state, entry),
                     notifications: notification_levels::agent_level(&state, agent),
-                    folder: path_style::shown(&entry.summary.folder),
-                    fork_blocked: working_folder::blocked(&state, agent, FolderAction::Fork),
-                    move_blocked: working_folder::blocked(&state, agent, FolderAction::Move),
+                    fork_blocked: relocate::blocked(&state, agent, RelocateAction::Fork),
+                    move_blocked: relocate::blocked(&state, agent, RelocateAction::Move),
                     git: row_git(entry),
                 })
             }
@@ -506,13 +525,10 @@ fn MenuBody(shown: RowMenuShown) -> Element {
         ref project,
         ref projects,
         notifications,
-        ref folder,
-        fork_blocked,
-        move_blocked,
         ref git,
+        ..
     } = shown;
     let git = git.clone();
-    let folder = folder.clone();
     let projects = projects.clone();
     let act = move |pick: Pick| run(cockpit, agent, next_mark, unread, pick);
     let keys = cockpit.state.read().prefs.keys.clone();
@@ -543,6 +559,7 @@ fn MenuBody(shown: RowMenuShown) -> Element {
         });
     };
     let shown_for_keys = shown.clone();
+    let shown_for_rows = shown.clone();
     let mut point_in_submenu = move |index: usize, can_run: bool| {
         cancel_delay();
         let pointed = cursor.peek().pointed_in_submenu(index, can_run);
@@ -568,13 +585,23 @@ fn MenuBody(shown: RowMenuShown) -> Element {
     let action_row = move |item: Item, label: &'static str, extra: &'static str| {
         let index = item.index();
         let hint = item.key().map(|key| key.to_ascii_uppercase());
+        let blocked = shown_for_rows.blocked(item);
+        let title = match blocked {
+            Some(reason) => reason.to_owned(),
+            None => shortcut_title(item, &keys),
+        };
         rsx! {
             button {
                 class: row_class(index, extra),
                 role: "menuitem",
                 tabindex: -1,
-                title: shortcut_title(item, &keys),
-                onmouseenter: move |_| point(index),
+                disabled: blocked.is_some(),
+                title,
+                onmouseenter: move |_| {
+                    if blocked.is_none() {
+                        point(index);
+                    }
+                },
                 onclick: move |_| {
                     if let Some(pick) = item.pick() {
                         act(pick);
@@ -664,38 +691,6 @@ fn MenuBody(shown: RowMenuShown) -> Element {
             }
         }
     };
-    let folder_row = move |index: usize, action: FolderAction| {
-        let pick = Pick::Folder(action);
-        let (label, blocked, about) = match action {
-            FolderAction::Fork => (
-                "Fork into another folder…",
-                fork_blocked,
-                "A new agent carries on this conversation in another folder",
-            ),
-            FolderAction::Move => (
-                "Move to another folder…",
-                move_blocked,
-                "This agent runs in another folder, on the same conversation",
-            ),
-        };
-        let hint = pick
-            .key()
-            .map(|key| key.to_ascii_uppercase())
-            .unwrap_or(' ');
-        rsx! {
-            button {
-                class: sub_class(Submenu::Folder, index),
-                role: "menuitem",
-                tabindex: -1,
-                disabled: blocked.is_some(),
-                title: blocked.unwrap_or(about),
-                onmouseenter: move |_| point_in_submenu(index, blocked.is_none()),
-                onclick: move |_| act(pick),
-                span { class: "menu-label", "{label}" }
-                span { class: "menu-hint", "{hint}" }
-            }
-        }
-    };
     let git_value = match &git {
         RowGit::Reading => "…".to_owned(),
         RowGit::Outside | RowGit::Unavailable => "none".to_owned(),
@@ -777,23 +772,6 @@ fn MenuBody(shown: RowMenuShown) -> Element {
                     }
                 }
             }
-            div { class: "submenu-anchor",
-                {trigger_row(Submenu::Folder, "Working folder", None)}
-                Presence { open: now.open == Some(Submenu::Folder),
-                    // These act on the folder `claude` runs in, not on the sidebar.
-                    div {
-                        class: "popover menu submenu",
-                        role: "menu",
-                        aria_label: "Working folder",
-                        span { class: "menu-folder mono", title: "{folder}",
-                            span { class: "file-path-text", "{folder}" }
-                        }
-                        div { class: "menu-divider" }
-                        {folder_row(0, FolderAction::Fork)}
-                        {folder_row(1, FolderAction::Move)}
-                    }
-                }
-            }
             if git_shown {
                 div { class: "submenu-anchor",
                     {trigger_row(Submenu::Git, "Git", Some(git_value.as_str()))}
@@ -813,6 +791,9 @@ fn MenuBody(shown: RowMenuShown) -> Element {
                     }
                 }
             }
+            div { class: "menu-divider" }
+            {action_row(Item::Fork, "Fork to…", "")}
+            {action_row(Item::Move, "Move to…", "")}
             div { class: "menu-divider" }
             {action_row(Item::Close, "Close", " danger")}
         }
@@ -860,8 +841,8 @@ fn run(cockpit: Cockpit, agent: AgentId, next_mark: Mark, unread: bool, pick: Pi
             }
         }),
         Pick::Level(level) => cockpit.set_notifications(Some(agent), level),
-        Pick::Folder(action) => cockpit.update_with_drafts(|state, drafts| {
-            working_folder::open(state, drafts, agent, action);
+        Pick::Relocate(action) => cockpit.update_with_drafts(|state, drafts| {
+            relocate::open(state, drafts, agent, action);
         }),
         Pick::CopyBranch | Pick::OpenBranch => {
             let (name, page) = {
@@ -941,7 +922,6 @@ mod tests {
             project: "billing".to_owned(),
             projects: Vec::new(),
             notifications: NotificationLevel::All,
-            folder: "/work/project".to_owned(),
             fork_blocked: None,
             move_blocked: None,
             git: RowGit::Branch {
@@ -960,7 +940,14 @@ mod tests {
 
         let (_, copy) = press(
             Cursor::default(),
-            &[MenuKey::Up, MenuKey::Up, MenuKey::Right, MenuKey::Enter],
+            &[
+                MenuKey::Up,
+                MenuKey::Up,
+                MenuKey::Up,
+                MenuKey::Up,
+                MenuKey::Right,
+                MenuKey::Enter,
+            ],
             &shown,
         );
         let rows = enabled(&shown.rows(Submenu::Git));
@@ -1015,11 +1002,12 @@ mod tests {
             ..shown()
         };
 
-        let (cursor, _) = press(Cursor::default(), &[MenuKey::Up, MenuKey::Up], &shown);
+        let up = [MenuKey::Up, MenuKey::Up, MenuKey::Up, MenuKey::Up];
+        let (cursor, _) = press(Cursor::default(), &up, &shown);
 
         assert_eq!(
             cursor.item,
-            Some(Item::Folder.index()),
+            Some(Item::Notifications.index()),
             "the arrows skip it"
         );
     }
@@ -1133,23 +1121,25 @@ mod tests {
     }
 
     #[test]
-    fn the_keys_skip_a_folder_action_that_cannot_run() {
+    fn the_keys_skip_a_move_that_cannot_run() {
         let shown = RowMenuShown {
             move_blocked: Some("The agent is working"),
             ..shown()
         };
-        let on_folder = Cursor {
-            item: Some(Item::Folder.index()),
+        let on_fork = Cursor {
+            item: Some(Item::Fork.index()),
             ..Cursor::default()
         };
 
-        let (opened, _) = press(on_folder, &[MenuKey::Right, MenuKey::Down], &shown);
-        let (_, by_letter) = press(opened, &[MenuKey::Char('m')], &shown);
-        let (_, fork) = press(opened, &[MenuKey::Char('f')], &shown);
+        let (below, _) = press(on_fork, &[MenuKey::Down], &shown);
+        let (_, by_letter) = press(Cursor::default(), &[MenuKey::Char('m')], &shown);
+        let (_, fork) = press(Cursor::default(), &[MenuKey::Char('f')], &shown);
+        let (_, by_enter) = press(on_fork, &[MenuKey::Enter], &shown);
 
-        assert_eq!(opened.sub, Some(0));
+        assert_eq!(below.item, Some(Item::Close.index()));
         assert_eq!(by_letter, None);
-        assert_eq!(fork, Some(Pick::Folder(FolderAction::Fork)));
+        assert_eq!(fork, Some(Pick::Relocate(RelocateAction::Fork)));
+        assert_eq!(by_enter, fork);
     }
 
     #[test]
@@ -1192,14 +1182,14 @@ mod tests {
         // The pointer crossed "Close" on its way to the open submenu.
         let crossing = Cursor {
             item: Some(Item::Close.index()),
-            open: Some(Submenu::Folder),
+            open: Some(Submenu::Notifications),
             sub: None,
         };
 
         let on_move = crossing.pointed_in_submenu(1, true);
         let on_blocked_fork = crossing.pointed_in_submenu(0, false);
 
-        assert_eq!(on_move.item, Some(Item::Folder.index()));
+        assert_eq!(on_move.item, Some(Item::Notifications.index()));
         assert_eq!(on_move.sub, Some(1));
         assert_eq!(on_blocked_fork.sub, None);
         assert_eq!(crossing.followed().open, None);

@@ -23,6 +23,10 @@ use crate::terminal::{
     TerminalReadParams, TerminalRenameParams, TerminalResizeParams, TerminalShareParams,
 };
 use crate::transcript::{ApprovalAnswer, Image, PlanAnswer, QuestionAnswer};
+use crate::transfer::{
+    ConversationParams, ExportEndParams, ExportReadParams, ExportStartParams, ImportStartParams,
+    ImportWriteParams, TransferParams,
+};
 
 /// One variant per method. Each says which `ResponseBody` answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,14 +71,36 @@ pub enum Request {
     /// Marks the agent as one you have to handle, or clears the mark. Sending the agent a prompt
     /// clears it too. Answered by `Done`, and an `AgentUpdated` event to every client.
     AgentMark(MarkParams),
-    /// Starts a new agent in another working folder, on the agent's conversation under a new
-    /// Claude session. The daemon copies the session file to the folder's project in Claude
-    /// Code's folder. Answered by `AgentStarted`.
-    AgentFork(FolderParams),
-    /// Runs the agent in another working folder, on the same Claude session: the daemon stops
-    /// its process, copies the session file to the folder's project, and starts it again there.
-    /// Refused while the agent works. Answered by `Done` once it runs there.
-    AgentChangeFolder(FolderParams),
+    /// Starts a new agent in another working folder or account, on the agent's conversation under
+    /// a new Claude session. The daemon copies the session there. Answered by `AgentStarted`.
+    AgentFork(PlaceParams),
+    /// Runs the agent in another working folder or account, on the same Claude session: the
+    /// daemon stops its process, copies the session there, and starts it again. It sets the
+    /// original aside once Claude Code answers there, and else the agent goes back. Refused while
+    /// the agent works. Answered by `Done` once it runs there.
+    AgentChangeFolder(PlaceParams),
+    /// What a fork or a move of the conversation would take. Answered by `Conversation`.
+    AgentConversation(ConversationParams),
+    /// Starts sending the agent's conversation to another machine. A move stops the agent first,
+    /// and is refused while it works. Answered by `ExportStarted`. An export left alone for two
+    /// minutes ends as a cancelled one, or for five once its last file was read: the other machine
+    /// may take that long to start the conversation.
+    AgentExportStart(ExportStartParams),
+    /// Reads a part of a file of an export. Answered by `TransferChunk`.
+    SessionsExportRead(ExportReadParams),
+    /// Ends an export: a move closes the agent once it arrived, and starts it again when it was
+    /// cancelled. Answered by `Done`.
+    SessionsExportEnd(ExportEndParams),
+    /// Starts taking a conversation from another machine. Answered by `ImportStarted`.
+    SessionsImportStart(ImportStartParams),
+    /// Adds to a file of an import. Answered by `Done`. A refused part ends the import.
+    SessionsImportWrite(ImportWriteParams),
+    /// Puts the whole conversation in place, and starts its agent. Answered by `AgentStarted` once
+    /// Claude Code answers, and at once for a stopped agent.
+    SessionsImportFinish(TransferParams),
+    /// Drops an import and its files, and its agent until Claude Code answers there. Answered by
+    /// `Done`.
+    SessionsImportCancel(TransferParams),
     /// Places the agent in the list. Answered by `Done`, and an `AgentUpdated` event for each
     /// agent whose position changed: the moved one alone, unless its new neighbours leave no room.
     AgentMove(MoveParams),
@@ -226,6 +252,22 @@ pub enum Method {
     AgentFork,
     #[strum(serialize = "agent.change_folder")]
     AgentChangeFolder,
+    #[strum(serialize = "agent.conversation")]
+    AgentConversation,
+    #[strum(serialize = "agent.export_start")]
+    AgentExportStart,
+    #[strum(serialize = "sessions.export_read")]
+    SessionsExportRead,
+    #[strum(serialize = "sessions.export_end")]
+    SessionsExportEnd,
+    #[strum(serialize = "sessions.import_start")]
+    SessionsImportStart,
+    #[strum(serialize = "sessions.import_write")]
+    SessionsImportWrite,
+    #[strum(serialize = "sessions.import_finish")]
+    SessionsImportFinish,
+    #[strum(serialize = "sessions.import_cancel")]
+    SessionsImportCancel,
     #[strum(serialize = "agent.move")]
     AgentMove,
     #[strum(serialize = "agent.context_usage")]
@@ -489,12 +531,30 @@ pub struct MarkParams {
     pub mark: Mark,
 }
 
-/// An agent and another working folder for it. `folder` is absolute: the daemon refuses a
-/// relative path, and one that starts with `~`, as `agent.start` does.
+/// An agent, and the working folder and account its conversation goes to on the same machine.
+/// `folder` is absolute: the daemon refuses a relative path, and one that starts with `~`, as
+/// `agent.start` does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FolderParams {
+pub struct PlaceParams {
     pub agent: AgentId,
     pub folder: PathBuf,
+    /// The agent's own account when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountId>,
+    #[serde(default)]
+    pub memory: MemoryCopy,
+}
+
+/// Whether the notes of the project's memory go along with a conversation. A note the target
+/// already has stays as it is.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryCopy {
+    #[default]
+    Leave,
+    Copy,
 }
 
 /// The agent goes just above `before`, or to the bottom of the list when `before` is `None`.
@@ -678,6 +738,14 @@ impl Request {
             Self::AgentMark(_) => Method::AgentMark,
             Self::AgentFork(_) => Method::AgentFork,
             Self::AgentChangeFolder(_) => Method::AgentChangeFolder,
+            Self::AgentConversation(_) => Method::AgentConversation,
+            Self::AgentExportStart(_) => Method::AgentExportStart,
+            Self::SessionsExportRead(_) => Method::SessionsExportRead,
+            Self::SessionsExportEnd(_) => Method::SessionsExportEnd,
+            Self::SessionsImportStart(_) => Method::SessionsImportStart,
+            Self::SessionsImportWrite(_) => Method::SessionsImportWrite,
+            Self::SessionsImportFinish(_) => Method::SessionsImportFinish,
+            Self::SessionsImportCancel(_) => Method::SessionsImportCancel,
             Self::AgentMove(_) => Method::AgentMove,
             Self::AgentContextUsage(_) => Method::AgentContextUsage,
             Self::AgentStopTask(_) => Method::AgentStopTask,
@@ -758,6 +826,15 @@ impl Serialize for Request {
             Self::AgentRename(params) => tagged(method, params, serializer),
             Self::AgentMark(params) => tagged(method, params, serializer),
             Self::AgentFork(params) | Self::AgentChangeFolder(params) => {
+                tagged(method, params, serializer)
+            }
+            Self::AgentConversation(params) => tagged(method, params, serializer),
+            Self::AgentExportStart(params) => tagged(method, params, serializer),
+            Self::SessionsExportRead(params) => tagged(method, params, serializer),
+            Self::SessionsExportEnd(params) => tagged(method, params, serializer),
+            Self::SessionsImportStart(params) => tagged(method, params, serializer),
+            Self::SessionsImportWrite(params) => tagged(method, params, serializer),
+            Self::SessionsImportFinish(params) | Self::SessionsImportCancel(params) => {
                 tagged(method, params, serializer)
             }
             Self::AgentMove(params) => tagged(method, params, serializer),
@@ -842,6 +919,14 @@ impl<'de> Deserialize<'de> for Request {
             Method::AgentMark => Self::AgentMark(params(raw)?),
             Method::AgentFork => Self::AgentFork(params(raw)?),
             Method::AgentChangeFolder => Self::AgentChangeFolder(params(raw)?),
+            Method::AgentConversation => Self::AgentConversation(params(raw)?),
+            Method::AgentExportStart => Self::AgentExportStart(params(raw)?),
+            Method::SessionsExportRead => Self::SessionsExportRead(params(raw)?),
+            Method::SessionsExportEnd => Self::SessionsExportEnd(params(raw)?),
+            Method::SessionsImportStart => Self::SessionsImportStart(params(raw)?),
+            Method::SessionsImportWrite => Self::SessionsImportWrite(params(raw)?),
+            Method::SessionsImportFinish => Self::SessionsImportFinish(params(raw)?),
+            Method::SessionsImportCancel => Self::SessionsImportCancel(params(raw)?),
             Method::AgentMove => Self::AgentMove(params(raw)?),
             Method::AgentContextUsage => Self::AgentContextUsage(params(raw)?),
             Method::AgentStopTask => Self::AgentStopTask(params(raw)?),

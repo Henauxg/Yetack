@@ -33,6 +33,14 @@ pub(super) fn agent_working(agent: AgentId) -> ErrorBody {
     )
 }
 
+/// The agent's `claude` ends before it moves, and takes no more input.
+pub(super) fn agent_moving(agent: AgentId) -> ErrorBody {
+    ErrorBody::new(
+        ErrorCode::AgentRunning,
+        format!("agent {} moves: wait for the move to end", agent.get()),
+    )
+}
+
 /// The agent has no Claude session yet, before its process reported one.
 pub(super) fn no_session(agent: AgentId) -> ErrorBody {
     invalid(format!("agent {} has no Claude session yet", agent.get()))

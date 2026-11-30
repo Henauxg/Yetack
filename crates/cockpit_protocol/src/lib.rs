@@ -37,6 +37,7 @@ mod terminal;
 mod terminal_ids;
 mod time;
 mod transcript;
+mod transfer;
 mod usage;
 
 pub use account::{
@@ -77,11 +78,11 @@ pub use program::{NOT_SERVING_HINT, PROGRAM, SERVE_SUBCOMMAND};
 pub use repository::Repository;
 pub use request::{
     AccountAddParams, AccountChangeParams, AccountParams, AgentParams, Answer, AnswerParams,
-    COMMAND_PREFIX, DEFAULT_TITLE_MAX_CHARS, FindFilesParams, FolderParams, FoldersListParams,
-    HistoryParams, IgnoredSearch, ListDirParams, MAX_TITLE_CHARS, MarkParams, McpCallbackParams,
-    McpRemoveParams, McpServerParams, McpToggleAction, McpToggleParams, Method, MoveParams, Prompt,
-    PromptDelivery, PromptParams, QueuedPromptParams, ReadFileParams, RenameParams, Request,
-    SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams, StartParams,
+    COMMAND_PREFIX, DEFAULT_TITLE_MAX_CHARS, FindFilesParams, FoldersListParams, HistoryParams,
+    IgnoredSearch, ListDirParams, MAX_TITLE_CHARS, MarkParams, McpCallbackParams, McpRemoveParams,
+    McpServerParams, McpToggleAction, McpToggleParams, MemoryCopy, Method, MoveParams, PlaceParams,
+    Prompt, PromptDelivery, PromptParams, QueuedPromptParams, ReadFileParams, RenameParams,
+    Request, SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams, StartParams,
     StopProcessParams, StopTaskParams, default_title,
 };
 pub use response::{
@@ -107,6 +108,11 @@ pub use transcript::{
     Image, ImageMediaType, ItemBody, NoticeKind, Plan, PlanAnswer, PlanDecision, Question,
     QuestionAnswer, QuestionOption, Selection, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd,
     TurnOutcome, UserMessage, skill_instructions_title,
+};
+pub use transfer::{
+    Conversation, ConversationParams, ConversationPlace, ConversationSize, ExportEndParams,
+    ExportOutcome, ExportReadParams, ExportStartParams, ImportStartParams, ImportWriteParams,
+    MAX_CHUNK_BYTES, Notes, TransferAction, TransferFile, TransferId, TransferParams, TransferPart,
 };
 pub use usage::{
     AccountPlanUsage, CostUsd, PlanUsage, RateLimitStatus, TokenUsage, UsageWindow, WindowUsage,

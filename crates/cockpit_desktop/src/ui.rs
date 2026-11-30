@@ -47,6 +47,7 @@ mod project_menu;
 mod projects_tab;
 mod question_card;
 mod quotes;
+mod relocate_dialog;
 mod reorder;
 mod row_menu;
 mod settings;

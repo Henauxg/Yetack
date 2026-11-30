@@ -83,8 +83,15 @@ impl Hub {
         let mut refresh_effort = false;
         let mut send_queued = false;
         let mut reconnect_after_sign_in = None;
+        let mut arrival = None;
         match purpose {
             ControlPurpose::Initialize => {
+                arrival = match &result {
+                    Ok(_) => Some(Ok(())),
+                    // The exit that follows takes a moving agent back.
+                    Err(ControlFailure::Exited) => None,
+                    Err(failure) => Some(Err(errors::control_failed(id, failure.clone()))),
+                };
                 rename_session = view.initialized();
                 refresh_effort = agent.record.effort.is_none();
                 match parse::<InitializeResponse>(result) {
@@ -228,6 +235,11 @@ impl Hub {
             }
             // A closed agent leaves the hub at once: its answers go to `fail`.
             ControlPurpose::Closing => {}
+        }
+        match arrival {
+            Some(Ok(())) if self.is_arriving(id) => self.move_arrived(id),
+            Some(Err(error)) => self.arrival_failed(id, error),
+            Some(Ok(())) | None => {}
         }
         if let Some((server, reply)) = reconnect_after_sign_in {
             self.control(

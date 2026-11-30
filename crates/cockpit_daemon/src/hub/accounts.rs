@@ -249,6 +249,18 @@ impl Hub {
                 ),
             ));
         }
+        if self.transfers.uses_account(id) {
+            return Err(ErrorBody::new(
+                ErrorCode::AccountInUse,
+                "a conversation comes to the account from another machine".to_owned(),
+            ));
+        }
+        if self.moves_use_account(id) {
+            return Err(ErrorBody::new(
+                ErrorCode::AccountInUse,
+                "a conversation moves to or from the account".to_owned(),
+            ));
+        }
         let mut accounts = self.settings.accounts.clone();
         accounts.remove(id)?;
         self.save_accounts(accounts)?;

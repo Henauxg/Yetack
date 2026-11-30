@@ -16,7 +16,7 @@ use url::Url;
 
 use super::app_state::{AgentEntry, AppState, FileRead, Loadable};
 use super::requests::{Outgoing, Purpose};
-use super::ui_state::{Popover, ShownCommit, ViewMode, is_markdown};
+use super::ui_state::{Dialog, Popover, ShownCommit, ViewMode, is_markdown};
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
 use crate::render;
@@ -294,14 +294,19 @@ fn file_requests(
     }
 }
 
-/// The state of another agent's checkouts, for the card a sidebar row shows on hover, and for
-/// the row's menu.
+/// The state of another agent's checkouts, for the card a sidebar row shows on hover, for the
+/// row's menu, and for the dialog that forks or moves its conversation.
 pub fn card_requests(state: &mut AppState) -> Vec<Outgoing> {
     let menu_agent = match state.ui.popover {
         Some(Popover::RowMenu { agent, .. }) => Some(agent),
         _ => None,
     };
-    let Some(agent) = state.ui.branch_card.map(|card| card.agent).or(menu_agent) else {
+    let dialog_agent = match &state.ui.dialog {
+        Some(Dialog::Relocate(form)) => Some(form.agent),
+        _ => None,
+    };
+    let card_agent = state.ui.branch_card.map(|card| card.agent);
+    let Some(agent) = card_agent.or(menu_agent).or(dialog_agent) else {
         return Vec::new();
     };
     if !state.reaches_agent(agent) {

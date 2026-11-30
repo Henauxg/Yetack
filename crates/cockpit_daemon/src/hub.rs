@@ -17,6 +17,7 @@ mod start;
 mod state;
 mod terminal_text;
 mod terminals;
+mod transfers;
 
 #[cfg(unix)]
 pub(crate) use input::AgentSession;

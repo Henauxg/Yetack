@@ -18,11 +18,14 @@ mod lock_holder;
 mod machine_load;
 mod mcp_remove;
 mod process;
+mod project_memory;
 mod read_file;
 mod repository;
 mod scheduled_jobs;
 mod serve;
 mod server;
+mod session_copy;
+mod session_transfer;
 mod sessions;
 mod store;
 #[cfg(test)]

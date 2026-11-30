@@ -1431,8 +1431,8 @@ button:disabled {
   --enter-y: -4px;
   position: fixed;
   left: min(var(--menu-x), calc(100vw - 290px));
-  /* The agent menu with its folder submenu open is about 260 px high. */
-  top: max(8px, min(var(--menu-y), calc(100vh - 270px)));
+  /* The agent menu is about 290 px high. */
+  top: max(8px, min(var(--menu-y), calc(100vh - 300px)));
   bottom: auto;
   min-width: 200px;
   max-width: 280px;
@@ -10540,16 +10540,311 @@ html.splitting * {
   outline: none;
 }
 
-.dialog.working-folder {
-  width: 560px;
+/* The dialog that forks or moves a conversation. */
+.dialog.relocate {
+  width: 640px;
 }
 
-.dialog.working-folder .dialog-text {
-  padding-bottom: 0;
+.dialog.relocate .dialog-head h2 {
+  flex: 1;
 }
 
-.dialog.working-folder .dialog-actions {
-  padding: 0 16px 16px;
+.dialog.relocate .dialog-body {
+  gap: 16px;
+  padding-top: 4px;
+}
+
+.dialog.relocate .dialog-actions {
+  padding: 14px 20px 18px;
+}
+
+.relocate-step {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.relocate-label {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.relocate-title {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--well);
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.relocate-grid {
+  display: grid;
+  grid-template-columns: 64px 116px 18px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.relocate-head {
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.relocate-row {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.relocate-arrow {
+  display: inline-flex;
+  color: var(--faint);
+  transition: color var(--motion-hover) var(--ease);
+}
+
+.relocate-arrow.on {
+  color: var(--teal);
+}
+
+.relocate-to {
+  min-width: 0;
+}
+
+.relocate-to .folder-field {
+  min-height: 34px;
+}
+
+.relocate-to .folder-input {
+  min-height: 32px;
+}
+
+.relocate-picker {
+  max-width: 100%;
+  border: 1px solid var(--line-control);
+}
+
+.relocate-picker:disabled {
+  opacity: 0.6;
+}
+
+.relocate-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.relocate-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  animation: unfold var(--motion-in) var(--ease-out) backwards;
+}
+
+.name-badge {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--line-control);
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.name-badge .icon {
+  flex: none;
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.name-badge-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Placed in the window, under its picker: the dialog's body, which scrolls, would cut it. In a
+   short window its rows scroll. */
+.relocate-menu {
+  --menu-top: max(8px, min(var(--menu-y), calc(100vh - 160px)));
+  position: fixed;
+  top: var(--menu-top);
+  bottom: auto;
+  left: min(var(--menu-x), calc(100vw - 248px));
+  max-height: min(320px, calc(100vh - var(--menu-top) - 8px));
+  width: 240px;
+  padding: 4px;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+}
+
+.relocate-menu:focus {
+  outline: none;
+}
+
+.relocate-menu .menu-item {
+  flex: none;
+  min-height: 30px;
+  gap: 8px;
+}
+
+.relocate-menu .menu-item .menu-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+
+.relocate-menu .menu-item:hover {
+  background: transparent;
+}
+
+.relocate-menu .menu-item.highlighted {
+  background: var(--selected);
+}
+
+.relocate-menu .menu-item:enabled:active {
+  background: var(--pressed);
+}
+
+.relocate-menu .menu-item:disabled {
+  opacity: 0.45;
+}
+
+.relocate-rows {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.relocate-facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.relocate-facts section {
+  padding: 10px 12px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 12.5px;
+}
+
+.relocate-facts h4 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.relocate-facts ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.relocate-facts li {
+  display: flex;
+  gap: 8px;
+  line-height: 1.4;
+  color: var(--text-soft);
+}
+
+.relocate-facts li .icon {
+  flex: none;
+  margin-top: 2px;
+}
+
+.relocate-facts .goes h4,
+.relocate-facts .goes .icon {
+  color: var(--green);
+}
+
+.relocate-facts .stays h4,
+.relocate-facts .stays li {
+  color: var(--muted);
+}
+
+.relocate-facts .stays .icon {
+  color: var(--dim);
+}
+
+.relocate-facts b {
+  color: var(--amber);
+  font-weight: 500;
+}
+
+.relocate-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+  animation: unfold var(--motion-in) var(--ease-out) backwards;
+}
+
+.relocate-check {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12.5px;
+  cursor: pointer;
+  animation: unfold var(--motion-in) var(--ease-out) backwards;
+}
+
+.relocate-check input {
+  margin: 0;
+  accent-color: var(--teal);
+}
+
+.relocate-about {
+  color: var(--dim);
+}
+
+.relocate-progress {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 12.5px;
+}
+
+.relocate-bar {
+  grid-column: 1 / -1;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line-control);
+  overflow: hidden;
+}
+
+.relocate-bar div {
+  height: 100%;
+  background: var(--teal);
+  transition: width var(--motion-in) var(--ease-out);
 }
 
 .dialog-text {

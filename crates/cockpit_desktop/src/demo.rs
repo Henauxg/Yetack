@@ -40,21 +40,21 @@ use cockpit_protocol::{
     BackgroundTask, BackgroundTaskId, BackgroundTaskKind, BackgroundTaskStatus, Base64, BlameRun,
     BranchState, BuildCommit, ChangedFile, CheckoutKind, CheckoutState, ClaudeCodeVersion,
     ClaudeRoute, ClaudeSessionId, CommandChanges, CommandKind, CommandLoad, Commit, CommitHash,
-    CommitTexts, Completeness, ContextCategory, ContextUsage, Cores, CostUsd, CredentialSource,
-    DaemonId, DirEntry, DirListing, EditTexts, Effort, EffortSource, EntryKind, EntryLink,
-    EnvironmentCredentials, ErrorBody, ErrorCode, FileChange, FileEdit, FileStatus, GitBlame,
-    GitCommitFile, GitFile, GitIgnore, GitStatus, HistoryPage, IgnoredSearch, IgnoredSearched,
-    Image, ImageMediaType, ItemBody, ItemId, LineCounts as GitLineCounts, LoadAverage, LoadHistory,
-    LogEntry, MachineLoad, MachineTerminalInfo, Mark, McpScope, McpServer, McpServerStatus,
-    McpTool, McpTransport, NOT_SERVING_HINT, NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION,
-    PastSession, PendingId, PermissionMode, Plan, PlanUsage, Position, ProcessId, Prompt, PromptId,
-    Question, QuestionAnswer, QuestionOption, RateLimitStatus, ReleaseVersion, Remote, Repository,
-    Request, ResourceUse, ResponseBody, Selection, ServerLoad, ServerPoint, SessionUse,
-    ShellChoice, SignIn, SignInWait, SlashCommand, Subagent, SubagentRun, SubagentStatus,
-    SubagentToolCall, TaskListItem, TaskProgress, TaskStatus, TerminalChange, TerminalId,
-    TerminalInfo, TerminalOwner, TerminalUpdate, Timestamp, TokenUsage, ToolCall, ToolCallStatus,
-    TranscriptItem, TurnEnd, TurnOutcome, Upstream, UsageWindow, UserMessage, WaitingPrompt,
-    WaitingState, WindowUsage, is_pdf_name,
+    CommitTexts, Completeness, ContextCategory, ContextUsage, ConversationSize, Cores, CostUsd,
+    CredentialSource, DaemonId, DirEntry, DirListing, EditTexts, Effort, EffortSource, EntryKind,
+    EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, FileChange, FileEdit, FileStatus,
+    GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus, HistoryPage, IgnoredSearch,
+    IgnoredSearched, Image, ImageMediaType, ItemBody, ItemId, LineCounts as GitLineCounts,
+    LoadAverage, LoadHistory, LogEntry, MachineLoad, MachineTerminalInfo, Mark, McpScope,
+    McpServer, McpServerStatus, McpTool, McpTransport, NOT_SERVING_HINT, Notes, NoticeKind,
+    OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PendingId, PermissionMode, Plan,
+    PlanUsage, Position, ProcessId, Prompt, PromptId, Question, QuestionAnswer, QuestionOption,
+    RateLimitStatus, ReleaseVersion, Remote, Repository, Request, ResourceUse, ResponseBody,
+    Selection, ServerLoad, ServerPoint, SessionUse, ShellChoice, SignIn, SignInWait, SlashCommand,
+    Subagent, SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem, TaskProgress,
+    TaskStatus, TerminalChange, TerminalId, TerminalInfo, TerminalOwner, TerminalUpdate, Timestamp,
+    TokenUsage, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome, Upstream,
+    UsageWindow, UserMessage, WaitingPrompt, WaitingState, WindowUsage, is_pdf_name,
 };
 use dioxus::prelude::{Signal, WritableExt};
 use serde_json::Value;
@@ -2319,6 +2319,9 @@ pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
         Request::AgentChangeFolder(params) => {
             if let Some(entry) = state.agents.get_mut(&params.agent) {
                 entry.summary.folder.clone_from(&params.folder);
+                if let Some(account) = params.account {
+                    entry.summary.account = account;
+                }
             }
         }
         Request::AgentResume(params) => {
@@ -2574,9 +2577,17 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
                 &format!("the folder {GONE_FOLDER} no longer exists"),
             ))
         }
+        Request::AgentConversation(_) => Ok(ResponseBody::Conversation(ConversationSize {
+            bytes: 17 * 1024 * 1024,
+            notes: Notes::Apart,
+        })),
+        Request::AgentExportStart(_) => Err(refused(
+            ErrorCode::InvalidRequest,
+            "the demo runs no Claude session to send",
+        )),
         Request::AgentFork(_) => Err(refused(
             ErrorCode::InvalidRequest,
-            "The demo runs no Claude session to fork.",
+            "the demo runs no Claude session to fork",
         )),
         Request::AgentHistory(params) if params.agent == AgentId::new(LIVE_AGENT) => {
             let page = match params.before {

@@ -1,7 +1,7 @@
 //! Which method does what. The requests that read files or run commands do it in a task of their
 //! own, so the hub never waits on them.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use claude_protocol::{ControlRequest, TaskId};
@@ -79,6 +79,14 @@ impl Hub {
             Request::AgentMark(params) => agents::respond(reply, self.mark(params)),
             Request::AgentFork(params) => self.fork(params, reply),
             Request::AgentChangeFolder(params) => self.change_folder(params, reply),
+            Request::AgentConversation(params) => self.conversation(params, reply),
+            Request::AgentExportStart(params) => self.export_start(params, reply),
+            Request::SessionsExportRead(params) => self.export_read(params, reply),
+            Request::SessionsExportEnd(params) => self.export_end(params, reply),
+            Request::SessionsImportStart(params) => self.import_start(params, reply),
+            Request::SessionsImportWrite(params) => self.import_write(params, reply),
+            Request::SessionsImportFinish(params) => self.import_finish(params.transfer, reply),
+            Request::SessionsImportCancel(params) => self.import_cancel(params.transfer, reply),
             Request::AgentMove(params) => agents::respond(reply, self.move_agent(params)),
             Request::AgentContextUsage(params) => self.control(
                 params.agent,
@@ -455,13 +463,21 @@ impl Hub {
 
     fn sessions_list(&self, reply: Reply) {
         let folders = self.account_folders();
+        let closed_in = self.closed_choices.folders();
         tokio::spawn(async move {
             let deadline = time::Instant::now() + sessions::READ_TIME;
             let listing =
                 blocking::run(deadline, Scope::Sessions, move || sessions::list(&folders));
             let listed = listing.await;
             let result = match listed {
-                Ok(sessions) => Ok(ResponseBody::Sessions { sessions }),
+                Ok(mut sessions) => {
+                    for session in &mut sessions {
+                        if let Some(folder) = closed_in.get(&session.id, session.account) {
+                            session.folder = folder.to_owned();
+                        }
+                    }
+                    Ok(ResponseBody::Sessions { sessions })
+                }
                 Err(error) => Err(error.to_error_body()),
             };
             agents::respond(reply, result);
@@ -483,6 +499,10 @@ impl Hub {
             folder: account.folder,
         };
         let asked_at = Instant::now();
+        let closed_in = self
+            .closed_choices
+            .folder(&params.session, account.id)
+            .map(Path::to_owned);
         let inputs = self.inputs.clone();
         tokio::spawn(async move {
             let id = params.session;
@@ -493,7 +513,8 @@ impl Hub {
             let found = finding.await;
             match found {
                 Ok(Some(found)) => {
-                    let folder = start::resolve(found.session.folder.clone()).await;
+                    let folder = closed_in.unwrap_or_else(|| found.session.folder.clone());
+                    let folder = start::resolve(folder).await;
                     let input = HubInput::SessionFound {
                         found: Box::new(found),
                         folder,

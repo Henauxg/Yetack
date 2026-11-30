@@ -979,6 +979,10 @@ impl AgentView {
         self.summary.folder = folder;
     }
 
+    pub(crate) fn set_account(&mut self, account: AccountId) {
+        self.summary.account = account;
+    }
+
     pub(crate) fn set_repository(&mut self, repository: Option<Repository>) {
         self.summary.repository = repository;
     }

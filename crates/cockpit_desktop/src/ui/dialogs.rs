@@ -16,9 +16,8 @@ use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::new_agent_palette::{self, KeyResult, PaletteKey, Written};
 use cockpit_app::state::projects::{self, ProjectKey};
 use cockpit_app::state::{
-    AppState, Dialog, FolderAction, FolderList, FormMenu, ImageView, Loadable, NewAgentForm,
-    NewAgentTab, TerminalFolderForm, Utf16Offset, WorkingFolderForm, terminal_folder,
-    working_folder,
+    AppState, Dialog, FolderList, FormMenu, ImageView, Loadable, NewAgentForm, NewAgentTab,
+    TerminalFolderForm, Utf16Offset, relocate, terminal_folder,
 };
 use cockpit_protocol::{
     AgentId, AgentStatus, Completeness, Effort, MAX_TITLE_CHARS, PastSession, PermissionMode,
@@ -47,6 +46,7 @@ use crate::ui::no_daemon::NoDaemonCard;
 use crate::ui::open_file::{self as open_file_view, OpenFileDialog, UP_ROW};
 use crate::ui::palette::NewAgentPalette;
 use crate::ui::presence::{Presence, Shown, use_presence};
+use crate::ui::relocate_dialog::RelocateDialog;
 use crate::ui::settings::SettingsDialog;
 use crate::ui::voice::{FieldMic, FieldWordsRow, stop_dictation_first};
 use crate::ui::zoom::ZoomImage;
@@ -159,7 +159,11 @@ pub fn Dialogs() -> Element {
                 },
                 onclick: move |_| {
                     if pressed_beside.take() {
-                        cockpit.update(|state| state.ui.close_dialog());
+                        cockpit.update(|state| {
+                            if !relocate::click_beside(state) {
+                                state.ui.close_dialog();
+                            }
+                        });
                         cockpit.change_desktop(|desktop| desktop.dialog = None);
                     }
                 },
@@ -213,8 +217,8 @@ fn shared_dialog(dialog: Dialog) -> Element {
         Dialog::ImageView(view) => rsx! {
             ImageViewDialog { view }
         },
-        Dialog::WorkingFolder(form) => rsx! {
-            WorkingFolderDialog { form }
+        Dialog::Relocate(form) => rsx! {
+            RelocateDialog { form }
         },
         Dialog::TerminalFolder(form) => rsx! {
             TerminalFolderDialog { form }
@@ -1095,101 +1099,6 @@ fn StartForm(form: NewAgentForm) -> Element {
     }
 }
 
-/// Forks or moves an agent's conversation to another working folder: the folder `claude` runs in,
-/// and Claude Code's copy of the session there.
-#[component]
-fn WorkingFolderDialog(form: WorkingFolderForm) -> Element {
-    let cockpit: Cockpit = use_context();
-    let (title, folder) = {
-        let state = cockpit.state.read();
-        let Some(entry) = state.agents.get(&form.agent) else {
-            return rsx! {};
-        };
-        (
-            entry.summary.title.clone(),
-            path_style::shown(&entry.summary.folder),
-        )
-    };
-    // The field starts from the draft, then follows the keyboard alone.
-    let seed = use_hook(|| cockpit.drafts.peek().new_agent.folder.clone());
-    let (heading, text, confirm) = match form.action {
-        FolderAction::Fork => (
-            "Fork into another working folder",
-            format!(
-                "A new agent carries on this conversation in the folder you pick, under a new Claude session. {title} goes on in {folder}."
-            ),
-            "Fork",
-        ),
-        FolderAction::Move => (
-            "Move to another working folder",
-            format!(
-                "{title} stops, then runs again in the folder you pick, on the same conversation. Claude Code's copy of the session in {folder} stays."
-            ),
-            "Move",
-        ),
-    };
-    let submit = move || {
-        cockpit.change_with_drafts(|state, drafts| working_folder::submit(state, drafts));
-    };
-    rsx! {
-        div {
-            class: "dialog working-folder",
-            role: "dialog",
-            aria_label: heading,
-            onclick: move |event| event.stop_propagation(),
-            div { class: "dialog-head",
-                h2 { "{heading}" }
-            }
-            p { class: "dialog-text", "{text}" }
-            div { class: "dialog-body",
-                div { class: "field-group",
-                    label { class: "field-label", r#for: FOLDER_FIELD_ID, "Working folder" }
-                    div { class: "folder-field",
-                        Icon { kind: IconKind::Folder, size: 16 }
-                        input {
-                            id: FOLDER_FIELD_ID,
-                            class: "folder-input mono",
-                            r#type: "text",
-                            spellcheck: false,
-                            initial_value: "{seed}",
-                            onmounted: move |_| bridge::focus_field_at_end(FOLDER_FIELD_ID),
-                            oninput: move |event: FormEvent| type_folder(cockpit, event.value()),
-                            onkeydown: move |event: KeyboardEvent| {
-                                folder_key(cockpit, &event, || {
-                                    cockpit.change_with_drafts(|state, drafts| working_folder::submit(state, drafts));
-                                });
-                            },
-                        }
-                    }
-                    if let Some(error) = &form.error {
-                        span { class: "form-error", role: "alert", "{error}" }
-                    }
-                }
-                if let Some(list) = form.folders.clone() {
-                    FolderRows { list, escape: "Esc to cancel" }
-                }
-            }
-            div { class: "dialog-actions",
-                button {
-                    class: "button",
-                    onclick: move |_| cockpit.update(|state| state.ui.dialog = None),
-                    "Cancel"
-                }
-                button {
-                    class: if form.sending { "button primary disabled" } else { "button primary" },
-                    disabled: form.sending,
-                    onclick: move |_| submit(),
-                    if form.sending {
-                        span { class: "spinner", aria_hidden: true }
-                    }
-                    "{confirm}"
-                    span { class: "key-hint", "Enter" }
-                }
-            }
-        }
-    }
-}
-
 /// The folder a terminal of another machine starts in, from the shell menu's "Change…". The
 /// terminal shows in the agent's dock, and runs the machine's default shell.
 #[component]
@@ -1272,7 +1181,7 @@ fn TerminalFolderDialog(form: TerminalFolderForm) -> Element {
 /// The folders of the folder the field names, in the recent folders' place. `escape` says what Esc
 /// does in the dialog.
 #[component]
-fn FolderRows(list: FolderList, escape: &'static str) -> Element {
+pub(super) fn FolderRows(list: FolderList, escape: &'static str) -> Element {
     let cockpit: Cockpit = use_context();
     let pointer = use_pointer_moves();
     let (text, highlighted) = {
@@ -1373,18 +1282,27 @@ fn folder_row(
 }
 
 /// Keeps the typed folder, and lists the folder it names when that changes.
-fn type_folder(cockpit: Cockpit, text: String) {
+pub(super) fn type_folder(cockpit: Cockpit, text: String) {
     let follow =
         cockpit.with_drafts(|state, drafts| folder_field::type_folder(state, drafts, text));
     if follow {
         cockpit.update_with_drafts(|state, drafts| folder_field::follow(state, drafts));
     }
+    folder_changed(cockpit);
+}
+
+/// The dialog that forks or moves a conversation follows its field's text.
+fn folder_changed(cockpit: Cockpit) {
+    let relocates = matches!(cockpit.state.peek().ui.dialog, Some(Dialog::Relocate(_)));
+    if relocates {
+        cockpit.update_with_drafts(|state, drafts| relocate::folder_changed(state, drafts));
+    }
 }
 
 /// The folder field's keys, as the "Open file" dialog's path field has them. Enter takes the
 /// highlighted folder, or with none highlighted, runs `submit`: it starts the agent, or forks or
-/// moves it in the working folder dialog.
-fn folder_key(cockpit: Cockpit, event: &KeyboardEvent, submit: impl FnOnce()) {
+/// moves its conversation.
+pub(super) fn folder_key(cockpit: Cockpit, event: &KeyboardEvent, submit: impl FnOnce()) {
     if event.modifiers().alt() || event.is_composing() {
         return;
     }
@@ -1415,6 +1333,7 @@ fn folder_key(cockpit: Cockpit, event: &KeyboardEvent, submit: impl FnOnce()) {
                 cockpit.update_with_drafts(|state, drafts| {
                     folder_field::set_text(state, drafts, text.clone())
                 });
+                folder_changed(cockpit);
                 bridge::set_field_text(FOLDER_FIELD_ID, text);
             }
             return;
@@ -1452,6 +1371,7 @@ fn take_folder(cockpit: Cockpit, index: Option<usize>) -> bool {
     let Some(text) = new_text else {
         return false;
     };
+    folder_changed(cockpit);
     bridge::set_field_text(FOLDER_FIELD_ID, text);
     bridge::focus_field_at_end(FOLDER_FIELD_ID);
     true

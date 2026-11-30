@@ -14,6 +14,7 @@ use crate::machine_load::MachineLoad;
 use crate::terminal::{MachineTerminalInfo, ShellChoice, TerminalId, TerminalInfo, TerminalSizeAt};
 use crate::time::Timestamp;
 use crate::transcript::{FileEdit, Image, TranscriptItem};
+use crate::transfer::{Conversation, ConversationSize, TransferId};
 
 /// The result of one request: a body, or an error. The connection stays open either way.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49,6 +50,17 @@ pub enum ResponseBody {
     Done,
     AgentStarted {
         agent: AgentId,
+    },
+    Conversation(ConversationSize),
+    ExportStarted {
+        transfer: TransferId,
+        conversation: Conversation,
+    },
+    TransferChunk {
+        data: Base64,
+    },
+    ImportStarted {
+        transfer: TransferId,
     },
     History(HistoryPage),
     /// The details as the agent's last details event left them.

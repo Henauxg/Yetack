@@ -1,10 +1,10 @@
-//! The model, effort and permission mode of the agents closed before, by session. A new agent on
-//! the session gets them back: from the app's undo of a close, or from the past sessions. They
-//! live in `closed-sessions.json` in the state folder, so they outlive the daemon.
+//! The model, effort, permission mode and folder of the agents closed before, by session. A new
+//! agent on the session gets them back: from the app's undo of a close, or from the past sessions.
+//! They live in `closed-sessions.json` in the state folder, so they outlive the daemon.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use cockpit_protocol::{AccountId, ClaudeSessionId, Effort, PermissionMode, Timestamp};
@@ -36,6 +36,10 @@ pub(super) struct Choices {
 struct Kept {
     session: ClaudeSessionId,
     account: AccountId,
+    /// The folder it ran in: a conversation that moved may hold no line of it. An older daemon's
+    /// file has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<PathBuf>,
     #[serde(flatten)]
     choices: Choices,
     /// The close, on the wall clock: the file keeps it.
@@ -72,6 +76,19 @@ fn readable_sessions<'de, D: Deserializer<'de>>(
         .into_iter()
         .filter_map(|session| serde_json::from_value(session).ok())
         .collect())
+}
+
+/// The folders the agents closed last ran in.
+#[derive(Debug, Default)]
+pub(super) struct ClosedFolders {
+    by_account: BTreeMap<AccountId, BTreeMap<ClaudeSessionId, PathBuf>>,
+}
+
+impl ClosedFolders {
+    pub(super) fn get(&self, session: &ClaudeSessionId, account: AccountId) -> Option<&Path> {
+        let folder = self.by_account.get(&account)?.get(session)?;
+        Some(folder)
+    }
 }
 
 /// The choices of the agents closed last, by their session and account.
@@ -117,6 +134,7 @@ impl ClosedChoices {
         sessions.push_back(Kept {
             session: session.clone(),
             account: record.account,
+            folder: Some(record.folder.clone()),
             choices: Choices {
                 model: record.model.clone(),
                 effort: record.effort,
@@ -148,6 +166,28 @@ impl ClosedChoices {
             closed_at: kept.closed_at,
             undo,
         })
+    }
+
+    /// The folder the session's last closed agent ran in.
+    pub(super) fn folder(&self, session: &ClaudeSessionId, account: AccountId) -> Option<&Path> {
+        self.kept
+            .sessions
+            .iter()
+            .find(|kept| &kept.session == session && kept.account == account)?
+            .folder
+            .as_deref()
+    }
+
+    /// The folder each session's last closed agent ran in, for a task off the hub.
+    pub(super) fn folders(&self) -> ClosedFolders {
+        let mut folders = ClosedFolders::default();
+        for kept in &self.kept.sessions {
+            if let Some(folder) = &kept.folder {
+                let of_account = folders.by_account.entry(kept.account).or_default();
+                of_account.insert(kept.session.clone(), folder.clone());
+            }
+        }
+        folders
     }
 
     /// Drops the session's choices, once a new agent took them.
@@ -298,6 +338,7 @@ mod tests {
             {
               "session": "session-1",
               "account": 2,
+              "folder": "/srv/work/shop",
               "model": "opus[1m]",
               "effort": "high",
               "mode": "acceptEdits",
@@ -309,6 +350,10 @@ mod tests {
 
         let closed = ClosedChoices::load(file);
 
+        assert_eq!(
+            closed.folder(&session("session-1"), AccountId::new(2)),
+            Some(Path::new("/srv/work/shop"))
+        );
         assert_eq!(
             closed.find(&session("session-1"), AccountId::new(2), Instant::now()),
             Some(Found {

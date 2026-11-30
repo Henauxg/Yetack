@@ -21,14 +21,16 @@ use super::git::GitPurpose;
 use super::page_copy::CopyId;
 use super::projects::{self, ProjectKey};
 use super::reload::{self, Reload};
+use super::relocate::{self, FormId, SizeFor};
 use super::resume::{self, FolderState, Refusal};
 use super::sending::{self, SendingId};
 use super::transcript::HistoryState;
-use super::ui_state::{Dialog, FolderAction, OpenFileView};
+use super::transfer::RunId;
+use super::ui_state::{Dialog, OpenFileView, RelocateAction};
 use super::{
     account_copy, accounts, actions, chat_images, chat_reveal, details_updates, file_edits,
     file_tree, git, machine_terminals, mcp_reconnect, mcp_sign_in, page_copy, saved_files,
-    terminals, working_folder,
+    terminals, transfer,
 };
 use crate::machine::MachineId;
 use crate::path_style;
@@ -185,9 +187,19 @@ pub enum Purpose {
         session: ClaudeSessionId,
         account: AccountId,
     },
-    /// `agent.fork` or `agent.change_folder` from the working folder dialog.
-    WorkingFolder {
-        action: FolderAction,
+    /// `agent.fork` or `agent.change_folder` from the dialog `form`.
+    Relocate {
+        form: FormId,
+        action: RelocateAction,
+    },
+    /// `agent.conversation` for the dialog `form`.
+    ConversationSize {
+        form: FormId,
+        place: SizeFor,
+    },
+    /// A step of a conversation's way to another machine.
+    Transfer {
+        run: RunId,
     },
     /// `agent.resume` from the exited agent's bar, for the agent in `folder`: a refusal shows in
     /// the bar.
@@ -287,6 +299,8 @@ pub fn keep_first_answers(state: &mut AppState, requests: &mut Vec<Outgoing>) {
 pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     let mut requests = Vec::new();
     requests.extend(mcp_reconnect::status_requests(state));
+    requests.extend(transfer::needed_requests(state));
+    requests.extend(relocate::size_request(state));
     requests.extend(terminals::needed_requests(state));
     requests.extend(machine_terminals::needed_requests(state));
     if let Some(reopening) = &state.ui.reopening {
@@ -1066,8 +1080,27 @@ pub fn apply_response(
                 };
             }
         }
-        Purpose::WorkingFolder { action } => {
-            working_folder::answered(state, action, result.map_err(|failure| failure.message));
+        Purpose::Relocate { form, action } => {
+            relocate::answered(
+                state,
+                form,
+                action,
+                result.map_err(|failure| failure.message),
+            );
+        }
+        Purpose::ConversationSize { form, place } => {
+            relocate::size_arrived(state, form, &place, result.map_err(Failure::into_loadable));
+        }
+        Purpose::Transfer { run } => {
+            transfer::answered(
+                state,
+                drafts,
+                run,
+                result.map_err(|failure| transfer::Failed {
+                    message: failure.message,
+                    unanswered: failure.unanswered,
+                }),
+            );
         }
         Purpose::Start { project } => started(state, method, project, result),
         Purpose::ResumeSession {
@@ -1229,6 +1262,8 @@ struct Failure {
     message: String,
     /// The connection was missing or dropped: asking again after it comes back may work.
     transient: bool,
+    /// The request was sent, and no answer says whether the daemon carried it out.
+    unanswered: bool,
     /// The daemon found nothing by that name.
     not_found: bool,
     /// The daemon is older than the method.
@@ -1245,6 +1280,10 @@ impl Failure {
             transient: matches!(
                 error,
                 RequestError::NotConnected | RequestError::Disconnected
+            ),
+            unanswered: matches!(
+                error,
+                RequestError::Disconnected | RequestError::InvalidResponse(_)
             ),
             not_found: matches!(
                 error,
@@ -1264,6 +1303,7 @@ impl Failure {
             Ok(_) => Self {
                 message: "the daemon answered with an unexpected response".to_owned(),
                 transient: false,
+                unanswered: false,
                 not_found: false,
                 unknown_method: false,
             },

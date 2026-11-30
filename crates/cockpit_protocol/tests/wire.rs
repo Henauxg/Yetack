@@ -21,18 +21,20 @@ use cockpit_protocol::{
     Base64, BlameRun, BranchState, BuildCommit, Catchup, ChangedFile, CheckoutKind, CheckoutState,
     ClaudeCodeVersion, ClaudeRoute, ClaudeSessionId, ClientMessage, CommandChanges, CommandKind,
     CommandLoad, Commit, CommitHash, CommitTexts, Completeness, ContextCategory, ContextUsage,
-    Cores, CostUsd, CredentialSource, DEFAULT_TITLE_MAX_CHARS, DaemonId, DetailsChange, DirEntry,
-    DirListing, EditTexts, Effort, EffortSource, EntryKind, EntryLink, EnvironmentCredentials,
-    ErrorBody, ErrorCode, Event, EventRecord, FileChange, FileEdit, FileStatus, FindFilesParams,
-    FolderParams, FoldersListParams, FoundFile, GitBlame, GitCommitFile, GitFile, GitFileParams,
-    GitIgnore, GitShowParams, GitStatus, HistoryPage, HistoryParams, IgnoredSearch,
-    IgnoredSearched, Image, ImageMediaType, ItemBody, ItemId, LineCounts, ListDirParams,
-    LoadAverage, LoadHistory, LogEntry, MachineLoad, MachineTerminalInfo,
-    MachineTerminalOpenParams, Mark, MarkParams, McpCallbackParams, McpRemoveParams, McpScope,
-    McpServer, McpServerParams, McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams,
-    McpTool, McpTransport, Method, MoveParams, NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION,
-    PastSession, PendingId, PermissionMode, Plan, PlanAnswer, PlanDecision, PlanUsage, Position,
-    ProcessId, Prompt, PromptDelivery, PromptId, PromptParams, Question, QuestionAnswer,
+    Conversation, ConversationParams, ConversationPlace, ConversationSize, Cores, CostUsd,
+    CredentialSource, DEFAULT_TITLE_MAX_CHARS, DaemonId, DetailsChange, DirEntry, DirListing,
+    EditTexts, Effort, EffortSource, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody,
+    ErrorCode, Event, EventRecord, ExportEndParams, ExportOutcome, ExportReadParams,
+    ExportStartParams, FileChange, FileEdit, FileStatus, FindFilesParams, FoldersListParams,
+    FoundFile, GitBlame, GitCommitFile, GitFile, GitFileParams, GitIgnore, GitShowParams,
+    GitStatus, HistoryPage, HistoryParams, IgnoredSearch, IgnoredSearched, Image, ImageMediaType,
+    ImportStartParams, ImportWriteParams, ItemBody, ItemId, LineCounts, ListDirParams, LoadAverage,
+    LoadHistory, LogEntry, MachineLoad, MachineTerminalInfo, MachineTerminalOpenParams, Mark,
+    MarkParams, McpCallbackParams, McpRemoveParams, McpScope, McpServer, McpServerParams,
+    McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpTransport,
+    MemoryCopy, Method, MoveParams, Notes, NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION,
+    PastSession, PendingId, PermissionMode, PlaceParams, Plan, PlanAnswer, PlanDecision, PlanUsage,
+    Position, ProcessId, Prompt, PromptDelivery, PromptId, PromptParams, Question, QuestionAnswer,
     QuestionOption, QueuedPromptParams, RateLimitStatus, ReadFileParams, ReleaseVersion, Remote,
     RenameParams, Repository, Request, RequestId, ResourceUse, ResponseBody, ResponseResult,
     Selection, Seq, ServerLoad, ServerMessage, ServerPoint, SessionResumeParams, SessionUse,
@@ -42,8 +44,9 @@ use cockpit_protocol::{
     TerminalExit, TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalOwner,
     TerminalParams, TerminalReadParams, TerminalRenameParams, TerminalResizeParams,
     TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate, Timestamp, TokenUsage,
-    ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome, Upstream, UsageWindow,
-    UserMessage, WaitingPrompt, WaitingState, WindowUsage,
+    ToolCall, ToolCallStatus, TranscriptItem, TransferAction, TransferFile, TransferId,
+    TransferParams, TransferPart, TurnEnd, TurnOutcome, Upstream, UsageWindow, UserMessage,
+    WaitingPrompt, WaitingState, WindowUsage,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -698,13 +701,57 @@ fn requests() -> Vec<Request> {
             agent,
             mark: Mark::ToHandle,
         }),
-        Request::AgentFork(FolderParams {
+        Request::AgentFork(PlaceParams {
             agent,
             folder: PathBuf::from("/work/app_fork"),
+            account: Some(AccountId::new(2)),
+            memory: MemoryCopy::Copy,
         }),
-        Request::AgentChangeFolder(FolderParams {
+        Request::AgentChangeFolder(PlaceParams {
             agent,
             folder: PathBuf::from("/work/app_moved"),
+            account: None,
+            memory: MemoryCopy::Leave,
+        }),
+        Request::AgentConversation(ConversationParams {
+            agent,
+            to: Some(ConversationPlace {
+                folder: PathBuf::from("/work/app_moved"),
+                account: AccountId::new(2),
+            }),
+        }),
+        Request::AgentExportStart(ExportStartParams {
+            agent,
+            action: TransferAction::Move,
+            memory: MemoryCopy::Copy,
+        }),
+        Request::SessionsExportRead(ExportReadParams {
+            transfer: TransferId::new(7),
+            file: 1,
+            offset: 4096,
+        }),
+        Request::SessionsExportEnd(ExportEndParams {
+            transfer: TransferId::new(7),
+            outcome: ExportOutcome::Arrived,
+        }),
+        Request::SessionsImportStart(ImportStartParams {
+            conversation: conversation(),
+            action: TransferAction::Fork,
+            account: AccountId::new(2),
+            folder: PathBuf::from("/srv/work/app"),
+            memory: MemoryCopy::Copy,
+        }),
+        Request::SessionsImportWrite(ImportWriteParams {
+            transfer: TransferId::new(8),
+            file: 1,
+            offset: 4096,
+            data: Base64::encode(b"line"),
+        }),
+        Request::SessionsImportFinish(TransferParams {
+            transfer: TransferId::new(8),
+        }),
+        Request::SessionsImportCancel(TransferParams {
+            transfer: TransferId::new(8),
         }),
         Request::AgentMove(MoveParams {
             agent,
@@ -973,6 +1020,20 @@ fn response_bodies() -> Vec<ResponseBody> {
     vec![
         ResponseBody::Done,
         ResponseBody::AgentStarted { agent: agent() },
+        ResponseBody::Conversation(ConversationSize {
+            bytes: 5012,
+            notes: Notes::Apart,
+        }),
+        ResponseBody::ExportStarted {
+            transfer: TransferId::new(7),
+            conversation: conversation(),
+        },
+        ResponseBody::TransferChunk {
+            data: Base64::encode(b"line"),
+        },
+        ResponseBody::ImportStarted {
+            transfer: TransferId::new(8),
+        },
         ResponseBody::History(HistoryPage {
             items: items(),
             older_items: OlderItems::Exist,
@@ -1473,6 +1534,14 @@ fn method_names_are_pinned() {
             "agent.mark",
             "agent.fork",
             "agent.change_folder",
+            "agent.conversation",
+            "agent.export_start",
+            "sessions.export_read",
+            "sessions.export_end",
+            "sessions.import_start",
+            "sessions.import_write",
+            "sessions.import_finish",
+            "sessions.import_cancel",
             "agent.move",
             "agent.context_usage",
             "agent.stop_task",
@@ -1556,6 +1625,10 @@ fn message_and_body_tags_are_pinned() {
         [
             "done",
             "agent_started",
+            "conversation",
+            "export_started",
+            "transfer_chunk",
+            "import_started",
             "history",
             "details",
             "context_usage",
@@ -1809,6 +1882,11 @@ fn words_are_pinned() {
     );
     assert_eq!(words::<OlderItems>(), ["exist", "none"]);
     assert_eq!(words::<McpToggleAction>(), ["enable", "disable"]);
+    assert_eq!(words::<MemoryCopy>(), ["leave", "copy"]);
+    assert_eq!(words::<TransferAction>(), ["move", "fork"]);
+    assert_eq!(words::<TransferPart>(), ["session", "side", "memory"]);
+    assert_eq!(words::<Notes>(), ["none", "shared", "apart"]);
+    assert_eq!(words::<ExportOutcome>(), ["arrived", "cancelled"]);
 }
 
 #[test]
@@ -2226,9 +2304,11 @@ fn a_mark_request_on_the_wire() {
 fn a_change_of_working_folder_on_the_wire() {
     let message = ClientMessage::Request {
         id: RequestId::new(11),
-        request: Request::AgentChangeFolder(FolderParams {
+        request: Request::AgentChangeFolder(PlaceParams {
             agent: agent(),
             folder: PathBuf::from("/work/app_moved"),
+            account: Some(AccountId::new(2)),
+            memory: MemoryCopy::Copy,
         }),
     };
 
@@ -2239,7 +2319,12 @@ fn a_change_of_working_folder_on_the_wire() {
             "id": 11,
             "request": {
                 "method": "agent.change_folder",
-                "params": {"agent": 3, "folder": "/work/app_moved"},
+                "params": {
+                    "agent": 3,
+                    "folder": "/work/app_moved",
+                    "account": 2,
+                    "memory": "copy",
+                },
             },
         }),
     );
@@ -4261,5 +4346,193 @@ fn a_page_with_the_subagent_calls_its_items_run_under() {
             "older_items": "exist",
             "ancestors": [{"id": 2, "parent": null, "body": {"type": "notice", "text": "work", "detail": null}}],
         }),
+    );
+}
+
+fn conversation() -> Conversation {
+    Conversation {
+        session: ClaudeSessionId::new("11111111-2222-3333-4444-555555555555".to_owned()),
+        title: "Login form".to_owned(),
+        model: Some("opus".to_owned()),
+        effort: None,
+        mode: Some(PermissionMode::Plan),
+        mark: Mark::Unmarked,
+        running: true,
+        files: vec![
+            TransferFile {
+                part: TransferPart::Session,
+                name: String::new(),
+                bytes: 5000,
+            },
+            TransferFile {
+                part: TransferPart::Side,
+                name: "subagents/agent-1.jsonl".to_owned(),
+                bytes: 12,
+            },
+        ],
+    }
+}
+
+#[test]
+fn an_export_on_the_wire() {
+    let body = ResponseBody::ExportStarted {
+        transfer: TransferId::new(7),
+        conversation: conversation(),
+    };
+
+    assert_wire(
+        &body,
+        json!({
+            "type": "export_started",
+            "transfer": 7,
+            "conversation": {
+                "session": "11111111-2222-3333-4444-555555555555",
+                "title": "Login form",
+                "model": "opus",
+                "effort": null,
+                "mode": "plan",
+                "mark": "unmarked",
+                "running": true,
+                "files": [
+                    {"part": "session", "name": "", "bytes": 5000},
+                    {"part": "side", "name": "subagents/agent-1.jsonl", "bytes": 12},
+                ],
+            },
+        }),
+    );
+}
+
+#[test]
+fn the_requests_of_a_transfer_on_the_wire() {
+    let written = |request: Request| serde_json::to_value(request).unwrap();
+
+    assert_eq!(
+        written(Request::AgentFork(PlaceParams {
+            agent: agent(),
+            folder: PathBuf::from("/work/app_fork"),
+            account: None,
+            memory: MemoryCopy::Leave,
+        })),
+        json!({
+            "method": "agent.fork",
+            "params": {"agent": 3, "folder": "/work/app_fork", "memory": "leave"},
+        }),
+    );
+    assert_eq!(
+        written(Request::AgentConversation(ConversationParams {
+            agent: agent(),
+            to: Some(ConversationPlace {
+                folder: PathBuf::from("/work/app_moved"),
+                account: AccountId::new(2),
+            }),
+        })),
+        json!({
+            "method": "agent.conversation",
+            "params": {"agent": 3, "to": {"folder": "/work/app_moved", "account": 2}},
+        }),
+    );
+    assert_eq!(
+        written(Request::AgentExportStart(ExportStartParams {
+            agent: agent(),
+            action: TransferAction::Move,
+            memory: MemoryCopy::Copy,
+        })),
+        json!({
+            "method": "agent.export_start",
+            "params": {"agent": 3, "action": "move", "memory": "copy"},
+        }),
+    );
+    assert_eq!(
+        written(Request::SessionsExportRead(ExportReadParams {
+            transfer: TransferId::new(7),
+            file: 1,
+            offset: 4096,
+        })),
+        json!({
+            "method": "sessions.export_read",
+            "params": {"transfer": 7, "file": 1, "offset": 4096},
+        }),
+    );
+    assert_eq!(
+        written(Request::SessionsExportEnd(ExportEndParams {
+            transfer: TransferId::new(7),
+            outcome: ExportOutcome::Arrived,
+        })),
+        json!({
+            "method": "sessions.export_end",
+            "params": {"transfer": 7, "outcome": "arrived"},
+        }),
+    );
+    assert_eq!(
+        written(Request::SessionsImportStart(ImportStartParams {
+            conversation: conversation(),
+            action: TransferAction::Fork,
+            account: AccountId::new(2),
+            folder: PathBuf::from("/srv/work/app"),
+            memory: MemoryCopy::Copy,
+        })),
+        json!({
+            "method": "sessions.import_start",
+            "params": {
+                "conversation": {
+                    "session": "11111111-2222-3333-4444-555555555555",
+                    "title": "Login form",
+                    "model": "opus",
+                    "effort": null,
+                    "mode": "plan",
+                    "mark": "unmarked",
+                    "running": true,
+                    "files": [
+                        {"part": "session", "name": "", "bytes": 5000},
+                        {"part": "side", "name": "subagents/agent-1.jsonl", "bytes": 12},
+                    ],
+                },
+                "action": "fork",
+                "account": 2,
+                "folder": "/srv/work/app",
+                "memory": "copy",
+            },
+        }),
+    );
+    assert_eq!(
+        written(Request::SessionsImportWrite(ImportWriteParams {
+            transfer: TransferId::new(8),
+            file: 1,
+            offset: 4096,
+            data: Base64::encode(b"line"),
+        })),
+        json!({
+            "method": "sessions.import_write",
+            "params": {"transfer": 8, "file": 1, "offset": 4096, "data": "bGluZQ=="},
+        }),
+    );
+    assert_eq!(
+        written(Request::SessionsImportFinish(TransferParams {
+            transfer: TransferId::new(8),
+        })),
+        json!({"method": "sessions.import_finish", "params": {"transfer": 8}}),
+    );
+}
+
+#[test]
+fn the_answers_of_a_transfer_on_the_wire() {
+    assert_wire(
+        &ResponseBody::Conversation(ConversationSize {
+            bytes: 5012,
+            notes: Notes::Shared,
+        }),
+        json!({"type": "conversation", "bytes": 5012, "notes": "shared"}),
+    );
+    assert_wire(
+        &ResponseBody::TransferChunk {
+            data: Base64::encode(b"line"),
+        },
+        json!({"type": "transfer_chunk", "data": "bGluZQ=="}),
+    );
+    assert_wire(
+        &ResponseBody::ImportStarted {
+            transfer: TransferId::new(8),
+        },
+        json!({"type": "import_started", "transfer": 8}),
     );
 }

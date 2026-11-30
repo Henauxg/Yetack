@@ -41,6 +41,12 @@ pub fn set_agent(state: &mut AppState, agent: AgentId, level: NotificationLevel)
     }
 }
 
+/// Gives an agent that came from another machine the level it had there. Its summary may come
+/// after.
+pub(super) fn carry(state: &mut AppState, agent: AgentId, level: NotificationLevel) {
+    save_agent(state, agent, level);
+}
+
 pub fn set_app(state: &mut AppState, level: NotificationLevel) {
     close_menus(state);
     state.prefs.notifications.app = Some(level);

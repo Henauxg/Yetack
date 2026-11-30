@@ -1141,7 +1141,7 @@ pub fn dialog(dialog: Dialog) -> Element {
         | Dialog::DaemonUpdate(_)
         | Dialog::ConfirmUpdate(_)
         | Dialog::ImageView(_)
-        | Dialog::WorkingFolder(_)
+        | Dialog::Relocate(_)
         | Dialog::TerminalFolder(_)
         | Dialog::Settings(_) => rsx! {},
     }

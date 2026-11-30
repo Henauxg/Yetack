@@ -26,11 +26,13 @@ use super::grouping::GroupKey;
 use super::machine_terminals::MachineTerminals;
 use super::no_daemon::{NoDaemon, SERVICE_OFFERED};
 use super::page_copy::PageCopies;
+use super::relocate::FormId;
 use super::resume::Resume;
 use super::sending::Sending;
 use super::server_setup::{InstallReport, ServerSetup};
 use super::terminals::AgentTerminals;
 use super::transcript::Transcript;
+use super::transfer::{RunId, TransferRun};
 use super::ui_state::UiState;
 use super::update_offer::{ProgramBuild, VersionGap};
 use super::update_plan::UpdatePlan;
@@ -683,6 +685,12 @@ pub struct AppState {
     pub app_build: ProgramBuild,
     /// The copies of server pages whose files the daemons are reading, for "Open in browser".
     pub page_copies: PageCopies,
+    /// The conversation on its way to another machine.
+    pub transfer: Option<TransferRun>,
+    /// The next transfer's number.
+    pub(super) next_transfer: RunId,
+    /// The number of the next dialog that forks or moves a conversation.
+    pub(super) next_relocate: FormId,
 }
 
 /// Agents that wait for you come first, then working, idle and exited ones.
@@ -717,6 +725,9 @@ impl AppState {
             config_notifications: NotificationLevel::All,
             app_build: ProgramBuild::this_program(),
             page_copies: PageCopies::default(),
+            transfer: None,
+            next_transfer: RunId::default(),
+            next_relocate: FormId::default(),
         }
     }
 

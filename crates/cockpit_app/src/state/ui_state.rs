@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cockpit_protocol::{
-    AccountId, AgentId, AgentSummary, ClaudeSessionId, CommitHash, DirListing, Effort, Image,
-    ItemId, PermissionMode, TerminalId,
+    AccountId, AgentId, AgentSummary, ClaudeSessionId, CommitHash, ConversationSize, DirListing,
+    Effort, Image, ItemId, PermissionMode, TerminalId,
 };
 use serde::{Deserialize, Serialize};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -22,6 +22,7 @@ use super::find::FindFocus;
 use super::mcp_reconnect::Reconnects;
 use super::mcp_sign_in::SignIns;
 use super::projects::{ProjectKey, RuleKind};
+use super::relocate::{FormId, SizeFor};
 use super::terminal_menu::MenuSpot;
 use super::terminals::{DockedTerminal, Screen};
 use super::transcript::{KEPT_ITEMS_AWAY, KEPT_ITEMS_SCROLLED_UP};
@@ -196,8 +197,9 @@ pub enum Dialog {
     ConfirmUpdate(MachineId),
     /// An image over the whole window, from a message or the file view.
     ImageView(ImageView),
-    /// Forks or moves an agent's conversation to another working folder, from its row's menu.
-    WorkingFolder(WorkingFolderForm),
+    /// Forks or moves an agent's conversation to another folder, account or machine, from its row's
+    /// menu.
+    Relocate(RelocateForm),
     /// The folder a terminal of another machine starts in, from the shell menu's "Change…".
     TerminalFolder(TerminalFolderForm),
     /// The app's settings, from the gear in the sidebar's foot.
@@ -248,23 +250,45 @@ pub struct ImageView {
     pub image: Arc<Image>,
 }
 
-/// What the working folder dialog does with the agent's conversation.
+/// What the dialog does with the agent's conversation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FolderAction {
-    /// A new agent carries it on in the folder, under a new Claude session.
+pub enum RelocateAction {
+    /// A new agent carries it on, under a new Claude session.
     Fork,
-    /// The agent itself runs in the folder, on the same session.
+    /// The conversation itself goes, on the same session.
     Move,
 }
 
-/// The working folder dialog. Its field's text is the new agent dialog's draft: one dialog shows
-/// at a time.
+/// The dialog's open dropdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelocateMenu {
+    Machine,
+    Account,
+}
+
+/// The dialog that forks or moves a conversation. Its folder field's text is the new agent
+/// dialog's draft: one dialog shows at a time.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkingFolderForm {
+pub struct RelocateForm {
+    pub id: FormId,
     pub agent: AgentId,
-    pub action: FolderAction,
-    /// The agent's machine, whose folders the field lists.
+    pub action: RelocateAction,
+    /// The machine it goes to, whose folders the field lists.
     pub machine: MachineId,
+    /// An account of that machine. `None` until one that is signed in is picked.
+    pub account: Option<AccountId>,
+    pub menu: Option<RelocateMenu>,
+    /// Copies the project's memory too.
+    pub memory: bool,
+    /// The field holds the folder the app suggested.
+    pub suggested: bool,
+    pub size: Loadable<ConversationSize>,
+    /// The folder field's text, which the drafts hold too.
+    pub folder: String,
+    /// The place the size was asked for.
+    pub size_for: Option<SizeFor>,
+    /// The size of that place is on its way.
+    pub size_asked: bool,
     /// The folders under the field, while it lists some.
     pub folders: Option<FolderList>,
     /// The request is on its way.
@@ -368,7 +392,7 @@ impl Dialog {
             Self::CloseAgent(agent) | Self::StopAgent(agent) => Some(*agent),
             Self::AgentMap(view) => Some(view.agent),
             Self::ImageView(view) => Some(view.agent),
-            Self::WorkingFolder(form) => Some(form.agent),
+            Self::Relocate(form) => Some(form.agent),
             Self::TerminalFolder(form) => Some(form.agent),
             Self::NewAgent(_)
             | Self::Switcher
@@ -1203,7 +1227,7 @@ impl UiState {
                 machine: form.machine,
                 folders: &mut form.folders,
             }),
-            Some(Dialog::WorkingFolder(form)) => Some(FolderField {
+            Some(Dialog::Relocate(form)) => Some(FolderField {
                 machine: form.machine,
                 folders: &mut form.folders,
             }),

@@ -7,7 +7,7 @@
 
 use cockpit_app::format;
 use cockpit_app::state::resume::{self, FolderState, Resume};
-use cockpit_app::state::{FolderAction, working_folder};
+use cockpit_app::state::{RelocateAction, relocate};
 use cockpit_protocol::{AgentId, AgentStatus};
 use dioxus::prelude::*;
 
@@ -66,7 +66,7 @@ fn BarContent(agent: AgentId, resuming: bool) -> Element {
     if let Some(refusal) = resume::refusal(entry) {
         let reason = format::sentence(&refusal.reason);
         let folder_gone = refusal.folder_state == FolderState::Gone
-            && working_folder::blocked(&state, agent, FolderAction::Move).is_none();
+            && relocate::blocked(&state, agent, RelocateAction::Move).is_none();
         return rsx! {
             span { class: "exited-state refused", "Cannot start" }
             span { class: "exited-text", title: "{reason}", "{reason}" }
@@ -75,7 +75,7 @@ fn BarContent(agent: AgentId, resuming: bool) -> Element {
                 button {
                     class: PRIMARY,
                     onclick: move |_| cockpit.update_with_drafts(|state, drafts| {
-                        working_folder::open(state, drafts, agent, FolderAction::Move);
+                        relocate::open(state, drafts, agent, RelocateAction::Move);
                     }),
                     "Move to another folder…"
                 }

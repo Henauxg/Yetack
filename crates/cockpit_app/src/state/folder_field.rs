@@ -65,7 +65,7 @@ pub fn rows<'list>(style: PathStyle, list: &'list FolderList, text: &str) -> Vec
 fn machine(state: &AppState) -> Option<MachineId> {
     match &state.ui.dialog {
         Some(Dialog::NewAgent(form)) => Some(form.machine),
-        Some(Dialog::WorkingFolder(form)) => Some(form.machine),
+        Some(Dialog::Relocate(form)) => Some(form.machine),
         Some(Dialog::TerminalFolder(form)) => Some(form.machine),
         _ => None,
     }
@@ -75,7 +75,7 @@ fn machine(state: &AppState) -> Option<MachineId> {
 pub fn list(state: &AppState) -> Option<&FolderList> {
     match &state.ui.dialog {
         Some(Dialog::NewAgent(form)) => form.folders.as_ref(),
-        Some(Dialog::WorkingFolder(form)) => form.folders.as_ref(),
+        Some(Dialog::Relocate(form)) => form.folders.as_ref(),
         Some(Dialog::TerminalFolder(form)) => form.folders.as_ref(),
         _ => None,
     }
