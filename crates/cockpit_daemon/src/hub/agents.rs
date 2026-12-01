@@ -1028,10 +1028,9 @@ fn check_length(what: &str, text: &str, max_chars: usize) -> Result<(), ErrorBod
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{
-        AgentParams, ClaudeCommandParams, ItemBody, McpRemoveParams, McpScope, PastSession,
-        Request, Timestamp,
-    };
+    use cockpit_protocol::{AgentParams, ItemBody, PastSession, Request, Timestamp};
+    #[cfg(unix)]
+    use cockpit_protocol::{ClaudeCommandParams, McpRemoveParams, McpScope};
     use tokio::sync::{mpsc, oneshot};
 
     use crate::hub::folders::Target;
