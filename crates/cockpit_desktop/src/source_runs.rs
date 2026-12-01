@@ -274,6 +274,7 @@ mod tests {
             remote_command: None,
             install: InstallChoice::Ask,
             claude_command: None,
+            default_folder: None,
             ssh_environment: BTreeMap::new(),
         }
     }

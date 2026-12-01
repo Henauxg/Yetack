@@ -36,7 +36,7 @@ use super::ui_state::{
 use super::utf16_offset::Utf16Offset;
 use super::{
     accounts, blocks_view, docks, export, file_edits, file_reread, file_tree, folder_field,
-    grouping, open_file, projects, quotes, sending, terminals, title_emoji,
+    grouping, machine_sources, open_file, projects, quotes, sending, terminals, title_emoji,
 };
 use crate::format::{self, MODE_CHOICES, MODEL_CHOICES};
 use crate::machine::MachineId;
@@ -3148,12 +3148,14 @@ pub fn start_agent(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
     }]
 }
 
-/// The folder `machine` last used, as the folder field shows it, else nothing.
+/// The folder `machine` last used, as the folder field shows it, else its source's default
+/// folder, else nothing.
 fn last_folder(state: &AppState, machine: MachineId) -> String {
     state
         .recent_folders(machine)
         .first()
         .map(|recent| path_style::shown(&recent.folder))
+        .or_else(|| machine_sources::default_folder(state, machine).map(str::to_owned))
         .unwrap_or_default()
 }
 
@@ -3204,6 +3206,8 @@ pub fn pick_new_agent_machine(
     let folder = &drafts.new_agent.folder;
     let follows = folder.trim().is_empty()
         || *folder == opening_folder(state, selected, previous)
+        || machine_sources::default_folder(state, previous)
+            .is_some_and(|source_folder| source_folder == *folder)
         || project_folder(state, previous).is_some_and(|picked| picked == *folder);
     let new_folder = follows.then(|| {
         project_folder(state, machine).unwrap_or_else(|| opening_folder(state, selected, machine))

@@ -31,6 +31,7 @@
 //! start = "coder start --yes {name}"
 //! install = "auto"
 //! claude_command = "direnv exec . claude"
+//! default_folder = "/home/me/work/app"
 //! ssh_environment = { CODER_SSH_DISABLE_AUTOSTART = "true" }
 //! ```
 
@@ -117,6 +118,10 @@ pub struct MachineSourceConfig {
     /// How the machines' daemons run `claude`, which the app sets on each when it connects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_command: Option<String>,
+    /// The folder the new agent dialog starts on for a machine of the source that has no recent
+    /// folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_folder: Option<String>,
     /// Variables added to the environment of the `ssh` the app runs for these machines, which
     /// a `ProxyCommand` of the user's SSH config inherits.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -780,7 +785,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_machine_source_needs_a_name_and_a_list_command_and_reads_the_rest() {
-        let text = "[[machine_sources]]\nname = \"Cloud\"\nlist = \"cloud ls --json\"\nhost = \"cloud.{name}\"\nstart = \"cloud start {name}\"\ninstall = \"auto\"\nclaude_command = \"direnv exec . claude\"\nssh_environment = { CLOUD_NO_WAKE = \"1\" }\n\n[[machine_sources]]\nname = \"Lab\"\nlist = \"lab-machines\"\ninstall = \"ask\"\n";
+        let text = "[[machine_sources]]\nname = \"Cloud\"\nlist = \"cloud ls --json\"\nhost = \"cloud.{name}\"\nstart = \"cloud start {name}\"\ninstall = \"auto\"\nclaude_command = \"direnv exec . claude\"\ndefault_folder = \"/work/app\"\nssh_environment = { CLOUD_NO_WAKE = \"1\" }\n\n[[machine_sources]]\nname = \"Lab\"\nlist = \"lab-machines\"\ninstall = \"ask\"\n";
         let config: Config = text.parse().unwrap();
 
         assert_eq!(
@@ -794,6 +799,7 @@ pub(crate) mod tests {
                     remote_command: None,
                     install: InstallChoice::Auto,
                     claude_command: Some("direnv exec . claude".to_owned()),
+                    default_folder: Some("/work/app".to_owned()),
                     ssh_environment: BTreeMap::from([("CLOUD_NO_WAKE".to_owned(), "1".to_owned())]),
                 },
                 MachineSourceConfig {
@@ -804,6 +810,7 @@ pub(crate) mod tests {
                     remote_command: None,
                     install: InstallChoice::Ask,
                     claude_command: None,
+                    default_folder: None,
                     ssh_environment: BTreeMap::new(),
                 },
             ]
@@ -842,6 +849,7 @@ pub(crate) mod tests {
             remote_command: None,
             install: InstallChoice::Ask,
             claude_command: None,
+            default_folder: None,
             ssh_environment: BTreeMap::new(),
         };
 

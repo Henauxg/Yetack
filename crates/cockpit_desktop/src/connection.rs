@@ -2578,6 +2578,7 @@ mod tests {
             remote_command: Some("/opt/yetack/bin/yetack".to_owned()),
             install: cockpit_app::config::InstallChoice::Ask,
             claude_command: None,
+            default_folder: None,
             ssh_environment: BTreeMap::new(),
         }
     }

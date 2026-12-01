@@ -58,10 +58,11 @@ host = "coder.{name}"                                     # the SSH host of a ma
 start = "coder start --yes {name}"                        # optional: a Start button on a stopped machine
 install = "auto"                                          # or "ask", the default
 claude_command = "direnv exec . claude"                   # optional: how the daemons run claude
+default_folder = "/home/you/work/app"                     # optional: where a new agent starts
 ssh_environment = { CODER_SSH_DISABLE_AUTOSTART = "true" } # optional: added to each ssh's environment
 ```
 
-`ssh_environment` reaches the `ProxyCommand` of your SSH config: there, it keeps `coder ssh` from starting a workspace you stopped when the app tries it again. `claude_command` is set on each machine's daemon when the app connects, as the Claude command of "Add a server" is.
+`ssh_environment` reaches the `ProxyCommand` of your SSH config: there, it keeps `coder ssh` from starting a workspace you stopped when the app tries it again. `claude_command` is set on each machine's daemon when the app connects, as the Claude command of "Add a server" is. `default_folder` is where the new agent dialog starts on a machine of the source that has had no agent yet: a new workspace's checkout, for example. Once the machine has a recent folder, the dialog starts there, as for any machine.
 
 ## Servers without systemd
 

@@ -862,6 +862,7 @@ mod tests {
                     InstallChoice::Ask
                 },
                 claude_command: None,
+                default_folder: None,
                 ssh_environment: BTreeMap::new(),
             }));
         state

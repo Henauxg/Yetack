@@ -27,6 +27,7 @@ const FORM_LIST_ID: &str = "source-list";
 const FORM_HOST_ID: &str = "source-host";
 const FORM_START_ID: &str = "source-start";
 const FORM_CLAUDE_ID: &str = "source-claude";
+const FORM_FOLDER_ID: &str = "source-folder";
 /// How the failure messages name the list command.
 const LIST_COMMAND: &str = "list command";
 /// The width of a source's ⋯ menu, which opens under its button's right edge.
@@ -36,6 +37,7 @@ const MENU_GAP: f64 = 4.0;
 const LIST_HELP: &str = "A command run on this computer that prints the machines as a JSON array: [{\"name\": \"…\", \"host\": \"…\", \"state\": \"running\"}]. Only \"name\" is needed, and a machine without a state runs. It runs every minute, and when a machine of the source stops answering.";
 const HOST_HELP: &str = "The host the app gives ssh for a machine whose entry has no \"host\". {name} becomes the machine's name. Empty, the name itself.";
 const START_HELP: &str = "Starts a stopped machine, from its Start button. {name} becomes the machine's name, quoted for the shell.";
+const FOLDER_HELP: &str = "The folder the new agent dialog starts on for a machine of the source that has had no agent yet, as an absolute path on the machine.";
 const CLAUDE_HELP: &str = "How the daemon runs claude on these machines, in the agent's folder: for example, direnv exec . claude, to load the folder's environment first. The app sets it on each machine when it connects.";
 const ENVIRONMENT_HELP: &str = "Variables the app adds to the ssh it runs for these machines, which a ProxyCommand of your SSH config inherits.";
 const INSTALL_HELP: &str = "What the app does on a machine of the source that has no yetack: offer an Install button, or install it at once.";
@@ -344,16 +346,30 @@ pub fn SourceFormView(form: SourceForm) -> Element {
                     }
                 }
             }
-            div { class: "field-group",
-                div { class: "field-head", label { class: "field-label", r#for: FORM_CLAUDE_ID, "Claude command" span { class: "optional", "optional" } } FieldHelp { field: "the Claude command", text: CLAUDE_HELP } }
-                input {
-                    id: FORM_CLAUDE_ID,
-                    class: "text-input mono",
-                    r#type: "text",
-                    spellcheck: false,
-                    placeholder: "claude",
-                    value: "{form.claude_command}",
-                    oninput: type_into(|form| &mut form.claude_command),
+            div { class: "form-row halves",
+                div { class: "field-group",
+                    div { class: "field-head", label { class: "field-label", r#for: FORM_FOLDER_ID, "Default folder" span { class: "optional", "optional" } } FieldHelp { field: "the default folder", text: FOLDER_HELP } }
+                    input {
+                        id: FORM_FOLDER_ID,
+                        class: "text-input mono",
+                        r#type: "text",
+                        spellcheck: false,
+                        placeholder: "/home/me/work/app",
+                        value: "{form.default_folder}",
+                        oninput: type_into(|form| &mut form.default_folder),
+                    }
+                }
+                div { class: "field-group",
+                    div { class: "field-head", label { class: "field-label", r#for: FORM_CLAUDE_ID, "Claude command" span { class: "optional", "optional" } } FieldHelp { field: "the Claude command", text: CLAUDE_HELP } }
+                    input {
+                        id: FORM_CLAUDE_ID,
+                        class: "text-input mono",
+                        r#type: "text",
+                        spellcheck: false,
+                        placeholder: "claude",
+                        value: "{form.claude_command}",
+                        oninput: type_into(|form| &mut form.claude_command),
+                    }
                 }
             }
             div { class: "field-group",

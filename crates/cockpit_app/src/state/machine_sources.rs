@@ -24,6 +24,7 @@ use super::server_setup::{ServerSetup, SetupStage};
 use super::ui_state::{Dialog, SourceMenu};
 use crate::config::{InstallChoice, MachineSourceConfig};
 use crate::machine::MachineId;
+use crate::path_style::PathStyle;
 
 /// `cmd /C`, which runs a source's commands on Windows, runs only their first line.
 const ONE_LINE_COMMANDS: bool = cfg!(windows);
@@ -344,6 +345,11 @@ fn unique_name(taken: &[String], name: &str, source: &str) -> String {
     candidate
 }
 
+/// The folder the new agent dialog starts on for `machine`, when its source names one.
+pub fn default_folder(state: &AppState, machine: MachineId) -> Option<&str> {
+    source_of(state, machine)?.config.default_folder.as_deref()
+}
+
 /// The source of `machine`, when it comes from one.
 pub fn source_of(state: &AppState, machine: MachineId) -> Option<&SourceState> {
     let from = state.machines.get(machine)?.source.as_ref()?;
@@ -404,6 +410,7 @@ pub struct SourceForm {
     pub start: String,
     pub install: InstallChoice,
     pub claude_command: String,
+    pub default_folder: String,
     /// The ssh environment, in the form's order.
     pub environment: Vec<EnvironmentRow>,
     pub error: Option<String>,
@@ -452,6 +459,7 @@ impl SourceForm {
             start: config.start.clone().unwrap_or_default(),
             install: config.install,
             claude_command: config.claude_command.clone().unwrap_or_default(),
+            default_folder: config.default_folder.clone().unwrap_or_default(),
             environment: config
                 .ssh_environment
                 .iter()
@@ -506,6 +514,14 @@ impl SourceForm {
             ssh_environment.insert(variable.to_owned(), row.value.clone());
         }
         let claude_command = claude_command::from_field(&self.claude_command)?;
+        let default_folder = optional(&self.default_folder);
+        if let Some(folder) = &default_folder
+            && !PathStyle::of_text(folder).is_absolute(folder)
+        {
+            return Err(format!(
+                "The default folder must be an absolute path, such as /home/me/work: {folder}"
+            ));
+        }
         Ok(MachineSourceConfig {
             name: name.to_owned(),
             list: list.to_owned(),
@@ -514,6 +530,7 @@ impl SourceForm {
             remote_command: kept.and_then(|kept| kept.remote_command.clone()),
             install: self.install,
             claude_command,
+            default_folder,
             ssh_environment,
         })
     }
@@ -784,6 +801,7 @@ mod tests {
             remote_command: None,
             install: InstallChoice::Ask,
             claude_command: None,
+            default_folder: None,
             ssh_environment: BTreeMap::new(),
         }
     }
@@ -1172,5 +1190,95 @@ mod tests {
         assert_eq!(to_send(1), Some(Some(wrapped)));
         assert_eq!(to_send(2), None);
         assert_eq!(to_send(3), None);
+    }
+    #[test]
+    fn the_new_agent_dialog_starts_on_the_sources_folder_until_the_machine_has_one_of_its_own() {
+        use cockpit_protocol::AgentStatus;
+
+        use crate::state::app_state::ConnectionState;
+        use crate::state::drafts::Drafts;
+        use crate::state::{AgentEntry, actions, fixtures};
+
+        let mut state = state_with(Vec::new());
+        state.machines.sources = vec![SourceState::new(MachineSourceConfig {
+            default_folder: Some("/work/app".to_owned()),
+            ..cloud()
+        })];
+        with_cloud_machine(&mut state, 1, "a1");
+        let machine = MachineId::new(1);
+        state.machines.get_mut(machine).unwrap().connection = ConnectionState::Connected;
+        let mut drafts = Drafts::default();
+        actions::open_new_agent(&mut state, &mut drafts);
+
+        let first = actions::pick_new_agent_machine(&mut state, &mut drafts, machine);
+        let mut agent = fixtures::summary(1, AgentStatus::Idle);
+        agent.id = machine.app_agent(agent.id);
+        agent.folder = "/srv/other".into();
+        state.agents.insert(agent.id, AgentEntry::new(agent));
+        state.ui.close_dialog();
+        actions::open_new_agent(&mut state, &mut drafts);
+        let later = drafts.new_agent.folder.clone();
+
+        assert_eq!(first.as_deref(), Some("/work/app"));
+        assert_eq!(later, "/srv/other");
+    }
+
+    /// The machine's past sessions arrive after the dialog opened on the source's folder, and
+    /// make another folder its last used one.
+    #[test]
+    fn the_sources_folder_leaves_with_its_machine_once_the_sessions_name_another() {
+        use cockpit_protocol::{AccountId, ClaudeSessionId, PastSession, Timestamp};
+
+        use crate::state::actions;
+        use crate::state::app_state::{ConnectionState, Loadable};
+        use crate::state::drafts::Drafts;
+
+        let mut state = state_with(Vec::new());
+        state.machines.sources = vec![SourceState::new(MachineSourceConfig {
+            default_folder: Some("/work/app".to_owned()),
+            ..cloud()
+        })];
+        with_cloud_machine(&mut state, 1, "a1");
+        let machine = MachineId::new(1);
+        state.machines.get_mut(machine).unwrap().connection = ConnectionState::Connected;
+        let here = state.machines.first();
+        state.machines.get_mut(here).unwrap().connection = ConnectionState::Connected;
+        let mut drafts = Drafts::default();
+        actions::open_new_agent(&mut state, &mut drafts);
+        actions::pick_new_agent_machine(&mut state, &mut drafts, machine);
+        state.machines.get_mut(machine).unwrap().sessions = Loadable::Loaded(vec![PastSession {
+            id: ClaudeSessionId::new("old".to_owned()),
+            title: "Old work".to_owned(),
+            folder: "/srv/old".into(),
+            last_activity: Timestamp::from_unix_millis(1_000),
+            turns: 2,
+            account: AccountId::DEFAULT,
+        }]);
+
+        let back = actions::pick_new_agent_machine(&mut state, &mut drafts, here);
+
+        assert_eq!(back.as_deref(), Some(""));
+        assert_eq!(drafts.new_agent.folder, "");
+    }
+
+    #[test]
+    fn the_form_refuses_a_default_folder_that_is_not_absolute() {
+        let form = |folder: &str| SourceForm {
+            name: "Lab".to_owned(),
+            list: "lab ls".to_owned(),
+            default_folder: folder.to_owned(),
+            ..SourceForm::default()
+        };
+
+        assert!(form("work/app").config(None).is_err());
+        assert_eq!(
+            form(" /work/app ")
+                .config(None)
+                .unwrap()
+                .default_folder
+                .as_deref(),
+            Some("/work/app")
+        );
+        assert_eq!(form("").config(None).unwrap().default_folder, None);
     }
 }
