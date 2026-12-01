@@ -422,9 +422,8 @@ mod tests {
         (temp, lock)
     }
 
-    /// The state folder of `daemon_with_calls`, whose lock no daemon holds. A lock the test took
-    /// and let go may stay held a moment: a process another test forks shares it until it runs
-    /// its program.
+    /// The state folder of `daemon_with_calls`, whose lock nobody took. A lock taken and let go can
+    /// still look held: a process another test forked meanwhile keeps it until it runs its program.
     #[cfg(unix)]
     fn folder_with_calls(tools: &[&str], at: u128) -> TempDir {
         use std::io::Write;
