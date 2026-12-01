@@ -18,6 +18,7 @@ use cockpit_app::state::daemon_update::{
     self, HandStop, OutputLine, OutputStream, RestartFailure, StopFailure, UpdateFailure,
 };
 use cockpit_app::state::file_tree::{self, TreeFilter};
+use cockpit_app::state::machines::NewServer;
 use cockpit_app::state::no_daemon::{self, Absence};
 use cockpit_app::state::projects::{self, ProjectKey};
 use cockpit_app::state::reload::Reload;
@@ -1568,11 +1569,14 @@ fn setup_at(state: &mut AppState, stage: SetupStage) {
     machines::open_machines(state);
     machines::open_add_form(state);
     state.machines.setup = Some(ServerSetup {
-        config: MachineConfig {
-            name: OLDER_HOST.to_owned(),
-            host: OLDER_HOST.to_owned(),
-            remote_command: String::new(),
-            source_dir: None,
+        server: NewServer {
+            config: MachineConfig {
+                name: OLDER_HOST.to_owned(),
+                host: OLDER_HOST.to_owned(),
+                remote_command: String::new(),
+                source_dir: None,
+            },
+            claude_command: None,
         },
         stage,
     });

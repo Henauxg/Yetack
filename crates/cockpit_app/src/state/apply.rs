@@ -17,9 +17,9 @@ use super::drafts::Drafts;
 use super::sending::Sending;
 use super::transcript::Transcript;
 use super::{
-    actions, daemon_start, daemon_update, details_updates, file_reread, file_tree, git, grouping,
-    notification_levels, project_menu, projects, resume, saved_files, sending, terminal_menu,
-    terminals,
+    actions, claude_command, daemon_start, daemon_update, details_updates, file_reread, file_tree,
+    git, grouping, notification_levels, project_menu, projects, resume, saved_files, sending,
+    terminal_menu, terminals,
 };
 use crate::machine::MachineId;
 
@@ -79,11 +79,13 @@ fn apply_session_update(
             replayed_through,
             agent_tools,
             agent_session: _,
+            claude_command,
             daemon_id,
         }) => {
             known.connection = ConnectionState::Connected;
             known.agent_tools = agent_tools;
             known.daemon_id = Some(daemon_id);
+            known.claude_command = claude_command;
             known.daemon_version = Some(daemon_version);
             known.daemon_commit = daemon_commit;
             known.replayed_through = match catchup {
@@ -504,6 +506,10 @@ pub fn apply(
                 known.accounts = accounts;
                 known.sign_ins.refresh();
             }
+            None
+        }
+        Event::ClaudeCommandChanged { command } => {
+            claude_command::changed(state, machine, command);
             None
         }
     }

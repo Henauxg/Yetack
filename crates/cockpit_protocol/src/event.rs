@@ -57,6 +57,11 @@ pub enum Event {
     AccountsChanged {
         accounts: Vec<Account>,
     },
+    /// The Claude command the daemon runs `claude` with, `None` once unset. An app of this
+    /// protocol that predates it skips it, as any message that does not decode.
+    ClaudeCommandChanged {
+        command: Option<String>,
+    },
 }
 
 /// An event with its sequence number, as the daemon sends it and logs it.

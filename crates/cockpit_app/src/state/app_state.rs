@@ -16,6 +16,7 @@ use strum::VariantArray;
 
 use super::accounts::SignIns;
 use super::chat_images::KeptImage;
+use super::claude_command::ClaudeCommandToSend;
 use super::daemon_probe::DaemonProbe;
 use super::daemon_start::DaemonStart;
 use super::daemon_update::DaemonUpdate;
@@ -500,6 +501,14 @@ pub struct MachineState {
     pub agent_tools: bool,
     /// The daemon's id, which its welcome gives. `None` until the first connection.
     pub daemon_id: Option<DaemonId>,
+    /// How the daemon runs `claude`, from its welcome and its changes. `None` when unset, and
+    /// from a daemon older than the Claude command.
+    pub claude_command: Option<String>,
+    /// A change of the Claude command the app sends the daemon once it answers.
+    pub claude_command_to_send: Option<ClaudeCommandToSend>,
+    /// The number of the user's last change of the Claude command. A lost request goes again
+    /// only when it carries it.
+    pub claude_command_change: u32,
     /// The terminals of this machine that belong to none of its agents, and its shells.
     pub terminals: MachineTerminals,
     /// The default account's plan usage.
@@ -560,6 +569,9 @@ impl MachineState {
             caught_up: false,
             agent_tools: false,
             daemon_id: None,
+            claude_command: None,
+            claude_command_to_send: None,
+            claude_command_change: 0,
             terminals: MachineTerminals::default(),
             plan_usage: PlanUsage::default(),
             settings: Settings::default(),
@@ -642,6 +654,12 @@ impl Machines {
     /// Every machine, by number: the config's order.
     pub fn all(&self) -> impl Iterator<Item = (MachineId, &MachineState)> {
         self.known.iter().map(|(machine, known)| (*machine, known))
+    }
+
+    pub fn all_mut(&mut self) -> impl Iterator<Item = (MachineId, &mut MachineState)> {
+        self.known
+            .iter_mut()
+            .map(|(machine, known)| (*machine, known))
     }
 
     /// The machine a choice that names none takes: the first one. `MachineId::default()` while

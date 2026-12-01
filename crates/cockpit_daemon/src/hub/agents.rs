@@ -1028,7 +1028,10 @@ fn check_length(what: &str, text: &str, max_chars: usize) -> Result<(), ErrorBod
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{AgentParams, ItemBody, PastSession, Request, Timestamp};
+    use cockpit_protocol::{
+        AgentParams, ClaudeCommandParams, ItemBody, McpRemoveParams, McpScope, PastSession,
+        Request, Timestamp,
+    };
     use tokio::sync::{mpsc, oneshot};
 
     use crate::hub::folders::Target;
@@ -1337,6 +1340,94 @@ mod tests {
             format!("the folder {} did not answer", resolved.display())
         );
         assert!(hub.agents.is_empty() && hub.new_agents.is_empty());
+    }
+
+    /// The Claude command's program starts in the agent's folder, with its words before
+    /// `claude`'s arguments.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_agent_starts_through_the_claude_command_in_its_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs) = quiet_hub(temp.path());
+        let folder = temp.path().join("app");
+        std::fs::create_dir_all(&folder).unwrap();
+        let ran = temp.path().join("ran");
+        let wrap = temp.path().join("wrap");
+        // `write_script` runs it once without arguments.
+        test_script::write_script(
+            &wrap,
+            &format!(
+                "#!/bin/sh\n[ $# -gt 0 ] || exit 0\nprintf '%s\\n' \"$(pwd -P)\" \"$@\" > '{ran}.part' && mv '{ran}.part' '{ran}'\nexec \"$@\"\n",
+                ran = ran.display()
+            ),
+        );
+        let claude = hub.config.claude_program.clone();
+        let command = format!("'{}' '{}'", wrap.display(), claude.display());
+        let set = Request::DaemonSetClaudeCommand(ClaudeCommandParams {
+            command: Some(command),
+        });
+        hub.ask(&mut inputs, set).await.unwrap();
+
+        started(&mut hub, &mut inputs, &folder).await;
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let lines = loop {
+            if let Ok(text) = std::fs::read_to_string(&ran) {
+                break text;
+            }
+            assert!(Instant::now() < deadline, "the wrapper did not run");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let lines: Vec<&str> = lines.lines().collect();
+        let folder = std::fs::canonicalize(&folder).unwrap();
+        assert_eq!(lines.first().copied(), folder.to_str());
+        assert_eq!(lines.get(1).copied(), claude.to_str());
+        assert_eq!(lines.get(2).copied(), Some("--output-format"));
+    }
+
+    /// The command set after the agent started is the one `claude mcp remove` runs with.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_remove_runs_through_the_claude_command_in_the_agents_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs) = quiet_hub(temp.path());
+        let folder = temp.path().join("app");
+        std::fs::create_dir_all(&folder).unwrap();
+        let agent = started(&mut hub, &mut inputs, &folder).await;
+        let ran = temp.path().join("ran");
+        let wrap = temp.path().join("wrap");
+        test_script::write_script(
+            &wrap,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$(pwd -P)\" \"$@\" > '{}'\n",
+                ran.display()
+            ),
+        );
+        let set = Request::DaemonSetClaudeCommand(ClaudeCommandParams {
+            command: Some(format!("'{}' claude", wrap.display())),
+        });
+        hub.ask(&mut inputs, set).await.unwrap();
+
+        let removed = hub
+            .ask(
+                &mut inputs,
+                Request::McpRemove(McpRemoveParams {
+                    agent,
+                    server: "notes".to_owned(),
+                    scope: McpScope::Local,
+                }),
+            )
+            .await;
+
+        assert_eq!(removed, Ok(ResponseBody::Done));
+        let folder = std::fs::canonicalize(&folder).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&ran).unwrap(),
+            format!(
+                "{}\nclaude\nmcp\nremove\n--scope=local\n--\nnotes\n",
+                folder.display()
+            )
+        );
     }
 
     /// The daemon stops while starts run: each request still gets an answer.

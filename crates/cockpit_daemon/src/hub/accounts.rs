@@ -52,10 +52,10 @@ impl Hub {
     pub(super) fn accounts_list(&self, reply: Reply) {
         let accounts = self.accounts();
         let inputs = self.inputs.clone();
-        let configured = self.config.claude_program.clone();
+        let launcher = self.claude_launcher();
         tokio::spawn(async move {
             let checked = tokio::task::spawn_blocking(move || {
-                let program = program::resolve(&configured).name;
+                let program = program::resolve(&launcher).name;
                 let mut logins = Vec::new();
                 let mut states = Vec::with_capacity(accounts.len());
                 for account in accounts {
@@ -309,7 +309,7 @@ impl Hub {
                 id.get()
             );
         };
-        let program = program::resolve(&self.config.claude_program).name;
+        let program = program::resolve(&self.claude_launcher()).name;
         let command = sign_in_command(&account, SignInShell::CURRENT, &program);
         let name = &account.name;
         if account.credentials == CredentialSource::Environment
@@ -331,11 +331,11 @@ impl Hub {
             Ok(account) => account,
             Err(error) => return agents::respond(reply, Err(error)),
         };
-        let configured = self.config.claude_program.clone();
+        let launcher = self.claude_launcher();
         let waited_on = self.accounts_waited_on().contains(&account.id);
         tokio::spawn(async move {
             let state = tokio::task::spawn_blocking(move || {
-                let program = program::resolve(&configured).name;
+                let program = program::resolve(&launcher).name;
                 let mut state = account_state(account, SignInShell::CURRENT, &program);
                 state.sign_in = usable(state.sign_in, waited_on);
                 state

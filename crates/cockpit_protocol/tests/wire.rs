@@ -19,27 +19,28 @@ use cockpit_protocol::{
     AgentSummary, Answer, AnswerParams, AnswerState, Approval, ApprovalAnswer, ApprovalDecision,
     AskedQuestion, BackgroundTask, BackgroundTaskId, BackgroundTaskKind, BackgroundTaskStatus,
     Base64, BlameRun, BranchState, BuildCommit, Catchup, ChangedFile, CheckoutKind, CheckoutState,
-    ClaudeCodeVersion, ClaudeRoute, ClaudeSessionId, ClientMessage, CommandChanges, CommandKind,
-    CommandLoad, Commit, CommitHash, CommitTexts, Completeness, ContextCategory, ContextUsage,
-    Conversation, ConversationParams, ConversationPlace, ConversationSize, Cores, CostUsd,
-    CredentialSource, DEFAULT_TITLE_MAX_CHARS, DaemonId, DetailsChange, DirEntry, DirListing,
-    EditTexts, Effort, EffortSource, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody,
-    ErrorCode, Event, EventRecord, ExportEndParams, ExportOutcome, ExportReadParams,
-    ExportStartParams, FileChange, FileEdit, FileStatus, FindFilesParams, FoldersListParams,
-    FoundFile, GitBlame, GitCommitFile, GitFile, GitFileParams, GitIgnore, GitShowParams,
-    GitStatus, HistoryPage, HistoryParams, IgnoredSearch, IgnoredSearched, Image, ImageMediaType,
-    ImportStartParams, ImportWriteParams, ItemBody, ItemId, LineCounts, ListDirParams, LoadAverage,
-    LoadHistory, LogEntry, MachineLoad, MachineTerminalInfo, MachineTerminalOpenParams, Mark,
-    MarkParams, McpCallbackParams, McpRemoveParams, McpScope, McpServer, McpServerParams,
-    McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpTransport,
-    MemoryCopy, Method, MoveParams, Notes, NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION,
-    PastSession, PendingId, PermissionMode, PlaceParams, Plan, PlanAnswer, PlanDecision, PlanUsage,
-    Position, ProcessId, Prompt, PromptDelivery, PromptId, PromptParams, Question, QuestionAnswer,
-    QuestionOption, QueuedPromptParams, RateLimitStatus, ReadFileParams, ReleaseVersion, Remote,
-    RenameParams, Repository, Request, RequestId, ResourceUse, ResponseBody, ResponseResult,
-    Selection, Seq, ServerLoad, ServerMessage, ServerPoint, SessionResumeParams, SessionUse,
-    SetEffortParams, SetModeParams, SetModelParams, Settings, ShellChoice, SignIn, SignInWait,
-    SlashCommand, Snapshot, StartParams, StopProcessParams, StopTaskParams, Subagent, SubagentRun,
+    ClaudeCodeVersion, ClaudeCommandParams, ClaudeRoute, ClaudeSessionId, ClientMessage,
+    CommandChanges, CommandKind, CommandLoad, Commit, CommitHash, CommitTexts, Completeness,
+    ContextCategory, ContextUsage, Conversation, ConversationParams, ConversationPlace,
+    ConversationSize, Cores, CostUsd, CredentialSource, DEFAULT_TITLE_MAX_CHARS, DaemonId,
+    DetailsChange, DirEntry, DirListing, EditTexts, Effort, EffortSource, EntryKind, EntryLink,
+    EnvironmentCredentials, ErrorBody, ErrorCode, Event, EventRecord, ExportEndParams,
+    ExportOutcome, ExportReadParams, ExportStartParams, FileChange, FileEdit, FileStatus,
+    FindFilesParams, FoldersListParams, FoundFile, GitBlame, GitCommitFile, GitFile, GitFileParams,
+    GitIgnore, GitShowParams, GitStatus, HistoryPage, HistoryParams, IgnoredSearch,
+    IgnoredSearched, Image, ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody, ItemId,
+    LineCounts, ListDirParams, LoadAverage, LoadHistory, LogEntry, MachineLoad,
+    MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams, McpCallbackParams,
+    McpRemoveParams, McpScope, McpServer, McpServerParams, McpServerStatus, McpSignIn,
+    McpToggleAction, McpToggleParams, McpTool, McpTransport, MemoryCopy, Method, MoveParams, Notes,
+    NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PendingId, PermissionMode,
+    PlaceParams, Plan, PlanAnswer, PlanDecision, PlanUsage, Position, ProcessId, Prompt,
+    PromptDelivery, PromptId, PromptParams, Question, QuestionAnswer, QuestionOption,
+    QueuedPromptParams, RateLimitStatus, ReadFileParams, ReleaseVersion, Remote, RenameParams,
+    Repository, Request, RequestId, ResourceUse, ResponseBody, ResponseResult, Selection, Seq,
+    ServerLoad, ServerMessage, ServerPoint, SessionResumeParams, SessionUse, SetEffortParams,
+    SetModeParams, SetModelParams, Settings, ShellChoice, SignIn, SignInWait, SlashCommand,
+    Snapshot, StartParams, StopProcessParams, StopTaskParams, Subagent, SubagentRun,
     SubagentStatus, SubagentToolCall, TaskListItem, TaskProgress, TaskStatus, TerminalChange,
     TerminalExit, TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalOwner,
     TerminalParams, TerminalReadParams, TerminalRenameParams, TerminalResizeParams,
@@ -868,6 +869,9 @@ fn requests() -> Vec<Request> {
             scope: McpScope::Project,
         }),
         Request::SettingsSet(settings()),
+        Request::DaemonSetClaudeCommand(ClaudeCommandParams {
+            command: Some("direnv exec . claude".to_owned()),
+        }),
         Request::SessionsList,
         Request::SessionsResume(SessionResumeParams {
             session: session_id(),
@@ -1319,6 +1323,9 @@ fn events() -> Vec<Event> {
         Event::AccountsChanged {
             accounts: vec![default_account(), work_account()],
         },
+        Event::ClaudeCommandChanged {
+            command: Some("direnv exec . claude".to_owned()),
+        },
     ]);
     events
 }
@@ -1361,6 +1368,7 @@ fn server_messages() -> Vec<ServerMessage> {
             replayed_through: Some(Seq::new(41)),
             agent_tools: true,
             agent_session: Some(AgentId::new(3)),
+            claude_command: None,
             daemon_id: daemon_id(),
         },
         ServerMessage::Welcome {
@@ -1371,6 +1379,7 @@ fn server_messages() -> Vec<ServerMessage> {
             replayed_through: None,
             agent_tools: false,
             agent_session: None,
+            claude_command: None,
             daemon_id: daemon_id(),
         },
         ServerMessage::Welcome {
@@ -1381,6 +1390,7 @@ fn server_messages() -> Vec<ServerMessage> {
             replayed_through: None,
             agent_tools: false,
             agent_session: None,
+            claude_command: None,
             daemon_id: daemon_id(),
         },
         ServerMessage::Refused {
@@ -1574,6 +1584,7 @@ fn method_names_are_pinned() {
             "terminal.read_text",
             "mcp.remove",
             "settings.set",
+            "daemon.set_claude_command",
             "sessions.list",
             "sessions.resume",
             "folders.list",
@@ -1676,6 +1687,7 @@ fn message_and_body_tags_are_pinned() {
             "settings_changed",
             "account_plan_usage_changed",
             "accounts_changed",
+            "claude_command_changed",
         ]
     );
     assert_eq!(
@@ -2775,6 +2787,7 @@ fn a_welcome_with_a_snapshot_on_the_wire() {
         replayed_through: None,
         agent_tools: false,
         agent_session: None,
+        claude_command: None,
         daemon_id: daemon_id(),
     };
 
@@ -2829,6 +2842,7 @@ fn a_welcome_with_a_replay_on_the_wire() {
         replayed_through: Some(Seq::new(41)),
         agent_tools: true,
         agent_session: Some(AgentId::new(3)),
+        claude_command: None,
         daemon_id: daemon_id(),
     };
 
@@ -2866,6 +2880,7 @@ fn a_welcome_without_the_end_of_its_replay_reads_as_none() {
             replayed_through: None,
             agent_tools: false,
             agent_session: None,
+            claude_command: None,
             daemon_id: daemon_id(),
         }
     );
@@ -4534,5 +4549,53 @@ fn the_answers_of_a_transfer_on_the_wire() {
             transfer: TransferId::new(8),
         },
         json!({"type": "import_started", "transfer": 8}),
+    );
+}
+
+#[test]
+fn the_claude_command_on_the_wire() {
+    let set = Request::DaemonSetClaudeCommand(ClaudeCommandParams {
+        command: Some("direnv exec . claude".to_owned()),
+    });
+    let unset = Request::DaemonSetClaudeCommand(ClaudeCommandParams { command: None });
+    let changed = Event::ClaudeCommandChanged {
+        command: Some("direnv exec . claude".to_owned()),
+    };
+    let welcome = ServerMessage::Welcome {
+        protocol_version: 1,
+        daemon_version: ReleaseVersion::new("0.1.0".to_owned()),
+        daemon_commit: None,
+        catchup: Catchup::Replay,
+        replayed_through: None,
+        agent_tools: false,
+        agent_session: None,
+        claude_command: Some("direnv exec . claude".to_owned()),
+        daemon_id: daemon_id(),
+    };
+
+    assert_wire(
+        &set,
+        json!({"method": "daemon.set_claude_command", "params": {"command": "direnv exec . claude"}}),
+    );
+    assert_wire(
+        &unset,
+        json!({"method": "daemon.set_claude_command", "params": {"command": null}}),
+    );
+    assert_wire(
+        &changed,
+        json!({"type": "claude_command_changed", "command": "direnv exec . claude"}),
+    );
+    assert_wire(
+        &welcome,
+        json!({
+            "type": "welcome",
+            "protocol_version": 1,
+            "daemon_version": "0.1.0",
+            "daemon_commit": null,
+            "catchup": {"type": "replay"},
+            "agent_tools": false,
+            "claude_command": "direnv exec . claude",
+            "daemon_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+        }),
     );
 }

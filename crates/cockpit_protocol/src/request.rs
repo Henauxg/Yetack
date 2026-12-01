@@ -179,6 +179,11 @@ pub enum Request {
     McpRemove(McpRemoveParams),
     /// Replaces the settings. Answered by `Done`, and a `SettingsChanged` event to every client.
     SettingsSet(Settings),
+    /// Sets the Claude command the daemon runs `claude` with, or unsets it with `None` or blanks.
+    /// Its next `claude` takes it, and running agents keep theirs. Answered by `Done`, and a
+    /// `ClaudeCommandChanged` event to every client when it changed. A text that does not split
+    /// into words is refused.
+    DaemonSetClaudeCommand(ClaudeCommandParams),
     /// Past Claude sessions on the daemon's machine. Answered by `Sessions`.
     SessionsList,
     /// Starts an agent from a past Claude session. Answered by `AgentStarted`.
@@ -332,6 +337,8 @@ pub enum Method {
     McpRemove,
     #[strum(serialize = "settings.set")]
     SettingsSet,
+    #[strum(serialize = "daemon.set_claude_command")]
+    DaemonSetClaudeCommand,
     #[strum(serialize = "sessions.list")]
     SessionsList,
     #[strum(serialize = "sessions.resume")]
@@ -707,6 +714,12 @@ pub struct AccountParams {
     pub account: AccountId,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaudeCommandParams {
+    /// As the user wrote it. `None` or blanks unset it.
+    pub command: Option<String>,
+}
+
 /// A request on the wire. `params` is absent for a method without parameters.
 #[derive(Serialize, Deserialize)]
 struct Tagged<P> {
@@ -778,6 +791,7 @@ impl Request {
             Self::TerminalReadText(_) => Method::TerminalReadText,
             Self::McpRemove(_) => Method::McpRemove,
             Self::SettingsSet(_) => Method::SettingsSet,
+            Self::DaemonSetClaudeCommand(_) => Method::DaemonSetClaudeCommand,
             Self::SessionsList => Method::SessionsList,
             Self::SessionsResume(_) => Method::SessionsResume,
             Self::FoldersList(_) => Method::FoldersList,
@@ -869,6 +883,7 @@ impl Serialize for Request {
             Self::TerminalReadText(params) => tagged(method, params, serializer),
             Self::McpRemove(params) => tagged(method, params, serializer),
             Self::SettingsSet(params) => tagged(method, params, serializer),
+            Self::DaemonSetClaudeCommand(params) => tagged(method, params, serializer),
             Self::SessionsList
             | Self::MachineLoad
             | Self::MachineTerminals
@@ -959,6 +974,7 @@ impl<'de> Deserialize<'de> for Request {
             Method::TerminalReadText => Self::TerminalReadText(params(raw)?),
             Method::McpRemove => Self::McpRemove(params(raw)?),
             Method::SettingsSet => Self::SettingsSet(params(raw)?),
+            Method::DaemonSetClaudeCommand => Self::DaemonSetClaudeCommand(params(raw)?),
             Method::SessionsList => Self::SessionsList,
             Method::SessionsResume => Self::SessionsResume(params(raw)?),
             Method::FoldersList => Self::FoldersList(params(raw)?),

@@ -76,6 +76,7 @@ pub fn connected_update(catchup: Catchup) -> SessionUpdate {
         replayed_through: None,
         agent_tools: false,
         agent_session: None,
+        claude_command: None,
         daemon_id: DaemonId::new("this-daemon".to_owned()),
     })
 }

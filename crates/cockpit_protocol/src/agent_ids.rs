@@ -65,6 +65,7 @@ impl Request {
             Self::McpRemove(params) => &mut params.agent,
             Self::AgentStart(_)
             | Self::SettingsSet(_)
+            | Self::DaemonSetClaudeCommand(_)
             | Self::SessionsList
             | Self::SessionsResume(_)
             | Self::SessionsExportRead(_)
@@ -164,7 +165,8 @@ impl Event {
             Self::PlanUsageChanged(_)
             | Self::SettingsChanged(_)
             | Self::AccountPlanUsageChanged(_)
-            | Self::AccountsChanged { .. } => {}
+            | Self::AccountsChanged { .. }
+            | Self::ClaudeCommandChanged { .. } => {}
         }
     }
 }

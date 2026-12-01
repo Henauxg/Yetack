@@ -28,9 +28,9 @@ use super::transcript::HistoryState;
 use super::transfer::RunId;
 use super::ui_state::{Dialog, OpenFileView, RelocateAction};
 use super::{
-    account_copy, accounts, actions, chat_images, chat_reveal, details_updates, file_edits,
-    file_tree, git, machine_terminals, mcp_reconnect, mcp_sign_in, page_copy, saved_files,
-    terminals, transfer,
+    account_copy, accounts, actions, chat_images, chat_reveal, claude_command, details_updates,
+    file_edits, file_tree, git, machine_terminals, mcp_reconnect, mcp_sign_in, page_copy,
+    saved_files, terminals, transfer,
 };
 use crate::machine::MachineId;
 use crate::path_style;
@@ -241,6 +241,13 @@ pub enum Purpose {
         name: String,
         color: AccountColor,
     },
+    /// `daemon.set_claude_command` from the Machines dialog. A request that did not reach the
+    /// daemon goes again at its next connection.
+    ClaudeCommand {
+        command: Option<String>,
+        /// `MachineState::claude_command_change` when the app sent it.
+        change: u32,
+    },
     /// The sign-in card's "Send the message again", which it offers again when the prompt fails.
     SendAgain {
         agent: AgentId,
@@ -303,6 +310,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     requests.extend(relocate::size_request(state));
     requests.extend(terminals::needed_requests(state));
     requests.extend(machine_terminals::needed_requests(state));
+    requests.extend(claude_command::needed_requests(state));
     if let Some(reopening) = &state.ui.reopening {
         let back = state
             .agents
@@ -964,6 +972,15 @@ pub fn apply_response(
         Purpose::AccountCopied { from, name, color } => {
             let result = result.map_err(|failure| failure.message);
             account_copy::copied(state, machine, from, &name, color, result);
+        }
+        Purpose::ClaudeCommand { command, change } => {
+            let answer = match result {
+                Ok(_) => claude_command::Answer::Done,
+                Err(failure) if failure.unknown_method => claude_command::Answer::OlderDaemon,
+                Err(failure) if failure.transient => claude_command::Answer::Lost,
+                Err(failure) => claude_command::Answer::Refused(failure.message),
+            };
+            claude_command::answered(state, machine, command, change, answer);
         }
         Purpose::SendAgain { agent, turn_end } => {
             if let Err(failure) = result {

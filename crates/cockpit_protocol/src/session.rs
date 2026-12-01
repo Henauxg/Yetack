@@ -117,6 +117,10 @@ pub enum ServerMessage {
         /// leaves it out.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_session: Option<AgentId>,
+        /// The Claude command the daemon runs `claude` with, as its user wrote it. Absent when
+        /// unset, and from an older daemon of this protocol, which runs `claude` alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        claude_command: Option<String>,
         /// The daemon's id. The owner of a terminal on another machine names its daemon by it.
         daemon_id: DaemonId,
     },

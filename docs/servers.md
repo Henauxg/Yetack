@@ -19,6 +19,19 @@ remote_command = "/home/you/.local/bin/yetack"   # the daemon's absolute path on
 
 The daemon must already be installed there. The app reads the file when it starts. A config file that is a symbolic link, as from home-manager or a dotfiles repository, stays one when the app saves it, and a read-only one, such as a link into the Nix store, is never written.
 
+## How the daemon runs Claude Code
+
+By default, the daemon runs `claude` from its `PATH`, in the agent's folder. When `claude` must run inside the project's environment, give the server a **Claude command**: in the Machines dialog, in the form of **Add a server**, or with **Edit** in the server's **⋯** menu.
+
+For example, `direnv exec . claude` runs `claude` with the agent's folder's direnv environment, such as a Nix dev shell and a token from a secrets file. The daemon runs the command's first word, here `direnv`, with the other words and then `claude`'s own arguments: `direnv exec . claude --output-format stream-json …`. It runs it in the agent's folder, so `.` is that folder.
+
+- The daemon splits the command into words as a shell does: quotes and backslashes keep a word whole (`"/opt/my tools/wrap" claude`). It runs no shell, so `$VAR`, `~`, `*`, `|` and `&&` stay plain text. On a Windows daemon, quote a path with backslashes in single quotes.
+- A change applies to the next `claude` the daemon starts: running agents keep theirs until they restart. It also applies to `claude mcp remove` and to the sign-in command the Accounts dialog shows.
+- The daemon keeps the command in its state folder, not in the app's config file, so every app that connects to it shows the same one. An empty field gives the default back.
+- Keep secrets out of the command, such as `env ANTHROPIC_API_KEY=… claude`: other users of the server can read a program's arguments while it runs. Load the secret from a file instead, as an `.envrc` can.
+- The program runs before `claude`, so Claude Code's sandbox does not cover it. A wrapper that reads the agent's folder runs what the agent wrote there: with `nix develop -c claude`, an agent that edits `flake.nix` chooses what the next start runs. direnv runs a changed `.envrc` only after you allow it again.
+- A daemon older than the command answers that it needs an update.
+
 ## Servers without systemd
 
 On a server without systemd, such as Gentoo with OpenRC, the app's install starts the daemon on its own, apart from your SSH session, so it keeps running after you log out. Nothing starts it again after the server restarts: the app shows the line it can add to your crontab for that, and adds it only when you click **Add it to my crontab**.

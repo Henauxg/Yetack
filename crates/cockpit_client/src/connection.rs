@@ -60,6 +60,9 @@ pub struct Welcome {
     /// Set when the daemon gave this connection an agent's session, as it does a process under
     /// it: the agent whose shared terminals the connection may read, and nothing else.
     pub agent_session: Option<AgentId>,
+    /// The Claude command the daemon runs `claude` with. `None` when unset, and from a daemon
+    /// that does not say.
+    pub claude_command: Option<String>,
     /// The daemon's id. The owner of a terminal on another machine names its daemon by it.
     pub daemon_id: DaemonId,
 }
@@ -213,6 +216,7 @@ where
             replayed_through,
             agent_tools,
             agent_session,
+            claude_command,
             daemon_id,
         }) => {
             if protocol_version == PROTOCOL_VERSION {
@@ -223,6 +227,7 @@ where
                     replayed_through,
                     agent_tools,
                     agent_session,
+                    claude_command,
                     daemon_id,
                 })
             } else {
@@ -461,6 +466,7 @@ mod tests {
                 replayed_through: None,
                 agent_tools: false,
                 agent_session: None,
+                claude_command: None,
                 daemon_id: test_daemon::daemon_id(),
             }
         );
@@ -481,6 +487,7 @@ mod tests {
                 replayed_through: Some(Seq::new(8)),
                 agent_tools: false,
                 agent_session: None,
+                claude_command: None,
                 daemon_id: test_daemon::daemon_id(),
             })
             .await;
@@ -546,6 +553,7 @@ mod tests {
                 replayed_through: None,
                 agent_tools: false,
                 agent_session: None,
+                claude_command: None,
                 daemon_id: test_daemon::daemon_id(),
             })
             .await;

@@ -11,7 +11,7 @@ use claude_protocol::McpScope;
 use cockpit_protocol::{ErrorBody, ErrorCode};
 
 use crate::accounts::ClaudeEnv;
-use crate::process::program;
+use crate::process::program::{self, ClaudeLauncher};
 
 const MCP_SUBCOMMAND: &str = "mcp";
 const REMOVE_SUBCOMMAND: &str = "remove";
@@ -24,19 +24,21 @@ const OUTPUT_TAIL_BYTES: usize = 2 * 1024;
 
 /// `env` is the agent's account's, whose config holds the user scope.
 pub(crate) async fn remove(
-    program: &Path,
+    launcher: &ClaudeLauncher,
     folder: &Path,
     env: &ClaudeEnv,
     server: &str,
     scope: McpScope,
 ) -> Result<(), ErrorBody> {
+    let program = program::resolve(launcher);
     let cannot_run = |error: io::Error| {
         ErrorBody::new(
             ErrorCode::ClaudeFailed,
-            format!("cannot run {}: {error}", program.display()),
+            format!("cannot run {}: {error}", program.path.display()),
         )
     };
-    let mut command = program::command(program, &remove_args(server, scope)).map_err(cannot_run)?;
+    let mut command =
+        program::resolved_command(&program, &remove_args(server, scope)).map_err(cannot_run)?;
     command
         .current_dir(folder)
         .stdin(Stdio::null())
@@ -111,7 +113,8 @@ mod tests {
         );
 
         let env = ClaudeEnv::for_tests();
-        let result = remove(&program, temp.path(), &env, "notes", McpScope::Local).await;
+        let launcher = ClaudeLauncher::Program(program);
+        let result = remove(&launcher, temp.path(), &env, "notes", McpScope::Local).await;
 
         let error = result.unwrap_err();
         assert_eq!(error.code, ErrorCode::ClaudeFailed);

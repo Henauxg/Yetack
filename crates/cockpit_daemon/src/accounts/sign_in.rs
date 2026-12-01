@@ -8,10 +8,15 @@ use crate::process::program::TerminalName;
 
 /// Where Claude Code keeps a login in its folder, outside the macOS Keychain.
 const CREDENTIALS_FILE: &str = ".credentials.json";
+/// The quote a PowerShell word is written in.
+const SINGLE_QUOTE: char = '\'';
 /// The characters PowerShell reads as a single quote: the ASCII one and four typographic ones.
-const POWERSHELL_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
+const POWERSHELL_QUOTES: [char; 5] = [SINGLE_QUOTE, '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
 /// Claude Code's command that signs in and exits, after `claude`.
 const AUTH_LOGIN: &str = "auth login";
+/// The characters besides ASCII letters and digits that a word of the Claude command may hold
+/// unquoted in a sign-in command: neither shell gives them a meaning inside a word.
+const PLAIN_PUNCTUATION: [char; 5] = ['-', '_', '.', '/', ':'];
 
 /// The shell a sign-in command is written for: the daemon's machine's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +53,20 @@ impl SignInShell {
                     Self::PowerShell => format!("& {quoted}"),
                 }
             }
+            TerminalName::Words(words) => {
+                let words: Vec<String> = words.iter().map(|word| self.word(word)).collect();
+                let line = words.join(" ");
+                match self {
+                    Self::PowerShell
+                        if words
+                            .first()
+                            .is_some_and(|first| first.starts_with(SINGLE_QUOTE)) =>
+                    {
+                        format!("& {line}")
+                    }
+                    Self::Posix | Self::PowerShell => line,
+                }
+            }
         };
         let login = format!("{program} {AUTH_LOGIN}");
         let Some(folder) = folder else {
@@ -62,20 +81,36 @@ impl SignInShell {
         }
     }
 
+    /// `text` as one word: as it is when the shell passes it unchanged, else quoted.
+    fn word(self, text: &str) -> String {
+        let plain = |character: char| {
+            character.is_ascii_alphanumeric()
+                || PLAIN_PUNCTUATION.contains(&character)
+                || (matches!(self, Self::PowerShell) && character == '\\')
+        };
+        // PowerShell splits `-Dkey.name` at its dot into two arguments.
+        let parameter = matches!(self, Self::PowerShell) && text.starts_with('-');
+        if !text.is_empty() && !parameter && text.chars().all(plain) {
+            text.to_owned()
+        } else {
+            self.quoted(text)
+        }
+    }
+
     /// `text` in single quotes, which keep the shell from reading anything in it.
     fn quoted(self, text: &str) -> String {
         match self {
             Self::Posix => format!("'{}'", text.replace('\'', r"'\''")),
             Self::PowerShell => {
                 let mut quoted = String::with_capacity(text.len() + 2);
-                quoted.push('\'');
+                quoted.push(SINGLE_QUOTE);
                 for character in text.chars() {
                     if POWERSHELL_QUOTES.contains(&character) {
                         quoted.push(character);
                     }
                     quoted.push(character);
                 }
-                quoted.push('\'');
+                quoted.push(SINGLE_QUOTE);
                 quoted
             }
         }
@@ -311,5 +346,51 @@ mod tests {
             SignInShell::Posix.command(Some(&account.folder), &PLAIN)
         );
         assert_eq!(after.account, account);
+    }
+
+    fn words(words: &[&str]) -> TerminalName {
+        TerminalName::Words(words.iter().map(|word| (*word).to_owned()).collect())
+    }
+
+    #[test]
+    fn a_claude_command_signs_in_with_its_words_quoted_only_where_needed() {
+        let direnv = words(&["direnv", "exec", ".", "claude"]);
+        let tricky = words(&["/opt/my tools/wrap", "--env=A B", "it's", "claude"]);
+
+        let posix = SignInShell::Posix.command(Some(Path::new("/home/sam/.claude-work")), &direnv);
+        let posix_tricky = SignInShell::Posix.command(None, &tricky);
+        let powershell = SignInShell::PowerShell.command(None, &direnv);
+        let powershell_tricky = SignInShell::PowerShell.command(None, &tricky);
+
+        assert_eq!(
+            posix,
+            "CLAUDE_CONFIG_DIR='/home/sam/.claude-work' direnv exec . claude auth login"
+        );
+        assert_eq!(
+            posix_tricky,
+            r"'/opt/my tools/wrap' '--env=A B' 'it'\''s' claude auth login"
+        );
+        assert_eq!(powershell, "direnv exec . claude auth login");
+        assert_eq!(
+            powershell_tricky,
+            "& '/opt/my tools/wrap' '--env=A B' 'it''s' claude auth login"
+        );
+    }
+
+    #[test]
+    fn powershell_gets_a_word_that_starts_with_a_dash_quoted() {
+        let wrap = words(&["wrap", "-Dconfig.file", "-p:a.b", "--verbose", "claude"]);
+
+        let posix = SignInShell::Posix.command(None, &wrap);
+        let powershell = SignInShell::PowerShell.command(None, &wrap);
+
+        assert_eq!(
+            posix,
+            "wrap -Dconfig.file -p:a.b --verbose claude auth login"
+        );
+        assert_eq!(
+            powershell,
+            "wrap '-Dconfig.file' '-p:a.b' '--verbose' claude auth login"
+        );
     }
 }

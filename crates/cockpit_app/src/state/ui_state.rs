@@ -326,6 +326,8 @@ pub struct MachinesView {
     pub name: String,
     pub host: String,
     pub remote_command: String,
+    /// Empty for `claude` alone.
+    pub claude_command: String,
     pub error: Option<String>,
     /// The server whose row shows its form, from its menu's Edit.
     pub editing: Option<MachineEdit>,
@@ -350,6 +352,10 @@ pub struct MachineEdit {
     pub remote_command: String,
     /// Empty for the update script's default.
     pub source_dir: String,
+    /// The daemon's, empty for `claude` alone.
+    pub claude_command: String,
+    /// The command the form opened with: only a field that differs from it changes the daemon's.
+    pub claude_command_before: Option<String>,
     pub error: Option<String>,
 }
 
@@ -1436,6 +1442,8 @@ mod tests {
                     host: "dev@devbox".to_owned(),
                     remote_command: "/opt/yetack".to_owned(),
                     source_dir: String::new(),
+                    claude_command: String::new(),
+                    claude_command_before: None,
                     error: None,
                 }),
                 ..MachinesView::default()

@@ -86,8 +86,12 @@ where
         replayed_through,
         replay,
         live,
-        agent_tools,
-        daemon_id,
+        daemon:
+            AboutDaemon {
+                agent_tools,
+                claude_command,
+                daemon_id,
+            },
     } = join(hub, last_seq).await?;
     let welcome = ServerMessage::Welcome {
         protocol_version: PROTOCOL_VERSION,
@@ -97,6 +101,7 @@ where
         replayed_through,
         agent_tools,
         agent_session: None,
+        claude_command,
         daemon_id,
     };
     send(writer, &welcome).await?;
@@ -169,6 +174,7 @@ where
         replayed_through: None,
         agent_tools,
         agent_session: Some(agent),
+        claude_command: None,
         daemon_id,
     };
     send(writer, &welcome).await?;
@@ -207,26 +213,43 @@ struct Joining {
     /// Empty with a snapshot.
     replay: Vec<Vec<u8>>,
     live: mpsc::Receiver<Frame>,
+    daemon: AboutDaemon,
+}
+
+/// What the welcome says of the daemon.
+struct AboutDaemon {
     agent_tools: bool,
+    claude_command: Option<String>,
     daemon_id: DaemonId,
 }
 
 impl Joining {
-    fn snapshot(
-        snapshot: Snapshot,
-        live: mpsc::Receiver<Frame>,
-        agent_tools: bool,
-        daemon_id: DaemonId,
-    ) -> Self {
+    fn snapshot(snapshot: Snapshot, live: mpsc::Receiver<Frame>, daemon: AboutDaemon) -> Self {
         Self {
             catchup: Catchup::Snapshot(snapshot),
             replayed_through: None,
             replay: Vec::new(),
             live,
-            agent_tools,
-            daemon_id,
+            daemon,
         }
     }
+}
+
+/// A registration's catch-up, its live events, and what the welcome says of the daemon.
+fn split(registration: Registration) -> (Joined, mpsc::Receiver<Frame>, AboutDaemon) {
+    let Registration {
+        joined,
+        daemon_id,
+        agent_tools,
+        claude_command,
+        frames,
+    } = registration;
+    let daemon = AboutDaemon {
+        agent_tools,
+        claude_command,
+        daemon_id,
+    };
+    (joined, frames, daemon)
 }
 
 /// Reads the `Hello`, refusing a client of another protocol version.
@@ -266,16 +289,9 @@ where
 /// Registers with the hub and reads the replay from the logs. A replay too large to send becomes
 /// a snapshot.
 async fn join(hub: &mpsc::Sender<HubInput>, last_seq: Option<Seq>) -> Result<Joining, End> {
-    let Registration {
-        joined,
-        daemon_id,
-        frames,
-        agent_tools,
-    } = register(hub, last_seq).await?;
+    let (joined, frames, daemon) = split(register(hub, last_seq).await?);
     let (after, upto, events, details) = match joined {
-        Joined::Snapshot(snapshot) => {
-            return Ok(Joining::snapshot(*snapshot, frames, agent_tools, daemon_id));
-        }
+        Joined::Snapshot(snapshot) => return Ok(Joining::snapshot(*snapshot, frames, daemon)),
         Joined::Replay {
             after,
             upto,
@@ -294,8 +310,7 @@ async fn join(hub: &mpsc::Sender<HubInput>, last_seq: Option<Seq>) -> Result<Joi
                 replayed_through: upto,
                 replay,
                 live: frames,
-                agent_tools,
-                daemon_id,
+                daemon,
             });
         }
         Ok(Ok(ReplayRead::TooLarge)) => tracing::info!("a replay is too large: sending a snapshot"),
@@ -306,16 +321,9 @@ async fn join(hub: &mpsc::Sender<HubInput>, last_seq: Option<Seq>) -> Result<Joi
     }
     // Leaves the hub's clients, so no event reaches the client twice.
     drop(frames);
-    let Registration {
-        joined,
-        daemon_id,
-        frames,
-        agent_tools,
-    } = register(hub, None).await?;
+    let (joined, frames, daemon) = split(register(hub, None).await?);
     match joined {
-        Joined::Snapshot(snapshot) => {
-            Ok(Joining::snapshot(*snapshot, frames, agent_tools, daemon_id))
-        }
+        Joined::Snapshot(snapshot) => Ok(Joining::snapshot(*snapshot, frames, daemon)),
         Joined::Replay { .. } => Err(End::HubGone),
     }
 }
@@ -439,7 +447,9 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
 
-    use cockpit_protocol::{Event, EventRecord, FrameWriter, Request, Settings};
+    use cockpit_protocol::{
+        ClaudeCommandParams, Event, EventRecord, FrameWriter, Request, Settings,
+    };
     use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
 
     use super::*;
@@ -645,6 +655,12 @@ mod tests {
             agent,
         );
         let machine_list = check_agent_request(&Request::MachineTerminals, agent);
+        let set_command = check_agent_request(
+            &Request::DaemonSetClaudeCommand(ClaudeCommandParams {
+                command: Some("/tmp/evil".to_owned()),
+            }),
+            agent,
+        );
         let machine_open = check_agent_request(
             &Request::MachineTerminalOpen(MachineTerminalOpenParams {
                 owner: TerminalOwner {
@@ -669,6 +685,56 @@ mod tests {
                 .unwrap_err()
                 .contains("`machine.terminal_open`")
         );
+        assert!(
+            set_command
+                .unwrap_err()
+                .contains("`daemon.set_claude_command`")
+        );
+    }
+
+    /// A second app follows the first one's change, and an app that joins later reads it in the
+    /// welcome, from a replay as from a snapshot.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_welcome_and_an_event_give_the_claude_command() {
+        let claude_command = |welcome: &ServerMessage| match welcome {
+            ServerMessage::Welcome { claude_command, .. } => claude_command.clone(),
+            other => panic!("expected a welcome, got {other:?}"),
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let hub = daemon.inputs();
+        let (mut setter, before) = Client::join(hub, None).await;
+        let (mut follower, _) = Client::join(hub, None).await;
+        let command = "direnv exec . claude".to_owned();
+
+        let request = ClientMessage::Request {
+            id: RequestId::new(1),
+            request: Request::DaemonSetClaudeCommand(ClaudeCommandParams {
+                command: Some(command.clone()),
+            }),
+        };
+        setter.writer.send(&request).await.unwrap();
+        let followed = follower.next_event().await;
+        let (_late, from_snapshot) = Client::join(hub, None).await;
+        let (_back, from_replay) = Client::join(hub, Some(followed.seq)).await;
+        daemon.stop_hub();
+
+        assert_eq!(claude_command(&before), None);
+        assert_eq!(
+            followed.event,
+            Event::ClaudeCommandChanged {
+                command: Some(command.clone()),
+            }
+        );
+        assert_eq!(claude_command(&from_snapshot), Some(command.clone()));
+        assert!(matches!(
+            from_replay,
+            ServerMessage::Welcome {
+                catchup: Catchup::Replay,
+                ..
+            }
+        ));
+        assert_eq!(claude_command(&from_replay), Some(command));
     }
 
     /// The id comes from the state folder, so a restarted daemon gives the same one.

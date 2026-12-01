@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use cockpit_protocol::Settings;
+use cockpit_protocol::{ClaudeCommandLine, Settings};
 use serde::{Deserialize, Serialize};
 
 use crate::accounts::AccountList;
@@ -20,6 +20,10 @@ pub(crate) struct DaemonSettings {
     pub(crate) prompt_cache_ttl_minutes: u32,
     /// The Claude accounts agents run with.
     pub(crate) accounts: AccountList,
+    /// How the daemon runs `claude`, as `daemon.set_claude_command` set it. Outside `shared`, so
+    /// that `settings.set` from an app that predates it keeps it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) claude_command: Option<ClaudeCommandLine>,
 }
 
 const DEFAULT_PROMPT_CACHE_TTL_MINUTES: u32 = 60;
@@ -31,6 +35,7 @@ impl Default for DaemonSettings {
             shared: Settings::default(),
             prompt_cache_ttl_minutes: DEFAULT_PROMPT_CACHE_TTL_MINUTES,
             accounts: AccountList::default(),
+            claude_command: None,
         }
     }
 }
@@ -77,7 +82,8 @@ mod tests {
       }
     ],
     "next_account": 4
-  }
+  },
+  "claude_command": "direnv exec . claude"
 }
 "#;
 
@@ -100,7 +106,8 @@ mod tests {
       }
     ],
     "next_account": 4
-  }
+  },
+  "claude_command": "direnv exec . claude"
 }
 "#;
 
@@ -111,6 +118,7 @@ mod tests {
             },
             prompt_cache_ttl_minutes: 5,
             accounts: AccountList::sample(),
+            claude_command: ClaudeCommandLine::parse("direnv exec . claude").unwrap(),
         }
     }
 

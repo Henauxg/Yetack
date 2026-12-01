@@ -146,7 +146,8 @@ impl LoggedAgent {
             | Event::PlanUsageChanged(_)
             | Event::SettingsChanged(_)
             | Event::AccountPlanUsageChanged(_)
-            | Event::AccountsChanged { .. } => {}
+            | Event::AccountsChanged { .. }
+            | Event::ClaudeCommandChanged { .. } => {}
         }
     }
 }

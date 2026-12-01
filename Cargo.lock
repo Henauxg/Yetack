@@ -818,6 +818,7 @@ dependencies = [
  "base64 0.22.1",
  "serde",
  "serde_json",
+ "shell-words",
  "strum",
  "thiserror 2.0.21",
  "tokio",

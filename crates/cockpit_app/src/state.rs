@@ -11,6 +11,7 @@ pub mod blocks_view;
 pub mod chat_images;
 pub mod chat_reveal;
 pub mod claude_code_version;
+pub mod claude_command;
 pub mod daemon_probe;
 pub mod daemon_start;
 pub mod daemon_update;

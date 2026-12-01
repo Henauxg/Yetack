@@ -164,7 +164,7 @@ where
     M: Send + 'static,
     W: Fn(ProcessEvent<T>) -> M + Send + 'static,
 {
-    let program = program::resolve(&command.program);
+    let program = program::resolve(&command.launcher);
     let process = command
         .to_command(&program)
         .map_err(|source| ProcessError::Spawn {
@@ -201,7 +201,7 @@ where
     {
         use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
-        // Replaces the flags `program::command` set. `contain` resumes the process.
+        // Replaces the flags `program::resolved_command` set. `contain` resumes the process.
         command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     }
     let mut child = command.spawn().map_err(|source| ProcessError::Spawn {

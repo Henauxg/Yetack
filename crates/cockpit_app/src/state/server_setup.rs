@@ -8,9 +8,8 @@ use strum::{EnumString, IntoStaticStr, VariantArray};
 use super::app_state::AppState;
 use super::daemon_probe::{LinuxCpu, ServerInstall};
 use super::daemon_update::{OutputLine, OutputStream};
-use super::machines::{self, MachineChange};
+use super::machines::{self, MachineChange, NewServer};
 use super::update_plan::{CarriedDaemons, SendProgress};
-use crate::config::MachineConfig;
 
 /// What `say` in `contrib/install-daemon.sh` puts before each of its lines.
 const SAY_PREFIX: &str = "install-daemon: ";
@@ -40,7 +39,7 @@ const LOST_CONNECTION: &str = "The connection to the server was lost: the instal
 pub struct ServerSetup {
     /// The server as the form named it. Its `remote_command` is the daemon's path once the app
     /// found or installed it.
-    pub config: MachineConfig,
+    pub server: NewServer,
     pub stage: SetupStage,
 }
 
@@ -204,11 +203,11 @@ pub enum SetupRun {
     AddBootStart { host: String },
 }
 
-/// Starts the setup of `config`, a server the form named without a path.
-pub fn start(state: &mut AppState, config: MachineConfig) -> SetupRun {
-    let host = config.host.clone();
+/// Starts the setup of `server`, which the form named without a path.
+pub fn start(state: &mut AppState, server: NewServer) -> SetupRun {
+    let host = server.config.host.clone();
     state.machines.setup = Some(ServerSetup {
-        config,
+        server,
         stage: SetupStage::Looking,
     });
     SetupRun::Look { host }
@@ -238,11 +237,11 @@ pub fn looked(
         }
     };
     if let Some(daemon) = install.daemon {
-        let mut config = setup.config.clone();
-        config.remote_command = daemon.command;
+        let mut server = setup.server.clone();
+        server.config.remote_command = daemon.command;
         state.machines.setup = None;
         machines::close_add_form(state);
-        return Some(MachineChange::Add(config));
+        return Some(MachineChange::Add(server));
     }
     let offers = install.cpu().and_then(|cpu| carried.for_cpu(cpu)).is_some();
     setup.stage = if offers {
@@ -269,7 +268,7 @@ pub fn install(state: &mut AppState) -> Option<SetupRun> {
         sent: None,
     };
     Some(SetupRun::Install {
-        host: setup.config.host.clone(),
+        host: setup.server.config.host.clone(),
         cpu,
     })
 }
@@ -290,7 +289,8 @@ pub fn output(state: &mut AppState, host: &str, line: &str) {
         return;
     };
     if let Some(path) = line.strip_prefix(INSTALLED_LINE) {
-        path.trim().clone_into(&mut setup.config.remote_command);
+        path.trim()
+            .clone_into(&mut setup.server.config.remote_command);
     }
     let reached = if line.starts_with(CHECKING_LINE) {
         InstallStep::Check
@@ -318,7 +318,7 @@ pub fn installed(
     };
     if code == Some(0) && lines.iter().any(|line| line.starts_with(RUNS_LINE)) {
         setup.stage = SetupStage::Installed(InstallReport::read(lines.iter().map(String::as_str)));
-        return Some(MachineChange::Add(setup.config.clone()));
+        return Some(MachineChange::Add(setup.server.clone()));
     }
     let said: Vec<&str> = lines
         .iter()
@@ -357,7 +357,7 @@ pub fn check_again(state: &mut AppState) -> Option<SetupRun> {
     report.checking = true;
     report.failure = None;
     Some(SetupRun::Check {
-        host: setup.config.host.clone(),
+        host: setup.server.config.host.clone(),
     })
 }
 
@@ -374,7 +374,7 @@ pub fn add_boot_start(state: &mut AppState) -> Option<SetupRun> {
     report.checking = true;
     report.failure = None;
     Some(SetupRun::AddBootStart {
-        host: setup.config.host.clone(),
+        host: setup.server.config.host.clone(),
     })
 }
 
@@ -424,7 +424,7 @@ pub fn retry(state: &mut AppState) -> Option<SetupRun> {
     }
     setup.stage = SetupStage::Looking;
     Some(SetupRun::Look {
-        host: setup.config.host.clone(),
+        host: setup.server.config.host.clone(),
     })
 }
 
@@ -447,16 +447,24 @@ fn setup_of<'a>(state: &'a mut AppState, host: &str) -> Option<&'a mut ServerSet
         .machines
         .setup
         .as_mut()
-        .filter(|setup| setup.config.host == host)
+        .filter(|setup| setup.server.config.host == host)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::MachineConfig;
     use crate::state::daemon_probe::{DaemonOwner, InstalledDaemon};
     use crate::state::fixtures::state_with;
 
-    fn lab() -> MachineConfig {
+    fn lab() -> NewServer {
+        NewServer {
+            config: lab_config(),
+            claude_command: Some("direnv exec . claude".to_owned()),
+        }
+    }
+
+    fn lab_config() -> MachineConfig {
         MachineConfig {
             name: "lab".to_owned(),
             host: "lab".to_owned(),
@@ -680,8 +688,11 @@ mod tests {
 
         assert_eq!(
             change,
-            Some(MachineChange::Add(MachineConfig {
-                remote_command: "/home/someone/.local/bin/yetack".to_owned(),
+            Some(MachineChange::Add(NewServer {
+                config: MachineConfig {
+                    remote_command: "/home/someone/.local/bin/yetack".to_owned(),
+                    ..lab_config()
+                },
                 ..lab()
             }))
         );
@@ -719,10 +730,13 @@ mod tests {
         let mut state = state_with(Vec::new());
         start(&mut state, lab());
         close(&mut state);
-        let lab2 = MachineConfig {
-            name: "lab2".to_owned(),
-            host: "lab2".to_owned(),
-            ..lab()
+        let lab2 = NewServer {
+            config: MachineConfig {
+                name: "lab2".to_owned(),
+                host: "lab2".to_owned(),
+                ..lab_config()
+            },
+            claude_command: None,
         };
         start(&mut state, lab2);
 
@@ -810,8 +824,11 @@ mod tests {
 
         assert_eq!(
             change,
-            Some(MachineChange::Add(MachineConfig {
-                remote_command: "/home/someone/.local/share/yetack/bin/yetack".to_owned(),
+            Some(MachineChange::Add(NewServer {
+                config: MachineConfig {
+                    remote_command: "/home/someone/.local/share/yetack/bin/yetack".to_owned(),
+                    ..lab_config()
+                },
                 ..lab()
             }))
         );
@@ -858,7 +875,7 @@ mod tests {
         let mut state = state_with(Vec::new());
         start(&mut state, lab());
         state.machines.setup = Some(ServerSetup {
-            config: lab(),
+            server: lab(),
             stage: SetupStage::Installed(InstallReport::default()),
         });
 

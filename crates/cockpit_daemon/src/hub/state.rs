@@ -454,6 +454,7 @@ impl Hub {
             daemon_id: self.daemon_id.clone(),
             frames,
             agent_tools: self.agent_tools.is_some(),
+            claude_command: self.claude_command_text(),
         }
     }
 

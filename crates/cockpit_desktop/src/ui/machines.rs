@@ -19,7 +19,9 @@ use cockpit_app::state::server_setup::{
 };
 use cockpit_app::state::update_offer::ProgramBuild;
 use cockpit_app::state::update_plan::SendProgress;
-use cockpit_app::state::{AppState, Dialog, MachineEdit, MachineMenu, MachinesView, daemon_update};
+use cockpit_app::state::{
+    AppState, Dialog, MachineEdit, MachineMenu, MachinesView, claude_command, daemon_update,
+};
 use cockpit_protocol::PROGRAM;
 use dioxus::prelude::*;
 
@@ -42,6 +44,11 @@ const EDIT_HOST_ID: &str = "edit-server-host";
 const EDIT_NAME_ID: &str = "edit-server-name";
 const EDIT_PATH_ID: &str = "edit-server-path";
 const EDIT_SOURCE_ID: &str = "edit-server-source";
+const ADD_CLAUDE_ID: &str = "add-server-claude";
+const EDIT_CLAUDE_ID: &str = "edit-server-claude";
+
+/// What the Claude command field takes, in both server forms.
+const CLAUDE_HELP: &str = "How the daemon runs claude on this server, in the agent's folder: for example, direnv exec . claude, to load the folder's environment first.";
 
 /// What the SSH host field takes, in both server forms.
 const HOST_HELP: &str = "The server as you name it to ssh: a host from your SSH config, or user@host. The app connects with your SSH keys.";
@@ -506,6 +513,24 @@ fn AddServer(view: MachinesView) -> Element {
                     oninput: type_into(|view| &mut view.remote_command),
                 }
             }
+            div { class: "field-group",
+                div { class: "field-head",
+                    label { class: "field-label", r#for: ADD_CLAUDE_ID,
+                        "Claude command"
+                        span { class: "optional", "optional" }
+                    }
+                    FieldHelp { field: "the Claude command", text: CLAUDE_HELP }
+                }
+                input {
+                    id: ADD_CLAUDE_ID,
+                    class: "text-input mono",
+                    r#type: "text",
+                    spellcheck: false,
+                    placeholder: claude_command::PLACEHOLDER,
+                    value: "{view.claude_command}",
+                    oninput: type_into(|view| &mut view.claude_command),
+                }
+            }
             if let Some(error) = &view.error {
                 span { class: "form-error", role: "alert", "{error}" }
             }
@@ -581,8 +606,8 @@ fn mark_of(step: InstallStep, current: InstallStep, standing: CurrentStep) -> Ma
 #[component]
 fn SetupPanel(setup: ServerSetup) -> Element {
     let cockpit: Cockpit = use_context();
-    let name = setup.config.name.clone();
-    let host = setup.config.host.clone();
+    let name = setup.server.config.name.clone();
+    let host = setup.server.config.host.clone();
     let release = ProgramBuild::this_program().version.to_string();
     let close = move |_| cockpit.update(server_setup::close);
     let done = move |_| {
@@ -1043,6 +1068,24 @@ fn MachineEditView(name: String, agents: usize, edit: MachineEdit) -> Element {
                     placeholder: "The update script's default",
                     initial_value: "{edit.source_dir}",
                     oninput: type_into(|edit| &mut edit.source_dir),
+                }
+            }
+            div { class: "field-group",
+                div { class: "field-head",
+                    label { class: "field-label", r#for: EDIT_CLAUDE_ID,
+                        "Claude command "
+                        span { class: "field-optional", "(optional)" }
+                    }
+                    FieldHelp { field: "the Claude command", text: CLAUDE_HELP }
+                }
+                input {
+                    id: EDIT_CLAUDE_ID,
+                    class: "text-input mono",
+                    r#type: "text",
+                    spellcheck: false,
+                    placeholder: claude_command::PLACEHOLDER,
+                    initial_value: "{edit.claude_command}",
+                    oninput: type_into(|edit| &mut edit.claude_command),
                 }
             }
             if let Some(error) = &edit.error {

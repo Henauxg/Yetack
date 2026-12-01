@@ -8,7 +8,7 @@ use cockpit_protocol::ClaudeSessionId;
 use tokio::process::Command;
 
 use crate::accounts::ClaudeEnv;
-use crate::process::program::{self, ClaudeProgram};
+use crate::process::program::{self, ClaudeLauncher, ClaudeProgram};
 use crate::store::ResumeAs;
 
 const STREAM_JSON: &str = "stream-json";
@@ -50,7 +50,7 @@ pub(crate) enum InterruptedTurn {
 /// can read it there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClaudeCommand {
-    pub(crate) program: PathBuf,
+    pub(crate) launcher: ClaudeLauncher,
     pub(crate) folder: PathBuf,
     pub(crate) model: Option<String>,
     pub(crate) mode: Option<PermissionMode>,
@@ -93,7 +93,7 @@ impl ClaudeCommand {
 
     /// On Unix, `claude` leads a process group of its own, so that killing the group also ends
     /// its MCP servers and the commands it started.
-    /// `program` is the one `self.program` names, from [`program::resolve`].
+    /// `program` is the one `self.launcher` names, from [`program::resolve`].
     pub(crate) fn to_command(&self, program: &ClaudeProgram) -> io::Result<Command> {
         let mut command = program::resolved_command(program, &self.args())?;
         command
@@ -126,7 +126,7 @@ mod tests {
 
     fn command() -> ClaudeCommand {
         ClaudeCommand {
-            program: PathBuf::from("claude"),
+            launcher: ClaudeLauncher::Program(PathBuf::from("claude")),
             folder: PathBuf::from("/srv/work/shop"),
             model: None,
             mode: None,
@@ -215,7 +215,7 @@ mod tests {
                 ..command()
             };
             let command = claude
-                .to_command(&program::resolve(&claude.program))
+                .to_command(&program::resolve(&claude.launcher))
                 .unwrap();
             let envs: Vec<(&OsStr, Option<&OsStr>)> = command.as_std().get_envs().collect();
             envs.contains(&(

@@ -18,6 +18,7 @@ mod agent;
 mod agent_ids;
 mod base64_bytes;
 mod build_commit;
+mod claude_command;
 mod details;
 mod details_change;
 mod event;
@@ -50,6 +51,7 @@ pub use agent::{
 };
 pub use base64_bytes::{Base64, NotBase64};
 pub use build_commit::{RELEASE_VERSION, build_commit, version_text};
+pub use claude_command::{ClaudeCommandError, ClaudeCommandLine, MAX_CLAUDE_COMMAND_CHARS};
 pub use details::{
     AgentDetails, BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ChangedFile,
     CommandKind, ContextCategory, ContextUsage, McpScope, McpServer, McpServerStatus, McpTool,
@@ -78,12 +80,13 @@ pub use program::{NOT_SERVING_HINT, PROGRAM, SERVE_SUBCOMMAND};
 pub use repository::Repository;
 pub use request::{
     AccountAddParams, AccountChangeParams, AccountParams, AgentParams, Answer, AnswerParams,
-    COMMAND_PREFIX, DEFAULT_TITLE_MAX_CHARS, FindFilesParams, FoldersListParams, HistoryParams,
-    IgnoredSearch, ListDirParams, MAX_TITLE_CHARS, MarkParams, McpCallbackParams, McpRemoveParams,
-    McpServerParams, McpToggleAction, McpToggleParams, MemoryCopy, Method, MoveParams, PlaceParams,
-    Prompt, PromptDelivery, PromptParams, QueuedPromptParams, ReadFileParams, RenameParams,
-    Request, SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams, StartParams,
-    StopProcessParams, StopTaskParams, default_title,
+    COMMAND_PREFIX, ClaudeCommandParams, DEFAULT_TITLE_MAX_CHARS, FindFilesParams,
+    FoldersListParams, HistoryParams, IgnoredSearch, ListDirParams, MAX_TITLE_CHARS, MarkParams,
+    McpCallbackParams, McpRemoveParams, McpServerParams, McpToggleAction, McpToggleParams,
+    MemoryCopy, Method, MoveParams, PlaceParams, Prompt, PromptDelivery, PromptParams,
+    QueuedPromptParams, ReadFileParams, RenameParams, Request, SessionResumeParams,
+    SetEffortParams, SetModeParams, SetModelParams, StartParams, StopProcessParams, StopTaskParams,
+    default_title,
 };
 pub use response::{
     CommandChanges, Completeness, DirEntry, DirListing, EntryKind, EntryLink, ErrorBody, ErrorCode,

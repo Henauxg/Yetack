@@ -16,7 +16,10 @@ use super::server_setup::{self, InstallReport, SetupRun};
 use super::ui_state::{Dialog, MachineEdit, MachineMenu, MachinesView};
 
 use super::update_offer::ProgramBuild;
-use super::{daemon_start, file_tree, machine_terminals, saved_files, terminals, update_offer};
+use super::{
+    claude_command, daemon_start, file_tree, machine_terminals, saved_files, terminals,
+    update_offer,
+};
 use crate::config::{DaemonConfig, MachineConfig};
 use crate::daemon_label::{DaemonLabel, DaemonPlace};
 use crate::format;
@@ -286,7 +289,7 @@ impl RowNote {
 /// A change to the machines, which the connection task carries out and writes to the config.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MachineChange {
-    Add(MachineConfig),
+    Add(NewServer),
     /// The server reaches its daemon otherwise, or takes another name: its connection starts
     /// again.
     Edit(MachineId, MachineConfig),
@@ -295,6 +298,22 @@ pub enum MachineChange {
     Retry(MachineId),
     /// Writes the daemon this computer reaches from the next start, as Settings chose it.
     LocalDaemon(DaemonConfig),
+}
+
+/// A server "Add a server" names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewServer {
+    pub config: MachineConfig,
+    /// The Claude command its daemon gets once it answers. The daemon keeps it, not the config.
+    pub claude_command: Option<String>,
+}
+
+/// A server joined the app as `machine`: its daemon gets the form's Claude command from its
+/// first connection on.
+pub fn added(state: &mut AppState, machine: MachineId, server: &NewServer) {
+    if let Some(command) = &server.claude_command {
+        claude_command::send(state, machine, Some(command.clone()), 1);
+    }
 }
 
 pub fn open_machines(state: &mut AppState) {
@@ -368,18 +387,25 @@ pub fn add(state: &mut AppState) -> Option<Adding> {
         &view.remote_command,
         None,
         path,
-    );
+    )
+    .and_then(|config| {
+        let claude_command = claude_command::from_field(&view.claude_command)?;
+        Ok(NewServer {
+            config,
+            claude_command,
+        })
+    });
     let Some(Dialog::Machines(view)) = &mut state.ui.dialog else {
         return None;
     };
     match (checked, path) {
-        (Ok(machine), DaemonPath::Required) => {
+        (Ok(server), DaemonPath::Required) => {
             *view = MachinesView::default();
-            Some(Adding::Add(MachineChange::Add(machine)))
+            Some(Adding::Add(MachineChange::Add(server)))
         }
-        (Ok(machine), DaemonPath::MayLook) => {
+        (Ok(server), DaemonPath::MayLook) => {
             view.error = None;
-            Some(Adding::Setup(server_setup::start(state, machine)))
+            Some(Adding::Setup(server_setup::start(state, server)))
         }
         (Err(error), _) => {
             view.error = Some(error);
@@ -416,6 +442,7 @@ pub fn start_edit(state: &mut AppState, machine: MachineId) {
     else {
         return;
     };
+    let claude_command_before = claude_command::current(state, machine);
     with_view(state, |view| {
         view.menu = None;
         view.editing = Some(MachineEdit {
@@ -424,6 +451,8 @@ pub fn start_edit(state: &mut AppState, machine: MachineId) {
             host: config.host,
             remote_command: config.remote_command,
             source_dir: config.source_dir.unwrap_or_default(),
+            claude_command: claude_command_before.clone().unwrap_or_default(),
+            claude_command_before,
             error: None,
         });
     });
@@ -434,7 +463,8 @@ pub fn cancel_edit(state: &mut AppState) {
 }
 
 /// The server as its form now names it, checked as a new one is. A form that changes nothing
-/// closes without a change, so the server keeps its connection.
+/// closes without a change, so the server keeps its connection. A new Claude command goes to the
+/// daemon once it answers, after the reconnection when the config changed.
 pub fn save_edit(state: &mut AppState) -> Option<MachineChange> {
     let Some(Dialog::Machines(view)) = &state.ui.dialog else {
         return None;
@@ -464,6 +494,22 @@ pub fn save_edit(state: &mut AppState) -> Option<MachineChange> {
         .and_then(|known| known.server.as_ref());
     let change = checked
         .map(|config| (before != Some(&config)).then_some(MachineChange::Edit(machine, config)));
+    let command = claude_command::from_field(&edit.claude_command);
+    let (change, command) = match (change, command) {
+        (Ok(change), Ok(command)) => (Ok(change), command),
+        (Err(error), _) | (Ok(_), Err(error)) => (Err(error), None),
+    };
+    if change.is_ok() && command != edit.claude_command_before {
+        let connections = state
+            .machines
+            .get(machine)
+            .map_or(0, |known| known.connections);
+        let from_connection = match &change {
+            Ok(Some(_)) => connections.saturating_add(1),
+            Ok(None) | Err(_) => 0,
+        };
+        claude_command::send(state, machine, command, from_connection);
+    }
     let Some(Dialog::Machines(view)) = &mut state.ui.dialog else {
         return None;
     };
@@ -570,6 +616,7 @@ mod tests {
 
     use super::*;
     use crate::prefs::Dock;
+    use crate::state::claude_command::ClaudeCommandToSend;
     use crate::state::daemon_probe::DaemonProbe;
     use crate::state::daemon_update::UpdateLink;
     use crate::state::fixtures::{state_on, state_with, summary, the_machine_mut};
@@ -740,11 +787,14 @@ mod tests {
         assert_eq!(relative, None);
         assert_eq!(
             added,
-            Some(Adding::Add(MachineChange::Add(MachineConfig {
-                name: "dev@devbox".to_owned(),
-                host: "dev@devbox".to_owned(),
-                remote_command: "/opt/yetack".to_owned(),
-                source_dir: None,
+            Some(Adding::Add(MachineChange::Add(NewServer {
+                config: MachineConfig {
+                    name: "dev@devbox".to_owned(),
+                    host: "dev@devbox".to_owned(),
+                    remote_command: "/opt/yetack".to_owned(),
+                    source_dir: None,
+                },
+                claude_command: None,
             })))
         );
         assert_eq!(
@@ -772,7 +822,7 @@ mod tests {
                 .machines
                 .setup
                 .as_ref()
-                .map(|setup| &setup.config.name),
+                .map(|setup| &setup.server.config.name),
             Some(&"lab".to_owned())
         );
     }
@@ -833,6 +883,135 @@ mod tests {
             ))
         );
         assert!(matches!(&state.ui.dialog, Some(Dialog::Machines(view)) if view.editing.is_none()));
+    }
+
+    /// The changes of the Claude command waiting for `machine`'s daemon, which the app sends
+    /// once it answers.
+    fn to_send(state: &AppState, machine: u16) -> Option<ClaudeCommandToSend> {
+        let known = state.machines.get(MachineId::new(machine))?;
+        known.claude_command_to_send.clone()
+    }
+
+    #[test]
+    fn a_new_servers_claude_command_waits_for_its_first_connection() {
+        let mut state = state_with(Vec::new());
+        typed(&mut state, "", "devbox", "/opt/yetack");
+        with_view(&mut state, |view| {
+            view.claude_command = "direnv exec '. claude".to_owned();
+        });
+
+        let refused = add(&mut state);
+        let refusal = error(&state);
+        with_view(&mut state, |view| {
+            view.claude_command = " direnv exec . claude ".to_owned();
+        });
+        let added_server = add(&mut state);
+        let Some(Adding::Add(MachineChange::Add(new))) = &added_server else {
+            panic!("expected an added server, got {added_server:?}");
+        };
+        server(&mut state, 1, "devbox");
+        added(&mut state, MachineId::new(1), new);
+
+        assert_eq!(refused, None);
+        assert_eq!(
+            refusal.as_deref(),
+            Some("The Claude command has a quote that is not closed.")
+        );
+        assert_eq!(new.claude_command.as_deref(), Some("direnv exec . claude"));
+        assert_eq!(
+            to_send(&state, 1),
+            Some(ClaudeCommandToSend {
+                command: Some("direnv exec . claude".to_owned()),
+                from_connection: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn an_edit_shows_the_daemons_claude_command_and_sends_only_a_change() {
+        let mut state = state_with(Vec::new());
+        server(&mut state, 1, "devbox");
+        let machine = MachineId::new(1);
+        if let Some(known) = state.machines.get_mut(machine) {
+            known.claude_command = Some("direnv exec . claude".to_owned());
+            known.connections = 3;
+        }
+        open_machines(&mut state);
+
+        start_edit(&mut state, machine);
+        let shown = match &state.ui.dialog {
+            Some(Dialog::Machines(view)) => view
+                .editing
+                .as_ref()
+                .map(|edit| edit.claude_command.clone()),
+            _ => None,
+        };
+        let unchanged = save_edit(&mut state);
+        let nothing_sent = to_send(&state, 1);
+
+        start_edit(&mut state, machine);
+        edit(&mut state, |edit| edit.claude_command = "  ".to_owned());
+        let command_only = save_edit(&mut state);
+        let sent_now = to_send(&state, 1);
+
+        start_edit(&mut state, machine);
+        edit(&mut state, |edit| {
+            edit.host = "dev".to_owned();
+            edit.claude_command = "nix develop -c claude".to_owned();
+        });
+        let reconnects = save_edit(&mut state);
+        let sent_after = to_send(&state, 1);
+
+        start_edit(&mut state, machine);
+        edit(&mut state, |edit| {
+            edit.claude_command = "wrap 'claude".to_owned()
+        });
+        let refused = save_edit(&mut state);
+
+        assert_eq!(shown.as_deref(), Some("direnv exec . claude"));
+        assert_eq!((unchanged, nothing_sent), (None, None));
+        assert_eq!(command_only, None, "the connection stays");
+        assert_eq!(
+            sent_now,
+            Some(ClaudeCommandToSend {
+                command: None,
+                from_connection: 0,
+            })
+        );
+        assert!(matches!(reconnects, Some(MachineChange::Edit(..))));
+        assert_eq!(
+            sent_after,
+            Some(ClaudeCommandToSend {
+                command: Some("nix develop -c claude".to_owned()),
+                from_connection: 4,
+            }),
+            "the new address's connection takes it"
+        );
+        assert_eq!(refused, None);
+        assert_eq!(
+            edit_error(&state).as_deref(),
+            Some("The Claude command has a quote that is not closed.")
+        );
+    }
+
+    #[test]
+    fn an_edit_leaves_a_claude_command_the_daemon_gave_after_the_form_opened() {
+        let mut state = state_with(Vec::new());
+        server(&mut state, 1, "devbox");
+        let machine = MachineId::new(1);
+        open_machines(&mut state);
+        start_edit(&mut state, machine);
+        if let Some(known) = state.machines.get_mut(machine) {
+            known.claude_command = Some("direnv exec . claude".to_owned());
+        }
+        edit(&mut state, |edit| {
+            edit.source_dir = "/srv/yetack".to_owned()
+        });
+
+        let change = save_edit(&mut state);
+
+        assert!(matches!(change, Some(MachineChange::Edit(..))));
+        assert_eq!(to_send(&state, 1), None, "the field was not touched");
     }
 
     #[test]

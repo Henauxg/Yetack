@@ -217,6 +217,9 @@ impl Hub {
             }
             Request::McpRemove(params) => self.mcp_remove(params, reply),
             Request::SettingsSet(settings) => agents::respond(reply, self.set_settings(settings)),
+            Request::DaemonSetClaudeCommand(params) => {
+                agents::respond(reply, self.set_claude_command(params));
+            }
             Request::SessionsList => self.sessions_list(reply),
             Request::SessionsResume(params) => self.sessions_resume(params, reply),
             Request::FoldersList(params) => list_folders(params, reply),
@@ -441,9 +444,9 @@ impl Hub {
             );
             return agents::respond(reply, Err(error));
         };
-        let program = self.config.claude_program.clone();
+        let launcher = self.claude_launcher();
         tokio::spawn(async move {
-            let result = mcp_remove::remove(&program, &folder, &env, &params.server, scope).await;
+            let result = mcp_remove::remove(&launcher, &folder, &env, &params.server, scope).await;
             agents::respond(reply, result.map(|()| ResponseBody::Done));
         });
     }

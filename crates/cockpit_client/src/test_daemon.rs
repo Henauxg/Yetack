@@ -107,6 +107,7 @@ impl TestDaemon {
             replayed_through: None,
             agent_tools: false,
             agent_session: None,
+            claude_command: None,
             daemon_id: daemon_id(),
         })
         .await;

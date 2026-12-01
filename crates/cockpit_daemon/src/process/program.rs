@@ -1,12 +1,17 @@
 //! The command that runs `claude`.
 //!
+//! The daemon's Claude command, when set, names the program and the words that go before
+//! `claude`'s arguments: `direnv exec . claude` runs `direnv exec . claude <arguments>`. Without
+//! one, the program is `YETACK_CLAUDE`, else `claude`.
+//!
 //! On Windows, the default `claude` is the native installer's `claude.exe` when one is on `PATH`
 //! or in the installer's folder, and an npm install's `claude.cmd` otherwise. A `.cmd` runs
 //! through `cmd.exe`, which reads its command line by rules of its own. A program the daemon's
 //! configuration names is run as it is.
 //!
 //! The sign-in command names the program as a terminal on the daemon's machine can run it: plain
-//! `claude` when a terminal's own lookup finds the same program, else its path.
+//! `claude` when a terminal's own lookup finds the same program, else its path, or the Claude
+//! command's words.
 //!
 //! Every program the daemon starts on Windows starts without a console window: the desktop app
 //! that runs the daemon has no console to share, so Windows would open one for each.
@@ -17,6 +22,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use cockpit_protocol::ClaudeCommandLine;
 use tokio::process::Command;
 
 use crate::daemon_config::DEFAULT_CLAUDE_PROGRAM;
@@ -52,11 +58,22 @@ const INTERPRETER_OPTIONS: &str = "/d /v:off /s /c";
 #[cfg(any(windows, test))]
 const UNQUOTABLE: [char; 5] = ['"', '%', '\r', '\n', '\0'];
 
+/// What the daemon runs as `claude`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ClaudeLauncher {
+    /// `YETACK_CLAUDE`, else `claude`.
+    Program(PathBuf),
+    /// The daemon's Claude command.
+    Command(ClaudeCommandLine),
+}
+
 /// The program the daemon runs as `claude`, and how a terminal on its machine names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClaudeProgram {
     pub(crate) path: PathBuf,
     pub(crate) name: TerminalName,
+    /// The words that go before `claude`'s arguments, from the Claude command.
+    pub(crate) leading: Vec<OsString>,
 }
 
 /// How the daemon starts the program.
@@ -86,12 +103,26 @@ pub(crate) enum TerminalName {
     /// `claude`: the terminal's lookup on `PATH` finds the program the daemon runs.
     Plain,
     Path(PathBuf),
+    /// The Claude command's words, the program first.
+    Words(Vec<String>),
+}
+
+/// The program `launcher` names, and the words that go before `claude`'s arguments. Looks for
+/// files on Windows: it blocks.
+pub(crate) fn resolve(launcher: &ClaudeLauncher) -> ClaudeProgram {
+    match launcher {
+        ClaudeLauncher::Program(configured) => resolve_program(configured),
+        ClaudeLauncher::Command(command) => ClaudeProgram {
+            name: TerminalName::Words(command.words().to_vec()),
+            leading: command.leading_args().iter().map(OsString::from).collect(),
+            ..resolve_program(Path::new(command.program()))
+        },
+    }
 }
 
 /// The program `configured` names. A program other than the default one is named by its path.
-/// Looks for files on Windows: it blocks.
 #[cfg(unix)]
-pub(crate) fn resolve(configured: &Path) -> ClaudeProgram {
+fn resolve_program(configured: &Path) -> ClaudeProgram {
     // `Command` looks the default one up on `PATH`, as a shell does.
     let name = if configured == Path::new(DEFAULT_CLAUDE_PROGRAM) {
         TerminalName::Plain
@@ -101,6 +132,7 @@ pub(crate) fn resolve(configured: &Path) -> ClaudeProgram {
     ClaudeProgram {
         path: configured.to_owned(),
         name,
+        leading: Vec::new(),
     }
 }
 
@@ -108,11 +140,12 @@ pub(crate) fn resolve(configured: &Path) -> ClaudeProgram {
 /// installer's folder. A program other than the default one is named by its path. Looks for
 /// files: it blocks.
 #[cfg(windows)]
-pub(crate) fn resolve(configured: &Path) -> ClaudeProgram {
+fn resolve_program(configured: &Path) -> ClaudeProgram {
     if configured != Path::new(DEFAULT_CLAUDE_PROGRAM) {
         return ClaudeProgram {
             path: configured.to_owned(),
             name: TerminalName::Path(configured.to_owned()),
+            leading: Vec::new(),
         };
     }
     let path = std::env::var_os(PATH_ENV).unwrap_or_default();
@@ -139,6 +172,7 @@ fn resolve_default(
         return ClaudeProgram {
             path: PathBuf::from(DEFAULT_CLAUDE_PROGRAM),
             name: TerminalName::Plain,
+            leading: Vec::new(),
         };
     };
     let extensions = extensions
@@ -146,7 +180,11 @@ fn resolve_default(
         .unwrap_or(DEFAULT_PATHEXT);
     let extensions: Vec<&str> = extensions.split(';').collect();
     let name = terminal_name(&found, &folders, &extensions, &is_file);
-    ClaudeProgram { path: found, name }
+    ClaudeProgram {
+        path: found,
+        name,
+        leading: Vec::new(),
+    }
 }
 
 /// `Plain` when PowerShell's lookup of `claude` on `path` finds `found`: in each folder in turn,
@@ -183,23 +221,20 @@ fn terminal_name(
     }
 }
 
-/// Runs the program `configured` names with `args`. Looks for files on Windows: it blocks.
-pub(crate) fn command(configured: &Path, args: &[OsString]) -> io::Result<Command> {
-    resolved_command(&resolve(configured), args)
-}
-
-/// Runs `program` with `args`.
+/// Runs `program` with its leading words, then `args`.
 #[cfg(unix)]
 pub(crate) fn resolved_command(program: &ClaudeProgram, args: &[OsString]) -> io::Result<Command> {
     let mut command = Command::new(&program.path);
-    command.args(args);
+    command.args(&program.leading).args(args);
     Ok(command)
 }
 
-/// Runs `program` with `args`, through `cmd.exe` for a batch file, without a console window.
-/// Fails for an argument that `cmd.exe` cannot take safely.
+/// Runs `program` with its leading words, then `args`, through `cmd.exe` for a batch file,
+/// without a console window. Fails for an argument that `cmd.exe` cannot take safely.
 #[cfg(windows)]
 pub(crate) fn resolved_command(program: &ClaudeProgram, args: &[OsString]) -> io::Result<Command> {
+    let args: Vec<OsString> = program.leading.iter().chain(args).cloned().collect();
+    let args = args.as_slice();
     let mut command = match program.launch() {
         Launch::Interpreter => {
             let line = batch_command_line(&program.path, args)?;
@@ -319,6 +354,10 @@ pub(crate) fn system_folder() -> io::Result<PathBuf> {
 mod tests {
     use super::*;
 
+    fn command(launcher: &ClaudeLauncher, args: &[OsString]) -> io::Result<Command> {
+        resolved_command(&resolve(launcher), args)
+    }
+
     #[cfg(unix)]
     const BASE: &str = "/opt";
     #[cfg(windows)]
@@ -382,12 +421,94 @@ mod tests {
     fn the_default_claude_is_named_plainly_and_a_configured_one_by_its_path() {
         let configured = folder("bin").join("claude-dev");
 
-        let default = resolve(Path::new(DEFAULT_CLAUDE_PROGRAM));
-        let other = resolve(&configured);
+        let default = resolve(&ClaudeLauncher::Program(DEFAULT_CLAUDE_PROGRAM.into()));
+        let other = resolve(&ClaudeLauncher::Program(configured.clone()));
 
         assert_eq!(default.name, TerminalName::Plain);
         assert_eq!(other.path, configured);
         assert_eq!(other.name, TerminalName::Path(configured.clone()));
+        assert!(other.leading.is_empty());
+    }
+
+    fn launcher(text: &str) -> ClaudeLauncher {
+        ClaudeLauncher::Command(ClaudeCommandLine::parse(text).unwrap().unwrap())
+    }
+
+    /// The program and arguments `command` runs.
+    #[cfg(unix)]
+    fn run_line(command: &Command) -> (String, Vec<String>) {
+        let std = command.as_std();
+        let text = |word: &OsStr| word.to_string_lossy().into_owned();
+        (text(std.get_program()), std.get_args().map(text).collect())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claude_command_runs_its_program_with_its_words_before_claudes_arguments() {
+        let args = ["--output-format", "stream-json"].map(OsString::from);
+
+        let command = command(&launcher("direnv exec . claude"), &args).unwrap();
+
+        assert_eq!(
+            run_line(&command),
+            (
+                "direnv".to_owned(),
+                ["exec", ".", "claude", "--output-format", "stream-json"]
+                    .map(str::to_owned)
+                    .to_vec()
+            )
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claude_commands_quotes_keep_a_word_whole() {
+        let args = [OsString::from("--verbose")];
+
+        let command = command(
+            &launcher(r#""/opt/my tools/wrap" --env 'A B' claude"#),
+            &args,
+        )
+        .unwrap();
+
+        assert_eq!(
+            run_line(&command),
+            (
+                "/opt/my tools/wrap".to_owned(),
+                ["--env", "A B", "claude", "--verbose"]
+                    .map(str::to_owned)
+                    .to_vec()
+            )
+        );
+    }
+
+    #[test]
+    fn a_claude_command_is_named_by_its_words() {
+        let program = resolve(&launcher("direnv exec . claude"));
+
+        assert_eq!(
+            program.name,
+            TerminalName::Words(
+                ["direnv", "exec", ".", "claude"]
+                    .map(str::to_owned)
+                    .to_vec()
+            )
+        );
+        assert_eq!(program.leading, ["exec", ".", "claude"].map(OsString::from));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_claude_command_runs_with_no_shell_between() {
+        let args = ["a b", "$HOME", "--x"].map(OsString::from);
+
+        let output = command(&launcher(r#"/bin/sh -c 'printf "[%s]" "$@"' wrap"#), &args)
+            .unwrap()
+            .output()
+            .await
+            .unwrap();
+
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "[a b][$HOME][--x]");
     }
 
     #[test]
@@ -487,7 +608,11 @@ mod tests {
         std::fs::write(&script, "@echo off\r\necho [%1] [%2] [%3]\r\n").unwrap();
         let args = ["--model=opus[1m]", "a&b|c<d>e", r"C:\work\"].map(OsString::from);
 
-        let output = command(&script, &args).unwrap().output().await.unwrap();
+        let output = command(&ClaudeLauncher::Program(script.clone()), &args)
+            .unwrap()
+            .output()
+            .await
+            .unwrap();
 
         assert_eq!(
             String::from_utf8_lossy(&output.stdout).trim(),

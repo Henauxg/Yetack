@@ -190,6 +190,8 @@ pub(crate) struct Registration {
     pub(crate) daemon_id: DaemonId,
     /// Whether each agent's `claude` gets the daemon's MCP server, as the welcome says.
     pub(crate) agent_tools: bool,
+    /// The Claude command, as the welcome gives it.
+    pub(crate) claude_command: Option<String>,
     /// Live events, each after the last one the catch-up covers. The hub drops a client whose
     /// queue is full, which ends this channel.
     pub(crate) frames: mpsc::Receiver<Frame>,

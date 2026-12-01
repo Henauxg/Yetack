@@ -60,6 +60,8 @@ A server needs Linux on x86_64 or ARM, SSH access with a key, and Claude Code in
 3. The app finds `yetack` on the server, or offers to install it.
 4. The app then says what is left to do on the server, such as turning linger on so the agents keep running after you log out.
 
+When `claude` must run inside the project's environment, such as a Nix dev shell loaded by direnv, fill in **Claude command** in the same form: for example, `direnv exec . claude`. See [docs/servers.md](docs/servers.md#how-the-daemon-runs-claude-code).
+
 You can also list your servers in the app's config file: see [docs/servers.md](docs/servers.md#in-the-config-file).
 
 When a daemon is older than the app, its row in the sidebar offers **Update**. [docs/servers.md](docs/servers.md) has the details, and the steps without the app.

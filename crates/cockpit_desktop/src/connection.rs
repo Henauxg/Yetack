@@ -618,14 +618,15 @@ async fn route(
             ToDaemon::Send(outgoing) => outgoing.machine(),
             ToDaemon::Choose(_) => MachineId::THIS,
             ToDaemon::Machines(MachineChange::Retry(machine)) => *machine,
-            ToDaemon::Machines(MachineChange::Add(remote)) => {
+            ToDaemon::Machines(MachineChange::Add(server)) => {
                 let Some(machine) = servers.next_machine() else {
                     state.write().ui.report(
                         "No more servers can be added until the app starts again.".to_owned(),
                     );
                     continue;
                 };
-                servers.start(state, drafts, load, notify, machine, remote.clone());
+                servers.start(state, drafts, load, notify, machine, server.config.clone());
+                machines::added(&mut state.write(), machine, server);
                 servers.save(state, &config_file);
                 continue;
             }

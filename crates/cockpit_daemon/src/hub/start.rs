@@ -236,7 +236,7 @@ impl Hub {
             .account(record.account)
             .map_err(|_| account_gone(record.account))?;
         Ok(ClaudeCommand {
-            program: self.config.claude_program.clone(),
+            launcher: self.claude_launcher(),
             folder: record.folder.clone(),
             model: record.model.clone(),
             mode: record.mode.map(words::mode_to_claude),
@@ -601,6 +601,7 @@ fn account_gone(account: AccountId) -> ErrorBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::program::ClaudeLauncher;
 
     #[test]
     fn a_folder_must_exist_and_be_absolute() {
@@ -641,7 +642,7 @@ mod tests {
             "#!/bin/sh\n[ $# -gt 0 ] || exit 0\necho $$ > claude.pid\nexec sleep 600\n",
         );
         let command = ClaudeCommand {
-            program: claude,
+            launcher: ClaudeLauncher::Program(claude),
             folder: folder.clone(),
             model: None,
             mode: None,
