@@ -49,7 +49,7 @@ arm_daemon=/usr/lib/yetack/yetack-aarch64-linux
 # and each package sets the folder it installs the library in. speech-libs.sh copies the library
 # from the folder that cargo's app names.
 YETACK_LINUX_DAEMON=/usr/bin/yetack YETACK_LINUX_DAEMON_AARCH64=$arm_daemon YETACK_PACKAGE=deb \
-    cargo build -q --release --locked -p cockpit_desktop
+    cargo build -q --release --locked -p cockpit_desktop --features gpu
 
 # The .deb's app and libraries go in a package tree, with its DEBIAN folder: there dpkg-shlibdeps,
 # which gives the .deb its dependencies, finds the libraries the app's RUNPATH names, and knows
@@ -70,7 +70,7 @@ libxdo=/usr/lib/x86_64-linux-gnu/libxdo.so.3
 
 # The .rpm holds the .deb's files and libxdo, in /usr/lib/yetack.
 YETACK_LINUX_DAEMON=/usr/bin/yetack YETACK_LINUX_DAEMON_AARCH64=$arm_daemon YETACK_PACKAGE=rpm \
-    cargo build -q --release --locked -p cockpit_desktop
+    cargo build -q --release --locked -p cockpit_desktop --features gpu
 rm -rf dist/rpm
 mkdir -p dist/rpm/lib
 cp target/release/yetack-desktop dist/rpm/
@@ -84,7 +84,7 @@ cargo generate-rpm -p crates/cockpit_desktop -o /out/
 # The tarball's app finds the daemon beside itself, as the Windows zip's does. It finds libxdo and
 # the speech library in lib/ beside it in the tarball, and in lib/yetack/ once install.sh has
 # copied them.
-YETACK_PACKAGE=tarball cargo build -q --release --locked -p cockpit_desktop
+YETACK_PACKAGE=tarball cargo build -q --release --locked -p cockpit_desktop --features gpu
 folder=yetack-desktop-$version-x86_64-linux
 rm -rf "dist/$folder"
 mkdir -p "dist/$folder/lib"

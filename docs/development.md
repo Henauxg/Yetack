@@ -21,6 +21,7 @@ The coding standard's settings apply on their own: the workspace lints and `.car
 Without Nix, install the packages that [install-from-source.md](./install-from-source.md) lists, then `cargo run --release -p cockpit_desktop`.
 
 Dictation's crate, `cockpit_voice`, builds transcribe.cpp from C++ with cmake, which adds a minute or two to a first build. `cargo build -p cockpit_desktop --no-default-features` builds the app without it.
+`--features gpu` adds ggml's Vulkan module, as in releases, and needs the Vulkan headers, SPIRV-Headers and glslc (`glslc libvulkan-dev spirv-headers` on Ubuntu 24.04 and newer, the Vulkan SDK on Windows). Its first build takes several minutes more, for the shaders. `VOICE_TEST_PROCESSOR=gpu` has the test below load the model on a dedicated GPU.
 `cargo run --release -p cockpit_voice --example dictate -- <models folder>` dictates in a terminal. An ignored test runs the real models on a recording: `VOICE_TEST_MODELS=<models folder> VOICE_TEST_WAV=<16 kHz mono 16-bit WAV> cargo test --release -p cockpit_voice -- --ignored --nocapture`. The app keeps the models in `voice-models` in its state folder.
 
 transcribe.cpp builds as shared libraries: its own, ggml's two, and a CPU module for each level of x86_64 instructions, which the library loads from its own folder. Each build finds them in one place:

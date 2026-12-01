@@ -10,6 +10,7 @@ use crate::level_control::LevelControl;
 use crate::live_text::LiveText;
 use crate::microphone::{self, Block, Level, Microphone};
 use crate::models::Models;
+use crate::processor::{Processor, Runs};
 use crate::resampler::Resampler;
 use crate::utterance::Utterance;
 use crate::voice_error::VoiceError;
@@ -34,6 +35,7 @@ pub struct RecordingOptions {
     /// default.
     pub microphone: Option<String>,
     pub model: SpeechModel,
+    pub processor: Processor,
 }
 
 /// When the microphone chosen for a recording went missing.
@@ -54,6 +56,8 @@ pub enum Event {
     /// The microphone's level: the RMS of the last few dozen milliseconds, from 0 to 1.
     Level(f32),
     Live(LiveText),
+    /// Where the speech model runs. It comes once in a recording, once the models have loaded.
+    Runs(Runs),
     /// The microphone chosen is missing, so the recording uses the system default, `using`. It
     /// comes once in a recording.
     Fallback {
@@ -183,9 +187,15 @@ fn work(folder: &Path, commands: &Receiver<Command>) {
             refresh: options.refresh,
             microphone: options.microphone.as_deref(),
             model: options.model,
+            processor: options.processor,
             events: &events,
         };
         if let Err(error) = record(folder, &mut models, &recording, commands) {
+            // A model that failed, as on a GPU that stopped answering, loads again at the next
+            // recording.
+            if matches!(error, VoiceError::Model(_)) {
+                models = None;
+            }
             events(Event::Failed(error));
         }
     }
@@ -197,6 +207,7 @@ struct Recording<'a> {
     /// The microphone chosen, by name.
     microphone: Option<&'a str>,
     model: SpeechModel,
+    processor: Processor,
     events: &'a Events,
 }
 
@@ -273,11 +284,11 @@ fn record(
     };
     let mut input = Input::open(recording.microphone, &level)?;
     let mut told = input.tell_fallback(recording, Missing::AtStart);
-    // Another model than the one loaded takes its place.
-    if models
-        .as_ref()
-        .is_some_and(|loaded| loaded.model != recording.model)
-    {
+    // Another model than the one loaded takes its place, and so does the same model on another
+    // processor.
+    if models.as_ref().is_some_and(|loaded| {
+        loaded.model != recording.model || loaded.processor != recording.processor
+    }) {
         *models = None;
     }
     let models = match models {
@@ -287,10 +298,12 @@ fn record(
             unloaded.insert(Models::load(
                 folder,
                 recording.model,
+                recording.processor,
                 threads.min(MAX_THREADS),
             )?)
         }
     };
+    events(Event::Runs(models.runs.clone()));
     let mut control = LevelControl::new();
     let mut utterance = Utterance::new(&mut models.speech, &mut models.detector, recording.refresh);
     let mut reopens = 0;

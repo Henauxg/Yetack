@@ -19,5 +19,11 @@ tracing.workspace = true
 # and the library loads the best module this CPU runs.
 transcribe-cpp = { version = "0.5.2", default-features = false, features = ["dynamic-backends"] }
 
+[features]
+# The GPU through Vulkan: ggml's Vulkan module, beside its CPU modules. The library loads it only
+# where a Vulkan driver is, so the app still starts and dictates on the CPU without one. Building it
+# needs the Vulkan headers, SPIRV-Headers and glslc, which releases have (docs/releasing.md).
+gpu = ["transcribe-cpp/vulkan"]
+
 [lints]
 workspace = true

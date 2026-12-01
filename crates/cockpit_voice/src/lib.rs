@@ -17,6 +17,7 @@ mod live_text;
 mod microphone;
 mod models;
 mod pauses;
+mod processor;
 mod resampler;
 mod utterance;
 mod voice;
@@ -26,6 +27,7 @@ pub use catalog::{ModelFile, SILERO, SpeechModel};
 pub use library::check_library;
 pub use live_text::LiveText;
 pub use microphone::{Microphones, microphones};
+pub use processor::{NoGpu, Processor, Runs, gpu_built};
 pub use voice::{Event, LiveRefresh, Missing, RecordingOptions, Voice, supported};
 pub use voice_error::VoiceError;
 

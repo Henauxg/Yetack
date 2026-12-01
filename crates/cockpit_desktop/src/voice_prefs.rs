@@ -14,6 +14,7 @@ pub struct VoicePrefs {
     pub live: LiveTextRefresh,
     /// The language picks the speech model.
     pub language: DictationLanguage,
+    pub processor: SpeechProcessor,
     /// The microphone, by the name the system gives it. `None` records from the system default.
     #[serde(
         skip_serializing_if = "Option::is_none",
@@ -29,6 +30,7 @@ impl Default for VoicePrefs {
             after: AfterDictation::default(),
             live: LiveTextRefresh::default(),
             language: DictationLanguage::default(),
+            processor: SpeechProcessor::default(),
             microphone: None,
         }
     }
@@ -103,6 +105,32 @@ impl<'de> Deserialize<'de> for DictationLanguage {
     }
 }
 
+/// What the speech model runs on.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumString, IntoStaticStr, VariantArray,
+)]
+#[strum(serialize_all = "snake_case")]
+pub enum SpeechProcessor {
+    /// A dedicated GPU when this computer has one, and the CPU otherwise.
+    #[default]
+    Gpu,
+    Cpu,
+}
+
+impl Serialize for SpeechProcessor {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.into())
+    }
+}
+
+/// A word this version does not know, from another version of the app, reads as the default.
+impl<'de> Deserialize<'de> for SpeechProcessor {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let word = String::deserialize(deserializer)?;
+        Ok(word.parse().unwrap_or_default())
+    }
+}
+
 /// How often the text under the user's voice comes up to date while they talk.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumString, IntoStaticStr, VariantArray,
@@ -150,17 +178,23 @@ mod tests {
             .iter()
             .map(|&language| language.into())
             .collect();
+        let processors: Vec<&str> = SpeechProcessor::VARIANTS
+            .iter()
+            .map(|&processor| processor.into())
+            .collect();
         let unknown: DesktopPrefs = serde_json::from_str(
-            r#"{"voice": {"after": "copy", "live": "always", "language": "klingon"}}"#,
+            r#"{"voice": {"after": "copy", "live": "always", "language": "klingon", "processor": "npu"}}"#,
         )
         .unwrap();
 
         assert_eq!(afters, ["insert", "insert_and_send"]);
         assert_eq!(lives, ["auto", "every_second", "off"]);
         assert_eq!(languages, ["english", "multilingual"]);
+        assert_eq!(processors, ["gpu", "cpu"]);
         assert_eq!(unknown.voice.after, AfterDictation::Insert);
         assert_eq!(unknown.voice.live, LiveTextRefresh::Auto);
         assert_eq!(unknown.voice.language, DictationLanguage::English);
+        assert_eq!(unknown.voice.processor, SpeechProcessor::Gpu);
     }
 
     #[test]

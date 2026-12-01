@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use cockpit_app::state::{AppState, Drafts, actions};
 use cockpit_protocol::{AgentId, ItemId, PromptDelivery};
 use cockpit_voice::{
-    Event, LiveRefresh, Microphones, Missing, RecordingOptions, SpeechModel, Voice, VoiceError,
+    Event, LiveRefresh, Microphones, Missing, Processor, RecordingOptions, SpeechModel, Voice,
+    VoiceError,
 };
 use dioxus::prelude::*;
 use tokio::sync::mpsc::{self, UnboundedReceiver as Receiver};
@@ -19,7 +20,7 @@ use crate::connection::Cockpit;
 use crate::ui::{COMMENT_FIELD_ID, answer_field_id};
 use crate::voice_desk::VoiceCommand;
 use crate::voice_models::{self, DownloadNews};
-use crate::voice_prefs::{DictationLanguage, LiveTextRefresh};
+use crate::voice_prefs::{DictationLanguage, LiveTextRefresh, SpeechProcessor};
 use crate::voice_state::{
     self, Destination, Dictation, DownloadFrom, Field, Finished, Landing, LiveWords, MicMissing,
     MicrophoneList, ModelStatus, Unavailable, VoiceCard, VoiceState, WorkerOrder,
@@ -265,6 +266,10 @@ impl Desk {
                         refresh,
                         microphone: desktop.prefs.voice.microphone.clone(),
                         model: voice_models::speech_model(desktop.prefs.voice.language),
+                        processor: match desktop.prefs.voice.processor {
+                            SpeechProcessor::Gpu => Processor::Gpu,
+                            SpeechProcessor::Cpu => Processor::Cpu,
+                        },
                     }
                 };
                 let started = voice.start(options, move |event| {
@@ -286,6 +291,7 @@ impl Desk {
     fn event(&mut self, event: Event) {
         match event {
             Event::Level(level) => self.level.set(level),
+            Event::Runs(runs) => tracing::info!("dictation: the speech model runs {runs}"),
             Event::Live(text) => {
                 self.state.write().live = LiveWords {
                     said: text.said,
