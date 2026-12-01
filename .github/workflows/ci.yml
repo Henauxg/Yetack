@@ -42,10 +42,13 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # The app without dictation, which builds without its C++.
       - run: cargo clippy -p cockpit_desktop --no-default-features --all-targets -- -D warnings
-      # The SSH client in the process, which no build turns on yet.
+      # The SSH client in the process, which only the mobile app's build turns on.
       - run: cargo clippy -p cockpit_client --features russh --all-targets -- -D warnings
+      # The mobile app, which no other build includes.
+      - run: cargo clippy -p cockpit_mobile --features app --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo test -p cockpit_client --features russh
+      - run: cargo test -p cockpit_mobile --features app
       - name: Install sshd if the runner lacks it
         run: |
           if [ ! -x /usr/sbin/sshd ]; then
@@ -61,6 +64,7 @@ jobs:
         run: |
           cargo build -p yetack
           YETACK_BINARY="$PWD/target/debug/yetack" cargo test -p cockpit_client --features russh --test russh_sshd -- --ignored
+          cargo test -p cockpit_mobile --features app -- --ignored
       # The tarball's layout, with the release's script and no run path into target/. ldd exits 0
       # when a library is missing, so its output is searched.
       - name: Check that the app finds its speech library in lib/ beside it
@@ -84,7 +88,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --workspace --all-targets
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The mobile app, in its window.
+      - run: cargo clippy -p cockpit_mobile --features app --all-targets -- -D warnings
       - run: cargo test --workspace
+      - run: cargo test -p cockpit_mobile --features app
       # Builds the app, and copies the speech library's DLLs into target/release/speech.
       - run: ./contrib/transcribe/speech-dlls.ps1 release
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

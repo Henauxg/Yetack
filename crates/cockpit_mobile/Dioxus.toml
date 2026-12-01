@@ -1,0 +1,18 @@
+# What dx needs to build the APK. contrib/android/build-apk.sh runs it, then adds android/res, which
+# dx cannot take.
+
+[application]
+name = "yetack-mobile"
+android_manifest = "android/AndroidManifest.xml"
+android_main_activity = "android/MainActivity.kt"
+# Android 9, the first with StrongBox.
+android_min_sdk_version = 28
+
+[bundle]
+identifier = "io.github.henauxg.yetack"
+publisher = "Yetack"
+
+[android]
+min_sdk = 28
+target_sdk = 34
+compile_sdk = 34

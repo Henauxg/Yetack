@@ -63,16 +63,18 @@ check: test clippy shellcheck
 test:
     cargo test -q --workspace
     cargo test -q -p cockpit_client --features russh
+    cargo test -q -p cockpit_mobile --features app
 
 # Runs clippy as CI does.
 clippy:
     cargo clippy -q --workspace --all-targets -- -D warnings
     cargo clippy -q -p cockpit_client --features russh --all-targets -- -D warnings
+    cargo clippy -q -p cockpit_mobile --features app --all-targets -- -D warnings
 
 # Checks the shell scripts in contrib/.
 [unix]
 shellcheck:
-    shellcheck -s sh contrib/update-daemon.sh contrib/install-daemon.sh contrib/release/build.sh contrib/release/install.sh contrib/release/speech-libs.sh contrib/readme-screenshot.sh
+    shellcheck -s sh contrib/update-daemon.sh contrib/install-daemon.sh contrib/release/build.sh contrib/release/install.sh contrib/release/speech-libs.sh contrib/readme-screenshot.sh contrib/mobile-screenshots.sh contrib/android/build-apk.sh
 
 # Checks the shell scripts, on Linux only.
 [windows]
@@ -192,3 +194,24 @@ release:
 readme-screenshot:
     cargo build -q --release -p cockpit_desktop
     sh contrib/readme-screenshot.sh
+
+# The `app` feature is off in every other build: see "Crates" in docs/architecture.md.
+
+# Runs the mobile app in a window of a phone's size: `just mobile --demo` shows made-up agents.
+mobile *args:
+    cargo run -p cockpit_mobile --features app -- {{args}}
+
+# Needs the Android SDK and NDK, a JDK and dx: see the script.
+
+# Builds the mobile app's debug APK, target/android/yetack-mobile-debug.apk.
+[unix]
+mobile-apk *abis:
+    contrib/android/build-apk.sh {{abis}}
+
+# Needs Xvfb, openbox, wmctrl, xdotool and ImageMagick: see the script.
+
+# Takes a picture of each scene of the mobile app's demo, target/mobile-screenshots/<scene>.png.
+[unix]
+mobile-screenshots *scenes:
+    cargo build -q -p cockpit_mobile --features app
+    contrib/mobile-screenshots.sh {{scenes}}
