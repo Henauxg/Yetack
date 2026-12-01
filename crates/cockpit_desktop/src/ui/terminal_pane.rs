@@ -213,9 +213,11 @@ function act(term, action) {
 // `null` past the buffer.
 function rowText(term, y) {
   const row = term.buffer.active.getLine(y);
-  if (!row) {
-    return null;
-  }
+  return row ? cellsText(row) : null;
+}
+
+// The text of `row`, a ghostty-web buffer line, as `rowText` gives it.
+function cellsText(row) {
   let text = "";
   // The wide character before this cell, whose second cell this is.
   let wide = null;
@@ -228,6 +230,114 @@ function rowText(term, y) {
     wide = cell?.getWidth() === 2 ? character : null;
   }
   return text;
+}
+
+// A web address, as ghostty-web's own link provider finds one, and the characters that end a
+// sentence after it rather than belong to it.
+const WEB_ADDRESS = /https?:\/\/[\w\-.~:\/?#@!$&*+,;=%]+/gi;
+const ADDRESS_CHARACTER = /[\w\-.~:\/?#@!$&*+,;=%]/;
+const TRAILING_PUNCTUATION = /[.,;!?)\]]+$/;
+// The most rows above or below its row that an address is followed over.
+const MAX_ADDRESS_ROWS = 40;
+
+// Whether an address that reaches the end of row `above` goes on at the start of row `below`.
+// Claude Code writes a long address as full rows ended by newlines, each an OSC 8 link: two full
+// rows join when both edges are links. ghostty-web says no scrollback row is wrapped, so there
+// two full rows of address characters join.
+function runsOn(above, below) {
+  if (below.wrapped) {
+    return true;
+  }
+  const edges = ADDRESS_CHARACTER.test(above.cells.at(-1) ?? "") && ADDRESS_CHARACTER.test(below.cells[0] ?? "");
+  return edges && (below.inScrollback || (above.linkedEnd && below.linkedStart));
+}
+
+// The web addresses in `rows`, consecutive rows as `addressRow` gives them. Each comes with its
+// first and last cells as `{ x, y }`, `y` being the row's index.
+function webAddresses(rows) {
+  const found = [];
+  let cells = [];
+  let places = [];
+  const scan = () => {
+    const text = cells.join("");
+    for (const match of text.matchAll(WEB_ADDRESS)) {
+      const url = match[0].replace(TRAILING_PUNCTUATION, "");
+      if (url.length > "https://".length) {
+        found.push({ url, start: places[match.index], end: places[match.index + url.length - 1] });
+      }
+    }
+    cells = [];
+    places = [];
+  };
+  rows.forEach((row, y) => {
+    if (y > 0 && !runsOn(rows[y - 1], row)) {
+      scan();
+    }
+    row.cells.forEach((cell, x) => {
+      // A space takes the place of a character of two UTF-16 units, which no address holds, so
+      // a text index is a cell index.
+      cells.push(cell.length === 1 ? cell : " ");
+      places.push({ x, y });
+    });
+  });
+  scan();
+  return found;
+}
+
+// Row `y` as `webAddresses` takes it, read once, or `null` past the buffer. `plain`: it holds a
+// character an address cannot, so no address runs through it from the row before to the next.
+function addressRow(term, y) {
+  const row = term.buffer.active.getLine(y);
+  if (!row) {
+    return null;
+  }
+  const cells = Array.from(cellsText(row));
+  return {
+    cells,
+    wrapped: row.isWrapped,
+    inScrollback: y < term.getScrollbackLength(),
+    linkedStart: (row.getCell(0)?.getHyperlinkId() ?? 0) > 0,
+    linkedEnd: (row.getCell(row.length - 1)?.getHyperlinkId() ?? 0) > 0,
+    plain: cells.some((cell) => !ADDRESS_CHARACTER.test(cell)),
+  };
+}
+
+// The web addresses on row `y`, followed over the rows they run on, as ghostty-web's links.
+function webLinksAt(term, y, open, hover) {
+  const row = addressRow(term, y);
+  if (row === null) {
+    return [];
+  }
+  const rows = [row];
+  let top = y;
+  while (top > 0 && y - top < MAX_ADDRESS_ROWS && !(top < y && rows[0].plain)) {
+    const above = addressRow(term, top - 1);
+    if (above === null || !runsOn(above, rows[0])) {
+      break;
+    }
+    rows.unshift(above);
+    top--;
+  }
+  for (let below = y + 1; below - y <= MAX_ADDRESS_ROWS && !(below > y + 1 && rows.at(-1).plain); below++) {
+    const next = addressRow(term, below);
+    if (next === null || !runsOn(rows.at(-1), next)) {
+      break;
+    }
+    rows.push(next);
+  }
+  return webAddresses(rows)
+    .filter(({ start, end }) => start.y + top <= y && y <= end.y + top)
+    .map(({ url, start, end }) => ({
+      text: url,
+      range: { start: { x: start.x, y: start.y + top }, end: { x: end.x, y: end.y + top } },
+      target: { web: url },
+      activate: (event) => {
+        if (event.ctrlKey || event.metaKey) {
+          open(url);
+        }
+      },
+      hover: (on) => hover(on ? url : ""),
+    }));
 }
 
 // Starts a terminal again from the output the daemon kept, unless it did too often.
@@ -711,6 +821,31 @@ function terminalFor(agent, terminal) {
   if (providers === undefined) {
     send({ type: "problem", text: "ghostty-web has no link providers to open in the browser" });
   }
+  // ghostty-web 0.4.0 gives every OSC 8 cell the id 1, and caches a link that starts on one under
+  // that id: another OSC 8 link would take that link's address. Each link is cached by its range.
+  const detector = term.linkDetector;
+  if (detector?.linkCache instanceof Map) {
+    detector.cacheLink = (link) => {
+      const { start, end } = link.range;
+      detector.linkCache.set(`${start.y}:${start.x}-${end.y}:${end.x}`, link);
+    };
+  } else {
+    send({ type: "problem", text: "ghostty-web has no link cache to key by range" });
+  }
+  // A reflow moves the text from under the links ghostty-web keeps.
+  const resize = term.resize.bind(term);
+  term.resize = (cols, rows) => {
+    resize(cols, rows);
+    term.linkDetector?.invalidateCache();
+  };
+  // ghostty-web's web addresses stop at the end of their row: the provider below follows them
+  // over the rows they run on.
+  const rowAddresses = providers?.findIndex((provider) => provider instanceof ghostty.UrlRegexProvider) ?? -1;
+  if (rowAddresses === -1) {
+    send({ type: "problem", text: "ghostty-web has no web address provider to replace" });
+  } else {
+    providers.splice(rowAddresses, 1);
+  }
   for (const provider of providers ?? []) {
     const provide = provider.provideLinks.bind(provider);
     provider.provideLinks = (y, callback) => provide(y, (links) => {
@@ -729,6 +864,19 @@ function terminalFor(agent, terminal) {
       callback(web.length === 0 ? undefined : web);
     });
   }
+  term.registerLinkProvider({
+    provideLinks(y, callback) {
+      const links = webLinksAt(
+        term,
+        y,
+        (url) => send({ type: "open_url", url }),
+        (title) => {
+          box.title = title;
+        },
+      );
+      callback(links.length === 0 ? undefined : links);
+    },
+  });
   // `path:line` references, which the app finds as in the chat. A Ctrl+click opens the file view.
   term.registerLinkProvider({
     provideLinks(y, callback) {

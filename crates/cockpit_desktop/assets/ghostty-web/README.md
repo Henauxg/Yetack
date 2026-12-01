@@ -8,6 +8,10 @@ The pane's script uses these private members:
 
 - `Terminal.startRenderLoop()` and `Terminal.animationFrameId`, to stop drawing the terminals not on screen.
 - `Terminal.linkDetector.providers`, to open the library's own web links in the browser: their `activate` calls `window.open`, which the window ignores.
+- Among them, the `UrlRegexProvider` comes out: it finds an address on one row only, and the pane's own provider follows an address over the rows it runs on. OSC 8 links give no address, since `wasmTerm.getHyperlinkUri()` returns `null` in 0.4.0. Once a release gives the address, the OSC 8 provider's links open it.
+- `linkDetector.linkCache` and `cacheLink()`, which the pane replaces to key each link by its range: 0.4.0 gives every OSC 8 cell the id 1, and keys a link that starts on one by that id, so a second OSC 8 link took the first one's address. `getLinkAt()` then finds links by range only.
+- `linkDetector.invalidateCache()`, which the pane calls after a resize: ghostty-web keeps its links over a reflow.
+- `buffer.active.getLine()`'s `isWrapped`, which is `false` for every scrollback row in 0.4.0, and `getCell().getHyperlinkId()`.
 - `Terminal.selectionManager`: its `copyToClipboard`, `selectionStart` and `selectionEnd`, so that a click, which selects the cell under it, copies nothing.
 - `Terminal.renderer.renderScrollbar()` and `Terminal.handleMouseDown`, which the pane's own scrollbar replaces: ghostty-web paints its scrollbar on the canvas, over the last column, and its click handler on the terminal's box takes the clicks there. The pane's scrollbar reads `getScrollbackLength()`, `getViewportY()` and `rows`, and moves the view with `scrollToLine()`, which counts lines up from the end.
 - `Terminal.scrollAnimationFrame` and `Terminal.targetViewportY`, to keep a wheel scroll that is still moving on the same lines as output comes. The pane also counts on `writeInternal()` going to the bottom at each write, and on the scrollback dropping its oldest lines a page at a time: it moves the view back up with `scrollToLine()`, and finds the view's lines again with `getScrollbackLine()`.
