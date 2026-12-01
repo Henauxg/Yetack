@@ -10,18 +10,21 @@ Several agent sessions work on this repository at once, so each task gets its ow
 
 1. Create a worktree for the task: `git worktree add ../yetack-<topic> -b <branch> main`, where `<branch>` is `feat/<topic>`, `fix/<topic>` or `docs/<topic>`.
    Its first build takes a few minutes, because it has its own `target/` folder.
-2. For a new screen or a large change to the interface, make an HTML mockup first: one self-contained file that reuses the app's `style.css`, kept outside the repository, with screenshots.
+2. For a new screen or a large change to the interface, make an HTML mockup first: one self-contained file that reuses the app's `style.css`, with screenshots.
+   Commit it on the branch in `docs/mockups/<topic>/`, with whatever generates it, and push the branch then and after each round, so that a lost computer loses no mockup.
+   A mockup's names, paths and text are made up, as in test fixtures: a pushed branch is public.
    Send it to the user, and build only once they have picked one.
 3. Build the feature or the fix in the worktree. Run `just check` and `just fmt` in the dev shell, then commit on the branch.
    Each bug fix comes with a test that failed before the fix.
 4. Run `/review fix`, then `/review-standard fix`, and commit their fixes on the branch.
    When a change touches both the daemon and the desktop app, run `/review fix` in two agents at once, one per side.
 5. If `main` has moved on, merge it into the branch and run the tests there.
-6. Once the user agrees, squash-merge the branch from the main checkout: `git merge --squash <branch>`, then commit.
+6. Once the user agrees, delete `docs/mockups/<topic>/` in a last commit on the branch, so that `main` never holds it. The branch's history keeps it until step 8.
+   Then squash-merge the branch from the main checkout: `git merge --squash <branch>`, then commit.
    The commit's subject says what the change does, and its body lists the main points.
 7. Fetch `origin`, check that `main` is up to date with `origin/main`, and push `main`.
    Never force-push, and push no tag unless the user asks for a release.
-8. Remove the worktree and the branch: `git worktree remove ../yetack-<topic>`, then `git branch -D <branch>`.
+8. Remove the worktree and the branch: `git worktree remove ../yetack-<topic>`, `git branch -D <branch>`, then `git push origin --delete <branch>` if it was pushed.
    The `-D` is needed because git does not count a squashed branch as merged.
 
 Steps 6 to 8 are the maintainer's. Working for a contributor, stop after step 5 and open a pull request, as [CONTRIBUTING.md](CONTRIBUTING.md) says.
