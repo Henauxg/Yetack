@@ -1201,9 +1201,9 @@ pub fn is_share(share: f64) -> bool {
 }
 
 impl Prefs {
-    /// Moves what the preferences keep under a server's name to its new name: its account
-    /// colors, its agents' notification levels, projects, files panes, cleared folders, open files,
-    /// terminal places and places in the sidebar.
+    /// Moves what the preferences keep under a server's name to its new name: its accounts' colors
+    /// and order, its agents' notification levels, projects, files panes, cleared folders, open
+    /// files, terminal places and places in the sidebar.
     /// What the new name held, left by a server removed earlier, goes.
     pub fn rename_machine(&mut self, old: &str, new: &str) {
         fn moved<V>(map: &mut BTreeMap<String, V>, old: &str, new: &str) {
@@ -1216,6 +1216,7 @@ impl Prefs {
             return;
         }
         moved(&mut self.accounts.colors, old, new);
+        moved(&mut self.accounts.order, old, new);
         moved(&mut self.notifications.agents, old, new);
         moved(&mut self.projects.agents, old, new);
         moved(&mut self.files_pane.agents, old, new);
@@ -1653,168 +1654,103 @@ mod tests {
         assert_eq!(unknown.file_view.width_share, Some(0.3));
     }
 
-    #[test]
-    fn a_forgotten_machine_loses_everything_kept_for_it_and_the_others_keep_theirs() {
-        let agent = AgentId::new(4);
-        let keep = |prefs: &mut Prefs, machine: &str| {
-            let name = machine.to_owned();
-            prefs.accounts.colors.insert(
-                name.clone(),
-                BTreeMap::from([(AccountId::new(1), AccountColor::Pink)]),
-            );
-            prefs
-                .accounts
-                .order
-                .insert(name.clone(), vec![AccountId::new(1)]);
-            prefs.notifications.agents.insert(
-                name.clone(),
-                BTreeMap::from([(agent, NotificationLevel::Off)]),
-            );
-            prefs
-                .projects
-                .agents
-                .insert(name.clone(), BTreeMap::from([(agent, None)]));
-            prefs
-                .files_pane
-                .agents
-                .insert(name.clone(), BTreeMap::from([(agent, PaneState::Open)]));
-            prefs.files_pane.set_cleared(
-                machine,
-                agent,
-                ClearedFolders {
-                    folders: BTreeSet::from([PathBuf::from("/work/old_worktree")]),
-                    after: None,
-                },
-            );
-            prefs.file_view.agents.insert(
-                name.clone(),
-                BTreeMap::from([(agent, SavedFiles::default())]),
-            );
-            prefs.terminal.set_agent(machine, agent, Dock::Side);
-            prefs.agent_order.push(AgentKey {
-                machine: name,
-                agent,
-            });
-        };
-        let mut devbox_only = Prefs::default();
-        keep(&mut devbox_only, "devbox");
-        let mut prefs = Prefs::default();
-        keep(&mut prefs, "lab");
-        keep(&mut prefs, "devbox");
-
-        prefs.forget_machine("lab");
-
-        assert_eq!(prefs, devbox_only);
-    }
-
-    #[test]
-    fn a_renamed_server_keeps_its_colors_notifications_projects_and_panes() {
-        let mut prefs = Prefs::default();
-        let agents = |level| BTreeMap::from([(AgentId::new(4), level)]);
+    /// Fills every preference that a server's name keys, for `machine` and its agent `agent`.
+    fn fill_machine(prefs: &mut Prefs, machine: &str, agent: AgentId) {
+        let name = machine.to_owned();
+        let account = AccountId::new(agent.get());
         prefs.accounts.colors.insert(
-            "devbox".to_owned(),
-            BTreeMap::from([(AccountId::new(1), AccountColor::Pink)]),
+            name.clone(),
+            BTreeMap::from([(account, AccountColor::Violet)]),
         );
         prefs
-            .notifications
-            .agents
-            .insert("devbox".to_owned(), agents(NotificationLevel::Off));
+            .accounts
+            .order
+            .insert(name.clone(), vec![account, AccountId::new(agent.get() + 1)]);
+        prefs.notifications.agents.insert(
+            name.clone(),
+            BTreeMap::from([(agent, NotificationLevel::Off)]),
+        );
         prefs.projects.agents.insert(
-            "devbox".to_owned(),
-            BTreeMap::from([(AgentId::new(4), None)]),
+            name.clone(),
+            BTreeMap::from([(agent, Some(ProjectId::new(agent.get())))]),
         );
-        prefs.files_pane.agents.insert(
-            "devbox".to_owned(),
-            BTreeMap::from([(AgentId::new(4), PaneState::Open)]),
-        );
-        let cleared = ClearedFolders {
-            folders: BTreeSet::from([PathBuf::from("/work/old_worktree")]),
-            after: Some(ItemId::new(9)),
-        };
         prefs
             .files_pane
-            .set_cleared("devbox", AgentId::new(4), cleared.clone());
-
-        prefs.rename_machine("devbox", "lab");
-
-        assert_eq!(
-            prefs.accounts.color("lab", AccountId::new(1)),
-            AccountColor::Pink
+            .agents
+            .insert(name.clone(), BTreeMap::from([(agent, PaneState::Open)]));
+        prefs.files_pane.cleared.insert(
+            name.clone(),
+            BTreeMap::from([(agent, ClearedFolders::default())]),
         );
-        assert_eq!(
-            prefs.notifications.agent("lab", AgentId::new(4)),
-            NotificationLevel::Off
-        );
-        assert!(prefs.projects.agents.contains_key("lab"));
-        assert!(prefs.files_pane.agents.contains_key("lab"));
-        assert_eq!(
-            prefs.files_pane.cleared("lab", AgentId::new(4)),
-            Some(&cleared)
-        );
-        assert!(!prefs.files_pane.cleared.contains_key("devbox"));
-        assert!(!prefs.accounts.colors.contains_key("devbox"));
-        assert!(!prefs.notifications.agents.contains_key("devbox"));
-    }
-
-    #[test]
-    fn a_renamed_server_keeps_its_agents_terminal_places() {
-        let mut prefs = Prefs::default();
         prefs
             .terminal
-            .set_agent("devbox", AgentId::new(4), Dock::Side);
-        prefs.terminal.place = Dock::Bottom;
-
-        prefs.rename_machine("devbox", "lab");
-
-        assert_eq!(prefs.terminal.agent("lab", AgentId::new(4)), Dock::Side);
-        assert!(!prefs.terminal.agents.contains_key("devbox"));
+            .agents
+            .insert(name.clone(), BTreeMap::from([(agent, Dock::Side)]));
+        let files = SavedFiles {
+            shown: Some(PathBuf::from("src/lib.rs")),
+            ..SavedFiles::default()
+        };
+        prefs
+            .file_view
+            .agents
+            .insert(name.clone(), BTreeMap::from([(agent, files)]));
+        prefs.agent_order.push(AgentKey {
+            machine: name,
+            agent,
+        });
     }
 
     #[test]
-    fn a_renamed_server_keeps_its_agents_place_in_the_sidebar() {
-        let key = |machine: &str, agent| AgentKey {
-            machine: machine.to_owned(),
-            agent: AgentId::new(agent),
-        };
-        let mut prefs = Prefs {
-            agent_order: vec![key("this", 1), key("devbox", 4), key("this", 2)],
-            ..Prefs::default()
-        };
+    fn a_renamed_server_takes_everything_its_old_name_held_and_the_others_keep_their_own() {
+        let mut renamed = Prefs::default();
+        fill_machine(&mut renamed, "this", AgentId::new(7));
+        fill_machine(&mut renamed, "devbox", AgentId::new(4));
+        fill_machine(&mut renamed, "build", AgentId::new(8));
+        let mut expected = Prefs::default();
+        fill_machine(&mut expected, "this", AgentId::new(7));
+        fill_machine(&mut expected, "lab", AgentId::new(4));
+        fill_machine(&mut expected, "build", AgentId::new(8));
 
-        prefs.rename_machine("devbox", "lab");
+        renamed.rename_machine("devbox", "lab");
 
-        assert_eq!(
-            prefs.agent_order,
-            vec![key("this", 1), key("lab", 4), key("this", 2)]
-        );
+        assert_eq!(renamed, expected);
+    }
+
+    #[test]
+    fn a_server_edited_under_the_same_name_keeps_its_preferences() {
+        let mut renamed = Prefs::default();
+        fill_machine(&mut renamed, "devbox", AgentId::new(4));
+        let expected = renamed.clone();
+
+        renamed.rename_machine("devbox", "devbox");
+
+        assert_eq!(renamed, expected);
     }
 
     #[test]
     fn a_renamed_server_drops_what_a_removed_server_left_under_its_new_name() {
-        let mut prefs = Prefs {
-            agent_order: vec![AgentKey {
-                machine: "lab".to_owned(),
-                agent: AgentId::new(4),
-            }],
-            ..Prefs::default()
-        };
-        prefs.notifications.agents.insert(
-            "lab".to_owned(),
-            BTreeMap::from([(AgentId::new(4), NotificationLevel::Off)]),
-        );
-        prefs.accounts.colors.insert(
-            "lab".to_owned(),
-            BTreeMap::from([(AccountId::new(1), AccountColor::Pink)]),
-        );
+        let mut renamed = Prefs::default();
+        fill_machine(&mut renamed, "lab", AgentId::new(9));
+        fill_machine(&mut renamed, "devbox", AgentId::new(4));
+        let mut expected = Prefs::default();
+        fill_machine(&mut expected, "lab", AgentId::new(4));
 
-        prefs.rename_machine("devbox", "lab");
+        renamed.rename_machine("devbox", "lab");
 
-        assert_eq!(
-            prefs.notifications.agent("lab", AgentId::new(4)),
-            NotificationLevel::All
-        );
-        assert!(!prefs.accounts.colors.contains_key("lab"));
-        assert!(prefs.agent_order.is_empty());
+        assert_eq!(renamed, expected);
+    }
+
+    #[test]
+    fn a_forgotten_machine_loses_everything_kept_for_it_and_the_others_keep_theirs() {
+        let mut forgotten = Prefs::default();
+        fill_machine(&mut forgotten, "lab", AgentId::new(4));
+        fill_machine(&mut forgotten, "devbox", AgentId::new(4));
+        let mut expected = Prefs::default();
+        fill_machine(&mut expected, "devbox", AgentId::new(4));
+
+        forgotten.forget_machine("lab");
+
+        assert_eq!(forgotten, expected);
     }
 
     #[test]
