@@ -30,6 +30,7 @@ mod icons;
 mod kept_folds;
 mod load_card;
 mod loading;
+mod machine_sources;
 mod machines;
 mod markdown;
 mod mcp;

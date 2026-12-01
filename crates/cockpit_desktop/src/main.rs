@@ -30,6 +30,7 @@ mod service;
 mod service_update;
 mod sign_in_listener;
 mod sign_in_tasks;
+mod source_runs;
 #[cfg(all(windows, feature = "voice"))]
 mod speech_library;
 mod terminal_feed;
@@ -53,6 +54,7 @@ use std::process::ExitCode;
 use cockpit_app::config::{Config, ConfigError, DaemonConfig, Environment, MachineConfig};
 use cockpit_app::daemon_label::DaemonLabel;
 use cockpit_app::machine::MachineId;
+use cockpit_app::state::machine_sources::SourceState;
 use cockpit_app::state::{self, MachineState, WindowSpot};
 use dioxus::LaunchBuilder;
 use dioxus::desktop::tao::dpi::PhysicalPosition;
@@ -111,6 +113,13 @@ fn main() -> anyhow::Result<ExitCode> {
         local::new_state(label)
     };
     state.machines.configured = config.daemon;
+    if !demo {
+        state.machines.sources = config
+            .machine_sources
+            .into_iter()
+            .map(SourceState::new)
+            .collect();
+    }
     if let Some(screen) = demo::update_screen(&arguments) {
         demo::show_update_screen(&mut state, screen);
     }

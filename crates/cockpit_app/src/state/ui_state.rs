@@ -19,6 +19,7 @@ use super::app_state::{self, Loadable};
 use super::blocks_view::ChatRoom;
 use super::docks::{AgentLayout, Dock, MAIN_DOCKS, PopoutId, TabKey};
 use super::find::FindFocus;
+use super::machine_sources::SourceForm;
 use super::mcp_reconnect::Reconnects;
 use super::mcp_sign_in::SignIns;
 use super::projects::{ProjectKey, RuleKind};
@@ -333,6 +334,18 @@ pub struct MachinesView {
     pub editing: Option<MachineEdit>,
     /// The server whose ⋯ menu is open.
     pub menu: Option<MachineMenu>,
+    /// The form of a machine source, new or edited.
+    pub source_form: Option<Box<SourceForm>>,
+    /// The machine source whose ⋯ menu is open.
+    pub source_menu: Option<SourceMenu>,
+}
+
+/// A machine source's ⋯ menu in the Machines dialog, at `x`, `y` in the window's pixels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceMenu {
+    pub source: String,
+    pub x: i32,
+    pub y: i32,
 }
 
 /// A server's ⋯ menu in the Machines dialog, at `x`, `y` in the window's pixels.

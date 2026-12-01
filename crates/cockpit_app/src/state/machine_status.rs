@@ -5,8 +5,10 @@
 use super::app_state::{AppState, ConnectionState, MachineState};
 use super::daemon_start::{self, DaemonStart};
 use super::daemon_update::{self, DaemonUpdate, LineProgress, UpdateLink};
+use super::machine_sources::ListedState;
 use super::machines::MachineName;
 use super::no_daemon::Absence;
+use super::server_setup::{InstallStep, SetupStage};
 use super::update_offer::GapKind;
 use crate::machine::MachineId;
 use crate::prefs::GroupBy;
@@ -50,6 +52,11 @@ pub enum StatusAction {
     ChooseDaemon,
     /// Starts the daemon over SSH on a server where none runs.
     StartDaemon,
+    /// Runs the source's start command for a machine it lists as stopped.
+    StartMachine,
+    /// Installs the app's daemon on a source machine that has none, or looks for it again after
+    /// a failure.
+    InstallDaemon,
 }
 
 impl StatusAction {
@@ -60,6 +67,8 @@ impl StatusAction {
             Self::Retry => "Retry now",
             Self::ChooseDaemon => "Choose how agents run here",
             Self::StartDaemon => "Start the daemon",
+            Self::StartMachine => "Start",
+            Self::InstallDaemon => "Install yetack",
         }
     }
 
@@ -67,7 +76,8 @@ impl StatusAction {
     pub fn button_label(self) -> &'static str {
         match self {
             Self::ChooseDaemon => "Choose",
-            Self::Update(_) | Self::Retry | Self::StartDaemon => self.label(),
+            Self::InstallDaemon => "Install",
+            Self::Update(_) | Self::Retry | Self::StartDaemon | Self::StartMachine => self.label(),
         }
     }
 }
@@ -95,6 +105,9 @@ pub struct MachineStatus {
 
 /// What the app says of `known`: an update to show comes before how it answers.
 pub fn status(known: &MachineState) -> MachineStatus {
+    if let Some(status) = source_status(known) {
+        return status;
+    }
     let answers = connection_status(known);
     let Some(update) = daemon_update::update_line(known) else {
         return answers;
@@ -119,6 +132,97 @@ pub fn status(known: &MachineState) -> MachineStatus {
             actions,
         }),
     }
+}
+
+/// What a source machine shows before the app can reach it: the state its list gives when it
+/// does not run, else where the app stands with its `yetack`.
+fn source_status(known: &MachineState) -> Option<MachineStatus> {
+    let from = known.source.as_ref()?;
+    let line = |text, error, actions| {
+        Some(StatusLine {
+            text,
+            progress: None,
+            error,
+            actions,
+        })
+    };
+    if !from.running() {
+        let listed: Option<ListedState> =
+            from.state.as_deref().and_then(|state| state.parse().ok());
+        let (tone, words) = match listed {
+            Some(ListedState::Stopped) => (Tone::Quiet, "Stopped"),
+            Some(ListedState::Stopping) => (Tone::Quiet, "Stopping"),
+            Some(ListedState::Starting | ListedState::Pending) => (Tone::Busy, "Starting"),
+            Some(ListedState::Failed) => (Tone::Down, "Failed"),
+            Some(ListedState::Deleting) => (Tone::Quiet, "Deleting"),
+            Some(ListedState::Running) | None => (Tone::Quiet, "Not running"),
+        };
+        let actions = if from.offers_start() && tone != Tone::Busy {
+            vec![StatusAction::StartMachine]
+        } else {
+            Vec::new()
+        };
+        return Some(MachineStatus {
+            tone,
+            chip: words,
+            line: line(words, from.state.clone(), actions),
+        });
+    }
+    let setup = from.setup.as_ref()?;
+    let (tone, chip, text, error, actions) = match &setup.stage {
+        SetupStage::Looking => (
+            Tone::Busy,
+            "Looking",
+            "Looking for yetack",
+            None,
+            Vec::new(),
+        ),
+        SetupStage::Offer { .. } => (
+            Tone::Notice,
+            "Not installed",
+            "Yetack is not installed",
+            None,
+            vec![StatusAction::InstallDaemon],
+        ),
+        SetupStage::CannotInstall { system } => (
+            Tone::Down,
+            "Not installed",
+            "Yetack is not installed, and the app has none for this system",
+            Some(system.clone()),
+            Vec::new(),
+        ),
+        SetupStage::Installing { .. } => (
+            Tone::Busy,
+            "Installing",
+            "Installing yetack",
+            None,
+            Vec::new(),
+        ),
+        // ssh did not reach the machine: the next list looks again.
+        SetupStage::Failed {
+            step: InstallStep::Reach,
+            message,
+        } => (
+            Tone::Down,
+            "Not connected",
+            "Not connected.",
+            Some(message.clone()),
+            vec![StatusAction::InstallDaemon],
+        ),
+        SetupStage::Failed { message, .. } => (
+            Tone::Down,
+            "Install failed",
+            "The install of yetack failed",
+            Some(message.clone()),
+            vec![StatusAction::InstallDaemon],
+        ),
+        SetupStage::Installed(_) => return None,
+    };
+    Some(MachineStatus {
+        tone,
+        chip,
+        line: line(text, error, actions),
+    })
 }
 
 fn connection_status(known: &MachineState) -> MachineStatus {

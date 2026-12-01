@@ -20,7 +20,7 @@ use super::{
     claude_command, daemon_start, file_tree, machine_terminals, saved_files, terminals,
     update_offer,
 };
-use crate::config::{DaemonConfig, MachineConfig};
+use crate::config::{DaemonConfig, MachineConfig, MachineSourceConfig};
 use crate::daemon_label::{DaemonLabel, DaemonPlace};
 use crate::format;
 use crate::machine::MachineId;
@@ -85,6 +85,8 @@ pub struct MachineRow {
     pub action: Option<StatusAction>,
     /// A server the config names, which its ⋯ menu edits, copies and removes.
     pub server: Option<ServerRow>,
+    /// The machine source that lists the machine.
+    pub source: Option<String>,
     /// After a start without systemd, the start at boot the row offers under it.
     pub boot_offer: Option<InstallReport>,
 }
@@ -223,10 +225,16 @@ pub fn rows(state: &AppState) -> Vec<MachineRow> {
                 error,
                 version: RowVersion::of(state, machine, known),
                 action,
-                server: known.server.as_ref().map(|config| ServerRow {
-                    host: config.host.clone(),
-                    editable: can_edit(known),
-                }),
+                source: known.source.as_ref().map(|from| from.source.clone()),
+                // A source's list decides its machines: no menu edits or removes them.
+                server: known
+                    .server
+                    .as_ref()
+                    .filter(|_| known.source.is_none())
+                    .map(|config| ServerRow {
+                        host: config.host.clone(),
+                        editable: can_edit(known),
+                    }),
                 boot_offer: known.boot_offer.clone(),
             }
         })
@@ -298,6 +306,17 @@ pub enum MachineChange {
     Retry(MachineId),
     /// Writes the daemon this computer reaches from the next start, as Settings chose it.
     LocalDaemon(DaemonConfig),
+    /// The machine sources as the Machines dialog left them: the app saves them, lists their
+    /// machines again, and drops the machines of a source that went.
+    Sources(Vec<MachineSourceConfig>),
+    /// Runs a source's list command now.
+    RefreshSource(String),
+    /// Runs the source's start command for a stopped machine.
+    StartSourceMachine(MachineId),
+    /// Installs the app's daemon on a source machine that has none.
+    SourceInstall(MachineId),
+    /// The daemon of a source machine is at this path: the app reaches it.
+    SourceReady(MachineId, String),
 }
 
 /// A server "Add a server" names.
@@ -340,6 +359,7 @@ pub fn close_add_form(state: &mut AppState) {
     with_view(state, |view| {
         *view = MachinesView {
             editing: view.editing.take(),
+            source_form: view.source_form.take(),
             ..MachinesView::default()
         };
     });

@@ -8,8 +8,11 @@ use strum::{EnumString, IntoStaticStr, VariantArray};
 use super::app_state::AppState;
 use super::daemon_probe::{LinuxCpu, ServerInstall};
 use super::daemon_update::{OutputLine, OutputStream};
+use super::machine_sources;
 use super::machines::{self, MachineChange, NewServer};
 use super::update_plan::{CarriedDaemons, SendProgress};
+use crate::config::InstallChoice;
+use crate::machine::MachineId;
 
 /// What `say` in `contrib/install-daemon.sh` puts before each of its lines.
 const SAY_PREFIX: &str = "install-daemon: ";
@@ -239,9 +242,11 @@ pub fn looked(
     if let Some(daemon) = install.daemon {
         let mut server = setup.server.clone();
         server.config.remote_command = daemon.command;
-        state.machines.setup = None;
-        machines::close_add_form(state);
-        return Some(MachineChange::Add(server));
+        if source_setup_machine(state, host).is_none() {
+            state.machines.setup = None;
+            machines::close_add_form(state);
+        }
+        return Some(setup_done(state, host, server));
     }
     let offers = install.cpu().and_then(|cpu| carried.for_cpu(cpu)).is_some();
     setup.stage = if offers {
@@ -253,24 +258,16 @@ pub fn looked(
             system: install.system,
         }
     };
-    None
+    // A source that installs at once asks for the install as its machine's button would.
+    let machine = source_setup_machine(state, host)?;
+    let auto = machine_sources::source_of(state, machine)
+        .is_some_and(|source| source.config.install == InstallChoice::Auto);
+    (offers && auto).then_some(MachineChange::SourceInstall(machine))
 }
 
 /// "Install on <server>".
 pub fn install(state: &mut AppState) -> Option<SetupRun> {
-    let setup = state.machines.setup.as_mut()?;
-    let SetupStage::Offer { system } = &setup.stage else {
-        return None;
-    };
-    let cpu = LinuxCpu::of_system(system)?;
-    setup.stage = SetupStage::Installing {
-        step: InstallStep::Send,
-        sent: None,
-    };
-    Some(SetupRun::Install {
-        host: setup.server.config.host.clone(),
-        cpu,
-    })
+    offered_install(state.machines.setup.as_mut()?)
 }
 
 /// The send of the daemon to `host` reached `progress`.
@@ -318,7 +315,8 @@ pub fn installed(
     };
     if code == Some(0) && lines.iter().any(|line| line.starts_with(RUNS_LINE)) {
         setup.stage = SetupStage::Installed(InstallReport::read(lines.iter().map(String::as_str)));
-        return Some(MachineChange::Add(setup.server.clone()));
+        let server = setup.server.clone();
+        return Some(setup_done(state, host, server));
     }
     let said: Vec<&str> = lines
         .iter()
@@ -440,14 +438,117 @@ pub fn close(state: &mut AppState) {
     }
 }
 
-/// The setup of `host`. A result of another host's setup, which the user closed since, finds
-/// none.
+/// The setup of `host`: the Machines dialog's, else a source machine's. A result of another
+/// host's setup, which the user closed since, finds none.
 fn setup_of<'a>(state: &'a mut AppState, host: &str) -> Option<&'a mut ServerSetup> {
-    state
+    if state
         .machines
         .setup
+        .as_ref()
+        .is_some_and(|setup| setup.server.config.host == host)
+    {
+        return state.machines.setup.as_mut();
+    }
+    let machine = source_setup_machine(state, host)?;
+    state
+        .machines
+        .get_mut(machine)?
+        .source
+        .as_mut()?
+        .setup
         .as_mut()
-        .filter(|setup| setup.server.config.host == host)
+}
+
+/// The source machine whose setup reaches `host`.
+fn source_setup_machine(state: &AppState, host: &str) -> Option<MachineId> {
+    state.machines.all().find_map(|(machine, known)| {
+        let setup = known.source.as_ref()?.setup.as_ref()?;
+        (setup.server.config.host == host).then_some(machine)
+    })
+}
+
+/// The change that ends the setup of `host` once its daemon runs at `server`'s path: the
+/// dialog's server is added, and a source machine is reached.
+fn setup_done(state: &mut AppState, host: &str, server: NewServer) -> MachineChange {
+    match source_setup_machine(state, host) {
+        Some(machine) => {
+            if let Some(from) = state
+                .machines
+                .get_mut(machine)
+                .and_then(|known| known.source.as_mut())
+            {
+                from.setup = None;
+            }
+            MachineChange::SourceReady(machine, server.config.remote_command)
+        }
+        None => MachineChange::Add(server),
+    }
+}
+
+/// Looks for `yetack` on a source machine the app has no path for: the first step of its setup.
+/// A setup under way goes on, unless ssh did not reach the machine or the list moved it to another
+/// host: then the setup starts over.
+pub fn start_on_source_machine(state: &mut AppState, machine: MachineId) -> Option<SetupRun> {
+    let known = state.machines.get_mut(machine)?;
+    let config = known.server.clone()?;
+    let from = known.source.as_mut()?;
+    let goes_on = from.setup.as_ref().is_some_and(|setup| {
+        setup.server.config.host == config.host
+            && !matches!(
+                setup.stage,
+                SetupStage::Failed {
+                    step: InstallStep::Reach,
+                    ..
+                }
+            )
+    });
+    if goes_on {
+        return None;
+    }
+    let host = config.host.clone();
+    // The source gives its machines' Claude command once they answer, not the setup.
+    from.setup = Some(ServerSetup {
+        server: NewServer {
+            config,
+            claude_command: None,
+        },
+        stage: SetupStage::Looking,
+    });
+    Some(SetupRun::Look { host })
+}
+
+/// Installs the app's daemon on a source machine that has none, from its Install button or at
+/// once as its source asks. `None` unless its setup offers to.
+pub fn install_on_source_machine(state: &mut AppState, machine: MachineId) -> Option<SetupRun> {
+    let setup = state
+        .machines
+        .get_mut(machine)?
+        .source
+        .as_mut()?
+        .setup
+        .as_mut()?;
+    if matches!(setup.stage, SetupStage::Failed { .. }) {
+        setup.stage = SetupStage::Looking;
+        return Some(SetupRun::Look {
+            host: setup.server.config.host.clone(),
+        });
+    }
+    offered_install(setup)
+}
+
+fn offered_install(setup: &mut ServerSetup) -> Option<SetupRun> {
+    let SetupStage::Offer { system } = &setup.stage else {
+        return None;
+    };
+    let cpu = LinuxCpu::of_system(system)?;
+    setup.stage = SetupStage::Installing {
+        step: InstallStep::Send,
+        sent: None,
+    };
+    Some(SetupRun::Install {
+        host: setup.server.config.host.clone(),
+        cpu,
+    })
 }
 
 #[cfg(test)]
@@ -723,6 +824,230 @@ mod tests {
                 "{system}, carried {carried:?}"
             );
         }
+    }
+
+    /// The app with `lab` from a source named Cloud as machine 1, with no path for its daemon,
+    /// and its source, which installs at once when `auto`.
+    fn source_machine(auto: bool) -> AppState {
+        use std::collections::BTreeMap;
+
+        use crate::config::MachineSourceConfig;
+        use crate::daemon_label::DaemonLabel;
+        use crate::state::MachineState;
+        use crate::state::machine_sources::{SourceMachine, SourceState};
+
+        let mut state = state_with(Vec::new());
+        let mut known = MachineState::new(DaemonLabel::ssh("lab".to_owned()));
+        known.server = Some(lab_config());
+        known.source = Some(SourceMachine {
+            source: "Cloud".to_owned(),
+            listed: "lab".to_owned(),
+            state: None,
+            startable: false,
+            setup: None,
+        });
+        state.machines.insert(MachineId::new(1), known);
+        state
+            .machines
+            .sources
+            .push(SourceState::new(MachineSourceConfig {
+                name: "Cloud".to_owned(),
+                list: "cloud ls".to_owned(),
+                host: None,
+                start: None,
+                remote_command: None,
+                install: if auto {
+                    InstallChoice::Auto
+                } else {
+                    InstallChoice::Ask
+                },
+                claude_command: None,
+                ssh_environment: BTreeMap::new(),
+            }));
+        state
+    }
+
+    fn source_stage(state: &AppState) -> Option<&SetupStage> {
+        let from = state.machines.get(MachineId::new(1))?.source.as_ref()?;
+        from.setup.as_ref().map(|setup| &setup.stage)
+    }
+
+    #[test]
+    fn a_source_machine_found_with_its_daemon_is_reached_without_touching_the_dialogs_setup() {
+        let mut state = source_machine(false);
+        start(
+            &mut state,
+            NewServer {
+                config: MachineConfig {
+                    host: "other".to_owned(),
+                    ..lab_config()
+                },
+                claude_command: None,
+            },
+        );
+
+        let run = start_on_source_machine(&mut state, MachineId::new(1));
+        let change = looked(
+            &mut state,
+            "lab",
+            Ok(server(Some("/home/user/.local/bin/yetack"), "Linux x86_64")),
+            &carried(),
+        );
+
+        assert_eq!(
+            run,
+            Some(SetupRun::Look {
+                host: "lab".to_owned()
+            })
+        );
+        assert_eq!(
+            change,
+            Some(MachineChange::SourceReady(
+                MachineId::new(1),
+                "/home/user/.local/bin/yetack".to_owned()
+            ))
+        );
+        assert_eq!(source_stage(&state), None);
+        assert_eq!(stage(&state), Some(&SetupStage::Looking));
+    }
+
+    #[test]
+    fn a_source_machine_without_a_daemon_installs_at_once_only_when_its_source_says_so() {
+        for (auto, asks_install) in [(true, true), (false, false)] {
+            let mut state = source_machine(auto);
+            start_on_source_machine(&mut state, MachineId::new(1));
+
+            let change = looked(
+                &mut state,
+                "lab",
+                Ok(server(None, "Linux x86_64")),
+                &carried(),
+            );
+
+            assert_eq!(
+                change == Some(MachineChange::SourceInstall(MachineId::new(1))),
+                asks_install,
+                "auto: {auto}"
+            );
+            assert!(matches!(
+                source_stage(&state),
+                Some(SetupStage::Offer { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn a_source_machines_install_reaches_it_and_a_failure_looks_again_on_the_next_ask() {
+        let mut state = source_machine(false);
+        start_on_source_machine(&mut state, MachineId::new(1));
+        looked(
+            &mut state,
+            "lab",
+            Ok(server(None, "Linux x86_64")),
+            &carried(),
+        );
+
+        let install = install_on_source_machine(&mut state, MachineId::new(1));
+        output(
+            &mut state,
+            "lab",
+            "install-daemon: installed /home/user/.local/share/yetack/bin/yetack",
+        );
+        let failed = installed(
+            &mut state,
+            "lab",
+            Some(4),
+            &lines(&["install-daemon: no room left"]),
+        );
+        let again = install_on_source_machine(&mut state, MachineId::new(1));
+        looked(
+            &mut state,
+            "lab",
+            Ok(server(None, "Linux x86_64")),
+            &carried(),
+        );
+        install_on_source_machine(&mut state, MachineId::new(1));
+        output(
+            &mut state,
+            "lab",
+            "install-daemon: installed /home/user/.local/share/yetack/bin/yetack",
+        );
+        let done = installed(
+            &mut state,
+            "lab",
+            Some(0),
+            &lines(&["install-daemon: the daemon runs"]),
+        );
+
+        assert!(matches!(install, Some(SetupRun::Install { .. })));
+        assert_eq!(failed, None);
+        assert_eq!(
+            again,
+            Some(SetupRun::Look {
+                host: "lab".to_owned()
+            })
+        );
+        assert_eq!(
+            done,
+            Some(MachineChange::SourceReady(
+                MachineId::new(1),
+                "/home/user/.local/share/yetack/bin/yetack".to_owned()
+            ))
+        );
+        assert_eq!(source_stage(&state), None);
+    }
+
+    #[test]
+    fn a_source_machine_looks_again_after_ssh_failed_or_once_its_host_changed() {
+        let mut state = source_machine(false);
+        let lab = MachineId::new(1);
+        start_on_source_machine(&mut state, lab);
+        looked(
+            &mut state,
+            "lab",
+            Err("ssh: connect to host lab port 22: Connection refused".to_owned()),
+            &carried(),
+        );
+
+        let after_ssh_failed = start_on_source_machine(&mut state, lab);
+        let while_looking = start_on_source_machine(&mut state, lab);
+        if let Some(server) = state
+            .machines
+            .get_mut(lab)
+            .and_then(|known| known.server.as_mut())
+        {
+            "lab.example".clone_into(&mut server.host);
+        }
+        let moved = start_on_source_machine(&mut state, lab);
+        looked(
+            &mut state,
+            "lab.example",
+            Ok(server(None, "Linux x86_64")),
+            &carried(),
+        );
+        install_on_source_machine(&mut state, lab);
+        installed(
+            &mut state,
+            "lab.example",
+            Some(4),
+            &lines(&["install-daemon: no room left"]),
+        );
+        let after_install_failed = start_on_source_machine(&mut state, lab);
+
+        assert_eq!(
+            after_ssh_failed,
+            Some(SetupRun::Look {
+                host: "lab".to_owned()
+            })
+        );
+        assert_eq!(while_looking, None);
+        assert_eq!(
+            moved,
+            Some(SetupRun::Look {
+                host: "lab.example".to_owned()
+            })
+        );
+        assert_eq!(after_install_failed, None, "an install waits for the user");
     }
 
     #[test]

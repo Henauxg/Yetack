@@ -18,7 +18,7 @@ pub enum ConnectError {
     },
     #[error("the daemon in this app has stopped")]
     InAppStopped,
-    #[error("the ssh host `{host}` is empty or starts with `-`")]
+    #[error("the ssh host `{host}` is empty, starts with `-`, or holds a character a shell reads")]
     InvalidHost { host: String },
     #[error("cannot start ssh")]
     Spawn(#[source] io::Error),

@@ -83,6 +83,9 @@ pub struct Prefs {
     pub agent_order: Vec<AgentKey>,
     #[serde(skip_serializing_if = "ProjectsPrefs::is_empty")]
     pub projects: ProjectsPrefs,
+    /// The machine sources whose cards the Machines dialog folds, by name.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub folded_sources: BTreeSet<String>,
 }
 
 /// The projects the user kept, and the agents moved to a project by hand. A repository no kept
@@ -1227,6 +1230,19 @@ impl Prefs {
         }
     }
 
+    /// Drops everything kept for the machine named `machine`, which is gone for good, as a
+    /// source's machine its list no longer names.
+    pub fn forget_machine(&mut self, machine: &str) {
+        self.accounts.colors.remove(machine);
+        self.accounts.order.remove(machine);
+        self.notifications.agents.remove(machine);
+        self.projects.agents.remove(machine);
+        self.files_pane.forget_machine(machine);
+        self.file_view.forget_machine(machine);
+        self.terminal.forget_machine(machine);
+        self.agent_order.retain(|key| key.machine != machine);
+    }
+
     /// Drops the values the window cannot use.
     pub fn checked(mut self) -> Self {
         self.file_view.width_share = self.file_view.width_share.filter(|&share| is_share(share));
@@ -1391,7 +1407,10 @@ mod tests {
       "kept:0",
       "none"
     ]
-  }
+  },
+  "folded_sources": [
+    "Cloud"
+  ]
 }
 "#;
 
@@ -1525,6 +1544,7 @@ mod tests {
                         [ProjectKey::Kept(ProjectId::new(0)), ProjectKey::None,]
                     ),
                 },
+                folded_sources: BTreeSet::from(["Cloud".to_owned()]),
             }
         );
         assert_eq!(serde_json::to_string_pretty(&prefs).unwrap() + "\n", text);
@@ -1631,6 +1651,60 @@ mod tests {
         );
         assert_eq!(unknown.sidebar.filter, StatusFilter::All);
         assert_eq!(unknown.file_view.width_share, Some(0.3));
+    }
+
+    #[test]
+    fn a_forgotten_machine_loses_everything_kept_for_it_and_the_others_keep_theirs() {
+        let agent = AgentId::new(4);
+        let keep = |prefs: &mut Prefs, machine: &str| {
+            let name = machine.to_owned();
+            prefs.accounts.colors.insert(
+                name.clone(),
+                BTreeMap::from([(AccountId::new(1), AccountColor::Pink)]),
+            );
+            prefs
+                .accounts
+                .order
+                .insert(name.clone(), vec![AccountId::new(1)]);
+            prefs.notifications.agents.insert(
+                name.clone(),
+                BTreeMap::from([(agent, NotificationLevel::Off)]),
+            );
+            prefs
+                .projects
+                .agents
+                .insert(name.clone(), BTreeMap::from([(agent, None)]));
+            prefs
+                .files_pane
+                .agents
+                .insert(name.clone(), BTreeMap::from([(agent, PaneState::Open)]));
+            prefs.files_pane.set_cleared(
+                machine,
+                agent,
+                ClearedFolders {
+                    folders: BTreeSet::from([PathBuf::from("/work/old_worktree")]),
+                    after: None,
+                },
+            );
+            prefs.file_view.agents.insert(
+                name.clone(),
+                BTreeMap::from([(agent, SavedFiles::default())]),
+            );
+            prefs.terminal.set_agent(machine, agent, Dock::Side);
+            prefs.agent_order.push(AgentKey {
+                machine: name,
+                agent,
+            });
+        };
+        let mut devbox_only = Prefs::default();
+        keep(&mut devbox_only, "devbox");
+        let mut prefs = Prefs::default();
+        keep(&mut prefs, "lab");
+        keep(&mut prefs, "devbox");
+
+        prefs.forget_machine("lab");
+
+        assert_eq!(prefs, devbox_only);
     }
 
     #[test]

@@ -27,5 +27,6 @@ pub use in_process_ssh::{
 pub use requester::Requester;
 pub use session::{Backoff, Session, SessionError, SessionUpdate};
 pub use transport::{
-    BRIDGE_SUBCOMMAND, InAppLink, Transport, ssh_inline_command, ssh_script_command,
+    BRIDGE_SUBCOMMAND, InAppLink, Transport, set_host_environment, ssh_inline_command,
+    ssh_script_command,
 };

@@ -782,6 +782,7 @@ dependencies = [
  "notify-rust",
  "pulldown-cmark",
  "rfd",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",

@@ -19,7 +19,22 @@
 //! The daemon may also be `transport = "local"`, with an optional `socket` and `start_service`,
 //! or `transport = "in_app"`, the daemon in the app's own process. A missing file means the local
 //! daemon, at its default socket.
+//!
+//! Each `[[machines]]` table names a server, and each `[[machine_sources]]` table a command that
+//! lists machines, such as a cloud's workspaces:
+//!
+//! ```toml
+//! [[machine_sources]]
+//! name = "Coder"
+//! list = "coder list -o json | jq -c '[.[] | {name, state: .latest_build.status}]'"
+//! host = "coder.{name}"
+//! start = "coder start --yes {name}"
+//! install = "auto"
+//! claude_command = "direnv exec . claude"
+//! ssh_environment = { CODER_SSH_DISABLE_AUTOSTART = "true" }
+//! ```
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -31,6 +46,7 @@ const APP_FOLDER: &str = "yetack";
 const CONFIG_FILE: &str = "config.toml";
 pub const DAEMON_SECTION: &str = "daemon";
 const MACHINES_SECTION: &str = "machines";
+const MACHINE_SOURCES_SECTION: &str = "machine_sources";
 /// Where a new config file is written before it replaces the old one.
 const TEMPORARY_EXTENSION: &str = "toml.new";
 
@@ -71,7 +87,57 @@ pub struct Config {
     pub daemon: Option<DaemonConfig>,
     /// The other machines, each reached over SSH, in the order the sidebar shows them.
     pub machines: Vec<MachineConfig>,
+    /// The commands that list more machines, in the order the Machines dialog shows them.
+    pub machine_sources: Vec<MachineSourceConfig>,
     pub notifications: NotificationsConfig,
+}
+
+/// A command that lists machines the app reaches over SSH, as a `[[machine_sources]]` table. The
+/// app runs it every minute, and adds and removes the machines it lists.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachineSourceConfig {
+    /// What the Machines dialog calls the source, and the tag its machines carry.
+    pub name: String,
+    /// A shell command on this computer that prints the machines as a JSON array of objects
+    /// with a `name`, and an optional `host` and `state`.
+    pub list: String,
+    /// The SSH host of a machine whose entry has no `host`, where `{name}` is the machine's name.
+    /// Unset, the name itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// A shell command that starts a stopped machine, where `{name}` is its name, quoted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
+    /// The absolute path of `yetack` on the machines. Unset, the app looks for it on each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_command: Option<String>,
+    #[serde(default, skip_serializing_if = "InstallChoice::is_ask")]
+    pub install: InstallChoice,
+    /// How the machines' daemons run `claude`, which the app sets on each when it connects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_command: Option<String>,
+    /// Variables added to the environment of the `ssh` the app runs for these machines, which
+    /// a `ProxyCommand` of the user's SSH config inherits.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ssh_environment: BTreeMap<String, String>,
+}
+
+/// What the app does on a machine of a source that has no `yetack`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallChoice {
+    /// The machine offers an Install button.
+    #[default]
+    Ask,
+    /// The app installs its daemon at once, as "Add a server" does.
+    Auto,
+}
+
+impl InstallChoice {
+    fn is_ask(&self) -> bool {
+        *self == Self::Ask
+    }
 }
 
 /// A machine the app reaches over SSH beside this computer's daemon, as a `[[machines]]` table.
@@ -129,6 +195,12 @@ fn is_false(value: &bool) -> bool {
 #[derive(Serialize)]
 struct DaemonSection<'config> {
     daemon: &'config DaemonConfig,
+}
+
+/// The `[[machine_sources]]` tables alone, to write them.
+#[derive(Serialize)]
+struct MachineSourcesSection<'config> {
+    machine_sources: &'config [MachineSourceConfig],
 }
 
 /// The `[[machines]]` tables alone, to write them.
@@ -305,6 +377,29 @@ pub fn save_machines(file: &Path, machines: &[MachineConfig]) -> Result<(), Conf
     })
 }
 
+/// Makes `sources` the `[[machine_sources]]` tables of the config file `file`, as
+/// [`edit_config`] writes it. An empty list removes the tables.
+pub fn save_machine_sources(
+    file: &Path,
+    sources: &[MachineSourceConfig],
+) -> Result<(), ConfigError> {
+    edit_config(file, |document, edit_error| {
+        document.remove(MACHINE_SOURCES_SECTION);
+        if sources.is_empty() {
+            return Ok(());
+        }
+        let section = toml::to_string(&MachineSourcesSection {
+            machine_sources: sources,
+        })
+        .map_err(ConfigError::Encode)?;
+        let mut section: DocumentMut = section.parse().map_err(edit_error)?;
+        if let Some(tables) = section.remove(MACHINE_SOURCES_SECTION) {
+            document.insert(MACHINE_SOURCES_SECTION, tables);
+        }
+        Ok(())
+    })
+}
+
 /// Changes the config file `file` with `edit`, keeping its other settings and its comments. A
 /// missing file is created. When `file` is a symbolic link, as home-manager or a dotfiles
 /// repository makes, its target is written and the link stays. The file keeps its mode, and a
@@ -386,8 +481,23 @@ fn link_target(file: &Path) -> io::Result<PathBuf> {
 impl FromStr for Config {
     type Err = toml::de::Error;
 
+    /// Two machine sources with one name are refused: the app tells them apart by name.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        toml::from_str(text)
+        let config: Self = toml::from_str(text)?;
+        for (index, source) in config.machine_sources.iter().enumerate() {
+            let again = config
+                .machine_sources
+                .iter()
+                .skip(index + 1)
+                .any(|other| other.name == source.name);
+            if again {
+                return Err(<toml::de::Error as serde::de::Error>::custom(format!(
+                    "two machine sources are named {}",
+                    source.name
+                )));
+            }
+        }
+        Ok(config)
     }
 }
 
@@ -666,6 +776,88 @@ pub(crate) mod tests {
         assert_eq!(one.daemon, Some(DaemonConfig::InApp));
         assert_eq!(one.machines, [devbox]);
         assert_eq!(none, "# This computer.\n[daemon]\ntransport = \"in_app\"\n");
+    }
+
+    #[test]
+    fn a_machine_source_needs_a_name_and_a_list_command_and_reads_the_rest() {
+        let text = "[[machine_sources]]\nname = \"Cloud\"\nlist = \"cloud ls --json\"\nhost = \"cloud.{name}\"\nstart = \"cloud start {name}\"\ninstall = \"auto\"\nclaude_command = \"direnv exec . claude\"\nssh_environment = { CLOUD_NO_WAKE = \"1\" }\n\n[[machine_sources]]\nname = \"Lab\"\nlist = \"lab-machines\"\ninstall = \"ask\"\n";
+        let config: Config = text.parse().unwrap();
+
+        assert_eq!(
+            config.machine_sources,
+            [
+                MachineSourceConfig {
+                    name: "Cloud".to_owned(),
+                    list: "cloud ls --json".to_owned(),
+                    host: Some("cloud.{name}".to_owned()),
+                    start: Some("cloud start {name}".to_owned()),
+                    remote_command: None,
+                    install: InstallChoice::Auto,
+                    claude_command: Some("direnv exec . claude".to_owned()),
+                    ssh_environment: BTreeMap::from([("CLOUD_NO_WAKE".to_owned(), "1".to_owned())]),
+                },
+                MachineSourceConfig {
+                    name: "Lab".to_owned(),
+                    list: "lab-machines".to_owned(),
+                    host: None,
+                    start: None,
+                    remote_command: None,
+                    install: InstallChoice::Ask,
+                    claude_command: None,
+                    ssh_environment: BTreeMap::new(),
+                },
+            ]
+        );
+        assert!(
+            "[[machine_sources]]\nname = \"Lab\"\n"
+                .parse::<Config>()
+                .is_err(),
+            "a source needs its list command"
+        );
+        assert!(
+            "[[machine_sources]]\nname = \"Lab\"\nlist = \"a\"\n\n[[machine_sources]]\nname = \"Lab\"\nlist = \"b\"\n"
+                .parse::<Config>()
+                .is_err(),
+            "two sources may not share a name"
+        );
+        assert!(
+            "[[machine_sources]]\nname = \"Lab\"\nlist = \"ls\"\ninstall = \"never\"\n"
+                .parse::<Config>()
+                .is_err(),
+            "install is ask or auto"
+        );
+    }
+
+    #[test]
+    fn saving_the_sources_replaces_their_tables_and_keeps_the_servers() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join(CONFIG_FILE);
+        let text = "[[machines]]\nname = \"devbox\"\nhost = \"devbox\"\nremote_command = \"/opt/yetack\"\n";
+        std::fs::write(&file, text).unwrap();
+        let lab = MachineSourceConfig {
+            name: "Lab".to_owned(),
+            list: "lab-machines --json".to_owned(),
+            host: Some("{name}.lab".to_owned()),
+            start: None,
+            remote_command: None,
+            install: InstallChoice::Ask,
+            claude_command: None,
+            ssh_environment: BTreeMap::new(),
+        };
+
+        save_machine_sources(&file, std::slice::from_ref(&lab)).unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        let one: Config = saved.parse().unwrap();
+        save_machine_sources(&file, &[]).unwrap();
+        let none = std::fs::read_to_string(&file).unwrap();
+
+        assert_eq!(one.machine_sources, [lab]);
+        assert_eq!(one.machines.len(), 1);
+        assert!(
+            !saved.contains("install"),
+            "the default choice is not written"
+        );
+        assert_eq!(none, text);
     }
 
     #[test]

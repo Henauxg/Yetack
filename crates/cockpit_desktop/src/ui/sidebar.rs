@@ -392,6 +392,8 @@ struct MachineGroup {
     key: String,
     name: String,
     icon: IconKind,
+    /// The machine source that lists the machine.
+    source: Option<String>,
     folded: bool,
     /// The machine's agents, whatever the filter shows.
     count: usize,
@@ -452,6 +454,11 @@ impl MachineGroup {
             key: format!("{machine:?}"),
             name,
             icon,
+            source: state
+                .machines
+                .get(machine)
+                .and_then(|known| known.source.as_ref())
+                .map(|from| from.source.clone()),
             folded: state.ui.folded_machines.contains(&machine),
             count,
             needs_you,
@@ -470,6 +477,7 @@ fn MachineGroupView(group: MachineGroup) -> Element {
         machine,
         name,
         icon,
+        source,
         folded,
         count,
         needs_you,
@@ -499,6 +507,9 @@ fn MachineGroupView(group: MachineGroup) -> Element {
                 }
                 span { class: "machine-icon", Icon { kind: icon, size: 14 } }
                 span { class: "machine-name", "{name}" }
+                if let Some(source) = source {
+                    span { class: "machine-source", "{source}" }
+                }
                 if folded && needs_you > 0 {
                     span { class: "machine-needs-you", title: "Agents that wait for you", "{needs_you}" }
                 }

@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use cockpit_app::config::{DaemonConfig, MachineConfig, save_daemon, save_machines};
+use cockpit_app::config::{
+    DaemonConfig, MachineConfig, MachineSourceConfig, save_daemon, save_machine_sources,
+    save_machines,
+};
 use cockpit_app::daemon_label::{DaemonLabel, DaemonPlace};
 use cockpit_app::machine::MachineId;
 use cockpit_app::prefs::NotificationLevel;
@@ -13,6 +16,9 @@ use cockpit_app::state::daemon_probe::{LinuxCpu, ProbeTarget};
 use cockpit_app::state::daemon_start::{self, StartRun};
 use cockpit_app::state::daemon_update::{self, OutputLine, OutputStream};
 use cockpit_app::state::machine_load::{LOAD_POLL, LoadView, ShownLoad};
+use cockpit_app::state::machine_sources::{
+    self, ListedState, SourceMachine, SourceState, SourceStep,
+};
 use cockpit_app::state::machines::{self, Adding, MachineChange};
 use cockpit_app::state::no_daemon::{self, Absence, Chosen, DaemonChoice, SERVICE_OFFERED};
 use cockpit_app::state::server_setup::{self, InstallReport, SetupRun};
@@ -46,6 +52,7 @@ use crate::in_app_host::InAppHost;
 use crate::notifications::Notifier;
 use crate::reach::{self, Places, Reached, Unreached};
 use crate::service_update::{self, BusyCheck, SystemService};
+use crate::source_runs::{self, Listed};
 use crate::terminal_feed::{self, FeedSender, Output};
 use crate::{bridge, browser, local, release_daemon, server_daemon, update_script};
 
@@ -594,6 +601,7 @@ async fn route(
         feed: feed.clone(),
     };
     spawn(run(state, drafts, load, live, this_requests, this_task));
+    let (listed, mut listed_lists) = mpsc::unbounded_channel();
     let mut servers = Servers {
         tasks: BTreeMap::from([(MachineId::THIS, this)]),
         configs: Vec::new(),
@@ -601,9 +609,21 @@ async fn route(
         router,
         retries,
         feed,
+        sources: BTreeMap::new(),
+        listed,
     };
     for (machine, remote) in machines {
         servers.start(state, drafts, load, notify, machine, remote);
+    }
+    let sources: Vec<MachineSourceConfig> = state
+        .peek()
+        .machines
+        .sources
+        .iter()
+        .map(|source| source.config.clone())
+        .collect();
+    for source in sources {
+        servers.follow(state, source);
     }
     loop {
         let mut message = tokio::select! {
@@ -613,6 +633,10 @@ async fn route(
             },
             Some(outgoing) = rerouted.recv() => ToDaemon::Send(outgoing),
             Some(retry) = retried.recv() => retry,
+            Some(list) = listed_lists.recv() => {
+                servers.apply_list(state, drafts, load, notify, list);
+                continue;
+            }
         };
         let machine = match &mut message {
             ToDaemon::Send(outgoing) => outgoing.machine(),
@@ -664,8 +688,41 @@ async fn route(
                 }
                 continue;
             }
+            ToDaemon::Machines(MachineChange::Sources(configs)) => {
+                let configs = std::mem::take(configs);
+                servers.set_sources(state, drafts, configs);
+                if let Err(error) =
+                    save_machine_sources(&config_file, &servers.source_configs(state))
+                {
+                    state.write().ui.report(format!(
+                        "The machine sources hold for this run only: {}",
+                        state::error_chain(&error)
+                    ));
+                }
+                continue;
+            }
+            ToDaemon::Machines(MachineChange::RefreshSource(source)) => {
+                servers.refresh(source);
+                continue;
+            }
+            ToDaemon::Machines(MachineChange::StartSourceMachine(machine)) => {
+                servers.start_source_machine(state, *machine);
+                continue;
+            }
+            ToDaemon::Machines(MachineChange::SourceInstall(machine)) => {
+                let run = server_setup::install_on_source_machine(&mut state.write(), *machine);
+                if let Some(run) = run {
+                    servers.start_update_command(state, UpdateCommand::Setup(run));
+                }
+                continue;
+            }
+            ToDaemon::Machines(MachineChange::SourceReady(machine, path)) => {
+                let (machine, path) = (*machine, path.clone());
+                servers.source_ready(state, drafts, load, notify, machine, path);
+                continue;
+            }
         };
-        servers.forward(machine, message);
+        servers.send_or_refuse(state, drafts, machine, message);
     }
 }
 
@@ -680,9 +737,366 @@ struct Servers {
     /// may have replaced, and an update a task starts once its agents are idle.
     retries: mpsc::UnboundedSender<ToDaemon>,
     feed: FeedSender,
+    /// Each machine source's runner, by the source's name: a message runs its list now.
+    sources: BTreeMap<String, mpsc::UnboundedSender<()>>,
+    /// Where the runners hand their lists.
+    listed: mpsc::UnboundedSender<Listed>,
 }
 
 impl Servers {
+    /// Starts the runner of a source's list command, which ends the one it had.
+    fn follow(&mut self, state: Signal<AppState>, source: MachineSourceConfig) {
+        let (refresh, refreshed) = mpsc::unbounded_channel();
+        self.sources.insert(source.name.clone(), refresh);
+        spawn(source_runs::follow_source(
+            state,
+            source,
+            refreshed,
+            self.listed.clone(),
+        ));
+    }
+
+    fn refresh(&self, source: &str) {
+        if let Some(runner) = self.sources.get(source) {
+            let _ = runner.send(());
+        }
+    }
+
+    fn source_configs(&self, state: Signal<AppState>) -> Vec<MachineSourceConfig> {
+        state
+            .peek()
+            .machines
+            .sources
+            .iter()
+            .map(|source| source.config.clone())
+            .collect()
+    }
+
+    /// Takes the sources the Machines dialog left. A source that went takes its machines out of
+    /// the app, which keeps what the preferences hold for them: they still run. A new or changed
+    /// source lists its machines again.
+    fn set_sources(
+        &mut self,
+        mut state: Signal<AppState>,
+        mut drafts: Signal<Drafts>,
+        configs: Vec<MachineSourceConfig>,
+    ) {
+        let gone: Vec<String> = self
+            .sources
+            .keys()
+            .filter(|name| !configs.iter().any(|config| config.name == **name))
+            .cloned()
+            .collect();
+        for name in &gone {
+            self.sources.remove(name);
+            let machines: Vec<MachineId> = state
+                .peek()
+                .machines
+                .all()
+                .filter(|(_, known)| {
+                    known
+                        .source
+                        .as_ref()
+                        .is_some_and(|from| from.source == *name)
+                })
+                .map(|(machine, _)| machine)
+                .collect();
+            for machine in machines {
+                self.tasks.remove(&machine);
+                forget_host_environment(state, machine);
+                machines::forget(&mut state.write(), &mut drafts.write(), machine);
+            }
+        }
+        let before: Vec<SourceState> = state.peek().machines.sources.clone();
+        let mut commands_changed = Vec::new();
+        let mut sources = Vec::with_capacity(configs.len());
+        for config in configs {
+            let kept = before
+                .iter()
+                .find(|source| source.config.name == config.name);
+            match kept {
+                Some(source) if source.config == config => sources.push(source.clone()),
+                Some(source) => {
+                    if source.config.claude_command != config.claude_command {
+                        commands_changed.push(config.name.clone());
+                    }
+                    sources.push(SourceState {
+                        config: config.clone(),
+                        ..source.clone()
+                    });
+                    self.follow(state, config);
+                }
+                None => {
+                    sources.push(SourceState::new(config.clone()));
+                    self.follow(state, config);
+                }
+            }
+        }
+        let mut written = state.write();
+        for source in &sources {
+            let startable = source.config.start.is_some();
+            let ours: Vec<MachineId> = written
+                .machines
+                .all()
+                .filter(|(_, known)| {
+                    known
+                        .source
+                        .as_ref()
+                        .is_some_and(|from| from.source == source.config.name)
+                })
+                .map(|(machine, _)| machine)
+                .collect();
+            for machine in ours {
+                let Some(known) = written.machines.get_mut(machine) else {
+                    continue;
+                };
+                if let Some(server) = &known.server {
+                    cockpit_client::set_host_environment(
+                        &server.host,
+                        source.config.ssh_environment.clone(),
+                    );
+                }
+                if let Some(from) = known.source.as_mut() {
+                    from.startable = startable;
+                }
+            }
+        }
+        written.machines.sources = sources;
+        let mut requests = Vec::new();
+        for source in commands_changed {
+            requests.extend(machine_sources::claude_command_changed(
+                &mut written,
+                &source,
+            ));
+        }
+        drop(written);
+        for mut outgoing in requests {
+            self.forward(outgoing.machine(), ToDaemon::Send(outgoing));
+        }
+    }
+
+    /// Adds, updates and removes a source's machines as its new list says. A list from a source
+    /// that was removed or edited since its run started changes nothing.
+    fn apply_list(
+        &mut self,
+        mut state: Signal<AppState>,
+        mut drafts: Signal<Drafts>,
+        load: Signal<ShownLoad>,
+        notify: bool,
+        list: Listed,
+    ) {
+        let Listed { config, machines } = list;
+        let current = state
+            .peek()
+            .machines
+            .sources
+            .iter()
+            .any(|source| source.config == config);
+        if !current {
+            return;
+        }
+        let steps = machine_sources::steps(&state.peek(), &config, &machines);
+        for step in steps {
+            match step {
+                SourceStep::Add {
+                    name,
+                    host,
+                    machine: listed,
+                } => {
+                    let Some(machine) = self.next_machine() else {
+                        state.write().ui.report(format!(
+                            "{name} from {} cannot be added until the app starts again.",
+                            config.name
+                        ));
+                        continue;
+                    };
+                    self.next = machine.get().saturating_add(1);
+                    cockpit_client::set_host_environment(&host, config.ssh_environment.clone());
+                    let mut known = MachineState::new(DaemonLabel::ssh(name.clone()));
+                    known.server = Some(MachineConfig {
+                        name,
+                        host,
+                        remote_command: config.remote_command.clone().unwrap_or_default(),
+                        source_dir: None,
+                    });
+                    known.source = Some(SourceMachine {
+                        source: config.name.clone(),
+                        listed: listed.name.clone(),
+                        state: listed.state.clone(),
+                        startable: config.start.is_some(),
+                        setup: None,
+                    });
+                    state.write().machines.insert(machine, known);
+                    if listed.running() {
+                        self.reach_source_machine(state, drafts, load, notify, machine);
+                    }
+                }
+                SourceStep::Update {
+                    machine,
+                    host,
+                    state: listed_state,
+                } => {
+                    let moved = {
+                        let mut written = state.write();
+                        let Some(known) = written.machines.get_mut(machine) else {
+                            continue;
+                        };
+                        let moved = known
+                            .server
+                            .as_ref()
+                            .is_some_and(|server| server.host != host);
+                        if let Some(server) = known.server.as_mut() {
+                            if moved {
+                                cockpit_client::set_host_environment(&server.host, BTreeMap::new());
+                            }
+                            cockpit_client::set_host_environment(
+                                &host,
+                                config.ssh_environment.clone(),
+                            );
+                            server.host = host;
+                        }
+                        if let Some(from) = known.source.as_mut() {
+                            from.state = listed_state;
+                        }
+                        moved
+                    };
+                    let running = state
+                        .peek()
+                        .machines
+                        .get(machine)
+                        .and_then(|known| known.source.as_ref())
+                        .is_some_and(SourceMachine::running);
+                    let ended = (!running || moved) && self.tasks.remove(&machine).is_some();
+                    if ended && !running {
+                        // The ended task writes nothing more: the machine no longer answers.
+                        if let Some(known) = state.write().machines.get_mut(machine) {
+                            known.caught_up = false;
+                            known.connection = ConnectionState::Disconnected {
+                                error: format!("{} lists it as not running.", config.name),
+                                retry_at: Instant::now(),
+                            };
+                        }
+                    }
+                    if running && !self.tasks.contains_key(&machine) {
+                        self.reach_source_machine(state, drafts, load, notify, machine);
+                    }
+                }
+                SourceStep::Remove(machine) => {
+                    self.tasks.remove(&machine);
+                    forget_host_environment(state, machine);
+                    let name = state
+                        .peek()
+                        .machines
+                        .get(machine)
+                        .map(|known| known.daemon.machine.clone());
+                    machines::forget(&mut state.write(), &mut drafts.write(), machine);
+                    if let Some(name) = name {
+                        state.write().prefs.forget_machine(&name);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Reaches a running source machine: through its daemon's path, else after the search for
+    /// `yetack` there, which may install it.
+    fn reach_source_machine(
+        &mut self,
+        mut state: Signal<AppState>,
+        drafts: Signal<Drafts>,
+        load: Signal<ShownLoad>,
+        notify: bool,
+        machine: MachineId,
+    ) {
+        let remote = state
+            .peek()
+            .machines
+            .get(machine)
+            .and_then(|known| known.server.clone());
+        let Some(remote) = remote else {
+            return;
+        };
+        if remote.remote_command.is_empty() {
+            let run = server_setup::start_on_source_machine(&mut state.write(), machine);
+            if let Some(run) = run {
+                self.start_update_command(state, UpdateCommand::Setup(run));
+            }
+            return;
+        }
+        self.spawn_task(state, drafts, load, notify, machine, remote);
+    }
+
+    /// The daemon of a source machine runs at `path`, found or installed: the app reaches it, unless
+    /// its source listed it as stopped meanwhile.
+    fn source_ready(
+        &mut self,
+        mut state: Signal<AppState>,
+        drafts: Signal<Drafts>,
+        load: Signal<ShownLoad>,
+        notify: bool,
+        machine: MachineId,
+        path: String,
+    ) {
+        if let Some(server) = state
+            .write()
+            .machines
+            .get_mut(machine)
+            .and_then(|known| known.server.as_mut())
+        {
+            server.remote_command = path;
+        }
+        self.tasks.remove(&machine);
+        let running = state
+            .peek()
+            .machines
+            .get(machine)
+            .and_then(|known| known.source.as_ref())
+            .is_some_and(SourceMachine::running);
+        if running {
+            self.reach_source_machine(state, drafts, load, notify, machine);
+        }
+    }
+
+    /// Runs the start command of a stopped source machine, then lists its source again.
+    fn start_source_machine(&self, mut state: Signal<AppState>, machine: MachineId) {
+        let command = {
+            let mut written = state.write();
+            let Some(config) =
+                machine_sources::source_of(&written, machine).map(|source| source.config.clone())
+            else {
+                return;
+            };
+            let Some(from) = written
+                .machines
+                .get_mut(machine)
+                .and_then(|known| known.source.as_mut())
+            else {
+                return;
+            };
+            let Some(command) = machine_sources::start_command(&config, &from.listed) else {
+                let refused = config.start.is_some().then(|| {
+                    format!(
+                        "The app does not run the start command for {}: this computer's shell cannot take its name quoted.",
+                        from.listed
+                    )
+                });
+                if let Some(refused) = refused {
+                    written.ui.report(refused);
+                }
+                return;
+            };
+            from.state = Some(ListedState::Starting.to_string());
+            (command, config.name)
+        };
+        let (command, source) = command;
+        let retries = self.retries.clone();
+        spawn(async move {
+            if let Err(error) = source_runs::start(&command).await {
+                state.write().ui.report(error);
+            }
+            let _ = retries.send(ToDaemon::Machines(MachineChange::RefreshSource(source)));
+        });
+    }
     /// The number the next server takes, while app ids have room for it.
     fn next_machine(&self) -> Option<MachineId> {
         Some(MachineId::new(self.next)).filter(|machine| *machine <= MachineId::LAST)
@@ -761,6 +1175,22 @@ impl Servers {
         if let Some(task) = self.tasks.get(&machine) {
             // A task that ended takes no more requests.
             let _ = task.send(message);
+        }
+    }
+
+    /// Hands `message` to the machine's task. A source machine that does not run, or whose
+    /// `yetack` is being set up, has none: its requests fail at once, as during a task's wait.
+    fn send_or_refuse(
+        &self,
+        state: Signal<AppState>,
+        drafts: Signal<Drafts>,
+        machine: MachineId,
+        message: ToDaemon,
+    ) {
+        match self.tasks.get(&machine) {
+            // A task that ended takes no more requests.
+            Some(task) => drop(task.send(message)),
+            None => refuse(state, drafts, machine, message),
         }
     }
 
@@ -1168,11 +1598,40 @@ async fn run_remote(
     }
 }
 
+/// Takes away the ssh variables of a source machine's host.
+fn forget_host_environment(state: Signal<AppState>, machine: MachineId) {
+    let host = state
+        .peek()
+        .machines
+        .get(machine)
+        .and_then(|known| known.server.as_ref())
+        .map(|server| server.host.clone());
+    if let Some(host) = host {
+        cockpit_client::set_host_environment(&host, BTreeMap::new());
+    }
+}
+
+/// A source machine that stops answering may have stopped: its source lists its machines again,
+/// so that the app stops trying it once the list says so.
+fn ask_source_list(state: Signal<AppState>, task: &Task) {
+    let source = state
+        .peek()
+        .machines
+        .get(task.machine)
+        .and_then(|known| known.source.as_ref())
+        .map(|from| from.source.clone());
+    if let Some(source) = source {
+        let _ = task
+            .updates
+            .send(ToDaemon::Machines(MachineChange::RefreshSource(source)));
+    }
+}
+
 /// Answers the requests that come until `wait` ends with a failure, since no daemon answers them.
 /// Returns false when the requests end, with the window.
 async fn refuse_requests(
-    mut state: Signal<AppState>,
-    mut drafts: Signal<Drafts>,
+    state: Signal<AppState>,
+    drafts: Signal<Drafts>,
     machine: MachineId,
     requests: &mut Requests,
     wait: impl Future<Output = ()>,
@@ -1183,27 +1642,43 @@ async fn refuse_requests(
             () = &mut wait => return true,
             message = requests.recv() => match message {
                 Some(ToDaemon::Machines(MachineChange::Retry(_))) => return true,
-                Some(ToDaemon::Machines(_) | ToDaemon::Update(_) | ToDaemon::Notifications) => {}
-                // A key needs no note while the machine is away: the app shows that.
-                Some(ToDaemon::Send(Outgoing {
-                    purpose: Purpose::TerminalKeys,
-                    ..
-                })) => {}
-                Some(ToDaemon::Send(Outgoing { request, purpose, .. })) => {
-                    let mut state = state.write();
-                    state::apply_response(
-                        &mut state,
-                        &mut drafts.write(),
-                        request.method(),
-                        purpose,
-                        Err(RequestError::NotConnected),
-                        machine,
-                    );
-                }
-                Some(ToDaemon::Choose(_)) => {}
+                Some(message) => refuse(state, drafts, machine, message),
                 None => return false,
             },
         }
+    }
+}
+
+/// Answers a request for `machine` with a failure, since no daemon takes it.
+fn refuse(
+    mut state: Signal<AppState>,
+    mut drafts: Signal<Drafts>,
+    machine: MachineId,
+    message: ToDaemon,
+) {
+    match message {
+        // A key needs no note while the machine is away: the app shows that.
+        ToDaemon::Send(Outgoing {
+            purpose: Purpose::TerminalKeys,
+            ..
+        }) => {}
+        ToDaemon::Send(Outgoing {
+            request, purpose, ..
+        }) => {
+            let mut state = state.write();
+            state::apply_response(
+                &mut state,
+                &mut drafts.write(),
+                request.method(),
+                purpose,
+                Err(RequestError::NotConnected),
+                machine,
+            );
+        }
+        ToDaemon::Machines(_)
+        | ToDaemon::Update(_)
+        | ToDaemon::Notifications
+        | ToDaemon::Choose(_) => {}
     }
 }
 
@@ -1650,6 +2125,7 @@ async fn serve(
                     }
                     SessionUpdate::Disconnected { error, .. } => {
                         perf::connection(format_args!("disconnected: {error}"));
+                        ask_source_list(state, &task);
                     }
                     SessionUpdate::Connecting { .. }
                     | SessionUpdate::Event(_)
@@ -2026,6 +2502,8 @@ mod tests {
             router,
             retries,
             feed: terminal_feed::channel().0,
+            sources: BTreeMap::new(),
+            listed: mpsc::unbounded_channel().0,
         };
         (servers, retried)
     }
@@ -2080,6 +2558,8 @@ mod tests {
             router,
             retries,
             feed: terminal_feed::channel().0,
+            sources: BTreeMap::new(),
+            listed: mpsc::unbounded_channel().0,
         };
 
         let last = servers.next_machine();
@@ -2087,6 +2567,256 @@ mod tests {
 
         assert_eq!(last, Some(MachineId::LAST));
         assert_eq!(servers.next_machine(), None);
+    }
+
+    fn lab_source(list: &str) -> MachineSourceConfig {
+        MachineSourceConfig {
+            name: "Lab".to_owned(),
+            list: list.to_owned(),
+            host: Some("{name}.lab.example".to_owned()),
+            start: None,
+            remote_command: Some("/opt/yetack/bin/yetack".to_owned()),
+            install: cockpit_app::config::InstallChoice::Ask,
+            claude_command: None,
+            ssh_environment: BTreeMap::new(),
+        }
+    }
+
+    fn listed(name: &str, state: &str) -> machine_sources::ListedMachine {
+        machine_sources::ListedMachine {
+            name: name.to_owned(),
+            host: None,
+            state: Some(state.to_owned()),
+        }
+    }
+
+    /// The window's cockpit, once its signals exist.
+    fn window() -> (VirtualDom, Cockpit) {
+        let mut dom = VirtualDom::new(Window);
+        dom.rebuild_in_place();
+        let cockpit = COCKPIT
+            .with(|slot| *slot.borrow())
+            .expect("the window provides the cockpit");
+        (dom, cockpit)
+    }
+
+    #[test]
+    fn a_list_from_before_an_edit_of_its_source_changes_no_machine() {
+        let (dom, cockpit) = window();
+        let (mut servers, _retried) = servers_with(MachineId::THIS, mpsc::unbounded_channel().0);
+        let edited = lab_source("lab-machines --mine");
+        let mut state = cockpit.state;
+        dom.in_runtime(|| state.write().machines.sources = vec![SourceState::new(edited)]);
+
+        // The run of the command before the edit ends after it.
+        let list = Listed {
+            config: lab_source("lab-machines --all"),
+            machines: vec![listed("a1", "stopped")],
+        };
+        dom.in_runtime(|| {
+            servers.apply_list(cockpit.state, cockpit.drafts, cockpit.load, false, list);
+        });
+
+        let sourced = dom.in_runtime(|| {
+            cockpit
+                .state
+                .peek()
+                .machines
+                .all()
+                .filter(|(_, known)| known.source.is_some())
+                .count()
+        });
+        assert_eq!(sourced, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_runner_from_before_an_edit_of_its_source_writes_nothing_into_the_source() {
+        let (dom, cockpit) = window();
+        let mut state = cockpit.state;
+        let edited = lab_source("printf '[]' # edited");
+        dom.in_runtime(|| state.write().machines.sources = vec![SourceState::new(edited)]);
+        let (refresh, refreshed) = mpsc::unbounded_channel();
+        // The edit dropped the runner's sender: it ends after its run.
+        drop(refresh);
+        let (listed, _lists) = mpsc::unbounded_channel();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        dom.in_runtime(|| {
+            runtime.block_on(source_runs::follow_source(
+                cockpit.state,
+                lab_source("printf '[]'"),
+                refreshed,
+                listed,
+            ));
+        });
+
+        let source = dom.in_runtime(|| cockpit.state.peek().machines.sources.first().cloned());
+        assert_eq!(source.and_then(|source| source.listed_at), None);
+    }
+
+    #[test]
+    fn a_machine_its_source_lists_as_stopped_ends_its_task_and_stops_answering() {
+        let (dom, cockpit) = window();
+        let a1 = MachineId::new(1);
+        let (task, mut requests) = mpsc::unbounded_channel();
+        let (mut servers, _retried) = servers_with(a1, task);
+        let source = lab_source("lab-machines");
+        let mut state = cockpit.state;
+        dom.in_runtime(|| {
+            let mut state = state.write();
+            state.machines.sources = vec![SourceState::new(source.clone())];
+            let mut known = MachineState::new(DaemonLabel::ssh("a1".to_owned()));
+            known.connection = ConnectionState::Connected;
+            known.server = Some(MachineConfig {
+                name: "a1".to_owned(),
+                host: "a1.lab.example".to_owned(),
+                remote_command: "/opt/yetack/bin/yetack".to_owned(),
+                source_dir: None,
+            });
+            known.source = Some(SourceMachine {
+                source: "Lab".to_owned(),
+                listed: "a1".to_owned(),
+                state: Some("running".to_owned()),
+                startable: false,
+                setup: None,
+            });
+            state.machines.insert(a1, known);
+        });
+
+        let list = Listed {
+            config: source,
+            machines: vec![listed("a1", "stopping")],
+        };
+        dom.in_runtime(|| {
+            servers.apply_list(cockpit.state, cockpit.drafts, cockpit.load, false, list);
+        });
+
+        assert_eq!(
+            requests.try_recv().err(),
+            Some(mpsc::error::TryRecvError::Disconnected)
+        );
+        let connected = dom.in_runtime(|| {
+            cockpit
+                .state
+                .peek()
+                .machines
+                .get(a1)
+                .is_some_and(MachineState::is_connected)
+        });
+        assert!(!connected);
+    }
+
+    #[test]
+    fn start_leaves_a_machine_stopped_when_its_source_has_no_start_command_any_more() {
+        let (dom, cockpit) = window();
+        let a1 = MachineId::new(1);
+        let (servers, _retried) = servers_with(MachineId::THIS, mpsc::unbounded_channel().0);
+        let mut state = cockpit.state;
+        dom.in_runtime(|| {
+            let mut state = state.write();
+            state.machines.sources = vec![SourceState::new(lab_source("lab-machines"))];
+            let mut known = MachineState::new(DaemonLabel::ssh("a1".to_owned()));
+            // The row's Start button, from before an edit took the start command away.
+            known.source = Some(SourceMachine {
+                source: "Lab".to_owned(),
+                listed: "a1".to_owned(),
+                state: Some("stopped".to_owned()),
+                startable: true,
+                setup: None,
+            });
+            state.machines.insert(a1, known);
+        });
+
+        dom.in_runtime(|| servers.start_source_machine(cockpit.state, a1));
+
+        let shown = dom.in_runtime(|| {
+            cockpit
+                .state
+                .peek()
+                .machines
+                .get(a1)
+                .and_then(|known| known.source.as_ref())
+                .and_then(|from| from.state.clone())
+        });
+        assert_eq!(shown.as_deref(), Some("stopped"));
+    }
+
+    #[test]
+    fn a_machine_that_stopped_during_its_install_is_not_reached_once_yetack_runs() {
+        let (dom, cockpit) = window();
+        let a1 = MachineId::new(1);
+        let (mut servers, _retried) = servers_with(MachineId::THIS, mpsc::unbounded_channel().0);
+        let mut state = cockpit.state;
+        dom.in_runtime(|| {
+            let mut known = MachineState::new(DaemonLabel::ssh("a1".to_owned()));
+            known.server = Some(MachineConfig {
+                name: "a1".to_owned(),
+                host: "a1.lab.example".to_owned(),
+                remote_command: String::new(),
+                source_dir: None,
+            });
+            known.source = Some(SourceMachine {
+                source: "Lab".to_owned(),
+                listed: "a1".to_owned(),
+                state: Some("stopped".to_owned()),
+                startable: false,
+                setup: None,
+            });
+            state.write().machines.insert(a1, known);
+        });
+
+        dom.in_runtime(|| {
+            servers.source_ready(
+                cockpit.state,
+                cockpit.drafts,
+                cockpit.load,
+                false,
+                a1,
+                "/opt/yetack/bin/yetack".to_owned(),
+            );
+        });
+
+        assert!(!servers.tasks.contains_key(&a1));
+        let path = dom.in_runtime(|| {
+            cockpit
+                .state
+                .peek()
+                .machines
+                .get(a1)
+                .and_then(|known| known.server.as_ref())
+                .map(|server| server.remote_command.clone())
+        });
+        assert_eq!(path.as_deref(), Some("/opt/yetack/bin/yetack"));
+    }
+
+    #[test]
+    fn a_request_for_a_machine_without_a_task_fails_at_once() {
+        let (dom, cockpit) = window();
+        let a1 = MachineId::new(1);
+        let (servers, _retried) = servers_with(MachineId::THIS, mpsc::unbounded_channel().0);
+        let mut state = cockpit.state;
+        dom.in_runtime(|| {
+            let known = MachineState::new(DaemonLabel::ssh("a1".to_owned()));
+            state.write().machines.insert(a1, known);
+        });
+        let interrupt = Outgoing {
+            request: Request::AgentInterrupt(cockpit_protocol::AgentParams {
+                agent: a1.app_agent(AgentId::new(1)),
+            }),
+            purpose: Purpose::Action,
+            to: a1,
+        };
+
+        dom.in_runtime(|| {
+            servers.send_or_refuse(cockpit.state, cockpit.drafts, a1, ToDaemon::Send(interrupt));
+        });
+
+        let notes = dom.in_runtime(|| cockpit.state.peek().ui.errors.len());
+        assert_eq!(notes, 1);
     }
 
     #[test]

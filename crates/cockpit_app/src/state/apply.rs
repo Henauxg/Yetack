@@ -18,8 +18,8 @@ use super::sending::Sending;
 use super::transcript::Transcript;
 use super::{
     actions, claude_command, daemon_start, daemon_update, details_updates, file_reread, file_tree,
-    git, grouping, notification_levels, project_menu, projects, resume, saved_files, sending,
-    terminal_menu, terminals,
+    git, grouping, machine_sources, notification_levels, project_menu, projects, resume,
+    saved_files, sending, terminal_menu, terminals,
 };
 use crate::machine::MachineId;
 
@@ -103,6 +103,7 @@ fn apply_session_update(
             apply_catchup(state, drafts, catchup, machine);
             terminals::connected(state, machine);
             git::connected(state, machine);
+            machine_sources::connected(state, machine);
             Vec::new()
         }
         SessionUpdate::Disconnected { error, retry_in } => {

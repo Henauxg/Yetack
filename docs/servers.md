@@ -32,6 +32,37 @@ For example, `direnv exec . claude` runs `claude` with the agent's folder's dire
 - The program runs before `claude`, so Claude Code's sandbox does not cover it. A wrapper that reads the agent's folder runs what the agent wrote there: with `nix develop -c claude`, an agent that edits `flake.nix` chooses what the next start runs. direnv runs a changed `.envrc` only after you allow it again.
 - A daemon older than the command answers that it needs an update.
 
+## Machines from a command
+
+Some machines come and go: a cloud's workspaces, one per task, or a team's list of test machines. A machine source is a command, run on your computer, that prints those machines. The app runs it every minute, adds the machines it lists, and removes the ones it no longer lists, with what the app kept for them. In the Machines dialog, **Add a source** opens its form, whose **Test** runs the command once and shows what it found.
+
+The command prints a JSON array of objects. Only `name` is needed:
+
+```json
+[{"name": "a1b2c", "state": "running"}, {"name": "d3e4f", "host": "d3e4f.example.com", "state": "stopped"}]
+```
+
+- `host` is what the app gives `ssh`. Without one, the source's SSH host template gives it, where `{name}` becomes the machine's name.
+- `state` says whether the machine runs. The app reaches a machine whose state is `running`, or that has no state. It shows any other state and does not try the machine, which could wake a stopped cloud machine.
+- A machine whose name another machine already has takes the source's name too: `a1b2c (Cloud)`.
+
+When a run fails, the dialog shows why and the command's own output, and the machines of the last list that worked stay. A source's machine with no `yetack` gets one as "Add a server" installs it: at once with **Install yetack: Automatically**, or from the machine's **Install** button.
+
+For example, with [Coder](https://coder.com) workspaces reached as `coder.<workspace>`, as `coder config-ssh` or a `Host coder.*` entry in your SSH config makes them:
+
+```toml
+[[machine_sources]]
+name = "Coder"
+list = "coder list -o json | jq -c '[.[] | {name, state: .latest_build.status}]'"
+host = "coder.{name}"                                     # the SSH host of a machine
+start = "coder start --yes {name}"                        # optional: a Start button on a stopped machine
+install = "auto"                                          # or "ask", the default
+claude_command = "direnv exec . claude"                   # optional: how the daemons run claude
+ssh_environment = { CODER_SSH_DISABLE_AUTOSTART = "true" } # optional: added to each ssh's environment
+```
+
+`ssh_environment` reaches the `ProxyCommand` of your SSH config: there, it keeps `coder ssh` from starting a workspace you stopped when the app tries it again. `claude_command` is set on each machine's daemon when the app connects, as the Claude command of "Add a server" is.
+
 ## Servers without systemd
 
 On a server without systemd, such as Gentoo with OpenRC, the app's install starts the daemon on its own, apart from your SSH session, so it keeps running after you log out. Nothing starts it again after the server restarts: the app shows the line it can add to your crontab for that, and adds it only when you click **Add it to my crontab**.

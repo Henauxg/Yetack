@@ -1,9 +1,11 @@
 //! The ways to reach a daemon: its Unix socket, `yetack bridge` over SSH, or an
 //! in-memory stream to a daemon in this process.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::io::DuplexStream;
@@ -158,9 +160,18 @@ pub(crate) fn connect_in_app(link: &InAppLink) -> Result<DuplexStream, ConnectEr
     Ok(client)
 }
 
-/// ssh would read such a host as an option, such as `-oProxyCommand=...`.
+/// The characters, beside whitespace and control characters, that a shell reads in a host. ssh
+/// puts the host in a `ProxyCommand` for `%h`, which a shell runs, and a machine source's list
+/// command gives hosts the user did not type. OpenSSH 9.6 refuses the same ones.
+const SHELL_CHARACTERS: &str = "'`\"$\\;&<>|(){}";
+
+/// ssh would read such a host as an option, such as `-oProxyCommand=...`, or a `ProxyCommand`'s
+/// shell would run a part of it.
 fn check_host(host: &str) -> Result<(), ConnectError> {
-    if host.is_empty() || host.starts_with('-') {
+    let shell_reads = host.chars().any(|character| {
+        character.is_whitespace() || character.is_control() || SHELL_CHARACTERS.contains(character)
+    });
+    if host.is_empty() || host.starts_with('-') || shell_reads {
         return Err(ConnectError::InvalidHost {
             host: host.to_owned(),
         });
@@ -268,6 +279,7 @@ fn ssh_to(host: &str) -> Command {
             "--",
         ])
         .arg(host)
+        .envs(host_environment(host))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -280,6 +292,36 @@ fn ssh_to(host: &str) -> Command {
         command.creation_flags(CREATE_NO_WINDOW);
     }
     command
+}
+
+/// The variables each `ssh` to a host gets in its environment, by host. The app sets them for a
+/// machine source's hosts: a `ProxyCommand` of the user's SSH config inherits them, as
+/// `CODER_SSH_DISABLE_AUTOSTART` keeps a cloud from starting a machine the app retries. Every
+/// ssh the app runs to a host comes through `ssh_to`, so a host's variables reach its bridge, its
+/// probe, its install and its updates alike.
+static HOST_ENVIRONMENTS: Mutex<BTreeMap<String, BTreeMap<String, String>>> =
+    Mutex::new(BTreeMap::new());
+
+/// Gives every `ssh` to `host` from now on these variables. An empty map takes them away.
+pub fn set_host_environment(host: &str, environment: BTreeMap<String, String>) {
+    let mut environments = host_environments();
+    if environment.is_empty() {
+        environments.remove(host);
+    } else {
+        environments.insert(host.to_owned(), environment);
+    }
+}
+
+fn host_environment(host: &str) -> BTreeMap<String, String> {
+    host_environments().get(host).cloned().unwrap_or_default()
+}
+
+fn host_environments() -> MutexGuard<'static, BTreeMap<String, BTreeMap<String, String>>> {
+    // An ssh without its variables may start a stopped machine, and any map is valid after a
+    // panicking holder.
+    HOST_ENVIRONMENTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Quotes `word` for a POSIX shell: ssh hands the remote command to the host's shell.
@@ -329,6 +371,35 @@ impl StderrTail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hosts_environment_reaches_each_ssh_to_it_until_it_is_taken_away() {
+        let host = "environment-test-host";
+        set_host_environment(
+            host,
+            BTreeMap::from([("CLOUD_NO_WAKE".to_owned(), "1".to_owned())]),
+        );
+        let set = ssh_command(host, "/opt/yetack");
+        let other = ssh_command("another-host", "/opt/yetack");
+        set_host_environment(host, BTreeMap::new());
+        let taken = ssh_command(host, "/opt/yetack");
+
+        let environment = |command: &Command| -> Vec<(String, String)> {
+            command
+                .as_std()
+                .get_envs()
+                .filter_map(|(name, value)| {
+                    Some((name.to_str()?.to_owned(), value?.to_str()?.to_owned()))
+                })
+                .collect()
+        };
+        assert_eq!(
+            environment(&set),
+            [("CLOUD_NO_WAKE".to_owned(), "1".to_owned())]
+        );
+        assert!(environment(&other).is_empty());
+        assert!(environment(&taken).is_empty());
+    }
 
     #[test]
     fn ssh_runs_the_bridge_without_a_password_prompt_or_any_forwarding() {
@@ -524,6 +595,23 @@ mod tests {
             connect_in_app(&link),
             Err(ConnectError::InAppStopped)
         ));
+    }
+
+    #[test]
+    fn a_host_a_proxy_commands_shell_would_run_is_refused() {
+        for host in ["coder.a1;touch made-up-file", "a1$(id)", "a1 b2", "a1\nb2"] {
+            assert!(
+                matches!(check_host(host), Err(ConnectError::InvalidHost { .. })),
+                "{host}"
+            );
+        }
+        for host in [
+            "coder.a1-b2",
+            "user@build-box.example.com",
+            "[fe80::1%eth0]",
+        ] {
+            assert!(check_host(host).is_ok(), "{host}");
+        }
     }
 
     #[test]

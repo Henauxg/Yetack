@@ -1180,6 +1180,213 @@ button:disabled {
   font-size: 13px;
 }
 
+/* The foot of the Machines dialog: "Add a server" and "Add a source", or the form one opened. */
+.machine-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.machine-foot > .machine-add,
+.machine-foot > .presence {
+  flex: 1 0 100%;
+}
+
+/* A machine source's card: its head, then its machines' rows or its form. The rows keep the
+   table's columns: the card's border and padding take the place of the rows' own left padding. */
+.source-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--well);
+}
+
+.source-card .machine-grid-row {
+  padding: 8px 3px 8px 7px;
+}
+
+.source-card .machine-add {
+  margin: 2px 4px 4px;
+}
+
+.source-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 3px;
+}
+
+.source-fold {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  transition: background var(--motion-hover) var(--ease);
+}
+
+.source-fold:hover {
+  background: var(--hover);
+}
+
+.source-fold:active {
+  background: var(--pressed);
+}
+
+.source-fold .chevron,
+.source-fold .source-icon {
+  display: inline-flex;
+  flex: none;
+}
+
+.source-fold .chevron {
+  color: var(--dim);
+}
+
+.source-fold .source-icon {
+  color: var(--muted);
+}
+
+.source-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.source-name {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.source-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.source-head .icon-button.refresh {
+  color: var(--muted);
+}
+
+/* Yetack's sentence, then the command's own output as it wrote it. */
+.source-error {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 8px 4px 52px;
+  font-size: 11.5px;
+}
+
+.source-error-text {
+  color: #f6a49c;
+}
+
+.source-output-label {
+  color: var(--dim);
+}
+
+.source-output {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text-soft);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.source-form .field-textarea {
+  width: 100%;
+  min-height: 54px;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.form-row.halves {
+  grid-template-columns: 1fr 1fr;
+}
+
+.env-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.env-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 24px;
+  align-items: center;
+  gap: 6px;
+}
+
+.test-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--raised);
+}
+
+.test-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.test-head .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.test-box .source-error {
+  margin: 0;
+}
+
+.test-rows {
+  display: grid;
+  grid-template-columns: max-content max-content 1fr;
+  column-gap: 18px;
+  row-gap: 4px;
+  font-size: 12px;
+}
+
+.test-rows .mono {
+  color: var(--text-soft);
+}
+
+.test-rows .dim {
+  color: var(--dim);
+}
+
+/* The source a sidebar machine panel comes from, after its name. */
+.machine-source {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--dim);
+}
+
 /* `MENU_WIDTH` in ui/machines.rs: the menu opens with its right edge under its button's. */
 .popover.row-menu.server-menu {
   left: min(var(--menu-x), calc(100vw - 230px));

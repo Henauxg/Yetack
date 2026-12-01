@@ -21,6 +21,7 @@ use cockpit_app::state::update_offer::ProgramBuild;
 use cockpit_app::state::update_plan::SendProgress;
 use cockpit_app::state::{
     AppState, Dialog, MachineEdit, MachineMenu, MachinesView, claude_command, daemon_update,
+    machine_sources,
 };
 use cockpit_protocol::PROGRAM;
 use dioxus::prelude::*;
@@ -30,6 +31,7 @@ use crate::connection::{Clock, Cockpit};
 use crate::ui::accounts::CommandBox;
 use crate::ui::field_help::FieldHelp;
 use crate::ui::icons::{Icon, IconKind};
+use crate::ui::machine_sources::{AddSource, SourceCardView, SourceMenuView};
 use crate::ui::menu::{FlatMenu, FlatRow};
 use crate::ui::presence::use_presence;
 
@@ -84,6 +86,12 @@ pub fn run_action(cockpit: Cockpit, machine: MachineId, action: StatusAction) {
             cockpit.update(|state| state.ui.dialog = Some(Dialog::NoDaemon));
         }
         StatusAction::StartDaemon => cockpit.start_daemon(machine),
+        StatusAction::StartMachine => {
+            cockpit.change_machines(MachineChange::StartSourceMachine(machine));
+        }
+        StatusAction::InstallDaemon => {
+            cockpit.change_machines(MachineChange::SourceInstall(machine))
+        }
     }
 }
 
@@ -123,9 +131,14 @@ pub fn machine_choices(state: &AppState, chosen: MachineId) -> Vec<MachineChoice
 #[component]
 pub fn MachinesDialog(view: MachinesView) -> Element {
     let cockpit: Cockpit = use_context();
-    let rows = machines::rows(&cockpit.state.read());
+    let (rows, cards) = {
+        let state = cockpit.state.read();
+        (machines::rows(&state), machine_sources::cards(&state))
+    };
+    let (servers, sourced): (Vec<MachineRow>, Vec<MachineRow>) =
+        rows.iter().cloned().partition(|row| row.source.is_none());
     let close = move |_| cockpit.update(|state| state.ui.close_dialog());
-    let menu_open = view.menu.is_some();
+    let menu_open = view.menu.is_some() || view.source_menu.is_some();
     let menu = view.menu.and_then(|menu| {
         let row = rows.iter().find(|row| row.machine == menu.machine)?;
         Some(OpenMenu {
@@ -141,7 +154,10 @@ pub fn MachinesDialog(view: MachinesView) -> Element {
             onclick: move |event| {
                 event.stop_propagation();
                 if menu_open {
-                    cockpit.update(machines::close_menu);
+                    cockpit.update(|state| {
+                        machines::close_menu(state);
+                        machine_sources::close_menu(state);
+                    });
                 }
             },
             div { class: "dialog-head",
@@ -160,7 +176,7 @@ pub fn MachinesDialog(view: MachinesView) -> Element {
                         span {}
                         span {}
                     }
-                    for row in rows {
+                    for row in servers {
                         match view.editing.as_ref().filter(|edit| edit.machine == row.machine).cloned() {
                             Some(edit) => rsx! {
                                 MachineEditView { key: "{row.machine.get()}", name: row.name.name.clone(), agents: row.agents, edit }
@@ -183,15 +199,27 @@ pub fn MachinesDialog(view: MachinesView) -> Element {
                         }
                     }
                 }
-                AddServer { view: view.clone() }
+                for card in cards {
+                    SourceCardView {
+                        key: "{card.name}",
+                        rows: sourced.iter().filter(|row| card.machines.contains(&row.machine)).cloned().collect::<Vec<_>>(),
+                        card: card.clone(),
+                        view: view.clone(),
+                    }
+                }
+                div { class: "machine-foot",
+                    AddServer { view: view.clone() }
+                    AddSource { view: view.clone() }
+                }
             }
             ServerMenu { open: menu }
+            SourceMenuView { open: view.source_menu.clone() }
         }
     }
 }
 
 #[component]
-fn MachineRowView(row: MachineRow, menu_open: bool) -> Element {
+pub fn MachineRowView(row: MachineRow, menu_open: bool) -> Element {
     let cockpit: Cockpit = use_context();
     let mut more = use_signal(|| None::<Rc<MountedData>>);
     let MachineRow {
@@ -208,6 +236,7 @@ fn MachineRowView(row: MachineRow, menu_open: bool) -> Element {
         server,
         // The dialog shows it under the row.
         boot_offer: _,
+        source: _,
     } = row;
     let agents_text = format::count(agents, "agent", "agents");
     let toggle_menu = move |event: MouseEvent| {

@@ -263,6 +263,7 @@ mod tests {
                 keys: Keymap::default(),
                 agent_order: Vec::new(),
                 projects: ProjectsPrefs::default(),
+                folded_sources: BTreeSet::new(),
             },
             desktop: DesktopPrefs {
                 updates: UpdatePrefs {

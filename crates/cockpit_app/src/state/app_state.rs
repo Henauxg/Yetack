@@ -24,6 +24,7 @@ use super::details_updates::EarlyUpdate;
 use super::file_tree::FileTree;
 use super::git::AgentGit;
 use super::grouping::GroupKey;
+use super::machine_sources::{SourceMachine, SourceState};
 use super::machine_terminals::MachineTerminals;
 use super::no_daemon::{NoDaemon, SERVICE_OFFERED};
 use super::page_copy::PageCopies;
@@ -550,6 +551,9 @@ pub struct MachineState {
     /// The server's entry in the config, which the Machines dialog edits. `None` for this
     /// computer.
     pub server: Option<MachineConfig>,
+    /// The source that lists the machine, `None` for a server the config names and for this
+    /// computer.
+    pub source: Option<SourceMachine>,
     /// "Start the daemon" on a server where no daemon runs.
     pub start: DaemonStart,
     /// After a start without systemd, the server's report while it has a start at boot to offer,
@@ -588,6 +592,7 @@ impl MachineState {
             checking_jobs: false,
             connections: 0,
             server: None,
+            source: None,
             start: DaemonStart::default(),
             boot_offer: None,
         }
@@ -618,6 +623,8 @@ pub struct Machines {
     pub service_offered: bool,
     /// The setup of a server from "Add a server", which outlives the Machines dialog.
     pub setup: Option<ServerSetup>,
+    /// The commands that list more machines, in the config's order.
+    pub sources: Vec<SourceState>,
 }
 
 impl Machines {
@@ -736,6 +743,7 @@ impl AppState {
                 configured: None,
                 service_offered: SERVICE_OFFERED,
                 setup: None,
+                sources: Vec::new(),
             },
             agents: BTreeMap::new(),
             ui: UiState::default(),

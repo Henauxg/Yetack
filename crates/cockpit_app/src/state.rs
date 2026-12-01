@@ -30,6 +30,7 @@ pub mod folder_field;
 pub mod git;
 pub mod grouping;
 pub mod machine_load;
+pub mod machine_sources;
 pub mod machine_status;
 pub mod machine_terminals;
 pub mod machines;
@@ -84,8 +85,9 @@ pub use ui_state::{
     Block, BranchCard, ChatReveal, Dialog, FileSearch, FolderList, FormMenu, ImageView,
     MachineEdit, MachineMenu, MachinesView, McpTab, McpView, MenuSide, NewAgentForm, NewAgentTab,
     NoteKind, OpenFileView, PaletteOrigin, Popover, RefusedChord, RelocateAction, RelocateForm,
-    RelocateMenu, RevealPlace, SettingsTab, SettingsView, TabMenuOrigin, TerminalFolderForm,
-    TitleEdit, TitlePlace, ToolFilter, Travel, ViewMode, WindowSpot, is_markdown,
+    RelocateMenu, RevealPlace, SettingsTab, SettingsView, SourceMenu, TabMenuOrigin,
+    TerminalFolderForm, TitleEdit, TitlePlace, ToolFilter, Travel, ViewMode, WindowSpot,
+    is_markdown,
 };
 pub use utf16_offset::Utf16Offset;
 
