@@ -2305,38 +2305,55 @@ done
         assert_eq!(refused.unwrap_err().code, ErrorCode::AgentRunning);
     }
 
-    /// Its files go in place: they must not be there with nothing that runs on them.
-    #[tokio::test]
+    /// Its files go in place: they must not be there with nothing that runs on them. The clock
+    /// passes the limit once the work placed them, and the work ends after.
+    #[tokio::test(start_paused = true)]
     async fn a_copy_whose_files_go_in_place_is_waited_for() {
         let limit = Duration::from_millis(50);
-        let slow = |ticket: &CopyTicket| {
+        let (placing, placed) = oneshot::channel();
+        let (go_on, held) = std::sync::mpsc::channel::<()>();
+        let work = move |ticket: &CopyTicket| {
             ticket.place().map_err(|error| error.to_string())?;
-            std::thread::sleep(Duration::from_millis(300));
+            let _ = placing.send(());
+            let _ = held.recv();
             Ok("placed")
         };
-        let late = |error: BlockingError| error.to_string();
+        let copying = tokio::spawn(in_time(limit, work, |error| error.to_string()));
 
-        let placed = in_time(limit, slow, late).await;
+        placed.await.unwrap();
+        tokio::time::advance(limit * 2).await;
+        // The advance woke the copy's task: the yield lets it see its limit pass before the work
+        // ends.
+        tokio::task::yield_now().await;
+        go_on.send(()).unwrap();
 
-        assert_eq!(placed, Ok("placed"));
+        assert_eq!(copying.await.unwrap(), Ok("placed"));
     }
 
-    #[tokio::test]
+    /// The clock passes the limit while the work runs, before it places the files.
+    #[tokio::test(start_paused = true)]
     async fn a_copy_that_takes_too_long_puts_nothing_in_place() {
         let limit = Duration::from_millis(50);
-        let (done, after) = std::sync::mpsc::channel();
-        let slow = move |ticket: &CopyTicket| {
-            std::thread::sleep(Duration::from_millis(300));
+        let (starting, started) = oneshot::channel();
+        let (go_on, held) = std::sync::mpsc::channel::<()>();
+        let (done, after) = oneshot::channel();
+        let work = move |ticket: &CopyTicket| {
+            let _ = starting.send(());
+            // A copy that waits for its work would otherwise hold the test forever.
+            let _ = held.recv_timeout(Duration::from_secs(5));
             let placed = ticket.place().map_err(|error| error.to_string());
             let _ = done.send(placed.is_ok());
             placed
         };
+        let copying = tokio::spawn(in_time(limit, work, |error| error.to_string()));
 
-        let late = in_time(limit, slow, |error| error.to_string()).await;
+        started.await.unwrap();
+        tokio::time::advance(limit * 2).await;
+        let late = copying.await.unwrap();
+        drop(go_on);
 
-        assert!(late.is_err());
-        let placed = tokio::task::spawn_blocking(move || after.recv()).await;
-        assert_eq!(placed.unwrap(), Ok(false));
+        assert!(late.is_err(), "the copy gave the work up, got {late:?}");
+        assert!(!after.await.unwrap(), "nothing went in place");
     }
 
     /// The fork does not start, so the place it goes to is as it was.

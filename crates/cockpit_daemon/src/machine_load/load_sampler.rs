@@ -221,7 +221,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    /// On a paused clock, which a reading does not move: a slow machine takes as many samples as a
+    /// quick one, and the time a reading takes does not count as time nobody asked.
+    #[tokio::test(start_paused = true)]
     async fn the_sampling_runs_while_asked_and_starts_again_after_it_stopped() {
         let mut sampler = LoadSampler {
             queries: None,

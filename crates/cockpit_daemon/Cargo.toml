@@ -56,6 +56,8 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 cockpit_client.workspace = true
 tempfile.workspace = true
+# A paused clock, which tests move by hand.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
