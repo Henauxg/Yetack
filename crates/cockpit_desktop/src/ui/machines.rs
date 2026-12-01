@@ -1099,6 +1099,33 @@ mod tests {
     }
 
     #[test]
+    fn the_server_menu_keeps_its_right_edge_under_its_button_near_the_window_edge() {
+        const STYLESHEET: &str = include_str!("../style.css");
+        // The window keeps this much room on the menu's right, at most.
+        const MARGIN: f64 = 16.0;
+
+        let rule: Vec<&str> = STYLESHEET
+            .split_once(".popover.row-menu.server-menu {")
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .map(|(body, _)| body.lines().map(str::trim).collect())
+            .unwrap_or_default();
+        let clamp: Option<f64> = rule.iter().find_map(|line| {
+            line.strip_prefix("left: min(var(--menu-x), calc(100vw - ")
+                .and_then(|rest| rest.strip_suffix("px));"))
+                .and_then(|px| px.parse().ok())
+        });
+
+        assert!(
+            rule.contains(&format!("width: {MENU_WIDTH}px;").as_str()),
+            "the server menu's rule is {rule:?}"
+        );
+        assert!(
+            clamp.is_some_and(|px| (MENU_WIDTH..=MENU_WIDTH + MARGIN).contains(&px)),
+            "the server menu's left edge stops at {clamp:?} px from the window's right edge"
+        );
+    }
+
+    #[test]
     fn only_the_menu_of_a_server_whose_update_runs_cannot_edit_it() {
         let server = |editable| ServerRow {
             host: "dev@devbox".to_owned(),

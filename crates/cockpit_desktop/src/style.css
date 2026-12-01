@@ -1182,6 +1182,7 @@ button:disabled {
 
 /* `MENU_WIDTH` in ui/machines.rs: the menu opens with its right edge under its button's. */
 .popover.row-menu.server-menu {
+  left: min(var(--menu-x), calc(100vw - 230px));
   width: 220px;
 }
 
@@ -1430,12 +1431,13 @@ button:disabled {
 .popover.row-menu {
   --enter-y: -4px;
   position: fixed;
-  left: min(var(--menu-x), calc(100vw - 290px));
+  left: min(var(--menu-x), calc(100vw - 330px));
   /* The agent menu is about 290 px high. */
   top: max(8px, min(var(--menu-y), calc(100vh - 300px)));
   bottom: auto;
   min-width: 200px;
-  max-width: 280px;
+  /* "Clear the mark at the next message" and its key fit. */
+  max-width: 320px;
   transform-origin: top left;
 }
 
@@ -1514,8 +1516,11 @@ button:disabled {
   background: var(--pressed);
 }
 
+/* A label too long for the menu is cut, so its key stays in the menu. */
 .keyed-menu .menu-label {
   flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
 }
 
 /* The hints, the chevrons and the current value end in one column. */
@@ -1538,6 +1543,17 @@ button:disabled {
   margin-left: 16px;
   font-size: 12px;
   color: var(--dim);
+}
+
+/* A long value, such as a branch, is cut at its end, and its row's label stays whole. */
+.keyed-menu .menu-label:has(+ .menu-value) {
+  flex-shrink: 0;
+}
+
+.keyed-menu .menu-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .keyed-menu .menu-item.danger {
