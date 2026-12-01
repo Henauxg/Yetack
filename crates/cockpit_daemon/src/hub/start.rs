@@ -601,6 +601,7 @@ fn account_gone(account: AccountId) -> ErrorBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
     use crate::process::program::ClaudeLauncher;
 
     #[test]

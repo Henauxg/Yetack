@@ -137,7 +137,7 @@ impl CopyCount {
     }
 
     /// A count of `done` bytes copied and checked out of `total`.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn at(done: u64, total: u64) -> Self {
         let count = Self::default();
         count.start(total);

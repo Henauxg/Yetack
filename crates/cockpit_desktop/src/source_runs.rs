@@ -129,8 +129,6 @@ fn shell(command: &str) -> Command {
 
 #[cfg(windows)]
 fn shell(command: &str) -> Command {
-    use std::os::windows::process::CommandExt;
-
     // A GUI program's child would open a console window.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut shell = Command::new("cmd");
