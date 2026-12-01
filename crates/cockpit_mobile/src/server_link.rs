@@ -1,0 +1,535 @@
+//! The connection to one server, for as long as the app has it: a session, which reconnects by
+//! itself, until an error needs the user. The server then waits for them.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use cockpit_app::state::error_chain;
+use cockpit_app::state::machine_load::LOAD_POLL;
+use cockpit_client::ssh_key::PublicKey;
+use cockpit_client::{
+    Backoff, HostKey, InProcessSshError, RequestError, Session, SessionUpdate, Transport,
+};
+use cockpit_protocol::{Request, ResponseBody};
+use tokio::sync::mpsc;
+
+use crate::needs_user::{self, NeedsUser, Stop};
+
+/// What the user asks of a server's connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Tries now, when the server does not answer.
+    Retry,
+    /// Records this key of the host, which the user saw, then tries again.
+    Confirm(PublicKey),
+}
+
+/// Who hears of the connection.
+pub trait Listener {
+    fn update(&self, update: SessionUpdate);
+    /// The connection stopped until the user acts.
+    fn stopped(&self, needs: NeedsUser);
+    /// The connection tries again, after a stop.
+    fn resumed(&self);
+    /// The key the user confirmed is recorded.
+    fn confirmed(&self, key: &PublicKey);
+    fn not_confirmed(&self, error: String);
+    /// Whether someone looks at the server's load.
+    fn wants_load(&self) -> bool;
+    fn load(&self, load: Result<ResponseBody, RequestError>);
+    /// When `finish` is due next.
+    fn next_finish(&self) -> Option<Instant>;
+    fn finish(&self);
+}
+
+/// Where a server is.
+pub struct Link {
+    pub transport: Transport,
+    /// The file that keeps the confirmed host keys.
+    pub known_hosts: PathBuf,
+    pub backoff: Backoff,
+}
+
+/// Why a session ended.
+enum Ended {
+    Stopped(Stop),
+    /// The app no longer has the server.
+    Closed,
+}
+
+impl Link {
+    /// Stays connected until `commands` ends.
+    pub async fn run(
+        self,
+        mut commands: mpsc::UnboundedReceiver<Command>,
+        listener: impl Listener,
+    ) {
+        loop {
+            let stop = match self.serve(&mut commands, &listener).await {
+                Ended::Stopped(stop) => stop,
+                Ended::Closed => return,
+            };
+            listener.stopped(stop.needs.clone());
+            if self
+                .wait_for_user(stop, &mut commands, &listener)
+                .await
+                .is_none()
+            {
+                return;
+            }
+            listener.resumed();
+        }
+    }
+
+    /// Runs sessions until an error needs the user.
+    async fn serve(
+        &self,
+        commands: &mut mpsc::UnboundedReceiver<Command>,
+        listener: &impl Listener,
+    ) -> Ended {
+        let mut session = Session::start(self.transport.clone(), self.backoff);
+        let mut connected = false;
+        let mut load_ticks = tokio::time::interval(LOAD_POLL);
+        let (loads, mut load_answers) = mpsc::unbounded_channel();
+        // One question at a time: a slow daemon does not pile them up.
+        let mut load_asked = false;
+        loop {
+            tokio::select! {
+                update = session.next_update() => {
+                    let Some(update) = update else {
+                        return Ended::Closed;
+                    };
+                    let stop = match &update {
+                        SessionUpdate::Connected(_) => {
+                            connected = true;
+                            // The load does not wait for the next tick.
+                            load_ticks.reset_immediately();
+                            None
+                        }
+                        SessionUpdate::Disconnected { error, .. } => {
+                            connected = false;
+                            needs_user::needs_user(error)
+                        }
+                        SessionUpdate::Connecting { .. }
+                        | SessionUpdate::Event(_)
+                        | SessionUpdate::Terminal(_)
+                        | SessionUpdate::MoveProgress(_) => None,
+                    };
+                    listener.update(update);
+                    if let Some(stop) = stop {
+                        // Dropping the session ends its retries.
+                        return Ended::Stopped(stop);
+                    }
+                }
+                _ = load_ticks.tick() => {
+                    if connected && !load_asked && listener.wants_load() {
+                        load_asked = true;
+                        let requester = session.requester().clone();
+                        let loads = loads.clone();
+                        tokio::spawn(async move {
+                            let answer = requester.request(Request::MachineLoad).await;
+                            // The connection's end drops the receiver.
+                            let _ = loads.send(answer);
+                        });
+                    }
+                }
+                Some(answer) = load_answers.recv() => {
+                    load_asked = false;
+                    listener.load(answer);
+                }
+                () = sleep_until(listener.next_finish()) => listener.finish(),
+                command = commands.recv() => match command {
+                    // The session waits between its own attempts.
+                    Some(Command::Retry) if !connected => {
+                        session = Session::start(self.transport.clone(), self.backoff);
+                    }
+                    Some(Command::Retry | Command::Confirm(_)) => {}
+                    None => return Ended::Closed,
+                },
+            }
+        }
+    }
+
+    /// Returns `None` when the app no longer has the server.
+    async fn wait_for_user(
+        &self,
+        mut stop: Stop,
+        commands: &mut mpsc::UnboundedReceiver<Command>,
+        listener: &impl Listener,
+    ) -> Option<()> {
+        loop {
+            match commands.recv().await? {
+                Command::Retry => return Some(()),
+                Command::Confirm(seen) => {
+                    // A key other than the one the user saw is not confirmed.
+                    let Some(host_key) = stop.unknown_key.take_if(|key| *key.key() == seen) else {
+                        continue;
+                    };
+                    match self.record(host_key.clone()).await {
+                        Ok(()) => {
+                            listener.confirmed(&seen);
+                            return Some(());
+                        }
+                        Err(error) => {
+                            stop.unknown_key = Some(host_key);
+                            listener.not_confirmed(error);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn record(&self, host_key: Box<HostKey>) -> Result<(), String> {
+        let known_hosts = self.known_hosts.clone();
+        let recording = tokio::task::spawn_blocking(move || host_key.record(&known_hosts));
+        match recording.await {
+            Ok(recorded) => recorded.map_err(|error: InProcessSshError| error_chain(&error)),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
+/// Waits until `due`, or forever without one.
+async fn sleep_until(due: Option<Instant>) {
+    match due {
+        Some(due) => tokio::time::sleep_until(due.into()).await,
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use cockpit_client::InAppLink;
+    use cockpit_protocol::{
+        Catchup, ClientMessage, DaemonId, Frame, FrameReader, PROTOCOL_VERSION, PlanUsage,
+        ReleaseVersion, RequestId, Seq, ServerMessage, Settings, Snapshot,
+    };
+    use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf};
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    use super::*;
+
+    const FAST: Backoff = Backoff {
+        initial: Duration::from_millis(10),
+        max: Duration::from_millis(25),
+    };
+
+    /// What a listener heard.
+    #[derive(Debug, PartialEq)]
+    pub(super) enum Heard {
+        Connecting(u32),
+        Connected,
+        Disconnected,
+        Stopped(NeedsUser),
+        Resumed,
+        Confirmed,
+        NotConfirmed(String),
+        Load,
+    }
+
+    #[derive(Clone)]
+    pub(super) struct Recorder {
+        heard: mpsc::UnboundedSender<Heard>,
+        wants_load: Rc<Cell<bool>>,
+        finishes: Rc<RefCell<Vec<Instant>>>,
+        next_finish: Rc<Cell<Option<Instant>>>,
+    }
+
+    impl Recorder {
+        pub(super) fn new() -> (Self, UnboundedReceiver<Heard>) {
+            let (heard, received) = mpsc::unbounded_channel();
+            let recorder = Self {
+                heard,
+                wants_load: Rc::default(),
+                finishes: Rc::default(),
+                next_finish: Rc::default(),
+            };
+            (recorder, received)
+        }
+
+        fn note(&self, heard: Heard) {
+            let _ = self.heard.send(heard);
+        }
+    }
+
+    impl Listener for Recorder {
+        fn update(&self, update: SessionUpdate) {
+            match update {
+                SessionUpdate::Connecting { attempt } => self.note(Heard::Connecting(attempt)),
+                SessionUpdate::Connected(_) => self.note(Heard::Connected),
+                SessionUpdate::Disconnected { .. } => self.note(Heard::Disconnected),
+                _ => {}
+            }
+        }
+
+        fn stopped(&self, needs: NeedsUser) {
+            self.note(Heard::Stopped(needs));
+        }
+
+        fn resumed(&self) {
+            self.note(Heard::Resumed);
+        }
+
+        fn confirmed(&self, _key: &PublicKey) {
+            self.note(Heard::Confirmed);
+        }
+
+        fn not_confirmed(&self, error: String) {
+            self.note(Heard::NotConfirmed(error));
+        }
+
+        fn wants_load(&self) -> bool {
+            self.wants_load.get()
+        }
+
+        fn load(&self, _load: Result<ResponseBody, RequestError>) {
+            self.note(Heard::Load);
+        }
+
+        fn next_finish(&self) -> Option<Instant> {
+            self.next_finish.get()
+        }
+
+        fn finish(&self) {
+            self.next_finish.set(None);
+            self.finishes.borrow_mut().push(Instant::now());
+        }
+    }
+
+    pub(super) async fn in_time<F: Future>(future: F) -> F::Output {
+        tokio::time::timeout(Duration::from_secs(5), future)
+            .await
+            .expect("done within 5 seconds")
+    }
+
+    /// The daemon's end of a connection.
+    struct Peer {
+        reader: FrameReader<BufReader<ReadHalf<DuplexStream>>>,
+        writer: WriteHalf<DuplexStream>,
+    }
+
+    impl Peer {
+        async fn accept(streams: &mut UnboundedReceiver<DuplexStream>) -> (Self, Option<Seq>) {
+            let (read, write) = tokio::io::split(in_time(streams.recv()).await.unwrap());
+            let mut peer = Self {
+                reader: FrameReader::new(BufReader::new(read)),
+                writer: write,
+            };
+            let hello = in_time(peer.reader.next_message()).await.unwrap();
+            let Some(ClientMessage::Hello { last_seq, .. }) = hello else {
+                panic!("expected a hello");
+            };
+            (peer, last_seq)
+        }
+
+        async fn welcome(&mut self) {
+            self.send(&ServerMessage::Welcome {
+                protocol_version: PROTOCOL_VERSION,
+                daemon_version: ReleaseVersion::new("0.5.0".to_owned()),
+                daemon_commit: None,
+                catchup: Catchup::Snapshot(Snapshot {
+                    agents: Vec::new(),
+                    plan_usage: PlanUsage::default(),
+                    settings: Settings::default(),
+                    last_seq: Some(Seq::new(7)),
+                    accounts: Vec::new(),
+                    other_plan_usage: Vec::new(),
+                }),
+                replayed_through: None,
+                agent_tools: false,
+                agent_session: None,
+                claude_command: None,
+                daemon_id: DaemonId::new("a-daemon".to_owned()),
+            })
+            .await;
+        }
+
+        async fn send(&mut self, message: &ServerMessage) {
+            use tokio::io::AsyncWriteExt;
+
+            let frame = Frame::encode(message).unwrap();
+            self.writer.write_all(frame.as_bytes()).await.unwrap();
+        }
+
+        async fn request(&mut self) -> (RequestId, Request) {
+            match in_time(self.reader.next_message()).await.unwrap() {
+                Some(ClientMessage::Request { id, request }) => (id, request),
+                other => panic!("expected a request, got {other:?}"),
+            }
+        }
+    }
+
+    fn in_app() -> (Link, UnboundedReceiver<DuplexStream>) {
+        let (link, streams) = InAppLink::new();
+        let link = Link {
+            transport: Transport::InApp(link),
+            known_hosts: PathBuf::from("/nowhere/known_hosts"),
+            backoff: FAST,
+        };
+        (link, streams)
+    }
+
+    /// Runs `test` beside `link`.
+    pub(super) async fn beside<F: Future>(
+        link: Link,
+        commands: UnboundedReceiver<Command>,
+        recorder: Recorder,
+        test: F,
+    ) -> F::Output {
+        tokio::select! {
+            () = link.run(commands, recorder) => panic!("the link ended"),
+            output = test => output,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_link_comes_back_and_catches_up() {
+        let (link, mut streams) = in_app();
+        let (_commands, received) = mpsc::unbounded_channel();
+        let (recorder, mut heard) = Recorder::new();
+
+        beside(link, received, recorder, async {
+            let (mut peer, last_seq) = Peer::accept(&mut streams).await;
+            assert_eq!(last_seq, None);
+            peer.welcome().await;
+            assert_eq!(in_time(heard.recv()).await, Some(Heard::Connecting(1)));
+            assert_eq!(in_time(heard.recv()).await, Some(Heard::Connected));
+
+            drop(peer);
+            assert_eq!(in_time(heard.recv()).await, Some(Heard::Disconnected));
+
+            let (mut peer, last_seq) = Peer::accept(&mut streams).await;
+            assert_eq!(last_seq, Some(Seq::new(7)));
+            peer.welcome().await;
+            assert_eq!(in_time(heard.recv()).await, Some(Heard::Connecting(1)));
+            assert_eq!(in_time(heard.recv()).await, Some(Heard::Connected));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_error_that_needs_no_user_keeps_the_retries() {
+        let (link, mut streams) = in_app();
+        let (_commands, received) = mpsc::unbounded_channel();
+        let (recorder, mut heard) = Recorder::new();
+
+        beside(link, received, recorder, async {
+            for attempt in 1..=3 {
+                let (peer, _) = Peer::accept(&mut streams).await;
+                drop(peer);
+                assert_eq!(
+                    in_time(heard.recv()).await,
+                    Some(Heard::Connecting(attempt))
+                );
+                assert_eq!(in_time(heard.recv()).await, Some(Heard::Disconnected));
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn retry_tries_now_and_leaves_a_connection_alone() {
+        let (mut link, mut streams) = in_app();
+        link.backoff = Backoff {
+            initial: Duration::from_secs(3600),
+            max: Duration::from_secs(3600),
+        };
+        let (commands, received) = mpsc::unbounded_channel();
+        let (recorder, mut heard) = Recorder::new();
+
+        beside(link, received, recorder, async {
+            let (peer, _) = Peer::accept(&mut streams).await;
+            drop(peer);
+            assert_eq!(in_time(heard.recv()).await, Some(Heard::Connecting(1)));
+            assert_eq!(in_time(heard.recv()).await, Some(Heard::Disconnected));
+
+            commands.send(Command::Retry).unwrap();
+            let (mut peer, _) = Peer::accept(&mut streams).await;
+            peer.welcome().await;
+            assert_eq!(in_time(heard.recv()).await, Some(Heard::Connecting(1)));
+            assert_eq!(in_time(heard.recv()).await, Some(Heard::Connected));
+
+            commands.send(Command::Retry).unwrap();
+            let again = tokio::time::timeout(Duration::from_millis(50), streams.recv()).await;
+            assert!(again.is_err(), "the connection stays");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_load_is_asked_only_while_someone_looks() {
+        let (link, mut streams) = in_app();
+        let (_commands, received) = mpsc::unbounded_channel();
+        let (recorder, mut heard) = Recorder::new();
+        let wants_load = Rc::clone(&recorder.wants_load);
+        wants_load.set(true);
+
+        beside(link, received, recorder, async {
+            let (mut peer, _) = Peer::accept(&mut streams).await;
+            peer.welcome().await;
+            let (_, request) = peer.request().await;
+            assert_eq!(request, Request::MachineLoad);
+            drop(peer);
+
+            let mut notes = Vec::new();
+            while !notes.contains(&Heard::Load) {
+                notes.push(in_time(heard.recv()).await.unwrap());
+            }
+            wants_load.set(false);
+            let (mut peer, _) = Peer::accept(&mut streams).await;
+            peer.welcome().await;
+            let asked = tokio::time::timeout(
+                Duration::from_millis(50),
+                peer.reader.next_message::<ClientMessage>(),
+            )
+            .await;
+            assert!(asked.is_err(), "nobody looks");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_held_finish_is_released_when_due() {
+        let (link, mut streams) = in_app();
+        let (_commands, received) = mpsc::unbounded_channel();
+        let (recorder, mut heard) = Recorder::new();
+        let due = Instant::now() + Duration::from_millis(30);
+        recorder.next_finish.set(Some(due));
+        let finishes = Rc::clone(&recorder.finishes);
+
+        beside(link, received, recorder, async {
+            let (mut peer, _) = Peer::accept(&mut streams).await;
+            peer.welcome().await;
+            while finishes.borrow().is_empty() {
+                let _ = tokio::time::timeout(Duration::from_millis(10), heard.recv()).await;
+            }
+            assert!(finishes.borrow().iter().all(|finish| *finish >= due));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_link_ends_with_its_commands() {
+        let (link, mut streams) = in_app();
+        let (commands, received) = mpsc::unbounded_channel();
+        let (recorder, _heard) = Recorder::new();
+
+        let stopped = async {
+            let (mut peer, _) = Peer::accept(&mut streams).await;
+            peer.welcome().await;
+            drop(commands);
+            peer
+        };
+        let (_peer, ()) =
+            in_time(async { tokio::join!(stopped, link.run(received, recorder)) }).await;
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod sshd_tests;

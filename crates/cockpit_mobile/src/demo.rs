@@ -1,0 +1,522 @@
+//! `--demo`: made-up servers and agents, and no network, to look at the interface.
+
+use std::time::{Duration, Instant, SystemTime};
+
+use cockpit_app::machine::MachineId;
+use cockpit_app::prefs::{AccountColor, Project, ProjectId, ProjectRule, StatusFilter};
+use cockpit_app::state::machine_load::LoadView;
+use cockpit_app::state::projects::ProjectKey;
+use cockpit_app::state::update_offer::{GapKind, VersionGap};
+use cockpit_app::state::{
+    AgentEntry, AppState, ConnectionState, MachineState, actions, update_offer,
+};
+use cockpit_client::ssh_key::public::{Ed25519PublicKey, KeyData};
+use cockpit_client::ssh_key::{HashAlg, PublicKey, Signature};
+use cockpit_client::{SignError, SignFuture, SshSigner};
+use cockpit_protocol::{
+    Account, AccountId, AgentId, AgentStatus, AgentSummary, Cores, CostUsd, CredentialSource,
+    EffortSource, LoadHistory, MachineLoad, Mark, PROTOCOL_VERSION, PermissionMode, Position,
+    ReleaseVersion, Repository, ResourceUse, ServerLoad, SessionUse, SignInWait, TaskProgress,
+    Timestamp,
+};
+
+use crate::add_server::FormError;
+use crate::key::{KeyPlace, PhoneKey};
+use crate::needs_user::NeedsUser;
+use crate::phone_state::{Grouping, KeyState, PhoneState, Picker, Screen};
+use crate::server::{ConfirmedKey, Server};
+
+const KESTREL: MachineId = MachineId::new(1);
+const ATLAS: MachineId = MachineId::new(2);
+const MOTH: MachineId = MachineId::new(3);
+const HERON: MachineId = MachineId::new(4);
+
+const HOUR: u64 = 60 * 60;
+const DAY: u64 = 24 * HOUR;
+
+/// What the demo opens on: `--demo machines`.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    strum::EnumString,
+    strum::IntoStaticStr,
+    strum::VariantArray,
+)]
+#[strum(serialize_all = "kebab-case")]
+pub enum Scene {
+    #[default]
+    Agents,
+    Filtered,
+    Grouping,
+    Project,
+    Empty,
+    Connecting,
+    Nothing,
+    Machines,
+    AddServer,
+    AddServerError,
+    SshKey,
+    HostKeyFirst,
+    HostKeyChanged,
+    KeyRefused,
+    SignFailed,
+    SignTimeout,
+    NoKey,
+    Agent,
+    Problem,
+}
+
+/// The state a scene opens on.
+pub fn scene(scene: Scene) -> (AppState, PhoneState) {
+    let (mut state, mut phone) = agents();
+    match scene {
+        Scene::Agents => {}
+        Scene::Filtered => {
+            actions::set_status_filter(&mut state, StatusFilter::NeedsYou);
+            phone.project = Some(project_key(LEDGER));
+        }
+        Scene::Grouping => phone.picker = Some(Picker::Grouping),
+        Scene::Project => phone.picker = Some(Picker::Project),
+        Scene::Empty => {
+            state = AppState::new();
+            phone = PhoneState {
+                key: phone.key,
+                ..PhoneState::default()
+            };
+        }
+        Scene::Connecting => {
+            state.agents.clear();
+            for (_, known) in state.machines.all_mut() {
+                known.connection = ConnectionState::Connecting { attempt: 1 };
+                known.version_gap = None;
+            }
+        }
+        Scene::Nothing => {
+            actions::set_status_filter(&mut state, StatusFilter::Exited);
+            phone.machine = Some(KESTREL);
+        }
+        Scene::Machines => phone.open(Screen::Machines),
+        Scene::AddServer | Scene::AddServerError => {
+            phone.open(Screen::Machines);
+            phone.open_add_server();
+            phone.form.address = "ops@lark.example.org".to_owned();
+            if scene == Scene::AddServerError {
+                phone.form.error = Some(FormError::Path);
+            }
+        }
+        Scene::SshKey => {
+            phone.open(Screen::Machines);
+            phone.open(Screen::SshKey);
+        }
+        Scene::HostKeyFirst => stop(&mut state, &mut phone, lark_key()),
+        Scene::HostKeyChanged => stop(
+            &mut state,
+            &mut phone,
+            NeedsUser::HostKeyChanged(made_up_key(5)),
+        ),
+        Scene::KeyRefused => stop(
+            &mut state,
+            &mut phone,
+            NeedsUser::KeyRefused {
+                user: "deploy".to_owned(),
+            },
+        ),
+        Scene::SignFailed => stop(
+            &mut state,
+            &mut phone,
+            NeedsUser::SignFailed(
+                "android.security.keystore.UserNotAuthenticatedException: User not authenticated"
+                    .to_owned(),
+            ),
+        ),
+        Scene::SignTimeout => stop(&mut state, &mut phone, NeedsUser::SignTimeout),
+        Scene::NoKey => {
+            let error = "the Android Keystore failed: java.security.KeyStoreException".to_owned();
+            phone.key = KeyState::Failed(error.clone());
+            stop(&mut state, &mut phone, NeedsUser::NoKey(error));
+        }
+        Scene::Agent => phone.open_agent(ATLAS.app_agent(AgentId::new(2))),
+        Scene::Problem => {
+            phone.problem = Some("cannot understand servers.json: expected value".to_owned());
+        }
+    }
+    (state, phone)
+}
+
+/// Opens what atlas waits with.
+fn stop(state: &mut AppState, phone: &mut PhoneState, needs: NeedsUser) {
+    if let Some(known) = state.machines.get_mut(ATLAS) {
+        known.connection = ConnectionState::Disconnected {
+            error: String::new(),
+            retry_at: Instant::now(),
+        };
+    }
+    phone.stopped(ATLAS, needs);
+    phone.open(Screen::Machines);
+    phone.open(Screen::Stop(ATLAS));
+}
+
+fn lark_key() -> NeedsUser {
+    NeedsUser::UnknownHostKey(made_up_key(4))
+}
+
+/// A key no one has the private half of.
+fn made_up_key(number: u8) -> PublicKey {
+    PublicKey::from(KeyData::Ed25519(Ed25519PublicKey([number; 32])))
+}
+
+/// The servers, their agents and their loads, as the mockups show them.
+pub fn agents() -> (AppState, PhoneState) {
+    let mut state = AppState::new();
+    let mut phone = PhoneState::with_servers(
+        &mut state,
+        vec![
+            server("kestrel", "ops", "kestrel.lan"),
+            server("atlas", "deploy", "atlas.example.net"),
+            server("moth", "ops", "moth.example.org"),
+            server("heron", "ops", "heron.example.org"),
+        ],
+    );
+    phone.key = KeyState::Ready(PhoneKey::new(
+        DemoSigner(made_up_key(7)),
+        KeyPlace::StrongBox,
+    ));
+    Grouping::ProjectThenMachine.apply(&mut state);
+    state.prefs.projects.list = PROJECTS.iter().map(project).collect();
+    connect(&mut state, &mut phone, KESTREL, load(6.6, 16, 22, 64));
+    connect(&mut state, &mut phone, ATLAS, load(37.4, 48, 160, 256));
+    if let Some(known) = state.machines.get_mut(MOTH) {
+        known.connection = ConnectionState::Disconnected {
+            error: "cannot connect to moth.example.org port 22: connection timed out".to_owned(),
+            retry_at: Instant::now() + Duration::from_secs(20),
+        };
+        phone
+            .last_seen
+            .insert(MOTH, SystemTime::now() - Duration::from_secs(4 * 60));
+    }
+    if let Some(known) = state.machines.get_mut(HERON) {
+        known.connection = ConnectionState::Disconnected {
+            error: String::new(),
+            retry_at: Instant::now() + Duration::from_secs(20),
+        };
+        known.version_gap = Some(VersionGap {
+            kind: GapKind::OlderProtocol,
+            details: String::new(),
+            daemon: Some(update_offer::ProgramBuild {
+                version: ReleaseVersion::new("0.4.2".to_owned()),
+                commit: None,
+            }),
+            protocol: PROTOCOL_VERSION - 1,
+        });
+    }
+    for agent in sample() {
+        let id = agent.id;
+        state.agents.insert(id, AgentEntry::new(agent));
+    }
+    state
+        .ui
+        .unread
+        .insert(ATLAS.app_agent(AgentId::new(RELEASE_NOTES)));
+    phone.opened = Some(KESTREL.app_agent(AgentId::new(TIDE_OFFSET)));
+    (state, phone)
+}
+
+fn server(name: &str, user: &str, host: &str) -> Server {
+    Server {
+        name: name.to_owned(),
+        host: host.to_owned(),
+        port: 22,
+        user: user.to_owned(),
+        remote_command: format!("/home/{user}/.local/bin/yetack"),
+        confirmed: (name == "atlas").then(|| ConfirmedKey {
+            fingerprint: made_up_key(6).fingerprint(HashAlg::Sha256).to_string(),
+            at: ago(19 * DAY),
+        }),
+    }
+}
+
+fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, load: MachineLoad) {
+    if let Some(known) = state.machines.get_mut(machine) {
+        *known = MachineState {
+            connection: ConnectionState::Connected,
+            daemon_version: Some(ReleaseVersion::new("0.5.0".to_owned())),
+            accounts: vec![account(0, "Personal"), account(1, "Work")],
+            ..known.clone()
+        };
+    }
+    phone.loads.insert(machine, LoadView::Known(Box::new(load)));
+}
+
+fn account(id: u32, name: &str) -> Account {
+    Account {
+        id: AccountId::new(id),
+        name: name.to_owned(),
+        folder: format!("/home/dev/.claude-{id}").into(),
+        credentials: CredentialSource::SignIn,
+    }
+}
+
+fn load(cpu: f64, cores: u16, used: u64, total: u64) -> MachineLoad {
+    const GIGABYTE: u64 = 1 << 30;
+    MachineLoad {
+        taken_at: ago(0),
+        server: ServerLoad {
+            cores,
+            cpu: Cores::new(cpu),
+            memory_used_bytes: used * GIGABYTE,
+            memory_total_bytes: total * GIGABYTE,
+            load_average: None,
+        },
+        agents: Vec::new(),
+        others: ResourceUse::default(),
+        history: LoadHistory::default(),
+    }
+}
+
+/// The moment `seconds` ago.
+fn ago(seconds: u64) -> Timestamp {
+    let moment = SystemTime::now() - Duration::from_secs(seconds);
+    Timestamp::from_system_time(moment).unwrap_or_else(|| Timestamp::from_unix_millis(0))
+}
+
+struct DemoProject {
+    id: u32,
+    name: &'static str,
+    repository: &'static str,
+    color: AccountColor,
+}
+
+const LEDGER: u32 = 2;
+
+const PROJECTS: [DemoProject; 3] = [
+    DemoProject {
+        id: 1,
+        name: "Tide charts",
+        repository: TIDES,
+        color: AccountColor::Violet,
+    },
+    DemoProject {
+        id: LEDGER,
+        name: "Ledger",
+        repository: LEDGERS,
+        color: AccountColor::Blue,
+    },
+    DemoProject {
+        id: 3,
+        name: "Orchard ML",
+        repository: ORCHARD,
+        color: AccountColor::Green,
+    },
+];
+
+fn project(demo: &DemoProject) -> Project {
+    Project {
+        id: ProjectId::new(demo.id),
+        name: demo.name.to_owned(),
+        color: demo.color,
+        rules: vec![ProjectRule::Repository(Repository::from_remote(
+            demo.repository,
+        ))],
+    }
+}
+
+fn project_key(id: u32) -> ProjectKey {
+    ProjectKey::Kept(ProjectId::new(id))
+}
+
+const TIDE_OFFSET: u32 = 2;
+const RELEASE_NOTES: u32 = 1;
+
+const TIDES: &str = "github.com/acme/tides";
+const LEDGERS: &str = "github.com/acme/ledger";
+const ORCHARD: &str = "github.com/acme/orchard";
+
+/// The agents, each machine's in its daemon's order.
+fn sample() -> Vec<AgentSummary> {
+    use AgentStatus::{Exited, Idle, NeedsYou, Working};
+
+    let agent = |machine: MachineId, id: u32, repository: &str, title: &str, status, seconds| {
+        let moment = ago(seconds);
+        AgentSummary {
+            id: machine.app_agent(AgentId::new(id)),
+            title: title.to_owned(),
+            folder: format!("/home/dev/{repository}").into(),
+            status,
+            activity: None,
+            pending_count: u16::from(status == NeedsYou),
+            model: None,
+            effort: None,
+            effort_source: EffortSource::Chosen,
+            mode: PermissionMode::Default,
+            task_progress: None,
+            context_percent: None,
+            cache_expires_at: None,
+            turns: 4,
+            cost: CostUsd::new(0.0),
+            started_at: ago(4 * DAY),
+            last_activity_at: Some(moment),
+            quiet_since: None,
+            turn_started_at: (status == Working).then_some(moment),
+            session: None,
+            session_use: SessionUse::Own,
+            position: Position::new(1_000 - id),
+            account: AccountId::new(u32::from(repository == LEDGERS)),
+            sign_in_wait: SignInWait::NotWaiting,
+            background_running: 0,
+            mark: Mark::Unmarked,
+            repository: Some(Repository::from_remote(repository)),
+            claude_code_version: None,
+        }
+    };
+    let says = |summary: AgentSummary, activity: &str, context: u8| AgentSummary {
+        activity: Some(activity.to_owned()),
+        context_percent: Some(context),
+        ..summary
+    };
+    let quiet = |summary: AgentSummary, context: u8| AgentSummary {
+        context_percent: Some(context),
+        ..summary
+    };
+    vec![
+        says(
+            agent(KESTREL, 1, TIDES, "Port the chart to SVG", NeedsYou, 40),
+            "Asks which renderer to keep",
+            34,
+        ),
+        AgentSummary {
+            task_progress: Some(TaskProgress { done: 2, total: 4 }),
+            ..says(
+                agent(
+                    KESTREL,
+                    TIDE_OFFSET,
+                    TIDES,
+                    "Fix the tide offset",
+                    Working,
+                    180,
+                ),
+                "Running cargo test tz",
+                61,
+            )
+        },
+        quiet(
+            agent(
+                ATLAS,
+                RELEASE_NOTES,
+                TIDES,
+                "Release notes 2.3",
+                Idle,
+                2 * HOUR,
+            ),
+            22,
+        ),
+        says(
+            agent(ATLAS, 2, LEDGERS, "Deploy preview", NeedsYou, 12),
+            "Waits for approval: git push",
+            48,
+        ),
+        says(
+            agent(
+                ATLAS,
+                3,
+                LEDGERS,
+                "Migrate the invoices table",
+                NeedsYou,
+                70,
+            ),
+            "Proposes a plan",
+            72,
+        ),
+        AgentSummary {
+            mark: Mark::ToHandle,
+            ..quiet(
+                agent(
+                    ATLAS,
+                    4,
+                    LEDGERS,
+                    "Find the slow report query",
+                    Idle,
+                    18 * 60,
+                ),
+                41,
+            )
+        },
+        quiet(
+            agent(
+                ATLAS,
+                5,
+                LEDGERS,
+                "Rotate staging certificates",
+                Exited,
+                3 * DAY,
+            ),
+            15,
+        ),
+        says(
+            agent(MOTH, 1, ORCHARD, "Train the ranking model", Working, 250),
+            "Running epoch 3 of 10",
+            18,
+        ),
+        quiet(
+            agent(MOTH, 2, ORCHARD, "Profile the data loader", Idle, 40 * 60),
+            9,
+        ),
+    ]
+}
+
+/// Signs nothing: the demo reaches no server.
+struct DemoSigner(PublicKey);
+
+#[derive(Debug, thiserror::Error)]
+#[error("the demo's key signs nothing")]
+struct NoSignature;
+
+impl SshSigner for DemoSigner {
+    fn public_key(&self) -> &PublicKey {
+        &self.0
+    }
+
+    fn sign<'a>(&'a self, _data: &'a [u8]) -> SignFuture<'a> {
+        Box::pin(async { Err::<Signature, SignError>(SignError::new(NoSignature)) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use strum::VariantArray;
+
+    use super::*;
+
+    #[test]
+    fn the_scenes_words_are_pinned() {
+        let words: Vec<&str> = Scene::VARIANTS.iter().map(|&scene| scene.into()).collect();
+
+        assert_eq!(
+            words,
+            [
+                "agents",
+                "filtered",
+                "grouping",
+                "project",
+                "empty",
+                "connecting",
+                "nothing",
+                "machines",
+                "add-server",
+                "add-server-error",
+                "ssh-key",
+                "host-key-first",
+                "host-key-changed",
+                "key-refused",
+                "sign-failed",
+                "sign-timeout",
+                "no-key",
+                "agent",
+                "problem",
+            ]
+        );
+    }
+}

@@ -1,0 +1,192 @@
+//! The phone, reached through Java.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use dioxus::LaunchBuilder;
+use jni::objects::{GlobalRef, JObject, JThrowable, JValue};
+use jni::{JNIEnv, JavaVM};
+
+use crate::app::{BACKGROUND, page_head};
+use crate::key::AndroidKeyStore;
+use crate::startup::Startup;
+use crate::ui;
+
+/// The local references a call may make: a few dozen at most.
+const LOCAL_REFERENCES: i32 = 64;
+
+/// The name Android's clipboard gives the copied text.
+const CLIP_LABEL: &str = "Yetack";
+
+/// The Java machine, and the app's context in it.
+pub struct Android {
+    vm: JavaVM,
+    context: GlobalRef,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum JavaError {
+    #[error("a Java call failed")]
+    Jni(#[from] jni::errors::Error),
+    /// The exception, as its `toString` says it.
+    #[error("{0}")]
+    Exception(String),
+}
+
+impl JavaError {
+    /// `error`, with the exception that caused it, which no longer waits: the thread can call
+    /// Java again.
+    pub fn take(env: &mut JNIEnv<'_>, error: Self) -> Self {
+        let Ok(thrown) = env.exception_occurred() else {
+            return error;
+        };
+        if thrown.is_null() {
+            return error;
+        }
+        // Reading the exception calls Java, which a waiting exception forbids.
+        if env.exception_clear().is_err() {
+            return error;
+        }
+        match text_of(env, &thrown) {
+            Ok(text) => Self::Exception(text),
+            Err(_) => {
+                // `toString` threw in turn.
+                let _ = env.exception_clear();
+                error
+            }
+        }
+    }
+}
+
+fn text_of(env: &mut JNIEnv<'_>, thrown: &JThrowable<'_>) -> Result<String, JavaError> {
+    let text = env
+        .call_method(thrown, "toString", "()Ljava/lang/String;", &[])?
+        .l()?;
+    Ok(env.get_string(&text.into())?.into())
+}
+
+impl Android {
+    /// The running app's. Android must have started the activity, which it does before `main`.
+    fn current() -> Result<Self, JavaError> {
+        let current = ndk_context::android_context();
+        // SAFETY: tao sets the pointer to the process's Java machine before it runs `main`, and
+        // the machine lasts as long as the process.
+        let vm = unsafe { JavaVM::from_raw(current.vm().cast()) }?;
+        let context = {
+            let mut env = vm.attach_current_thread()?;
+            // SAFETY: tao sets the pointer to a global reference to the activity, which it holds
+            // while the activity lives. It is read here only, as `main` starts.
+            let activity = unsafe { JObject::from_raw(current.context().cast()) };
+            // The application outlives the activity.
+            let application = env
+                .call_method(
+                    &activity,
+                    "getApplicationContext",
+                    "()Landroid/content/Context;",
+                    &[],
+                )?
+                .l()?;
+            env.new_global_ref(application)?
+        };
+        Ok(Self { vm, context })
+    }
+
+    /// Runs `call` on this thread with the app's context. An exception it meets is its error, and
+    /// does not outlive it.
+    pub fn call<T>(
+        &self,
+        call: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>) -> Result<T, JavaError>,
+    ) -> Result<T, JavaError> {
+        let mut env = self.vm.attach_current_thread()?;
+        env.with_local_frame(LOCAL_REFERENCES, |env| {
+            call(env, self.context.as_obj()).map_err(|error| JavaError::take(env, error))
+        })
+    }
+
+    /// The folder of the app's files, which no other app reads.
+    fn files_folder(&self) -> Result<PathBuf, JavaError> {
+        self.call(|env, context| {
+            let folder = env
+                .call_method(context, "getFilesDir", "()Ljava/io/File;", &[])?
+                .l()?;
+            let path = env
+                .call_method(&folder, "getAbsolutePath", "()Ljava/lang/String;", &[])?
+                .l()?;
+            let path: String = env.get_string(&path.into())?.into();
+            Ok(PathBuf::from(path))
+        })
+    }
+
+    fn copy(&self, text: &str) -> Result<(), JavaError> {
+        self.call(|env, context| {
+            let service = env.new_string("clipboard")?;
+            let clipboard = env
+                .call_method(
+                    context,
+                    "getSystemService",
+                    "(Ljava/lang/String;)Ljava/lang/Object;",
+                    &[JValue::Object(&service)],
+                )?
+                .l()?;
+            let label = env.new_string(CLIP_LABEL)?;
+            let text = env.new_string(text)?;
+            let clip = env
+                .call_static_method(
+                    "android/content/ClipData",
+                    "newPlainText",
+                    "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;",
+                    &[JValue::Object(&label), JValue::Object(&text)],
+                )?
+                .l()?;
+            env.call_method(
+                &clipboard,
+                "setPrimaryClip",
+                "(Landroid/content/ClipData;)V",
+                &[JValue::Object(&clip)],
+            )?;
+            Ok(())
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct Platform {
+    android: Arc<Android>,
+}
+
+impl Platform {
+    pub fn new() -> Result<Self, JavaError> {
+        Ok(Self {
+            android: Arc::new(Android::current()?),
+        })
+    }
+
+    pub fn data_folder(&self) -> anyhow::Result<PathBuf> {
+        Ok(self.android.files_folder()?)
+    }
+
+    pub fn key_store(&self, _folder: &Path) -> AndroidKeyStore {
+        AndroidKeyStore::new(Arc::clone(&self.android))
+    }
+
+    /// Whether the text was copied.
+    pub fn copy(&self, text: String) -> bool {
+        match self.android.copy(&text) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!("cannot copy: {error}");
+                false
+            }
+        }
+    }
+}
+
+pub fn launch(startup: Startup) {
+    let config = dioxus::mobile::Config::new()
+        .with_background_color(BACKGROUND)
+        .with_custom_head(page_head());
+    LaunchBuilder::mobile()
+        .with_cfg(config)
+        .with_context(startup)
+        .launch(ui::App);
+}

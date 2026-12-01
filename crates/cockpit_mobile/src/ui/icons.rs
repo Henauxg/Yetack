@@ -1,0 +1,66 @@
+//! The mockups' icons, as SVG markup: 24 by 24 strokes drawn in the text color.
+
+use dioxus::prelude::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconKind {
+    ArrowLeft,
+    Check,
+    ChevronDown,
+    ChevronRight,
+    Close,
+    Copy,
+    Flag,
+    Info,
+    Key,
+    Lock,
+    Plus,
+    Server,
+    Warning,
+}
+
+impl IconKind {
+    /// The shapes inside the 24 by 24 view box.
+    fn shapes(self) -> &'static str {
+        match self {
+            Self::ArrowLeft => r#"<path d="M19 12H5"></path><path d="M11 6l-6 6 6 6"></path>"#,
+            Self::Check => r#"<path d="M5 12l5 5 9-10"></path>"#,
+            Self::ChevronDown => r#"<path d="M6 9l6 6 6-6"></path>"#,
+            Self::ChevronRight => r#"<path d="M9 6l6 6-6 6"></path>"#,
+            Self::Close => r#"<path d="M6 6l12 12"></path><path d="M18 6L6 18"></path>"#,
+            Self::Copy => {
+                r#"<rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15V6a2 2 0 0 1 2-2h9"></path>"#
+            }
+            Self::Flag => {
+                r#"<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path><path d="M4 22v-7"></path>"#
+            }
+            Self::Info => {
+                r#"<circle cx="12" cy="12" r="9"></circle><path d="M12 11v5"></path><path d="M12 8h.01"></path>"#
+            }
+            Self::Key => {
+                r#"<circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M17 6l3 3"></path>"#
+            }
+            Self::Lock => {
+                r#"<rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path>"#
+            }
+            Self::Plus => r#"<path d="M12 5v14"></path><path d="M5 12h14"></path>"#,
+            Self::Server => {
+                r#"<rect x="3" y="4" width="18" height="7" rx="2"></rect><rect x="3" y="13" width="18" height="7" rx="2"></rect><path d="M7 7.5h.01M7 16.5h.01"></path>"#
+            }
+            Self::Warning => {
+                r#"<path d="M12 3l9 16H3z"></path><path d="M12 10v4"></path><path d="M12 17h.01"></path>"#
+            }
+        }
+    }
+}
+
+#[component]
+pub fn Icon(kind: IconKind, size: u16) -> Element {
+    let markup = format!(
+        r#"<svg width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{}</svg>"#,
+        kind.shapes()
+    );
+    rsx! {
+        span { class: "icon", dangerous_inner_html: markup }
+    }
+}

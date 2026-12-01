@@ -1,0 +1,434 @@
+//! What the phone has beside the shared state: its servers, its key, its screens and the filters
+//! of its agents list.
+
+use std::collections::BTreeMap;
+use std::time::SystemTime;
+
+use cockpit_app::machine::MachineId;
+use cockpit_app::prefs::{GroupBy, ProjectSplit, StatusFilter};
+use cockpit_app::state::machine_load::LoadView;
+use cockpit_app::state::projects::ProjectKey;
+use cockpit_app::state::{AppState, actions, grouping};
+use cockpit_protocol::AgentId;
+
+use crate::add_server::{AddServerForm, FormError};
+use crate::key::PhoneKey;
+use crate::needs_user::NeedsUser;
+use crate::server::{ConfirmedKey, Server};
+
+/// The most screens over the agents list: more than its screens lead to.
+pub const MAX_SCREENS: usize = 4;
+
+/// A screen over the agents list, which is always at the bottom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Machines,
+    AddServer,
+    SshKey,
+    /// What a server waits for the user to settle.
+    Stop(MachineId),
+    Agent(AgentId),
+}
+
+/// A menu that slides up from the bottom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picker {
+    Project,
+    Machine,
+    Grouping,
+}
+
+/// How the agents list groups its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::VariantArray)]
+pub enum Grouping {
+    ProjectThenMachine,
+    Project,
+    Machine,
+    OneList,
+}
+
+impl Grouping {
+    pub fn of(state: &AppState) -> Self {
+        let sidebar = &state.prefs.sidebar;
+        match (sidebar.group_by, sidebar.project_split) {
+            (GroupBy::Project, ProjectSplit::ByMachine) => Self::ProjectThenMachine,
+            (GroupBy::Project, _) => Self::Project,
+            (GroupBy::Machine, _) => Self::Machine,
+            (GroupBy::None, _) => Self::OneList,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ProjectThenMachine => "By project, then machine",
+            Self::Project => "By project",
+            Self::Machine => "By machine",
+            Self::OneList => "Not grouped",
+        }
+    }
+
+    pub fn apply(self, state: &mut AppState) {
+        let (group_by, split) = match self {
+            Self::ProjectThenMachine => (GroupBy::Project, Some(ProjectSplit::ByMachine)),
+            Self::Project => (GroupBy::Project, Some(ProjectSplit::default())),
+            Self::Machine => (GroupBy::Machine, None),
+            Self::OneList => (GroupBy::None, None),
+        };
+        grouping::set_group_by(state, group_by);
+        if let Some(split) = split {
+            grouping::set_project_split(state, split);
+        }
+    }
+}
+
+/// The phone's key, as the app knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum KeyState {
+    /// It is being opened, or made at the first start.
+    #[default]
+    Opening,
+    Ready(PhoneKey),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PhoneState {
+    /// The screens over the agents list, from bottom to top.
+    pub screens: Vec<Screen>,
+    pub picker: Option<Picker>,
+    pub servers: BTreeMap<MachineId, Server>,
+    /// The servers that wait for the user.
+    pub stops: BTreeMap<MachineId, NeedsUser>,
+    pub loads: BTreeMap<MachineId, LoadView>,
+    /// When the connection to a server that is away was lost.
+    pub last_seen: BTreeMap<MachineId, SystemTime>,
+    pub key: KeyState,
+    pub form: AddServerForm,
+    /// The project the list keeps to.
+    pub project: Option<ProjectKey>,
+    /// The machine the list keeps to.
+    pub machine: Option<MachineId>,
+    /// The agent opened last, which its row shows.
+    pub opened: Option<AgentId>,
+    /// The server just added: its question opens by itself.
+    pub added: Option<MachineId>,
+    /// The server whose host key is being recorded, after the user confirmed it.
+    pub confirming: Option<MachineId>,
+    /// Why the last confirmed host key was not recorded.
+    pub confirm_error: Option<String>,
+    /// Why the app's folder cannot be used, or the servers it holds read: nothing is saved over
+    /// them.
+    pub problem: Option<String>,
+}
+
+impl PhoneState {
+    /// The phone that reaches `servers`, and their machines in the shared state. Numbers start at
+    /// 1, as the desktop's servers do.
+    pub fn with_servers(state: &mut AppState, servers: Vec<Server>) -> Self {
+        let mut phone = Self::default();
+        for server in servers {
+            phone.insert(state, server);
+        }
+        phone
+    }
+
+    fn insert(&mut self, state: &mut AppState, server: Server) -> Option<MachineId> {
+        let last = self.servers.keys().next_back();
+        let machine = last.map_or(1, |last| last.get().saturating_add(1));
+        let machine =
+            Some(MachineId::new(machine)).filter(|machine| *machine <= MachineId::LAST)?;
+        state.machines.insert(machine, server.machine());
+        self.servers.insert(machine, server);
+        Some(machine)
+    }
+
+    pub fn open(&mut self, screen: Screen) {
+        self.picker = None;
+        if self.screens.last() != Some(&screen) && self.screens.len() < MAX_SCREENS {
+            self.screens.push(screen);
+        }
+    }
+
+    pub fn open_add_server(&mut self) {
+        self.form = AddServerForm::default();
+        self.open(Screen::AddServer);
+    }
+
+    pub fn open_agent(&mut self, agent: AgentId) {
+        self.opened = Some(agent);
+        self.open(Screen::Agent(agent));
+    }
+
+    /// Closes the menu, else the top screen.
+    pub fn back(&mut self) {
+        if self.picker.take().is_some() {
+            return;
+        }
+        match self.screens.pop() {
+            Some(Screen::Machines) => self.added = None,
+            Some(Screen::Stop(_)) => self.confirm_error = None,
+            Some(Screen::AddServer | Screen::SshKey | Screen::Agent(_)) | None => {}
+        }
+    }
+
+    /// Adds the server the form names, and shows it among the machines. `save` keeps the servers.
+    /// When the form or `save` refuses, the form says why, and nothing is added.
+    pub fn add_server(
+        &mut self,
+        state: &mut AppState,
+        save: impl FnOnce(Vec<Server>) -> Result<(), String>,
+    ) -> Option<MachineId> {
+        let added = self.form.check(self.servers.values()).and_then(|server| {
+            let mut servers: Vec<Server> = self.servers.values().cloned().collect();
+            servers.push(server.clone());
+            save(servers).map_err(FormError::NotSaved)?;
+            self.insert(state, server)
+                .ok_or_else(|| FormError::NotSaved("The app has no room for more servers.".into()))
+        });
+        match added {
+            Ok(machine) => {
+                self.added = Some(machine);
+                self.screens = vec![Screen::Machines];
+                Some(machine)
+            }
+            Err(error) => {
+                self.form.error = Some(error);
+                None
+            }
+        }
+    }
+
+    /// The connection to `machine` stopped for the user. A server just added shows why at once.
+    pub fn stopped(&mut self, machine: MachineId, needs: NeedsUser) {
+        self.stops.insert(machine, needs);
+        self.confirming.take_if(|confirming| *confirming == machine);
+        if self.added.take_if(|added| *added == machine).is_some() {
+            self.open(Screen::Stop(machine));
+        }
+    }
+
+    /// The app tries `machine` again.
+    pub fn resumed(&mut self, machine: MachineId) {
+        self.stops.remove(&machine);
+        self.confirming.take_if(|confirming| *confirming == machine);
+        self.confirm_error = None;
+        self.screens
+            .retain(|screen| *screen != Screen::Stop(machine));
+    }
+
+    pub fn connected(&mut self, machine: MachineId) {
+        self.last_seen.remove(&machine);
+        self.added.take_if(|added| *added == machine);
+    }
+
+    /// The user confirmed a host key of `machine`, and the app recorded it.
+    pub fn confirmed(&mut self, machine: MachineId, key: ConfirmedKey) {
+        if let Some(server) = self.servers.get_mut(&machine) {
+            server.confirmed = Some(key);
+        }
+    }
+
+    pub fn not_confirmed(&mut self, machine: MachineId, error: String) {
+        self.confirming.take_if(|confirming| *confirming == machine);
+        self.confirm_error = Some(error);
+    }
+
+    /// The key the user confirmed for `machine`'s host, through this server or another of the
+    /// same host.
+    pub fn confirmed_key(&self, machine: MachineId) -> Option<&ConfirmedKey> {
+        let server = self.servers.get(&machine)?;
+        server.confirmed.as_ref().or_else(|| {
+            let others = self.servers.values();
+            others
+                .filter(|other| other.same_host(server))
+                .find_map(|other| other.confirmed.as_ref())
+        })
+    }
+
+    /// Shows every agent again.
+    pub fn show_all(&mut self, state: &mut AppState) {
+        self.project = None;
+        self.machine = None;
+        actions::set_status_filter(state, StatusFilter::All);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cockpit_client::ssh_key::PublicKey;
+    use cockpit_protocol::Timestamp;
+
+    use super::*;
+
+    const KEY: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID0o7o/Tsk9iPIMFMw13k/npUcF3TBbplGrfVSYSgQyW";
+
+    fn server(name: &str) -> Server {
+        Server {
+            name: name.to_owned(),
+            host: format!("{name}.example.org"),
+            port: 22,
+            user: "ops".to_owned(),
+            remote_command: "/opt/yetack/bin/yetack".to_owned(),
+            confirmed: None,
+        }
+    }
+
+    fn filled_form(phone: &mut PhoneState) {
+        phone.open_add_server();
+        phone.form.address = "ops@lark.example.org".to_owned();
+        phone.form.name = "lark".to_owned();
+        phone.form.path = "/opt/yetack/bin/yetack".to_owned();
+    }
+
+    fn unknown_key() -> NeedsUser {
+        NeedsUser::UnknownHostKey(PublicKey::from_openssh(KEY).unwrap())
+    }
+
+    #[test]
+    fn the_servers_are_machines_from_one_on() {
+        let mut state = AppState::new();
+
+        let phone = PhoneState::with_servers(&mut state, vec![server("atlas"), server("moth")]);
+
+        let names: Vec<(u16, &str)> = state
+            .machines
+            .all()
+            .map(|(machine, known)| (machine.get(), known.daemon.machine.as_str()))
+            .collect();
+        assert_eq!(names, [(1, "atlas"), (2, "moth")]);
+        assert_eq!(phone.servers.len(), 2);
+    }
+
+    #[test]
+    fn an_added_server_is_saved_then_shown_among_the_machines() {
+        let mut state = AppState::new();
+        let mut phone = PhoneState::with_servers(&mut state, vec![server("atlas")]);
+        filled_form(&mut phone);
+        let mut saved = Vec::new();
+
+        let machine = phone.add_server(&mut state, |servers| {
+            saved = servers;
+            Ok(())
+        });
+
+        assert_eq!(machine, Some(MachineId::new(2)));
+        assert_eq!(saved, [server("atlas"), server("lark")]);
+        assert_eq!(phone.screens, [Screen::Machines]);
+        assert_eq!(state.machines.len(), 2);
+    }
+
+    #[test]
+    fn a_server_that_is_not_saved_is_not_added() {
+        let mut state = AppState::new();
+        let mut phone = PhoneState::default();
+        filled_form(&mut phone);
+
+        let machine = phone.add_server(&mut state, |_| Err("The disk is full.".to_owned()));
+
+        assert_eq!(machine, None);
+        assert_eq!(
+            phone.form.error,
+            Some(FormError::NotSaved("The disk is full.".to_owned()))
+        );
+        assert_eq!(phone.screens, [Screen::AddServer]);
+        assert!(state.machines.is_empty());
+    }
+
+    #[test]
+    fn a_wrong_form_is_not_saved() {
+        let mut state = AppState::new();
+        let mut phone = PhoneState::default();
+        filled_form(&mut phone);
+        phone.form.path = "yetack".to_owned();
+
+        let machine = phone.add_server(&mut state, |_| panic!("nothing to save"));
+
+        assert_eq!(machine, None);
+        assert_eq!(phone.form.error, Some(FormError::Path));
+    }
+
+    #[test]
+    fn a_server_just_added_asks_at_once_and_another_waits() {
+        let mut state = AppState::new();
+        let mut phone = PhoneState::with_servers(&mut state, vec![server("atlas")]);
+        filled_form(&mut phone);
+        let lark = phone.add_server(&mut state, |_| Ok(())).unwrap();
+
+        phone.stopped(MachineId::new(1), NeedsUser::SignTimeout);
+        assert_eq!(phone.screens, [Screen::Machines]);
+        phone.stopped(lark, unknown_key());
+        assert_eq!(phone.screens, [Screen::Machines, Screen::Stop(lark)]);
+
+        phone.back();
+        phone.stopped(lark, unknown_key());
+        assert_eq!(phone.screens, [Screen::Machines], "it asks by itself once");
+    }
+
+    #[test]
+    fn a_confirmed_key_closes_its_question_once_the_app_tries_again() {
+        let mut state = AppState::new();
+        let mut phone = PhoneState::with_servers(&mut state, vec![server("atlas")]);
+        let atlas = MachineId::new(1);
+        phone.stopped(atlas, unknown_key());
+        phone.open(Screen::Machines);
+        phone.open(Screen::Stop(atlas));
+        phone.confirming = Some(atlas);
+
+        phone.not_confirmed(atlas, "The file cannot be written.".to_owned());
+        assert_eq!(phone.confirming, None);
+        assert_eq!(phone.screens, [Screen::Machines, Screen::Stop(atlas)]);
+
+        phone.resumed(atlas);
+        assert_eq!(phone.screens, [Screen::Machines]);
+        assert!(phone.stops.is_empty());
+        assert_eq!(phone.confirm_error, None);
+    }
+
+    #[test]
+    fn two_servers_of_a_host_share_its_confirmed_key() {
+        let mut state = AppState::new();
+        let mut other_user = server("atlas");
+        other_user.name = "atlas as root".to_owned();
+        other_user.host = other_user.host.to_uppercase();
+        let servers = vec![server("atlas"), other_user, server("moth")];
+        let mut phone = PhoneState::with_servers(&mut state, servers);
+        let key = ConfirmedKey {
+            fingerprint: "SHA256:aTlAs".to_owned(),
+            at: Timestamp::from_unix_millis(1_000),
+        };
+
+        phone.confirmed(MachineId::new(1), key.clone());
+
+        assert_eq!(phone.confirmed_key(MachineId::new(2)), Some(&key));
+        assert_eq!(phone.confirmed_key(MachineId::new(3)), None);
+    }
+
+    #[test]
+    fn back_closes_the_menu_then_one_screen_at_a_time() {
+        let mut phone = PhoneState::default();
+        phone.open(Screen::Machines);
+        phone.open_add_server();
+        phone.picker = Some(Picker::Machine);
+
+        phone.back();
+        assert_eq!(phone.screens, [Screen::Machines, Screen::AddServer]);
+        phone.back();
+        assert_eq!(phone.screens, [Screen::Machines]);
+        phone.back();
+        phone.back();
+        assert!(phone.screens.is_empty());
+    }
+
+    #[test]
+    fn each_grouping_reads_back() {
+        use strum::VariantArray;
+
+        let mut state = AppState::new();
+        for &grouping in Grouping::VARIANTS {
+            grouping.apply(&mut state);
+
+            assert_eq!(Grouping::of(&state), grouping);
+        }
+    }
+}
