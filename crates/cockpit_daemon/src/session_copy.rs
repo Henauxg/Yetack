@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use cockpit_protocol::ClaudeSessionId;
+use cockpit_protocol::{ByteCount, ClaudeSessionId};
 
 use crate::{read_file, sessions, store};
 
@@ -102,6 +102,50 @@ impl CopyTicket {
     }
 }
 
+/// How far a copy is with the session's own file, which another task reads as it goes. Each byte
+/// counts twice, copied then checked, so the copy is half done once the file is copied.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CopyCount(Arc<Counts>);
+
+#[derive(Debug, Default)]
+struct Counts {
+    /// The file's size, 0 until the copy opens it.
+    total: AtomicU64,
+    /// The bytes copied plus the bytes checked.
+    work: AtomicU64,
+}
+
+impl CopyCount {
+    /// `None` until the copy knows the file's size, and for an empty file.
+    pub(crate) fn bytes(&self) -> Option<ByteCount> {
+        let total = self.0.total.load(Ordering::Relaxed);
+        let done = self.0.work.load(Ordering::Relaxed) / 2;
+        (total > 0).then(|| ByteCount {
+            done: done.min(total),
+            total,
+        })
+    }
+
+    fn start(&self, total: u64) {
+        self.0.total.store(total, Ordering::Relaxed);
+        self.0.work.store(0, Ordering::Relaxed);
+    }
+
+    fn add(&self, bytes: usize) {
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        self.0.work.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// A count of `done` bytes copied and checked out of `total`.
+    #[cfg(test)]
+    pub(crate) fn at(done: u64, total: u64) -> Self {
+        let count = Self::default();
+        count.start(total);
+        count.0.work.store(done * 2, Ordering::Relaxed);
+        count
+    }
+}
+
 /// Whether the session's `claude` may still write to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Source {
@@ -138,6 +182,7 @@ impl Copied {
 
 /// Copies the session from `from` to `to` and checks the copy against the original. A file of the
 /// session already at `to` goes to `aside` first: it may hold later turns. The originals stay.
+/// `count` follows the session's own file.
 pub(crate) fn copy(
     id: &ClaudeSessionId,
     from: &SessionPlace,
@@ -145,6 +190,7 @@ pub(crate) fn copy(
     state: Source,
     aside: &Path,
     ticket: &CopyTicket,
+    count: &CopyCount,
 ) -> Result<Copied, CopyError> {
     let source = source_file(id, from)?;
     let target = session_file(id, to)?;
@@ -156,8 +202,8 @@ pub(crate) fn copy(
     }
     let source_side = side_folder(id, &source)?;
     let partial = Partial::new(id, &target)?;
-    let placed = copy_file(&source, &partial.file, ticket)
-        .and_then(|()| same_bytes(&source, &partial.file, state, ticket))
+    let placed = copy_file(&source, &partial.file, ticket, Some(count))
+        .and_then(|()| same_bytes(&source, &partial.file, state, ticket, Some(count)))
         .and_then(|()| {
             if source_side.is_dir() {
                 copy_folder(&source_side, &partial.side, state, ticket)
@@ -455,10 +501,18 @@ fn open_regular(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn copy_file(from: &Path, to: &Path, ticket: &CopyTicket) -> Result<(), CopyError> {
+fn copy_file(
+    from: &Path,
+    to: &Path,
+    ticket: &CopyTicket,
+    count: Option<&CopyCount>,
+) -> Result<(), CopyError> {
     use std::io::{Read, Write};
 
     let mut source = open_regular(from).map_err(failed(READ_FILES))?;
+    if let Some(count) = count {
+        count.start(source.metadata().map_err(failed(READ_FILES))?.len());
+    }
     let mut target = private_file(to).map_err(failed(WRITE_FILES))?;
     let mut chunk = vec![0; CHUNK_BYTES];
     loop {
@@ -470,6 +524,9 @@ fn copy_file(from: &Path, to: &Path, ticket: &CopyTicket) -> Result<(), CopyErro
         target
             .write_all(chunk.get(..read).unwrap_or_default())
             .map_err(failed(WRITE_FILES))?;
+        if let Some(count) = count {
+            count.add(read);
+        }
     }
     // The original is set aside later, so the copy must be on the disk.
     target.sync_all().map_err(failed(WRITE_FILES))
@@ -487,6 +544,7 @@ fn same_bytes(
     copy: &Path,
     state: Source,
     ticket: &CopyTicket,
+    count: Option<&CopyCount>,
 ) -> Result<(), CopyError> {
     let mut first = open_regular(original).map_err(failed(CHECK_COPY))?;
     let mut second = open_regular(copy).map_err(failed(CHECK_COPY))?;
@@ -508,6 +566,9 @@ fn same_bytes(
         }
         if second_read == 0 {
             return Ok(());
+        }
+        if let Some(count) = count {
+            count.add(compared);
         }
     }
 }
@@ -543,10 +604,10 @@ fn copy_folder(
         if kind.is_dir() {
             copy_folder(&entry.path(), &target, state, ticket)?;
         } else if kind.is_file() {
-            copy_file(&entry.path(), &target, ticket)?;
+            copy_file(&entry.path(), &target, ticket, None)?;
             // Claude Code rewrites some side files of a session that runs.
             if state == Source::Ended {
-                same_bytes(&entry.path(), &target, state, ticket)?;
+                same_bytes(&entry.path(), &target, state, ticket, None)?;
             }
         }
     }
@@ -607,7 +668,8 @@ fn move_across(from: &Path, to: &Path, ticket: &CopyTicket) -> Result<(), CopyEr
     let copied = if metadata.is_dir() {
         copy_folder(from, to, Source::Ended, ticket)
     } else {
-        copy_file(from, to, ticket).and_then(|()| same_bytes(from, to, Source::Ended, ticket))
+        copy_file(from, to, ticket, None)
+            .and_then(|()| same_bytes(from, to, Source::Ended, ticket, None))
     };
     if let Err(error) = copied {
         let _ = remove(to);
@@ -669,6 +731,7 @@ mod tests {
             Source::Ended,
             &places.aside,
             &CopyTicket::default(),
+            &CopyCount::default(),
         )
     }
 
@@ -727,6 +790,35 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_counts_the_session_file_copied_then_checked() {
+        let places = places();
+        let count = CopyCount::default();
+        assert_eq!(count.bytes(), None, "nothing known before the copy");
+
+        copy(
+            &id(),
+            &places.from,
+            &places.to,
+            Source::Ended,
+            &places.aside,
+            &CopyTicket::default(),
+            &count,
+        )
+        .unwrap();
+
+        let size = std::fs::metadata(source_file(&id(), &places.from).unwrap())
+            .unwrap()
+            .len();
+        assert_eq!(
+            count.bytes(),
+            Some(ByteCount {
+                done: size,
+                total: size
+            })
+        );
+    }
+
+    #[test]
     fn an_abandoned_copy_puts_nothing_in_place() {
         let places = places();
         let ticket = CopyTicket::default();
@@ -739,6 +831,7 @@ mod tests {
             Source::Ended,
             &places.aside,
             &ticket,
+            &CopyCount::default(),
         );
 
         assert!(matches!(result, Err(CopyError::Abandoned)));
@@ -764,12 +857,12 @@ mod tests {
         std::fs::write(&copy, "one\n").unwrap();
         let ticket = CopyTicket::default();
 
-        assert!(same_bytes(&original, &copy, Source::Live, &ticket).is_ok());
-        let ended = same_bytes(&original, &copy, Source::Ended, &ticket);
+        assert!(same_bytes(&original, &copy, Source::Live, &ticket, None).is_ok());
+        let ended = same_bytes(&original, &copy, Source::Ended, &ticket, None);
         std::fs::write(&copy, "two\n").unwrap();
-        let other = same_bytes(&original, &copy, Source::Live, &ticket);
+        let other = same_bytes(&original, &copy, Source::Live, &ticket, None);
         std::fs::write(&copy, "one\ntwo\nthree\n").unwrap();
-        let longer = same_bytes(&original, &copy, Source::Live, &ticket);
+        let longer = same_bytes(&original, &copy, Source::Live, &ticket, None);
 
         assert!(matches!(ended, Err(CopyError::Differs { .. })));
         assert!(matches!(other, Err(CopyError::Differs { .. })));
@@ -787,6 +880,7 @@ mod tests {
             Source::Ended,
             &places.aside,
             &CopyTicket::default(),
+            &CopyCount::default(),
         )
         .unwrap();
 
@@ -806,6 +900,7 @@ mod tests {
             Source::Ended,
             &places.aside,
             &CopyTicket::default(),
+            &CopyCount::default(),
         );
 
         assert!(matches!(

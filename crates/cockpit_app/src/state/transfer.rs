@@ -15,6 +15,7 @@ use cockpit_protocol::{
 
 use super::app_state::AppState;
 use super::drafts::Drafts;
+use super::move_progress::{self, Destination, StepKind};
 use super::projects::ProjectKey;
 use super::relocate::FormId;
 use super::requests::{Outgoing, Purpose};
@@ -52,6 +53,10 @@ pub struct TransferRun {
     /// The user asked to stop it.
     cancelled: bool,
     carried: Carried,
+    /// The agent of a move runs, and stops first.
+    pub(super) stops: bool,
+    /// The last step under way, which a failure or a cancel stopped.
+    at: StepKind,
 }
 
 /// What the app keeps of the agent, for the one that takes its place on the other machine.
@@ -70,24 +75,23 @@ struct Known {
     there: bool,
 }
 
-/// How far a transfer is, for the words of its progress.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stage {
-    /// The machine it leaves stops the agent of a move, and lists the files.
-    Preparing,
-    Sending,
-    /// The whole conversation is there, and its agent starts.
-    Starting,
-    /// It was given up, or failed.
-    Ending,
-}
-
 /// Why a step's request brought nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failed {
     pub message: String,
     /// The request was sent, and no answer says whether the daemon carried it out.
     pub unanswered: bool,
+}
+
+#[cfg(test)]
+impl Failed {
+    /// The daemon's answer said no.
+    pub(super) fn refused(message: &str) -> Self {
+        Self {
+            message: message.to_owned(),
+            unanswered: false,
+        }
+    }
 }
 
 /// What the transfer does next.
@@ -143,7 +147,32 @@ impl TransferRun {
             failure: None,
             cancelled: false,
             carried: Carried::default(),
+            stops: true,
+            at: StepKind::Stop,
         }
+    }
+
+    /// Where it goes.
+    pub fn destination(&self) -> Destination {
+        Destination {
+            form: self.form,
+            agent: self.agent,
+            action: self.action,
+            machine: self.to,
+            account: self.account,
+            folder: self.folder.clone(),
+            memory: self.memory,
+        }
+    }
+
+    /// The step under way, or the one a failure or a cancel stopped.
+    pub(super) fn at(&self) -> StepKind {
+        live_kind(&self.step, self.action).unwrap_or(self.at)
+    }
+
+    /// The user gave it up.
+    pub fn is_given_up(&self) -> bool {
+        self.cancelled
     }
 
     /// The bytes to send, once the export said.
@@ -158,16 +187,6 @@ impl TransferRun {
                 self.step,
                 Step::Export | Step::Import | Step::Read { .. } | Step::Write { .. }
             )
-    }
-
-    pub fn stage(&self) -> Stage {
-        match self.step {
-            _ if self.cancelled || self.failure.is_some() => Stage::Ending,
-            Step::DropImport | Step::EndExport => Stage::Ending,
-            Step::Export => Stage::Preparing,
-            Step::Import | Step::Read { .. } | Step::Write { .. } => Stage::Sending,
-            Step::Finish | Step::Arrived { .. } => Stage::Starting,
-        }
     }
 
     /// The machine the step's request goes to.
@@ -238,6 +257,7 @@ impl TransferRun {
 
     /// Ends both sides.
     fn wind_down(&mut self) {
+        self.at = self.at();
         self.asked = false;
         self.step = if self.import.is_some() {
             Step::DropImport
@@ -363,10 +383,22 @@ fn ended(state: &mut AppState) {
     let Some(run) = state.transfer.take() else {
         return;
     };
-    match run.failure {
-        Some(reason) => relocate::show_failure(state, run.form, run.action, &reason),
-        None => relocate::close(state, run.form),
-    }
+    let Some(message) = run.failure.clone() else {
+        return relocate::close(state, run.form);
+    };
+    let failure = Failed {
+        message,
+        unanswered: false,
+    };
+    let (steps, at) = move_progress::transfer_steps(&run);
+    let failed = move_progress::FailedRun::new(
+        run.destination(),
+        steps,
+        at,
+        &failure,
+        !move_progress::shows(state, run.form),
+    );
+    relocate::show_failure(state, run.form, run.action, &failure, Some(failed));
 }
 
 /// The answer to the step's request.
@@ -382,6 +414,9 @@ pub fn answered(
     transfer.asked = false;
     // Each arm sets the next step, or ends the transfer.
     let step = mem::replace(&mut transfer.step, Step::EndExport);
+    if let Some(kind) = live_kind(&step, transfer.action) {
+        transfer.at = kind;
+    }
     match (step, result) {
         (
             Step::Export,
@@ -443,6 +478,19 @@ pub fn answered(
     }
 }
 
+/// The step a request of the transfer belongs to. `None` for those that end it.
+fn live_kind(step: &Step, action: RelocateAction) -> Option<StepKind> {
+    match step {
+        Step::Export if action == RelocateAction::Move => Some(StepKind::Stop),
+        Step::Export | Step::Import | Step::Read { .. } | Step::Write { .. } => {
+            Some(StepKind::Send)
+        }
+        Step::Finish => Some(StepKind::Start),
+        Step::Arrived { .. } => Some(StepKind::SetAside),
+        Step::DropImport | Step::EndExport => None,
+    }
+}
+
 /// An answer's kind, without what it holds: a chunk is megabytes of the conversation.
 fn kind(body: &ResponseBody) -> &'static str {
     match body {
@@ -459,7 +507,8 @@ fn hand_over(state: &mut AppState, drafts: &mut Drafts, to: AgentId) {
     let Some(run) = &mut state.transfer else {
         return;
     };
-    let (from, action, carried) = (run.agent, run.action, mem::take(&mut run.carried));
+    let (from, action, form) = (run.agent, run.action, run.form);
+    let carried = mem::take(&mut run.carried);
     if action == RelocateAction::Move {
         if let Some(project) = carried.project {
             projects::pick_for_new_agent(state, to, project);
@@ -475,7 +524,12 @@ fn hand_over(state: &mut AppState, drafts: &mut Drafts, to: AgentId) {
             drafts.draft_written(to);
         }
     }
-    if action == RelocateAction::Fork || state.ui.selected == Some(from) {
+    // A fork opens when its dialog shows it, and a move takes the place of the agent on screen.
+    let opens = match action {
+        RelocateAction::Fork => move_progress::shows(state, form),
+        RelocateAction::Move => state.ui.selected == Some(from),
+    };
+    if opens {
         actions::select_agent(state, to);
     }
 }
@@ -485,6 +539,10 @@ fn arrived(state: &mut AppState, ended: Result<(), String>) {
     let Some(run) = state.transfer.take() else {
         return;
     };
+    if !move_progress::shows(state, run.form) {
+        let done = move_progress::done_words(state, &run.destination());
+        state.ui.inform(done);
+    }
     relocate::close(state, run.form);
     if let Err(message) = ended {
         state.ui.report(match run.action {
@@ -509,7 +567,7 @@ mod tests {
     use crate::state::app_state::{AgentEntry, MachineState};
     use crate::state::drafts::Draft;
     use crate::state::fixtures::{state_with, summary, the_machine_mut};
-    use crate::state::{ConnectionState, apply};
+    use crate::state::{ConnectionState, NoteKind, apply};
 
     const SERVER: MachineId = MachineId::new(1);
 
@@ -591,6 +649,13 @@ mod tests {
         methods
     }
 
+    /// The error notes: a move out of sight also says that it ended well.
+    fn errors(state: &AppState) -> Vec<String> {
+        let notes = state.ui.errors.iter();
+        let errors = notes.filter(|note| note.kind == NoteKind::Error);
+        errors.map(|note| note.text.clone()).collect()
+    }
+
     fn refused(message: &str) -> Failed {
         Failed {
             message: message.to_owned(),
@@ -657,7 +722,7 @@ mod tests {
             notification_levels::agent_level(&state, there()),
             NotificationLevel::Off
         );
-        assert!(state.ui.errors.is_empty());
+        assert!(errors(&state).is_empty());
     }
 
     #[test]
@@ -703,7 +768,7 @@ mod tests {
             })
         ));
         assert_eq!(back, MachineId::of(agent()));
-        assert!(state.transfer.is_none() && state.ui.errors.is_empty());
+        assert!(state.transfer.is_none() && errors(&state).is_empty());
         assert_eq!(state.ui.selected, Some(agent()));
     }
 
@@ -735,7 +800,7 @@ mod tests {
                 .chain([Method::SessionsExportEnd])
                 .collect();
             assert_eq!(left, expected, "{failing}");
-            assert!(state.ui.errors[0].text.contains("The disk is full"));
+            assert!(errors(&state)[0].contains("The disk is full"));
             assert_eq!(state.ui.selected, Some(agent()));
         }
     }
@@ -755,7 +820,7 @@ mod tests {
 
         assert!(needed_requests(&mut state).is_empty());
         assert!(state.transfer.is_none());
-        assert_eq!(state.ui.errors.len(), 1);
+        assert_eq!(errors(&state).len(), 1);
     }
 
     #[test]
@@ -803,7 +868,7 @@ mod tests {
             let left = play(&mut state, &mut drafts, None);
 
             assert_eq!(left, [Method::SessionsExportEnd], "{stop}");
-            assert!(state.ui.errors[0].text.contains("A machine was removed"));
+            assert!(errors(&state)[0].contains("A machine was removed"));
             assert_eq!(state.ui.selected, Some(agent()));
         }
     }
@@ -836,7 +901,7 @@ mod tests {
         answered(&mut state, &mut drafts, run, Ok(ResponseBody::Done));
         assert!(needed_requests(&mut state).is_empty());
         assert!(state.transfer.is_none());
-        assert_eq!(state.ui.errors.len(), 1);
+        assert_eq!(errors(&state).len(), 1);
     }
 
     #[test]
@@ -852,7 +917,7 @@ mod tests {
         answered(&mut state, &mut drafts, run, Ok(started));
 
         assert!(needed_requests(&mut state).is_empty());
-        assert!(state.transfer.is_none() && state.ui.errors.is_empty());
+        assert!(state.transfer.is_none() && errors(&state).is_empty());
         assert_eq!(state.ui.selected, Some(there()));
     }
 
@@ -867,7 +932,7 @@ mod tests {
         let left = play(&mut state, &mut drafts, None);
 
         assert_eq!(left, [Method::SessionsExportEnd]);
-        assert!(state.ui.errors.is_empty());
+        assert!(errors(&state).is_empty());
     }
 
     /// The daemon's event that the agent closed comes before its answer to the export's end, and
@@ -892,7 +957,7 @@ mod tests {
 
         assert_eq!(drafts.draft(there()).unwrap().text, "Then the checkout");
         assert_eq!(state.ui.selected, Some(there()));
-        assert!(state.transfer.is_none() && state.ui.errors.is_empty());
+        assert!(state.transfer.is_none() && errors(&state).is_empty());
     }
 
     #[test]
@@ -936,7 +1001,7 @@ mod tests {
             left,
             [Method::SessionsImportCancel, Method::SessionsExportEnd]
         );
-        assert_eq!(state.ui.errors.len(), 1);
+        assert_eq!(errors(&state).len(), 1);
     }
 
     #[test]
@@ -952,28 +1017,11 @@ mod tests {
             };
             answered(&mut state, &mut drafts, run, Err(failed));
             play(&mut state, &mut drafts, None);
-            state.ui.errors[0].text.clone()
+            errors(&state)[0].clone()
         };
 
         assert!(lost(true).contains("it may run on the other machine too"));
         assert!(!lost(false).contains("too"));
-    }
-
-    #[test]
-    fn the_stage_follows_the_steps_and_a_cancel() {
-        let mut state = state(RelocateAction::Move);
-        let mut drafts = Drafts::default();
-        let stage = |state: &AppState| state.transfer.as_ref().unwrap().stage();
-
-        assert_eq!(stage(&state), Stage::Preparing);
-        play(&mut state, &mut drafts, Some(Method::SessionsExportRead));
-        assert_eq!(stage(&state), Stage::Sending);
-        cancel(&mut state);
-        assert_eq!(stage(&state), Stage::Ending);
-
-        let mut state = self::state(RelocateAction::Move);
-        play(&mut state, &mut drafts, Some(Method::SessionsImportFinish));
-        assert_eq!(stage(&state), Stage::Starting);
     }
 
     /// The dialog gave way to another agent's, which the end of the transfer leaves alone.
@@ -1002,7 +1050,7 @@ mod tests {
             play(&mut state, &mut drafts, None);
 
             assert_eq!(state.ui.dialog, open);
-            assert_eq!(state.ui.errors.len(), usize::from(fails));
+            assert_eq!(errors(&state).len(), usize::from(fails));
         }
     }
 
@@ -1010,6 +1058,8 @@ mod tests {
     fn a_fork_keeps_the_draft_here_and_opens() {
         let mut state = state(RelocateAction::Fork);
         let mut drafts = Drafts::default();
+        let to = state.transfer.as_ref().unwrap().destination();
+        relocate::reopen(&mut state, &mut drafts, &to);
         drafts.draft_mut(agent()).text = "Then the checkout".to_owned();
 
         play(&mut state, &mut drafts, None);
@@ -1017,5 +1067,23 @@ mod tests {
         assert_eq!(state.ui.selected, Some(there()));
         assert_eq!(drafts.draft(agent()).unwrap().text, "Then the checkout");
         assert!(drafts.draft(there()).is_none());
+    }
+
+    /// The source stays on screen, and a note says where the fork went.
+    #[test]
+    fn a_fork_that_arrives_out_of_sight_opens_nothing() {
+        let mut state = state(RelocateAction::Fork);
+        let mut drafts = Drafts::default();
+
+        play(&mut state, &mut drafts, None);
+
+        assert_eq!(state.ui.selected, Some(agent()));
+        let notes: Vec<&str> = state
+            .ui
+            .errors
+            .iter()
+            .map(|note| note.text.as_str())
+            .collect();
+        assert_eq!(notes, ["Forked to devbox, …/work"]);
     }
 }

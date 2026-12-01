@@ -5,9 +5,9 @@ use std::time::Instant;
 #[cfg(unix)]
 use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
-    AccountId, AccountState, AgentId, CostUsd, DaemonId, ErrorBody, Frame, PermissionMode,
-    Repository, Request, ResponseBody, ResponseResult, Seq, ShellChoice, SignIn, SlashCommand,
-    Snapshot, TerminalId, Timestamp, TransferAction, TransferId,
+    AccountId, AccountState, AgentId, CostUsd, DaemonId, ErrorBody, Frame, MoveProgress,
+    PermissionMode, Repository, Request, ResponseBody, ResponseResult, Seq, ShellChoice, SignIn,
+    SlashCommand, Snapshot, TerminalId, Timestamp, TransferAction, TransferId,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -92,6 +92,8 @@ pub(crate) enum HubInput {
         copied: Result<Copied, String>,
         reply: Reply,
     },
+    /// How far the copy of a fork or a move is.
+    CopyProgress(MoveProgress),
     /// An agent moved, and the original of its conversation was set aside, or could not be.
     OriginalSetAside {
         agent: AgentId,

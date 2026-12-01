@@ -7,7 +7,7 @@
 
 use cockpit_app::format;
 use cockpit_app::state::resume::{self, FolderState, Resume};
-use cockpit_app::state::{RelocateAction, relocate};
+use cockpit_app::state::{RelocateAction, move_progress, relocate};
 use cockpit_protocol::{AgentId, AgentStatus};
 use dioxus::prelude::*;
 
@@ -24,11 +24,13 @@ pub(super) fn ExitedBar() -> Element {
     let cockpit: Cockpit = use_context();
     let state = cockpit.state.read();
     let selected = state.ui.selected;
+    // A move stops the agent on its way: the bar of the move says what happens meanwhile.
     let exited = selected.filter(|agent| {
-        state
+        let stopped = state
             .agents
             .get(agent)
-            .is_some_and(|entry| entry.summary.status == AgentStatus::Exited)
+            .is_some_and(|entry| entry.summary.status == AgentStatus::Exited);
+        stopped && !move_progress::moving(&state, *agent)
     });
     drop(state);
     let Some(shown) = use_agent_presence(selected, exited) else {

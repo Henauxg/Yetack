@@ -26,14 +26,13 @@ use base64::engine::general_purpose::STANDARD;
 #[cfg(unix)]
 use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
-    AgentId, ErrorBody, ErrorCode, Frame, MAX_TEXT_LINES, MachineTerminalInfo,
-    MachineTerminalOpenParams, ResponseBody, SHARE_LABEL, ServerMessage, ShellChoice,
-    TerminalChange, TerminalExit, TerminalId, TerminalInfo, TerminalInputParams,
-    TerminalOpenParams, TerminalOwner, TerminalParams, TerminalReadParams, TerminalRenameParams,
-    TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate,
+    AgentId, ErrorBody, ErrorCode, MAX_TEXT_LINES, MachineTerminalInfo, MachineTerminalOpenParams,
+    ResponseBody, SHARE_LABEL, ServerMessage, ShellChoice, TerminalChange, TerminalExit,
+    TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalOwner,
+    TerminalParams, TerminalReadParams, TerminalRenameParams, TerminalResizeParams,
+    TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate,
 };
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Semaphore, mpsc};
 use tokio::time;
 
@@ -1063,22 +1062,7 @@ impl Hub {
             | TerminalChange::Renamed { .. }
             | TerminalChange::Closed => 0,
         };
-        let frame = match Frame::encode(&ServerMessage::Terminal(update)) {
-            Ok(frame) => frame,
-            Err(error) => {
-                tracing::error!(%error, "cannot encode a terminal update: it is lost");
-                return;
-            }
-        };
-        self.clients.retain(|client| {
-            if client.capacity() <= spare {
-                return !client.is_closed();
-            }
-            match client.try_send(frame.clone()) {
-                Ok(()) | Err(TrySendError::Full(_)) => true,
-                Err(TrySendError::Closed(_)) => false,
-            }
-        });
+        self.send_unnumbered(&ServerMessage::Terminal(update), spare);
     }
 }
 
@@ -1096,7 +1080,8 @@ mod tests {
     use std::time::Duration;
 
     use cockpit_protocol::{
-        AccountId, AgentParams, DaemonId, MAX_TITLE_CHARS, Mark, Position, Request, Timestamp,
+        AccountId, AgentParams, DaemonId, Frame, MAX_TITLE_CHARS, Mark, Position, Request,
+        Timestamp,
     };
 
     use crate::store::{AgentRecord, AgentsFile, ResumeAs, StateDir};

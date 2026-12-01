@@ -4,6 +4,7 @@
 use crate::event::Event;
 use crate::ids::AgentId;
 use crate::machine_load::MachineLoad;
+use crate::move_progress::MoveProgress;
 use crate::request::Request;
 use crate::response::ResponseBody;
 use crate::session::Snapshot;
@@ -146,6 +147,13 @@ impl TerminalUpdate {
     /// Replaces the agent id the update carries with `map` of it.
     pub fn map_agents(&mut self, map: impl Fn(AgentId) -> AgentId) {
         self.agent = self.agent.map(map);
+    }
+}
+
+impl MoveProgress {
+    /// Replaces the agent id the progress carries with `map` of it.
+    pub fn map_agents(&mut self, map: impl Fn(AgentId) -> AgentId) {
+        self.agent = map(self.agent);
     }
 }
 

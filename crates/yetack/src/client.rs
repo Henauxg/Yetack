@@ -254,8 +254,10 @@ async fn tail(transport: Transport, agent: Option<AgentId>) -> anyhow::Result<()
                 eprintln!("{PROGRAM}: disconnected ({error}); retrying in {retry_in:?}");
             }
             SessionUpdate::Connected(welcome) => refuse_agent_session(&welcome)?,
-            // A terminal's output is not an event of the log.
-            SessionUpdate::Connecting { .. } | SessionUpdate::Terminal(_) => {}
+            // A terminal's output and a move's progress are not events of the log.
+            SessionUpdate::Connecting { .. }
+            | SessionUpdate::Terminal(_)
+            | SessionUpdate::MoveProgress(_) => {}
         }
     }
     Ok(())

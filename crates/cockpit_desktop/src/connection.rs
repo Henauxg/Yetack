@@ -1766,6 +1766,11 @@ async fn run_demo(
                 };
                 let mut queue = VecDeque::from([outgoing]);
                 while let Some(mut outgoing) = queue.pop_front() {
+                    // A move on this computer plays its steps meanwhile.
+                    if matches!(outgoing.request, Request::AgentChangeFolder(_)) {
+                        spawn(demo::play_move(state, drafts, outgoing));
+                        continue;
+                    }
                     let machine = outgoing.machine();
                     let Outgoing { request, purpose, .. } = outgoing;
                     tokio::time::sleep(demo::latency(&request)).await;
@@ -2129,7 +2134,8 @@ async fn serve(
                     }
                     SessionUpdate::Connecting { .. }
                     | SessionUpdate::Event(_)
-                    | SessionUpdate::Terminal(_) => {}
+                    | SessionUpdate::Terminal(_)
+                    | SessionUpdate::MoveProgress(_) => {}
                 }
                 match &update {
                     SessionUpdate::Connected(_) => connected_once = true,
@@ -2148,7 +2154,8 @@ async fn serve(
                     SessionUpdate::Connecting { .. }
                     | SessionUpdate::Disconnected { .. }
                     | SessionUpdate::Event(_)
-                    | SessionUpdate::Terminal(_) => {}
+                    | SessionUpdate::Terminal(_)
+                    | SessionUpdate::MoveProgress(_) => {}
                 }
                 let applying = Instant::now();
                 let (alerts, follow_up, idle_update) = {

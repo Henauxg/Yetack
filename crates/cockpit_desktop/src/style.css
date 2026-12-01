@@ -1890,6 +1890,39 @@ button:disabled {
   color: var(--text-soft);
 }
 
+/* A move with its dialog hidden, in place of the activity: a click shows the dialog. */
+.agent-row .row-activity.row-moving {
+  flex: none;
+  margin-left: auto;
+  color: var(--teal);
+  cursor: pointer;
+  transform-origin: left center;
+  transition:
+    color var(--motion-hover) var(--ease),
+    transform var(--motion-hover) var(--ease);
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.agent-row .row-activity.row-moving:hover {
+  color: var(--text-bright);
+}
+
+.agent-row .row-activity.row-moving:active {
+  transform: scale(var(--press-scale));
+}
+
+.agent-row .row-activity.row-moving.leaving {
+  pointer-events: none;
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
+}
+
+/* The activity, the tasks and the time come back once the move's text has left. */
+.row-activity.back,
+.row-tasks.back,
+.row-time.back {
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
 /* A row and its close button, which shows on hover and on the selected row, as a file tab's
    does. The row's first line leaves it room then. */
 .row-wrap {
@@ -6203,6 +6236,91 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
 /* Resume is on its way. */
 .exited-bar > .button:disabled {
   opacity: 0.55;
+}
+
+/* A fork or a move goes on with its dialog hidden: the bar says how far, in the teal of work under
+   way, or in red that it failed. It opens and leaves as the exited bar does. */
+.move-bar {
+  --give-up-gap: 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  margin-bottom: 6px;
+  padding: 0 5px 0 12px;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid rgba(45, 212, 191, 0.25);
+  background: rgba(45, 212, 191, 0.06);
+  font-size: 13px;
+  color: var(--text-soft);
+  animation: exited-bar-in var(--motion-in) var(--ease-out) backwards;
+  transition:
+    border-color var(--motion-hover) var(--ease),
+    background var(--motion-hover) var(--ease);
+}
+
+.move-bar.instant {
+  animation: none;
+}
+
+.move-bar.leaving {
+  pointer-events: none;
+  animation: exited-bar-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.move-bar.failed {
+  border-color: rgba(244, 112, 103, 0.3);
+  background: rgba(244, 112, 103, 0.06);
+}
+
+.move-bar > .spinner {
+  font-size: 13px;
+}
+
+/* The bar's text shows the dialog again. */
+.move-bar-open {
+  flex: 1;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--motion-hover) var(--ease);
+}
+
+.move-bar-open:hover {
+  color: var(--text-bright);
+}
+
+.move-bar-open:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.move-bar-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform-origin: left center;
+  transition: transform var(--motion-hover) var(--ease);
+}
+
+.move-bar-open:active .move-bar-text {
+  transform: scale(var(--press-scale));
+}
+
+.move-bar .button {
+  flex: none;
+  min-height: 30px;
 }
 
 /* At most four rows show; more scroll inside the list. */
@@ -11059,14 +11177,144 @@ html.splitting * {
   color: var(--dim);
 }
 
+/* The steps of a fork or a move take the place of "What happens". The dialog's height follows
+   (`dialog_height`), and the list fades in. */
 .relocate-progress {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 8px;
+  animation: unfold var(--motion-in) var(--ease-out) backwards;
+}
+
+.relocate-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 0;
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
+  background: var(--well);
+  list-style: none;
+}
+
+.relocate-step-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
   font-size: 12.5px;
+  transition: color var(--motion-hover) var(--ease);
+}
+
+.relocate-step-row.done {
+  color: var(--muted);
+}
+
+.relocate-step-row.next {
+  color: var(--faint);
+}
+
+.relocate-step-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.relocate-step-row.done .relocate-step-mark {
+  color: var(--green);
+}
+
+.relocate-step-row.failed .relocate-step-mark {
+  color: var(--red);
+}
+
+.relocate-step-mark .spinner {
+  font-size: 13px;
+}
+
+/* A step to come: a hollow dot. */
+.relocate-step-dot {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--faint);
+}
+
+.relocate-step-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.relocate-step-amount {
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+/* Under the step's text, once the bytes are known. */
+.relocate-step-bar {
+  grid-column: 2 / -1;
+  margin-top: 6px;
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.relocate-step-error {
+  grid-column: 2 / -1;
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--red);
+  animation: unfold var(--motion-in) var(--ease-out) backwards;
+}
+
+/* Says what Esc does while a transfer can be given up, at the left of the buttons. */
+.relocate-esc {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--dim);
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.relocate-esc.leaving {
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
+}
+
+/* Give up folds open and shut by its width, with the gap before it, so that what stands beside it
+   moves with it. The clip leaves room for the focus ring. */
+.give-up-fold {
+  display: inline-grid;
+  grid-template-columns: 1fr;
+  animation: give-up-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.give-up-fold.leaving {
+  animation: give-up-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.give-up-clip {
+  display: flex;
+  min-width: 0;
+  margin: -3px;
+  padding: 3px;
+  overflow: hidden;
+}
+
+@keyframes give-up-in {
+  from {
+    grid-template-columns: 0fr;
+    margin-left: calc(-1 * var(--give-up-gap, 8px));
+    opacity: 0;
+  }
+}
+
+@keyframes give-up-out {
+  to {
+    grid-template-columns: 0fr;
+    margin-left: calc(-1 * var(--give-up-gap, 8px));
+    opacity: 0;
+  }
 }
 
 .relocate-bar {

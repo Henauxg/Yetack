@@ -18,8 +18,8 @@ use super::sending::Sending;
 use super::transcript::Transcript;
 use super::{
     actions, claude_command, daemon_start, daemon_update, details_updates, file_reread, file_tree,
-    git, grouping, machine_sources, notification_levels, project_menu, projects, resume,
-    saved_files, sending, terminal_menu, terminals,
+    git, grouping, machine_sources, move_progress, notification_levels, project_menu, projects,
+    resume, saved_files, sending, terminal_menu, terminals,
 };
 use crate::machine::MachineId;
 
@@ -140,6 +140,10 @@ fn apply_session_update(
         }
         SessionUpdate::Terminal(update) => {
             terminals::apply_update(state, update);
+            Vec::new()
+        }
+        SessionUpdate::MoveProgress(progress) => {
+            move_progress::arrived(state, progress);
             Vec::new()
         }
     }
@@ -286,6 +290,9 @@ pub fn apply_catchup(
         .ui
         .layouts
         .retain(|agent, _| agents.contains_key(agent));
+    state
+        .failed_moves
+        .retain(|run| agents.contains_key(&run.to.agent));
     let gone: Vec<AgentId> = state
         .ui
         .popout_agents()
@@ -581,6 +588,7 @@ pub fn forget_agent(
     drafts.retain_agents(|kept| kept != agent);
     state.ui.title_edit.take_if(|edit| edit.agent == agent);
     state.ui.terminal_rename.take_if(|edit| edit.agent == agent);
+    state.failed_moves.retain(|run| run.to.agent != agent);
     // A card left open makes the next row show its card at once, without waiting for a rest.
     state.ui.branch_card.take_if(|card| card.agent == agent);
     project_menu::prune(state);

@@ -26,6 +26,7 @@ mod frame;
 mod git;
 mod ids;
 mod machine_load;
+mod move_progress;
 mod position;
 mod program;
 mod repository;
@@ -75,6 +76,7 @@ pub use machine_load::{
     AgentHistory, AgentLoad, CommandLoad, Cores, LoadAverage, LoadHistory, MachineLoad,
     ResourceUse, ServerLoad, ServerPoint,
 };
+pub use move_progress::{ByteCount, MoveProgress, MoveStep};
 pub use position::{Placed, Position, list_order, move_agent, place_on_top};
 pub use program::{NOT_SERVING_HINT, PROGRAM, SERVE_SUBCOMMAND};
 pub use repository::Repository;

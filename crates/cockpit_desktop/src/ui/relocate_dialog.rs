@@ -4,15 +4,15 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use cockpit_app::machine::MachineId;
+use cockpit_app::path_style;
 use cockpit_app::state::accounts::{self, AccountLabel};
 use cockpit_app::state::actions::Direction;
 use cockpit_app::state::machines::MachineName;
+use cockpit_app::state::move_progress::{self, Phase, Run, StepLine, StepState};
 use cockpit_app::state::relocate::{
     self, AccountChoice, Changed, Line, MachineChoice, WhatHappens,
 };
-use cockpit_app::state::transfer::Stage;
 use cockpit_app::state::{Dialog, RelocateAction, RelocateForm, RelocateMenu};
-use cockpit_app::{format, path_style};
 use cockpit_protocol::AccountId;
 use dioxus::prelude::*;
 
@@ -22,7 +22,7 @@ use crate::ui::accounts::AccountDot;
 use crate::ui::dialogs::{self, FolderRows};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machines::machine_icon;
-use crate::ui::presence::Presence;
+use crate::ui::presence::{Presence, use_presence};
 
 /// The field that finds a machine in the dropdown.
 const MACHINE_FIND_ID: &str = "relocate-machine-find";
@@ -44,31 +44,20 @@ struct Shown {
     suggestion: Option<String>,
     what: WhatHappens,
     submit_blocked: Option<&'static str>,
-    progress: Option<Progress>,
-}
-
-#[derive(Clone, PartialEq)]
-struct Progress {
-    sent: u64,
-    total: Option<u64>,
-    stage: Stage,
-    can_cancel: bool,
+    /// The fork or the move under way, or failed, once it has a step.
+    run: Option<Run>,
+    lines: Vec<StepLine>,
 }
 
 fn shown(cockpit: Cockpit, form: &RelocateForm) -> Option<Shown> {
     let state = cockpit.state.read();
     let summary = &state.agents.get(&form.agent)?.summary;
     let own = MachineId::of(form.agent);
-    let progress = state
-        .transfer
+    let run = move_progress::of_form(&state, form.id);
+    let lines = run
         .as_ref()
-        .filter(|_| relocate::sends(&state, form))
-        .map(|run| Progress {
-            sent: run.sent,
-            total: run.total(),
-            stage: run.stage(),
-            can_cancel: run.can_cancel(),
-        });
+        .map(|run| run.lines(&state))
+        .unwrap_or_default();
     Some(Shown {
         title: summary.title.clone(),
         from_machine: MachineName::of(&state, own),
@@ -87,8 +76,45 @@ fn shown(cockpit: Cockpit, form: &RelocateForm) -> Option<Shown> {
         suggestion: relocate::suggestion(&state, form),
         what: relocate::what_happens(&state, form, &form.folder),
         submit_blocked: relocate::submit_blocked(&state, form, &form.folder),
-        progress,
+        run,
+        lines,
     })
+}
+
+/// What the dialog's buttons do, from what it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// The form, before the fork or the move is sent.
+    Form,
+    /// Under way: it can be hidden, and maybe given up.
+    Running {
+        can_give_up: bool,
+        giving_up: bool,
+    },
+    Failed {
+        unsure: bool,
+    },
+}
+
+impl Mode {
+    fn of(form: &RelocateForm, run: Option<&Run>) -> Self {
+        match run.map(|run| &run.phase) {
+            Some(Phase::Failed { unsure, .. }) => Self::Failed { unsure: *unsure },
+            Some(Phase::GivingUp) => Self::Running {
+                can_give_up: false,
+                giving_up: true,
+            },
+            Some(Phase::Running { can_give_up }) => Self::Running {
+                can_give_up: *can_give_up,
+                giving_up: false,
+            },
+            None if form.sending => Self::Running {
+                can_give_up: false,
+                giving_up: false,
+            },
+            None => Self::Form,
+        }
+    }
 }
 
 #[component]
@@ -99,15 +125,20 @@ pub fn RelocateDialog(form: RelocateForm) -> Element {
     let Some(shown) = shown(cockpit, &form) else {
         return rsx! {};
     };
-    let (heading, confirm, doing) = match form.action {
-        RelocateAction::Fork => ("Fork a conversation", "Fork", "Forking"),
-        RelocateAction::Move => ("Move a conversation", "Move", "Moving"),
+    let mode = Mode::of(&form, shown.run.as_ref());
+    let confirm = match form.action {
+        RelocateAction::Fork => "Fork",
+        RelocateAction::Move => "Move",
     };
+    let doing = move_progress::doing_word(form.action);
+    let heading = heading(form.action, mode);
     let submit = move || {
         cockpit.change_with_drafts(|state, drafts| relocate::submit(state, drafts));
     };
     let menu_open = form.menu.is_some();
     let cancel = move |_| cockpit.change(relocate::cancel);
+    let hide = move |_| cockpit.update(relocate::hide);
+    let dismiss = move |_| cockpit.update(relocate::dismiss_failure);
     // A refusal gives the field back, which the request took: Enter tries again.
     let sending = form.sending;
     let mut was_sending = use_hook(|| CopyValue::new(sending));
@@ -118,14 +149,6 @@ pub fn RelocateDialog(form: RelocateForm) -> Element {
         was_sending.set(sending);
     }));
     let blocked = form.sending || shown.submit_blocked.is_some();
-    let cancel_off = shown
-        .progress
-        .as_ref()
-        .is_some_and(|progress| !progress.can_cancel);
-    let arriving = shown
-        .progress
-        .as_ref()
-        .is_some_and(|progress| progress.stage == Stage::Starting);
     // A click in the field or its list leaves the list open.
     let keep_list = move |event: MouseEvent| {
         event.stop_propagation();
@@ -133,6 +156,9 @@ pub fn RelocateDialog(form: RelocateForm) -> Element {
     };
     let folder_tooltip = path_style::shown(&shown.from_folder);
     let folder_short = relocate::short_folder(&shown.from_folder);
+    let steps_open = shown.run.is_some();
+    // The folder list takes its place: both would outgrow a small window.
+    let facts_open = !steps_open && form.folders.is_none();
     rsx! {
         div {
             class: "dialog relocate",
@@ -147,9 +173,19 @@ pub fn RelocateDialog(form: RelocateForm) -> Element {
                 h2 { "{heading}" }
                 button {
                     class: "icon-button small",
-                    aria_label: "Close",
-                    disabled: cancel_off,
-                    onclick: cancel,
+                    aria_label: match mode {
+                        Mode::Running { .. } => "Hide",
+                        Mode::Form | Mode::Failed { .. } => "Close",
+                    },
+                    title: match mode {
+                        Mode::Running { .. } => "Hide: the conversation goes on its way",
+                        Mode::Form | Mode::Failed { .. } => "",
+                    },
+                    onclick: move |event| match mode {
+                        Mode::Form => cancel(event),
+                        Mode::Running { .. } => hide(event),
+                        Mode::Failed { .. } => dismiss(event),
+                    },
                     Icon { kind: IconKind::Close, size: 14 }
                 }
             }
@@ -225,13 +261,7 @@ pub fn RelocateDialog(form: RelocateForm) -> Element {
                         FolderRows { list, escape: "Esc to close the list" }
                     }
                 }
-                if let Some(progress) = shown.progress.clone() {
-                    section { class: "relocate-step",
-                        h3 { class: "relocate-label", "{doing}" }
-                        ProgressCard { progress, action: form.action }
-                    }
-                } else if form.folders.is_none() {
-                    // The folder list takes its place: both would outgrow a small window.
+                if facts_open {
                     section { class: "relocate-step",
                         h3 { class: "relocate-label", "What happens" }
                         Facts { what: shown.what.clone(), action: form.action }
@@ -258,29 +288,161 @@ pub fn RelocateDialog(form: RelocateForm) -> Element {
                         }
                     }
                 }
+                // The dialog's height follows from one list to the other (`dialog_height`).
+                if steps_open {
+                    section { class: "relocate-step relocate-progress",
+                        h3 { class: "relocate-label", "Progress" }
+                        Steps { lines: shown.lines.clone() }
+                    }
+                }
                 if let Some(error) = &form.error {
                     span { class: "form-error", role: "alert", "{error}" }
                 }
             }
             div { class: "dialog-actions",
-                button {
-                    class: "button",
-                    disabled: cancel_off,
-                    title: if arriving { "The conversation is there already" } else { "" },
-                    onclick: cancel,
-                    "Cancel"
+                match mode {
+                    Mode::Form => rsx! {
+                        button { class: "button", onclick: cancel, "Cancel" }
+                        button {
+                            class: if blocked { "button primary disabled" } else { "button primary" },
+                            disabled: blocked,
+                            title: shown.submit_blocked.unwrap_or_default(),
+                            onclick: move |_| submit(),
+                            "{confirm}"
+                            span { class: "key-hint", "Enter" }
+                        }
+                    },
+                    Mode::Running { can_give_up, giving_up } => rsx! {
+                        GiveUpHint { open: can_give_up, action: form.action }
+                        button {
+                            class: "button",
+                            title: "The conversation goes on its way, and its agent’s row shows how far",
+                            onclick: hide,
+                            "Hide"
+                        }
+                        GiveUp { open: can_give_up, onclick: cancel }
+                        button { class: "button primary disabled", disabled: true,
+                            if !steps_open || giving_up {
+                                span { class: "spinner", aria_hidden: true }
+                            }
+                            if giving_up { "Giving up…" } else { "{doing}…" }
+                        }
+                    },
+                    Mode::Failed { .. } => rsx! {
+                        button {
+                            class: "button primary",
+                            onmounted: move |event| async move {
+                                // The dialog may have closed already: nothing to focus then.
+                                let _ = event.data().set_focus(true).await;
+                            },
+                            onclick: dismiss,
+                            "Close"
+                        }
+                    },
                 }
+            }
+        }
+    }
+}
+
+/// The dialog's title: what it asks, what it does, or how it ended.
+fn heading(action: RelocateAction, mode: Mode) -> &'static str {
+    match (mode, action) {
+        (Mode::Form, RelocateAction::Fork) => "Fork a conversation",
+        (Mode::Form, RelocateAction::Move) => "Move a conversation",
+        (Mode::Running { .. }, RelocateAction::Fork) => "Forking the conversation",
+        (Mode::Running { .. }, RelocateAction::Move) => "Moving the conversation",
+        (Mode::Failed { unsure }, _) => relocate::not_done_words(action, unsure),
+    }
+}
+
+/// "Esc gives the move up until Claude Code starts.", while it can.
+#[component]
+fn GiveUpHint(open: bool, action: RelocateAction) -> Element {
+    let Some(shown) = use_presence(open.then_some(())) else {
+        return rsx! {};
+    };
+    let noun = move_progress::noun(action);
+    rsx! {
+        span { class: if shown.leaving { "relocate-esc leaving" } else { "relocate-esc" },
+            "Esc gives the {noun} up until Claude Code starts."
+        }
+    }
+}
+
+/// Give up, while the conversation does not run on the other machine yet. It folds shut by its
+/// width, and what stands beside it moves with it.
+#[component]
+pub(super) fn GiveUp(
+    open: bool,
+    #[props(default)] small: bool,
+    onclick: EventHandler<MouseEvent>,
+) -> Element {
+    let Some(shown) = use_presence(open.then_some(())) else {
+        return rsx! {};
+    };
+    rsx! {
+        span {
+            class: if shown.leaving { "give-up-fold leaving" } else { "give-up-fold" },
+            inert: shown.leaving.then_some(true),
+            span { class: "give-up-clip",
                 button {
-                    class: if blocked { "button primary disabled" } else { "button primary" },
-                    disabled: blocked,
-                    title: if form.sending { "" } else { shown.submit_blocked.unwrap_or_default() },
-                    onclick: move |_| submit(),
-                    if form.sending {
-                        span { class: "spinner", aria_hidden: true }
-                    }
-                    "{confirm}"
-                    span { class: "key-hint", "Enter" }
+                    class: if small { "button small" } else { "button" },
+                    onclick: move |event| onclick.call(event),
+                    "Give up"
                 }
+            }
+        }
+    }
+}
+
+/// The steps of the fork or the move, each with its state.
+#[component]
+fn Steps(lines: Vec<StepLine>) -> Element {
+    rsx! {
+        ol { class: "relocate-steps",
+            for (index, line) in lines.into_iter().enumerate() {
+                StepRow { key: "{index}", line }
+            }
+        }
+    }
+}
+
+#[component]
+fn StepRow(line: StepLine) -> Element {
+    let (class, said) = match line.state {
+        StepState::Done => ("relocate-step-row done", "done"),
+        StepState::Current => ("relocate-step-row current", "under way"),
+        StepState::Next => ("relocate-step-row next", "next"),
+        StepState::Failed => ("relocate-step-row failed", "failed"),
+    };
+    rsx! {
+        li { class,
+            span { class: "relocate-step-mark", aria_hidden: true,
+                match line.state {
+                    StepState::Done => rsx! { Icon { kind: IconKind::Check, size: 13 } },
+                    StepState::Current => rsx! { span { class: "spinner" } },
+                    StepState::Next => rsx! { span { class: "relocate-step-dot" } },
+                    StepState::Failed => rsx! { Icon { kind: IconKind::Close, size: 12 } },
+                }
+            }
+            span { class: "relocate-step-text",
+                "{line.text}"
+                span { class: "visually-hidden", ", {said}" }
+            }
+            span { class: "relocate-step-amount mono", {line.amount.clone().unwrap_or_default()} }
+            if let Some(percent) = line.percent {
+                div {
+                    class: "relocate-bar relocate-step-bar",
+                    role: "progressbar",
+                    aria_valuenow: i64::from(percent),
+                    aria_valuemin: 0,
+                    aria_valuemax: 100,
+                    div { style: "width: {percent}%" }
+                }
+            }
+            if let Some(error) = &line.error {
+                p { class: "relocate-step-error", role: "alert", "{error}" }
             }
         }
     }
@@ -683,40 +845,6 @@ fn FactGroup(
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-#[component]
-fn ProgressCard(progress: Progress, action: RelocateAction) -> Element {
-    let Progress {
-        sent, total, stage, ..
-    } = progress;
-    let amount = total
-        .map(|total| format::bytes_of(sent, total))
-        .unwrap_or_default();
-    let percent = total.filter(|total| *total > 0).map_or(0, |total| {
-        u64::try_from(u128::from(sent.min(total)) * 100 / u128::from(total)).unwrap_or(100)
-    });
-    let words = match (stage, action) {
-        (Stage::Preparing, RelocateAction::Move) => "Stopping the agent",
-        (Stage::Preparing, RelocateAction::Fork) => "Reading the conversation",
-        (Stage::Sending, _) => "Sending the conversation",
-        (Stage::Starting, _) => "Starting the agent there",
-        (Stage::Ending, _) => "Ending the transfer",
-    };
-    rsx! {
-        div { class: "relocate-progress",
-            span { "{words}" }
-            span { class: "mono", "{amount}" }
-            div {
-                class: "relocate-bar",
-                role: "progressbar",
-                aria_valuenow: percent as i64,
-                aria_valuemin: 0,
-                aria_valuemax: 100,
-                div { style: "width: {percent}%" }
             }
         }
     }

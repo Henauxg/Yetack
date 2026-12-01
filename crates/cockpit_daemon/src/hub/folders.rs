@@ -13,23 +13,24 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use cockpit_protocol::{
-    AccountId, AgentId, ClaudeSessionId, Effort, ErrorBody, ErrorCode, MAX_TITLE_CHARS, Mark,
-    MemoryCopy, PermissionMode, PlaceParams, Position, ResponseBody, TransferAction, TransferId,
+    AccountId, AgentId, ByteCount, ClaudeSessionId, Effort, ErrorBody, ErrorCode, MAX_TITLE_CHARS,
+    Mark, MemoryCopy, MoveProgress, MoveStep, PermissionMode, PlaceParams, Position, ResponseBody,
+    ServerMessage, TransferAction, TransferId,
 };
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time;
 
 use crate::blocking::{self, BlockingError, Scope};
 use crate::hub::agents::respond;
 use crate::hub::input::{HubInput, Reply};
 use crate::hub::start::{AfterStart, FolderRequest, Opening};
-use crate::hub::state::Hub;
+use crate::hub::state::{CLIENT_QUEUE, Hub};
 use crate::hub::transfers::{self, Arrival, Leaving};
 use crate::hub::{errors, state};
 use crate::process::InterruptedTurn;
 use crate::project_memory;
 use crate::session_copy::{
-    self, Copied, CopyError, CopyTicket, Placed, SessionPlace, SideFiles, Source,
+    self, Copied, CopyCount, CopyError, CopyTicket, Placed, SessionPlace, SideFiles, Source,
 };
 use crate::sessions::{self, SessionPast};
 use crate::store::{AgentRecord, ResumeAs};
@@ -42,6 +43,50 @@ pub(super) const WAITING_FORK_HERE: &str = "a fork of this agent waits for its f
 pub(super) const USED_HERE: &str = "another agent has the conversation there";
 /// How long copying a session may take: a session file can reach hundreds of megabytes.
 pub(super) const COPY_TIME: Duration = Duration::from_secs(120);
+/// The least time between two progresses of a copy.
+const PROGRESS_SPACING: Duration = Duration::from_millis(250);
+
+/// The steps of a fork or a move on this machine, which each of its progresses names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MovePlan {
+    agent: AgentId,
+    action: TransferAction,
+    steps: Vec<MoveStep>,
+}
+
+impl MovePlan {
+    /// The progress at `step`, which joins the steps when it was not planned.
+    fn at(&self, step: MoveStep, bytes: Option<ByteCount>) -> MoveProgress {
+        let mut plan = self.clone();
+        plan.add(step);
+        MoveProgress {
+            agent: self.agent,
+            action: self.action,
+            steps: plan.steps,
+            step,
+            bytes,
+        }
+    }
+
+    /// Plans `step` in its place, unless it is planned already.
+    fn add(&mut self, step: MoveStep) {
+        if self.steps.contains(&step) {
+            return;
+        }
+        let rank = |step: MoveStep| match step {
+            MoveStep::Stop => 0,
+            MoveStep::Copy => 1,
+            MoveStep::Start => 2,
+            MoveStep::SetAside => 3,
+        };
+        let at = self
+            .steps
+            .iter()
+            .position(|planned| rank(*planned) > rank(step))
+            .unwrap_or(self.steps.len());
+        self.steps.insert(at, step);
+    }
+}
 
 /// Where on this machine a conversation is, or goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +150,7 @@ pub(crate) struct ForkOf {
     model: Option<String>,
     effort: Option<Effort>,
     mode: Option<PermissionMode>,
+    plan: MovePlan,
 }
 
 /// A fork whose copy of the session is under way.
@@ -173,6 +219,8 @@ pub(crate) struct PendingMove {
     to: Option<Place>,
     memory: MemoryCopy,
     stage: MoveStage,
+    /// `None` for another machine, whose progress the app follows itself.
+    plan: Option<MovePlan>,
 }
 
 impl PendingMove {
@@ -181,6 +229,7 @@ impl PendingMove {
             to: None,
             memory: MemoryCopy::Leave,
             stage,
+            plan: None,
         }
     }
 
@@ -271,7 +320,7 @@ struct CopyJob {
 
 impl CopyJob {
     /// Copies the memory, which only adds files, then the session.
-    fn run(&self, ticket: &CopyTicket) -> Result<Copied, CopyError> {
+    fn run(&self, ticket: &CopyTicket, count: &CopyCount) -> Result<Copied, CopyError> {
         if self.memory == MemoryCopy::Copy {
             project_memory::copy(&self.from, &self.to, ticket).map_err(|source| CopyError::Io {
                 what: "copy the project's memory",
@@ -285,6 +334,7 @@ impl CopyJob {
             self.source,
             &self.aside,
             ticket,
+            count,
         )
     }
 }
@@ -317,6 +367,33 @@ pub(super) async fn in_time<T: Send + 'static, E: Send + 'static>(
         .unwrap_or_else(|_| Err(late(BlockingError::TimedOut)))
 }
 
+/// Runs `copy`, and sends the hub the progress of `count` a few times a second meanwhile.
+async fn reporting<T>(
+    copy: impl Future<Output = T>,
+    count: CopyCount,
+    plan: MovePlan,
+    inputs: mpsc::Sender<HubInput>,
+) -> T {
+    let mut copy = std::pin::pin!(copy);
+    let mut ticks = time::interval(PROGRESS_SPACING);
+    ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    let mut sent = None;
+    loop {
+        tokio::select! {
+            done = &mut copy => return done,
+            _ = ticks.tick() => {
+                let bytes = count.bytes();
+                if bytes.is_some() && bytes != sent {
+                    sent = bytes;
+                    // A progress that finds the hub busy is skipped: the next one says more.
+                    let progress = plan.at(MoveStep::Copy, bytes);
+                    let _ = inputs.try_send(HubInput::CopyProgress(progress));
+                }
+            }
+        }
+    }
+}
+
 /// Runs `work`, a copy of a session, within [`COPY_TIME`].
 async fn copy_in_time<T: Send + 'static>(
     work: impl FnOnce(&CopyTicket) -> Result<T, String> + Send + 'static,
@@ -325,6 +402,18 @@ async fn copy_in_time<T: Send + 'static>(
 }
 
 impl Hub {
+    /// Tells every client the step a fork or a move starts.
+    fn report(&mut self, plan: &MovePlan, step: MoveStep) {
+        let progress = ServerMessage::MoveProgress(plan.at(step, None));
+        self.send_unnumbered(&progress, 0);
+    }
+
+    /// Tells every client how far a copy is. A client whose queue is half full misses it, as it
+    /// does a terminal's output.
+    pub(super) fn copy_progress(&mut self, progress: MoveProgress) {
+        self.send_unnumbered(&ServerMessage::MoveProgress(progress), CLIENT_QUEUE / 2);
+    }
+
     /// Resolves the fork's folder off the hub, then forks in [`Hub::fork_to`].
     pub(super) fn fork(&self, params: PlaceParams, reply: Reply) {
         let request = FolderRequest::Fork(Target::of(&params));
@@ -348,17 +437,25 @@ impl Hub {
             Err(error) => return respond(reply, Err(error)),
         };
         self.fork_copies.push(ForkCopy::of(&fork));
+        let plan = fork.plan.clone();
+        if let Some(first) = plan.steps.first() {
+            self.report(&plan, *first);
+        }
         let inputs = self.inputs.clone();
+        let count = CopyCount::default();
         tokio::spawn(async move {
-            let copied = copy_in_time(move |ticket| {
-                let copied = job.run(ticket).map_err(|error| errors::chain(&error))?;
+            let counted = count.clone();
+            let copy = copy_in_time(move |ticket| {
+                let copied = job
+                    .run(ticket, &counted)
+                    .map_err(|error| errors::chain(&error))?;
                 let past = sessions::past_of(copied.file(), &job.to.folder, &job.session);
                 Ok(ForkCopied {
                     past,
                     placed: copied.placed,
                 })
-            })
-            .await;
+            });
+            let copied = reporting(copy, count, plan, inputs.clone()).await;
             let input = HubInput::ForkCopied {
                 fork: Box::new(fork),
                 copied,
@@ -436,6 +533,18 @@ impl Hub {
         if agent.moving.is_some() {
             return Err(errors::agent_working(id));
         }
+        // A fork into its source's own project copies nothing, unless the session's file is in
+        // another project.
+        let steps = if to.shares_files(&from) {
+            vec![MoveStep::Start]
+        } else {
+            vec![MoveStep::Copy, MoveStep::Start]
+        };
+        let plan = MovePlan {
+            agent: id,
+            action: TransferAction::Fork,
+            steps,
+        };
         Ok(ForkOf {
             title: fork_title(&record.title),
             from,
@@ -444,6 +553,7 @@ impl Hub {
             model: record.model.clone(),
             effort: record.effort,
             mode: record.mode,
+            plan,
         })
     }
 
@@ -451,7 +561,7 @@ impl Hub {
     /// once `claude` runs.
     pub(super) fn fork_copied(
         &mut self,
-        fork: ForkOf,
+        mut fork: ForkOf,
         copied: Result<ForkCopied, String>,
         reply: Reply,
     ) {
@@ -462,6 +572,12 @@ impl Hub {
             Ok(copied) => copied,
             Err(error) => return respond(reply, Err(copy_failed(error))),
         };
+        // A fork into its source's own project copies the session's file when it is in another
+        // project.
+        if placed.is_some() {
+            fork.plan.add(MoveStep::Copy);
+        }
+        self.report(&fork.plan, MoveStep::Start);
         let copy = placed.map(|placed| PlacedCopy {
             there: Clearing {
                 session: fork.session.clone(),
@@ -507,18 +623,36 @@ impl Hub {
         let Some(agent) = self.agents.get_mut(&id) else {
             return respond(reply, Err(errors::agent_not_found(id)));
         };
-        let pending = |stage| PendingMove {
+        // A stopped agent stays stopped: nothing stops, and nothing starts.
+        let steps = if agent.process.is_some() {
+            vec![
+                MoveStep::Stop,
+                MoveStep::Copy,
+                MoveStep::Start,
+                MoveStep::SetAside,
+            ]
+        } else {
+            vec![MoveStep::Copy, MoveStep::SetAside]
+        };
+        let plan = MovePlan {
+            agent: id,
+            action: TransferAction::Move,
+            steps,
+        };
+        let pending = |stage, plan| PendingMove {
             to: Some(to),
             memory: target.memory,
             stage,
+            plan: Some(plan),
         };
         match &agent.process {
             Some(process) => {
                 process.stop();
-                agent.moving = Some(pending(MoveStage::Stopping { reply }));
+                agent.moving = Some(pending(MoveStage::Stopping { reply }, plan.clone()));
+                self.report(&plan, MoveStep::Stop);
             }
             None => {
-                agent.moving = Some(pending(MoveStage::Copying));
+                agent.moving = Some(pending(MoveStage::Copying, plan));
                 self.copy_for_move(id, BeforeMove::Stopped, reply);
             }
         }
@@ -700,11 +834,25 @@ impl Hub {
                 place: agent.moving.as_ref()?.to.clone()?,
             })
         });
+        let plan = self
+            .agents
+            .get(&id)
+            .and_then(|agent| agent.moving.as_ref()?.plan.clone());
+        if let Some(plan) = &plan {
+            self.report(plan, MoveStep::Copy);
+        }
         let inputs = self.inputs.clone();
+        let count = CopyCount::default();
         tokio::spawn(async move {
-            let copied =
-                copy_in_time(move |ticket| job.run(ticket).map_err(|error| errors::chain(&error)))
-                    .await;
+            let counted = count.clone();
+            let copy = copy_in_time(move |ticket| {
+                job.run(ticket, &counted)
+                    .map_err(|error| errors::chain(&error))
+            });
+            let copied = match plan {
+                Some(plan) => reporting(copy, count, plan, inputs.clone()).await,
+                None => copy.await,
+            };
             let input = HubInput::MoveCopied {
                 agent: id,
                 before,
@@ -751,6 +899,7 @@ impl Hub {
         let Some(PendingMove {
             to: Some(to),
             memory,
+            plan,
             ..
         }) = agent.moving.take()
         else {
@@ -776,9 +925,13 @@ impl Hub {
                 failed: None,
                 reply,
             },
+            plan: plan.clone(),
         });
         self.set_place(id, to);
         if restart {
+            if let Some(plan) = &plan {
+                self.report(plan, MoveStep::Start);
+            }
             self.start_process(id, InterruptedTurn::Leave, AfterStart::Arrive);
         } else {
             self.move_arrived(id);
@@ -890,6 +1043,7 @@ impl Hub {
         let Some(pending) = agent.moving.take() else {
             return;
         };
+        let plan = pending.plan.clone();
         let (from, copied, reply) = match pending.stage {
             MoveStage::Arriving {
                 from,
@@ -920,6 +1074,9 @@ impl Hub {
         };
         if self.file_used(&session, &copied.source, id) {
             return self.original_set_aside(id, Err(USED_HERE.to_owned()), reply);
+        }
+        if let Some(plan) = &plan {
+            self.report(plan, MoveStep::SetAside);
         }
         let clearing = Clearing {
             session,
@@ -1207,10 +1364,10 @@ mod tests {
 
     use claude_protocol::OutputLine;
     use cockpit_protocol::{
-        AccountAddParams, CredentialSource, Event, Repository, Request, ResponseResult,
+        AccountAddParams, CredentialSource, Event, Frame, Repository, Request, ResponseResult,
         SessionResumeParams, SessionUse, StartParams,
     };
-    use tokio::sync::{mpsc, oneshot};
+    use tokio::sync::oneshot;
 
     use super::*;
     use crate::process::ProcessEvent;
@@ -2398,5 +2555,227 @@ done
             matches!(result, Ok(ResponseBody::AgentStarted { .. })),
             "{result:?}"
         );
+    }
+
+    /// A client of the hub, which the progresses of forks and moves reach.
+    fn listen(hub: &mut Hub) -> mpsc::Receiver<Frame> {
+        let (client, frames) = mpsc::channel(CLIENT_QUEUE);
+        hub.clients.push(client);
+        frames
+    }
+
+    /// The plan and the steps of the progresses sent so far, each step once.
+    fn reported(frames: &mut mpsc::Receiver<Frame>) -> (Vec<MoveStep>, Vec<MoveStep>) {
+        let mut plan = Vec::new();
+        let mut steps: Vec<MoveStep> = Vec::new();
+        while let Ok(frame) = frames.try_recv() {
+            if let Ok(ServerMessage::MoveProgress(progress)) =
+                serde_json::from_slice(frame.as_bytes())
+            {
+                plan = progress.steps;
+                if steps.last() != Some(&progress.step) {
+                    steps.push(progress.step);
+                }
+            }
+        }
+        (plan, steps)
+    }
+
+    #[tokio::test]
+    async fn a_move_reports_each_step_in_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs, agent) = hub_with_agent(temp.path()).await;
+        let new = temp.path().join("app_moved");
+        std::fs::create_dir_all(&new).unwrap();
+        let mut frames = listen(&mut hub);
+
+        let result = move_agent_to(&mut hub, &mut inputs, Target::here(agent), &new).await;
+
+        assert_eq!(result, Ok(ResponseBody::Done));
+        let all = vec![
+            MoveStep::Stop,
+            MoveStep::Copy,
+            MoveStep::Start,
+            MoveStep::SetAside,
+        ];
+        assert_eq!(reported(&mut frames), (all.clone(), all));
+    }
+
+    #[tokio::test]
+    async fn a_stopped_agent_moves_without_a_stop_or_a_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs, agent) = hub_with_agent(temp.path()).await;
+        let new = temp.path().join("app_moved");
+        std::fs::create_dir_all(&new).unwrap();
+        hub.stop(agent).unwrap();
+        run_until(&mut hub, &mut inputs, |hub| {
+            hub.agents[&agent].process.is_none()
+        })
+        .await;
+        let mut frames = listen(&mut hub);
+
+        let result = move_agent_to(&mut hub, &mut inputs, Target::here(agent), &new).await;
+
+        assert_eq!(result, Ok(ResponseBody::Done));
+        let steps = vec![MoveStep::Copy, MoveStep::SetAside];
+        assert_eq!(reported(&mut frames), (steps.clone(), steps));
+    }
+
+    /// The answer says why: the last step reported is the one that failed.
+    #[tokio::test]
+    async fn a_move_whose_claude_does_not_start_there_reports_the_start_last() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs, agent) = hub_with_agent(temp.path()).await;
+        let new = temp.path().join("app_moved");
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("refuse"), "").unwrap();
+        let mut frames = listen(&mut hub);
+
+        let result = move_agent_to(&mut hub, &mut inputs, Target::here(agent), &new).await;
+
+        assert!(result.is_err());
+        let (_, steps) = reported(&mut frames);
+        assert_eq!(steps, [MoveStep::Stop, MoveStep::Copy, MoveStep::Start]);
+    }
+
+    #[tokio::test]
+    async fn a_fork_reports_its_copy_then_its_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs, original) = hub_with_agent(temp.path()).await;
+        let mut frames = listen(&mut hub);
+
+        forked(&mut hub, &mut inputs, original, temp.path()).await;
+
+        let steps = vec![MoveStep::Copy, MoveStep::Start];
+        assert_eq!(reported(&mut frames), (steps.clone(), steps));
+    }
+
+    #[tokio::test]
+    async fn a_fork_whose_copy_fails_reports_the_copy_last() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs, original) = hub_with_agent(temp.path()).await;
+        let folder = hub.agents[&original].record.folder.clone();
+        std::fs::remove_file(session_file(&hub, &folder)).unwrap();
+        let target = temp.path().join("app_fix");
+        std::fs::create_dir_all(&target).unwrap();
+        let mut frames = listen(&mut hub);
+        let (reply, answered) = oneshot::channel();
+
+        hub.fork_to(Target::here(original), target, reply);
+        let result = hub.await_answer(&mut inputs, answered).await;
+
+        assert!(result.is_err());
+        let (plan, steps) = reported(&mut frames);
+        assert_eq!(plan, [MoveStep::Copy, MoveStep::Start]);
+        assert_eq!(steps, [MoveStep::Copy]);
+    }
+
+    /// Its source's own project has the session already.
+    #[tokio::test]
+    async fn a_fork_into_its_sources_folder_only_starts() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs, original) = hub_with_agent(temp.path()).await;
+        let folder = hub.agents[&original].record.folder.clone();
+        let mut frames = listen(&mut hub);
+        let (reply, answered) = oneshot::channel();
+
+        hub.fork_to(Target::here(original), folder, reply);
+        let result = hub.await_answer(&mut inputs, answered).await;
+
+        assert!(matches!(result, Ok(ResponseBody::AgentStarted { .. })));
+        let steps = vec![MoveStep::Start];
+        assert_eq!(reported(&mut frames), (steps.clone(), steps));
+    }
+
+    /// Claude Code appends to a session's file in another project of the account when its own
+    /// project has none, so a fork into its source's folder copies that file.
+    #[tokio::test]
+    async fn a_fork_into_its_sources_folder_that_copies_reports_the_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs, original) = hub_with_agent(temp.path()).await;
+        let folder = hub.agents[&original].record.folder.clone();
+        let elsewhere = session_file(&hub, &temp.path().join("other"));
+        std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+        std::fs::rename(session_file(&hub, &folder), &elsewhere).unwrap();
+        let mut frames = listen(&mut hub);
+        let (reply, answered) = oneshot::channel();
+
+        hub.fork_to(Target::here(original), folder.clone(), reply);
+        let result = hub.await_answer(&mut inputs, answered).await;
+
+        assert!(matches!(result, Ok(ResponseBody::AgentStarted { .. })));
+        assert!(session_file(&hub, &folder).is_file(), "the fork has a copy");
+        let (plan, _) = reported(&mut frames);
+        assert_eq!(plan, [MoveStep::Copy, MoveStep::Start]);
+    }
+
+    fn copy_plan() -> MovePlan {
+        MovePlan {
+            agent: AgentId::new(1),
+            action: TransferAction::Move,
+            steps: vec![MoveStep::Copy, MoveStep::SetAside],
+        }
+    }
+
+    /// The copy lasts three ticks, and its bytes do not change.
+    #[tokio::test]
+    async fn a_copy_sends_the_hub_its_bytes_once_each() {
+        let (sender, mut received) = mpsc::channel(8);
+        let count = CopyCount::at(1, 2);
+
+        reporting(
+            time::sleep(PROGRESS_SPACING * 3 + PROGRESS_SPACING / 2),
+            count,
+            copy_plan(),
+            sender,
+        )
+        .await;
+
+        let Ok(HubInput::CopyProgress(progress)) = received.try_recv() else {
+            panic!("no progress");
+        };
+        assert_eq!(progress.step, MoveStep::Copy);
+        assert_eq!(progress.bytes, Some(ByteCount { done: 1, total: 2 }));
+        assert!(received.try_recv().is_err(), "the same bytes go once");
+    }
+
+    #[tokio::test]
+    async fn the_bytes_of_a_copy_skip_a_client_whose_queue_is_half_full() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, _inputs) = Hub::for_tests_with_inputs(&temp.path().join("state"));
+        let progress = copy_plan().at(MoveStep::Copy, Some(ByteCount { done: 1, total: 2 }));
+        let frame = Frame::encode(&ServerMessage::MoveProgress(progress.clone())).unwrap();
+        let mut idle = listen(&mut hub);
+        let (busy, _busy_frames) = mpsc::channel(CLIENT_QUEUE);
+        for _ in 0..CLIENT_QUEUE / 2 {
+            busy.try_send(frame.clone()).unwrap();
+        }
+        hub.clients.push(busy.clone());
+
+        hub.handle(HubInput::CopyProgress(progress));
+
+        assert_eq!(idle.try_recv().unwrap().as_bytes(), frame.as_bytes());
+        assert_eq!(
+            busy.capacity(),
+            CLIENT_QUEUE / 2,
+            "the busy client misses it"
+        );
+        assert_eq!(hub.clients.len(), 2, "and stays");
+    }
+
+    #[test]
+    fn a_progress_names_its_step_among_the_steps() {
+        let plan = MovePlan {
+            agent: AgentId::new(1),
+            action: TransferAction::Fork,
+            steps: vec![MoveStep::Start],
+        };
+        let bytes = Some(ByteCount { done: 1, total: 2 });
+
+        let copying = plan.at(MoveStep::Copy, bytes);
+
+        assert_eq!(copying.steps, [MoveStep::Copy, MoveStep::Start]);
+        assert_eq!(copying.step, MoveStep::Copy);
+        assert_eq!(plan.at(MoveStep::Start, None).steps, [MoveStep::Start]);
     }
 }

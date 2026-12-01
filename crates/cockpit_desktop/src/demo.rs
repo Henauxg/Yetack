@@ -66,6 +66,10 @@ use crate::desktop_state::DesktopState;
 use crate::self_update::CheckFileError;
 use crate::{command_line, local, ui};
 
+mod relocation;
+
+pub use relocation::play_move;
+
 /// The command-line flag that starts the demo.
 pub const DEMO_FLAG: &str = "--demo";
 
@@ -2253,6 +2257,9 @@ pub fn drafts() -> Drafts {
 /// How long the demo takes to answer, as a daemon would for the past sessions, the context usage
 /// and the conversation's pages, so that their loading states show.
 pub fn latency(request: &Request) -> Duration {
+    if let Some(latency) = relocation::latency(request) {
+        return latency;
+    }
     match request {
         Request::SessionsList => Duration::from_millis(900),
         Request::AgentContextUsage(_) => Duration::from_millis(700),
@@ -2280,6 +2287,7 @@ pub fn latency(request: &Request) -> Duration {
 /// unless it is kept, an answered approval and a stopped task show in the agent map, a
 /// reconnected MCP server connects, and the accounts change.
 pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
+    relocation::apply(state, machine, request);
     apply_map_request(state, request);
     apply_account_request(state, machine, request);
     match request {
@@ -2438,6 +2446,9 @@ pub fn answer_from(
     machine: MachineId,
     request: &Request,
 ) -> Result<ResponseBody, RequestError> {
+    if let Some(answer) = relocation::answer(state, machine, request) {
+        return answer;
+    }
     if machine == MachineId::THIS {
         return answer(state, request);
     }
@@ -2585,10 +2596,6 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
             bytes: 17 * 1024 * 1024,
             notes: Notes::Apart,
         })),
-        Request::AgentExportStart(_) => Err(refused(
-            ErrorCode::InvalidRequest,
-            "the demo runs no Claude session to send",
-        )),
         Request::AgentFork(_) => Err(refused(
             ErrorCode::InvalidRequest,
             "the demo runs no Claude session to fork",

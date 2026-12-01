@@ -37,6 +37,7 @@ pub mod machines;
 pub mod mcp_reconnect;
 pub mod mcp_sign_in;
 pub mod menu_keys;
+pub mod move_progress;
 pub mod new_agent_palette;
 pub mod no_daemon;
 pub mod notification_ledger;

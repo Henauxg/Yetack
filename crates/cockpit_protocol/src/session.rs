@@ -12,6 +12,7 @@ use crate::account::Account;
 use crate::agent::AgentSummary;
 use crate::event::EventRecord;
 use crate::ids::{AgentId, RequestId, Seq};
+use crate::move_progress::MoveProgress;
 use crate::request::Request;
 use crate::response::ResponseResult;
 use crate::settings::Settings;
@@ -19,7 +20,7 @@ use crate::terminal::{DaemonId, TerminalUpdate};
 use crate::usage::{AccountPlanUsage, PlanUsage};
 
 /// Changes whenever a message changes shape. Client and daemon speak only the same version.
-pub const PROTOCOL_VERSION: u16 = 18;
+pub const PROTOCOL_VERSION: u16 = 19;
 
 /// How many characters of a commit id git shows in its short form.
 const SHORT_COMMIT_CHARS: usize = 7;
@@ -142,6 +143,9 @@ pub enum ServerMessage {
     Event(EventRecord),
     /// A terminal's output and its changes: not numbered, not logged, see [`TerminalUpdate`].
     Terminal(TerminalUpdate),
+    /// How far a fork or a move on the daemon's machine is: not numbered, not logged, see
+    /// [`MoveProgress`].
+    MoveProgress(MoveProgress),
 }
 
 /// How a client catches up after `Welcome`.

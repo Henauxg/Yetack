@@ -18,13 +18,13 @@ use cockpit_protocol::{
     AccountState, AgentDetails, AgentHistory, AgentId, AgentLoad, AgentParams, AgentStatus,
     AgentSummary, Answer, AnswerParams, AnswerState, Approval, ApprovalAnswer, ApprovalDecision,
     AskedQuestion, BackgroundTask, BackgroundTaskId, BackgroundTaskKind, BackgroundTaskStatus,
-    Base64, BlameRun, BranchState, BuildCommit, Catchup, ChangedFile, CheckoutKind, CheckoutState,
-    ClaudeCodeVersion, ClaudeCommandParams, ClaudeRoute, ClaudeSessionId, ClientMessage,
-    CommandChanges, CommandKind, CommandLoad, Commit, CommitHash, CommitTexts, Completeness,
-    ContextCategory, ContextUsage, Conversation, ConversationParams, ConversationPlace,
-    ConversationSize, Cores, CostUsd, CredentialSource, DEFAULT_TITLE_MAX_CHARS, DaemonId,
-    DetailsChange, DirEntry, DirListing, EditTexts, Effort, EffortSource, EntryKind, EntryLink,
-    EnvironmentCredentials, ErrorBody, ErrorCode, Event, EventRecord, ExportEndParams,
+    Base64, BlameRun, BranchState, BuildCommit, ByteCount, Catchup, ChangedFile, CheckoutKind,
+    CheckoutState, ClaudeCodeVersion, ClaudeCommandParams, ClaudeRoute, ClaudeSessionId,
+    ClientMessage, CommandChanges, CommandKind, CommandLoad, Commit, CommitHash, CommitTexts,
+    Completeness, ContextCategory, ContextUsage, Conversation, ConversationParams,
+    ConversationPlace, ConversationSize, Cores, CostUsd, CredentialSource, DEFAULT_TITLE_MAX_CHARS,
+    DaemonId, DetailsChange, DirEntry, DirListing, EditTexts, Effort, EffortSource, EntryKind,
+    EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, Event, EventRecord, ExportEndParams,
     ExportOutcome, ExportReadParams, ExportStartParams, FileChange, FileEdit, FileStatus,
     FindFilesParams, FoldersListParams, FoundFile, GitBlame, GitCommitFile, GitFile, GitFileParams,
     GitIgnore, GitShowParams, GitStatus, HistoryPage, HistoryParams, IgnoredSearch,
@@ -32,15 +32,15 @@ use cockpit_protocol::{
     LineCounts, ListDirParams, LoadAverage, LoadHistory, LogEntry, MachineLoad,
     MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams, McpCallbackParams,
     McpRemoveParams, McpScope, McpServer, McpServerParams, McpServerStatus, McpSignIn,
-    McpToggleAction, McpToggleParams, McpTool, McpTransport, MemoryCopy, Method, MoveParams, Notes,
-    NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PendingId, PermissionMode,
-    PlaceParams, Plan, PlanAnswer, PlanDecision, PlanUsage, Position, ProcessId, Prompt,
-    PromptDelivery, PromptId, PromptParams, Question, QuestionAnswer, QuestionOption,
-    QueuedPromptParams, RateLimitStatus, ReadFileParams, ReleaseVersion, Remote, RenameParams,
-    Repository, Request, RequestId, ResourceUse, ResponseBody, ResponseResult, Selection, Seq,
-    ServerLoad, ServerMessage, ServerPoint, SessionResumeParams, SessionUse, SetEffortParams,
-    SetModeParams, SetModelParams, Settings, ShellChoice, SignIn, SignInWait, SlashCommand,
-    Snapshot, StartParams, StopProcessParams, StopTaskParams, Subagent, SubagentRun,
+    McpToggleAction, McpToggleParams, McpTool, McpTransport, MemoryCopy, Method, MoveParams,
+    MoveProgress, MoveStep, Notes, NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession,
+    PendingId, PermissionMode, PlaceParams, Plan, PlanAnswer, PlanDecision, PlanUsage, Position,
+    ProcessId, Prompt, PromptDelivery, PromptId, PromptParams, Question, QuestionAnswer,
+    QuestionOption, QueuedPromptParams, RateLimitStatus, ReadFileParams, ReleaseVersion, Remote,
+    RenameParams, Repository, Request, RequestId, ResourceUse, ResponseBody, ResponseResult,
+    Selection, Seq, ServerLoad, ServerMessage, ServerPoint, SessionResumeParams, SessionUse,
+    SetEffortParams, SetModeParams, SetModelParams, Settings, ShellChoice, SignIn, SignInWait,
+    SlashCommand, Snapshot, StartParams, StopProcessParams, StopTaskParams, Subagent, SubagentRun,
     SubagentStatus, SubagentToolCall, TaskListItem, TaskProgress, TaskStatus, TerminalChange,
     TerminalExit, TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalOwner,
     TerminalParams, TerminalReadParams, TerminalRenameParams, TerminalResizeParams,
@@ -1429,6 +1429,15 @@ fn server_messages() -> Vec<ServerMessage> {
             change,
         }));
     }
+    for bytes in [None, Some(ByteCount { done: 3, total: 8 })] {
+        messages.push(ServerMessage::MoveProgress(MoveProgress {
+            agent: agent(),
+            action: TransferAction::Move,
+            steps: MoveStep::VARIANTS.to_vec(),
+            step: MoveStep::Copy,
+            bytes,
+        }));
+    }
     messages
 }
 
@@ -1612,7 +1621,14 @@ fn message_and_body_tags_are_pinned() {
     assert_eq!(tags(&client_messages(), "type"), ["hello", "request"]);
     assert_eq!(
         tags(&server_messages(), "type"),
-        ["welcome", "refused", "response", "event", "terminal"]
+        [
+            "welcome",
+            "refused",
+            "response",
+            "event",
+            "terminal",
+            "move_progress"
+        ]
     );
     assert_eq!(
         tags(&terminal_changes(), "type"),
@@ -1899,6 +1915,7 @@ fn words_are_pinned() {
     assert_eq!(words::<TransferPart>(), ["session", "side", "memory"]);
     assert_eq!(words::<Notes>(), ["none", "shared", "apart"]);
     assert_eq!(words::<ExportOutcome>(), ["arrived", "cancelled"]);
+    assert_eq!(words::<MoveStep>(), ["stop", "copy", "start", "set_aside"]);
 }
 
 #[test]
@@ -4215,6 +4232,11 @@ fn every_agent_id_of_every_message_can_be_mapped() {
         assert_maps_every_agent(&event, |event| event.map_agents(shift));
     }
     assert_maps_every_agent(&snapshot(), |snapshot| snapshot.map_agents(shift));
+    for message in server_messages() {
+        if let ServerMessage::MoveProgress(progress) = message {
+            assert_maps_every_agent(&progress, |progress| progress.map_agents(shift));
+        }
+    }
 }
 
 /// Adds `shift` to every terminal id in a message's JSON: every `terminal`.
@@ -4596,6 +4618,49 @@ fn the_claude_command_on_the_wire() {
             "agent_tools": false,
             "claude_command": "direnv exec . claude",
             "daemon_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+        }),
+    );
+}
+
+#[test]
+fn a_move_progress_on_the_wire() {
+    let copying = ServerMessage::MoveProgress(MoveProgress {
+        agent: agent(),
+        action: TransferAction::Fork,
+        steps: vec![MoveStep::Copy, MoveStep::Start],
+        step: MoveStep::Copy,
+        bytes: Some(ByteCount {
+            done: 1024,
+            total: 4096,
+        }),
+    });
+    let starting = ServerMessage::MoveProgress(MoveProgress {
+        agent: agent(),
+        action: TransferAction::Move,
+        steps: vec![MoveStep::Stop, MoveStep::Copy, MoveStep::SetAside],
+        step: MoveStep::SetAside,
+        bytes: None,
+    });
+
+    assert_wire(
+        &copying,
+        json!({
+            "type": "move_progress",
+            "agent": AGENT,
+            "action": "fork",
+            "steps": ["copy", "start"],
+            "step": "copy",
+            "bytes": {"done": 1024, "total": 4096},
+        }),
+    );
+    assert_wire(
+        &starting,
+        json!({
+            "type": "move_progress",
+            "agent": AGENT,
+            "action": "move",
+            "steps": ["stop", "copy", "set_aside"],
+            "step": "set_aside",
         }),
     );
 }

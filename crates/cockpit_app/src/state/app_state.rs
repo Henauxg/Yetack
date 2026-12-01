@@ -26,6 +26,7 @@ use super::git::AgentGit;
 use super::grouping::GroupKey;
 use super::machine_sources::{SourceMachine, SourceState};
 use super::machine_terminals::MachineTerminals;
+use super::move_progress::{FailedRun, LocalRun};
 use super::no_daemon::{NoDaemon, SERVICE_OFFERED};
 use super::page_copy::PageCopies;
 use super::relocate::FormId;
@@ -712,6 +713,10 @@ pub struct AppState {
     pub page_copies: PageCopies,
     /// The conversation on its way to another machine.
     pub transfer: Option<TransferRun>,
+    /// The forks and moves of this app on an agent's own machine, until the daemon answers.
+    pub local_moves: Vec<LocalRun>,
+    /// The forks and moves that failed once a step had started, until dismissed.
+    pub failed_moves: Vec<FailedRun>,
     /// The next transfer's number.
     pub(super) next_transfer: RunId,
     /// The number of the next dialog that forks or moves a conversation.
@@ -752,6 +757,8 @@ impl AppState {
             app_build: ProgramBuild::this_program(),
             page_copies: PageCopies::default(),
             transfer: None,
+            local_moves: Vec::new(),
+            failed_moves: Vec::new(),
             next_transfer: RunId::default(),
             next_relocate: FormId::default(),
         }

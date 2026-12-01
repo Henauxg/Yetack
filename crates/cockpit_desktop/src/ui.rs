@@ -37,6 +37,7 @@ mod mcp;
 mod mcp_sign_in;
 mod menu;
 mod messages;
+mod move_bar;
 mod no_daemon;
 mod notification_levels;
 mod open_file;

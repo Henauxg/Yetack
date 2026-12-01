@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use cockpit_protocol::{
     AgentId, BuildCommit, Catchup, ClientMessage, DaemonId, EventRecord, Frame, FrameError,
-    FrameReader, FrameWriter, PROTOCOL_VERSION, ReleaseVersion, Request, RequestId, ResponseBody,
-    Seq, ServerMessage, TerminalUpdate,
+    FrameReader, FrameWriter, MoveProgress, PROTOCOL_VERSION, ReleaseVersion, Request, RequestId,
+    ResponseBody, Seq, ServerMessage, TerminalUpdate,
 };
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -26,9 +26,17 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// connection never waits for the app.
 pub(crate) const EVENT_QUEUE: usize = 4096;
 
-/// The terminal updates that wait for `next_terminal`. One that finds the queue full is dropped: a
-/// client asks `terminal.attach` for what it missed.
-const TERMINAL_QUEUE: usize = 4096;
+/// The unnumbered messages that wait for `next_unnumbered`. One that finds the queue full is
+/// dropped: a client asks `terminal.attach` for the output it missed, and the next progress of a
+/// move replaces the one lost.
+const UNNUMBERED_QUEUE: usize = 4096;
+
+/// What the daemon sends outside its numbered events.
+#[derive(Debug)]
+pub(crate) enum Unnumbered {
+    Terminal(TerminalUpdate),
+    MoveProgress(MoveProgress),
+}
 
 /// A connection that passed the handshake.
 ///
@@ -38,7 +46,7 @@ pub struct Connection {
     requester: Requester,
     events: LossyReceiver<EventRecord>,
     /// Taken by the session, which waits on it beside `next_event`.
-    terminals: Option<LossyReceiver<TerminalUpdate>>,
+    unnumbered: Option<LossyReceiver<Unnumbered>>,
     /// Why the connection closed; taken by the first `next_event` that returns it.
     close: Option<oneshot::Receiver<CloseError>>,
 }
@@ -115,9 +123,9 @@ impl Connection {
         self.requester.request(request).await
     }
 
-    /// The terminal updates, once.
-    pub(crate) fn take_terminals(&mut self) -> Option<LossyReceiver<TerminalUpdate>> {
-        self.terminals.take()
+    /// The unnumbered messages, once.
+    pub(crate) fn take_unnumbered(&mut self) -> Option<LossyReceiver<Unnumbered>> {
+        self.unnumbered.take()
     }
 
     /// The next event.
@@ -144,12 +152,12 @@ impl Connection {
     }
 }
 
-/// The next terminal update, or `None` when some were dropped. It waits forever once the
+/// The next unnumbered message, or `None` when some were dropped. It waits forever once the
 /// connection closed: `next_event` tells why. It is cancel safe.
-pub(crate) async fn next_terminal(
-    terminals: &mut LossyReceiver<TerminalUpdate>,
-) -> Option<TerminalUpdate> {
-    match terminals.recv().await {
+pub(crate) async fn next_unnumbered(
+    unnumbered: &mut LossyReceiver<Unnumbered>,
+) -> Option<Unnumbered> {
+    match unnumbered.recv().await {
         Some(Received::Item(update)) => Some(update),
         Some(Received::Lost) => None,
         None => std::future::pending().await,
@@ -176,18 +184,18 @@ where
     };
     let (commands_sender, commands) = mpsc::unbounded_channel();
     let (events_sender, events) = lossy_channel::channel(EVENT_QUEUE);
-    let (terminals_sender, terminals) = lossy_channel::channel(TERMINAL_QUEUE);
+    let (unnumbered_sender, unnumbered) = lossy_channel::channel(UNNUMBERED_QUEUE);
     let (close_sender, close) = oneshot::channel();
     let ends = Ends {
         events: events_sender,
-        terminals: terminals_sender,
+        unnumbered: unnumbered_sender,
         close: close_sender,
     };
     tokio::spawn(run(reader, writer, commands, ends, ssh));
     let connection = Connection {
         requester: Requester::new(commands_sender),
         events,
-        terminals: Some(terminals),
+        unnumbered: Some(unnumbered),
         close: Some(close),
     };
     Ok((connection, welcome))
@@ -246,7 +254,10 @@ where
             daemon_commit,
         }),
         Some(
-            ServerMessage::Response { .. } | ServerMessage::Event(_) | ServerMessage::Terminal(_),
+            ServerMessage::Response { .. }
+            | ServerMessage::Event(_)
+            | ServerMessage::Terminal(_)
+            | ServerMessage::MoveProgress(_),
         ) => Err(ConnectError::Unexpected),
         None => Err(ConnectError::Closed),
     }
@@ -269,7 +280,7 @@ async fn explain_with_ssh(error: ConnectError, ssh: Option<SshGuard>) -> Connect
 /// Where the connection's task sends events, and why it closed.
 struct Ends {
     events: LossySender<EventRecord>,
-    terminals: LossySender<TerminalUpdate>,
+    unnumbered: LossySender<Unnumbered>,
     close: oneshot::Sender<CloseError>,
 }
 
@@ -360,7 +371,13 @@ fn dispatch(message: ServerMessage, pending: &mut HashMap<RequestId, Reply>, end
             true
         }
         ServerMessage::Event(record) => ends.events.send_or_drop(record) != Sent::Closed,
-        ServerMessage::Terminal(update) => ends.terminals.send_or_drop(update) != Sent::Closed,
+        ServerMessage::Terminal(update) => {
+            ends.unnumbered.send_or_drop(Unnumbered::Terminal(update)) != Sent::Closed
+        }
+        ServerMessage::MoveProgress(progress) => {
+            let progress = Unnumbered::MoveProgress(progress);
+            ends.unnumbered.send_or_drop(progress) != Sent::Closed
+        }
         ServerMessage::Welcome { .. } | ServerMessage::Refused { .. } => {
             tracing::warn!("the daemon sent a second handshake message");
             true

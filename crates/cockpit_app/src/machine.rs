@@ -93,6 +93,7 @@ impl MachineId {
                 update.map_agents(map);
                 update.map_terminals(|terminal| self.app_terminal(terminal));
             }
+            SessionUpdate::MoveProgress(progress) => progress.map_agents(map),
             SessionUpdate::Connected(Welcome {
                 catchup: Catchup::Replay,
                 ..

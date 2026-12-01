@@ -2,18 +2,20 @@
 
 use std::time::Duration;
 
-use cockpit_protocol::{Catchup, EventRecord, Request, ResponseBody, Seq, TerminalUpdate};
+use cockpit_protocol::{
+    Catchup, EventRecord, MoveProgress, Request, ResponseBody, Seq, TerminalUpdate,
+};
 use tokio::sync::mpsc;
 
-use crate::connection::{Connection, EVENT_QUEUE, Welcome};
+use crate::connection::{Connection, EVENT_QUEUE, Unnumbered, Welcome};
 use crate::error::{CloseError, ConnectError, RequestError};
 use crate::lossy_channel::{LossyReceiver, LossySender, Received, Sent};
 use crate::requester::{Command, Requester};
 use crate::transport::Transport;
 use crate::{connection, lossy_channel};
 
-/// The places of the update queue that terminal updates leave to events.
-const TERMINAL_SPARE: usize = EVENT_QUEUE / 2;
+/// The places of the update queue that unnumbered messages leave to events.
+const UNNUMBERED_SPARE: usize = EVENT_QUEUE / 2;
 
 /// The wait between connection attempts: `initial` after a drop, doubling after each failed
 /// attempt up to `max`.
@@ -54,6 +56,8 @@ pub enum SessionUpdate {
     Event(EventRecord),
     /// A terminal's output or change. Dropped ones are not told.
     Terminal(TerminalUpdate),
+    /// How far a fork or a move on the machine is. Dropped ones are not told.
+    MoveProgress(MoveProgress),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -221,6 +225,15 @@ async fn meanwhile<F: Future>(
     }
 }
 
+impl From<Unnumbered> for SessionUpdate {
+    fn from(message: Unnumbered) -> Self {
+        match message {
+            Unnumbered::Terminal(update) => Self::Terminal(update),
+            Unnumbered::MoveProgress(progress) => Self::MoveProgress(progress),
+        }
+    }
+}
+
 /// Reports the connection, then passes events to the session's user and requests to the
 /// connection, until the connection closes or an event finds the update queue full. Returns
 /// `None` when the `Session` is dropped.
@@ -237,7 +250,7 @@ async fn serve(
     meanwhile(connected, commands, updates, forward)
         .await?
         .ok()?;
-    let Some(mut terminals) = connection.take_terminals() else {
+    let Some(mut unnumbered) = connection.take_unnumbered() else {
         return Some(CloseError::AlreadyClosed);
     };
     loop {
@@ -253,9 +266,9 @@ async fn serve(
                 }
                 Err(error) => return Some(error),
             },
-            // A terminal update that would fill the queue is skipped: a full queue loses events.
-            update = connection::next_terminal(&mut terminals) => if let Some(update) = update
-                && !updates.send_if_room(SessionUpdate::Terminal(update), TERMINAL_SPARE)
+            // One that would fill the queue is skipped: a full queue loses events.
+            message = connection::next_unnumbered(&mut unnumbered) => if let Some(message) = message
+                && !updates.send_if_room(SessionUpdate::from(message), UNNUMBERED_SPARE)
             {
                 return None;
             },
@@ -269,7 +282,8 @@ async fn serve(
 #[cfg(unix)]
 mod tests {
     use cockpit_protocol::{
-        AgentId, AgentParams, Event, ServerMessage, TerminalChange, TerminalId,
+        AgentId, AgentParams, ByteCount, Event, MoveStep, ServerMessage, TerminalChange,
+        TerminalId, TransferAction,
     };
 
     use super::*;
@@ -530,11 +544,41 @@ mod tests {
         while events.len() < 2 {
             match next(&mut session).await {
                 SessionUpdate::Event(record) => events.push(record.seq.get()),
-                SessionUpdate::Terminal(_) => {}
+                SessionUpdate::Terminal(_) | SessionUpdate::MoveProgress(_) => {}
                 other => panic!("expected the events, got {other:?}"),
             }
         }
 
         assert_eq!(events, [1, 2]);
+    }
+
+    #[tokio::test]
+    async fn a_move_progress_reaches_the_session() {
+        let daemon = TestDaemon::new();
+        let mut session = Session::start(daemon.transport(), FAST);
+        let (mut peer, _) = daemon.accept_and_welcome(Catchup::Replay).await;
+        assert!(matches!(
+            next(&mut session).await,
+            SessionUpdate::Connecting { .. }
+        ));
+        assert!(matches!(
+            next(&mut session).await,
+            SessionUpdate::Connected(_)
+        ));
+        let progress = MoveProgress {
+            agent: AgentId::new(1),
+            action: TransferAction::Move,
+            steps: vec![MoveStep::Copy, MoveStep::SetAside],
+            step: MoveStep::Copy,
+            bytes: Some(ByteCount { done: 1, total: 2 }),
+        };
+
+        peer.send(&ServerMessage::MoveProgress(progress.clone()))
+            .await;
+
+        match next(&mut session).await {
+            SessionUpdate::MoveProgress(got) => assert_eq!(got, progress),
+            other => panic!("expected the progress, got {other:?}"),
+        }
     }
 }

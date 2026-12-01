@@ -1102,7 +1102,10 @@ pub fn apply_response(
                 state,
                 form,
                 action,
-                result.map_err(|failure| failure.message),
+                result.map_err(|failure| transfer::Failed {
+                    message: failure.message,
+                    unanswered: failure.unanswered,
+                }),
             );
         }
         Purpose::ConversationSize { form, place } => {

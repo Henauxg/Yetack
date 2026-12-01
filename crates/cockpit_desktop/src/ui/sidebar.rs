@@ -16,7 +16,7 @@ use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::sidebar_keys::SidebarItem;
 use cockpit_app::state::{
     AgentEntry, AppState, Dialog, TitleEdit, TitlePlace, actions, grouping, machines,
-    notification_levels, project_menu, projects, settings, to_handle,
+    move_progress, notification_levels, project_menu, projects, settings, to_handle,
 };
 use cockpit_protocol::{AgentId, AgentStatus, AgentSummary, MAX_TITLE_CHARS, Mark, Timestamp};
 use dioxus::prelude::*;
@@ -59,6 +59,8 @@ struct AgentRow {
     account: Option<AccountLabel>,
     /// The activity says the account is not signed in.
     warns: bool,
+    /// "2 of 4", in place of the activity while a move goes on with its dialog hidden.
+    moving: Option<String>,
     /// The "to handle" mark you put on the agent.
     mark: Mark,
     /// The machine the agent runs on, when nothing above the row says it.
@@ -77,6 +79,7 @@ impl AgentRow {
             title: summary.title.clone(),
             status_class: format::agent_status_class(summary),
             warns: matches!(sign_in, Some(SignInLine::NotSignedIn(_))),
+            moving: move_progress::out_of_sight(state, entry.id()).and_then(|run| run.row_text()),
             activity: sign_in.map_or_else(|| activity_line(entry), |line| line.text().to_owned()),
             pending: summary.pending_count,
             unread: state.is_unread(entry.id()),
@@ -1032,12 +1035,13 @@ fn AgentRowButton(row: AgentRow, class: String) -> Element {
                     "{row.title}"
                 }
                 RowBell { level: row.notifications }
-                RowActivity { activity: row.activity.clone(), warns: row.warns }
-                if let Some(tasks) = &row.tasks {
-                    span { class: "row-tasks", title: "Tasks done", "{tasks}" }
-                }
-                if let Some(time) = row.time {
-                    RowTimeView { time }
+                RowStatus {
+                    agent,
+                    activity: row.activity.clone(),
+                    warns: row.warns,
+                    tasks: row.tasks.clone(),
+                    time: row.time,
+                    moving: row.moving.clone(),
                 }
                 // Always there, so that the style sheet can grow it in and shrink it out.
                 span {
@@ -1061,14 +1065,62 @@ fn AgentRowButton(row: AgentRow, class: String) -> Element {
     }
 }
 
-/// What the agent does, dimmed after its title, whole on hover. Empty, it still takes the line's
-/// free width, which pushes the time and the marks after it to the right edge.
+/// The activity, the tasks and the time, or in their place how far a move with its dialog hidden
+/// is. A click on the move shows its dialog. The activity, the tasks and the time fade back in once
+/// the move's text has left.
 #[component]
-fn RowActivity(activity: String, warns: bool) -> Element {
-    let class = match (activity.is_empty(), warns) {
-        (true, _) => "row-activity empty",
-        (false, true) => "row-activity warning",
-        (false, false) => "row-activity",
+fn RowStatus(
+    agent: AgentId,
+    activity: String,
+    warns: bool,
+    tasks: Option<String>,
+    time: Option<RowTime>,
+    moving: Option<String>,
+) -> Element {
+    let cockpit: Cockpit = use_context();
+    let mut moved = use_hook(|| CopyValue::new(false));
+    let Some(shown) = use_presence(moving) else {
+        let back = *moved.peek();
+        return rsx! {
+            RowActivity { activity, warns, back }
+            if let Some(tasks) = &tasks {
+                span {
+                    class: if back { "row-tasks back" } else { "row-tasks" },
+                    title: "Tasks done",
+                    "{tasks}"
+                }
+            }
+            if let Some(time) = time {
+                RowTimeView { time, back }
+            }
+        };
+    };
+    moved.set(true);
+    rsx! {
+        span {
+            class: if shown.leaving { "row-activity row-moving leaving" } else { "row-activity row-moving" },
+            title: "Show the steps",
+            onclick: move |event| {
+                // The row would take the click as its own.
+                event.stop_propagation();
+                cockpit.update_with_drafts(|state, drafts| move_progress::reopen(state, drafts, agent));
+            },
+            "{shown.value}"
+        }
+    }
+}
+
+/// What the agent does, dimmed after its title, whole on hover. Empty, it still takes the line's
+/// free width, which pushes the time and the marks after it to the right edge. `back` fades it in
+/// after a move's text.
+#[component]
+fn RowActivity(activity: String, warns: bool, back: bool) -> Element {
+    let class = match (activity.is_empty(), warns, back) {
+        (true, _, _) => "row-activity empty",
+        (false, true, true) => "row-activity warning back",
+        (false, true, false) => "row-activity warning",
+        (false, false, true) => "row-activity back",
+        (false, false, false) => "row-activity",
     };
     rsx! {
         span { class, title: "{activity}",
@@ -1083,11 +1135,15 @@ fn RowActivity(activity: String, warns: bool) -> Element {
 
 /// The only part of a row that reads the clock, so its tick renders this text alone.
 #[component]
-fn RowTimeView(time: RowTime) -> Element {
+fn RowTimeView(time: RowTime, back: bool) -> Element {
     let Clock(now) = use_context::<Clock>();
     let RowTimeText { text, tooltip } = row_time_text(time, now());
     rsx! {
-        span { class: "row-time", title: "{tooltip}", "{text}" }
+        span {
+            class: if back { "row-time back" } else { "row-time" },
+            title: "{tooltip}",
+            "{text}"
+        }
     }
 }
 

@@ -13,6 +13,7 @@ use cockpit_protocol::{
 use cockpit_protocol::{ErrorBody, Request, ResponseBody, ResponseResult};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
 #[cfg(test)]
 use tokio::sync::oneshot;
 use tokio::time::MissedTickBehavior;
@@ -385,6 +386,7 @@ impl Hub {
                 self.original_set_aside(agent, kept, reply);
             }
             HubInput::PlaceCleared { clearing } => self.place_cleared(&clearing),
+            HubInput::CopyProgress(progress) => self.copy_progress(progress),
             HubInput::ExportListed {
                 agent,
                 action,
@@ -587,6 +589,28 @@ impl Hub {
                 tracing::info!("dropped a client that reads too slowly or left");
             }
             sent.is_ok()
+        });
+    }
+
+    /// Sends a message that has no number and no log to every client. A client whose queue is
+    /// full misses it rather than being dropped, and so does one with no more than `spare` places
+    /// left, since an event that finds the queue full drops the client.
+    pub(super) fn send_unnumbered(&mut self, message: &ServerMessage, spare: usize) {
+        let frame = match Frame::encode(message) {
+            Ok(frame) => frame,
+            Err(error) => {
+                tracing::error!(%error, "cannot encode a message: it is lost");
+                return;
+            }
+        };
+        self.clients.retain(|client| {
+            if client.capacity() <= spare {
+                return !client.is_closed();
+            }
+            match client.try_send(frame.clone()) {
+                Ok(()) | Err(TrySendError::Full(_)) => true,
+                Err(TrySendError::Closed(_)) => false,
+            }
         });
     }
 

@@ -17,6 +17,7 @@ use super::app_state::{AppState, Loadable};
 use super::drafts::Drafts;
 use super::machine_terminals::{self, StartFolder};
 use super::machines::MachineName;
+use super::move_progress::{self, Destination, FailedRun, LocalRun};
 use super::requests::{Outgoing, Purpose};
 use super::transfer::{self, TransferRun};
 use super::ui_state::{Dialog, Popover, RelocateAction, RelocateForm, RelocateMenu};
@@ -112,12 +113,10 @@ pub fn open(state: &mut AppState, drafts: &mut Drafts, agent: AgentId, action: R
     let Some(entry) = state.agents.get(&agent) else {
         return;
     };
-    if state
-        .transfer
-        .as_ref()
-        .is_some_and(|run| run.agent == agent)
+    if move_progress::out_of_sight(state, agent)
+        .is_some_and(|run| !matches!(run.phase, move_progress::Phase::Failed { .. }))
     {
-        reopen_transfer(state, drafts);
+        move_progress::reopen(state, drafts, agent);
         return;
     }
     if blocked(state, agent, action).is_some() {
@@ -149,20 +148,20 @@ pub fn open(state: &mut AppState, drafts: &mut Drafts, agent: AgentId, action: R
     put_folder(state, drafts, folder);
 }
 
-/// The dialog of the transfer under way, which closed or gave way to another.
-fn reopen_transfer(state: &mut AppState, drafts: &mut Drafts) {
-    let Some(run) = &state.transfer else {
-        return;
-    };
-    let folder = run.folder.to_string_lossy().into_owned();
+/// The dialog of a fork or a move under way, or failed, which closed or gave way to another.
+pub(super) fn reopen(state: &mut AppState, drafts: &mut Drafts, to: &Destination) {
+    if matches!(state.ui.popover, Some(Popover::RowMenu { .. })) {
+        state.ui.popover = None;
+    }
+    let folder = to.folder.to_string_lossy().into_owned();
     state.ui.dialog = Some(Dialog::Relocate(RelocateForm {
-        id: run.form,
-        agent: run.agent,
-        action: run.action,
-        machine: run.to,
-        account: Some(run.account),
+        id: to.form,
+        agent: to.agent,
+        action: to.action,
+        machine: to.machine,
+        account: Some(to.account),
         menu: None,
-        memory: run.memory == MemoryCopy::Copy,
+        memory: to.memory == MemoryCopy::Copy,
         suggested: false,
         size: Loadable::NotRequested,
         folder: String::new(),
@@ -620,19 +619,50 @@ pub fn submit(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
         MemoryCopy::Leave
     };
     let (id, agent, action, machine) = (form.id, form.agent, form.action, form.machine);
-    if machine != MachineId::of(agent) {
+    let to = Destination {
+        form: id,
+        agent,
+        action,
+        machine,
+        account,
+        folder: folder.clone(),
+        memory,
+    };
+    let stops = state
+        .agents
+        .get(&agent)
+        .is_some_and(|entry| entry.summary.status != AgentStatus::Exited);
+    let busy = if machine == MachineId::of(agent) {
+        // The daemon names the agent and the action in its progress: one such run at a time.
+        state
+            .local_moves
+            .iter()
+            .any(|run| run.to.agent == agent && run.to.action == action)
+            .then_some("This conversation is on its way already: wait for it.")
+    } else {
         // One at a time: the other goes on under its own dialog.
-        if state.transfer.is_some() {
-            form.error = Some("Another conversation is on its way: wait for it.".to_owned());
-            return Vec::new();
-        }
-        form.sending = true;
-        state.transfer = Some(TransferRun::new(
-            id, agent, action, machine, account, folder, memory,
-        ));
-        return transfer::needed_requests(state);
+        state
+            .transfer
+            .is_some()
+            .then_some("Another conversation is on its way: wait for it.")
+    };
+    let Some(Dialog::Relocate(form)) = &mut state.ui.dialog else {
+        return Vec::new();
+    };
+    if let Some(busy) = busy {
+        form.error = Some(busy.to_owned());
+        return Vec::new();
     }
     form.sending = true;
+    // A new try takes the place of the failure.
+    state.failed_moves.retain(|run| run.to.agent != agent);
+    if machine != MachineId::of(agent) {
+        let mut run = TransferRun::new(id, agent, action, machine, account, folder, memory);
+        run.stops = stops;
+        state.transfer = Some(run);
+        return transfer::needed_requests(state);
+    }
+    state.local_moves.push(LocalRun { to, progress: None });
     let params = PlaceParams {
         agent,
         folder,
@@ -650,7 +680,8 @@ pub fn submit(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
     }]
 }
 
-/// Cancel: a transfer under way is given up, and any other closes the dialog.
+/// Cancel or Give up: a transfer under way is given up, and any other dialog closes. A fork or a
+/// move on the agent's own machine cannot be given up: it goes on.
 pub fn cancel(state: &mut AppState) -> Vec<Outgoing> {
     if let Some(Dialog::Relocate(form)) = &state.ui.dialog {
         if sends(state, form) {
@@ -679,8 +710,8 @@ pub fn close_lists(state: &mut AppState) {
     }
 }
 
-/// Esc: closes the dialog's dropdown or its list of folders, or gives up a transfer. Returns
-/// whether the dialog stays open for now.
+/// Esc: closes the dialog's dropdown or its list of folders, gives up a transfer, or dismisses a
+/// failure as Close does. Returns whether it did one of them: else the dialog closes as any other.
 pub fn step_back(state: &mut AppState) -> bool {
     let Some(Dialog::Relocate(form)) = &state.ui.dialog else {
         return false;
@@ -697,6 +728,12 @@ pub fn step_back(state: &mut AppState) -> bool {
         transfer::cancel(state);
         return true;
     }
+    let failed = move_progress::of_form(state, form.id)
+        .is_some_and(|run| matches!(run.phase, move_progress::Phase::Failed { .. }));
+    if failed {
+        dismiss_failure(state);
+        return true;
+    }
     // One that can no longer be given up goes on, and a note says how it ended.
     false
 }
@@ -704,44 +741,112 @@ pub fn step_back(state: &mut AppState) -> bool {
 /// A click beside the dialog: as Esc, but it never gives a transfer up. Returns whether the dialog
 /// stays open for now.
 pub fn click_beside(state: &mut AppState) -> bool {
-    let sending = matches!(&state.ui.dialog, Some(Dialog::Relocate(form)) if sends(state, form));
-    sending || step_back(state)
+    let runs = matches!(
+        &state.ui.dialog,
+        Some(Dialog::Relocate(form))
+            if form.sending || move_progress::of_form(state, form.id).is_some()
+    );
+    runs || step_back(state)
 }
 
-/// The daemon answered: the dialog closes, and a fork opens. A refusal keeps the dialog open,
-/// with the daemon's reason in it, or in a note once the dialog closed.
+/// Hide: the dialog closes, and the fork or the move goes on. The agent's row and the bar above
+/// its composer show how far it is.
+pub fn hide(state: &mut AppState) {
+    if let Some(Dialog::Relocate(form)) = &state.ui.dialog
+        && form.sending
+    {
+        state.ui.dialog = None;
+    }
+}
+
+/// Close, under a failure: the dialog closes, and the agent's bar no longer shows it.
+pub fn dismiss_failure(state: &mut AppState) {
+    if let Some(Dialog::Relocate(form)) = &state.ui.dialog {
+        let agent = form.agent;
+        move_progress::dismiss(state, agent);
+    }
+}
+
+/// The daemon answered. Success closes the dialog and opens a fork, or, with the dialog hidden,
+/// says so in a note. A refusal before the first step keeps the form open with the daemon's
+/// reason, and a failure after it shows on its step. With the dialog hidden, a note says why.
 pub fn answered(
     state: &mut AppState,
     form: FormId,
     action: RelocateAction,
-    result: Result<ResponseBody, String>,
+    result: Result<ResponseBody, transfer::Failed>,
 ) {
+    let run = state
+        .local_moves
+        .iter()
+        .position(|run| run.to.form == form)
+        .map(|at| state.local_moves.remove(at));
+    let hidden = !move_progress::shows(state, form);
     let failed = match (action, result) {
         (RelocateAction::Fork, Ok(ResponseBody::AgentStarted { agent })) => {
             close(state, form);
-            actions::select_agent(state, agent);
+            ended_out_of_sight(state, run.as_ref(), hidden);
+            if !hidden {
+                actions::select_agent(state, agent);
+            }
             return;
         }
         (RelocateAction::Move, Ok(ResponseBody::Done)) => {
             close(state, form);
+            ended_out_of_sight(state, run.as_ref(), hidden);
             return;
         }
-        (_, Ok(other)) => format!("unexpected answer {other:?}"),
-        (_, Err(message)) => message,
+        (_, Ok(other)) => transfer::Failed {
+            message: format!("unexpected answer {other:?}"),
+            unanswered: false,
+        },
+        (_, Err(failed)) => failed,
     };
-    show_failure(state, form, action, &failed);
+    let failed_run = run.and_then(|run| run.failed(&failed, hidden));
+    show_failure(state, form, action, &failed, failed_run);
 }
 
-pub(super) fn show_failure(state: &mut AppState, id: FormId, action: RelocateAction, reason: &str) {
-    let what = match action {
-        RelocateAction::Fork => "The conversation was not forked",
-        RelocateAction::Move => "The conversation was not moved",
-    };
-    let message = format!("{what}. {}", format::sentence(reason));
+/// "Moved to …/shop", for a fork or a move that ended while its dialog was hidden.
+fn ended_out_of_sight(state: &mut AppState, run: Option<&LocalRun>, hidden: bool) {
+    if let Some(run) = run.filter(|_| hidden) {
+        let done = move_progress::done_words(state, &run.to);
+        state.ui.inform(done);
+    }
+}
+
+/// "The conversation was not moved", or "may have moved" when the daemon got the request and
+/// never answered.
+pub fn not_done_words(action: RelocateAction, unsure: bool) -> &'static str {
+    match (action, unsure) {
+        (RelocateAction::Fork, false) => "The conversation was not forked",
+        (RelocateAction::Move, false) => "The conversation was not moved",
+        (RelocateAction::Fork, true) => "The conversation may have been forked",
+        (RelocateAction::Move, true) => "The conversation may have moved",
+    }
+}
+
+/// Says why the fork or the move failed: on its step when one had started, else in the dialog
+/// or, once it closed, in a note.
+pub(super) fn show_failure(
+    state: &mut AppState,
+    id: FormId,
+    action: RelocateAction,
+    failure: &transfer::Failed,
+    failed: Option<FailedRun>,
+) {
+    let not_done = not_done_words(action, failure.unanswered);
+    let message = format!("{not_done}. {}", format::sentence(&failure.message));
+    let on_step = failed.is_some();
+    if let Some(failed) = failed {
+        move_progress::keep_failure(state, failed);
+    }
     match &mut state.ui.dialog {
+        // The dialog of a failure on a step stays as it was sent: Close is all it offers.
         Some(Dialog::Relocate(form)) if form.id == id => {
-            form.sending = false;
-            form.error = Some(message);
+            if !on_step {
+                form.sending = false;
+                form.error = Some(message);
+            }
         }
         _ => state.ui.report(message),
     }
@@ -954,7 +1059,7 @@ mod tests {
     /// Answers the fork or the move the open dialog sent.
     fn answer(state: &mut AppState, action: RelocateAction, result: Result<ResponseBody, &str>) {
         let id = form(state).id;
-        answered(state, id, action, result.map_err(str::to_owned));
+        answered(state, id, action, result.map_err(transfer::Failed::refused));
     }
 
     fn type_text(state: &mut AppState, drafts: &mut Drafts, text: &str) {
@@ -1080,6 +1185,26 @@ mod tests {
             }] if folder == &PathBuf::from("/work/shop_fix") && *account == AccountId::new(2)
         ));
         assert!(again.is_empty(), "one request at a time");
+    }
+
+    #[test]
+    fn a_lost_answer_before_any_step_says_the_fork_may_have_happened() {
+        let mut state = state();
+        let mut drafts = opened(&mut state, RelocateAction::Fork);
+        type_text(&mut state, &mut drafts, "/work/other");
+        let _ = submit(&mut state, &drafts);
+        let id = form(&state).id;
+
+        let lost = transfer::Failed {
+            message: "the connection was lost".to_owned(),
+            unanswered: true,
+        };
+        answered(&mut state, id, RelocateAction::Fork, Err(lost));
+
+        assert_eq!(
+            form(&state).error.as_deref(),
+            Some("The conversation may have been forked. The connection was lost.")
+        );
     }
 
     #[test]
@@ -1288,6 +1413,7 @@ mod tests {
             if let Some(Dialog::Relocate(form)) = &mut state.ui.dialog {
                 form.sending = false;
             }
+            state.local_moves.clear();
         }
     }
 
@@ -1468,7 +1594,7 @@ mod tests {
             &mut state,
             first,
             RelocateAction::Move,
-            Err("no such folder".to_owned()),
+            Err(transfer::Failed::refused("no such folder")),
         );
 
         assert!(form(&state).sending && form(&state).error.is_none());

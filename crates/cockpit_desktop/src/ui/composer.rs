@@ -24,6 +24,7 @@ use crate::connection::{Clock, Cockpit};
 use crate::ui::exited_bar::ExitedBar;
 use crate::ui::header::cache_left;
 use crate::ui::icons::{Icon, IconKind};
+use crate::ui::move_bar::MoveBar;
 use crate::ui::palette::Palette;
 use crate::ui::presence::Presence;
 use crate::ui::quotes::{QuoteRows, chat_is_wide};
@@ -192,6 +193,7 @@ pub fn Composer() -> Element {
                 Presence { open: popover == Some(Popover::Mode),
                     ModeMenu { agent, mode }
                 }
+                MoveBar {}
                 ExitedBar {}
                 WaitingPrompts { agent, prompts: waiting, sending, hold, images: waiting_images }
                 div { class: "composer",
