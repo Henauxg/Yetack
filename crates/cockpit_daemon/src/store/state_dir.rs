@@ -83,8 +83,14 @@ pub(crate) struct ServeLock {
 impl Drop for ServeLock {
     fn drop(&mut self) {
         // A later daemon older than the record writes none: the file must not name this process.
+        // It is emptied while still locked, so the record of the next daemon to lock it stays.
         if let Err(error) = self.file.set_len(0) {
             tracing::warn!(%error, file = LOCK_FILE, "cannot empty the lock's file");
+        }
+        // Closing the file alone leaves the lock held while a child that another thread forks
+        // holds a copy of the file, until it starts its program.
+        if let Err(error) = self.file.unlock() {
+            tracing::warn!(%error, file = LOCK_FILE, "cannot release the lock");
         }
     }
 }
@@ -328,14 +334,23 @@ mod tests {
             "{second:?}"
         );
         drop(first);
-        // A child process another test forks shares the lock until it starts its program.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let mut again = state.lock();
-        while again.is_err() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            again = state.lock();
-        }
-        again.unwrap();
+        state.lock().unwrap();
+    }
+
+    /// A child that another thread forks holds a copy of the lock's file until it starts its
+    /// program. The copy here stands for it: it shares the lock, as the child's does.
+    #[test]
+    fn a_released_lock_is_free_while_a_copy_of_its_file_stays_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = StateDir::create(temp.path()).unwrap();
+        let first = state.lock().unwrap();
+        let copy = first.file.try_clone().unwrap();
+
+        drop(first);
+        let again = state.lock();
+
+        drop(copy);
+        assert!(again.is_ok(), "{again:?}");
     }
 
     /// Whatever the umask of the process that runs the test.
