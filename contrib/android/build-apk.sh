@@ -49,6 +49,10 @@ trap 'exit 143' TERM HUP
 
 project=$target/dx/yetack-mobile/debug/android/app
 for abi in $abis; do
+    # dx assembles an APK of its own, from a manifest that names the app's resources. It keeps
+    # files it did not write, and writes its own over those of the same name.
+    mkdir -p "$project/app/src/main/res"
+    cp -R "$root/crates/$package/android/res/." "$project/app/src/main/res/"
     "$dx" build --android --target "$(triple "$abi")" --package "$package" --features app \
         --cargo-args=--locked
     [ -f "$project/app/src/main/jniLibs/$abi/libmain.so" ] || fail "dx built no $abi library"
