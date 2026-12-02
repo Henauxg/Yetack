@@ -491,7 +491,6 @@ pub fn toggle(state: &mut AppState) {
             | Dialog::CloseAgent(_)
             | Dialog::StopAgent(_)
             | Dialog::Accounts(_)
-            | Dialog::NoDaemon
             | Dialog::DaemonUpdate(_)
             | Dialog::ConfirmUpdate(_)
             | Dialog::ImageView(_)

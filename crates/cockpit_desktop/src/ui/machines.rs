@@ -20,7 +20,7 @@ use cockpit_app::state::server_setup::{
 use cockpit_app::state::update_offer::ProgramBuild;
 use cockpit_app::state::update_plan::SendProgress;
 use cockpit_app::state::{
-    AppState, Dialog, MachineEdit, MachineMenu, MachinesView, claude_command, daemon_update,
+    AppState, MachineEdit, MachineMenu, MachinesView, claude_command, daemon_update,
     machine_sources,
 };
 use cockpit_protocol::PROGRAM;
@@ -28,6 +28,8 @@ use dioxus::prelude::*;
 
 use crate::bridge;
 use crate::connection::{Clock, Cockpit};
+use crate::desktop_state::DesktopDialog;
+use crate::machine_line::{self, LineAction};
 use crate::ui::accounts::CommandBox;
 use crate::ui::field_help::FieldHelp;
 use crate::ui::icons::{Icon, IconKind};
@@ -78,13 +80,17 @@ pub fn machine_icon(local: bool) -> IconKind {
 }
 
 /// What a row's button, or a link of a machine's line in the sidebar, does.
-pub fn run_action(cockpit: Cockpit, machine: MachineId, action: StatusAction) {
+pub fn run_action(cockpit: Cockpit, machine: MachineId, action: LineAction) {
+    let action = match action {
+        LineAction::Shared(action) => action,
+        LineAction::ChooseDaemon => {
+            cockpit.change_desktop(|desktop| desktop.dialog = Some(DesktopDialog::NoDaemon));
+            return;
+        }
+    };
     match action {
         StatusAction::Update(_) => cockpit.update(|state| daemon_update::open(state, machine)),
         StatusAction::Retry => cockpit.retry_machine(machine),
-        StatusAction::ChooseDaemon => {
-            cockpit.update(|state| state.ui.dialog = Some(Dialog::NoDaemon));
-        }
         StatusAction::StartDaemon => cockpit.start_daemon(machine),
         StatusAction::StartMachine => {
             cockpit.change_machines(MachineChange::StartSourceMachine(machine));
@@ -133,9 +139,13 @@ pub fn MachinesDialog(view: MachinesView) -> Element {
     let cockpit: Cockpit = use_context();
     let (rows, cards) = {
         let state = cockpit.state.read();
-        (machines::rows(&state), machine_sources::cards(&state))
+        let local = &cockpit.desktop.read().local;
+        (
+            machine_line::rows(&state, local),
+            machine_sources::cards(&state),
+        )
     };
-    let (servers, sourced): (Vec<MachineRow>, Vec<MachineRow>) =
+    let (servers, sourced): (Vec<_>, Vec<_>) =
         rows.iter().cloned().partition(|row| row.source.is_none());
     let close = move |_| cockpit.update(|state| state.ui.close_dialog());
     let menu_open = view.menu.is_some() || view.source_menu.is_some();
@@ -219,7 +229,7 @@ pub fn MachinesDialog(view: MachinesView) -> Element {
 }
 
 #[component]
-pub fn MachineRowView(row: MachineRow, menu_open: bool) -> Element {
+pub fn MachineRowView(row: MachineRow<LineAction>, menu_open: bool) -> Element {
     let cockpit: Cockpit = use_context();
     let mut more = use_signal(|| None::<Rc<MountedData>>);
     let MachineRow {
@@ -286,7 +296,7 @@ pub fn MachineRowView(row: MachineRow, menu_open: bool) -> Element {
             span { class: "machine-cell-action",
                 if let Some(action) = action {
                     button {
-                        class: if matches!(action, StatusAction::Update(_)) { "button small line-button primary" } else { "button small line-button" },
+                        class: if matches!(action, LineAction::Shared(StatusAction::Update(_))) { "button small line-button primary" } else { "button small line-button" },
                         onclick: move |_| run_action(cockpit, machine, action),
                         "{action.button_label()}"
                     }

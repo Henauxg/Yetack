@@ -10,7 +10,7 @@ use cockpit_app::machine::MachineId;
 use cockpit_app::prefs::{AccountColor, NotificationLevel, StatusFilter};
 use cockpit_app::state::accounts::{self, AccountLabel, SignInLine};
 use cockpit_app::state::grouping::GroupKey;
-use cockpit_app::state::machine_status::{self, StatusLine, Tone};
+use cockpit_app::state::machine_status::{StatusLine, Tone};
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::sidebar_keys::SidebarItem;
@@ -24,6 +24,8 @@ use dioxus::prelude::*;
 use crate::APP_NAME;
 use crate::bridge::{self, ROW_TITLE_FIELD_ID};
 use crate::connection::{Clock, Cockpit};
+use crate::local::LocalDaemon;
+use crate::machine_line::{self, LineAction};
 use crate::ui::accounts::{AccountLetter, AccountsButton};
 use crate::ui::app_update::ReleaseNotice;
 use crate::ui::branch_card::CardHover;
@@ -304,6 +306,7 @@ pub fn Sidebar() -> Element {
             .cloned();
         AgentRow::new(&state, entry, edit)
     };
+    let desktop = cockpit.desktop.read();
     let groups: Vec<Panel> = state
         .sidebar_groups()
         .into_iter()
@@ -311,7 +314,7 @@ pub fn Sidebar() -> Element {
             let rows = group.rows.into_iter().map(row).collect();
             match group.key {
                 GroupKey::Machine(machine) => {
-                    Panel::Machine(MachineGroup::new(&state, machine, rows))
+                    Panel::Machine(MachineGroup::new(&state, &desktop.local, machine, rows))
                 }
                 GroupKey::Project(project) => {
                     Panel::Project(ProjectGroup::new(&state, project, rows))
@@ -429,7 +432,7 @@ impl MachineLook {
 }
 
 impl MachineGroup {
-    fn new(state: &AppState, machine: MachineId, rows: Vec<AgentRow>) -> Self {
+    fn new(state: &AppState, local: &LocalDaemon, machine: MachineId, rows: Vec<AgentRow>) -> Self {
         let MachineLook { name, icon } = MachineLook::new(state, machine);
         let agents = state
             .agents
@@ -441,7 +444,10 @@ impl MachineGroup {
             needs_you += usize::from(entry.summary.status == AgentStatus::NeedsYou);
             to_handle += usize::from(entry.summary.mark.is_to_handle());
         }
-        let status = state.machines.get(machine).map(machine_status::status);
+        let status = state
+            .machines
+            .get(machine)
+            .map(|known| machine_line::status(local, machine, known));
         let down = status
             .as_ref()
             .is_some_and(|status| status.tone == Tone::Down);
@@ -540,7 +546,7 @@ struct ShownLine {
     /// The machine's name, in the strip, where no header says it.
     name: Option<String>,
     tone: Tone,
-    line: StatusLine,
+    line: StatusLine<LineAction>,
 }
 
 /// What a machine says, with what to do about it: under its panel's head, or in the strip. The
@@ -608,7 +614,7 @@ fn MachineLineView(machine: MachineId, line: Option<ShownLine>) -> Element {
 fn MachineStrip() -> Element {
     let cockpit: Cockpit = use_context();
     let state = cockpit.state.read();
-    let mut lines = machine_status::strip_lines(&state);
+    let mut lines = machine_line::strip_lines(&state, &cockpit.desktop.read().local);
     // A line per machine the app knows, so that each leaves on its own.
     let machines: Vec<MachineId> = state.machines.all().map(|(machine, _)| machine).collect();
     let shown = use_presence((!lines.is_empty()).then_some(()));

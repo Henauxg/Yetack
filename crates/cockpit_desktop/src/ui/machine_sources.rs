@@ -14,6 +14,7 @@ use cockpit_app::state::{MachinesView, SourceMenu};
 use dioxus::prelude::*;
 
 use crate::connection::{Clock, Cockpit};
+use crate::machine_line::LineAction;
 use crate::source_runs;
 use crate::ui::field_help::FieldHelp;
 use crate::ui::icons::{Icon, IconKind};
@@ -47,7 +48,11 @@ const NAME_HELP: &str =
 /// A source's card: its head, which folds it, and its machines' rows, or its form while it is
 /// edited.
 #[component]
-pub fn SourceCardView(card: SourceCard, rows: Vec<MachineRow>, view: MachinesView) -> Element {
+pub fn SourceCardView(
+    card: SourceCard,
+    rows: Vec<MachineRow<LineAction>>,
+    view: MachinesView,
+) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
     // Reading the clock keeps "listed 12 s ago" counting.

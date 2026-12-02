@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use cockpit_app::config::{ConfigError, DaemonConfig, Environment, save_daemon};
 use cockpit_app::daemon_label::DaemonLabel;
 use cockpit_app::state::error_chain;
-use cockpit_app::state::no_daemon::{self, Chosen};
 use cockpit_client::Transport;
 use cockpit_daemon::{ServeError, StoreError};
 
 use crate::in_app_host::InAppHost;
+use crate::no_daemon::{self, Chosen};
 use crate::prefs_file::PREFS_FOLDER;
 
 /// Says why the app reaches another daemon than the one in the app.
@@ -247,11 +247,10 @@ pub fn settle(
 #[cfg(test)]
 mod tests {
     use cockpit_app::config::Config;
-    use cockpit_app::state::AppState;
-    use cockpit_app::state::no_daemon::{Absence, DaemonChoice};
 
     use super::*;
-    use crate::local;
+    use crate::local::{self, LocalDaemon};
+    use crate::no_daemon::{Absence, DaemonChoice};
 
     fn places(root: &Path) -> Places {
         Places {
@@ -489,33 +488,35 @@ mod tests {
         assert!(error.unwrap().contains("is not a valid TOML file"));
     }
 
-    /// Shows the screen in `state` afresh, nothing running, and returns whether "Use this every
+    /// Shows the screen in `local` afresh, nothing running, and returns whether "Use this every
     /// time" starts ticked.
-    fn starts_ticked(state: &mut AppState) -> bool {
+    fn starts_ticked(local: &mut LocalDaemon) -> bool {
         no_daemon::show(
-            state,
+            &mut local::new_state(DaemonLabel::socket()),
+            local,
             &DaemonLabel::socket(),
             "no daemon listens on its socket".to_owned(),
             Absence::NothingRuns,
             None,
         );
-        no_daemon::choose(state, DaemonChoice::InApp).is_some_and(|chosen| chosen.every_time)
+        no_daemon::choose(local, DaemonChoice::InApp).is_some_and(|chosen| chosen.every_time)
     }
 
-    /// The state at a start with the config file `file`, which may not exist yet.
-    fn started_with(file: &Path) -> AppState {
-        let mut state = local::new_state(DaemonLabel::socket());
+    /// This computer's daemon at a start with the config file `file`, which may not exist yet.
+    fn started_with(file: &Path) -> LocalDaemon {
         let text = std::fs::read_to_string(file).unwrap_or_default();
-        state.machines.configured = text.parse::<Config>().unwrap().daemon;
-        state
+        LocalDaemon {
+            configured: text.parse::<Config>().unwrap().daemon,
+            ..LocalDaemon::default()
+        }
     }
 
     #[test]
     fn a_choice_saved_from_the_box_unticks_it_from_then_on() {
         let temp = tempfile::tempdir().unwrap();
         let places = places(temp.path());
-        let mut state = started_with(&places.config_file);
-        let first_start = starts_ticked(&mut state);
+        let mut local = started_with(&places.config_file);
+        let first_start = starts_ticked(&mut local);
         let chosen = Chosen {
             choice: DaemonChoice::InApp,
             every_time: first_start,
@@ -524,13 +525,13 @@ mod tests {
         let (run, error) = settle(
             chosen,
             &DaemonConfig::default(),
-            &mut state.machines.configured,
+            &mut local.configured,
             &places.config_file,
         );
 
         assert!(first_start);
         assert_eq!((run, error), (DaemonConfig::InApp, None));
-        assert!(!starts_ticked(&mut state), "the state names the daemon");
+        assert!(!starts_ticked(&mut local), "the state names the daemon");
         assert!(!starts_ticked(&mut started_with(&places.config_file)));
     }
 
@@ -538,7 +539,7 @@ mod tests {
     fn a_ticked_retry_at_a_first_start_names_the_daemon_in_the_config() {
         let temp = tempfile::tempdir().unwrap();
         let places = places(temp.path());
-        let mut state = started_with(&places.config_file);
+        let mut local = started_with(&places.config_file);
         let chosen = Chosen {
             choice: DaemonChoice::Retry,
             every_time: true,
@@ -547,12 +548,12 @@ mod tests {
         let (run, error) = settle(
             chosen,
             &DaemonConfig::default(),
-            &mut state.machines.configured,
+            &mut local.configured,
             &places.config_file,
         );
 
         assert_eq!((run, error), (DaemonConfig::default(), None));
-        assert!(!starts_ticked(&mut state));
+        assert!(!starts_ticked(&mut local));
         let saved = std::fs::read_to_string(&places.config_file).unwrap();
         assert_eq!(saved, "[daemon]\ntransport = \"local\"\n");
     }

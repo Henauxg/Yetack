@@ -27,7 +27,6 @@ use super::grouping::GroupKey;
 use super::machine_sources::{SourceMachine, SourceState};
 use super::machine_terminals::MachineTerminals;
 use super::move_progress::{FailedRun, LocalRun};
-use super::no_daemon::{NoDaemon, SERVICE_OFFERED};
 use super::page_copy::PageCopies;
 use super::relocate::FormId;
 use super::resume::Resume;
@@ -40,7 +39,7 @@ use super::ui_state::UiState;
 use super::update_offer::{ProgramBuild, VersionGap};
 use super::update_plan::UpdatePlan;
 use super::{file_edits, grouping, projects};
-use crate::config::{DaemonConfig, MachineConfig};
+use crate::config::MachineConfig;
 use crate::daemon_label::DaemonLabel;
 use crate::format;
 use crate::machine::MachineId;
@@ -173,10 +172,9 @@ pub enum ConnectionState {
     Connected,
     Disconnected {
         error: String,
-        retry_at: Instant,
+        /// When the app tries again. `None` when it does not try again by itself.
+        retry_at: Option<Instant>,
     },
-    /// The first connection failed: the "No daemon answers" screen asks what to run.
-    NoDaemon(NoDaemon),
 }
 
 /// A folder where an agent ran, for the new agent dialog.
@@ -615,13 +613,6 @@ impl MachineState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Machines {
     known: BTreeMap<MachineId, MachineState>,
-    /// This computer's daemon as the config file's `[daemon]` section names it, which the next
-    /// start reaches. `None` until the file has the section: the next start where nothing runs
-    /// is then a first start.
-    pub configured: Option<DaemonConfig>,
-    /// This computer runs the background service and reaches a daemon's socket, as
-    /// [`SERVICE_OFFERED`] says. The demo shows Unix's choices on any platform.
-    pub service_offered: bool,
     /// The setup of a server from "Add a server", which outlives the Machines dialog.
     pub setup: Option<ServerSetup>,
     /// The commands that list more machines, in the config's order.
@@ -745,8 +736,6 @@ impl AppState {
         Self {
             machines: Machines {
                 known: BTreeMap::new(),
-                configured: None,
-                service_offered: SERVICE_OFFERED,
                 setup: None,
                 sources: Vec::new(),
             },

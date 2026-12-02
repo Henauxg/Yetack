@@ -16,21 +16,21 @@ use cockpit_app::state::daemon_update::{
     self, Confirmation, DaemonUpdate, FailedUpdate, UpdateProgress,
 };
 use cockpit_app::state::machines::MachineName;
-use cockpit_app::state::no_daemon::{self, DaemonChoice};
 use cockpit_app::state::update_offer::{self, GapKind, ProgramBuild, UpdateOffer};
 use cockpit_app::state::update_plan::{SendProgress, UpdatePlan, UpdateStep};
-use cockpit_app::state::{AppState, ConnectionState, accounts};
+use cockpit_app::state::{AppState, accounts};
 use cockpit_protocol::{AgentId, AgentStatus, PROGRAM, PROTOCOL_VERSION};
 use dioxus::prelude::*;
 
+use crate::app_update;
 use crate::connection::Cockpit;
+use crate::no_daemon::{self, DaemonChoice};
 use crate::ui::accounts::CommandBox;
 use crate::ui::app_update::ZypperNote;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machines::machine_icon;
 use crate::ui::no_daemon::{EveryTimeTick, IN_APP_DETAIL};
 use crate::ui::presence::use_presence;
-use crate::{app_update, local};
 
 const TITLE_ID: &str = "no-daemon-title";
 
@@ -103,12 +103,10 @@ fn screen_choice(cockpit: Cockpit, machine: MachineId) -> (Option<DaemonChoice>,
     if machine != MachineId::THIS {
         return (None, false);
     }
-    let state = cockpit.state.read();
-    match &local::this(&state).connection {
-        ConnectionState::NoDaemon(screen) => (screen.busy, no_daemon::every_time(&state)),
-        ConnectionState::Connecting { .. }
-        | ConnectionState::Connected
-        | ConnectionState::Disconnected { .. } => (None, false),
+    let local = &cockpit.desktop.read().local;
+    match &local.screen {
+        Some(screen) => (screen.busy, no_daemon::every_time(local)),
+        None => (None, false),
     }
 }
 
@@ -480,7 +478,7 @@ fn AvailableCard(machine: MachineId, name: String, local: bool, offer: UpdateOff
         CardActions { details: Some(offer.details.clone()),
             button {
                 class: "button",
-                onclick: move |_| cockpit.update(|state| state.ui.close_dialog()),
+                onclick: move |_| cockpit.close_dialog(),
                 "Not now"
             }
             if package {
@@ -513,7 +511,7 @@ fn NewerReleaseCard(name: String, local: bool, offer: UpdateOffer) -> Element {
         CardActions { details: Some(offer.details.clone()),
             button {
                 class: "button",
-                onclick: move |_| cockpit.update(|state| state.ui.close_dialog()),
+                onclick: move |_| cockpit.close_dialog(),
                 "Close"
             }
         }
@@ -683,7 +681,7 @@ pub fn ConfirmUpdateDialog(machine: MachineId) -> Element {
         offers_wait,
         ..
     } = confirmation;
-    let close = move |_| cockpit.update(|state| state.ui.close_dialog());
+    let close = move |_| cockpit.close_dialog();
     let focus = move |event: MountedEvent| async move {
         // The dialog may have closed already: nothing to focus then.
         let _ = event.data().set_focus(true).await;
@@ -827,7 +825,7 @@ fn ProgressCard(
                 if hides {
                     button {
                         class: "button primary",
-                        onclick: move |_| cockpit.update(|state| state.ui.close_dialog()),
+                        onclick: move |_| cockpit.close_dialog(),
                         "Hide"
                     }
                 }

@@ -162,7 +162,7 @@ mod tests {
         });
         known.connection = ConnectionState::Disconnected {
             error: error.to_owned(),
-            retry_at: Instant::now(),
+            retry_at: Some(Instant::now()),
         };
         state.machines.insert(MachineId::new(1), known);
         state

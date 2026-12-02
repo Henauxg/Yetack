@@ -1137,7 +1137,6 @@ pub fn dialog(dialog: Dialog) -> Element {
         | Dialog::StopAgent(_)
         | Dialog::AgentMap(_)
         | Dialog::Machines(_)
-        | Dialog::NoDaemon
         | Dialog::DaemonUpdate(_)
         | Dialog::ConfirmUpdate(_)
         | Dialog::ImageView(_)

@@ -10,9 +10,7 @@ use cockpit_protocol::{AgentId, AgentStatus, BuildCommit, PROTOCOL_VERSION, Rele
 
 use super::accounts;
 use super::app_state::{AgentEntry, AppState, MachineState};
-use super::no_daemon::SERVICE_OFFERED;
 use super::update_plan::UpdatePlan;
-use crate::daemon_label::DaemonPlace;
 use crate::machine::MachineId;
 use crate::version_order;
 
@@ -107,16 +105,22 @@ impl VersionGap {
     }
 }
 
+/// Whether the app can update a daemon of an older protocol where it reaches one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OlderDaemon {
+    Updatable,
+    Fixed,
+}
+
 /// The daemon's protocol, from a first connection that failed, when it differs from the app's. An
-/// older daemon counts only where the app can update it: over SSH, and this computer's service or
-/// socket where the app runs the service. Any other keeps the "No daemon answers" screen.
-pub fn protocol_gap(place: DaemonPlace, error: &SessionError) -> Option<VersionGap> {
+/// older daemon counts only where the app can update it (`older`).
+pub fn protocol_gap(error: &SessionError, older: OlderDaemon) -> Option<VersionGap> {
     let SessionError::Connect(connect) = error else {
         return None;
     };
     let protocol = connect.daemon_protocol()?;
     let kind = match protocol.cmp(&PROTOCOL_VERSION) {
-        Ordering::Less if updates_older(place) => GapKind::OlderProtocol,
+        Ordering::Less if older == OlderDaemon::Updatable => GapKind::OlderProtocol,
         Ordering::Greater => GapKind::NewerProtocol,
         Ordering::Less | Ordering::Equal => return None,
     };
@@ -140,16 +144,6 @@ pub fn protocol_gap(place: DaemonPlace, error: &SessionError) -> Option<VersionG
         daemon,
         protocol,
     })
-}
-
-/// Whether the app updates a daemon at `place` of an older protocol. The daemon in the app runs
-/// the app's own code.
-fn updates_older(place: DaemonPlace) -> bool {
-    match place {
-        DaemonPlace::Ssh => true,
-        DaemonPlace::Service | DaemonPlace::Socket => SERVICE_OFFERED,
-        DaemonPlace::InApp => false,
-    }
 }
 
 /// How a connected daemon's build stands against the app's: `None` when it is the same, or when
@@ -326,8 +320,8 @@ mod tests {
 
     #[test]
     fn an_older_daemon_over_ssh_is_older_and_a_newer_one_is_newer() {
-        let older = protocol_gap(DaemonPlace::Ssh, &older_daemon()).unwrap();
-        let newer = protocol_gap(DaemonPlace::Ssh, &newer_daemon()).unwrap();
+        let older = protocol_gap(&older_daemon(), OlderDaemon::Updatable).unwrap();
+        let newer = protocol_gap(&newer_daemon(), OlderDaemon::Updatable).unwrap();
 
         assert_eq!(older.kind, GapKind::OlderProtocol);
         assert_eq!(older.details, "the daemon speaks protocol 1, the client 4");
@@ -340,7 +334,7 @@ mod tests {
             daemon: PROTOCOL_VERSION + 1,
         });
 
-        let gap = protocol_gap(DaemonPlace::Ssh, &mismatch).unwrap();
+        let gap = protocol_gap(&mismatch, OlderDaemon::Updatable).unwrap();
 
         assert_eq!(gap.kind, GapKind::NewerProtocol);
         assert_eq!(
@@ -353,37 +347,12 @@ mod tests {
     }
 
     #[test]
-    fn this_computers_service_or_socket_is_offered_an_update_where_the_app_runs_the_service() {
-        for place in [DaemonPlace::Socket, DaemonPlace::Service] {
-            let older = protocol_gap(place, &older_daemon()).map(|gap| gap.kind);
+    fn an_older_daemon_the_app_cannot_update_counts_for_nothing_and_a_newer_one_still_counts() {
+        let kind =
+            |error: &SessionError| protocol_gap(error, OlderDaemon::Fixed).map(|gap| gap.kind);
 
-            assert_eq!(
-                older,
-                SERVICE_OFFERED.then_some(GapKind::OlderProtocol),
-                "{place:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_daemon_in_the_app_is_never_older() {
-        assert_eq!(protocol_gap(DaemonPlace::InApp, &older_daemon()), None);
-    }
-
-    #[test]
-    fn a_newer_daemon_counts_wherever_it_runs() {
-        for place in [
-            DaemonPlace::Ssh,
-            DaemonPlace::Socket,
-            DaemonPlace::Service,
-            DaemonPlace::InApp,
-        ] {
-            assert_eq!(
-                protocol_gap(place, &newer_daemon()).map(|gap| gap.kind),
-                Some(GapKind::NewerProtocol),
-                "{place:?}"
-            );
-        }
+        assert_eq!(kind(&older_daemon()), None);
+        assert_eq!(kind(&newer_daemon()), Some(GapKind::NewerProtocol));
     }
 
     #[test]
@@ -399,16 +368,16 @@ mod tests {
             source: io::Error::from(io::ErrorKind::NotFound),
         });
 
-        assert_eq!(protocol_gap(DaemonPlace::Ssh, &same), None);
+        assert_eq!(protocol_gap(&same, OlderDaemon::Updatable), None);
         assert_eq!(
             protocol_gap(
-                DaemonPlace::Ssh,
-                &refused("the first message must be a hello")
+                &refused("the first message must be a hello"),
+                OlderDaemon::Updatable
             ),
             None
         );
-        assert_eq!(protocol_gap(DaemonPlace::Ssh, &other_error), None);
-        assert_eq!(protocol_gap(DaemonPlace::Socket, &socket_error), None);
+        assert_eq!(protocol_gap(&other_error, OlderDaemon::Updatable), None);
+        assert_eq!(protocol_gap(&socket_error, OlderDaemon::Updatable), None);
     }
 
     #[test]
@@ -518,9 +487,9 @@ mod tests {
         known.daemon_version = Some(release("0.3.0"));
         known.connection = ConnectionState::Disconnected {
             error: "refused".to_owned(),
-            retry_at: Instant::now(),
+            retry_at: Some(Instant::now()),
         };
-        known.version_gap = protocol_gap(DaemonPlace::Ssh, &older_daemon());
+        known.version_gap = protocol_gap(&older_daemon(), OlderDaemon::Updatable);
         known.update_plan = Some(server_plan());
         state.machines.insert(server, known);
 

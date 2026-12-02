@@ -1,14 +1,13 @@
 //! The "No daemon answers" screen, in place of the window's panes.
 
 use cockpit_app::machine::MachineId;
-use cockpit_app::state::no_daemon::{self, Absence, DaemonChoice, NoDaemon};
-use cockpit_app::state::{ConnectionState, settings};
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
-use crate::local;
+use crate::no_daemon::{self, Absence, DaemonChoice, NoDaemon};
 use crate::ui::daemon_update::DaemonUpdateScreens;
 use crate::ui::presence::use_presence;
+use crate::{local, local_start};
 
 /// What the screen says when nothing runs on this machine, where the background service runs.
 const NOTHING_RUNS_LEAD: &str =
@@ -45,18 +44,11 @@ pub fn NoDaemonCard() -> Element {
         };
     }
     let (screen, every_time, service_offered) = {
-        let state = cockpit.state.read();
-        let screen = match &local::this(&state).connection {
-            ConnectionState::NoDaemon(screen) => screen.clone(),
-            ConnectionState::Connecting { .. }
-            | ConnectionState::Connected
-            | ConnectionState::Disconnected { .. } => return rsx! {},
+        let local = &cockpit.desktop.read().local;
+        let Some(screen) = local.screen.clone() else {
+            return rsx! {};
         };
-        (
-            screen,
-            no_daemon::every_time(&state),
-            state.machines.service_offered,
-        )
+        (screen, no_daemon::every_time(local), local.service_offered)
     };
     let nothing_runs_lead = if service_offered {
         NOTHING_RUNS_LEAD
@@ -179,14 +171,16 @@ pub fn NoDaemonCard() -> Element {
 #[component]
 pub(super) fn EveryTimeTick(every_time: bool, waiting: bool) -> Element {
     let cockpit: Cockpit = use_context();
-    let change_later = use_presence(settings::change_later(&cockpit.state.read()));
+    let change_later = use_presence(local_start::change_later(&cockpit.desktop.read().local));
     rsx! {
         label { class: if waiting { "no-daemon-every-time disabled" } else { "no-daemon-every-time" },
             input {
                 r#type: "checkbox",
                 checked: every_time,
                 disabled: waiting,
-                onchange: move |_| cockpit.update(no_daemon::toggle_every_time),
+                onchange: move |_| {
+                    cockpit.change_desktop(|desktop| no_daemon::toggle_every_time(&mut desktop.local));
+                },
             }
             span { "Use this every time" }
         }

@@ -15,7 +15,10 @@ mod file_manager;
 mod fonts;
 mod in_app_host;
 mod local;
+mod local_start;
 mod logging;
+mod machine_line;
+mod no_daemon;
 mod notifications;
 mod page_files;
 mod pdf_files;
@@ -112,7 +115,6 @@ fn main() -> anyhow::Result<ExitCode> {
     } else {
         local::new_state(label)
     };
-    state.machines.configured = config.daemon;
     if !demo {
         state.machines.sources = config
             .machine_sources
@@ -120,26 +122,27 @@ fn main() -> anyhow::Result<ExitCode> {
             .map(SourceState::new)
             .collect();
     }
-    if let Some(screen) = demo::update_screen(&arguments) {
-        demo::show_update_screen(&mut state, screen);
-    }
-    if let Some(scene) = demo::showcase_scene(&arguments) {
-        demo::showcase(&mut state, scene);
-    }
-    if let Some(scene) = demo::machines_scene(&arguments) {
-        demo::show_machines(&mut state, scene);
-    }
     let mut desktop = if demo {
         demo::desktop()
     } else {
         DesktopState::default()
     };
+    desktop.local.configured = config.daemon;
+    if let Some(screen) = demo::update_screen(&arguments) {
+        demo::show_update_screen(&mut state, &mut desktop, screen);
+    }
+    if let Some(scene) = demo::showcase_scene(&arguments) {
+        demo::showcase(&mut state, scene);
+    }
+    if let Some(scene) = demo::machines_scene(&arguments) {
+        demo::show_machines(&mut state, &mut desktop, scene);
+    }
     if let Some(screen) = demo::app_update_screen(&arguments) {
         demo::show_app_update(&mut desktop, screen);
     }
     let demo_local = demo::local_scene(&arguments);
     if let Some(scene) = demo_local {
-        demo::show_local(&mut state, scene);
+        demo::show_local(&mut desktop.local, scene);
     }
     let machines: Vec<(MachineId, MachineConfig)> =
         (1..).map(MachineId::new).zip(config.machines).collect();

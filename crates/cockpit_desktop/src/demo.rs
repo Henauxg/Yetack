@@ -19,7 +19,6 @@ use cockpit_app::state::daemon_update::{
 };
 use cockpit_app::state::file_tree::{self, TreeFilter};
 use cockpit_app::state::machines::NewServer;
-use cockpit_app::state::no_daemon::{self, Absence};
 use cockpit_app::state::projects::{self, ProjectKey};
 use cockpit_app::state::reload::Reload;
 use cockpit_app::state::server_setup::{
@@ -63,6 +62,8 @@ use strum::{EnumString, IntoStaticStr, VariantArray};
 
 use crate::app_update::{self, APP_VERSION, AppStep, InstallKind, Release, ReleaseAsset};
 use crate::desktop_state::DesktopState;
+use crate::local::LocalDaemon;
+use crate::no_daemon::{self, Absence};
 use crate::self_update::CheckFileError;
 use crate::{command_line, local, ui};
 
@@ -861,24 +862,30 @@ pub fn update_screen(arguments: &[String]) -> Option<UpdateScreen> {
 }
 
 /// The update of a daemon, in the state of one of the screens: the rest of the demo stays.
-pub fn show_update_screen(state: &mut AppState, screen: UpdateScreen) {
+pub fn show_update_screen(state: &mut AppState, desktop: &mut DesktopState, screen: UpdateScreen) {
     match screen {
-        UpdateScreen::Older => this_computer_refused(state, older_gap(), Some(update_plan())),
-        UpdateScreen::NoCommit => this_computer_refused(state, older_gap(), None),
-        UpdateScreen::Newer => this_computer_refused(state, newer_gap(), None),
+        UpdateScreen::Older => {
+            this_computer_refused(state, desktop, older_gap(), Some(update_plan()))
+        }
+        UpdateScreen::NoCommit => this_computer_refused(state, desktop, older_gap(), None),
+        UpdateScreen::Newer => this_computer_refused(state, desktop, newer_gap(), None),
         UpdateScreen::Running => {
-            this_computer_refused(state, older_gap(), Some(update_plan()));
+            this_computer_refused(state, desktop, older_gap(), Some(update_plan()));
             start_demo_update(state, MachineId::THIS);
         }
-        UpdateScreen::Refused => failed_update(state, UpdateFailure::Refused, Some(3)),
-        UpdateScreen::Failed => failed_update(state, UpdateFailure::Failed, Some(1)),
-        UpdateScreen::Cancelled => failed_update(state, UpdateFailure::Cancelled, Some(1)),
-        UpdateScreen::InstallFailed => failed_update(state, UpdateFailure::InstallFailed, Some(4)),
-        UpdateScreen::RolledBack => failed_update(state, UpdateFailure::RolledBack, Some(5)),
-        UpdateScreen::AlreadyRunning => {
-            failed_update(state, UpdateFailure::AlreadyRunning, Some(6))
+        UpdateScreen::Refused => failed_update(state, desktop, UpdateFailure::Refused, Some(3)),
+        UpdateScreen::Failed => failed_update(state, desktop, UpdateFailure::Failed, Some(1)),
+        UpdateScreen::Cancelled => failed_update(state, desktop, UpdateFailure::Cancelled, Some(1)),
+        UpdateScreen::InstallFailed => {
+            failed_update(state, desktop, UpdateFailure::InstallFailed, Some(4))
         }
-        UpdateScreen::Lost => failed_update(state, UpdateFailure::Unknown, Some(255)),
+        UpdateScreen::RolledBack => {
+            failed_update(state, desktop, UpdateFailure::RolledBack, Some(5))
+        }
+        UpdateScreen::AlreadyRunning => {
+            failed_update(state, desktop, UpdateFailure::AlreadyRunning, Some(6))
+        }
+        UpdateScreen::Lost => failed_update(state, desktop, UpdateFailure::Unknown, Some(255)),
         UpdateScreen::Sidebar => {
             server_refused(state);
         }
@@ -1009,7 +1016,7 @@ pub fn show_update_screen(state: &mut AppState, screen: UpdateScreen) {
             failed_restart(state, RestartFailure::HoldsJobs(holders));
         }
         UpdateScreen::LocalConfirmUnseen => {
-            local_service_refused(state);
+            local_service_refused(state, desktop);
             daemon_update::start(state, MachineId::THIS);
         }
     }
@@ -1063,10 +1070,16 @@ fn newer_gap() -> VersionGap {
 }
 
 /// This computer's daemon, over SSH, refuses the app: the window shows the update screens alone.
-fn this_computer_refused(state: &mut AppState, gap: VersionGap, plan: Option<UpdatePlan>) {
+fn this_computer_refused(
+    state: &mut AppState,
+    desktop: &mut DesktopState,
+    gap: VersionGap,
+    plan: Option<UpdatePlan>,
+) {
     let label = DaemonLabel::ssh(UPDATE_MACHINE.to_owned());
     no_daemon::show(
         state,
+        &mut desktop.local,
         &label,
         format!("the daemon refused the connection: {}", gap.details),
         Absence::Failed,
@@ -1085,7 +1098,7 @@ fn server_refused(state: &mut AppState) -> MachineId {
     let mut server = MachineState::new(DaemonLabel::ssh(UPDATE_MACHINE.to_owned()));
     server.connection = ConnectionState::Disconnected {
         error: format!("the daemon refused the connection: {REFUSED_FOR_OLDER}"),
-        retry_at: Instant::now() + Duration::from_secs(10),
+        retry_at: Some(Instant::now() + Duration::from_secs(10)),
     };
     server.version_gap = Some(older_gap());
     server.update_plan = Some(sending_plan());
@@ -1172,10 +1185,11 @@ fn local_service_of_another_build(state: &mut AppState) {
 }
 
 /// This computer's background service runs a daemon of an older protocol, which refuses the app.
-fn local_service_refused(state: &mut AppState) {
+fn local_service_refused(state: &mut AppState, desktop: &mut DesktopState) {
     let label = DaemonLabel::service();
     no_daemon::show(
         state,
+        &mut desktop.local,
         &label,
         format!("the daemon refused the connection: {REFUSED_FOR_OLDER}"),
         Absence::Failed,
@@ -1218,8 +1232,13 @@ fn start_demo_update(state: &mut AppState, machine: MachineId) {
 }
 
 /// The update ended on `code`, with what the script said on such a failure.
-fn failed_update(state: &mut AppState, failure: UpdateFailure, code: Option<i32>) {
-    this_computer_refused(state, older_gap(), Some(update_plan()));
+fn failed_update(
+    state: &mut AppState,
+    desktop: &mut DesktopState,
+    failure: UpdateFailure,
+    code: Option<i32>,
+) {
+    this_computer_refused(state, desktop, older_gap(), Some(update_plan()));
     let machine = MachineId::THIS;
     if daemon_update::start(state, machine).is_none() {
         return;
@@ -1362,7 +1381,7 @@ pub async fn play_setup(mut state: Signal<AppState>, run: SetupRun) {
 }
 
 /// Ends the demo's update as its first connection does: the new daemon runs the app's build.
-pub fn finish_update(state: &mut AppState, machine: MachineId) {
+pub fn finish_update(state: &mut AppState, desktop: &mut DesktopState, machine: MachineId) {
     let app = state.app_build.clone();
     if let Some(known) = state.machines.get_mut(machine) {
         known.connection = ConnectionState::Connected;
@@ -1370,6 +1389,10 @@ pub fn finish_update(state: &mut AppState, machine: MachineId) {
         known.daemon_commit = app.commit;
     }
     daemon_update::connected(state, machine);
+    if machine == MachineId::THIS {
+        desktop.local.screen = None;
+        local::connected(desktop);
+    }
 }
 
 /// With the demo, puts its machines in one of the states the sidebar and the Machines dialog
@@ -1427,10 +1450,10 @@ pub fn machines_scene(arguments: &[String]) -> Option<MachinesScene> {
         .ok()
 }
 
-pub fn show_machines(state: &mut AppState, scene: MachinesScene) {
+pub fn show_machines(state: &mut AppState, desktop: &mut DesktopState, scene: MachinesScene) {
     let not_answering = |error: &str| ConnectionState::Disconnected {
         error: error.to_owned(),
-        retry_at: Instant::now() + DEMO_RETRY,
+        retry_at: Some(Instant::now() + DEMO_RETRY),
     };
     match scene {
         MachinesScene::Alone => {
@@ -1512,6 +1535,7 @@ pub fn show_machines(state: &mut AppState, scene: MachinesScene) {
             let label = local::this(state).daemon.clone();
             no_daemon::show(
                 state,
+                &mut desktop.local,
                 &label,
                 "no daemon listens on its socket".to_owned(),
                 Absence::NothingRuns,
@@ -1619,9 +1643,9 @@ pub fn local_scene(arguments: &[String]) -> Option<LocalScene> {
 
 /// Local as on Unix, where the background service runs, its config asking at each start or
 /// naming no daemon yet.
-pub fn show_local(state: &mut AppState, scene: LocalScene) {
-    state.machines.service_offered = true;
-    state.machines.configured = match scene {
+pub fn show_local(local: &mut LocalDaemon, scene: LocalScene) {
+    local.service_offered = true;
+    local.configured = match scene {
         LocalScene::Unix | LocalScene::ReadOnly => Some(DaemonConfig::default()),
         LocalScene::FirstStart => None,
     };
@@ -2128,7 +2152,7 @@ fn show_update(state: &mut AppState) {
         // An older daemon refuses the app, which then sees none of its agents at work.
         server.connection = ConnectionState::Disconnected {
             error: format!("the daemon refused the connection: {REFUSED_FOR_OLDER}"),
-            retry_at: Instant::now() + Duration::from_secs(10),
+            retry_at: Some(Instant::now() + Duration::from_secs(10)),
         };
         server.version_gap = Some(older_gap());
         server.update_plan = Some(sending_plan());
@@ -5769,7 +5793,7 @@ mod tests {
     fn the_scheduled_job_screens_show_what_they_name() {
         let shown = |screen| {
             let mut state = state(label());
-            show_update_screen(&mut state, screen);
+            show_update_screen(&mut state, &mut desktop(), screen);
             state
         };
 
@@ -6616,9 +6640,10 @@ pub struct ParseError {
     fn only_the_first_start_ticks_the_questions_box() {
         let ticked = |scene| {
             let mut state = state(DaemonLabel::socket());
-            show_machines(&mut state, MachinesScene::LocalNoDaemon);
-            show_local(&mut state, scene);
-            no_daemon::every_time(&state)
+            let mut desktop = desktop();
+            show_machines(&mut state, &mut desktop, MachinesScene::LocalNoDaemon);
+            show_local(&mut desktop.local, scene);
+            no_daemon::every_time(&desktop.local)
         };
 
         assert!(ticked(LocalScene::FirstStart));
@@ -6630,7 +6655,7 @@ pub struct ParseError {
     fn the_trouble_scene_adds_a_server_that_does_not_answer_and_an_older_one() {
         let mut state = state(DaemonLabel::in_app());
 
-        show_machines(&mut state, MachinesScene::Trouble);
+        show_machines(&mut state, &mut desktop(), MachinesScene::Trouble);
 
         let lines: Vec<&str> = [DOWN_SERVER, OLDER_SERVER]
             .into_iter()
@@ -6646,7 +6671,7 @@ pub struct ParseError {
         let mut state = state(DaemonLabel::in_app());
         state.app_build.commit = Some(BuildCommit::new(UPDATE_COMMIT.to_owned()));
 
-        show_machines(&mut state, MachinesScene::OtherBuild);
+        show_machines(&mut state, &mut desktop(), MachinesScene::OtherBuild);
 
         let line = state
             .machines
