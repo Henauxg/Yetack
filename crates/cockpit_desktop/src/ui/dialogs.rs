@@ -49,6 +49,7 @@ use crate::ui::palette::NewAgentPalette;
 use crate::ui::presence::{Presence, Shown, use_presence};
 use crate::ui::relocate_dialog::RelocateDialog;
 use crate::ui::settings::SettingsDialog;
+use crate::ui::stop_session::{StopIdleDialog, StopSessionDialog};
 use crate::ui::voice::{FieldMic, FieldWordsRow, stop_dictation_first};
 use crate::ui::zoom::ZoomImage;
 use crate::ui::{dialog_height, projects_tab};
@@ -197,6 +198,12 @@ fn shared_dialog(dialog: Dialog) -> Element {
         },
         Dialog::StopAgent(agent) => rsx! {
             StopAgentDialog { agent }
+        },
+        Dialog::StopSession(agent) => rsx! {
+            StopSessionDialog { agent }
+        },
+        Dialog::StopIdle(view) => rsx! {
+            StopIdleDialog { view }
         },
         Dialog::AgentMap(view) => rsx! {
             AgentMapDialog { view }

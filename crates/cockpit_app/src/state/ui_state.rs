@@ -24,6 +24,7 @@ use super::mcp_reconnect::Reconnects;
 use super::mcp_sign_in::SignIns;
 use super::projects::{ProjectKey, RuleKind};
 use super::relocate::{FormId, SizeFor};
+use super::stop_session::StopIdleView;
 use super::terminal_menu::MenuSpot;
 use super::terminals::{DockedTerminal, Screen};
 use super::transcript::{KEPT_ITEMS_AWAY, KEPT_ITEMS_SCROLLED_UP};
@@ -181,6 +182,10 @@ pub enum Dialog {
     CloseAgent(AgentId),
     /// Asks before Esc stops an agent that works or waits for you.
     StopAgent(AgentId),
+    /// Asks before a stop of the session of an agent that works or waits for you.
+    StopSession(AgentId),
+    /// The idle sessions to stop together, from the load card.
+    StopIdle(StopIdleView),
     /// The agent and every subagent it started (Ctrl+M).
     AgentMap(MapView),
     /// Every Claude account, from the sidebar's foot.
@@ -411,7 +416,9 @@ impl Dialog {
     /// or whose image it shows.
     pub fn agent(&self) -> Option<AgentId> {
         match self {
-            Self::CloseAgent(agent) | Self::StopAgent(agent) => Some(*agent),
+            Self::CloseAgent(agent) | Self::StopAgent(agent) | Self::StopSession(agent) => {
+                Some(*agent)
+            }
             Self::AgentMap(view) => Some(view.agent),
             Self::ImageView(view) => Some(view.agent),
             Self::Relocate(form) => Some(form.agent),
@@ -426,6 +433,7 @@ impl Dialog {
             | Self::NoDaemon
             | Self::DaemonUpdate(_)
             | Self::ConfirmUpdate(_)
+            | Self::StopIdle(_)
             | Self::Settings(_) => None,
         }
     }
@@ -903,6 +911,9 @@ pub struct UiState {
     pub finished_tasks_unfolded: BTreeSet<AgentId>,
     /// Whether the load card lists the idle agents under their line.
     pub idle_agents_unfolded: bool,
+    /// Whether the user folded the selected agent's line in the load card, which unfolds it
+    /// otherwise.
+    pub load_agent_folded: bool,
     pub popover: Option<Popover>,
     pub dialog: Option<Dialog>,
     /// The file views: one for each agent's dock that shows files.
@@ -986,6 +997,7 @@ impl Default for UiState {
             chat_room: ChatRoom::ForCards,
             finished_tasks_unfolded: BTreeSet::new(),
             idle_agents_unfolded: false,
+            load_agent_folded: false,
             popover: None,
             dialog: None,
             file_views: BTreeMap::new(),

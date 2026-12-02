@@ -2620,7 +2620,7 @@ html.reordering * {
 .load-card {
   right: 0;
   top: calc(100% + 6px);
-  width: 440px;
+  width: 520px;
   /* A short window scrolls the card, whose stop buttons stay in reach. */
   max-height: calc(100vh - 80px);
   overflow-y: auto;
@@ -2659,11 +2659,11 @@ html.reordering * {
   gap: 1px;
 }
 
-/* An agent's line, the folded idle agents, and everything else: its name, its share of the
-   server's cores, then its cores and its memory. */
+/* An agent's line, the folded idle agents, and everything else: its name, its turn, its share of
+   the server's cores, then its cores and its memory. */
 .load-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 96px 72px 60px;
+  grid-template-columns: minmax(0, 1fr) 78px 64px 72px 60px;
   align-items: center;
   gap: 10px;
   width: calc(100% + 12px);
@@ -2698,24 +2698,29 @@ html.reordering * {
   color: var(--teal);
 }
 
-/* The idle line and its list sit in the card's list as its other rows do. */
+/* An agent's line and its detail, and the idle line and its list, sit in the card's list as its
+   other rows do. */
+.load-agent-group,
 .load-idle-group {
   display: contents;
 }
 
-/* The idle agents' line opens their list: its chevron turns down while the list shows. */
+/* A chevron opens the line: the idle agents' list, or the selected agent's detail. It turns down
+   while open. */
+.load-agent-title,
 .load-idle-title {
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
 
-.load-idle-chevron {
+.load-chevron {
   display: inline-flex;
   transition: transform var(--motion-out) var(--ease-in);
 }
 
-.load-idle.open .load-idle-chevron {
+.load-agent.open .load-chevron,
+.load-idle.open .load-chevron {
   transform: rotate(90deg);
   transition: transform var(--motion-in) var(--ease-out);
 }
@@ -2774,6 +2779,104 @@ html.reordering * {
 .load-command-line {
   font-size: 11.5px;
   color: var(--text);
+}
+
+.load-agent-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* An agent's turn. An idle agent whose claude keeps using CPU shows in amber, outlined; an agent
+   that waits for you is filled with amber, as in the sidebar. */
+.load-pill {
+  justify-self: start;
+  padding: 1px 7px;
+  border-radius: 9px;
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.load-pill.working {
+  border-color: rgba(45, 212, 191, 0.45);
+  color: var(--teal);
+}
+
+.load-pill.needs-you {
+  border-color: transparent;
+  background: rgba(245, 165, 36, 0.14);
+  color: var(--amber);
+}
+
+.load-pill.busy-idle {
+  border-color: rgba(245, 165, 36, 0.5);
+  color: var(--amber);
+}
+
+.load-figure.busy-idle {
+  color: var(--amber);
+}
+
+/* The selected agent's detail, under its line: its claude, its commands, and the stop of its
+   session. */
+.load-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 6px 8px 22px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-divider);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.load-claude .load-command-line {
+  font-weight: 600;
+}
+
+.load-claude-facts {
+  margin-bottom: 4px;
+  color: var(--dim);
+  font-size: 11.5px;
+}
+
+.load-busy-idle {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.load-detail-title {
+  margin-top: 4px;
+  color: var(--dim);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.load-detail-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-divider);
+}
+
+.load-detail-actions .button,
+.load-foot .button {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* The card's foot: what the idle sessions use, and the button that stops them. */
+.load-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 /* Each part's share of the window, from its token count in an inline flex-grow. A gap of the
@@ -11018,12 +11121,145 @@ html.splitting * {
 }
 
 .dialog.close-agent,
-.dialog.stop-agent {
+.dialog.stop-agent,
+.dialog.stop-session {
   width: 440px;
 }
 
+/* The idle sessions to stop: a list that scrolls past about ten lines, its sum, and its buttons. */
+.dialog.stop-idle {
+  width: 540px;
+}
+
+.stop-idle-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  margin: 0 16px;
+  padding: 4px;
+  border: 1px solid var(--line-divider);
+  border-radius: 10px;
+}
+
+.stop-idle-empty {
+  padding: 6px 8px;
+}
+
+.stop-idle-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 78px 72px 62px;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    background var(--motion-hover) var(--ease),
+    color var(--motion-hover) var(--ease);
+}
+
+.stop-idle-row:hover {
+  background: var(--hover);
+}
+
+.stop-idle-row:active {
+  background: var(--pressed);
+}
+
+.stop-idle-row input {
+  margin: 0;
+  accent-color: var(--teal);
+}
+
+.stop-idle-row .load-figure {
+  color: var(--muted);
+}
+
+.stop-idle-row.unticked {
+  color: var(--muted);
+}
+
+.stop-idle-row.unticked .load-figure {
+  color: var(--dim);
+}
+
+.stop-idle-title {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.stop-idle-group {
+  cursor: default;
+}
+
+.stop-idle-group:hover {
+  background: transparent;
+}
+
+/* The quiet group's name opens its list, as the card's idle line does. */
+.stop-idle-unfold {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  text-align: left;
+  transition:
+    background var(--motion-hover) var(--ease),
+    color var(--motion-hover) var(--ease);
+}
+
+.stop-idle-unfold:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.stop-idle-unfold:active {
+  background: var(--pressed);
+}
+
+.stop-idle-unfold.open .load-chevron {
+  transform: rotate(90deg);
+  transition: transform var(--motion-in) var(--ease-out);
+}
+
+.stop-idle-quiet {
+  display: flex;
+  flex-direction: column;
+  padding-left: 28px;
+}
+
+/* The fold's clip stays inside the list: reaching past its sides would make the list scroll
+   sideways. */
+.stop-idle-list .load-idle-clip {
+  margin: 0;
+}
+
+.stop-idle-sum {
+  display: flex;
+  justify-content: space-between;
+  margin: 10px 20px 14px;
+  color: var(--text-soft);
+  font-size: 12.5px;
+}
+
+.stop-idle-sum b {
+  color: var(--text);
+  font-weight: 600;
+}
+
 /* The dialog takes the focus so that Enter stops: the key hint in its head says so, not a ring. */
-.dialog.stop-agent:focus {
+.dialog.stop-agent:focus,
+.dialog.stop-idle:focus {
   outline: none;
 }
 
@@ -11536,7 +11772,9 @@ html.splitting * {
 }
 
 .dialog.close-agent .dialog-actions,
-.dialog.stop-agent .dialog-actions {
+.dialog.stop-agent .dialog-actions,
+.dialog.stop-session .dialog-actions,
+.dialog.stop-idle .dialog-actions {
   padding: 0 16px 16px;
 }
 

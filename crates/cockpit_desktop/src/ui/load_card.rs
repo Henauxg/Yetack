@@ -1,11 +1,14 @@
 //! The header's Load chip, and its card: the server's CPU, memory and load average, each agent's
-//! share, what the other processes use, and the selected agent's heaviest commands. Both read the
-//! load's own signal, so a new sample renders them and nothing else.
+//! share and turn, what the other processes use, and the idle sessions to stop. The selected
+//! agent's line unfolds on its `claude` and its heaviest commands. Both read the load's own
+//! signal, so a new sample renders them and nothing else.
+
+use std::time::SystemTime;
 
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
-use cockpit_app::state::machine_load::{self, AgentLine, IdleAgent, LoadLevel, LoadView};
-use cockpit_app::state::{AppState, Popover};
+use cockpit_app::state::machine_load::{self, AgentLine, IdleAgent, LoadLevel, LoadView, TurnPill};
+use cockpit_app::state::{AppState, Popover, stop_session};
 use cockpit_protocol::{AgentId, AgentLoad, MachineLoad};
 use dioxus::prelude::*;
 
@@ -62,7 +65,7 @@ pub fn LoadCard(machine: MachineId) -> Element {
     let shown = cockpit.load.read();
     let state = cockpit.state.read();
     let body = match shown.of(machine) {
-        LoadView::Known(load) => known_load(cockpit, load, &state),
+        LoadView::Known(load) => known_load(cockpit, machine, load, &state),
         LoadView::Waiting => rsx! {
             div { class: "card-section",
                 span { class: "section-title loading-note",
@@ -90,7 +93,12 @@ pub fn LoadCard(machine: MachineId) -> Element {
     }
 }
 
-fn known_load(cockpit: Cockpit, load: &MachineLoad, state: &AppState) -> Element {
+fn known_load(
+    cockpit: Cockpit,
+    machine: MachineId,
+    load: &MachineLoad,
+    state: &AppState,
+) -> Element {
     let server = &load.server;
     let cores = f64::from(server.cores);
     let cpu_percent = machine_load::cpu_percent(server);
@@ -106,17 +114,14 @@ fn known_load(cockpit: Cockpit, load: &MachineLoad, state: &AppState) -> Element
         );
         (percent, text)
     });
-    let lines = machine_load::agent_lines(load, state);
+    let now = SystemTime::now();
+    let lines = machine_load::agent_lines(load, state, now);
     let unfolded = state.ui.idle_agents_unfolded;
     let others_percent = machine_load::share_of_server(load.others.cpu, server);
     let others_class = LoadLevel::from_percent(others_percent).class();
     let others_cores = format::cores(load.others.cpu);
     let others_memory = format::memory(load.others.memory_bytes);
-    let selected = state.ui.selected.and_then(|agent| {
-        let measured = load.agents.iter().find(|found| found.agent == agent)?;
-        let title = state.agents.get(&agent)?.summary.title.clone();
-        Some((measured.clone(), title))
-    });
+    let idle = machine_load::idle_summary(load, state, now);
     rsx! {
         div { class: "card-section",
             span { class: "section-title", "Server" }
@@ -134,7 +139,7 @@ fn known_load(cockpit: Cockpit, load: &MachineLoad, state: &AppState) -> Element
             }
             div { class: "load-agents",
                 for line in lines {
-                    {agent_line(cockpit, line, unfolded)}
+                    {agent_line(cockpit, line, unfolded, load, state)}
                 }
             }
         }
@@ -143,20 +148,48 @@ fn known_load(cockpit: Cockpit, load: &MachineLoad, state: &AppState) -> Element
             span { class: "section-title", "Other processes on the server" }
             div { class: "load-row",
                 span { class: "load-row-title muted", title: "Other users, services, and your processes outside this daemon", "Everything else" }
+                span {}
                 div { class: "bar small", div { class: "bar-fill {others_class}", style: "width: {others_percent}%" } }
                 span { class: "load-figure", "{others_cores} cores" }
                 span { class: "load-figure", "{others_memory}" }
             }
         }
-        if let Some((measured, title)) = selected {
+        if let Some(idle) = idle {
             div { class: "card-divider" }
-            Commands { measured, title }
+            div { class: "load-foot",
+                span { class: "muted small",
+                    {format::count(idle.count, "idle session", "idle sessions")}
+                    ": {format::cores(idle.cpu)} cores, {format::memory(idle.memory_bytes)}"
+                }
+                button {
+                    class: "button small warning-outline",
+                    title: "Pick the idle sessions to stop",
+                    onclick: move |_| open_stop_idle(cockpit, machine),
+                    span { class: "stop-square", aria_hidden: true }
+                    "Stop the idle sessions…"
+                }
+            }
         }
     }
 }
 
-/// An agent's line, or the line of the idle agents, which `unfolded` lists under it.
-fn agent_line(cockpit: Cockpit, line: AgentLine, unfolded: bool) -> Element {
+fn open_stop_idle(cockpit: Cockpit, machine: MachineId) {
+    let shown = cockpit.load.read();
+    let LoadView::Known(load) = shown.of(machine) else {
+        return;
+    };
+    cockpit.update(|state| stop_session::open_stop_idle(state, machine, load, SystemTime::now()));
+}
+
+/// An agent's line, unfolded on its `claude` while selected, or the line of the idle agents,
+/// which `unfolded` lists under it.
+fn agent_line(
+    cockpit: Cockpit,
+    line: AgentLine,
+    unfolded: bool,
+    load: &MachineLoad,
+    state: &AppState,
+) -> Element {
     match line {
         AgentLine::Agent {
             agent,
@@ -166,6 +199,8 @@ fn agent_line(cockpit: Cockpit, line: AgentLine, unfolded: bool) -> Element {
             bar_percent,
             heavy,
             selected,
+            unfolded,
+            pill,
         } => {
             let fill = if heavy {
                 LoadLevel::Busy.class()
@@ -174,17 +209,46 @@ fn agent_line(cockpit: Cockpit, line: AgentLine, unfolded: bool) -> Element {
             };
             let cores = format::cores(cpu);
             let memory = format::memory(memory_bytes);
+            let detail = unfolded
+                .then(|| detail_of(load, state, agent, pill))
+                .flatten();
+            let open = detail.is_some();
+            let class = match (selected, open) {
+                (true, true) => "load-row load-agent selected open",
+                (true, false) => "load-row load-agent selected",
+                (false, _) => "load-row load-agent",
+            };
+            let action = match (selected, open) {
+                (true, true) => "Fold",
+                (true, false) => "Unfold",
+                (false, _) => "Open",
+            };
             rsx! {
-                button {
-                    key: "{agent.get()}",
-                    class: if selected { "load-row load-agent selected" } else { "load-row load-agent" },
-                    aria_current: selected,
-                    title: "Open {title}",
-                    onclick: move |_| select(cockpit, agent),
-                    span { class: "load-row-title", "{title}" }
-                    div { class: "bar small", div { class: "bar-fill {fill}", style: "width: {bar_percent}%" } }
-                    span { class: "load-figure", "{cores} cores" }
-                    span { class: "load-figure", "{memory}" }
+                div { key: "{agent.get()}", class: "load-agent-group",
+                    button {
+                        class,
+                        aria_current: selected,
+                        aria_expanded: selected.then_some(open),
+                        title: "{action} {title}",
+                        onclick: move |_| select(cockpit, agent),
+                        span { class: "load-row-title load-agent-title",
+                            span { class: "load-chevron", Icon { kind: IconKind::ChevronRight, size: 12 } }
+                            span { class: "load-agent-name", "{title}" }
+                        }
+                        if let Some(pill) = pill {
+                            span {
+                                class: pill.class(),
+                                title: pill.is_busy_idle().then_some("Idle, yet its claude keeps using CPU"),
+                                {pill.text()}
+                            }
+                        } else {
+                            span {}
+                        }
+                        div { class: "bar small", div { class: "bar-fill {fill}", style: "width: {bar_percent}%" } }
+                        span { class: "load-figure", "{cores} cores" }
+                        span { class: "load-figure", "{memory}" }
+                    }
+                    AgentDetail { detail }
                 }
             }
         }
@@ -207,9 +271,10 @@ fn agent_line(cockpit: Cockpit, line: AgentLine, unfolded: bool) -> Element {
                             state.ui.idle_agents_unfolded = !state.ui.idle_agents_unfolded;
                         }),
                         span { class: "load-row-title muted load-idle-title",
-                            span { class: "load-idle-chevron", Icon { kind: IconKind::ChevronRight, size: 12 } }
+                            span { class: "load-chevron", Icon { kind: IconKind::ChevronRight, size: 12 } }
                             "{count} idle agents"
                         }
+                        span {}
                         div { class: "bar small" }
                         span { class: "load-figure", "0.0 cores" }
                         span { class: "load-figure", "{memory}" }
@@ -246,6 +311,7 @@ fn IdleAgents(agents: Option<Vec<IdleAgent>>) -> Element {
                             title: "Open {idle.title}",
                             onclick: move |_| select(cockpit, idle.agent),
                             span { class: "load-row-title", "{idle.title}" }
+                            span {}
                             div { class: "bar small" }
                             span { class: "load-figure", "0.0 cores" }
                             span { class: "load-figure", "{format::memory(idle.memory_bytes)}" }
@@ -261,28 +327,103 @@ fn select(cockpit: Cockpit, agent: AgentId) {
     cockpit.update(|state| machine_load::select_from_card(state, agent));
 }
 
-/// The selected agent's heaviest commands, each with a stop button.
+/// What the unfolded line of an agent shows.
+#[derive(Debug, Clone, PartialEq)]
+struct Detail {
+    measured: AgentLoad,
+    facts: Vec<String>,
+    busy_idle: bool,
+    /// Its `claude` ended since the sample: the agent waits for Resume.
+    ended: bool,
+}
+
+fn detail_of(
+    load: &MachineLoad,
+    state: &AppState,
+    agent: AgentId,
+    pill: Option<TurnPill>,
+) -> Option<Detail> {
+    let measured = load.agents.iter().find(|found| found.agent == agent)?;
+    let summary = &state.agents.get(&agent)?.summary;
+    Some(Detail {
+        measured: measured.clone(),
+        facts: machine_load::claude_facts(measured.claude, summary.claude_code_version.as_ref()),
+        busy_idle: pill.is_some_and(TurnPill::is_busy_idle),
+        ended: !stop_session::can_stop(summary),
+    })
+}
+
+/// The selected agent's `claude`, its heaviest commands each with a stop button, and the stop of
+/// its session. It folds open and shut under the agent's line.
 #[component]
-fn Commands(measured: AgentLoad, title: String) -> Element {
+fn AgentDetail(detail: Option<Detail>) -> Element {
     let cockpit: Cockpit = use_context();
+    let Some(shown) = use_presence(detail) else {
+        return rsx! {};
+    };
+    let Detail {
+        measured,
+        facts,
+        busy_idle,
+        ended,
+    } = shown.value;
     let agent = measured.agent;
+    let facts = facts.join(" · ");
     rsx! {
-        div { class: "card-section",
-            span { class: "section-title load-commands-title", "{title}: heaviest commands" }
-            if measured.heaviest.is_empty() {
-                span { class: "muted small", "It runs no command." }
-            }
-            for command in measured.heaviest {
-                div { key: "{command.pid.get()}", class: "load-command",
-                    span { class: "load-command-line mono", title: "{command.command}", "{command.command}" }
-                    span { class: "load-figure", "{format::cores(command.cpu)} cores" }
-                    span { class: "load-figure", "{format::memory(command.memory_bytes)}" }
-                    button {
-                        class: "stop-button",
-                        aria_label: "Stop {command.command}",
-                        title: "Stop this command (SIGTERM to process {command.pid.get()})",
-                        onclick: move |_| cockpit.change(|_| machine_load::stop_process(agent, command.pid)),
-                        span { class: "stop-square", aria_hidden: true }
+        div {
+            class: if shown.leaving { "load-idle-fold leaving" } else { "load-idle-fold" },
+            inert: shown.leaving.then_some(true),
+            div { class: "load-idle-clip",
+                div { class: "load-detail",
+                    if let Some(claude) = measured.claude {
+                        div { class: "load-command load-claude",
+                            span { class: "load-command-line", "claude, the agent itself" }
+                            span { class: "load-figure", "{format::cores(claude.cpu)} cores" }
+                            span { class: "load-figure", "{format::memory(claude.memory_bytes)}" }
+                            span {}
+                        }
+                    }
+                    if !facts.is_empty() || busy_idle {
+                        div { class: "load-claude-facts",
+                            "{facts}"
+                            if busy_idle {
+                                if !facts.is_empty() {
+                                    " · "
+                                }
+                                span { class: "load-busy-idle", "busy while idle" }
+                            }
+                        }
+                    }
+                    span { class: "load-detail-title", "Its commands" }
+                    if measured.heaviest.is_empty() {
+                        span { class: "muted small", "It runs no command." }
+                    }
+                    for command in measured.heaviest {
+                        div { key: "{command.pid.get()}", class: "load-command",
+                            span { class: "load-command-line mono", title: "{command.command}", "{command.command}" }
+                            span { class: "load-figure", "{format::cores(command.cpu)} cores" }
+                            span { class: "load-figure", "{format::memory(command.memory_bytes)}" }
+                            button {
+                                class: "stop-button",
+                                aria_label: "Stop {command.command}",
+                                title: "Stop this command (SIGTERM to process {command.pid.get()})",
+                                onclick: move |_| cockpit.change(|_| machine_load::stop_process(agent, command.pid)),
+                                span { class: "stop-square", aria_hidden: true }
+                            }
+                        }
+                    }
+                    div { class: "load-detail-actions",
+                        if ended {
+                            span { class: "muted small", "Its session ended. Resume brings it back." }
+                        } else {
+                            span { class: "muted small", "Ends its claude and its commands. Resume brings it back." }
+                            button {
+                                class: "button small warning-outline",
+                                onclick: move |_| cockpit.change(|state| stop_session::request_stop(state, agent)),
+                                span { class: "stop-square", aria_hidden: true }
+                                "Stop the session"
+                            }
+                        }
                     }
                 }
             }

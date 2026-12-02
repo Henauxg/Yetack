@@ -483,6 +483,7 @@ pub fn toggle(state: &mut AppState) {
             | Dialog::CopyAccounts(_)
             | Dialog::Machines(_)
             | Dialog::Relocate(_)
+            | Dialog::StopIdle(_)
             | Dialog::TerminalFolder(_),
         ) => return,
         Some(
@@ -490,6 +491,7 @@ pub fn toggle(state: &mut AppState) {
             | Dialog::OpenFile(_)
             | Dialog::CloseAgent(_)
             | Dialog::StopAgent(_)
+            | Dialog::StopSession(_)
             | Dialog::Accounts(_)
             | Dialog::NoDaemon
             | Dialog::DaemonUpdate(_)

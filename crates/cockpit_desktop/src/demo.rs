@@ -43,11 +43,11 @@ use cockpit_protocol::{
     AgentSummary, Answer, AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion,
     BackgroundTask, BackgroundTaskId, BackgroundTaskKind, BackgroundTaskStatus, Base64, BlameRun,
     BranchState, BuildCommit, ChangedFile, CheckoutKind, CheckoutState, ClaudeCodeVersion,
-    ClaudeRoute, ClaudeSessionId, CommandChanges, CommandKind, CommandLoad, Commit, CommitHash,
-    CommitTexts, Completeness, ContextCategory, ContextUsage, ConversationSize, Cores, CostUsd,
-    CredentialSource, DaemonId, DirEntry, DirListing, EditTexts, Effort, EffortSource, EntryKind,
-    EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, FileChange, FileEdit, FileStatus,
-    GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus, HistoryPage, IgnoredSearch,
+    ClaudeLoad, ClaudeRoute, ClaudeSessionId, CommandChanges, CommandKind, CommandLoad, Commit,
+    CommitHash, CommitTexts, Completeness, ContextCategory, ContextUsage, ConversationSize, Cores,
+    CostUsd, CredentialSource, DaemonId, DirEntry, DirListing, EditTexts, Effort, EffortSource,
+    EntryKind, EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, FileChange, FileEdit,
+    FileStatus, GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus, HistoryPage, IgnoredSearch,
     IgnoredSearched, Image, ImageMediaType, ItemBody, ItemId, LineCounts as GitLineCounts,
     LoadAverage, LoadHistory, LogEntry, MachineLoad, MachineTerminalInfo, Mark, McpScope,
     McpServer, McpServerStatus, McpTool, McpTransport, NOT_SERVING_HINT, Notes, NoticeKind,
@@ -2448,6 +2448,13 @@ pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
                 resume::summary_changed(entry);
             }
         }
+        Request::AgentStop(params) => {
+            if let Some(entry) = state.agents.get_mut(&params.agent) {
+                entry.summary.status = AgentStatus::Exited;
+                entry.summary.activity = None;
+                resume::summary_changed(entry);
+            }
+        }
         // `apply_map_request` answers the approvals.
         Request::AgentAnswer(params) => {
             let Some(entry) = state.agents.get_mut(&params.agent) else {
@@ -2731,7 +2738,17 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
         Request::SessionsList => Ok(ResponseBody::Sessions {
             sessions: sessions(SystemTime::now()),
         }),
-        Request::MachineLoad => Ok(ResponseBody::MachineLoad(machine_load(SystemTime::now()))),
+        // An exited agent runs no process.
+        Request::MachineLoad => {
+            let mut load = machine_load(SystemTime::now());
+            load.agents.retain(|measured| {
+                state
+                    .agents
+                    .get(&measured.agent)
+                    .is_some_and(|entry| entry.summary.status != AgentStatus::Exited)
+            });
+            Ok(ResponseBody::MachineLoad(load))
+        }
         Request::AgentMove(params) => {
             let known = |agent: AgentId| state.agents.contains_key(&agent);
             if known(params.agent) && params.before.is_none_or(known) {
@@ -3033,6 +3050,8 @@ fn demo_cores(agent: u32, step: u64) -> f64 {
         BUILDING_AGENT => 18.5 + 2.5 * (phase * 0.13).sin() + (phase * 0.71).sin(),
         TESTING_AGENT => 3.5 + 3.0 * (phase * 0.9).sin().abs(),
         3 => 0.1,
+        // Idle, yet its `claude` keeps cores busy.
+        BENCHMARK_AGENT => 2.4 + 0.2 * (phase * 0.4).sin(),
         _ => 0.0,
     }
 }
@@ -3107,6 +3126,19 @@ fn demo_heaviest(agent: u32, cores: f64) -> Vec<CommandLoad> {
     }
 }
 
+/// The agent's `claude`: what its commands leave of the agent's figures.
+fn demo_claude(agent: u32, cores: f64, heaviest: &[CommandLoad]) -> ClaudeLoad {
+    let commands_cores: f64 = heaviest.iter().map(|command| command.cpu.get()).sum();
+    let commands_memory: u64 = heaviest.iter().map(|command| command.memory_bytes).sum();
+    let running_seconds = 3600 + u64::from(agent) * 1700;
+    ClaudeLoad {
+        cpu: rounded_cores((cores - commands_cores).max(0.0)),
+        memory_bytes: demo_memory(agent).saturating_sub(commands_memory),
+        running_seconds,
+        cpu_seconds: running_seconds / 9,
+    }
+}
+
 /// The demo's answer to `machine.load`: the numbers move with the clock, every 3 seconds.
 fn machine_load(now: SystemTime) -> MachineLoad {
     let seconds = now
@@ -3127,6 +3159,7 @@ fn machine_load(now: SystemTime) -> MachineLoad {
                 cpu: rounded_cores(cores),
                 memory_bytes: demo_memory(agent),
                 processes: u32::try_from(heaviest.len()).unwrap_or(0) + 1,
+                claude: Some(demo_claude(agent, cores, &heaviest)),
                 heaviest,
             }
         })
@@ -4535,7 +4568,7 @@ fn benchmark_agent(now: SystemTime) -> Sample {
             status: AgentStatus::Idle,
             activity: None,
             pending: 0,
-            since: Duration::from_secs(25 * 60),
+            since: Duration::from_secs(2 * 3600),
         },
         now,
     );

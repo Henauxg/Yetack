@@ -1145,6 +1145,8 @@ pub fn dialog(dialog: Dialog) -> Element {
         | Dialog::OpenFile(_)
         | Dialog::CloseAgent(_)
         | Dialog::StopAgent(_)
+        | Dialog::StopSession(_)
+        | Dialog::StopIdle(_)
         | Dialog::AgentMap(_)
         | Dialog::Machines(_)
         | Dialog::NoDaemon

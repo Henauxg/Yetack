@@ -11,13 +11,15 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use cockpit_protocol::{AgentId, Cores, ProcessId, ResourceUse, ServerLoad, Timestamp};
+use cockpit_protocol::{AgentId, ClaudeLoad, Cores, ProcessId, ResourceUse, ServerLoad, Timestamp};
 
 use crate::machine_load::agent_root;
 use crate::process::program::Launch;
 
 /// CPU time units in a second.
 const UNITS_PER_SECOND: f64 = 10_000_000.0;
+/// The same, as a count.
+const WHOLE_UNITS_PER_SECOND: u64 = 10_000_000;
 /// The heaviest commands each agent's answer lists.
 const MAX_HEAVIEST: usize = 3;
 
@@ -83,6 +85,8 @@ pub(super) struct AgentSample {
     pub(super) processes: u32,
     /// Heaviest first, the agent's `claude` left out.
     pub(super) heaviest: Vec<HeavyProcess>,
+    /// `None` once it ended.
+    pub(super) claude: Option<ClaudeLoad>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -121,6 +125,7 @@ pub(super) fn sample(previous: &Reading, current: &Reading) -> Sample {
         .collect();
     let since = Since {
         clock: previous.clock,
+        now: current.clock,
         seconds,
     };
     let agents: Vec<AgentSample> = current
@@ -148,10 +153,11 @@ pub(super) fn sample(previous: &Reading, current: &Reading) -> Sample {
     }
 }
 
-/// The previous reading's clock, and the seconds since.
+/// The previous reading's clock, the current one's, and the seconds between them.
 #[derive(Debug, Clone, Copy)]
 struct Since {
     clock: u64,
+    now: u64,
     seconds: f64,
 }
 
@@ -192,15 +198,17 @@ fn agent_sample(earlier: Option<&AgentFigures>, now: &AgentFigures, since: Since
         })
         .unwrap_or_default();
     let mut heavy: Vec<HeavyProcess> = Vec::new();
-    let commands = now.processes.iter().filter(|process| {
-        !agent_root::is_claude(now.root.pid, now.launch, process.key.pid, process.parent)
-    });
-    for process in commands {
+    let mut claude = ClaudeFigures::default();
+    for process in &now.processes {
         let grown = since.growth(
             process.cpu_time,
             before.get(&process.key).copied(),
             process.key.started,
         );
+        if agent_root::is_claude(now.root.pid, now.launch, process.key.pid, process.parent) {
+            claude.add(process, grown);
+            continue;
+        }
         heavy.push(HeavyProcess {
             key: process.key,
             cpu: since.cores(grown),
@@ -225,6 +233,35 @@ fn agent_sample(earlier: Option<&AgentFigures>, now: &AgentFigures, since: Since
             .sum(),
         processes: u32::try_from(now.processes.len()).unwrap_or(u32::MAX),
         heaviest: heavy,
+        claude: claude.load(now.root, since),
+    }
+}
+
+/// The sums over the processes that run `claude`: one, or a `cmd.exe` and its children.
+#[derive(Debug, Default)]
+struct ClaudeFigures {
+    processes: usize,
+    grown: u64,
+    cpu_time: u64,
+    memory_bytes: u64,
+}
+
+impl ClaudeFigures {
+    fn add(&mut self, process: &ProcessFigures, grown: u64) {
+        self.processes += 1;
+        self.grown = self.grown.saturating_add(grown);
+        self.cpu_time = self.cpu_time.saturating_add(process.cpu_time);
+        self.memory_bytes = self.memory_bytes.saturating_add(process.memory_bytes);
+    }
+
+    /// `None` once every process of it ended.
+    fn load(&self, root: ProcessKey, since: Since) -> Option<ClaudeLoad> {
+        (self.processes > 0).then(|| ClaudeLoad {
+            cpu: since.cores(self.grown),
+            memory_bytes: self.memory_bytes,
+            running_seconds: since.now.saturating_sub(root.started) / WHOLE_UNITS_PER_SECOND,
+            cpu_seconds: self.cpu_time / WHOLE_UNITS_PER_SECOND,
+        })
     }
 }
 
@@ -326,7 +363,7 @@ mod tests {
         let after = agent(
             34 * SECOND,
             vec![
-                process(claude, 20 * SECOND),
+                process(claude, 21 * SECOND),
                 process(server, 10 * SECOND),
                 process(build, 2 * SECOND),
             ],
@@ -346,6 +383,15 @@ mod tests {
         assert_eq!(
             heaviest,
             [(build, Cores::new(1.0)), (server, Cores::new(0.5))]
+        );
+        assert_eq!(
+            agent.claude,
+            Some(ClaudeLoad {
+                cpu: Cores::new(0.5),
+                memory_bytes: 1_000_000,
+                running_seconds: 52,
+                cpu_seconds: 21,
+            })
         );
         assert_eq!(sample.others.cpu, Cores::new(2.0));
     }
@@ -383,6 +429,44 @@ mod tests {
 
         assert_eq!(heaviest(Launch::Interpreter), [build]);
         assert_eq!(heaviest(Launch::Direct), [node, build]);
+    }
+
+    #[test]
+    fn the_claude_of_an_interpreter_root_sums_cmd_and_node() {
+        let interpreter = key(10, THEN - 50 * SECOND);
+        let node = key(11, THEN - 49 * SECOND);
+        let build = key(12, THEN - 10 * SECOND);
+        let agent = |node_time: u64, build_time: u64| AgentFigures {
+            agent: AgentId::new(1),
+            root: interpreter,
+            launch: Launch::Interpreter,
+            cpu_time: SECOND + node_time + build_time,
+            processes: vec![
+                process(interpreter, SECOND),
+                ProcessFigures {
+                    parent: Some(interpreter.pid),
+                    ..process(node, node_time)
+                },
+                ProcessFigures {
+                    parent: Some(node.pid),
+                    ..process(build, build_time)
+                },
+            ],
+        };
+        let before = agent(10 * SECOND, 10 * SECOND);
+        let after = agent(14 * SECOND, 12 * SECOND);
+
+        let sample = pair(vec![before], vec![after]);
+
+        assert_eq!(
+            sample.agents.first().unwrap().claude,
+            Some(ClaudeLoad {
+                cpu: Cores::new(2.0),
+                memory_bytes: 2_000_000,
+                running_seconds: 52,
+                cpu_seconds: 15,
+            })
+        );
     }
 
     #[test]

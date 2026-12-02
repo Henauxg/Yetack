@@ -73,7 +73,7 @@ pub use ids::{
     RequestId, Seq,
 };
 pub use machine_load::{
-    AgentHistory, AgentLoad, CommandLoad, Cores, LoadAverage, LoadHistory, MachineLoad,
+    AgentHistory, AgentLoad, ClaudeLoad, CommandLoad, Cores, LoadAverage, LoadHistory, MachineLoad,
     ResourceUse, ServerLoad, ServerPoint,
 };
 pub use move_progress::{ByteCount, MoveProgress, MoveStep};

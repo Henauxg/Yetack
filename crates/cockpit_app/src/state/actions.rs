@@ -36,7 +36,8 @@ use super::ui_state::{
 use super::utf16_offset::Utf16Offset;
 use super::{
     accounts, blocks_view, docks, export, file_edits, file_reread, file_tree, folder_field,
-    grouping, machine_sources, open_file, projects, quotes, sending, terminals, title_emoji,
+    grouping, machine_sources, open_file, projects, quotes, sending, stop_session, terminals,
+    title_emoji,
 };
 use crate::format::{self, MODE_CHOICES, MODEL_CHOICES};
 use crate::machine::MachineId;
@@ -132,6 +133,7 @@ pub fn select_agent(state: &mut AppState, agent: AgentId) {
     state.ui.unread.remove(&agent);
     state.ui.leave_agent();
     if back {
+        state.ui.load_agent_folded = false;
         file_reread::reread(state, agent);
         if let Some(entry) = state.agents.get_mut(&agent) {
             file_tree::refresh(&mut entry.tree);
@@ -1280,11 +1282,17 @@ pub fn stop_from_dialog(state: &mut AppState, agent: AgentId, esc_stop: EscStop)
     interrupt(state, agent)
 }
 
-/// Closes the stop dialog once its agent has no turn left to stop.
+/// Closes a stop dialog once its agent has nothing left to stop: no turn, or no `claude`.
 pub fn follow_stop_dialog(state: &mut AppState) {
-    if let Some(Dialog::StopAgent(agent)) = state.ui.dialog
-        && !has_turn(state, agent)
-    {
+    let done = match state.ui.dialog {
+        Some(Dialog::StopAgent(agent)) => !has_turn(state, agent),
+        Some(Dialog::StopSession(agent)) => !state
+            .agents
+            .get(&agent)
+            .is_some_and(|entry| stop_session::can_stop(&entry.summary)),
+        _ => false,
+    };
+    if done {
         state.ui.close_dialog();
     }
 }
