@@ -297,7 +297,8 @@ mod tests {
 
         fn finish(&self) {
             self.next_finish.set(None);
-            self.finishes.borrow_mut().push(Instant::now());
+            let now = tokio::time::Instant::now().into_std();
+            self.finishes.borrow_mut().push(now);
         }
     }
 
@@ -387,7 +388,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_lost_link_comes_back_and_catches_up() {
         let (link, mut streams) = in_app();
         let (_commands, received) = mpsc::unbounded_channel();
@@ -412,7 +413,7 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_error_that_needs_no_user_keeps_the_retries() {
         let (link, mut streams) = in_app();
         let (_commands, received) = mpsc::unbounded_channel();
@@ -432,7 +433,7 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn retry_tries_now_and_leaves_a_connection_alone() {
         let (mut link, mut streams) = in_app();
         link.backoff = Backoff {
@@ -455,13 +456,14 @@ mod tests {
             assert_eq!(in_time(heard.recv()).await, Some(Heard::Connected));
 
             commands.send(Command::Retry).unwrap();
-            let again = tokio::time::timeout(Duration::from_millis(50), streams.recv()).await;
-            assert!(again.is_err(), "the connection stays");
+            // The paused clock runs on only once every task waits.
+            tokio::time::sleep(Duration::from_secs(7200)).await;
+            assert!(streams.try_recv().is_err(), "the connection stays");
         })
         .await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_load_is_asked_only_while_someone_looks() {
         let (link, mut streams) = in_app();
         let (_commands, received) = mpsc::unbounded_channel();
@@ -483,37 +485,39 @@ mod tests {
             wants_load.set(false);
             let (mut peer, _) = Peer::accept(&mut streams).await;
             peer.welcome().await;
-            let asked = tokio::time::timeout(
-                Duration::from_millis(50),
-                peer.reader.next_message::<ClientMessage>(),
-            )
-            .await;
+            tokio::time::sleep(LOAD_POLL * 3).await;
+            let asked =
+                tokio::time::timeout(Duration::ZERO, peer.reader.next_message::<ClientMessage>())
+                    .await;
             assert!(asked.is_err(), "nobody looks");
         })
         .await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_held_finish_is_released_when_due() {
         let (link, mut streams) = in_app();
         let (_commands, received) = mpsc::unbounded_channel();
-        let (recorder, mut heard) = Recorder::new();
-        let due = Instant::now() + Duration::from_millis(30);
+        let (recorder, _heard) = Recorder::new();
+        let due = tokio::time::Instant::now().into_std() + Duration::from_millis(30);
         recorder.next_finish.set(Some(due));
         let finishes = Rc::clone(&recorder.finishes);
 
         beside(link, received, recorder, async {
             let (mut peer, _) = Peer::accept(&mut streams).await;
             peer.welcome().await;
-            while finishes.borrow().is_empty() {
-                let _ = tokio::time::timeout(Duration::from_millis(10), heard.recv()).await;
-            }
+            in_time(async {
+                while finishes.borrow().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
             assert!(finishes.borrow().iter().all(|finish| *finish >= due));
         })
         .await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_link_ends_with_its_commands() {
         let (link, mut streams) = in_app();
         let (commands, received) = mpsc::unbounded_channel();

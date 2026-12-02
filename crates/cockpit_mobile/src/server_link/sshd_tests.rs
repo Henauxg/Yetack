@@ -29,9 +29,6 @@ const FAST: Backoff = Backoff {
     max: Duration::from_millis(25),
 };
 
-/// Long enough for `FAST` to try again several times.
-const SEVERAL_RETRIES: Duration = Duration::from_millis(500);
-
 struct Host {
     temp: TempDir,
     port: u16,
@@ -103,11 +100,6 @@ impl Host {
         }
     }
 
-    /// The connections the current `sshd` took, but the one that checked it listens.
-    fn connections(&self) -> usize {
-        self.log().matches("Connection from").count() - 1
-    }
-
     fn logins(&self) -> usize {
         self.log().matches("userauth-request for user").count()
     }
@@ -167,6 +159,12 @@ async fn next_note(heard: &mut mpsc::UnboundedReceiver<Heard>) -> Heard {
     }
 }
 
+/// What the link says next, whatever it is. After a stop, an attempt would say `Connecting` before
+/// anything the test waits for: this shows that the link waited for the user.
+async fn next_strict(heard: &mut mpsc::UnboundedReceiver<Heard>) -> Heard {
+    in_time(heard.recv()).await.expect("the link runs")
+}
+
 async fn next_stop(heard: &mut mpsc::UnboundedReceiver<Heard>) -> NeedsUser {
     match next_note(heard).await {
         Heard::Stopped(needs) => needs,
@@ -197,20 +195,15 @@ async fn a_confirmed_key_connects_and_a_changed_one_stops_for_good() {
                 .unwrap()
                 .contains(&fingerprint)
         );
-        tokio::time::sleep(SEVERAL_RETRIES).await;
-        assert_eq!(host.connections(), 1, "it waits for the user");
         assert_eq!(host.logins(), 0);
 
-        // Not the key the user saw.
+        // Not the key the user saw: nothing happens until the one they saw.
         let other = std::fs::read_to_string(host.temp.path().join("second.pub")).unwrap();
         let other = other.parse().unwrap();
         commands.send(Command::Confirm(other)).unwrap();
-        tokio::time::sleep(SEVERAL_RETRIES).await;
-        assert_eq!(host.connections(), 1);
-
         commands.send(Command::Confirm(key)).unwrap();
-        assert_eq!(next_note(&mut heard).await, Heard::Confirmed);
-        assert_eq!(next_note(&mut heard).await, Heard::Resumed);
+        assert_eq!(next_strict(&mut heard).await, Heard::Confirmed);
+        assert_eq!(next_strict(&mut heard).await, Heard::Resumed);
         let deadline = Instant::now() + WAIT;
         while host.logins() < 2 {
             assert!(
@@ -229,17 +222,10 @@ async fn a_confirmed_key_connects_and_a_changed_one_stops_for_good() {
             changed.fingerprint(HashAlg::Sha256).to_string(),
             fingerprint
         );
-        let attempts = host.connections();
+        // Nothing confirms a changed key.
         commands.send(Command::Confirm(changed.clone())).unwrap();
-        tokio::time::sleep(SEVERAL_RETRIES).await;
-        assert_eq!(
-            host.connections(),
-            attempts,
-            "nothing confirms a changed key"
-        );
-
         commands.send(Command::Retry).unwrap();
-        assert_eq!(next_note(&mut heard).await, Heard::Resumed);
+        assert_eq!(next_strict(&mut heard).await, Heard::Resumed);
         assert_eq!(
             next_stop(&mut heard).await,
             NeedsUser::HostKeyChanged(changed)
@@ -271,17 +257,13 @@ async fn a_refused_key_stops_after_one_login() {
             matches!(refused, NeedsUser::KeyRefused { .. }),
             "{refused:?}"
         );
-        let logins = host.logins();
-        tokio::time::sleep(SEVERAL_RETRIES).await;
-        assert_eq!(host.logins(), logins, "it waits for the user");
-
         std::fs::write(
             host.temp.path().join("authorized_keys"),
             format!("{}\n", host.key.line()),
         )
         .unwrap();
         commands.send(Command::Retry).unwrap();
-        assert_eq!(next_note(&mut heard).await, Heard::Resumed);
+        assert_eq!(next_strict(&mut heard).await, Heard::Resumed);
         let deadline = Instant::now() + WAIT;
         while !host.log().contains("Accepted publickey") {
             assert!(Instant::now() < deadline, "the key logs in: {}", host.log());
@@ -330,13 +312,10 @@ async fn a_key_that_is_not_recorded_can_be_confirmed_again() {
             next_note(&mut heard).await,
             Heard::NotConfirmed(_)
         ));
-        tokio::time::sleep(SEVERAL_RETRIES).await;
-        assert_eq!(host.connections(), 1, "it still waits");
-
         std::fs::create_dir(&folder).unwrap();
         commands.send(Command::Confirm(key)).unwrap();
-        assert_eq!(next_note(&mut heard).await, Heard::Confirmed);
-        assert_eq!(next_note(&mut heard).await, Heard::Resumed);
+        assert_eq!(next_strict(&mut heard).await, Heard::Confirmed);
+        assert_eq!(next_strict(&mut heard).await, Heard::Resumed);
         assert!(folder.join("known_hosts").exists());
     })
     .await;
