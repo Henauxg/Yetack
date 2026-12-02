@@ -30,6 +30,7 @@ pub mod folder_field;
 pub mod git;
 pub mod grouping;
 pub mod machine_load;
+pub mod machine_picker;
 pub mod machine_sources;
 pub mod machine_status;
 pub mod machine_terminals;

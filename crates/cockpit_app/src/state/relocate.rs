@@ -15,8 +15,8 @@ use cockpit_protocol::{
 use super::accounts::{self, AccountLabel, Billing};
 use super::app_state::{AppState, Loadable};
 use super::drafts::Drafts;
+use super::machine_picker::{self, MachineOption};
 use super::machine_terminals::{self, StartFolder};
-use super::machines::MachineName;
 use super::move_progress::{self, Destination, FailedRun, LocalRun};
 use super::requests::{Outgoing, Purpose};
 use super::transfer::{self, TransferRun};
@@ -44,17 +44,7 @@ pub struct SizeFor {
     folder: String,
 }
 
-/// A row of the machine or the account dropdown.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MachineChoice {
-    pub machine: MachineId,
-    pub name: MachineName,
-    /// The agent's own.
-    pub own: bool,
-    /// Why it cannot be picked.
-    pub blocked: Option<&'static str>,
-}
-
+/// A row of the account dropdown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountChoice {
     pub label: AccountLabel,
@@ -197,25 +187,17 @@ pub fn toggle_menu(state: &mut AppState, menu: RelocateMenu) {
     }
 }
 
-/// The machines the conversation can go to: the agent's own first, then the others in the config's
-/// order.
-pub fn machines(state: &AppState, agent: AgentId) -> Vec<MachineChoice> {
+/// The machines the conversation can go to, the agent's own marked as such.
+pub fn machines(state: &AppState, agent: AgentId) -> Vec<MachineOption> {
     let own = MachineId::of(agent);
-    let choices = machine_terminals::machines_for(state, agent)
-        .into_iter()
-        .map(|machine| {
-            let answers = state
-                .machines
-                .get(machine)
-                .is_some_and(|known| known.is_connected());
-            MachineChoice {
-                machine,
-                name: MachineName::of(state, machine),
-                own: machine == own,
-                blocked: (!answers).then_some("does not answer"),
-            }
-        });
-    choices.collect()
+    let machines = machine_terminals::machines_for(state, agent);
+    let mut options = machine_picker::options(state, &machines);
+    for option in &mut options {
+        if option.machine == own {
+            option.note = Some("this agent’s");
+        }
+    }
+    options
 }
 
 /// The accounts of the machine chosen.

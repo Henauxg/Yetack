@@ -3193,6 +3193,7 @@ pub fn pick_new_agent_machine(
     };
     let previous = form.machine;
     if previous == machine {
+        with_new_agent_form(state, |form| form.menu = None);
         return None;
     }
     let selected = form.selected;
@@ -3220,6 +3221,7 @@ pub fn pick_new_agent_machine(
         form.machine = machine;
         form.folders = None;
         form.account = None;
+        form.menu = None;
     });
     // Its sessions and sign-ins are asked again, as when the dialog opens.
     if let Some(known) = state.machines.get_mut(machine) {
@@ -3395,7 +3397,7 @@ mod tests {
     use crate::state::grouping::GroupKey;
     use crate::state::requests::{apply_response, needed_requests};
     use crate::state::transcript::KEPT_ITEMS_AWAY;
-    use crate::state::ui_state::{BranchCard, ClosedAgent, MAX_FILE_HISTORY, NoteKind};
+    use crate::state::ui_state::{BranchCard, ClosedAgent, FormMenu, MAX_FILE_HISTORY, NoteKind};
 
     const AGENT: u32 = 1;
 
@@ -6977,6 +6979,28 @@ mod tests {
         assert_eq!(back.as_deref(), Some("/srv/shop"));
         assert_eq!(typed, None);
         assert_eq!(drafts.new_agent.folder, "/srv/typed");
+    }
+
+    #[test]
+    fn a_pick_closes_the_machine_dropdown_even_on_the_machine_picked_already() {
+        let (mut state, devbox) = two_machines();
+        let mut drafts = Drafts::default();
+        open_new_agent(&mut state, &mut drafts);
+        let open_menu = |state: &mut AppState| {
+            with_new_agent_form(state, |form| form.menu = Some(FormMenu::Machine));
+        };
+        let menu = |state: &AppState| match &state.ui.dialog {
+            Some(Dialog::NewAgent(form)) => form.menu,
+            _ => None,
+        };
+
+        open_menu(&mut state);
+        pick_new_agent_machine(&mut state, &mut drafts, devbox);
+        let after_a_change = menu(&state);
+        open_menu(&mut state);
+        pick_new_agent_machine(&mut state, &mut drafts, devbox);
+
+        assert_eq!((after_a_change, menu(&state)), (None, None));
     }
 
     /// A click on a notification selects another agent and leaves the dialog open. Devbox's

@@ -627,6 +627,10 @@ pub fn forget(state: &mut AppState, drafts: &mut Drafts, machine: MachineId) {
         view.menu.take_if(|menu| menu.machine == machine);
         view.editing.take_if(|edit| edit.machine == machine);
     });
+    // The dialogs hide their machine picker while one machine is left.
+    if !state.machines.several() {
+        state.ui.close_machine_menu();
+    }
     state.fix_selection();
 }
 
@@ -636,6 +640,7 @@ mod tests {
 
     use super::*;
     use crate::prefs::Dock;
+    use crate::state::accounts::AccountsView;
     use crate::state::claude_command::ClaudeCommandToSend;
     use crate::state::daemon_probe::DaemonProbe;
     use crate::state::daemon_update::UpdateLink;
@@ -1488,5 +1493,27 @@ mod tests {
             &state.ui.dialog,
             Some(Dialog::Machines(view)) if view.menu.is_none() && view.editing.is_none()
         ));
+    }
+
+    #[test]
+    fn the_machine_dropdown_closes_when_the_last_other_machine_goes() {
+        let mut state = state_on(DaemonLabel::in_app());
+        let devbox = MachineId::new(1);
+        state.machines.insert(
+            devbox,
+            MachineState::new(DaemonLabel::ssh("devbox".to_owned())),
+        );
+        state.ui.dialog = Some(Dialog::Accounts(AccountsView {
+            machine_menu: true,
+            ..AccountsView::default()
+        }));
+
+        forget(&mut state, &mut Drafts::default(), devbox);
+
+        assert!(matches!(
+            &state.ui.dialog,
+            Some(Dialog::Accounts(view)) if !view.machine_menu
+        ));
+        assert!(!state.ui.close_one_step(), "Esc closes the dialog at once");
     }
 }

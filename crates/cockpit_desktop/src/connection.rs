@@ -14,7 +14,7 @@ use cockpit_app::machine::MachineId;
 use cockpit_app::prefs::NotificationLevel;
 use cockpit_app::state::daemon_probe::{LinuxCpu, ProbeTarget};
 use cockpit_app::state::daemon_start::{self, StartRun};
-use cockpit_app::state::daemon_update::{self, OutputLine, OutputStream};
+use cockpit_app::state::daemon_update::{self, OutputLine, OutputStream, UpdateStart};
 use cockpit_app::state::machine_load::{LOAD_POLL, LoadView, ShownLoad};
 use cockpit_app::state::machine_sources::{
     self, ListedState, SourceMachine, SourceState, SourceStep,
@@ -198,6 +198,20 @@ impl Cockpit {
         self.begin_update(machine, |state| {
             daemon_update::wait_for_idle(state, machine)
         });
+    }
+
+    /// "Update all", on the sidebar's line of several machines: each update starts once its
+    /// machine's agents are idle.
+    pub fn update_all(&self, machines: &[MachineId]) {
+        let mut signal = self.state;
+        let starts = daemon_update::update_all(&mut signal.write(), machines);
+        for (machine, start) in starts {
+            let command = match start {
+                UpdateStart::Run(run) => UpdateCommand::Start(machine, run),
+                UpdateStart::Probe(target) => UpdateCommand::Probe(machine, target),
+            };
+            self.daemon.send(ToDaemon::Update(command));
+        }
     }
 
     /// "Update now": the restart ends the busy agents' turns.
@@ -1750,7 +1764,18 @@ async fn run_demo(
                     }
                     Some(ToDaemon::Update(UpdateCommand::Probe(machine, target))) => {
                         let read = Ok(demo::probe_answer());
-                        daemon_update::probed(&mut state.write(), machine, &target, read);
+                        let run = {
+                            let mut state = state.write();
+                            daemon_update::probed(&mut state, machine, &target, read);
+                            daemon_update::start_when_idle(&mut state, machine)
+                        };
+                        if let Some(run) = run {
+                            spawn(play_demo_update(state, machine, run.plan));
+                        }
+                        continue;
+                    }
+                    Some(ToDaemon::Machines(MachineChange::StartSourceMachine(machine))) => {
+                        spawn(demo::play_source_start(state, machine));
                         continue;
                     }
                     Some(ToDaemon::Update(UpdateCommand::Setup(run))) => {

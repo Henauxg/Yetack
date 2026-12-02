@@ -1,6 +1,7 @@
 //! What the app says of each machine's state: a tone, the Machines dialog's chip, and the line
 //! under the head of its panel in the sidebar while it does not answer or has an update to show.
-//! Without machine panels, the sidebar shows these lines in a strip at the top of its list.
+//! Without machine panels, the sidebar shows these lines in a strip at the top of its list, where
+//! the machines that say the same share one line.
 
 use super::app_state::{AppState, ConnectionState, MachineState};
 use super::daemon_start::{self, DaemonStart};
@@ -318,35 +319,150 @@ fn update_chip(known: &MachineState) -> Option<&'static str> {
     }
 }
 
-/// A line of the strip at the top of a sidebar without machine panels: a machine and what its
-/// panel would say.
+/// What a link of a strip's line does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripAction {
+    /// The machine's own link, on the line of one machine.
+    Machine(StatusAction),
+    /// Starts each machine's update once its agents are idle, as "Update when they are idle"
+    /// does for one.
+    UpdateAll,
+    RetryAll,
+    /// Opens the Machines dialog.
+    Details,
+}
+
+impl StripAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Machine(action) => action.label(),
+            Self::UpdateAll => "Update all",
+            Self::RetryAll => "Retry all",
+            Self::Details => "Details",
+        }
+    }
+}
+
+/// A line of the strip at the top of a sidebar without machine panels: what a machine's panel
+/// would say, or what two machines or more say alike.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StripLine {
-    pub machine: MachineId,
-    pub name: String,
+    /// The machines it speaks for, in the strip's order. The line shows in the first one's place.
+    pub machines: Vec<MachineId>,
+    /// Their names, in the same order.
+    pub names: Vec<String>,
     pub tone: Tone,
+    /// The line of each machine. The line of several has no error: each machine has its own.
     pub line: StatusLine,
+}
+
+impl StripLine {
+    /// The machine's name, or "3 machines".
+    pub fn name(&self) -> String {
+        match self.names.as_slice() {
+            [name] => name.clone(),
+            names => format!("{} machines", names.len()),
+        }
+    }
+
+    /// The names of the machines of a line of several: "lab, c3bxu and a7k2m".
+    pub fn tooltip(&self) -> Option<String> {
+        match self.names.as_slice() {
+            [] | [_] => None,
+            [first @ .., last] => Some(format!("{} and {last}", first.join(", "))),
+        }
+    }
+
+    /// The links after the text: the machine's own. A line of several offers "Update all" and
+    /// "Retry all" where each machine's line offers Update and "Retry now", then "Details".
+    pub fn actions(&self) -> Vec<StripAction> {
+        if self.machines.len() < 2 {
+            return self
+                .line
+                .actions
+                .iter()
+                .map(|action| StripAction::Machine(*action))
+                .collect();
+        }
+        let mut actions: Vec<StripAction> = self
+            .line
+            .actions
+            .iter()
+            .filter_map(|action| match action {
+                StatusAction::Update(UpdateLink::Update) => Some(StripAction::UpdateAll),
+                StatusAction::Retry => Some(StripAction::RetryAll),
+                _ => None,
+            })
+            .collect();
+        actions.push(StripAction::Details);
+        actions
+    }
+}
+
+/// Whether a machine's line may merge with the same line of other machines: each of its links
+/// can act on all of them, and it shows no progress, which is each machine's own.
+fn merges(line: &StatusLine) -> bool {
+    line.progress.is_none()
+        && line.actions.iter().all(|action| {
+            matches!(
+                action,
+                StatusAction::Update(UpdateLink::Update) | StatusAction::Retry
+            )
+        })
 }
 
 /// The strip's lines, this computer first. None while the sidebar groups by machine: each panel
 /// says it there.
+///
+/// - A source machine that its list gives as not running has no line. The Machines dialog shows
+///   its state.
+/// - The lines of two machines or more with the same text and links make one line, in the place
+///   of the first. It says "Older version." for "Runs an older version.", to fit beside
+///   "3 machines".
 pub fn strip_lines(state: &AppState) -> Vec<StripLine> {
     if state.prefs.sidebar.group_by == GroupBy::Machine {
         return Vec::new();
     }
-    state
-        .machines
-        .all()
-        .filter_map(|(machine, known)| {
-            let MachineStatus { tone, line, .. } = status(known);
-            Some(StripLine {
-                machine,
-                name: MachineName::new(known).name,
-                tone,
-                line: line?,
+    let mut lines: Vec<StripLine> = Vec::new();
+    for (machine, known) in state.machines.all() {
+        if known.source.as_ref().is_some_and(|from| !from.running()) {
+            continue;
+        }
+        let MachineStatus { tone, line, .. } = status(known);
+        let Some(line) = line else {
+            continue;
+        };
+        let name = MachineName::new(known).name;
+        let alike = if merges(&line) {
+            lines.iter_mut().find(|shown| {
+                shown.tone == tone
+                    && shown.line.text == line.text
+                    && shown.line.actions == line.actions
+                    && merges(&shown.line)
             })
-        })
-        .collect()
+        } else {
+            None
+        };
+        match alike {
+            Some(shown) => {
+                shown.machines.push(machine);
+                shown.names.push(name);
+                shown.line.error = None;
+            }
+            None => lines.push(StripLine {
+                machines: vec![machine],
+                names: vec![name],
+                tone,
+                line,
+            }),
+        }
+    }
+    for shown in &mut lines {
+        if shown.machines.len() > 1 && shown.line.text == daemon_update::OLDER_VERSION {
+            shown.line.text = "Older version.";
+        }
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -359,6 +475,7 @@ mod tests {
     use crate::daemon_label::DaemonLabel;
     use crate::state::daemon_probe::DaemonProbe;
     use crate::state::fixtures::{MACHINE, state_on, the_machine, the_machine_mut};
+    use crate::state::machine_sources::SourceMachine;
     use crate::state::no_daemon;
     use crate::state::update_offer::{ProgramBuild, VersionGap};
     use crate::state::update_plan::{CarriedDaemons, ServerPlan, UpdatePlan};
@@ -640,7 +757,7 @@ mod tests {
 
         let names: Vec<(String, &str)> = strip_lines(&state)
             .into_iter()
-            .map(|strip| (strip.name, strip.line.text))
+            .map(|strip| (strip.name(), strip.line.text))
             .collect();
 
         assert_eq!(by_machine, []);
@@ -658,12 +775,165 @@ mod tests {
         let mut state = four_machines();
         state.prefs.sidebar.group_by = GroupBy::None;
         the_machine_mut(&mut state).connection = down("the daemon stopped");
+        // Alone in its trouble: a server that says the same would share its line.
+        state
+            .machines
+            .get_mut(MachineId::new(2))
+            .unwrap()
+            .connection = ConnectionState::Connected;
 
         let first = strip_lines(&state).into_iter().next();
 
         assert_eq!(
-            first.map(|strip| (strip.machine, strip.name, strip.tone)),
-            Some((MACHINE, "Local".to_owned(), Tone::Down))
+            first.map(|strip| (strip.machines.clone(), strip.name(), strip.tone)),
+            Some((vec![MACHINE], "Local".to_owned(), Tone::Down))
         );
+    }
+
+    /// `four_machines`, grouped by project, with more servers after lab, each like lab or gpu-box.
+    fn strip_with(servers: &[(&str, bool)]) -> AppState {
+        let mut state = four_machines();
+        state.prefs.sidebar.group_by = GroupBy::Project;
+        let lab = state.machines.get(MachineId::new(3)).cloned().unwrap();
+        let gpu_box = state.machines.get(MachineId::new(2)).cloned().unwrap();
+        for (id, (name, older)) in (4..).zip(servers) {
+            let mut known = if *older { lab.clone() } else { gpu_box.clone() };
+            known.daemon.machine = (*name).to_owned();
+            if let ConnectionState::Disconnected { error, .. } = &mut known.connection {
+                *error = format!("{name}: {error}");
+            }
+            state.machines.insert(MachineId::new(id), known);
+        }
+        state
+    }
+
+    fn from_source(state: &mut AppState, machine: u16, listed: &str) {
+        let known = state.machines.get_mut(MachineId::new(machine)).unwrap();
+        known.source = Some(SourceMachine {
+            source: "Coder".to_owned(),
+            listed: known.daemon.machine.clone(),
+            state: Some(listed.to_owned()),
+            startable: true,
+            setup: None,
+        });
+    }
+
+    #[test]
+    fn the_strip_gives_one_line_to_the_machines_that_say_the_same() {
+        let state = strip_with(&[("c3bxu", true), ("a7k2m", true), ("rrwj6", false)]);
+
+        let lines = strip_lines(&state);
+
+        let shown: Vec<_> = lines
+            .iter()
+            .map(|strip| {
+                (
+                    strip.machines.clone(),
+                    strip.name(),
+                    strip.tooltip(),
+                    strip.line.text,
+                    strip.actions(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    vec![MachineId::new(2), MachineId::new(6)],
+                    "2 machines".to_owned(),
+                    Some("gpu-box and rrwj6".to_owned()),
+                    "Not connected.",
+                    vec![StripAction::RetryAll, StripAction::Details],
+                ),
+                (
+                    vec![MachineId::new(3), MachineId::new(4), MachineId::new(5)],
+                    "3 machines".to_owned(),
+                    Some("lab, c3bxu and a7k2m".to_owned()),
+                    "Older version.",
+                    vec![StripAction::UpdateAll, StripAction::Details],
+                ),
+            ]
+        );
+        assert_eq!(
+            lines.first().map(|strip| strip.line.error.clone()),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn a_line_alone_keeps_its_name_its_error_and_its_own_links() {
+        let state = strip_with(&[]);
+
+        let gpu_box = strip_lines(&state).into_iter().next().unwrap();
+
+        assert_eq!(
+            (gpu_box.name(), gpu_box.tooltip(), gpu_box.actions()),
+            (
+                "gpu-box".to_owned(),
+                None,
+                vec![StripAction::Machine(StatusAction::Retry)]
+            )
+        );
+        assert_eq!(
+            gpu_box.line.error.as_deref(),
+            Some("ssh: connection refused")
+        );
+    }
+
+    #[test]
+    fn lines_with_a_link_for_one_machine_or_a_progress_stay_apart() {
+        let mut state = strip_with(&[("c3bxu", true), ("a7k2m", true)]);
+        // Without a plan, each older line opens its own machine's screens.
+        for machine in [3, 4] {
+            state
+                .machines
+                .get_mut(MachineId::new(machine))
+                .unwrap()
+                .update_plan = None;
+        }
+        daemon_update::start(&mut state, MachineId::new(5));
+
+        let lines: Vec<(Vec<MachineId>, Vec<StripAction>)> = strip_lines(&state)
+            .into_iter()
+            .skip(1)
+            .map(|strip| (strip.machines.clone(), strip.actions()))
+            .collect();
+
+        let details = vec![
+            StripAction::Machine(StatusAction::Update(UpdateLink::Details)),
+            StripAction::Machine(StatusAction::Retry),
+        ];
+        let show = StripAction::Machine(StatusAction::Update(UpdateLink::Show));
+        assert_eq!(
+            lines,
+            [
+                (vec![MachineId::new(3)], details.clone()),
+                (vec![MachineId::new(4)], details),
+                (vec![MachineId::new(5)], vec![show]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_source_machine_that_does_not_run_has_no_line_and_one_that_runs_keeps_its_trouble() {
+        let mut state = strip_with(&[("c3bxu", true), ("rrwj6", false)]);
+        from_source(&mut state, 4, "running");
+        from_source(&mut state, 5, "stopped");
+
+        let lines: Vec<Vec<MachineId>> = strip_lines(&state)
+            .into_iter()
+            .map(|strip| strip.machines)
+            .collect();
+
+        assert_eq!(
+            lines,
+            [
+                vec![MachineId::new(2)],
+                vec![MachineId::new(3), MachineId::new(4)]
+            ]
+        );
+        let stopped = status(state.machines.get(MachineId::new(5)).unwrap());
+        assert_eq!(stopped.chip, "Stopped");
     }
 }

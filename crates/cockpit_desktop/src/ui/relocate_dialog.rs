@@ -9,9 +9,7 @@ use cockpit_app::state::accounts::{self, AccountLabel};
 use cockpit_app::state::actions::Direction;
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::move_progress::{self, Phase, Run, StepLine, StepState};
-use cockpit_app::state::relocate::{
-    self, AccountChoice, Changed, Line, MachineChoice, WhatHappens,
-};
+use cockpit_app::state::relocate::{self, AccountChoice, Changed, Line, WhatHappens};
 use cockpit_app::state::{Dialog, RelocateAction, RelocateForm, RelocateMenu};
 use cockpit_protocol::AccountId;
 use dioxus::prelude::*;
@@ -21,20 +19,17 @@ use crate::connection::Cockpit;
 use crate::ui::accounts::AccountDot;
 use crate::ui::dialogs::{self, FolderRows};
 use crate::ui::icons::{Icon, IconKind};
+use crate::ui::machine_picker::{self, MachinePicker, MenuSpot};
 use crate::ui::machines::machine_icon;
 use crate::ui::presence::{Presence, use_presence};
 
-/// The field that finds a machine in the dropdown.
-const MACHINE_FIND_ID: &str = "relocate-machine-find";
+const MACHINE_PICKER_ID: &str = "relocate-machine";
 const ACCOUNT_LIST_ID: &str = "relocate-accounts";
-/// The space between a picker and its dropdown.
-const MENU_GAP: f64 = 6.0;
 
 /// What the dialog shows, read once per render.
 struct Shown {
     title: String,
     from_machine: MachineName,
-    to_machine: MachineName,
     from_account: Option<AccountLabel>,
     to_account: Option<AccountLabel>,
     from_folder: PathBuf,
@@ -61,7 +56,6 @@ fn shown(cockpit: Cockpit, form: &RelocateForm) -> Option<Shown> {
     Some(Shown {
         title: summary.title.clone(),
         from_machine: MachineName::of(&state, own),
-        to_machine: MachineName::of(&state, form.machine),
         from_account: accounts::label_of(&state, own, summary.account),
         to_account: form
             .account
@@ -212,10 +206,7 @@ pub fn RelocateDialog(form: RelocateForm) -> Element {
                             span { class: "relocate-row", "Machine" }
                             MachineBadge { name: shown.from_machine.clone() }
                             Arrow { on: shown.changed.machine }
-                            MachinePicker {
-                                form: form.clone(),
-                                name: shown.to_machine.clone(),
-                            }
+                            RelocateMachine { form: form.clone() }
                         }
                         if shown.has_accounts {
                             span { class: "relocate-row", "Account" }
@@ -467,40 +458,25 @@ fn Arrow(on: bool) -> Element {
     }
 }
 
-/// The machine's dropdown, with a field that finds one by its name.
+/// The machine's dropdown, with a field that finds one by its name or its source's.
 #[component]
-fn MachinePicker(form: RelocateForm, name: MachineName) -> Element {
+fn RelocateMachine(form: RelocateForm) -> Element {
     let cockpit: Cockpit = use_context();
-    let open = form.menu == Some(RelocateMenu::Machine);
-    let mut picker = use_signal(|| None::<Rc<MountedData>>);
-    let spot = use_signal(MenuSpot::default);
+    let options = relocate::machines(&cockpit.state.read(), form.agent);
     rsx! {
         div { class: "relocate-to",
-            button {
-                class: if open { "menu-button relocate-picker open" } else { "menu-button relocate-picker" },
-                aria_haspopup: "listbox",
-                aria_expanded: open,
-                aria_label: "Machine",
+            MachinePicker {
+                id: MACHINE_PICKER_ID,
+                options,
+                picked: Some(form.machine),
+                open: form.menu == Some(RelocateMenu::Machine),
                 disabled: form.sending,
-                onmounted: move |event| picker.set(Some(event.data())),
-                onclick: move |event| {
-                    event.stop_propagation();
-                    toggle_menu(cockpit, RelocateMenu::Machine, picker(), spot);
-                },
-                Icon { kind: machine_icon(name.local), size: 13 }
-                span { class: "name-badge-text", "{name.name}" }
-                Icon { kind: IconKind::ChevronDown, size: 12 }
+                focus_after_pick: Some(FOLDER_FIELD_ID),
+                on_toggle: move |()| cockpit.update(|state| relocate::toggle_menu(state, RelocateMenu::Machine)),
+                on_pick: move |machine| choose_machine(cockpit, machine),
             }
-            Presence { open, MachineList { form: form.clone(), spot: spot() } }
         }
     }
-}
-
-/// Where a dropdown opens, in the window's pixels: the body that scrolls would clip it otherwise.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-struct MenuSpot {
-    x: f64,
-    y: f64,
 }
 
 /// Opens or closes a dropdown under its picker.
@@ -508,144 +484,11 @@ fn toggle_menu(
     cockpit: Cockpit,
     menu: RelocateMenu,
     picker: Option<Rc<MountedData>>,
-    mut spot: Signal<MenuSpot>,
+    spot: Signal<MenuSpot>,
 ) {
-    let Some(picker) = picker else {
-        return;
-    };
-    spawn(async move {
-        // The dialog may have closed meanwhile: no dropdown then.
-        let Ok(rect) = picker.get_client_rect().await else {
-            return;
-        };
-        spot.set(MenuSpot {
-            x: rect.min_x().round(),
-            y: (rect.max_y() + MENU_GAP).round(),
-        });
+    machine_picker::open_under(picker, spot, move || {
         cockpit.update(|state| relocate::toggle_menu(state, menu));
     });
-}
-
-#[component]
-fn MachineList(form: RelocateForm, spot: MenuSpot) -> Element {
-    let cockpit: Cockpit = use_context();
-    let mut find = use_signal(String::new);
-    let mut lit = use_signal(|| None::<MachineId>);
-    let query = find().to_lowercase();
-    let found: Vec<MachineChoice> = relocate::machines(&cockpit.state.read(), form.agent)
-        .into_iter()
-        .filter(|choice| query.is_empty() || choice.name.name.to_lowercase().contains(&query))
-        .collect();
-    let pickable: Vec<MachineId> = found
-        .iter()
-        .filter(|choice| choice.blocked.is_none())
-        .map(|choice| choice.machine)
-        .collect();
-    // The first match is lit, and the machine chosen while nothing is typed.
-    let current = lit()
-        .filter(|machine| pickable.contains(machine))
-        .or_else(|| {
-            let chosen = pickable.contains(&form.machine) && query.is_empty();
-            chosen.then_some(form.machine)
-        })
-        .or_else(|| pickable.first().copied());
-    let step = {
-        let pickable = pickable.clone();
-        move |direction: Direction| {
-            let at =
-                current.and_then(|machine| pickable.iter().position(|other| *other == machine));
-            let next = match (at, direction) {
-                (Some(at), Direction::Down) => at + 1,
-                (Some(at), Direction::Up) => at.saturating_sub(1),
-                (None, _) => 0,
-            };
-            if let Some(machine) = pickable.get(next.min(pickable.len().saturating_sub(1))) {
-                lit.set(Some(*machine));
-                bridge::scroll_to_highlighted(HighlightedList::Dialog);
-            }
-        }
-    };
-    rsx! {
-        div {
-            class: "popover menu relocate-menu",
-            style: "--menu-x: {spot.x}px; --menu-y: {spot.y}px",
-            onclick: move |event| event.stop_propagation(),
-            input {
-                id: MACHINE_FIND_ID,
-                class: "machine-find",
-                r#type: "text",
-                placeholder: "Find a machine",
-                aria_label: "Find a machine",
-                spellcheck: false,
-                // It follows the keyboard alone: a render that lags behind would put an older text
-                // back.
-                initial_value: "",
-                onmounted: move |_| bridge::focus_field_at_end(MACHINE_FIND_ID),
-                oninput: move |event: FormEvent| {
-                    find.set(event.value());
-                    lit.set(None);
-                },
-                onkeydown: {
-                    let mut step = step.clone();
-                    move |event: KeyboardEvent| {
-                        if event.is_composing() {
-                            return;
-                        }
-                        match event.key() {
-                            Key::ArrowDown => {
-                                event.prevent_default();
-                                step(Direction::Down);
-                            }
-                            Key::ArrowUp => {
-                                event.prevent_default();
-                                step(Direction::Up);
-                            }
-                            Key::Enter => {
-                                event.prevent_default();
-                                event.stop_propagation();
-                                if let Some(machine) = current {
-                                    choose_machine(cockpit, machine);
-                                }
-                            }
-                            Key::Tab => event.prevent_default(),
-                            Key::Escape => bridge::focus_field_at_end(FOLDER_FIELD_ID),
-                            _ => {}
-                        }
-                    }
-                },
-            }
-            div { class: "relocate-rows scroll", role: "listbox", aria_label: "Machines",
-                for choice in found.iter().cloned() {
-                    {
-                        let machine = choice.machine;
-                        let class = row_class(current == Some(machine));
-                        rsx! {
-                            button {
-                                key: "{machine.get()}",
-                                class,
-                                role: "option",
-                                tabindex: -1,
-                                aria_selected: machine == form.machine,
-                                disabled: choice.blocked.is_some(),
-                                onmousemove: move |_| {
-                                    if choice.blocked.is_none() && *lit.peek() != Some(machine) {
-                                        lit.set(Some(machine));
-                                    }
-                                },
-                                onclick: move |_| choose_machine(cockpit, machine),
-                                Icon { kind: machine_icon(choice.name.local), size: 13 }
-                                span { class: "menu-label", "{choice.name.name}" }
-                                span { class: "menu-value", "{row_note(choice.own, choice.blocked)}" }
-                            }
-                        }
-                    }
-                }
-                if found.is_empty() {
-                    span { class: "dialog-empty", "No machine holds \"{find}\"." }
-                }
-            }
-        }
-    }
 }
 
 fn row_class(lit: bool) -> String {
@@ -664,7 +507,8 @@ fn row_note(own: bool, blocked: Option<&'static str>) -> &'static str {
     }
 }
 
-/// Picks the machine, and shows the folder the dialog then holds.
+/// Picks the machine, and shows the folder the dialog then holds. The dropdown gives the field
+/// the focus.
 fn choose_machine(cockpit: Cockpit, machine: MachineId) {
     let mut text = None;
     cockpit.update_with_drafts(|state, drafts| {
@@ -673,7 +517,6 @@ fn choose_machine(cockpit: Cockpit, machine: MachineId) {
     if let Some(text) = text {
         bridge::set_field_text(FOLDER_FIELD_ID, text);
     }
-    focus_after_pick(cockpit);
 }
 
 fn choose_account(cockpit: Cockpit, account: AccountId) {
@@ -738,7 +581,7 @@ fn AccountList(form: RelocateForm, spot: MenuSpot) -> Element {
     rsx! {
         div {
             id: ACCOUNT_LIST_ID,
-            class: "popover menu relocate-menu scroll",
+            class: "popover menu picker-menu scroll",
             style: "--menu-x: {spot.x}px; --menu-y: {spot.y}px",
             role: "listbox",
             aria_label: "Accounts",

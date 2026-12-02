@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use cockpit_app::config::{DaemonConfig, MachineConfig};
+use cockpit_app::config::{
+    DaemonConfig, InstallChoice, MachineConfig, MachineSourceConfig, UpdateChoice,
+};
 use cockpit_app::daemon_label::DaemonLabel;
 use cockpit_app::machine::MachineId;
 use cockpit_app::path_style::PathStyle;
@@ -18,6 +20,7 @@ use cockpit_app::state::daemon_update::{
     self, HandStop, OutputLine, OutputStream, RestartFailure, StopFailure, UpdateFailure,
 };
 use cockpit_app::state::file_tree::{self, TreeFilter};
+use cockpit_app::state::machine_sources::{ListedState, SourceMachine, SourceState};
 use cockpit_app::state::machines::NewServer;
 use cockpit_app::state::no_daemon::{self, Absence};
 use cockpit_app::state::projects::{self, ProjectKey};
@@ -1304,6 +1307,29 @@ pub async fn play_start(mut state: Signal<AppState>, machine: MachineId, run: St
     daemon_start::offer_boot_start(&mut state, machine, &run, report);
 }
 
+/// Plays a source machine's Start: the list gives it as starting, then as running, and the app
+/// connects to its daemon.
+pub async fn play_source_start(mut state: Signal<AppState>, machine: MachineId) {
+    let listed = |state: &mut AppState, listed: ListedState| {
+        let from = state
+            .machines
+            .get_mut(machine)
+            .and_then(|known| known.source.as_mut());
+        if let Some(from) = from {
+            from.state = Some(listed.to_string());
+        }
+    };
+    listed(&mut state.write(), ListedState::Starting);
+    tokio::time::sleep(UPDATE_LINE_PAUSE * 4).await;
+    let mut state = state.write();
+    listed(&mut state, ListedState::Running);
+    if let Some(known) = state.machines.get_mut(machine) {
+        known.connection = ConnectionState::Connected;
+        known.daemon_version = Some(ReleaseVersion::new(APP_VERSION.to_owned()));
+        known.daemon_commit = app_update::app_commit();
+    }
+}
+
 /// Plays "Add it to my crontab" on a server's row: the crontab starts the daemon now.
 pub async fn play_boot_start(mut state: Signal<AppState>, machine: MachineId, run: StartRun) {
     tokio::time::sleep(UPDATE_LINE_PAUSE).await;
@@ -1384,6 +1410,9 @@ pub enum MachinesScene {
     Alone,
     /// Two more servers: one that does not answer, one that runs an older version.
     Trouble,
+    /// The servers of `Trouble`, and the machines of a source: two of an older version, one the
+    /// app installs yetack on, and one stopped.
+    Cloud,
     /// The server runs the app's release, built from another commit.
     OtherBuild,
     /// Local's daemon stopped answering, and the app tries again.
@@ -1414,6 +1443,11 @@ const DOWN_HOST: &str = "gpu-box";
 /// The server of an older version, in `MachinesScene::Trouble`.
 const OLDER_SERVER: MachineId = MachineId::new(5);
 const OLDER_HOST: &str = "lab";
+/// The source of `MachinesScene::Cloud`.
+const CLOUD_SOURCE: &str = "Coder";
+/// The number of the source's first machine, after the servers of `MachinesScene::Trouble`.
+const FIRST_CLOUD_MACHINE: u16 = 6;
+
 /// How long the demo's machines that do not answer wait before the app tries them again.
 const DEMO_RETRY: Duration = Duration::from_secs(40);
 
@@ -1494,6 +1528,10 @@ pub fn show_machines(state: &mut AppState, scene: MachinesScene) {
                 server.version_gap = Some(older_gap());
                 server.update_plan = Some(update_plan());
             }
+        }
+        MachinesScene::Cloud => {
+            show_machines(state, MachinesScene::Trouble);
+            show_cloud(state);
         }
         MachinesScene::OtherBuild => {
             if let Some(server) = state.machines.get_mut(SERVER) {
@@ -1584,6 +1622,74 @@ fn setup_at(state: &mut AppState, stage: SetupStage) {
         },
         stage,
     });
+}
+
+/// Adds the source of `MachinesScene::Cloud` and its machines, with a start command.
+fn show_cloud(state: &mut AppState) {
+    state
+        .machines
+        .sources
+        .push(SourceState::new(MachineSourceConfig {
+            name: CLOUD_SOURCE.to_owned(),
+            list: "coder list --output json".to_owned(),
+            host: Some("coder.{name}".to_owned()),
+            start: Some("coder start {name}".to_owned()),
+            remote_command: None,
+            install: InstallChoice::Auto,
+            update: UpdateChoice::Ask,
+            claude_command: None,
+            default_folder: None,
+            ssh_environment: BTreeMap::new(),
+        }));
+    let machines = [
+        ("c3bxu", ListedState::Running),
+        ("a7k2m", ListedState::Running),
+        ("q9t4p", ListedState::Running),
+        ("rrwj6", ListedState::Stopped),
+    ];
+    for (number, (name, listed)) in (FIRST_CLOUD_MACHINE..).zip(machines) {
+        let mut known = MachineState::new(DaemonLabel::ssh(name.to_owned()));
+        known.source = Some(SourceMachine {
+            source: CLOUD_SOURCE.to_owned(),
+            listed: name.to_owned(),
+            state: Some(listed.to_string()),
+            startable: true,
+            setup: None,
+        });
+        state.machines.insert(MachineId::new(number), known);
+    }
+    let older = [FIRST_CLOUD_MACHINE, FIRST_CLOUD_MACHINE + 1];
+    for machine in older {
+        if let Some(known) = state.machines.get_mut(MachineId::new(machine)) {
+            known.connection = ConnectionState::Disconnected {
+                error: format!("the daemon refused the connection: {REFUSED_FOR_OLDER}"),
+                retry_at: Instant::now() + DEMO_RETRY,
+            };
+            known.version_gap = Some(older_gap());
+            known.update_plan = Some(update_plan());
+        }
+    }
+    let installing = state
+        .machines
+        .get_mut(MachineId::new(FIRST_CLOUD_MACHINE + 2))
+        .and_then(|known| known.source.as_mut());
+    if let Some(from) = installing {
+        from.setup = Some(ServerSetup {
+            server: NewServer {
+                config: MachineConfig {
+                    name: "q9t4p".to_owned(),
+                    host: "coder.q9t4p".to_owned(),
+                    remote_command: String::new(),
+                    source_dir: None,
+                },
+                claude_command: None,
+            },
+            stage: SetupStage::Installing {
+                step: InstallStep::Send,
+                sent: None,
+            },
+        });
+    }
 }
 
 /// With the demo, shows the Settings dialog's choices of where Local's agents run as on Unix:
@@ -5908,6 +6014,7 @@ mod tests {
             machine: MachineId::THIS,
             expanded: None,
             from_new_agent: None,
+            machine_menu: false,
         }));
         account_copy::open(&mut state);
 
@@ -6506,6 +6613,7 @@ pub struct ParseError {
             [
                 "alone",
                 "trouble",
+                "cloud",
                 "other-build",
                 "local-down",
                 "local-connecting",
@@ -6639,6 +6747,27 @@ pub struct ParseError {
             .map(|line| line.text)
             .collect();
         assert_eq!(lines, ["Not connected.", "Runs an older version."]);
+    }
+
+    #[test]
+    fn the_cloud_scene_merges_the_older_machines_in_the_strip_and_leaves_the_stopped_one_out() {
+        let mut state = state(DaemonLabel::in_app());
+        state.prefs.sidebar.group_by = GroupBy::Project;
+
+        show_machines(&mut state, MachinesScene::Cloud);
+
+        let lines: Vec<(String, &str)> = cockpit_app::state::machine_status::strip_lines(&state)
+            .into_iter()
+            .map(|strip| (strip.name(), strip.line.text))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("gpu-box".to_owned(), "Not connected."),
+                ("3 machines".to_owned(), "Older version."),
+                ("q9t4p".to_owned(), "Installing yetack"),
+            ]
+        );
     }
 
     #[test]

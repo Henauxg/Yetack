@@ -17,7 +17,7 @@ use cockpit_app::state::new_agent_palette::{self, KeyResult, PaletteKey, Written
 use cockpit_app::state::projects::{self, ProjectKey};
 use cockpit_app::state::{
     AppState, Dialog, FolderList, FormMenu, ImageView, Loadable, NewAgentForm, NewAgentTab,
-    TerminalFolderForm, Utf16Offset, relocate, terminal_folder,
+    TerminalFolderForm, Utf16Offset, machine_picker, relocate, terminal_folder,
 };
 use cockpit_protocol::{
     AgentId, AgentStatus, Completeness, Effort, MAX_TITLE_CHARS, PastSession, PermissionMode,
@@ -41,7 +41,8 @@ use crate::ui::app_update::AppUpdateCard;
 use crate::ui::composer::mode_icon;
 use crate::ui::daemon_update::{ConfirmUpdateDialog, DaemonUpdateScreens};
 use crate::ui::icons::{Icon, IconKind};
-use crate::ui::machines::{MachinesDialog, machine_choices};
+use crate::ui::machine_picker::MachinePicker;
+use crate::ui::machines::MachinesDialog;
 use crate::ui::no_daemon::NoDaemonCard;
 use crate::ui::open_file::{self as open_file_view, OpenFileDialog, UP_ROW};
 use crate::ui::palette::NewAgentPalette;
@@ -71,6 +72,7 @@ const PLACEHOLDER_WIDTHS: [&str; RECENT_FOLDERS] = ["72%", "58%", "66%", "50%", 
 const FOLDER_LOADING_ROWS: [&str; 4] = ["34%", "22%", "46%", "28%"];
 
 const NAME_FIELD_ID: &str = "new-agent-name";
+const NEW_AGENT_MACHINE_ID: &str = "new-agent-machine";
 
 /// The "Resume a session" tab's search field.
 const SESSION_SEARCH_ID: &str = "new-agent-session-search";
@@ -571,17 +573,18 @@ fn NewAgentTarget(form: NewAgentForm) -> Element {
     } else {
         String::new()
     };
-    let (machine_choices, account, projects) = {
+    let (machines, account, projects) = {
         let state = cockpit.state.read();
         let account = accounts::shows_labels(&state, form.machine)
             .then(|| accounts::new_agent_account(&state, &form));
         let projects = FormProjects::new(&state, &form, typed_folder.trim());
-        (machine_choices(&state, form.machine), account, projects)
+        (machine_picker::all_options(&state), account, projects)
     };
     let has_projects = !projects.targets.is_empty();
-    if machine_choices.is_empty() && account.is_none() && !has_projects {
+    if machines.is_empty() && account.is_none() && !has_projects {
         return rsx! {};
     }
+    let machine_open = form.menu == Some(FormMenu::Machine);
     let account_open = form.menu == Some(FormMenu::Account);
     let project_open = form.menu == Some(FormMenu::Project);
     let project_button = projects.button();
@@ -593,28 +596,20 @@ fn NewAgentTarget(form: NewAgentForm) -> Element {
     };
     rsx! {
         div { class: "new-agent-target",
-            if !machine_choices.is_empty() {
+            if !machines.is_empty() {
                 div { class: "field-group",
                     span { class: "field-label", "Machine" }
-                    div { class: "machine-choice", role: "radiogroup", aria_label: "Machine",
-                        for choice in machine_choices {
-                            {
-                                let picked = choice.machine;
-                                rsx! {
-                                    button {
-                                        key: "{choice.name}",
-                                        class: if choice.chosen { "machine-option checked" } else { "machine-option" },
-                                        role: "radio",
-                                        aria_checked: choice.chosen,
-                                        disabled: !choice.answers,
-                                        title: if choice.answers { "" } else { "This machine does not answer" },
-                                        onclick: move |_| pick_machine(cockpit, picked),
-                                        Icon { kind: choice.icon, size: 13 }
-                                        "{choice.name}"
-                                    }
-                                }
-                            }
-                        }
+                    MachinePicker {
+                        id: NEW_AGENT_MACHINE_ID,
+                        options: machines,
+                        picked: Some(form.machine),
+                        open: machine_open,
+                        on_toggle: move |()| {
+                            change_form(cockpit, |form| {
+                                form.menu = (form.menu != Some(FormMenu::Machine)).then_some(FormMenu::Machine);
+                            });
+                        },
+                        on_pick: move |machine| pick_machine(cockpit, machine),
                     }
                 }
             }

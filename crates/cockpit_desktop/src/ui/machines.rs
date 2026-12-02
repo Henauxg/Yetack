@@ -9,10 +9,9 @@ use std::time::Instant;
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::daemon_probe::{APP_BIN_FOLDER, LinuxCpu, UNIT_FILE};
-use cockpit_app::state::machine_status::StatusAction;
+use cockpit_app::state::machine_status::{StatusAction, StripAction};
 use cockpit_app::state::machines::{
-    self, MachineChange, MachineName, MachineRow, RowNote, RowVersion, ServerRow, UpdateLine,
-    VersionCell,
+    self, MachineChange, MachineRow, RowNote, RowVersion, ServerRow, UpdateLine, VersionCell,
 };
 use cockpit_app::state::server_setup::{
     self, BootStart, InstallReport, InstallStep, ServerSetup, SetupStage, Starter,
@@ -20,8 +19,7 @@ use cockpit_app::state::server_setup::{
 use cockpit_app::state::update_offer::ProgramBuild;
 use cockpit_app::state::update_plan::SendProgress;
 use cockpit_app::state::{
-    AppState, Dialog, MachineEdit, MachineMenu, MachinesView, claude_command, daemon_update,
-    machine_sources,
+    Dialog, MachineEdit, MachineMenu, MachinesView, claude_command, daemon_update, machine_sources,
 };
 use cockpit_protocol::PROGRAM;
 use dioxus::prelude::*;
@@ -95,37 +93,22 @@ pub fn run_action(cockpit: Cockpit, machine: MachineId, action: StatusAction) {
     }
 }
 
-/// A machine a dialog offers to pick.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MachineChoice {
-    pub machine: MachineId,
-    pub name: String,
-    /// A laptop for this computer, a server otherwise, as in the sidebar's machine headers.
-    pub icon: IconKind,
-    pub chosen: bool,
-    pub answers: bool,
-}
-
-/// The machines a dialog offers, this computer first. None while the app reaches this computer
-/// alone.
-pub fn machine_choices(state: &AppState, chosen: MachineId) -> Vec<MachineChoice> {
-    if !state.machines.several() {
-        return Vec::new();
-    }
-    state
-        .machines
-        .all()
-        .map(|(machine, known)| {
-            let MachineName { name, local } = MachineName::new(known);
-            MachineChoice {
-                machine,
-                name,
-                icon: machine_icon(local),
-                chosen: machine == chosen,
-                answers: known.is_connected(),
+/// What a link of a line in the sidebar's strip does, on the machines the line speaks for.
+pub fn run_strip_action(cockpit: Cockpit, machines: &[MachineId], action: StripAction) {
+    match action {
+        StripAction::Machine(action) => {
+            if let Some(&machine) = machines.first() {
+                run_action(cockpit, machine, action);
             }
-        })
-        .collect()
+        }
+        StripAction::UpdateAll => cockpit.update_all(machines),
+        StripAction::RetryAll => {
+            for &machine in machines {
+                cockpit.retry_machine(machine);
+            }
+        }
+        StripAction::Details => cockpit.update(machines::open_machines),
+    }
 }
 
 #[component]
@@ -1134,8 +1117,8 @@ fn MachineEditView(name: String, agents: usize, edit: MachineEdit) -> Element {
 #[cfg(test)]
 mod tests {
     use cockpit_app::daemon_label::DaemonLabel;
-    use cockpit_app::state::MachineState;
     use cockpit_app::state::machines::THIS_COMPUTER;
+    use cockpit_app::state::{MachineState, machine_picker};
 
     use super::*;
     use crate::local;
@@ -1148,9 +1131,9 @@ mod tests {
                 MachineId::new(1),
                 MachineState::new(DaemonLabel::ssh("devbox".to_owned())),
             );
-            machine_choices(&state, MachineId::THIS)
+            machine_picker::all_options(&state)
                 .into_iter()
-                .map(|choice| (choice.name, choice.icon))
+                .map(|option| (option.name.name, machine_icon(option.name.local)))
                 .collect()
         };
 

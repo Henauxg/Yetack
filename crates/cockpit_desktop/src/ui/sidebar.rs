@@ -10,7 +10,7 @@ use cockpit_app::machine::MachineId;
 use cockpit_app::prefs::{AccountColor, NotificationLevel, StatusFilter};
 use cockpit_app::state::accounts::{self, AccountLabel, SignInLine};
 use cockpit_app::state::grouping::GroupKey;
-use cockpit_app::state::machine_status::{self, StatusLine, Tone};
+use cockpit_app::state::machine_status::{self, StatusLine, StripAction, Tone};
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::sidebar_keys::SidebarItem;
@@ -29,7 +29,7 @@ use crate::ui::app_update::ReleaseNotice;
 use crate::ui::branch_card::CardHover;
 use crate::ui::grouping::GroupSwitch;
 use crate::ui::icons::{Icon, IconKind};
-use crate::ui::machines::{machine_icon, run_action};
+use crate::ui::machines::{machine_icon, run_strip_action};
 use crate::ui::notification_levels::{self as levels_ui, AppBell, LevelIcon};
 use crate::ui::presence::use_presence;
 use crate::ui::project_menu::ProjectNameField;
@@ -446,10 +446,19 @@ impl MachineGroup {
             .as_ref()
             .is_some_and(|status| status.tone == Tone::Down);
         let line = status.and_then(|status| {
+            let line = status.line?;
             Some(ShownLine {
                 name: None,
+                names: None,
+                machines: vec![machine],
                 tone: status.tone,
-                line: status.line?,
+                actions: line
+                    .actions
+                    .iter()
+                    .copied()
+                    .map(StripAction::Machine)
+                    .collect(),
+                line,
             })
         });
         Self {
@@ -524,7 +533,7 @@ fn MachineGroupView(group: MachineGroup) -> Element {
                 }
                 span { class: "machine-count", "{count}" }
             }
-            MachineLineView { machine, line }
+            MachineLineView { line }
             if !folded {
                 for row in rows {
                     AgentRowView { key: "{row.id.get()}", row }
@@ -537,21 +546,33 @@ fn MachineGroupView(group: MachineGroup) -> Element {
 /// A machine's line, as its panel or the strip shows it.
 #[derive(Debug, Clone, PartialEq)]
 struct ShownLine {
-    /// The machine's name, in the strip, where no header says it.
+    /// The machine's name, or "3 machines", in the strip, where no header says it.
     name: Option<String>,
+    /// The names of the machines of a line of several, as the name's tooltip.
+    names: Option<String>,
+    /// The machines its links act on.
+    machines: Vec<MachineId>,
     tone: Tone,
     line: StatusLine,
+    actions: Vec<StripAction>,
 }
 
 /// What a machine says, with what to do about it: under its panel's head, or in the strip. The
 /// line folds open and shut, so the rows under it move with it.
 #[component]
-fn MachineLineView(machine: MachineId, line: Option<ShownLine>) -> Element {
+fn MachineLineView(line: Option<ShownLine>) -> Element {
     let cockpit: Cockpit = use_context();
     let Some(shown) = use_presence(line) else {
         return rsx! {};
     };
-    let ShownLine { name, tone, line } = shown.value;
+    let ShownLine {
+        name,
+        names,
+        machines,
+        tone,
+        line,
+        actions,
+    } = shown.value;
     rsx! {
         div {
             class: if shown.leaving { "machine-trouble-fold leaving" } else { "machine-trouble-fold" },
@@ -566,7 +587,7 @@ fn MachineLineView(machine: MachineId, line: Option<ShownLine>) -> Element {
                         span { class: "trouble-mark", aria_hidden: true }
                     }
                     if let Some(name) = name {
-                        span { class: "trouble-machine", "{name}" }
+                        span { class: "trouble-machine", title: names, "{name}" }
                     }
                     match &line.progress {
                         Some(progress) => rsx! {
@@ -576,12 +597,19 @@ fn MachineLineView(machine: MachineId, line: Option<ShownLine>) -> Element {
                             span { class: "trouble-text", "{line.text}" }
                         },
                     }
-                    for action in line.actions {
-                        button {
-                            key: "{action.label()}",
-                            class: "link-button",
-                            onclick: move |_| run_action(cockpit, machine, action),
-                            "{action.label()}"
+                    if !actions.is_empty() {
+                        span { class: "trouble-links",
+                            for action in actions {
+                                button {
+                                    key: "{action.label()}",
+                                    class: "link-button",
+                                    onclick: {
+                                        let machines = machines.clone();
+                                        move |_| run_strip_action(cockpit, &machines, action)
+                                    },
+                                    "{action.label()}"
+                                }
+                            }
                         }
                     }
                     if let Some(progress) = &line.progress {
@@ -603,23 +631,30 @@ fn MachineLineView(machine: MachineId, line: Option<ShownLine>) -> Element {
 }
 
 /// The machines with something to say, at the top of a sidebar without machine panels: a line
-/// each, as its panel would say it. Gone while every machine answers.
+/// each, as its panel would say it, or one line for the machines that say the same. Gone while
+/// every machine answers.
 #[component]
 fn MachineStrip() -> Element {
     let cockpit: Cockpit = use_context();
     let state = cockpit.state.read();
     let mut lines = machine_status::strip_lines(&state);
-    // A line per machine the app knows, so that each leaves on its own.
+    // A place per machine the app knows, so that each line leaves on its own. A line of several
+    // machines takes the place of the first.
     let machines: Vec<MachineId> = state.machines.all().map(|(machine, _)| machine).collect();
     let shown = use_presence((!lines.is_empty()).then_some(()));
     let Some(shown) = shown else {
         return rsx! {};
     };
     let mut line_of = |machine: MachineId| {
-        let at = lines.iter().position(|line| line.machine == machine)?;
+        let at = lines
+            .iter()
+            .position(|line| line.machines.first() == Some(&machine))?;
         let line = lines.remove(at);
         Some(ShownLine {
-            name: Some(line.name),
+            name: Some(line.name()),
+            names: line.tooltip(),
+            actions: line.actions(),
+            machines: line.machines,
             tone: line.tone,
             line: line.line,
         })
@@ -636,7 +671,7 @@ fn MachineStrip() -> Element {
             div { class: "machine-strip-clip",
                 div { class: "machine-strip-box",
                     for (machine, line) in strip {
-                        MachineLineView { key: "{machine.get()}", machine, line }
+                        MachineLineView { key: "{machine.get()}", line }
                     }
                 }
             }

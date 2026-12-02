@@ -631,6 +631,8 @@ pub struct AccountsView {
     pub expanded: Option<AccountId>,
     /// The new agent dialog it was opened from, which closing it goes back to.
     pub from_new_agent: Option<NewAgentForm>,
+    /// The machine dropdown is open.
+    pub machine_menu: bool,
 }
 
 /// Opens the "Accounts" dialog. Opened from the new agent dialog, or from "Add an account" that
@@ -651,18 +653,35 @@ pub fn open_accounts(state: &mut AppState, expanded: Option<AccountId>) {
         machine,
         expanded,
         from_new_agent,
+        machine_menu: false,
     }));
     check_again(state, machine);
 }
 
 /// Shows another machine's accounts in the "Accounts" dialog.
 pub fn pick_accounts_machine(state: &mut AppState, machine: MachineId) {
-    if let Some(Dialog::Accounts(view)) = &mut state.ui.dialog
-        && view.machine != machine
-    {
+    let Some(Dialog::Accounts(view)) = &mut state.ui.dialog else {
+        return;
+    };
+    view.machine_menu = false;
+    if view.machine != machine {
         view.machine = machine;
         view.expanded = None;
         check_again(state, machine);
+    }
+}
+
+/// Opens or closes the dialog's machine dropdown.
+pub fn toggle_machine_menu(state: &mut AppState) {
+    if let Some(Dialog::Accounts(view)) = &mut state.ui.dialog {
+        view.machine_menu = !view.machine_menu;
+    }
+}
+
+/// A click elsewhere in the dialog closes its machine dropdown.
+pub fn close_machine_menu(state: &mut AppState) {
+    if let Some(Dialog::Accounts(view)) = &mut state.ui.dialog {
+        view.machine_menu = false;
     }
 }
 
@@ -1081,13 +1100,15 @@ mod tests {
         let devbox = with_devbox(&mut state);
         the_machine_mut(&mut state).connection = ConnectionState::Connected;
         open_accounts(&mut state, Some(work()));
+        toggle_machine_menu(&mut state);
 
         pick_accounts_machine(&mut state, devbox);
         let asked = list_request(&mut state, devbox);
 
         assert!(matches!(
             &state.ui.dialog,
-            Some(Dialog::Accounts(view)) if view.machine == devbox && view.expanded.is_none()
+            Some(Dialog::Accounts(view))
+                if view.machine == devbox && view.expanded.is_none() && !view.machine_menu
         ));
         assert_eq!(asked.map(|outgoing| outgoing.to), Some(devbox));
     }
@@ -1367,6 +1388,7 @@ mod tests {
             machine: MACHINE,
             expanded: None,
             from_new_agent: None,
+            machine_menu: false,
         }));
 
         drop_account(&mut state, lab(), Some(AccountId::DEFAULT));
@@ -1609,6 +1631,7 @@ mod tests {
                 machine: MACHINE,
                 expanded: Some(new.id),
                 from_new_agent: None,
+                machine_menu: false,
             }))
         );
     }
@@ -1740,6 +1763,7 @@ mod tests {
                 machine: MACHINE,
                 expanded: None,
                 from_new_agent: Some(form.clone()),
+                machine_menu: false,
             }))
         );
         assert_eq!(after_close, back);
@@ -1751,6 +1775,7 @@ mod tests {
                 machine: MACHINE,
                 expanded: None,
                 from_new_agent: Some(form),
+                machine_menu: false,
             }))
         );
         assert_eq!(after_done_and_close, back);
@@ -1814,6 +1839,7 @@ mod tests {
             machine: MACHINE,
             expanded: None,
             from_new_agent: Some(form.clone()),
+            machine_menu: false,
         }));
 
         open_accounts(&mut state, None);
@@ -1851,6 +1877,7 @@ mod tests {
                 machine: MACHINE,
                 expanded: Some(work()),
                 from_new_agent: None,
+                machine_menu: false,
             }))
         );
         assert_eq!(closed, Some(Dialog::Accounts(AccountsView::default())));

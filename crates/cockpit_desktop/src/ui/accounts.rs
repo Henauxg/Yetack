@@ -12,7 +12,9 @@ use cockpit_app::state::accounts::{
     self, AccountChoice, AccountLabel, AccountsView, AddAccountForm, Billing, ChoiceDetail,
     RemoveBlock,
 };
-use cockpit_app::state::{AppState, Dialog, FormMenu, NewAgentForm, account_copy, actions};
+use cockpit_app::state::{
+    AppState, Dialog, FormMenu, NewAgentForm, account_copy, actions, machine_picker,
+};
 use cockpit_daemon::{API_KEY_ENV, AUTH_TOKEN_ENV, CLAUDE_CONFIG_DIR_ENV};
 use cockpit_protocol::{
     AccountId, AgentId, ClaudeRoute, CredentialSource, EnvironmentCredentials, SignIn, SignInWait,
@@ -24,7 +26,7 @@ use crate::connection::{Clock, Cockpit};
 use crate::ui::account_copy::CopyAccountsDialog;
 use crate::ui::code::{CopyButton, CopyLook};
 use crate::ui::icons::{Icon, IconKind};
-use crate::ui::machines::machine_choices;
+use crate::ui::machine_picker::MachinePicker;
 use crate::ui::presence::Presence;
 use crate::{bridge, local};
 
@@ -34,6 +36,8 @@ const ADD_FOLDER_FIELD_ID: &str = "add-account-folder";
 
 /// The Accounts dialog's list, which the drag script finds the cards in.
 pub const ACCOUNTS_LIST_ID: &str = "account-list";
+
+const ACCOUNTS_MACHINE_ID: &str = "accounts-machine";
 
 /// The class every account card carries, which the drag script finds the cards by.
 pub const ACCOUNT_CARD_CLASS: &str = "acct-card";
@@ -543,12 +547,18 @@ pub fn AccountsDialog(view: AccountsView) -> Element {
         } else {
             Vec::new()
         };
-        (ids, machine_choices(&state, machine))
+        (ids, machine_picker::all_options(&state))
     };
     let single = ids.len() < 2;
     let older_daemon = ids.is_empty();
     let other_machines = !machines.is_empty();
+    let menu_open = view.machine_menu;
     let close = move |_| cockpit.update(|state| state.ui.close_dialog());
+    let close_menu = move || {
+        if menu_open {
+            cockpit.update(accounts::close_machine_menu);
+        }
+    };
     rsx! {
         div {
             class: "dialog accounts",
@@ -559,14 +569,20 @@ pub fn AccountsDialog(view: AccountsView) -> Element {
                 // The dialog may have closed already: nothing to focus then.
                 let _ = event.data().set_focus(true).await;
             },
-            onclick: move |event| event.stop_propagation(),
+            onclick: move |event| {
+                event.stop_propagation();
+                close_menu();
+            },
             div { class: "dialog-head",
                 h2 { "Accounts" }
                 button { class: "icon-button small", aria_label: "Close", onclick: close,
                     Icon { kind: IconKind::Close, size: 14 }
                 }
             }
-            div { class: "dialog-body",
+            div {
+                class: "dialog-body",
+                // An open dropdown would stay behind.
+                onscroll: move |_| close_menu(),
                 span { class: "dialog-note",
                     "Each account has its own sign-in, Claude Code settings and plan limits. An agent keeps the account it started with."
                     if single {
@@ -575,24 +591,18 @@ pub fn AccountsDialog(view: AccountsView) -> Element {
                         " Drag an account, or press Alt+Up or Alt+Down on it, to change its place: the plan card and the account menus follow this order."
                     }
                 }
-                if !machines.is_empty() {
-                    div { class: "machine-choice", role: "radiogroup", aria_label: "Machine",
-                        for choice in machines {
-                            {
-                                let picked = choice.machine;
-                                rsx! {
-                                    button {
-                                        key: "{choice.name}",
-                                        class: if choice.chosen { "machine-option checked" } else { "machine-option" },
-                                        role: "radio",
-                                        aria_checked: choice.chosen,
-                                        disabled: !choice.answers,
-                                        onclick: move |_| cockpit.update(|state| accounts::pick_accounts_machine(state, picked)),
-                                        Icon { kind: choice.icon, size: 13 }
-                                        "{choice.name}"
-                                    }
-                                }
-                            }
+                if other_machines {
+                    div { class: "field-group",
+                        span { class: "field-label", "Machine" }
+                        MachinePicker {
+                            id: ACCOUNTS_MACHINE_ID,
+                            options: machines,
+                            picked: Some(machine),
+                            open: menu_open,
+                            on_toggle: move |()| cockpit.update(accounts::toggle_machine_menu),
+                            on_pick: move |picked| {
+                                cockpit.update(|state| accounts::pick_accounts_machine(state, picked));
+                            },
                         }
                     }
                 }

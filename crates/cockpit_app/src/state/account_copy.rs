@@ -27,6 +27,8 @@ pub struct CopyAccountsForm {
     pub to: Option<MachineId>,
     /// The accounts to copy, by their id on the machine they come from.
     pub ticked: BTreeSet<AccountId>,
+    /// The dropdown of the target is open.
+    pub menu: bool,
 }
 
 /// What the copy does with one account.
@@ -84,7 +86,10 @@ pub fn open(state: &mut AppState) {
     let Some(Dialog::Accounts(view)) = &state.ui.dialog else {
         return;
     };
-    let back = view.clone();
+    let back = AccountsView {
+        machine_menu: false,
+        ..view.clone()
+    };
     let to = state
         .machines
         .all()
@@ -94,6 +99,7 @@ pub fn open(state: &mut AppState) {
         back,
         to,
         ticked: BTreeSet::new(),
+        menu: false,
     };
     form.ticked = new_accounts(state, &form);
     state.ui.dialog = Some(Dialog::CopyAccounts(form));
@@ -108,6 +114,7 @@ pub fn pick_target(state: &mut AppState, machine: MachineId) {
     if !takes_accounts(state, machine) {
         return;
     }
+    close_menu(state);
     let Some(Dialog::CopyAccounts(form)) = &state.ui.dialog else {
         return;
     };
@@ -119,6 +126,20 @@ pub fn pick_target(state: &mut AppState, machine: MachineId) {
     form.ticked = new_accounts(state, &form);
     state.ui.dialog = Some(Dialog::CopyAccounts(form));
     accounts::check_again(state, machine);
+}
+
+/// Opens or closes the dropdown of the target.
+pub fn toggle_menu(state: &mut AppState) {
+    if let Some(Dialog::CopyAccounts(form)) = &mut state.ui.dialog {
+        form.menu = !form.menu;
+    }
+}
+
+/// A click elsewhere in the dialog closes the dropdown of the target.
+pub fn close_menu(state: &mut AppState) {
+    if let Some(Dialog::CopyAccounts(form)) = &mut state.ui.dialog {
+        form.menu = false;
+    }
 }
 
 /// Ticks or unticks an account the copy can take.
@@ -367,6 +388,7 @@ pub fn copy(state: &mut AppState) -> Vec<Outgoing> {
         machine: to,
         expanded: None,
         from_new_agent,
+        machine_menu: false,
     }));
     accounts::check_again(state, to);
     outgoing
@@ -472,6 +494,7 @@ mod tests {
             machine: MACHINE,
             expanded: None,
             from_new_agent: None,
+            machine_menu: false,
         }));
         (state, devbox)
     }
@@ -481,6 +504,19 @@ mod tests {
             Some(Dialog::CopyAccounts(form)) => form.clone(),
             other => panic!("not the copy dialog: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_pick_of_the_target_closes_its_dropdown() {
+        let (mut state, devbox) = two_machines();
+        open(&mut state);
+        toggle_menu(&mut state);
+        let opened = form(&state).menu;
+
+        pick_target(&mut state, devbox);
+
+        assert!(opened);
+        assert_eq!((form(&state).to, form(&state).menu), (Some(devbox), false));
     }
 
     #[test]
@@ -807,6 +843,7 @@ mod tests {
             machine: devbox,
             expanded: None,
             from_new_agent: None,
+            machine_menu: false,
         }));
 
         open(&mut state);

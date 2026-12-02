@@ -11041,7 +11041,7 @@ html.splitting * {
 
 /* Placed in the window, under its picker: the dialog's body, which scrolls, would cut it. In a
    short window its rows scroll. */
-.relocate-menu {
+.picker-menu {
   --menu-top: max(8px, min(var(--menu-y), calc(100vh - 160px)));
   position: fixed;
   top: var(--menu-top);
@@ -11055,17 +11055,17 @@ html.splitting * {
   flex-direction: column;
 }
 
-.relocate-menu:focus {
+.picker-menu:focus {
   outline: none;
 }
 
-.relocate-menu .menu-item {
+.picker-menu .menu-item {
   flex: none;
   min-height: 30px;
   gap: 8px;
 }
 
-.relocate-menu .menu-item .menu-label {
+.picker-menu .menu-item .menu-label {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -11073,27 +11073,92 @@ html.splitting * {
   text-align: left;
 }
 
-.relocate-menu .menu-item:hover {
+.picker-menu .menu-item:hover {
   background: transparent;
 }
 
-.relocate-menu .menu-item.highlighted {
+.picker-menu .menu-item.highlighted {
   background: var(--selected);
 }
 
-.relocate-menu .menu-item:enabled:active {
+.picker-menu .menu-item:enabled:active {
   background: var(--pressed);
 }
 
-.relocate-menu .menu-item:disabled {
+.picker-menu .menu-item:disabled {
   opacity: 0.45;
 }
 
-.relocate-rows {
+.picker-rows {
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
+}
+
+/* A dialog's machine button: the picked machine's icon, its name and a chevron, as the Account
+   and Project buttons beside it. */
+.machine-picker {
+  max-width: 100%;
+  min-width: 150px;
+  border: 1px solid var(--line-control);
+}
+
+.machine-picker .name-badge-text {
+  flex: 1 1 auto;
+  text-align: left;
+}
+
+.machine-picker:disabled {
+  opacity: 0.6;
+}
+
+/* The machine list opens under its button, wider than the account list for the reasons on the
+   right of its rows. */
+.picker-menu.machine-dropdown {
+  --enter-y: -4px;
+  left: min(var(--menu-x), calc(100vw - 308px));
+  max-height: min(440px, calc(100vh - var(--menu-top) - 8px));
+  width: 300px;
+  transform-origin: top left;
+}
+
+.machine-dropdown .menu-heading {
+  padding: 8px 10px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--dim);
+}
+
+.machine-dropdown .menu-divider {
+  margin: 4px 6px;
+}
+
+.machine-dropdown .menu-value {
+  margin-left: 12px;
+}
+
+.machine-dropdown .menu-check {
+  justify-content: flex-end;
+  color: var(--teal);
+}
+
+/* A stopped machine's row, with its Start beside it: the row is greyed, the link is not. */
+.machine-row {
+  display: flex;
+  align-items: center;
+}
+
+.machine-row .menu-item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.machine-start {
+  flex: none;
+  margin: 0 10px 0 -2px;
+  font-size: 12px;
 }
 
 .relocate-facts {
@@ -12243,37 +12308,6 @@ button.map-toggle:hover {
 .new-agent-target .menu {
   --enter-y: -4px;
   transform-origin: top left;
-}
-
-.machine-choice {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.machine-option {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 8px;
-  border: 1px solid var(--line-control);
-  background: transparent;
-  color: var(--muted);
-  font-size: 12.5px;
-  cursor: pointer;
-}
-
-.machine-option.checked {
-  border-color: rgba(45, 212, 191, 0.55);
-  background: rgba(45, 212, 191, 0.08);
-  color: var(--text);
-}
-
-.machine-option:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 
 .folder-input::placeholder {
@@ -13488,16 +13522,6 @@ label.icon-button,
   color: var(--text);
 }
 
-.machine-option:not(.checked, :disabled):hover {
-  border-color: #525252;
-  background: var(--hover);
-  color: var(--text);
-}
-
-.machine-option.checked:not(:disabled):hover {
-  border-color: rgba(45, 212, 191, 0.8);
-}
-
 .badge:hover {
   background: var(--hover);
   color: var(--text);
@@ -13670,7 +13694,7 @@ label.icon-button,
 .stop-button:active,
 .effort:active,
 .segment:active,
-.machine-option:not(:disabled):active,
+.machine-start:active,
 .filter:active,
 .mcp-tab:active,
 .copy-button:not(:disabled):active,
@@ -15125,8 +15149,10 @@ html.splitting .sidebar {
   color: var(--amber);
 }
 
-.machine-trouble .link-button:not(:last-child) {
-  margin-right: 8px;
+/* The links wrap together, so a line of several keeps "Update all" beside "Details". */
+.trouble-links {
+  display: inline-flex;
+  gap: 10px;
 }
 
 /* The performance info (`perf.rs`): over everything, blind to the pointer, so it never takes a
