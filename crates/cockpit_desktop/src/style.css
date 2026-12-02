@@ -139,13 +139,9 @@ button:disabled {
   color: var(--amber);
 }
 
-/* Thin dark scrollbars. */
-
-.scroll,
-.scroll-x {
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-}
+/* Thin dark scrollbars, from `::-webkit-scrollbar`. Never set `scrollbar-width` or
+   `scrollbar-color` to draw them: WebKitGTK then draws overlay scrollbars, which paint over menus
+   and tooltips. */
 
 .scroll {
   overflow-y: auto;
@@ -156,8 +152,8 @@ button:disabled {
 }
 
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -167,6 +163,17 @@ button:disabled {
 ::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
   border-radius: 4px;
+}
+
+/* A transparent border thins the thumb to 3px, off the content, and the pointer still takes it. */
+::-webkit-scrollbar-thumb:vertical {
+  border-left: 3px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:horizontal {
+  border-top: 3px solid transparent;
+  background-clip: padding-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -538,10 +545,7 @@ button:disabled {
 }
 
 /* The list reaches 4px into the sidebar's right padding, left of the splitter's grip. Its 6px
-   gutter stays when the list fits, so the panels keep their width when it starts to scroll.
-   `.scroll` sets `scrollbar-width`, which gives an overlay scrollbar in WebKitGTK that paints over
-   a row's menu. Set back to `auto`, the `::-webkit-scrollbar` style applies, which paints under
-   it. */
+   gutter stays when the list fits, so the panels keep their width when it starts to scroll. */
 .agent-list {
   flex: 1 1 auto;
   min-height: 0;
@@ -550,18 +554,6 @@ button:disabled {
   gap: 1px;
   margin-right: -4px;
   scrollbar-gutter: stable;
-  scrollbar-width: auto;
-  scrollbar-color: auto;
-}
-
-.agent-list::-webkit-scrollbar {
-  width: 6px;
-}
-
-/* A transparent border keeps the thumb 3px off the panels, and the pointer still takes it. */
-.agent-list::-webkit-scrollbar-thumb {
-  border-left: 3px solid transparent;
-  background-clip: padding-box;
 }
 
 /* With several machines, each is a panel of its own: its edge, not a coloured dot, sets it
@@ -3139,14 +3131,17 @@ html.reordering * {
   min-height: 0;
   display: flex;
   flex-direction: column-reverse;
-  padding-right: 296px;
+  /* With its 6px scrollbar, kept when the chat fits, it ends where the composer does. WebKitGTK
+     keeps no `scrollbar-gutter`. */
+  padding-right: 290px;
+  overflow-y: scroll;
   /* The chat's scroll script anchors the view: a webview's own anchoring would correct twice. */
   overflow-anchor: none;
 }
 
 /* Folded into badges, the blocks leave the chat only the badges' strip. */
 .center.blocks-folded .chat-scroll {
-  padding-right: 52px;
+  padding-right: 46px;
 }
 
 /* The wrapper the chat's scroll script anchors on: its entry lays out as the column's own child.
@@ -3265,7 +3260,11 @@ html.reordering * {
 }
 
 /* The server detail widens the MCP block from 272 to 380 px. */
-.center:not(.blocks-folded):has(.block-card.wide) :is(.chat-scroll, .composer-wrap) {
+.center:not(.blocks-folded):has(.block-card.wide) .chat-scroll {
+  padding-right: 398px;
+}
+
+.center:not(.blocks-folded):has(.block-card.wide) .composer-wrap {
   padding-right: 404px;
 }
 
@@ -4508,8 +4507,6 @@ html.reordering * {
    to 0. */
 .message-fold[data-tall]:not(.unfolded) .message-clip {
   overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 /* The fold script marks `data-end` a folded message scrolled to its end: no line is cut there. */
@@ -4605,16 +4602,6 @@ html.reordering * {
 .inline-diff {
   margin-left: 15px;
   overflow-y: hidden;
-}
-
-/* With `scrollbar-width` or `scrollbar-color` set, WebKitGTK draws overlay scrollbars that show
-   only while scrolling, so nothing tells that a line goes on. Unset, the always visible
-   `::-webkit-scrollbar` style applies. */
-.diff-box,
-.approval-diff-lines,
-.file-body {
-  scrollbar-width: auto;
-  scrollbar-color: auto;
 }
 
 .approval-diff {
@@ -5348,8 +5335,6 @@ html.reordering * {
   overflow-y: auto;
   /* Room for the cards' shadow, which the scrolling box would cut. */
   padding: 2px 10px 24px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 /* The open badge's card stays open while the user types, so it stays clear of the composer. */
@@ -5517,8 +5502,6 @@ html.reordering * {
 
 [data-kept-rows] {
   overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 .message-row {
