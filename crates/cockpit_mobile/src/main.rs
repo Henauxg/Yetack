@@ -46,7 +46,7 @@ const DEFAULT_LOG: &str = "info";
 
 fn main() -> anyhow::Result<()> {
     init_log();
-    let arguments = Arguments::parse(std::env::args().skip(1))?;
+    let arguments = Arguments::parse(command_line())?;
     let platform = Platform::new()?;
     let (state, phone, run) = match arguments.demo {
         Some(scene) => {
@@ -62,6 +62,19 @@ fn main() -> anyhow::Result<()> {
         run,
     });
     Ok(())
+}
+
+/// The arguments after the program's name.
+#[cfg(not(target_os = "android"))]
+fn command_line() -> impl Iterator<Item = String> {
+    std::env::args().skip(1)
+}
+
+/// None: Android starts the app with no command line. `std::env::args` panics there, since the
+/// library Android loads has no valid count of arguments.
+#[cfg(target_os = "android")]
+fn command_line() -> impl Iterator<Item = String> {
+    std::iter::empty()
 }
 
 /// On Android, what stderr takes is in the system's log.
