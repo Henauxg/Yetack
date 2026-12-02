@@ -831,7 +831,7 @@ mod tests {
     fn source_machine(auto: bool) -> AppState {
         use std::collections::BTreeMap;
 
-        use crate::config::MachineSourceConfig;
+        use crate::config::{MachineSourceConfig, UpdateChoice};
         use crate::daemon_label::DaemonLabel;
         use crate::state::MachineState;
         use crate::state::machine_sources::{SourceMachine, SourceState};
@@ -844,6 +844,8 @@ mod tests {
             listed: "lab".to_owned(),
             state: None,
             startable: false,
+            stoppable: false,
+            stop: None,
             setup: None,
         });
         state.machines.insert(MachineId::new(1), known);
@@ -855,12 +857,14 @@ mod tests {
                 list: "cloud ls".to_owned(),
                 host: None,
                 start: None,
+                stop: None,
                 remote_command: None,
                 install: if auto {
                     InstallChoice::Auto
                 } else {
                     InstallChoice::Ask
                 },
+                update: UpdateChoice::Ask,
                 claude_command: None,
                 default_folder: None,
                 ssh_environment: BTreeMap::new(),

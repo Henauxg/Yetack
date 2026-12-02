@@ -390,12 +390,14 @@ mod tests {
     use cockpit_client::Transport;
 
     use super::*;
+    use cockpit_daemon::ClaudeConfigSource;
 
     fn config(state: &Path) -> DaemonConfig {
         DaemonConfig {
             state_dir: state.join("state"),
             claude_program: state.join("no-claude"),
             claude_config_dir: state.join("claude"),
+            claude_config_source: ClaudeConfigSource::Home,
         }
     }
 

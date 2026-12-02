@@ -4,6 +4,7 @@
 mod accounts;
 mod agents;
 mod claude_command;
+mod claude_defaults;
 mod closed_choices;
 mod control;
 mod errors;

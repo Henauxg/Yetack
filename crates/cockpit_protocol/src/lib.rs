@@ -3,11 +3,13 @@
 //! A connection carries one JSON object per line ([`FrameReader`], [`FrameWriter`]):
 //!
 //! ```text
-//! client: {"type":"hello","protocol_version":4,"last_seq":41}
+//! client: {"type":"hello","protocol_version":4,"last_seq":41,"heartbeat":true}
 //! daemon: {"type":"welcome","protocol_version":4,"catchup":{"type":"replay"}}
 //! daemon: {"type":"event","seq":42,"event":{"type":"agent_removed","agent":3}}
 //! client: {"type":"request","id":1,"request":{"method":"agent.interrupt","params":{"agent":2}}}
 //! daemon: {"type":"response","id":1,"result":{"ok":{"type":"done"}}}
+//! daemon: {"type":"ping"}
+//! client: {"type":"pong"}
 //! ```
 //!
 //! [`ClientMessage`] and [`ServerMessage`] are the two directions. This crate does not know
@@ -73,7 +75,7 @@ pub use ids::{
     RequestId, Seq,
 };
 pub use machine_load::{
-    AgentHistory, AgentLoad, CommandLoad, Cores, LoadAverage, LoadHistory, MachineLoad,
+    AgentHistory, AgentLoad, ClaudeLoad, CommandLoad, Cores, LoadAverage, LoadHistory, MachineLoad,
     ResourceUse, ServerLoad, ServerPoint,
 };
 pub use move_progress::{ByteCount, MoveProgress, MoveStep};
@@ -82,18 +84,18 @@ pub use program::{NOT_SERVING_HINT, PROGRAM, SERVE_SUBCOMMAND};
 pub use repository::Repository;
 pub use request::{
     AccountAddParams, AccountChangeParams, AccountParams, AgentParams, Answer, AnswerParams,
-    COMMAND_PREFIX, ClaudeCommandParams, DEFAULT_TITLE_MAX_CHARS, FindFilesParams,
-    FoldersListParams, HistoryParams, IgnoredSearch, ListDirParams, MAX_TITLE_CHARS, MarkParams,
-    McpCallbackParams, McpRemoveParams, McpServerParams, McpToggleAction, McpToggleParams,
-    MemoryCopy, Method, MoveParams, PlaceParams, Prompt, PromptDelivery, PromptParams,
-    QueuedPromptParams, ReadFileParams, RenameParams, Request, SessionResumeParams,
-    SetEffortParams, SetModeParams, SetModelParams, StartParams, StopProcessParams, StopTaskParams,
-    default_title,
+    COMMAND_PREFIX, ClaudeCommandParams, ClaudeDefaultsParams, DEFAULT_TITLE_MAX_CHARS,
+    FindFilesParams, FoldersListParams, HistoryParams, IgnoredSearch, ListDirParams,
+    MAX_TITLE_CHARS, MarkParams, McpCallbackParams, McpRemoveParams, McpServerParams,
+    McpToggleAction, McpToggleParams, MemoryCopy, Method, MoveParams, PlaceParams, Prompt,
+    PromptDelivery, PromptParams, QueuedPromptParams, ReadFileParams, RenameParams, Request,
+    SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams, StartParams,
+    StopProcessParams, StopTaskParams, default_title,
 };
 pub use response::{
-    CommandChanges, Completeness, DirEntry, DirListing, EntryKind, EntryLink, ErrorBody, ErrorCode,
-    FoundFile, GitIgnore, HistoryPage, IgnoredSearched, McpSignIn, OlderItems, PastSession,
-    ResponseBody, ResponseResult, is_pdf_name,
+    ClaudeDefaults, CommandChanges, Completeness, DirEntry, DirListing, EntryKind, EntryLink,
+    ErrorBody, ErrorCode, FoundFile, GitIgnore, HistoryPage, IgnoredSearched, McpSignIn,
+    OlderItems, PastSession, ResponseBody, ResponseResult, is_pdf_name,
 };
 pub use session::{
     BuildCommit, Catchup, ClientMessage, PROTOCOL_VERSION, ReleaseVersion, ServerMessage, Snapshot,

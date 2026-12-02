@@ -1,6 +1,7 @@
 //! One task per connection, and on Unix, the socket and the checks on each peer.
 
 mod connection;
+mod last_read;
 #[cfg(unix)]
 mod listener;
 #[cfg(unix)]

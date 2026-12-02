@@ -17,6 +17,7 @@ use strum::VariantArray;
 use super::accounts::SignIns;
 use super::chat_images::KeptImage;
 use super::claude_command::ClaudeCommandToSend;
+use super::claude_defaults::KnownDefaults;
 use super::daemon_probe::DaemonProbe;
 use super::daemon_start::DaemonStart;
 use super::daemon_update::DaemonUpdate;
@@ -39,7 +40,7 @@ use super::transfer::{RunId, TransferRun};
 use super::ui_state::UiState;
 use super::update_offer::{ProgramBuild, VersionGap};
 use super::update_plan::UpdatePlan;
-use super::{file_edits, grouping, projects};
+use super::{file_edits, grouping, machine_status, projects};
 use crate::config::{DaemonConfig, MachineConfig};
 use crate::daemon_label::DaemonLabel;
 use crate::format;
@@ -363,8 +364,16 @@ impl AgentEntry {
         }))
     }
 
-    /// The running task that a running call started: stopping the task stops the call.
+    /// The running task that a running tool call started: stopping the task stops the call. `None`
+    /// for a subagent, which the agent map stops with the subagents under it, and once the call
+    /// ends, though a task it launched in the background runs on.
     pub fn call_task(&self, item: ItemId) -> Option<&BackgroundTask> {
+        let ItemBody::ToolCall(call) = &self.transcript.get(item)?.body else {
+            return None;
+        };
+        if call.status != ToolCallStatus::Running {
+            return None;
+        }
         self.details
             .loaded()?
             .background_tasks
@@ -479,11 +488,24 @@ impl AgentEntry {
     }
 }
 
+/// What an attempt to connect does with the error the last one failed with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LastError {
+    /// A retry: the line keeps the error while the attempt runs.
+    Keep,
+    /// A first attempt, such as with a new config: the line shows none.
+    Forget,
+}
+
 /// What the app knows of one machine's daemon.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MachineState {
     pub daemon: DaemonLabel,
     pub connection: ConnectionState,
+    /// The error the last attempt failed with, while the next one runs: the line under the
+    /// machine keeps it, so its row does not fold shut and open on each retry. `None` once
+    /// connected.
+    pub retry_error: Option<String>,
     /// The release the daemon said it runs, at its last connection.
     pub daemon_version: Option<ReleaseVersion>,
     /// The commit the daemon said its program was built from, at its last connection. `None`
@@ -528,6 +550,8 @@ pub struct MachineState {
     /// The daemon is older than `folders.list`: the folder field lists nothing until the app
     /// connects again.
     pub folders_unknown: bool,
+    /// What Claude Code gives a new agent, for the new agent dialog.
+    pub claude_defaults: KnownDefaults,
     /// How the daemon stands against this app, when it does not run this app's build: from the
     /// protocol of a refusal, or from the build a connection told.
     pub version_gap: Option<VersionGap>,
@@ -545,6 +569,14 @@ pub struct MachineState {
     /// The app reads the raw logs of this computer's resting agents before it restarts its
     /// service: the update's buttons and the machine's line show it as under way.
     pub checking_jobs: bool,
+    /// The daemon builds the app started an update of by itself, for the machine's source, in
+    /// this run. `None` stands for a daemon that named no build.
+    ///
+    /// The app replaces each build at most once:
+    /// - after a failure, or a wait the user stops, the update waits for the user;
+    /// - two apps built from other commits of one release, which each count the other's daemon
+    ///   as older, replace each other's daemon once, not forever.
+    pub replaced_by_itself: Vec<Option<ProgramBuild>>,
     /// How many times the app connected to the daemon in this run. An update of this computer's
     /// service compares it with its count at the stop, to tell a connection to the daemon that
     /// started since from one to the stopped daemon.
@@ -567,6 +599,7 @@ impl MachineState {
         Self {
             daemon,
             connection: ConnectionState::Connecting { attempt: 1 },
+            retry_error: None,
             daemon_version: None,
             daemon_commit: None,
             replayed_through: None,
@@ -585,12 +618,14 @@ impl MachineState {
             sign_ins: SignIns::default(),
             sessions: Loadable::NotRequested,
             folders_unknown: false,
+            claude_defaults: KnownDefaults::default(),
             version_gap: None,
             update_plan: None,
             daemon_probe: DaemonProbe::Unknown,
             update: None,
             job_holders: Vec::new(),
             checking_jobs: false,
+            replaced_by_itself: Vec::new(),
             connections: 0,
             server: None,
             source: None,
@@ -601,6 +636,21 @@ impl MachineState {
 
     pub fn is_connected(&self) -> bool {
         self.connection == ConnectionState::Connected
+    }
+
+    /// An attempt to connect begins. A retry keeps the error under the machine's line that the
+    /// last attempt failed with, so that its row does not fold shut and open on each attempt. A
+    /// first attempt, such as with a new config, shows none.
+    pub fn connecting(&mut self, attempt: u32, last_error: LastError) {
+        match last_error {
+            LastError::Forget => self.retry_error = None,
+            LastError::Keep => {
+                if matches!(self.connection, ConnectionState::Disconnected { .. }) {
+                    self.retry_error = machine_status::failed_attempt_error(self);
+                }
+            }
+        }
+        self.connection = ConnectionState::Connecting { attempt };
     }
 
     /// What the app knows of a machine it does not reach: nothing.
@@ -1099,6 +1149,41 @@ mod tests {
                 item: ItemId::new(CALL + 1)
             })
         );
+    }
+
+    #[test]
+    fn a_task_stops_its_call_only_while_the_call_runs() {
+        let mut entry = AgentEntry::new(summary(1, AgentStatus::Working));
+        entry.details = Loadable::Loaded(AgentDetails {
+            background_tasks: vec![BackgroundTask {
+                id: BackgroundTaskId::new("task-1".to_owned()),
+                kind: BackgroundTaskKind::Command,
+                description: "cargo build".to_owned(),
+                status: BackgroundTaskStatus::Running,
+                started_at: Timestamp::from_unix_millis(0),
+                ended_at: None,
+                tool_calls: 0,
+                call: Some(ItemId::new(CALL)),
+            }],
+            ..AgentDetails::default()
+        });
+        assert!(entry.call_task(ItemId::new(CALL)).is_none());
+
+        entry.transcript.append(bash_call(ToolCallStatus::Running));
+        assert!(entry.call_task(ItemId::new(CALL)).is_some());
+
+        // A command launched in the background ends its call at once, while its task runs on.
+        entry.transcript.append(bash_call(ToolCallStatus::Done));
+        assert!(entry.call_task(ItemId::new(CALL)).is_none());
+
+        let ItemBody::ToolCall(call) = bash_call(ToolCallStatus::Running).body else {
+            panic!("bash_call makes a tool call");
+        };
+        entry.transcript.append(TranscriptItem {
+            body: ItemBody::Subagent(call),
+            ..bash_call(ToolCallStatus::Running)
+        });
+        assert!(entry.call_task(ItemId::new(CALL)).is_none());
     }
 
     #[test]

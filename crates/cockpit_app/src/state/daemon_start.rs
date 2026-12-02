@@ -147,9 +147,11 @@ pub fn follow_config(known: &mut MachineState, config: &MachineConfig) {
 mod tests {
     use std::time::Instant;
 
+    use cockpit_client::SessionUpdate;
+
     use super::*;
     use crate::daemon_label::DaemonLabel;
-    use crate::state::machines;
+    use crate::state::{Drafts, machine_status, machines};
 
     fn server(error: &str) -> AppState {
         let mut state = crate::state::fixtures::state_with(Vec::new());
@@ -192,6 +194,57 @@ mod tests {
         );
         assert_eq!(twice, None, "one start at a time");
         assert_eq!(start(&mut unreachable, lab()), None);
+    }
+
+    /// While the app tries again, the line keeps the row it had: none under "No daemon runs
+    /// there.", and what a failed start said under "The daemon did not start.".
+    #[test]
+    fn a_retry_where_no_daemon_runs_keeps_the_row_the_line_had() {
+        let no_daemon = format!(
+            "cannot connect to /home/someone/.local/state/yetack/yetack.sock: {NOT_SERVING_HINT}"
+        );
+        let retried = |state: &mut AppState| {
+            crate::state::apply_update(
+                state,
+                &mut Drafts::default(),
+                SessionUpdate::Connecting { attempt: 2 },
+                Instant::now(),
+                lab(),
+            );
+            state
+                .machines
+                .get(lab())
+                .and_then(|known| machine_status::status(known).line)
+                .map(|line| (line.text, line.error))
+        };
+        let mut idle = server(&no_daemon);
+        let mut failed = server(&no_daemon);
+        start(&mut failed, lab());
+        started(&mut failed, lab(), Err("yetack: not found".to_owned()));
+
+        assert_eq!(retried(&mut idle), Some(("Connecting…", None)));
+        assert_eq!(
+            retried(&mut failed),
+            Some(("Connecting…", Some("yetack: not found".to_owned())))
+        );
+    }
+
+    /// "No daemon runs there." says it all: the bridge's words, which ask whether the daemon
+    /// runs, go in the line's tooltip, not on a row under it.
+    #[test]
+    fn a_server_without_a_daemon_keeps_the_bridges_words_to_the_tooltip() {
+        let no_daemon = format!(
+            "cannot connect to /home/someone/.local/state/yetack/yetack.sock: {NOT_SERVING_HINT}"
+        );
+        let state = server(&no_daemon);
+
+        let line = state
+            .machines
+            .get(lab())
+            .and_then(|known| machine_status::status(known).line)
+            .map(|line| (line.text, line.error, line.tooltip));
+
+        assert_eq!(line, Some(("No daemon runs there.", None, Some(no_daemon))));
     }
 
     #[test]

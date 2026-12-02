@@ -1,5 +1,6 @@
 //! The menu a right-click on a sidebar row opens, at the pointer: the agent's mark, its unread
-//! dot, its name, its notifications and its working folder in two submenus, and its close.
+//! dot, its name, its notifications and its working folder in two submenus, the stop of its
+//! session, and its close.
 //!
 //! One highlight runs through the menu and its open submenu, moved by the pointer and the arrows.
 //! While the menu is open, a letter or a digit picks the item that shows it.
@@ -12,7 +13,7 @@ use cockpit_app::state::actions::Direction;
 use cockpit_app::state::menu_keys::{self, MenuKey};
 use cockpit_app::state::{
     AgentEntry, AppState, Loadable, Popover, RelocateAction, actions, file_tree, git,
-    notification_levels, projects, relocate, settings, to_handle, unread,
+    notification_levels, projects, relocate, settings, stop_session, to_handle, unread,
 };
 use cockpit_protocol::{AgentId, Mark};
 use dioxus::prelude::*;
@@ -40,11 +41,12 @@ enum Item {
     Git,
     Fork,
     Move,
+    Stop,
     Close,
 }
 
 /// The menu's rows, in order.
-const ITEMS: [Item; 9] = [
+const ITEMS: [Item; 10] = [
     Item::Mark,
     Item::Unread,
     Item::Rename,
@@ -53,6 +55,7 @@ const ITEMS: [Item; 9] = [
     Item::Git,
     Item::Fork,
     Item::Move,
+    Item::Stop,
     Item::Close,
 ];
 
@@ -62,9 +65,13 @@ impl Item {
             Self::Project => Some(Submenu::Project),
             Self::Notifications => Some(Submenu::Notifications),
             Self::Git => Some(Submenu::Git),
-            Self::Mark | Self::Unread | Self::Rename | Self::Fork | Self::Move | Self::Close => {
-                None
-            }
+            Self::Mark
+            | Self::Unread
+            | Self::Rename
+            | Self::Fork
+            | Self::Move
+            | Self::Stop
+            | Self::Close => None,
         }
     }
 
@@ -76,6 +83,7 @@ impl Item {
             Self::Rename => Some(Pick::Rename),
             Self::Fork => Some(Pick::Relocate(RelocateAction::Fork)),
             Self::Move => Some(Pick::Relocate(RelocateAction::Move)),
+            Self::Stop => Some(Pick::Stop),
             Self::Close => Some(Pick::Close),
             Self::Project | Self::Notifications | Self::Git => None,
         }
@@ -89,6 +97,7 @@ impl Item {
             Self::Rename => Some('r'),
             Self::Fork => Some('f'),
             Self::Move => Some('m'),
+            Self::Stop => Some('s'),
             Self::Close => Some('w'),
             Self::Project | Self::Notifications | Self::Git => None,
         }
@@ -123,6 +132,7 @@ enum Pick {
     Mark,
     Unread,
     Rename,
+    Stop,
     Close,
     /// The project at this place among the ones the submenu lists (`projects::move_targets`).
     Project(usize),
@@ -147,6 +157,7 @@ impl Pick {
             Self::Mark
             | Self::Unread
             | Self::Rename
+            | Self::Stop
             | Self::Close
             | Self::Project(_)
             | Self::NewProject
@@ -207,6 +218,8 @@ struct RowMenuShown {
     /// Why the fork or the move cannot run now.
     fork_blocked: Option<&'static str>,
     move_blocked: Option<&'static str>,
+    /// Why the session cannot stop: it ended.
+    stop_blocked: Option<&'static str>,
     git: RowGit,
 }
 
@@ -283,6 +296,7 @@ impl RowMenuShown {
         match item {
             Item::Fork => self.fork_blocked,
             Item::Move => self.move_blocked,
+            Item::Stop => self.stop_blocked,
             Item::Mark
             | Item::Unread
             | Item::Rename
@@ -452,6 +466,10 @@ fn shortcut_title(item: Item, keys: &Keymap) -> String {
         Item::Move => {
             return "This conversation goes to another machine, account or folder".to_owned();
         }
+        Item::Stop => {
+            return "Its claude ends, with the commands it started. Resume brings it back"
+                .to_owned();
+        }
         Item::Unread | Item::Project | Item::Notifications | Item::Git => {
             return String::new();
         }
@@ -480,6 +498,8 @@ pub fn RowMenu() -> Element {
                     notifications: notification_levels::agent_level(&state, agent),
                     fork_blocked: relocate::blocked(&state, agent, RelocateAction::Fork),
                     move_blocked: relocate::blocked(&state, agent, RelocateAction::Move),
+                    stop_blocked: (!stop_session::can_stop(&entry.summary))
+                        .then_some("Its session has ended: Resume starts it again"),
                     git: row_git(entry),
                 })
             }
@@ -795,6 +815,7 @@ fn MenuBody(shown: RowMenuShown) -> Element {
             {action_row(Item::Fork, "Fork to…", "")}
             {action_row(Item::Move, "Move to…", "")}
             div { class: "menu-divider" }
+            {action_row(Item::Stop, "Stop the session", "")}
             {action_row(Item::Close, "Close", " danger")}
         }
     }
@@ -823,6 +844,10 @@ fn run(cockpit: Cockpit, agent: AgentId, next_mark: Mark, unread: bool, pick: Pi
             close_menu(state);
             actions::start_rename_in_sidebar(state, drafts, agent);
             Vec::new()
+        }),
+        Pick::Stop => cockpit.change(|state| {
+            close_menu(state);
+            stop_session::request_stop(state, agent)
         }),
         Pick::Close => cockpit.change_with_drafts(|state, drafts| {
             close_menu(state);
@@ -924,6 +949,7 @@ mod tests {
             notifications: NotificationLevel::All,
             fork_blocked: None,
             move_blocked: None,
+            stop_blocked: None,
             git: RowGit::Branch {
                 branch: "fix/columns".to_owned(),
                 words: "fix/columns · 2 to push".to_owned(),
@@ -941,6 +967,7 @@ mod tests {
         let (_, copy) = press(
             Cursor::default(),
             &[
+                MenuKey::Up,
                 MenuKey::Up,
                 MenuKey::Up,
                 MenuKey::Up,
@@ -1002,7 +1029,7 @@ mod tests {
             ..shown()
         };
 
-        let up = [MenuKey::Up, MenuKey::Up, MenuKey::Up, MenuKey::Up];
+        let up = [const { MenuKey::Up }; 5];
         let (cursor, _) = press(Cursor::default(), &up, &shown);
 
         assert_eq!(
@@ -1121,6 +1148,26 @@ mod tests {
     }
 
     #[test]
+    fn an_ended_session_has_no_stop_to_pick() {
+        let shown = RowMenuShown {
+            stop_blocked: Some("Its session has ended"),
+            ..shown()
+        };
+        let on_move = Cursor {
+            item: Some(Item::Move.index()),
+            ..Cursor::default()
+        };
+
+        let (below, _) = press(on_move, &[MenuKey::Down], &shown);
+        let (_, by_letter) = press(Cursor::default(), &[MenuKey::Char('s')], &shown);
+        let (_, running) = press(Cursor::default(), &[MenuKey::Char('s')], &self::shown());
+
+        assert_eq!(below.item, Some(Item::Close.index()));
+        assert_eq!(by_letter, None);
+        assert_eq!(running, Some(Pick::Stop));
+    }
+
+    #[test]
     fn the_keys_skip_a_move_that_cannot_run() {
         let shown = RowMenuShown {
             move_blocked: Some("The agent is working"),
@@ -1136,7 +1183,7 @@ mod tests {
         let (_, fork) = press(Cursor::default(), &[MenuKey::Char('f')], &shown);
         let (_, by_enter) = press(on_fork, &[MenuKey::Enter], &shown);
 
-        assert_eq!(below.item, Some(Item::Close.index()));
+        assert_eq!(below.item, Some(Item::Stop.index()));
         assert_eq!(by_letter, None);
         assert_eq!(fork, Some(Pick::Relocate(RelocateAction::Fork)));
         assert_eq!(by_enter, fork);

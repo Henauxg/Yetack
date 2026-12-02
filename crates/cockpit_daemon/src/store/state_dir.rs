@@ -28,6 +28,7 @@ const DAEMON_ID_FILE: &str = "daemon-id";
 const AGENTS_FILE: &str = "agents.json";
 const SETTINGS_FILE: &str = "settings.json";
 const CLOSED_SESSIONS_FILE: &str = "closed-sessions.json";
+const NO_HOOKS_SETTINGS_FILE: &str = "no-hooks-settings.json";
 const EVENTS_FOLDER: &str = "events";
 const RAW_FOLDER: &str = "raw";
 const DETAILS_FOLDER: &str = "details";
@@ -158,6 +159,11 @@ impl StateDir {
 
     pub(crate) fn settings_file(&self) -> PathBuf {
         self.root.join(SETTINGS_FILE)
+    }
+
+    /// Claude Code settings that turn every hook off, for the `claude` of `claude.defaults`.
+    pub(crate) fn no_hooks_settings_file(&self) -> PathBuf {
+        self.root.join(NO_HOOKS_SETTINGS_FILE)
     }
 
     pub(crate) fn events(&self) -> PathBuf {

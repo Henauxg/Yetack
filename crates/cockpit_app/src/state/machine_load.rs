@@ -2,18 +2,18 @@
 //! the header's chip and card make of it. The app asks again every few seconds and keeps nothing
 //! older: the daemon holds the history.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    AgentId, AgentLoad, Cores, ErrorCode, MachineLoad, ProcessId, Request, ResponseBody,
-    ServerLoad, StopProcessParams,
+    AgentId, AgentLoad, AgentStatus, AgentSummary, ClaudeCodeVersion, ClaudeLoad, Cores, ErrorCode,
+    MachineLoad, ProcessId, Request, ResponseBody, ServerLoad, StopProcessParams,
 };
 
 use super::app_state::AppState;
 use super::requests::Outgoing;
 use super::ui_state::Popover;
-use super::{actions, title_emoji};
+use super::{accounts, actions, stop_session, title_emoji};
 use crate::machine::MachineId;
 
 /// How often the app asks for the load while connected: the daemon's sampling interval.
@@ -27,7 +27,7 @@ const SATURATED_PERCENT: u8 = 95;
 /// An agent that uses more than this share of the server's cores alone is heavy.
 const HEAVY_AGENT_SHARE: f64 = 0.25;
 /// Under this, an agent's CPU reads 0.0 cores, and the card folds it with the other idle agents.
-const IDLE_CORES: f64 = 0.05;
+pub(crate) const IDLE_CORES: f64 = 0.05;
 /// The idle agents' list orders them by their memory in steps of this many bytes.
 const IDLE_ORDER_STEP_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -162,12 +162,113 @@ pub enum AgentLine {
         bar_percent: u8,
         heavy: bool,
         selected: bool,
+        /// The selected agent's line, unfolded on its `claude` and its commands.
+        unfolded: bool,
+        /// `None` for an agent whose `claude` ended.
+        pill: Option<TurnPill>,
     },
     /// The agents that use no CPU, on one line. `agents` lists them, the heaviest in memory first.
     Idle {
         memory_bytes: u64,
         agents: Vec<IdleAgent>,
     },
+}
+
+/// What an agent's line says of its turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnPill {
+    Working,
+    NeedsYou,
+    /// `idle_for` is `None` when the daemon does not say. `busy`: its `claude` keeps using CPU.
+    Idle {
+        idle_for: Option<Duration>,
+        busy: bool,
+    },
+}
+
+impl TurnPill {
+    /// "Working", "Needs you", "Idle 3 h".
+    pub fn text(self) -> String {
+        match self {
+            Self::Working => "Working".to_owned(),
+            Self::NeedsYou => "Needs you".to_owned(),
+            Self::Idle {
+                idle_for: Some(idle),
+                ..
+            } => format!("Idle {}", crate::format::elapsed(idle)),
+            Self::Idle { idle_for: None, .. } => "Idle".to_owned(),
+        }
+    }
+
+    pub fn class(self) -> &'static str {
+        match self {
+            Self::Working => "load-pill working",
+            Self::NeedsYou => "load-pill needs-you",
+            Self::Idle { busy: true, .. } => "load-pill busy-idle",
+            Self::Idle { busy: false, .. } => "load-pill",
+        }
+    }
+
+    pub fn is_busy_idle(self) -> bool {
+        matches!(self, Self::Idle { busy: true, .. })
+    }
+}
+
+/// `None` for an exited agent: it has no turn.
+fn turn_pill(summary: &AgentSummary, measured: &AgentLoad, now: SystemTime) -> Option<TurnPill> {
+    match accounts::turn_status(summary) {
+        AgentStatus::Working => Some(TurnPill::Working),
+        AgentStatus::NeedsYou => Some(TurnPill::NeedsYou),
+        AgentStatus::Idle => Some(TurnPill::Idle {
+            idle_for: stop_session::idle_for(summary, now),
+            busy: stop_session::busy_while_idle(measured),
+        }),
+        AgentStatus::Exited => None,
+    }
+}
+
+/// What the card says of an agent's `claude`: "Claude Code 2.1.322", "running 5 h 20 min",
+/// "39 min of CPU". Each part the daemon does not give is left out.
+pub fn claude_facts(
+    claude: Option<ClaudeLoad>,
+    version: Option<&ClaudeCodeVersion>,
+) -> Vec<String> {
+    let mut facts = Vec::new();
+    if let Some(version) = version {
+        facts.push(format!("Claude Code {version}"));
+    }
+    if let Some(claude) = claude {
+        facts.push(format!("running {}", to_the_minute(claude.running_seconds)));
+        facts.push(format!("{} of CPU", to_the_minute(claude.cpu_seconds)));
+    }
+    facts
+}
+
+/// "40 s" under a minute, then "5 h 20 min": seconds would change at every sample.
+fn to_the_minute(seconds: u64) -> String {
+    const MINUTE: u64 = 60;
+    if seconds < MINUTE {
+        return crate::format::elapsed(Duration::from_secs(seconds));
+    }
+    crate::format::duration(Duration::from_secs(seconds / MINUTE * MINUTE))
+}
+
+/// The card's foot: how many idle agents still run their `claude`, and what they use.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IdleSummary {
+    pub count: usize,
+    pub cpu: Cores,
+    pub memory_bytes: u64,
+}
+
+/// `None` when no idle agent runs.
+pub fn idle_summary(load: &MachineLoad, state: &AppState, now: SystemTime) -> Option<IdleSummary> {
+    let sessions = stop_session::idle_sessions(load, state, now);
+    (!sessions.is_empty()).then(|| IdleSummary {
+        count: sessions.len(),
+        cpu: Cores::new(sessions.iter().map(|session| session.cpu.get()).sum()),
+        memory_bytes: sessions.iter().map(|session| session.memory_bytes).sum(),
+    })
 }
 
 /// An agent of the idle line, which the line lists once unfolded.
@@ -180,14 +281,11 @@ pub struct IdleAgent {
 
 /// Every agent the answer measured, the heaviest first; the idle ones fold into one line at the
 /// end, except the selected one.
-pub fn agent_lines(load: &MachineLoad, state: &AppState) -> Vec<AgentLine> {
-    let mut agents: Vec<(&AgentLoad, String)> = load
+pub fn agent_lines(load: &MachineLoad, state: &AppState, now: SystemTime) -> Vec<AgentLine> {
+    let mut agents: Vec<(&AgentLoad, &AgentSummary)> = load
         .agents
         .iter()
-        .filter_map(|measured| {
-            let entry = state.agents.get(&measured.agent)?;
-            Some((measured, entry.summary.title.clone()))
-        })
+        .filter_map(|measured| Some((measured, &state.agents.get(&measured.agent)?.summary)))
         .collect();
     agents.sort_by(|(left, _), (right, _)| {
         right
@@ -208,7 +306,8 @@ pub fn agent_lines(load: &MachineLoad, state: &AppState) -> Vec<AgentLine> {
     let mut lines = Vec::with_capacity(agents.len());
     let mut idle_memory: u64 = 0;
     let mut idle_agents = Vec::new();
-    for (measured, title) in agents {
+    for (measured, summary) in agents {
+        let title = summary.title.clone();
         if fold && is_idle(measured.cpu, measured.agent) {
             idle_memory = idle_memory.saturating_add(measured.memory_bytes);
             idle_agents.push(IdleAgent {
@@ -226,6 +325,8 @@ pub fn agent_lines(load: &MachineLoad, state: &AppState) -> Vec<AgentLine> {
             bar_percent: share_of_server(measured.cpu, &load.server),
             heavy: is_heavy(measured.cpu, &load.server),
             selected: Some(measured.agent) == selected,
+            unfolded: Some(measured.agent) == selected && !state.ui.load_agent_folded,
+            pill: turn_pill(summary, measured, now),
         });
     }
     if fold {
@@ -248,9 +349,14 @@ pub fn agent_lines(load: &MachineLoad, state: &AppState) -> Vec<AgentLine> {
     lines
 }
 
-/// A click on an agent of the card opens it, and the card stays open on its commands.
+/// A click on an agent of the card opens it, and its line unfolds on its `claude` and its
+/// commands. A click on the selected agent folds or unfolds its line.
 pub fn select_from_card(state: &mut AppState, agent: AgentId) {
-    actions::select_agent(state, agent);
+    if state.ui.selected == Some(agent) {
+        state.ui.load_agent_folded = !state.ui.load_agent_folded;
+    } else {
+        actions::select_agent(state, agent);
+    }
     state.ui.popover = Some(Popover::Load);
 }
 
@@ -266,7 +372,7 @@ pub fn stop_process(agent: AgentId, pid: ProcessId) -> Vec<Outgoing> {
 #[cfg(test)]
 pub(crate) mod tests {
     use cockpit_protocol::{
-        AgentStatus, ErrorBody, ErrorCode, LoadAverage, LoadHistory, ResourceUse, Timestamp,
+        ErrorBody, ErrorCode, LoadAverage, LoadHistory, ResourceUse, Timestamp,
     };
 
     use super::*;
@@ -296,6 +402,7 @@ pub(crate) mod tests {
             memory_bytes: memory_gib * GIB,
             processes: 1,
             heaviest: Vec::new(),
+            claude: None,
         }
     }
 
@@ -347,7 +454,7 @@ pub(crate) mod tests {
             measured(6, 0.0, 4),
         ]);
 
-        let lines = agent_lines(&answer, &state);
+        let lines = agent_lines(&answer, &state, SystemTime::UNIX_EPOCH);
 
         assert_eq!(names(&lines), ["3", "1", "5", "3 idle"]);
         let Some(AgentLine::Idle {
@@ -385,7 +492,7 @@ pub(crate) mod tests {
             measured(3, 0.5, 9),
         ]);
 
-        let lines = agent_lines(&answer, &state);
+        let lines = agent_lines(&answer, &state, SystemTime::UNIX_EPOCH);
 
         assert_eq!(names(&lines), ["3", "2", "1"]);
     }
@@ -394,12 +501,15 @@ pub(crate) mod tests {
     fn an_open_list_keeps_its_line_for_one_idle_agent() {
         let mut state = state_with((1..=2).map(|id| summary(id, AgentStatus::Idle)).collect());
         let answer = load(vec![measured(1, 0.0, 1), measured(2, 0.5, 1)]);
-        let folded = names(&agent_lines(&answer, &state));
+        let folded = names(&agent_lines(&answer, &state, SystemTime::UNIX_EPOCH));
 
         state.ui.idle_agents_unfolded = true;
 
         assert_eq!(folded, ["2", "1"]);
-        assert_eq!(names(&agent_lines(&answer, &state)), ["2", "1 idle"]);
+        assert_eq!(
+            names(&agent_lines(&answer, &state, SystemTime::UNIX_EPOCH)),
+            ["2", "1 idle"]
+        );
     }
 
     #[test]
@@ -410,7 +520,7 @@ pub(crate) mod tests {
                 memory_bytes: bytes,
                 ..measured(id, 0.0, 0)
             });
-            let lines = agent_lines(&load(measured.collect()), &state);
+            let lines = agent_lines(&load(measured.collect()), &state, SystemTime::UNIX_EPOCH);
             let Some(AgentLine::Idle { agents, .. }) = lines.last() else {
                 panic!("expected the idle agents");
             };
@@ -433,7 +543,10 @@ pub(crate) mod tests {
         let state = state_with(vec![summary(1, AgentStatus::Working)]);
         let answer = load(vec![measured(1, 2.0, 1), measured(9, 4.0, 1)]);
 
-        assert_eq!(names(&agent_lines(&answer, &state)), ["1"]);
+        assert_eq!(
+            names(&agent_lines(&answer, &state, SystemTime::UNIX_EPOCH)),
+            ["1"]
+        );
     }
 
     #[test]
@@ -519,5 +632,137 @@ pub(crate) mod tests {
 
         assert_eq!(state.ui.selected, Some(AgentId::new(2)));
         assert_eq!(state.ui.popover, Some(Popover::Load));
+    }
+
+    #[test]
+    fn the_facts_of_claude_count_whole_minutes() {
+        let claude = ClaudeLoad {
+            cpu: Cores::new(4.4),
+            memory_bytes: GIB,
+            running_seconds: 5 * 3600 + 20 * 60 + 42,
+            cpu_seconds: 40,
+        };
+        let version = ClaudeCodeVersion::new("2.1.322".to_owned());
+
+        assert_eq!(
+            claude_facts(Some(claude), Some(&version)),
+            ["Claude Code 2.1.322", "running 5 h 20 min", "40 s of CPU"]
+        );
+        assert_eq!(
+            claude_facts(None, Some(&version)),
+            ["Claude Code 2.1.322"],
+            "an older daemon"
+        );
+    }
+
+    #[test]
+    fn a_click_on_the_selected_agent_folds_its_line_and_another_agent_unfolds() {
+        let mut state = state_with(vec![
+            summary(1, AgentStatus::Idle),
+            summary(2, AgentStatus::Idle),
+        ]);
+        let answer = load(vec![measured(1, 2.0, 8), measured(2, 1.0, 4)]);
+        let unfolded = |state: &AppState| -> Vec<u32> {
+            agent_lines(&answer, state, SystemTime::UNIX_EPOCH)
+                .iter()
+                .filter_map(|line| match line {
+                    AgentLine::Agent {
+                        agent,
+                        unfolded: true,
+                        ..
+                    } => Some(agent.get()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        select_from_card(&mut state, AgentId::new(1));
+        let opened = unfolded(&state);
+        select_from_card(&mut state, AgentId::new(1));
+        let folded = unfolded(&state);
+        select_from_card(&mut state, AgentId::new(2));
+
+        assert_eq!(opened, [1]);
+        assert!(folded.is_empty());
+        assert_eq!(unfolded(&state), [2]);
+    }
+
+    #[test]
+    fn an_agent_selected_elsewhere_unfolds_after_another_was_folded() {
+        let mut state = state_with(vec![
+            summary(1, AgentStatus::Idle),
+            summary(2, AgentStatus::Idle),
+        ]);
+        let answer = load(vec![measured(1, 2.0, 8), measured(2, 1.0, 4)]);
+        select_from_card(&mut state, AgentId::new(1));
+        select_from_card(&mut state, AgentId::new(1));
+
+        actions::select_agent(&mut state, AgentId::new(2));
+
+        let unfolded: Vec<u32> = agent_lines(&answer, &state, SystemTime::UNIX_EPOCH)
+            .iter()
+            .filter_map(|line| match line {
+                AgentLine::Agent {
+                    agent,
+                    unfolded: true,
+                    ..
+                } => Some(agent.get()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(unfolded, [2]);
+    }
+
+    #[test]
+    fn an_idle_agent_is_busy_by_its_claude_alone() {
+        let mut state = state_with(vec![
+            summary(1, AgentStatus::Idle),
+            summary(2, AgentStatus::Idle),
+            summary(3, AgentStatus::Idle),
+            summary(4, AgentStatus::Working),
+        ]);
+        state.ui.load_agent_folded = true;
+        let with_claude = |id: u32, agent_cpu: f64, claude_cpu: f64| AgentLoad {
+            claude: Some(ClaudeLoad {
+                cpu: Cores::new(claude_cpu),
+                memory_bytes: GIB,
+                running_seconds: 3600,
+                cpu_seconds: 60,
+            }),
+            ..measured(id, agent_cpu, 2)
+        };
+        let answer = load(vec![
+            with_claude(1, 4.0, 3.9),
+            // Its dev server uses the CPU, not its `claude`.
+            with_claude(2, 3.0, 0.1),
+            // An older daemon: the agent's CPU counts.
+            measured(3, 2.0, 2),
+            with_claude(4, 5.0, 5.0),
+        ]);
+
+        let pills: Vec<(u32, Option<TurnPill>)> =
+            agent_lines(&answer, &state, SystemTime::UNIX_EPOCH)
+                .iter()
+                .filter_map(|line| match line {
+                    AgentLine::Agent { agent, pill, .. } => Some((agent.get(), *pill)),
+                    AgentLine::Idle { .. } => None,
+                })
+                .collect();
+
+        let idle = |busy| {
+            Some(TurnPill::Idle {
+                idle_for: None,
+                busy,
+            })
+        };
+        assert_eq!(
+            pills,
+            [
+                (4, Some(TurnPill::Working)),
+                (1, idle(true)),
+                (2, idle(false)),
+                (3, idle(true)),
+            ]
+        );
     }
 }

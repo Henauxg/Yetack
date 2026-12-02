@@ -10,7 +10,7 @@ use cockpit_app::path_style;
 use cockpit_app::state::docks::Dock;
 use cockpit_app::state::machine_terminals::{self, StartFolder};
 use cockpit_app::state::menu_keys::MenuKey;
-use cockpit_app::state::terminals::{self, MenuFolder, MenuMachine};
+use cockpit_app::state::terminals::{self, MenuFolder, MenuMachine, ShellsNote};
 use cockpit_app::state::{MenuSide, terminal_folder};
 use cockpit_protocol::{AgentId, ShellChoice};
 use dioxus::prelude::*;
@@ -383,10 +383,11 @@ fn MachinePane(
             div { class: "shell-menu-head", "New terminal on {machine.name.name}" }
             FolderLine { agent, dock, machine: machine.clone() }
             div { class: "menu-divider" }
-            if !machine.answers {
-                div { class: "machine-menu-note", "Not connected" }
-            } else if machine.shells.is_empty() {
-                div { class: "machine-menu-note", "Finding its shells…" }
+            match machine.note {
+                Some(ShellsNote::NotConnected) => rsx! { div { class: "machine-menu-note", "Not connected" } },
+                Some(ShellsNote::Finding) => rsx! { div { class: "machine-menu-note", "Finding its shells…" } },
+                Some(ShellsNote::NoneFound) => rsx! { div { class: "machine-menu-note", "No shells found" } },
+                None => rsx! {},
             }
             for (index, shell) in shells.into_iter().enumerate() {
                 {

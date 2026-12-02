@@ -33,6 +33,17 @@ pub struct DaemonConfig {
     /// The default account's Claude Code folder, which its `claude` gets from the daemon's own
     /// environment: `CLAUDE_CONFIG_DIR`, or `.claude` in the home folder.
     pub claude_config_dir: PathBuf,
+    pub claude_config_source: ClaudeConfigSource,
+}
+
+/// Where the default account's folder comes from. Its sign-in command names the folder only when
+/// the daemon's environment did, since a terminal's `claude` finds `.claude` by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaudeConfigSource {
+    /// `CLAUDE_CONFIG_DIR` names it.
+    Environment,
+    /// `.claude` in the home folder.
+    Home,
 }
 
 impl DaemonConfig {
@@ -44,9 +55,12 @@ impl DaemonConfig {
             Some(state_dir) => state_dir,
             None => default_state_dir()?,
         };
-        let claude_config_dir = match env::var_os(CLAUDE_CONFIG_DIR_ENV) {
-            Some(folder) => PathBuf::from(folder),
-            None => PathBuf::from(env::var_os(HOME_ENV)?).join(CLAUDE_HOME_FOLDER),
+        let (claude_config_dir, claude_config_source) = match env::var_os(CLAUDE_CONFIG_DIR_ENV) {
+            Some(folder) => (PathBuf::from(folder), ClaudeConfigSource::Environment),
+            None => (
+                PathBuf::from(env::var_os(HOME_ENV)?).join(CLAUDE_HOME_FOLDER),
+                ClaudeConfigSource::Home,
+            ),
         };
         let claude_program = env::var_os(CLAUDE_PROGRAM_ENV)
             .map_or_else(|| PathBuf::from(DEFAULT_CLAUDE_PROGRAM), PathBuf::from);
@@ -54,6 +68,7 @@ impl DaemonConfig {
             state_dir,
             claude_program,
             claude_config_dir,
+            claude_config_source,
         })
     }
 }

@@ -5,8 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use cockpit_app::config::{DaemonConfig, MachineConfig};
+use cockpit_app::config::{
+    DaemonConfig, InstallChoice, MachineConfig, MachineSourceConfig, UpdateChoice,
+};
 use cockpit_app::daemon_label::DaemonLabel;
+use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::path_style::PathStyle;
 use cockpit_app::prefs::{CommentPlacement, Dock, GroupBy, ProjectRule, ProjectSplit};
@@ -18,6 +21,7 @@ use cockpit_app::state::daemon_update::{
     self, HandStop, OutputLine, OutputStream, RestartFailure, StopFailure, UpdateFailure,
 };
 use cockpit_app::state::file_tree::{self, TreeFilter};
+use cockpit_app::state::machine_sources::{ListedState, SourceMachine, SourceState};
 use cockpit_app::state::machines::NewServer;
 use cockpit_app::state::no_daemon::{self, Absence};
 use cockpit_app::state::projects::{self, ProjectKey};
@@ -32,7 +36,7 @@ use cockpit_app::state::update_plan::{
 use cockpit_app::state::{
     AgentEntry, AppState, Block, ConnectionState, Dialog, Drafts, Loadable, MachineState, Popover,
     Utf16Offset, ViewMode, actions, claude_code_version, file_edits, machines, quotes, resume,
-    sending, terminals,
+    sending, source_stop, terminals,
 };
 use cockpit_client::RequestError;
 use cockpit_protocol::{
@@ -40,22 +44,23 @@ use cockpit_protocol::{
     AgentSummary, Answer, AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion,
     BackgroundTask, BackgroundTaskId, BackgroundTaskKind, BackgroundTaskStatus, Base64, BlameRun,
     BranchState, BuildCommit, ChangedFile, CheckoutKind, CheckoutState, ClaudeCodeVersion,
-    ClaudeRoute, ClaudeSessionId, CommandChanges, CommandKind, CommandLoad, Commit, CommitHash,
-    CommitTexts, Completeness, ContextCategory, ContextUsage, ConversationSize, Cores, CostUsd,
-    CredentialSource, DaemonId, DirEntry, DirListing, EditTexts, Effort, EffortSource, EntryKind,
-    EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, FileChange, FileEdit, FileStatus,
-    GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus, HistoryPage, IgnoredSearch,
-    IgnoredSearched, Image, ImageMediaType, ItemBody, ItemId, LineCounts as GitLineCounts,
-    LoadAverage, LoadHistory, LogEntry, MachineLoad, MachineTerminalInfo, Mark, McpScope,
-    McpServer, McpServerStatus, McpTool, McpTransport, NOT_SERVING_HINT, Notes, NoticeKind,
-    OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PendingId, PermissionMode, Plan,
-    PlanUsage, Position, ProcessId, Prompt, PromptId, Question, QuestionAnswer, QuestionOption,
-    RateLimitStatus, ReleaseVersion, Remote, Repository, Request, ResourceUse, ResponseBody,
-    Selection, ServerLoad, ServerPoint, SessionUse, ShellChoice, SignIn, SignInWait, SlashCommand,
-    Subagent, SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem, TaskProgress,
-    TaskStatus, TerminalChange, TerminalId, TerminalInfo, TerminalOwner, TerminalUpdate, Timestamp,
-    TokenUsage, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome, Upstream,
-    UsageWindow, UserMessage, WaitingPrompt, WaitingState, WindowUsage, is_pdf_name,
+    ClaudeDefaults, ClaudeLoad, ClaudeRoute, ClaudeSessionId, CommandChanges, CommandKind,
+    CommandLoad, Commit, CommitHash, CommitTexts, Completeness, ContextCategory, ContextUsage,
+    ConversationSize, Cores, CostUsd, CredentialSource, DaemonId, DirEntry, DirListing, EditTexts,
+    Effort, EffortSource, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode,
+    FileChange, FileEdit, FileStatus, GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus,
+    HistoryPage, IgnoredSearch, IgnoredSearched, Image, ImageMediaType, ItemBody, ItemId,
+    LineCounts as GitLineCounts, LoadAverage, LoadHistory, LogEntry, MachineLoad,
+    MachineTerminalInfo, Mark, McpScope, McpServer, McpServerStatus, McpTool, McpTransport,
+    NOT_SERVING_HINT, Notes, NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession,
+    PendingId, PermissionMode, Plan, PlanUsage, Position, ProcessId, Prompt, PromptId, Question,
+    QuestionAnswer, QuestionOption, RateLimitStatus, ReleaseVersion, Remote, Repository, Request,
+    ResourceUse, ResponseBody, Selection, ServerLoad, ServerPoint, SessionUse, ShellChoice, SignIn,
+    SignInWait, SlashCommand, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
+    TaskListItem, TaskProgress, TaskStatus, TerminalChange, TerminalId, TerminalInfo,
+    TerminalOwner, TerminalUpdate, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TranscriptItem,
+    TurnEnd, TurnOutcome, Upstream, UsageWindow, UserMessage, WaitingPrompt, WaitingState,
+    WindowUsage, is_pdf_name,
 };
 use dioxus::prelude::{Signal, WritableExt};
 use serde_json::Value;
@@ -171,6 +176,8 @@ const SHOWCASE_PROJECTS: [(&str, &[&str]); 3] = [
 const GPU_SERVER: MachineId = MachineId::new(3);
 const GPU_HOST: &str = "gpu-box";
 const GPU_FOLDER: &str = "/home/dev/ml/ranking";
+/// The folder of the agent on a machine of `MachinesScene::Cloud`.
+const CLOUD_FOLDER: &str = "/home/coder/billing";
 
 /// The agents of this computer the showcase leaves out: the sign-in, the map and the plan.
 const SHOWCASE_LEFT_OUT: [u32; 3] = [SIGN_IN_AGENT, MAP_AGENT, PLAN_AGENT];
@@ -1304,6 +1311,30 @@ pub async fn play_start(mut state: Signal<AppState>, machine: MachineId, run: St
     daemon_start::offer_boot_start(&mut state, machine, &run, report);
 }
 
+/// Plays a source machine's Start: the list gives it as starting, then as running, and the app
+/// connects to its daemon.
+pub async fn play_source_start(mut state: Signal<AppState>, machine: MachineId) {
+    let listed = |state: &mut AppState, listed: ListedState| {
+        let from = state
+            .machines
+            .get_mut(machine)
+            .and_then(|known| known.source.as_mut());
+        if let Some(from) = from {
+            from.state = Some(listed.to_string());
+        }
+    };
+    listed(&mut state.write(), ListedState::Starting);
+    tokio::time::sleep(UPDATE_LINE_PAUSE * 4).await;
+    let mut state = state.write();
+    listed(&mut state, ListedState::Running);
+    if let Some(known) = state.machines.get_mut(machine) {
+        known.connection = ConnectionState::Connected;
+        known.caught_up = true;
+        known.daemon_version = Some(ReleaseVersion::new(APP_VERSION.to_owned()));
+        known.daemon_commit = app_update::app_commit();
+    }
+}
+
 /// Plays "Add it to my crontab" on a server's row: the crontab starts the daemon now.
 pub async fn play_boot_start(mut state: Signal<AppState>, machine: MachineId, run: StartRun) {
     tokio::time::sleep(UPDATE_LINE_PAUSE).await;
@@ -1384,6 +1415,9 @@ pub enum MachinesScene {
     Alone,
     /// Two more servers: one that does not answer, one that runs an older version.
     Trouble,
+    /// The servers of `Trouble`, and the machines of a source: two of an older version, one the
+    /// app installs yetack on, and one stopped.
+    Cloud,
     /// The server runs the app's release, built from another commit.
     OtherBuild,
     /// Local's daemon stopped answering, and the app tries again.
@@ -1414,6 +1448,11 @@ const DOWN_HOST: &str = "gpu-box";
 /// The server of an older version, in `MachinesScene::Trouble`.
 const OLDER_SERVER: MachineId = MachineId::new(5);
 const OLDER_HOST: &str = "lab";
+/// The source of `MachinesScene::Cloud`.
+const CLOUD_SOURCE: &str = "Coder";
+/// The number of the source's first machine, after the servers of `MachinesScene::Trouble`.
+const FIRST_CLOUD_MACHINE: u16 = 6;
+
 /// How long the demo's machines that do not answer wait before the app tries them again.
 const DEMO_RETRY: Duration = Duration::from_secs(40);
 
@@ -1494,6 +1533,10 @@ pub fn show_machines(state: &mut AppState, scene: MachinesScene) {
                 server.version_gap = Some(older_gap());
                 server.update_plan = Some(update_plan());
             }
+        }
+        MachinesScene::Cloud => {
+            show_machines(state, MachinesScene::Trouble);
+            show_cloud(state);
         }
         MachinesScene::OtherBuild => {
             if let Some(server) = state.machines.get_mut(SERVER) {
@@ -1584,6 +1627,126 @@ fn setup_at(state: &mut AppState, stage: SetupStage) {
         },
         stage,
     });
+}
+
+/// Adds the source of `MachinesScene::Cloud` and its machines, with start and stop commands.
+fn show_cloud(state: &mut AppState) {
+    state
+        .machines
+        .sources
+        .push(SourceState::new(MachineSourceConfig {
+            name: CLOUD_SOURCE.to_owned(),
+            list: "coder list --output json".to_owned(),
+            host: Some("coder.{name}".to_owned()),
+            start: Some("coder start --yes {name}".to_owned()),
+            stop: Some("coder stop --yes {name}".to_owned()),
+            remote_command: None,
+            install: InstallChoice::Auto,
+            update: UpdateChoice::Ask,
+            claude_command: None,
+            default_folder: None,
+            ssh_environment: BTreeMap::new(),
+        }));
+    let machines = [
+        ("c3bxu", ListedState::Running),
+        ("a7k2m", ListedState::Running),
+        ("q9t4p", ListedState::Running),
+        ("rrwj6", ListedState::Stopped),
+    ];
+    for (number, (name, listed)) in (FIRST_CLOUD_MACHINE..).zip(machines) {
+        let mut known = MachineState::new(DaemonLabel::ssh(name.to_owned()));
+        known.source = Some(SourceMachine {
+            source: CLOUD_SOURCE.to_owned(),
+            listed: name.to_owned(),
+            state: Some(listed.to_string()),
+            startable: true,
+            stoppable: true,
+            stop: None,
+            setup: None,
+        });
+        state.machines.insert(MachineId::new(number), known);
+    }
+    let older = [FIRST_CLOUD_MACHINE, FIRST_CLOUD_MACHINE + 1];
+    for machine in older {
+        if let Some(known) = state.machines.get_mut(MachineId::new(machine)) {
+            known.connection = ConnectionState::Disconnected {
+                error: format!("the daemon refused the connection: {REFUSED_FOR_OLDER}"),
+                retry_at: Instant::now() + DEMO_RETRY,
+            };
+            known.version_gap = Some(older_gap());
+            known.update_plan = Some(update_plan());
+        }
+    }
+    let installing = state
+        .machines
+        .get_mut(MachineId::new(FIRST_CLOUD_MACHINE + 2))
+        .and_then(|known| known.source.as_mut());
+    if let Some(from) = installing {
+        from.setup = Some(ServerSetup {
+            server: NewServer {
+                config: MachineConfig {
+                    name: "q9t4p".to_owned(),
+                    host: "coder.q9t4p".to_owned(),
+                    remote_command: String::new(),
+                    source_dir: None,
+                },
+                claude_command: None,
+            },
+            stage: SetupStage::Installing {
+                step: InstallStep::Send,
+                sent: None,
+            },
+        });
+    }
+    // A machine whose agent works, which its Stop asks about.
+    let working = MachineId::new(FIRST_CLOUD_MACHINE + 4);
+    let agents = [(
+        SummaryParts {
+            id: 1,
+            title: "Migrate the billing tables",
+            folder: CLOUD_FOLDER,
+            status: AgentStatus::Working,
+            activity: Some("Running cargo test"),
+            pending: 0,
+            since: Duration::from_secs(4 * 60),
+        },
+        [
+            user("Move the billing tables to the new schema."),
+            text("The migration runs, and the tests check it."),
+        ],
+    )];
+    insert_server(state, SystemTime::now(), working, "k4w7n", agents);
+    if let Some(known) = state.machines.get_mut(working) {
+        if let Some(server) = known.server.as_mut() {
+            server.host = "coder.k4w7n".to_owned();
+        }
+        known.source = Some(SourceMachine {
+            source: CLOUD_SOURCE.to_owned(),
+            listed: "k4w7n".to_owned(),
+            state: Some(ListedState::Running.to_string()),
+            startable: true,
+            stoppable: true,
+            stop: None,
+            setup: None,
+        });
+    }
+}
+
+/// Plays a source machine's stop: the command takes a moment, then the source lists the machine
+/// as stopped.
+pub async fn play_source_stop(mut state: Signal<AppState>, machine: MachineId) {
+    tokio::time::sleep(UPDATE_LINE_PAUSE * 4).await;
+    let mut state = state.write();
+    source_stop::stop_ended(&mut state, machine, Ok(()));
+    if let Some(known) = state.machines.get_mut(machine) {
+        if let Some(from) = known.source.as_mut() {
+            from.listed_as(Some(ListedState::Stopped.to_string()));
+        }
+        known.connection = ConnectionState::Disconnected {
+            error: format!("{CLOUD_SOURCE} lists it as not running."),
+            retry_at: Instant::now() + DEMO_RETRY,
+        };
+    }
 }
 
 /// With the demo, shows the Settings dialog's choices of where Local's agents run as on Unix:
@@ -1930,6 +2093,7 @@ fn insert_server<const N: usize>(
 ) {
     let mut server = MachineState::new(DaemonLabel::ssh(host.to_owned()));
     server.connection = ConnectionState::Connected;
+    server.caught_up = true;
     server.daemon_version = Some(ReleaseVersion::new(APP_VERSION.to_owned()));
     server.daemon_commit = app_update::app_commit();
     server.agent_tools = true;
@@ -2274,6 +2438,8 @@ pub fn latency(request: &Request) -> Duration {
         }
         // `claude` starts.
         Request::AgentResume(_) => Duration::from_millis(500),
+        // The daemon starts a `claude` to ask it.
+        Request::ClaudeDefaults(_) => Duration::from_millis(1200),
         // The screen must come after the pane fits the terminal to its box, past its opening. A
         // screen drawn narrower wraps its prompt, and the widening leaves the cursor in the middle
         // of it: the demo has no shell to draw the prompt again.
@@ -2339,6 +2505,13 @@ pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
         Request::AgentResume(params) => {
             if let Some(entry) = state.agents.get_mut(&params.agent) {
                 entry.summary.status = AgentStatus::Idle;
+                resume::summary_changed(entry);
+            }
+        }
+        Request::AgentStop(params) => {
+            if let Some(entry) = state.agents.get_mut(&params.agent) {
+                entry.summary.status = AgentStatus::Exited;
+                entry.summary.activity = None;
                 resume::summary_changed(entry);
             }
         }
@@ -2581,6 +2754,9 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
             Err(refused(ErrorCode::Unsupported, "The demo runs no shell."))
         }
         Request::FoldersList(params) => list_folders(state, MachineId::THIS, &params.path),
+        Request::ClaudeDefaults(params) => Ok(ResponseBody::ClaudeDefaults(claude_defaults(
+            params.model.as_deref(),
+        ))),
         Request::AgentResume(params)
             if state
                 .agents
@@ -2625,7 +2801,17 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
         Request::SessionsList => Ok(ResponseBody::Sessions {
             sessions: sessions(SystemTime::now()),
         }),
-        Request::MachineLoad => Ok(ResponseBody::MachineLoad(machine_load(SystemTime::now()))),
+        // An exited agent runs no process.
+        Request::MachineLoad => {
+            let mut load = machine_load(SystemTime::now());
+            load.agents.retain(|measured| {
+                state
+                    .agents
+                    .get(&measured.agent)
+                    .is_some_and(|entry| entry.summary.status != AgentStatus::Exited)
+            });
+            Ok(ResponseBody::MachineLoad(load))
+        }
         Request::AgentMove(params) => {
             let known = |agent: AgentId| state.agents.contains_key(&agent);
             if known(params.agent) && params.before.is_none_or(known) {
@@ -2657,6 +2843,27 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
             .map(ResponseBody::GitCommitFile)
             .ok_or_else(|| refused(ErrorCode::NotFound, "The demo has no such commit.")),
         _ => Ok(ResponseBody::Done),
+    }
+}
+
+/// What Claude Code gives a new agent in the demo: Opus by default, at a high effort, and a medium
+/// one on the other models.
+fn claude_defaults(model: Option<&str>) -> ClaudeDefaults {
+    let model = match model.unwrap_or(format::OPUS.alias) {
+        "fable" => "claude-fable-5-2",
+        "opus" => "claude-opus-5-5",
+        "sonnet" => "claude-sonnet-5-5",
+        "haiku" => "claude-haiku-4-5",
+        other => other,
+    };
+    let effort = if model == "claude-opus-5-5" {
+        Effort::High
+    } else {
+        Effort::Medium
+    };
+    ClaudeDefaults {
+        model: Some(model.to_owned()),
+        effort: Some(effort),
     }
 }
 
@@ -2927,6 +3134,8 @@ fn demo_cores(agent: u32, step: u64) -> f64 {
         BUILDING_AGENT => 18.5 + 2.5 * (phase * 0.13).sin() + (phase * 0.71).sin(),
         TESTING_AGENT => 3.5 + 3.0 * (phase * 0.9).sin().abs(),
         3 => 0.1,
+        // Idle, yet its `claude` keeps cores busy.
+        BENCHMARK_AGENT => 2.4 + 0.2 * (phase * 0.4).sin(),
         _ => 0.0,
     }
 }
@@ -3001,6 +3210,19 @@ fn demo_heaviest(agent: u32, cores: f64) -> Vec<CommandLoad> {
     }
 }
 
+/// The agent's `claude`: what its commands leave of the agent's figures.
+fn demo_claude(agent: u32, cores: f64, heaviest: &[CommandLoad]) -> ClaudeLoad {
+    let commands_cores: f64 = heaviest.iter().map(|command| command.cpu.get()).sum();
+    let commands_memory: u64 = heaviest.iter().map(|command| command.memory_bytes).sum();
+    let running_seconds = 3600 + u64::from(agent) * 1700;
+    ClaudeLoad {
+        cpu: rounded_cores((cores - commands_cores).max(0.0)),
+        memory_bytes: demo_memory(agent).saturating_sub(commands_memory),
+        running_seconds,
+        cpu_seconds: running_seconds / 9,
+    }
+}
+
 /// The demo's answer to `machine.load`: the numbers move with the clock, every 3 seconds.
 fn machine_load(now: SystemTime) -> MachineLoad {
     let seconds = now
@@ -3021,6 +3243,7 @@ fn machine_load(now: SystemTime) -> MachineLoad {
                 cpu: rounded_cores(cores),
                 memory_bytes: demo_memory(agent),
                 processes: u32::try_from(heaviest.len()).unwrap_or(0) + 1,
+                claude: Some(demo_claude(agent, cores, &heaviest)),
                 heaviest,
             }
         })
@@ -4429,7 +4652,7 @@ fn benchmark_agent(now: SystemTime) -> Sample {
             status: AgentStatus::Idle,
             activity: None,
             pending: 0,
-            since: Duration::from_secs(25 * 60),
+            since: Duration::from_secs(2 * 3600),
         },
         now,
     );
@@ -5691,13 +5914,39 @@ mod tests {
     use cockpit_app::state::daemon_update::{DaemonUpdate, FailedUpdate};
     use cockpit_app::state::{HistoryState, WaitingKind};
     use cockpit_protocol::{
-        AgentParams, AnswerParams, FoldersListParams, HistoryParams, MarkParams, PlanAnswer,
-        PlanDecision, PromptDelivery, PromptParams, ReadFileParams, RenameParams,
-        TerminalOpenParams, TerminalParams, TerminalSize,
+        AgentParams, AnswerParams, ClaudeDefaultsParams, FoldersListParams, HistoryParams,
+        MarkParams, PlanAnswer, PlanDecision, PromptDelivery, PromptParams, ReadFileParams,
+        RenameParams, TerminalOpenParams, TerminalParams, TerminalSize,
     };
 
     use super::*;
     use crate::desktop_state::DesktopDialog;
+
+    #[test]
+    fn the_demo_names_a_high_default_effort_for_opus_alone() {
+        let state = state(label());
+        let ask = |model: Option<&str>| {
+            let request = Request::ClaudeDefaults(ClaudeDefaultsParams {
+                account: AccountId::DEFAULT,
+                folder: PathBuf::from("/home/dev/projects/shop"),
+                model: model.map(str::to_owned),
+            });
+            match answer(&state, &request) {
+                Ok(ResponseBody::ClaudeDefaults(defaults)) => (defaults.model, defaults.effort),
+                other => panic!("expected the defaults, got {other:?}"),
+            }
+        };
+
+        assert_eq!(
+            ask(None),
+            (Some("claude-opus-5-5".to_owned()), Some(Effort::High))
+        );
+        assert_eq!(ask(Some("opus")), ask(None));
+        assert_eq!(
+            ask(Some("sonnet")),
+            (Some("claude-sonnet-5-5".to_owned()), Some(Effort::Medium))
+        );
+    }
 
     #[test]
     fn an_update_screen_needs_the_demo() {
@@ -5908,6 +6157,7 @@ mod tests {
             machine: MachineId::THIS,
             expanded: None,
             from_new_agent: None,
+            machine_menu: false,
         }));
         account_copy::open(&mut state);
 
@@ -6506,6 +6756,7 @@ pub struct ParseError {
             [
                 "alone",
                 "trouble",
+                "cloud",
                 "other-build",
                 "local-down",
                 "local-connecting",
@@ -6639,6 +6890,27 @@ pub struct ParseError {
             .map(|line| line.text)
             .collect();
         assert_eq!(lines, ["Not connected.", "Runs an older version."]);
+    }
+
+    #[test]
+    fn the_cloud_scene_merges_the_older_machines_in_the_strip_and_leaves_the_stopped_one_out() {
+        let mut state = state(DaemonLabel::in_app());
+        state.prefs.sidebar.group_by = GroupBy::Project;
+
+        show_machines(&mut state, MachinesScene::Cloud);
+
+        let lines: Vec<(String, &str)> = cockpit_app::state::machine_status::strip_lines(&state)
+            .into_iter()
+            .map(|strip| (strip.name(), strip.line.text))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("gpu-box".to_owned(), "Not connected."),
+                ("3 machines".to_owned(), "Older version."),
+                ("q9t4p".to_owned(), "Installing yetack"),
+            ]
+        );
     }
 
     #[test]

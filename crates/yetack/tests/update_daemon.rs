@@ -22,7 +22,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tempfile::TempDir;
 
-const WAIT: Duration = Duration::from_secs(15);
+/// How long a step may take. Each wait ends as soon as its step is done, so only a failing test
+/// waits this long, and a machine under heavy load needs most of it.
+const WAIT: Duration = Duration::from_secs(60);
 const BINARY: &str = env!("CARGO_BIN_EXE_yetack");
 const SCRIPT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -426,7 +428,7 @@ printf '%s' '{mark}' >>"$2/release/yetack"
     /// build has started.
     fn update_stopped_in_its_build(&self) -> Child {
         File::create(self.path("cargo-waits")).unwrap();
-        let update = self
+        let mut update = self
             .update_command("origin/main")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -434,6 +436,14 @@ printf '%s' '{mark}' >>"$2/release/yetack"
             .unwrap();
         let deadline = Instant::now() + WAIT;
         while !self.path("cargo-started").exists() {
+            if update.try_wait().unwrap().is_some() {
+                let output = update.wait_with_output().unwrap();
+                panic!(
+                    "the update ended before its build, {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
             assert!(Instant::now() < deadline, "the build never started");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -780,6 +790,50 @@ fn refuses_while_an_agent_works() {
 
     assert_refused(&machine, &output, 3, "Fix the parser", &before);
     assert!(!machine.built(), "it refuses before the build");
+}
+
+/// On a busy machine, a read of /proc/locks can skip a line. Here every other read skips them all.
+#[test]
+fn a_read_of_proc_locks_that_skips_the_daemon_still_finds_it() {
+    let machine = Machine::new();
+    machine.write_program(
+        "bin/awk",
+        &format!(
+            "#!/bin/sh\nfor last; do :; done\nif [ \"$last\" = /proc/locks ]; then\n    if [ -f '{skipped}' ]; then rm '{skipped}'; else : >'{skipped}'; exit 0; fi\nfi\nPATH=${{PATH#*:}} exec awk \"$@\"\n",
+            skipped = machine.path("skipped").display(),
+        ),
+    );
+    machine.start_daemon();
+    machine.working_agent();
+    let before = machine.daemon_pid();
+
+    let output = machine.update("origin/main");
+
+    assert_refused(&machine, &output, 3, "Fix the parser", &before);
+}
+
+/// In a container, `/proc/locks` hides a lock whose process ended. A fake `awk` hides it too.
+#[test]
+fn a_container_that_hides_the_locks_of_ended_processes_still_lists_locks() {
+    let machine = Machine::new();
+    machine.start_daemon();
+    machine.working_agent();
+    let before = machine.daemon_pid();
+    machine.write_program(
+        "bin/awk",
+        r#"#!/bin/sh
+for last in "$@"; do :; done
+PATH=${PATH#*:}
+[ "$last" = /proc/locks ] || exec awk "$@"
+awk '{ pid = $2 == "->" ? $6 : $5; stat = "/proc/" pid "/stat" }
+    (getline line <stat) > 0 { print }
+    { close(stat) }' /proc/locks | awk "$1" "$2" "$3"
+"#,
+    );
+
+    let output = machine.update("origin/main");
+
+    assert_refused(&machine, &output, 3, "Fix the parser", &before);
 }
 
 #[test]
@@ -1587,7 +1641,7 @@ fn of_updates_racing_for_a_dead_processs_lock_exactly_one_wins() {
             machine
                 .update_command("origin/main")
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .spawn()
                 .unwrap()
         })
@@ -1600,7 +1654,7 @@ fn of_updates_racing_for_a_dead_processs_lock_exactly_one_wins() {
         let mut still_running = Vec::new();
         for mut update in updates {
             match update.try_wait().unwrap() {
-                Some(status) => refused.push(status.code()),
+                Some(_) => refused.push(update.wait_with_output().unwrap()),
                 None => still_running.push(update),
             }
         }
@@ -1617,7 +1671,12 @@ fn of_updates_racing_for_a_dead_processs_lock_exactly_one_wins() {
         .map(|update| update.wait_with_output().unwrap())
         .collect();
 
-    assert_eq!(refused, [Some(6); UPDATES - 1]);
+    let codes: Vec<Option<i32>> = refused.iter().map(|output| output.status.code()).collect();
+    let said: Vec<String> = refused
+        .iter()
+        .map(|output| String::from_utf8_lossy(&output.stderr).into_owned())
+        .collect();
+    assert_eq!(codes, [Some(6); UPDATES - 1], "{said:?}");
     assert_eq!(builds.lines().count(), 1, "{builds}");
     assert_eq!(winners.len(), 1);
     assert!(winners[0].status.success());
@@ -1805,11 +1864,19 @@ fn a_connection_lost_during_the_rollback_does_not_stop_it() {
     let mut update = machine
         .update_command("origin/main")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let deadline = Instant::now() + WAIT;
     while !machine.path("rolling-back").exists() {
+        if update.try_wait().unwrap().is_some() {
+            let output = update.wait_with_output().unwrap();
+            panic!(
+                "the update ended before its rollback, {}: {}",
+                output.status,
+                stderr(&output)
+            );
+        }
         assert!(Instant::now() < deadline, "the script never rolled back");
         std::thread::sleep(Duration::from_millis(10));
     }

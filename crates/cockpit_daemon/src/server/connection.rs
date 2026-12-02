@@ -7,6 +7,7 @@
 //! name, so a command an agent runs can read no more than the agent's own MCP server.
 
 use std::io;
+use std::pin::Pin;
 use std::time::Duration;
 
 #[cfg(unix)]
@@ -19,10 +20,12 @@ use cockpit_protocol::{
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
+use tokio::time::{Instant, Interval, MissedTickBehavior, Sleep};
 
 #[cfg(unix)]
 use crate::hub::AgentSession;
 use crate::hub::{HubInput, Joined, Registration};
+use crate::server::last_read::LastRead;
 use crate::store::{ReplayRead, read_replay};
 
 /// How long a client has to say hello.
@@ -33,6 +36,16 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_IN_FLIGHT: usize = 64;
 /// A replay larger than this costs more than a snapshot.
 const MAX_REPLAY_BYTES: usize = 64 * 1024 * 1024;
+/// How often the daemon pings a client whose hello says `heartbeat`.
+const PING_INTERVAL: Duration = Duration::from_secs(30);
+/// How long such a client may send nothing before the daemon drops it: three pings go unanswered.
+/// Over SSH, closing the socket ends the bridge, which ends the session that sshd keeps for a
+/// client gone without a word.
+const SILENCE_LIMIT: Duration = Duration::from_secs(90);
+/// A write that waits longer than this for the client to read, and then ends, counts as hearing
+/// from the client: its pongs may wait behind what its slow link still carries. A dead client's
+/// pipe does not drain, so such a write ends by `WRITE_TIMEOUT` instead.
+const WAITED_WRITE: Duration = Duration::from_secs(1);
 
 /// Why a connection ended, for the log.
 #[derive(Debug, thiserror::Error)]
@@ -48,6 +61,8 @@ enum End {
     TooSlow,
     #[error("a write to the client timed out")]
     WriteTimeout,
+    #[error("the client answers pings and sent nothing for too long")]
+    Silent,
     #[error("the connection failed: {0}")]
     Io(io::Error),
     #[error("the connection failed: {0}")]
@@ -56,7 +71,7 @@ enum End {
     HubGone,
 }
 
-type Reader<R> = FrameReader<BufReader<R>>;
+type Reader<R> = FrameReader<BufReader<LastRead<R>>>;
 
 /// Serves one client over `read` and `writer`: a socket's two halves, or an in-memory stream's.
 pub(crate) async fn serve<R, W>(read: R, mut writer: W, hub: mpsc::Sender<HubInput>)
@@ -64,7 +79,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut reader = FrameReader::new(BufReader::new(read));
+    let mut reader = FrameReader::new(BufReader::new(LastRead::new(read)));
     match run(&mut reader, &mut writer, &hub).await {
         Ok(()) | Err(End::Closed) => tracing::debug!("a client left"),
         Err(end) => tracing::info!(%end, "closed a connection"),
@@ -80,7 +95,10 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let last_seq = hello(reader, writer).await?;
+    let Greeting {
+        last_seq,
+        heartbeat,
+    } = hello(reader, writer).await?;
     let Joining {
         catchup,
         replayed_through,
@@ -108,7 +126,7 @@ where
     for frame in replay {
         write(writer, &frame).await?;
     }
-    serve_requests(reader, writer, hub, live, None).await
+    serve_requests(reader, writer, hub, live, None, heartbeat).await
 }
 
 /// Serves a process under the daemon, which descends from the daemon's child `child`: an agent's
@@ -123,7 +141,7 @@ pub(crate) async fn serve_agent<R, W>(
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut reader = FrameReader::new(BufReader::new(read));
+    let mut reader = FrameReader::new(BufReader::new(LastRead::new(read)));
     match run_agent(&mut reader, &mut writer, &hub, child).await {
         Ok(()) | Err(End::Closed) => tracing::debug!("an agent's client left"),
         Err(end) => tracing::info!(%end, "closed an agent's connection"),
@@ -141,7 +159,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    hello(reader, writer).await?;
+    let Greeting { heartbeat, .. } = hello(reader, writer).await?;
     let (reply, answer) = oneshot::channel();
     hub.send(HubInput::AgentOfProcess {
         process: child,
@@ -180,7 +198,7 @@ where
     send(writer, &welcome).await?;
     // Open and never sent to: the connection gets no event.
     let (_no_events, live) = mpsc::channel(1);
-    serve_requests(reader, writer, hub, live, Some(agent)).await
+    serve_requests(reader, writer, hub, live, Some(agent), heartbeat).await
 }
 
 /// Refuses a request of an agent's session other than the agent's reads of its own terminals.
@@ -252,8 +270,14 @@ fn split(registration: Registration) -> (Joined, mpsc::Receiver<Frame>, AboutDae
     (joined, frames, daemon)
 }
 
+/// What a client's hello asks for.
+struct Greeting {
+    last_seq: Option<Seq>,
+    heartbeat: bool,
+}
+
 /// Reads the `Hello`, refusing a client of another protocol version.
-async fn hello<R, W>(reader: &mut Reader<R>, writer: &mut W) -> Result<Option<Seq>, End>
+async fn hello<R, W>(reader: &mut Reader<R>, writer: &mut W) -> Result<Greeting, End>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -265,15 +289,18 @@ where
         Ok(Some(ClientMessage::Hello {
             protocol_version,
             last_seq,
+            heartbeat,
         })) => {
             if protocol_version == PROTOCOL_VERSION {
-                return Ok(last_seq);
+                return Ok(Greeting {
+                    last_seq,
+                    heartbeat,
+                });
             }
             format!("the daemon speaks protocol {PROTOCOL_VERSION}, the client {protocol_version}")
         }
-        Ok(Some(ClientMessage::Request { .. })) | Err(FrameError::Decode { .. }) => {
-            "the first message must be a hello".to_owned()
-        }
+        Ok(Some(ClientMessage::Request { .. } | ClientMessage::Pong))
+        | Err(FrameError::Decode { .. }) => "the first message must be a hello".to_owned(),
         Ok(None) => return Err(End::Closed),
         Err(error) => return Err(End::Frame(error)),
     };
@@ -345,24 +372,27 @@ async fn serve_requests<R, W>(
     hub: &mpsc::Sender<HubInput>,
     mut frames: mpsc::Receiver<Frame>,
     agent: Option<AgentId>,
+    heartbeat: bool,
 ) -> Result<(), End>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    let mut pings = heartbeat.then(pings);
+    let mut silence = heartbeat.then(Silence::start);
     let mut in_flight: JoinSet<(RequestId, ResponseResult)> = JoinSet::new();
     loop {
         tokio::select! {
-            message = reader.next_message::<ClientMessage>(),
+            message = next_message(reader, silence.as_mut()),
                 if in_flight.len() < MAX_IN_FLIGHT =>
             {
-                match message {
+                match message? {
                     Ok(Some(ClientMessage::Request { id, request })) => {
                         if let Some(agent) = agent
                             && let Err(message) = check_agent_request(&request, agent)
                         {
-                            respond(writer, id, failure(ErrorCode::InvalidRequest, message))
-                                .await?;
+                            let result = failure(ErrorCode::InvalidRequest, message);
+                            timed_write(&mut silence, respond(writer, id, result)).await?;
                             continue;
                         }
                         let (reply, answer) = oneshot::channel();
@@ -382,10 +412,12 @@ where
                     Ok(Some(ClientMessage::Hello { .. })) => {
                         tracing::warn!("ignored a second hello");
                     }
+                    // The reader noted the bytes, which is all a pong is for.
+                    Ok(Some(ClientMessage::Pong)) => {}
                     Ok(None) => return Ok(()),
                     Err(FrameError::Decode { request_id: Some(id), source }) => {
                         let result = failure(ErrorCode::InvalidRequest, source.to_string());
-                        respond(writer, id, result).await?;
+                        timed_write(&mut silence, respond(writer, id, result)).await?;
                     }
                     Err(FrameError::Decode { request_id: None, source }) => {
                         tracing::warn!(%source, "skipped a line that is not a message");
@@ -394,13 +426,101 @@ where
                 }
             }
             frame = frames.recv() => match frame {
-                Some(frame) => write(writer, frame.as_bytes()).await?,
+                Some(frame) => timed_write(&mut silence, write(writer, frame.as_bytes())).await?,
                 None => return Err(End::TooSlow),
             },
             Some(done) = in_flight.join_next() => match done {
-                Ok((id, result)) => respond(writer, id, result).await?,
+                Ok((id, result)) => timed_write(&mut silence, respond(writer, id, result)).await?,
                 Err(error) => tracing::warn!(%error, "a request's task failed"),
             },
+            () = next_ping(&mut pings) => {
+                timed_write(&mut silence, send(writer, &ServerMessage::Ping)).await?;
+            }
+        }
+    }
+}
+
+/// The pings to a client whose hello says `heartbeat`, the first one a ping interval from now.
+fn pings() -> Interval {
+    let mut pings = tokio::time::interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
+    pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    pings
+}
+
+/// The next ping to send, or never without pings. It is cancel safe.
+async fn next_ping(pings: &mut Option<Interval>) {
+    match pings {
+        Some(pings) => {
+            pings.tick().await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// The time a client whose hello says `heartbeat` must send a byte by.
+struct Silence {
+    deadline: Pin<Box<Sleep>>,
+    /// The last time the client showed it is alive other than by a byte: when the requests began
+    /// (the welcome and its replay can take long to write, and the client gets no ping before),
+    /// or when a write that waited for it to read ended.
+    heard: Instant,
+}
+
+impl Silence {
+    fn start() -> Self {
+        let now = Instant::now();
+        Self {
+            deadline: Box::pin(tokio::time::sleep_until(now + SILENCE_LIMIT)),
+            heard: now,
+        }
+    }
+
+    /// At the deadline, fails when the client sent nothing for `SILENCE_LIMIT`, else moves the
+    /// deadline to that long after its last byte.
+    fn check(&mut self, last_read: Instant) -> Result<(), End> {
+        let deadline = last_read.max(self.heard) + SILENCE_LIMIT;
+        if deadline <= Instant::now() {
+            return Err(End::Silent);
+        }
+        self.deadline.as_mut().reset(deadline);
+        Ok(())
+    }
+}
+
+/// Runs `writing`, a write to the client, and counts the client of `silence` as heard when the
+/// write waited over `WAITED_WRITE` and then ended.
+async fn timed_write(
+    silence: &mut Option<Silence>,
+    writing: impl Future<Output = Result<(), End>>,
+) -> Result<(), End> {
+    let started = Instant::now();
+    writing.await?;
+    let ended = Instant::now();
+    if let Some(silence) = silence
+        && ended - started > WAITED_WRITE
+    {
+        silence.heard = silence.heard.max(ended);
+    }
+    Ok(())
+}
+
+/// The next message, or `End::Silent` once the client of `silence` sent nothing for too long.
+///
+/// The reader goes first, so the bytes that wait in the socket count before the deadline does,
+/// however long the connection did not read. While the connection does not call this, the
+/// deadline is not checked. It is cancel safe.
+async fn next_message<R: AsyncRead + Unpin>(
+    reader: &mut Reader<R>,
+    silence: Option<&mut Silence>,
+) -> Result<Result<Option<ClientMessage>, FrameError>, End> {
+    let Some(silence) = silence else {
+        return Ok(reader.next_message().await);
+    };
+    loop {
+        tokio::select! {
+            biased;
+            message = reader.next_message() => return Ok(message),
+            () = silence.deadline.as_mut() => silence.check(reader.get_ref().get_ref().at())?,
         }
     }
 }
@@ -446,15 +566,17 @@ fn failure(code: ErrorCode, message: String) -> ResponseResult {
 mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
+    use std::sync::Arc;
 
     use cockpit_protocol::{
         ClaudeCommandParams, Event, EventRecord, FrameWriter, Request, Settings,
     };
     use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
+    use tokio::sync::Semaphore;
 
     use super::*;
     use crate::daemon::Daemon;
-    use crate::daemon_config::DaemonConfig;
+    use crate::daemon_config::{ClaudeConfigSource, DaemonConfig};
 
     const WAIT: Duration = Duration::from_secs(10);
 
@@ -464,6 +586,7 @@ mod tests {
             state_dir: temp.join("state"),
             claude_program: temp.join("no-claude"),
             claude_config_dir: temp.join("claude"),
+            claude_config_source: ClaudeConfigSource::Home,
         })
         .unwrap()
         .start()
@@ -472,15 +595,24 @@ mod tests {
     /// The client's end of one connection.
     struct Client {
         reader: FrameReader<BufReader<ReadHalf<DuplexStream>>>,
-        writer: FrameWriter<WriteHalf<DuplexStream>>,
+        writer: WriteHalf<DuplexStream>,
         requests: u32,
     }
 
     impl Client {
-        /// Connects to `hub` with `last_seq` in the hello, and returns the client and the welcome.
+        /// Connects to `hub` with `last_seq` in the hello, as a client that answers pings, and
+        /// returns the client and the welcome.
         async fn join(
             hub: &mpsc::Sender<HubInput>,
             last_seq: Option<Seq>,
+        ) -> (Self, ServerMessage) {
+            Self::join_with(hub, last_seq, true).await
+        }
+
+        async fn join_with(
+            hub: &mpsc::Sender<HubInput>,
+            last_seq: Option<Seq>,
+            heartbeat: bool,
         ) -> (Self, ServerMessage) {
             let (ours, theirs) = tokio::io::duplex(64 * 1024);
             let (read, write) = tokio::io::split(theirs);
@@ -488,16 +620,34 @@ mod tests {
             let (read, write) = tokio::io::split(ours);
             let mut client = Self {
                 reader: FrameReader::new(BufReader::new(read)),
-                writer: FrameWriter::new(write),
+                writer: write,
                 requests: 0,
             };
             let hello = ClientMessage::Hello {
                 protocol_version: PROTOCOL_VERSION,
                 last_seq,
+                heartbeat,
             };
-            client.writer.send(&hello).await.unwrap();
+            client.send(&hello).await;
             let welcome = client.next().await;
             (client, welcome)
+        }
+
+        async fn send(&mut self, message: &ClientMessage) {
+            let frame = Frame::encode(message).unwrap();
+            self.write_raw(frame.as_bytes()).await;
+        }
+
+        async fn write_raw(&mut self, bytes: &[u8]) {
+            use tokio::io::AsyncWriteExt;
+
+            self.writer.write_all(bytes).await.unwrap();
+        }
+
+        /// The next message without a time limit, or `None` once the daemon closed the
+        /// connection.
+        async fn next_or_end(&mut self) -> Option<ServerMessage> {
+            self.reader.next_message().await.unwrap()
         }
 
         async fn next(&mut self) -> ServerMessage {
@@ -527,7 +677,7 @@ mod tests {
                 id: RequestId::new(self.requests),
                 request: Request::SettingsSet(settings.clone()),
             };
-            self.writer.send(&request).await.unwrap();
+            self.send(&request).await;
             let record = self.next_event().await;
             assert_eq!(record.event, Event::SettingsChanged(settings));
             record.seq
@@ -605,6 +755,7 @@ mod tests {
             state_dir: other.path().join("state"),
             claude_program: other.path().join("no-claude"),
             claude_config_dir: other.path().join("claude"),
+            claude_config_source: ClaudeConfigSource::Home,
         })
         .unwrap();
         let command = McpCommand {
@@ -713,7 +864,7 @@ mod tests {
                 command: Some(command.clone()),
             }),
         };
-        setter.writer.send(&request).await.unwrap();
+        setter.send(&request).await;
         let followed = follower.next_event().await;
         let (_late, from_snapshot) = Client::join(hub, None).await;
         let (_back, from_replay) = Client::join(hub, Some(followed.seq)).await;
@@ -783,6 +934,7 @@ mod tests {
         let hello = ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
             last_seq: None,
+            heartbeat: true,
         };
         writer.send(&hello).await.unwrap();
         let answer: ServerMessage = tokio::time::timeout(WAIT, reader.next_message())
@@ -796,5 +948,306 @@ mod tests {
         };
         assert!(reason.contains("no agent's claude"), "{reason}");
         daemon.stop_hub();
+    }
+
+    /// Reads until `pings_to_read` pings came or the connection ended. Returns the pings read, and
+    /// when the connection ended.
+    async fn count_pings(client: &mut Client, pings_to_read: usize) -> (usize, Option<Instant>) {
+        let mut pings = 0;
+        while pings < pings_to_read {
+            match client.next_or_end().await {
+                Some(ServerMessage::Ping) => pings += 1,
+                Some(_) => {}
+                None => return (pings, Some(Instant::now())),
+            }
+        }
+        (pings, None)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_answers_pings_and_goes_silent_is_dropped_after_90_seconds() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let (mut client, _) = Client::join(daemon.inputs(), None).await;
+        let joined = Instant::now();
+
+        let (pings, ended) = tokio::time::timeout(
+            Duration::from_secs(600),
+            count_pings(&mut client, usize::MAX),
+        )
+        .await
+        .expect("the daemon drops the client");
+        daemon.stop_hub();
+
+        let silent = ended.expect("the connection ended") - joined;
+        assert!(
+            (SILENCE_LIMIT..SILENCE_LIMIT + Duration::from_secs(1)).contains(&silent),
+            "dropped after {silent:?}"
+        );
+        assert!((2..=3).contains(&pings), "{pings} pings");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_answers_its_pings_stays() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let (mut client, _) = Client::join(daemon.inputs(), None).await;
+        let joined = Instant::now();
+
+        for _ in 0..10 {
+            let (pings, ended) = count_pings(&mut client, 1).await;
+            assert_eq!((pings, ended), (1, None), "the daemon dropped the client");
+            client.send(&ClientMessage::Pong).await;
+        }
+        let answered_for = Instant::now() - joined;
+        client.hide("notes").await;
+        daemon.stop_hub();
+
+        assert_eq!(answered_for, PING_INTERVAL * 10);
+    }
+
+    /// A client that predates the heartbeat neither answers pings nor knows them.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_whose_hello_has_no_heartbeat_gets_no_ping_and_stays() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let (mut client, _) = Client::join_with(daemon.inputs(), None, false).await;
+
+        let quiet = tokio::time::timeout(Duration::from_secs(600), client.next_or_end()).await;
+        client.hide("notes").await;
+        daemon.stop_hub();
+
+        assert!(quiet.is_err(), "the daemon sent {quiet:?}");
+    }
+
+    /// A long line can take longer than the silence limit to arrive over a slow link.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_sends_part_of_a_line_is_not_silent() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let (mut client, _) = Client::join(daemon.inputs(), None).await;
+        let settings = Settings {
+            hidden_mcp_servers: BTreeSet::from(["notes".to_owned()]),
+        };
+        let request = ClientMessage::Request {
+            id: RequestId::new(1),
+            request: Request::SettingsSet(settings.clone()),
+        };
+        let frame = Frame::encode(&request).unwrap();
+
+        for part in frame.as_bytes().chunks(frame.as_bytes().len().div_ceil(5)) {
+            client.write_raw(part).await;
+            tokio::time::sleep(SILENCE_LIMIT - Duration::from_secs(30)).await;
+        }
+        let record = client.next_event().await;
+        daemon.stop_hub();
+
+        assert_eq!(record.event, Event::SettingsChanged(settings));
+    }
+
+    /// A hub in front of `daemon`'s, which takes up to `capacity` inputs and passes each one on
+    /// only once the returned gate gives it a permit. A client's connecting passes at once.
+    fn gated_hub(daemon: &Daemon, capacity: usize) -> (mpsc::Sender<HubInput>, Arc<Semaphore>) {
+        let real = daemon.inputs().clone();
+        let (proxy, mut inputs) = mpsc::channel(capacity);
+        let gate = Arc::new(Semaphore::new(0));
+        let opened = gate.clone();
+        tokio::spawn(async move {
+            while let Some(input) = inputs.recv().await {
+                if !matches!(input, HubInput::Connect { .. }) {
+                    opened.acquire().await.unwrap().forget();
+                }
+                if real.send(input).await.is_err() {
+                    return;
+                }
+            }
+        });
+        (proxy, gate)
+    }
+
+    /// Sends `count` requests that hide the MCP server `notes`, numbered from 1.
+    async fn send_hides(client: &mut Client, count: u32) {
+        let settings = Settings {
+            hidden_mcp_servers: BTreeSet::from(["notes".to_owned()]),
+        };
+        for id in 1..=count {
+            let request = ClientMessage::Request {
+                id: RequestId::new(id),
+                request: Request::SettingsSet(settings.clone()),
+            };
+            client.send(&request).await;
+        }
+    }
+
+    /// Reads until `count` responses came. Panics when the daemon closes the connection first.
+    async fn read_responses(client: &mut Client, count: u32) {
+        let mut answers = 0;
+        while answers < count {
+            match client.next_or_end().await {
+                Some(ServerMessage::Response { .. }) => answers += 1,
+                Some(_) => {}
+                None => panic!("the daemon dropped the client after {answers} responses"),
+            }
+        }
+    }
+
+    /// While 64 requests wait, the connection reads nothing, and the client's pongs wait in the
+    /// socket.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_answers_pings_while_its_requests_wait_stays() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let (hub, gate) = gated_hub(&daemon, 2 * MAX_IN_FLIGHT);
+        let (mut client, _) = Client::join(&hub, None).await;
+        let requests = u32::try_from(MAX_IN_FLIGHT).unwrap() + 1;
+
+        send_hides(&mut client, requests).await;
+        for _ in 0..4 {
+            tokio::time::sleep(PING_INTERVAL).await;
+            client.send(&ClientMessage::Pong).await;
+        }
+        gate.add_permits(MAX_IN_FLIGHT + 1);
+        read_responses(&mut client, requests).await;
+        daemon.stop_hub();
+    }
+
+    /// The connection waits on a hub that takes no input for 100 seconds, while the client's pong
+    /// waits in the socket. Once the hub takes its input, the connection must read the pong before
+    /// it judges the client silent. Which of the two comes first can depend on the order a
+    /// `select!` polls in, so the test tries several connections.
+    #[tokio::test(start_paused = true)]
+    async fn a_pong_that_waits_while_the_connection_cannot_read_keeps_the_client() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let (hub, gate) = gated_hub(&daemon, 1);
+
+        for _ in 0..12 {
+            let (mut client, _) = Client::join(&hub, None).await;
+            send_hides(&mut client, 3).await;
+            tokio::time::sleep(Duration::from_secs(50)).await;
+            client.send(&ClientMessage::Pong).await;
+            tokio::time::sleep(Duration::from_secs(50)).await;
+            gate.add_permits(3);
+            read_responses(&mut client, 3).await;
+        }
+        daemon.stop_hub();
+    }
+
+    /// A server name long enough that each event that hides it takes seconds on a slow link.
+    fn long_name(number: usize) -> String {
+        format!("{number}-{}", "x".repeat(5000))
+    }
+
+    /// The daemon's pings wait behind the events it already wrote, so a client on a slow link
+    /// answers its first ping more than 90 seconds after it joined.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_whose_pongs_wait_behind_a_slow_link_stays() {
+        const BYTES_PER_SECOND: u64 = 512;
+        const EVENTS: usize = 30;
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let hub = daemon.inputs();
+        let (mut slow, _) = Client::join(hub, None).await;
+        let joined = Instant::now();
+        let (mut feeder, _) = Client::join_with(hub, None, false).await;
+        let feeding = tokio::spawn(async move {
+            for number in 0..EVENTS {
+                feeder.hide(&long_name(number)).await;
+            }
+        });
+
+        let mut first_ping = None;
+        let mut events = 0;
+        while events < EVENTS {
+            let message = slow
+                .next_or_end()
+                .await
+                .expect("the daemon dropped the slow client");
+            let bytes = Frame::encode(&message).unwrap().as_bytes().len();
+            match message {
+                ServerMessage::Ping => {
+                    first_ping.get_or_insert_with(Instant::now);
+                    slow.send(&ClientMessage::Pong).await;
+                }
+                ServerMessage::Event(_) => events += 1,
+                _ => {}
+            }
+            let millis = u64::try_from(bytes).unwrap() * 1000 / BYTES_PER_SECOND;
+            tokio::time::sleep(Duration::from_millis(millis)).await;
+        }
+        feeding.await.unwrap();
+        slow.hide("notes").await;
+        daemon.stop_hub();
+
+        let first_pong = first_ping.expect("a ping came") - joined;
+        assert!(
+            first_pong > SILENCE_LIMIT,
+            "the first pong after {first_pong:?}"
+        );
+    }
+
+    /// Each write to a client that reads at once ends at once, so it does not count as hearing
+    /// from the client.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_reads_small_events_but_answers_no_ping_is_dropped_after_90_seconds() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let hub = daemon.inputs();
+        let (mut silent, _) = Client::join(hub, None).await;
+        let joined = Instant::now();
+        let (mut feeder, _) = Client::join_with(hub, None, false).await;
+        let feeding = tokio::spawn(async move {
+            for number in 0..40 {
+                feeder.hide(&format!("server-{number}")).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+
+        let (pings, ended) = tokio::time::timeout(
+            Duration::from_secs(600),
+            count_pings(&mut silent, usize::MAX),
+        )
+        .await
+        .expect("the daemon drops the client");
+        feeding.abort();
+        daemon.stop_hub();
+
+        let silent_for = ended.expect("the connection ended") - joined;
+        assert!(
+            (SILENCE_LIMIT..SILENCE_LIMIT + Duration::from_secs(1)).contains(&silent_for),
+            "dropped after {silent_for:?}"
+        );
+        assert!((2..=3).contains(&pings), "{pings} pings");
+    }
+
+    /// A write that never ends does not count as hearing from the client.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_stops_reading_is_closed_by_the_write_timeout() {
+        use tokio::io::AsyncWriteExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let hub = daemon.inputs();
+        let (mut stuck, _) = Client::join(hub, None).await;
+        let (mut feeder, _) = Client::join_with(hub, None, false).await;
+        let feeding = tokio::spawn(async move {
+            for number in 0..60 {
+                feeder.hide(&long_name(number)).await;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        });
+
+        tokio::time::sleep(WRITE_TIMEOUT).await;
+        let open = stuck.writer.write_all(b"{\"type\":\"pong\"}\n").await;
+        tokio::time::sleep(SILENCE_LIMIT - WRITE_TIMEOUT - Duration::from_secs(10)).await;
+        let closed = stuck.writer.write_all(b"{\"type\":\"pong\"}\n").await;
+        feeding.abort();
+        daemon.stop_hub();
+
+        assert!(open.is_ok(), "the daemon closed the connection too soon");
+        assert_eq!(
+            closed.expect_err("the daemon closed the connection").kind(),
+            io::ErrorKind::BrokenPipe
+        );
     }
 }

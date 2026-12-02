@@ -12,6 +12,7 @@ pub mod chat_images;
 pub mod chat_reveal;
 pub mod claude_code_version;
 pub mod claude_command;
+pub mod claude_defaults;
 pub mod daemon_probe;
 pub mod daemon_start;
 pub mod daemon_update;
@@ -30,6 +31,7 @@ pub mod folder_field;
 pub mod git;
 pub mod grouping;
 pub mod machine_load;
+pub mod machine_picker;
 pub mod machine_sources;
 pub mod machine_status;
 pub mod machine_terminals;
@@ -57,6 +59,8 @@ pub mod server_setup;
 pub mod settings;
 mod shortcuts;
 pub mod sidebar_keys;
+pub mod source_stop;
+pub mod stop_session;
 pub mod subagent_menu;
 pub mod tab_menu;
 pub mod terminal_folder;
@@ -75,7 +79,7 @@ mod utf16_offset;
 
 pub use app_state::{
     AgentEntry, AppState, CARD_EXIT, ConnectionState, FileFreshness, FileRead, FileUpdate,
-    IgnoredSearchRun, Loadable, MachineState, MessageHold, NotFound, Reread, TurnStart,
+    IgnoredSearchRun, LastError, Loadable, MachineState, MessageHold, NotFound, Reread, TurnStart,
 };
 pub use apply::{Alert, AlertKind, apply_update, error_chain, next_finish_due, release_finishes};
 pub use drafts::{Draft, Drafts, QuestionDraft};
@@ -86,7 +90,7 @@ pub use ui_state::{
     Block, BranchCard, ChatReveal, Dialog, FileSearch, FolderList, FormMenu, ImageView,
     MachineEdit, MachineMenu, MachinesView, McpTab, McpView, MenuSide, NewAgentForm, NewAgentTab,
     NoteKind, OpenFileView, PaletteOrigin, Popover, RefusedChord, RelocateAction, RelocateForm,
-    RelocateMenu, RevealPlace, SettingsTab, SettingsView, SourceMenu, TabMenuOrigin,
+    RelocateMenu, RevealPlace, SettingsTab, SettingsView, SourceMenu, StopQuestion, TabMenuOrigin,
     TerminalFolderForm, TitleEdit, TitlePlace, ToolFilter, Travel, ViewMode, WindowSpot,
     is_markdown,
 };

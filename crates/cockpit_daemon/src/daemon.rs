@@ -123,6 +123,7 @@ mod tests {
     use rustix::process::Signal;
 
     use super::*;
+    use crate::daemon_config::ClaudeConfigSource;
     use crate::store::{AgentRecord, AgentsFile, ResumeAs};
 
     /// The daemon died while an agent's `claude` ran: the next daemon stops that `claude` before
@@ -134,6 +135,7 @@ mod tests {
             state_dir: temp.path().join("state"),
             claude_program: temp.path().join("no-claude"),
             claude_config_dir: temp.path().join("claude"),
+            claude_config_source: ClaudeConfigSource::Home,
         };
         let mut leftover = Command::new("sleep")
             .arg("30")

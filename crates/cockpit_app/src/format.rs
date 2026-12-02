@@ -225,6 +225,14 @@ pub fn model_alias(model: &str) -> Option<&'static str> {
         .find(|alias| id.split('-').any(|part| part.eq_ignore_ascii_case(alias)))
 }
 
+/// The model menu's name for the family of the id Claude Code reports: "claude-opus-5-5" reads
+/// "Opus". An id of a family the menu does not offer reads as [`model_label`] has it.
+pub fn model_menu_label(model: &str) -> String {
+    let choice = model_alias(model)
+        .and_then(|alias| MODEL_CHOICES.iter().find(|choice| choice.alias == alias));
+    choice.map_or_else(|| model_label(model), |choice| choice.label.to_owned())
+}
+
 fn capitalized(word: &str) -> String {
     let mut characters = word.chars();
     match characters.next() {
@@ -735,6 +743,14 @@ mod tests {
         assert_eq!(model_alias("sonnet"), Some("sonnet"));
         assert_eq!(model_alias("claude-mythical-1"), None);
         assert_eq!(model_alias("gpt-4o"), None);
+    }
+
+    #[test]
+    fn model_ids_read_as_their_menu_name() {
+        assert_eq!(model_menu_label("claude-opus-5-5"), "Opus");
+        assert_eq!(model_menu_label("claude-3-5-haiku-20241022"), "Haiku");
+        assert_eq!(model_menu_label("claude-mythical-1"), "Mythical 1");
+        assert_eq!(model_menu_label("gpt-4o"), "gpt-4o");
     }
 
     #[test]

@@ -3,6 +3,8 @@
 //! 1. The client sends `Hello`.
 //! 2. The daemon answers `Welcome`, or `Refused` when the protocol versions differ.
 //! 3. The client sends `Request`s; the daemon sends `Response`s and `Event`s, in any order.
+//! 4. When the hello says `heartbeat`, the daemon pings the client, which answers each `Ping`
+//!    with a `Pong`. The daemon drops such a client once it has sent nothing for a while.
 
 use std::fmt;
 
@@ -20,7 +22,7 @@ use crate::terminal::{DaemonId, TerminalUpdate};
 use crate::usage::{AccountPlanUsage, PlanUsage};
 
 /// Changes whenever a message changes shape. Client and daemon speak only the same version.
-pub const PROTOCOL_VERSION: u16 = 19;
+pub const PROTOCOL_VERSION: u16 = 20;
 
 /// How many characters of a commit id git shows in its short form.
 const SHORT_COMMIT_CHARS: usize = 7;
@@ -86,11 +88,18 @@ pub enum ClientMessage {
         protocol_version: u16,
         /// The last sequence number this client saw, from an earlier connection.
         last_seq: Option<Seq>,
+        /// Whether the client answers each `Ping` with a `Pong`. The daemon pings only such a
+        /// client, and drops it once it goes silent. An older client of this protocol leaves it
+        /// out, which reads as no.
+        #[serde(default)]
+        heartbeat: bool,
     },
     Request {
         id: RequestId,
         request: Request,
     },
+    /// The answer to a `Ping`.
+    Pong,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,6 +155,8 @@ pub enum ServerMessage {
     /// How far a fork or a move on the daemon's machine is: not numbered, not logged, see
     /// [`MoveProgress`].
     MoveProgress(MoveProgress),
+    /// Sent only to a client whose hello says `heartbeat`, which answers with a `Pong`.
+    Ping,
 }
 
 /// How a client catches up after `Welcome`.

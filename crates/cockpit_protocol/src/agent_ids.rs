@@ -76,6 +76,7 @@ impl Request {
             | Self::SessionsImportFinish(_)
             | Self::SessionsImportCancel(_)
             | Self::FoldersList(_)
+            | Self::ClaudeDefaults(_)
             // The owner is an agent of another daemon, by that daemon's id.
             | Self::MachineTerminalOpen(_)
             | Self::MachineLoad
@@ -137,6 +138,7 @@ impl ResponseBody {
             | Self::GitCommitFile(_)
             | Self::GitStatus(_)
             | Self::Sessions { .. }
+            | Self::ClaudeDefaults(_)
             | Self::Accounts { .. }
             | Self::Account(_) => {}
         }

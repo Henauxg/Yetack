@@ -44,6 +44,7 @@ use crate::ui::loading::{OlderSkeleton, TranscriptSkeleton};
 use crate::ui::markdown::{MARKDOWN_CLASS, MarkdownView};
 use crate::ui::presence::{Shown, use_presence};
 use crate::ui::question_card::{CardPlace, QuestionCard};
+use crate::ui::stop_button::{StopButton, StopPlace};
 use crate::ui::tool_rows::{self, ExploredView, Row, SkillView};
 use crate::ui::work_runs::{self, Unit, WorkSummary};
 
@@ -1636,6 +1637,13 @@ fn TranscriptRow(
     } else {
         ENTRY_CLASS.to_owned()
     };
+    let marked: Vec<ItemId> = match &view {
+        RowView::Item {
+            sign_in_card: true, ..
+        } => Vec::new(),
+        RowView::Item { item, .. } | RowView::Skill { item, .. } => vec![item.id],
+        RowView::Explored(calls) => calls.iter().map(|call| call.id).collect(),
+    };
     let view = match view {
         RowView::Item {
             sign_in_card: true, ..
@@ -1673,7 +1681,7 @@ fn TranscriptRow(
     let row = match step {
         Some(step) => rsx! {
             div { class: step.class(),
-                span { class: "step-dot", aria_hidden: true }
+                StatusMark { agent, calls: marked, dot_class: "step-dot" }
                 {view}
             }
         },
@@ -2340,16 +2348,37 @@ impl Answer {
     }
 }
 
-/// A small tag on a call's line: whether you allowed or denied what Claude Code asked.
+/// A grey word on a call's line, after a green check or a red cross: whether you allowed or denied
+/// what Claude Code asked.
 #[component]
 fn AnswerTag(answer: Answer) -> Element {
-    let (class, text) = match answer {
-        Answer::Allowed => ("answer-tag allowed", "you allowed"),
-        Answer::Denied => ("answer-tag denied", "you denied"),
-        Answer::Withdrawn => ("answer-tag", "withdrawn"),
+    let (class, sign, text, title) = match answer {
+        Answer::Allowed => (
+            "answer-tag allowed",
+            Some(IconKind::Check),
+            "allowed",
+            "You allowed it when Claude Code asked",
+        ),
+        Answer::Denied => (
+            "answer-tag denied",
+            Some(IconKind::Close),
+            "denied",
+            "You denied it when Claude Code asked",
+        ),
+        Answer::Withdrawn => (
+            "answer-tag",
+            None,
+            "withdrawn",
+            "Claude Code stopped asking before you answered",
+        ),
     };
     rsx! {
-        span { class, "{text}" }
+        span { class, title,
+            if let Some(sign) = sign {
+                Icon { kind: sign, size: 13 }
+            }
+            "{text}"
+        }
     }
 }
 
@@ -2648,12 +2677,6 @@ pub(crate) fn RunningMeta(agent: AgentId, item: ItemId) -> Element {
     let Clock(now) = use_context();
     // Read for its tick alone: the time counts from an `Instant`.
     let _ = now();
-    // The task comes and goes with the agent's details, apart from the tick.
-    let task = use_memo(use_reactive((&agent, &item), move |(agent, item)| {
-        let state = cockpit.state.read();
-        let entry = state.agents.get(&agent)?;
-        entry.call_task(item).map(|task| task.id.clone())
-    }));
     let since = cockpit
         .state
         .peek()
@@ -2669,20 +2692,40 @@ pub(crate) fn RunningMeta(agent: AgentId, item: ItemId) -> Element {
     };
     rsx! {
         span { class: "tool-meta {SKIP_CLASS}", "{text}" }
-        if let Some(task) = task() {
-            button {
-                class: "call-stop {SKIP_CLASS}",
+    }
+}
+
+/// A call's status dot, or its Stop while the call runs as a task that can be stopped. `calls`
+/// are the calls the dot stands for: one, or a folded run of reads and searches.
+#[component]
+pub(crate) fn StatusMark(agent: AgentId, calls: Vec<ItemId>, dot_class: &'static str) -> Element {
+    let cockpit: Cockpit = use_context();
+    // The task comes and goes with the agent's details.
+    let task = use_memo(use_reactive((&agent, &calls), move |(agent, calls)| {
+        let state = cockpit.state.read();
+        let entry = state.agents.get(&agent)?;
+        calls
+            .iter()
+            .find_map(|call| entry.call_task(*call))
+            .map(|task| task.id.clone())
+    }));
+    match task() {
+        Some(task) => rsx! {
+            StopButton {
                 aria_label: "Stop this call",
                 title: "Stop this call: Claude gets it as stopped, goes on, and reads the messages it has",
-                onclick: move |event| {
+                place: StopPlace::Dot,
+                extra_class: SKIP_CLASS,
+                onclick: move |event: MouseEvent| {
                     event.stop_propagation();
                     let task = task.clone();
                     cockpit.change(|_| actions::stop_task(agent, task));
                 },
-                span { class: "stop-square", aria_hidden: true }
-                "Stop"
             }
-        }
+        },
+        None => rsx! {
+            span { class: dot_class, aria_hidden: true }
+        },
     }
 }
 
@@ -3211,7 +3254,7 @@ pub(crate) fn CompactItem(
             };
             rsx! {
                 div { class: "compact-tool {stage.class()}",
-                    span { class: "tool-dot", aria_hidden: true }
+                    StatusMark { agent, calls: vec![item.id], dot_class: "tool-dot" }
                     {title}
                     if stage == CallStage::Running {
                         RunningMeta { agent, item: item.id }

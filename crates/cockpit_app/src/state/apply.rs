@@ -12,7 +12,9 @@ use cockpit_protocol::{
 };
 
 use super::accounts::{self, SignIns};
-use super::app_state::{AgentEntry, AppState, Arrival, CARD_EXIT, ConnectionState, HeldFinish};
+use super::app_state::{
+    AgentEntry, AppState, Arrival, CARD_EXIT, ConnectionState, HeldFinish, LastError,
+};
 use super::drafts::Drafts;
 use super::sending::Sending;
 use super::transcript::Transcript;
@@ -68,7 +70,9 @@ fn apply_session_update(
     };
     match update {
         SessionUpdate::Connecting { attempt } => {
-            known.connection = ConnectionState::Connecting { attempt };
+            // The task that runs the session marked its first attempt already: what comes here
+            // follows a failure, or that first mark.
+            known.connecting(attempt, LastError::Keep);
             known.caught_up = false;
             Vec::new()
         }
@@ -83,6 +87,7 @@ fn apply_session_update(
             daemon_id,
         }) => {
             known.connection = ConnectionState::Connected;
+            known.retry_error = None;
             known.agent_tools = agent_tools;
             known.daemon_id = Some(daemon_id);
             known.claude_command = claude_command;
@@ -98,6 +103,7 @@ fn apply_session_update(
             };
             // The daemon may have been updated.
             known.folders_unknown = false;
+            known.claude_defaults.forget();
             daemon_start::connected(known);
             daemon_update::connected(state, machine);
             apply_catchup(state, drafts, catchup, machine);
@@ -758,7 +764,7 @@ mod tests {
     use crate::state::find::{self, FindPane};
     use crate::state::fixtures::{
         DAEMON_COMMIT, DAEMON_VERSION, MACHINE, connected_update, placed, state_with, summary,
-        the_machine,
+        the_machine, the_machine_mut,
     };
     use crate::state::projects::ProjectKey;
     use crate::state::terminals::DockedTerminal;
@@ -766,7 +772,9 @@ mod tests {
     use crate::state::ui_state::{
         Block, Dialog, McpTab, PaletteOrigin, Popover, TitleEdit, TitlePlace,
     };
-    use crate::state::{Loadable, MachineState, agent_map, chat_images, mcp_reconnect, page_copy};
+    use crate::state::{
+        Loadable, MachineState, agent_map, chat_images, machine_status, mcp_reconnect, page_copy,
+    };
 
     #[test]
     fn a_snapshot_closes_the_stop_dialog_of_a_turn_that_ended_meanwhile() {
@@ -2296,6 +2304,77 @@ mod tests {
         apply_catchup(&mut state, &mut Drafts::default(), Catchup::Replay, MACHINE);
 
         assert_eq!(state, before);
+    }
+
+    /// The row under a machine's line keeps the last attempt's error while the next one runs,
+    /// instead of folding shut and open on each retry.
+    #[test]
+    fn a_retry_keeps_the_last_error_under_the_line_until_it_connects() {
+        let mut state = state_with(Vec::new());
+        let now = Instant::now();
+        let error_under_the_line = |state: &AppState| {
+            machine_status::status(the_machine(state))
+                .line
+                .and_then(|line| line.error)
+        };
+        let update = |state: &mut AppState, update| {
+            apply_update(state, &mut Drafts::default(), update, now, MACHINE);
+        };
+
+        update(
+            &mut state,
+            SessionUpdate::Disconnected {
+                error: SessionError::Connect(ConnectError::Ssh {
+                    stderr: "connect to host build-box port 24: Connection timed out".to_owned(),
+                }),
+                retry_in: Duration::from_secs(4),
+            },
+        );
+        update(&mut state, SessionUpdate::Connecting { attempt: 2 });
+        assert_eq!(
+            error_under_the_line(&state),
+            Some("ssh failed: connect to host build-box port 24: Connection timed out".to_owned())
+        );
+
+        update(&mut state, connected_update(Catchup::Replay));
+        update(&mut state, SessionUpdate::Connecting { attempt: 1 });
+        assert_eq!(error_under_the_line(&state), None);
+    }
+
+    /// A machine that never answered is tried again by the connection task, which marks each
+    /// attempt as connecting before the session says so: the row keeps the last error then too.
+    /// A new config's first attempt shows none of the old one's.
+    #[test]
+    fn the_tasks_own_retry_keeps_the_last_error_and_a_new_config_drops_it() {
+        let mut state = state_with(Vec::new());
+        let now = Instant::now();
+        let error_under_the_line = |state: &AppState| {
+            machine_status::status(the_machine(state))
+                .line
+                .and_then(|line| line.error)
+        };
+        let timed_out = "ssh failed: connect to host build-box port 24: Connection timed out";
+        let failed = |state: &mut AppState| {
+            the_machine_mut(state).connection = ConnectionState::Disconnected {
+                error: timed_out.to_owned(),
+                retry_at: now,
+            };
+        };
+
+        failed(&mut state);
+        the_machine_mut(&mut state).connecting(1, LastError::Keep);
+        apply_update(
+            &mut state,
+            &mut Drafts::default(),
+            SessionUpdate::Connecting { attempt: 1 },
+            now,
+            MACHINE,
+        );
+        assert_eq!(error_under_the_line(&state), Some(timed_out.to_owned()));
+
+        failed(&mut state);
+        the_machine_mut(&mut state).connecting(1, LastError::Forget);
+        assert_eq!(error_under_the_line(&state), None);
     }
 
     #[test]

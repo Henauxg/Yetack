@@ -1,0 +1,735 @@
+//! What Claude Code gives a new agent that the new agent dialog leaves the model or the effort
+//! to: "Default is High for Opus". The daemon asks a short-lived `claude` (`claude.defaults`), and
+//! the app keeps each answer until it may have changed.
+//!
+//! The answer depends on the account, the folder (its project settings) and the model. The dialog
+//! asks when it opens, when its machine, account or model changes, when a folder or a project is
+//! picked, and when the model menu opens, each time for the folder its field names then. Typing in
+//! the field asks nothing.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use cockpit_protocol::{
+    AccountId, AccountState, ClaudeDefaults, ClaudeDefaultsParams, Effort, Request,
+};
+
+use super::accounts;
+use super::app_state::{AppState, MachineState};
+use super::drafts::Drafts;
+use super::requests::{Outgoing, Purpose};
+use super::ui_state::{Dialog, FormMenu, NewAgentForm};
+use crate::format;
+use crate::machine::MachineId;
+
+/// What one `claude.defaults` asks about, on one machine.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DefaultsKey {
+    pub account: AccountId,
+    pub folder: PathBuf,
+    /// `None` for Claude Code's default model.
+    pub model: Option<String>,
+}
+
+/// One `claude.defaults` on its way. Its answer counts only while its key still waits for it: the
+/// answer to a request asked before the answers were forgotten is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AskId(u32);
+
+/// What the app holds for one key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Kept {
+    Asking(AskId),
+    Known(ClaudeDefaults),
+    Failed(String),
+}
+
+/// A machine's answers to `claude.defaults`, kept until they may have changed: a new connection,
+/// another Claude command, or an account that signs in or out.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct KnownDefaults {
+    answers: HashMap<DefaultsKey, Kept>,
+    /// The number of the next request.
+    next_ask: u32,
+}
+
+impl KnownDefaults {
+    /// The daemon, its settings or its Claude Code may have changed.
+    pub(super) fn forget(&mut self) {
+        self.answers.clear();
+    }
+
+    /// The daemon says `now` of an account it said `before` of. An account that signed in or out
+    /// may have another default model.
+    pub(super) fn account_seen(&mut self, before: Option<&AccountState>, now: &AccountState) {
+        if before.is_some_and(|before| before.sign_in != now.sign_in) {
+            self.answers.retain(|key, _| key.account != now.account.id);
+        }
+    }
+}
+
+/// How the daemon answered one `claude.defaults`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Answer {
+    Known(ClaudeDefaults),
+    /// The connection was missing or dropped: the dialog asks again once it is back.
+    Lost,
+    Failed(String),
+}
+
+/// What the dialog shows while it waits for an answer, or once it has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lookup<T> {
+    Asking,
+    Known(T),
+    /// No answer, or one without the value: the dialog shows what it shows without the request.
+    Nothing,
+}
+
+/// The effort Claude Code gives the form's model when the form leaves it the choice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultEffort {
+    pub effort: Effort,
+    /// The model it is for, as the model menu names it, such as "Opus". `None` when Claude Code
+    /// did not name it.
+    pub model: Option<String>,
+}
+
+/// What the new agent dialog shows of Claude Code's defaults.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialogDefaults {
+    pub effort: Lookup<DefaultEffort>,
+    /// Claude Code's default model, as the model menu names it, once known. Asked while the model
+    /// menu is open.
+    pub model: Option<String>,
+}
+
+/// The dialog asks for the defaults of the folder its field names now.
+pub(super) fn take_folder(state: &mut AppState, drafts: &Drafts) {
+    if let Some(form) = state.ui.new_agent_form_mut() {
+        form.defaults_folder = field_folder(drafts);
+    }
+}
+
+/// The folder the new agent dialog's field names, as `agent.start` would send it.
+pub(super) fn field_folder(drafts: &Drafts) -> PathBuf {
+    PathBuf::from(drafts.new_agent.folder.trim())
+}
+
+/// A new dialog asks again what failed before.
+pub(super) fn forget_failures(known: &mut MachineState) {
+    known
+        .claude_defaults
+        .answers
+        .retain(|_, kept| !matches!(kept, Kept::Failed(_)));
+}
+
+/// The requests the open new agent dialog needs: the defaults of its model, and of the default
+/// model while the model menu is open. A machine that does not answer gets none.
+pub(super) fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
+    let Some(Dialog::NewAgent(form)) = &state.ui.dialog else {
+        return Vec::new();
+    };
+    let machine = form.machine;
+    let mut keys = vec![key(state, form, form.model.clone())];
+    if form.menu == Some(FormMenu::Model) && form.model.is_some() {
+        keys.push(key(state, form, None));
+    }
+    let Some(known) = state.machines.get_mut(machine) else {
+        return Vec::new();
+    };
+    if !known.is_connected() {
+        return Vec::new();
+    }
+    let defaults = &mut known.claude_defaults;
+    let mut requests = Vec::new();
+    for key in keys {
+        if defaults.answers.contains_key(&key) {
+            continue;
+        }
+        let ask = AskId(defaults.next_ask);
+        defaults.next_ask = defaults.next_ask.wrapping_add(1);
+        defaults.answers.insert(key.clone(), Kept::Asking(ask));
+        requests.push(Outgoing {
+            request: Request::ClaudeDefaults(ClaudeDefaultsParams {
+                account: key.account,
+                folder: key.folder.clone(),
+                model: key.model.clone(),
+            }),
+            purpose: Purpose::ClaudeDefaults { key, ask },
+            to: machine,
+        });
+    }
+    requests
+}
+
+pub(super) fn answered(
+    state: &mut AppState,
+    machine: MachineId,
+    key: DefaultsKey,
+    ask: AskId,
+    answer: Answer,
+) {
+    let Some(known) = state.machines.get_mut(machine) else {
+        return;
+    };
+    let answers = &mut known.claude_defaults.answers;
+    if answers.get(&key) != Some(&Kept::Asking(ask)) {
+        return;
+    }
+    match answer {
+        Answer::Known(defaults) => {
+            answers.insert(key, Kept::Known(defaults));
+        }
+        Answer::Lost => {
+            answers.remove(&key);
+        }
+        Answer::Failed(message) => {
+            tracing::debug!(message, "no defaults from claude");
+            answers.insert(key, Kept::Failed(message));
+        }
+    }
+}
+
+/// What the dialog shows for `form`.
+pub fn shown(state: &AppState, form: &NewAgentForm) -> DialogDefaults {
+    let answers = state
+        .machines
+        .get(form.machine)
+        .map(|known| &known.claude_defaults.answers);
+    let answer =
+        |model: Option<String>| answers.and_then(|answers| answers.get(&key(state, form, model)));
+    let effort = match answer(form.model.clone()) {
+        Some(Kept::Asking(_)) => Lookup::Asking,
+        Some(Kept::Known(ClaudeDefaults {
+            model,
+            effort: Some(effort),
+        })) => Lookup::Known(DefaultEffort {
+            effort: *effort,
+            model: model.as_deref().map(format::model_menu_label),
+        }),
+        Some(Kept::Known(_) | Kept::Failed(_)) | None => Lookup::Nothing,
+    };
+    let model = match answer(None) {
+        Some(Kept::Known(defaults)) => defaults.model.as_deref().map(format::model_menu_label),
+        Some(Kept::Asking(_) | Kept::Failed(_)) | None => None,
+    };
+    DialogDefaults { effort, model }
+}
+
+fn key(state: &AppState, form: &NewAgentForm, model: Option<String>) -> DefaultsKey {
+    DefaultsKey {
+        account: accounts::new_agent_account(state, form),
+        folder: form.defaults_folder.clone(),
+        model,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use cockpit_client::RequestError;
+    use cockpit_protocol::{
+        Account, AgentId, AgentStatus, Catchup, ClaudeRoute, CredentialSource,
+        EnvironmentCredentials, ErrorBody, ErrorCode, ResponseBody, SignIn,
+    };
+
+    use super::*;
+    use crate::daemon_label::DaemonLabel;
+    use crate::state::fixtures::{
+        MACHINE, connected_update, state_with, summary, the_machine, the_machine_mut,
+    };
+    use crate::state::projects::ProjectKey;
+    use crate::state::{
+        ConnectionState, actions, apply_response, apply_update, claude_command, folder_field,
+        needed_requests as all_needed,
+    };
+
+    fn connect(state: &mut AppState) {
+        let update = connected_update(Catchup::Replay);
+        apply_update(
+            state,
+            &mut Drafts::default(),
+            update,
+            Instant::now(),
+            MACHINE,
+        );
+    }
+
+    /// The dialog opens on agent 1, which runs in /work/project-1, so on Opus there.
+    fn opened() -> (AppState, Drafts) {
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        connect(&mut state);
+        state.ui.selected = Some(AgentId::new(1));
+        let mut drafts = Drafts::default();
+        actions::open_new_agent(&mut state, &mut drafts);
+        (state, drafts)
+    }
+
+    /// The `claude.defaults` among the requests the state needs now.
+    fn needed(state: &mut AppState) -> Vec<Outgoing> {
+        all_needed(state)
+            .into_iter()
+            .filter(|outgoing| matches!(outgoing.request, Request::ClaudeDefaults(_)))
+            .collect()
+    }
+
+    fn asked(requests: &[Outgoing]) -> Vec<(String, Option<String>)> {
+        requests
+            .iter()
+            .filter_map(|outgoing| match &outgoing.request {
+                Request::ClaudeDefaults(params) => {
+                    Some((params.folder.display().to_string(), params.model.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn answer(
+        state: &mut AppState,
+        outgoing: Outgoing,
+        result: Result<ResponseBody, RequestError>,
+    ) {
+        apply_response(
+            state,
+            &mut Drafts::default(),
+            outgoing.request.method(),
+            outgoing.purpose,
+            result,
+            MACHINE,
+        );
+    }
+
+    fn known(model: &str, effort: Option<Effort>) -> Result<ResponseBody, RequestError> {
+        Ok(ResponseBody::ClaudeDefaults(ClaudeDefaults {
+            model: Some(model.to_owned()),
+            effort,
+        }))
+    }
+
+    fn dialog(state: &AppState) -> DialogDefaults {
+        let Some(Dialog::NewAgent(form)) = &state.ui.dialog else {
+            panic!("the new agent dialog, not {:?}", state.ui.dialog);
+        };
+        shown(state, form)
+    }
+
+    fn open_model_menu(state: &mut AppState, drafts: &Drafts) {
+        actions::toggle_new_agent_menu(state, drafts, FormMenu::Model);
+    }
+
+    #[test]
+    fn the_dialog_asks_once_then_shows_the_default_effort_of_its_model() {
+        let (mut state, _drafts) = opened();
+
+        let mut first = needed(&mut state);
+        let again = needed(&mut state);
+        let waiting = dialog(&state);
+        let sent = first.len();
+        answer(
+            &mut state,
+            first.remove(0),
+            known("claude-opus-5-5", Some(Effort::High)),
+        );
+
+        assert_eq!(sent, 1);
+        assert!(
+            again.is_empty(),
+            "no second request while the first is on its way"
+        );
+        assert_eq!(waiting.effort, Lookup::Asking);
+        assert_eq!(
+            dialog(&state),
+            DialogDefaults {
+                effort: Lookup::Known(DefaultEffort {
+                    effort: Effort::High,
+                    model: Some("Opus".to_owned()),
+                }),
+                model: None,
+            }
+        );
+    }
+
+    #[test]
+    fn the_first_request_names_the_dialogs_folder_and_model() {
+        let (mut state, _drafts) = opened();
+
+        let first = needed(&mut state);
+
+        assert_eq!(
+            asked(&first),
+            [("/work/project-1".to_owned(), Some("opus".to_owned()))]
+        );
+    }
+
+    #[test]
+    fn typing_a_folder_asks_nothing_and_the_model_menu_asks_for_it_and_the_default_model() {
+        let (mut state, mut drafts) = opened();
+        let first = needed(&mut state);
+
+        folder_field::set_text(&mut state, &mut drafts, "/work/other".to_owned());
+        let typed = needed(&mut state);
+        open_model_menu(&mut state, &drafts);
+        let menu = needed(&mut state);
+        let default_model = menu
+            .into_iter()
+            .find(|outgoing| asked(std::slice::from_ref(outgoing))[0].1.is_none())
+            .expect("the default model's defaults");
+        answer(
+            &mut state,
+            default_model,
+            known("claude-sonnet-4-6", Some(Effort::Medium)),
+        );
+
+        assert_eq!(asked(&first).len(), 1);
+        assert!(typed.is_empty());
+        assert_eq!(dialog(&state).model.as_deref(), Some("Sonnet"));
+    }
+
+    #[test]
+    fn the_model_menu_asks_for_both_models_in_the_folder_of_that_moment() {
+        let (mut state, mut drafts) = opened();
+        needed(&mut state);
+
+        folder_field::set_text(&mut state, &mut drafts, "/work/other".to_owned());
+        open_model_menu(&mut state, &drafts);
+        let menu = needed(&mut state);
+
+        assert_eq!(
+            asked(&menu),
+            [
+                ("/work/other".to_owned(), Some("opus".to_owned())),
+                ("/work/other".to_owned(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_picked_folder_or_project_asks_for_the_folder_of_that_moment() {
+        let (mut state, mut drafts) = opened();
+        needed(&mut state);
+
+        folder_field::pick_recent(&mut state, &mut drafts, "/work/recent".to_owned());
+        let recent = needed(&mut state);
+        folder_field::pick(&mut state, &mut drafts, "/work/browsed".to_owned());
+        let browsed = needed(&mut state);
+        folder_field::set_text(&mut state, &mut drafts, "/work/typed".to_owned());
+        let typed = needed(&mut state);
+        actions::pick_new_agent_project(&mut state, &mut drafts, ProjectKey::None);
+        let project = needed(&mut state);
+
+        let opus = |folder: &str| vec![(folder.to_owned(), Some("opus".to_owned()))];
+        assert_eq!(asked(&recent), opus("/work/recent"));
+        assert_eq!(asked(&browsed), opus("/work/browsed"));
+        assert!(typed.is_empty());
+        assert_eq!(asked(&project), opus("/work/typed"));
+    }
+
+    #[test]
+    fn a_picked_model_asks_for_the_folder_of_that_moment_and_closing_the_menu_asks_nothing() {
+        let (mut state, mut drafts) = opened();
+        needed(&mut state);
+
+        open_model_menu(&mut state, &drafts);
+        folder_field::set_text(&mut state, &mut drafts, "/work/typed".to_owned());
+        actions::toggle_new_agent_menu(&mut state, &drafts, FormMenu::Model);
+        let closed = needed(&mut state);
+        actions::pick_new_agent_model(&mut state, &drafts, Some("sonnet".to_owned()));
+        let picked = needed(&mut state);
+
+        assert!(asked(&closed).is_empty(), "{:?}", asked(&closed));
+        assert_eq!(
+            asked(&picked),
+            [("/work/typed".to_owned(), Some("sonnet".to_owned()))]
+        );
+    }
+
+    #[test]
+    fn a_picked_account_is_asked_for_and_shows_no_answer_of_another() {
+        let (mut state, mut drafts) = opened();
+        let lab = AccountId::new(2);
+        the_machine_mut(&mut state).accounts = vec![Account {
+            id: lab,
+            name: "Lab".to_owned(),
+            folder: PathBuf::from("/home/dev/.claude-lab"),
+            credentials: CredentialSource::SignIn,
+        }];
+        let mut first = needed(&mut state);
+        answer(
+            &mut state,
+            first.remove(0),
+            known("claude-opus-5-5", Some(Effort::High)),
+        );
+
+        folder_field::set_text(&mut state, &mut drafts, "/work/typed".to_owned());
+        accounts::pick_new_agent_account(&mut state, &mut drafts, lab);
+        let picked = needed(&mut state);
+
+        let accounts: Vec<AccountId> = picked
+            .iter()
+            .filter_map(|outgoing| match &outgoing.request {
+                Request::ClaudeDefaults(params) => Some(params.account),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(accounts, [lab]);
+        assert_eq!(
+            asked(&picked),
+            [("/work/typed".to_owned(), Some("opus".to_owned()))]
+        );
+        assert_eq!(dialog(&state).effort, Lookup::Asking);
+    }
+
+    #[test]
+    fn a_picked_machine_is_asked_and_shows_no_answer_of_the_first() {
+        let (mut state, mut drafts) = opened();
+        let devbox = MachineId::new(1);
+        let mut on_devbox = MachineState::new(DaemonLabel::ssh("devbox".to_owned()));
+        on_devbox.connection = ConnectionState::Connected;
+        state.machines.insert(devbox, on_devbox);
+        let mut first = needed(&mut state);
+        answer(
+            &mut state,
+            first.remove(0),
+            known("claude-opus-5-5", Some(Effort::High)),
+        );
+
+        actions::pick_new_agent_machine(&mut state, &mut drafts, devbox);
+        let picked = needed(&mut state);
+
+        let machines: Vec<MachineId> = picked.iter().map(|outgoing| outgoing.to).collect();
+        assert_eq!(machines, [devbox]);
+        assert_eq!(dialog(&state).effort, Lookup::Asking);
+    }
+
+    #[test]
+    fn an_answer_after_the_dialog_closed_serves_the_next_one() {
+        let (mut state, mut drafts) = opened();
+        let mut first = needed(&mut state);
+
+        state.ui.close_dialog();
+        answer(
+            &mut state,
+            first.remove(0),
+            known("claude-opus-5-5", Some(Effort::High)),
+        );
+        actions::open_new_agent(&mut state, &mut drafts);
+        let next_dialog = needed(&mut state);
+
+        assert!(next_dialog.is_empty());
+        assert_eq!(
+            dialog(&state).effort,
+            Lookup::Known(DefaultEffort {
+                effort: Effort::High,
+                model: Some("Opus".to_owned()),
+            })
+        );
+    }
+
+    /// The dialog open, and High known for Opus in /work/project-1.
+    fn high_shown() -> AppState {
+        let (mut state, _drafts) = opened();
+        let mut first = needed(&mut state);
+        answer(
+            &mut state,
+            first.remove(0),
+            known("claude-opus-5-5", Some(Effort::High)),
+        );
+        state
+    }
+
+    fn account_state(id: AccountId, sign_in: SignIn) -> AccountState {
+        AccountState {
+            account: Account {
+                id,
+                name: format!("Account {}", id.get()),
+                folder: PathBuf::from(format!("/home/dev/.claude-{}", id.get())),
+                credentials: CredentialSource::SignIn,
+            },
+            sign_in,
+            sign_in_command: String::new(),
+            route: ClaudeRoute::Anthropic,
+        }
+    }
+
+    fn list_accounts(state: &mut AppState, sign_ins: &[(AccountId, SignIn)]) {
+        let accounts = sign_ins
+            .iter()
+            .map(|&(id, sign_in)| account_state(id, sign_in))
+            .collect();
+        accounts::listed(
+            state,
+            MACHINE,
+            Ok(ResponseBody::Accounts {
+                accounts,
+                environment_credentials: EnvironmentCredentials::Unset,
+            }),
+        );
+    }
+
+    #[test]
+    fn a_new_connection_asks_again() {
+        let mut state = high_shown();
+
+        connect(&mut state);
+        let reconnected = needed(&mut state);
+
+        assert_eq!(asked(&reconnected).len(), 1);
+        assert_eq!(dialog(&state).effort, Lookup::Asking);
+    }
+
+    #[test]
+    fn an_answer_asked_before_the_answers_were_forgotten_is_dropped() {
+        let (mut state, _drafts) = opened();
+        let mut before = needed(&mut state);
+
+        connect(&mut state);
+        let mut after = needed(&mut state);
+        answer(
+            &mut state,
+            before.remove(0),
+            known("claude-opus-5-5", Some(Effort::Low)),
+        );
+        let late = dialog(&state).effort;
+        answer(
+            &mut state,
+            after.remove(0),
+            known("claude-opus-5-5", Some(Effort::High)),
+        );
+
+        assert_eq!(late, Lookup::Asking);
+        assert!(matches!(
+            dialog(&state).effort,
+            Lookup::Known(DefaultEffort {
+                effort: Effort::High,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn another_claude_command_asks_again_and_the_same_one_does_not() {
+        let mut state = high_shown();
+        let command = the_machine(&state).claude_command.clone();
+
+        claude_command::changed(&mut state, MACHINE, command);
+        let same = needed(&mut state);
+        claude_command::changed(&mut state, MACHINE, Some("direnv exec . claude".to_owned()));
+        let other = needed(&mut state);
+
+        assert!(same.is_empty());
+        assert_eq!(asked(&other).len(), 1);
+    }
+
+    #[test]
+    fn an_account_that_signs_in_is_asked_again_and_another_account_keeps_its_answers() {
+        let lab = AccountId::new(2);
+        let (mut state, _drafts) = opened();
+        list_accounts(
+            &mut state,
+            &[
+                (AccountId::DEFAULT, SignIn::NotSignedIn),
+                (lab, SignIn::NotSignedIn),
+            ],
+        );
+        let mut first = needed(&mut state);
+        answer(
+            &mut state,
+            first.remove(0),
+            known("claude-sonnet-4-6", Some(Effort::Medium)),
+        );
+
+        list_accounts(
+            &mut state,
+            &[
+                (AccountId::DEFAULT, SignIn::NotSignedIn),
+                (lab, SignIn::SignedIn),
+            ],
+        );
+        let lab_signed_in = needed(&mut state);
+        list_accounts(
+            &mut state,
+            &[
+                (AccountId::DEFAULT, SignIn::SignedIn),
+                (lab, SignIn::SignedIn),
+            ],
+        );
+        let default_signed_in = needed(&mut state);
+
+        assert!(lab_signed_in.is_empty());
+        assert_eq!(asked(&default_signed_in).len(), 1);
+    }
+
+    #[test]
+    fn an_account_the_daemon_answers_for_signed_out_is_asked_again() {
+        let (mut state, _drafts) = opened();
+        list_accounts(&mut state, &[(AccountId::DEFAULT, SignIn::SignedIn)]);
+        let mut first = needed(&mut state);
+        answer(
+            &mut state,
+            first.remove(0),
+            known("claude-opus-5-5", Some(Effort::High)),
+        );
+
+        let signed_in = account_state(AccountId::DEFAULT, SignIn::SignedIn);
+        accounts::keep_state(&mut state, MACHINE, signed_in);
+        let unchanged = needed(&mut state);
+        let signed_out = account_state(AccountId::DEFAULT, SignIn::NotSignedIn);
+        accounts::keep_state(&mut state, MACHINE, signed_out);
+        let changed = needed(&mut state);
+
+        assert!(unchanged.is_empty());
+        assert_eq!(asked(&changed).len(), 1);
+    }
+
+    #[test]
+    fn a_model_without_effort_levels_shows_nothing() {
+        let (mut state, _drafts) = opened();
+        let mut first = needed(&mut state);
+
+        answer(&mut state, first.remove(0), known("claude-haiku-4-5", None));
+
+        assert_eq!(dialog(&state).effort, Lookup::Nothing);
+    }
+
+    #[test]
+    fn a_lost_request_goes_again_and_a_failed_one_in_the_next_dialog() {
+        let (mut state, mut drafts) = opened();
+        let mut first = needed(&mut state);
+
+        answer(&mut state, first.remove(0), Err(RequestError::Disconnected));
+        let mut again = needed(&mut state);
+        let sent_again = again.len();
+        answer(
+            &mut state,
+            again.remove(0),
+            Err(RequestError::Failed(ErrorBody::new(
+                ErrorCode::ClaudeFailed,
+                "claude exited before it said its settings".to_owned(),
+            ))),
+        );
+        let after_failure = needed(&mut state);
+        let failed = dialog(&state).effort;
+        state.ui.close_dialog();
+        actions::open_new_agent(&mut state, &mut drafts);
+        let next_dialog = needed(&mut state);
+
+        assert_eq!(sent_again, 1, "the lost request goes again");
+        assert!(after_failure.is_empty());
+        assert_eq!(failed, Lookup::Nothing);
+        assert_eq!(asked(&next_dialog).len(), 1);
+        assert!(state.ui.errors.is_empty(), "{:?}", state.ui.errors);
+    }
+
+    #[test]
+    fn a_machine_that_does_not_answer_is_not_asked() {
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let mut drafts = Drafts::default();
+        actions::open_new_agent(&mut state, &mut drafts);
+
+        assert!(needed(&mut state).is_empty());
+        assert_eq!(dialog(&state).effort, Lookup::Nothing);
+    }
+}

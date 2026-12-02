@@ -75,6 +75,7 @@ pub fn MicButton(agent: AgentId, exited: bool) -> Element {
         (true, AfterDictation::Insert) => "Stop: the text goes in the message".to_owned(),
         (true, AfterDictation::InsertAndSend) => "Stop and send the message".to_owned(),
         (false, _) if off => "Resume the agent to dictate".to_owned(),
+        (false, _) if missing => "Dictate: a click shows the speech model's download".to_owned(),
         (false, _) => format!("Dictate: hold {keys}, or click"),
     };
     rsx! {
@@ -93,7 +94,6 @@ pub fn MicButton(agent: AgentId, exited: bool) -> Element {
                     span {
                         class: if badge.leaving { "mic-badge leaving" } else { "mic-badge" },
                         aria_hidden: true,
-                        Icon { kind: IconKind::Download, size: 10 }
                     }
                 }
             }
