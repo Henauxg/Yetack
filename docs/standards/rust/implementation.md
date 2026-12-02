@@ -341,6 +341,28 @@ Tests use the built-in `#[test]`. Unit tests sit in a `mod tests` at the end of
 the file they test, with `use super::*`. Integration tests sit in the crate's
 `tests/` directory.
 
+### Write deterministic tests
+
+A test gives the same result on every run: on a fast machine or a loaded one,
+alone or beside other tests. Avoid what makes it depend on timing or on its
+neighbours:
+
+- Sleeping, then asserting. Wait for the event itself, under a deadline long
+  enough for a loaded machine. Only a failing test waits that long.
+- Waiting on an event that can no longer come. When the process a test waits
+  on exits, fail at once with its output.
+- Asserting that nothing happens within a short delay. Show it with a signal
+  or a paused clock.
+- Blocking with no time limit, as `recv` does where `recv_timeout` would not.
+- Real time. Pause or inject the clock, as `#[tokio::test(start_paused = true)]`
+  does.
+- Unseeded randomness, and the order of a hash map or a folder listing.
+- State shared between tests. Each test gets its own temp folder, `HOME` and
+  port, and leaves the process's environment and current folder alone: every
+  test of the binary shares them.
+- What a forked child inherits: open files and locks. Release a lock
+  explicitly, and stop child processes in a `Drop`, which also runs on a panic.
+
 ### Fuzz targets follow the test rules
 
 A fuzz target feeds random input to a function and reports a bug by panicking,
