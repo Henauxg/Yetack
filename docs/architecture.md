@@ -26,7 +26,7 @@ All three carry the same protocol, so everything above the transport is identica
 - The bridge does the job of `socat - UNIX-CONNECT:<socket>`, so the server needs no socat and the app's config needs no socket path. Forwarding the socket with `ssh -L` would leave a socket file on the laptop that any of its processes could use.
 - The app is a desktop app in a webview. A web UI in a browser would need a port on the laptop, and any website open in that browser can send requests to localhost ports. Dioxus native (Blitz) has incomplete CSS support and cannot use the browser's libraries for markdown, code highlighting or diffs.
 - Dioxus comes from a fork, `Henauxg/dioxus-fork`: 0.7.10 with `dioxus-desktop`'s websockets built without TLS. Upstream turns on tungstenite's `native-tls`, which links OpenSSL, though both websockets are plain TCP. With the fork and rustls for the app's own HTTPS, no build links OpenSSL. Cargo resolves the whole workspace, so even a server that builds only the daemon downloads the fork from GitHub, about 80 MB, once. [todos.md](todos.md) says when Dioxus comes back from crates.io.
-- Out of scope: a git worktree per agent (the user picks the folder), and access from a browser. A phone app is planned (see [Mobile app](#mobile-app)).
+- Out of scope: a git worktree per agent (the user picks the folder), and access from a browser. The phone has an app of its own (see [Mobile app](#mobile-app)).
 
 ## Crates
 
@@ -42,6 +42,7 @@ All crates live in `crates/` and are application code ([standards/rust/README.md
 | `yetack` | bin `yetack` | The command line: `serve`, `bridge`, `mcp`, client commands |
 | `cockpit_app` | lib | The app's state and logic, shared by the desktop and mobile apps: no Dioxus, nothing drawn |
 | `cockpit_desktop` | bin `yetack-desktop` | The Dioxus desktop app |
+| `cockpit_mobile` | bin `yetack-mobile` | The Dioxus Android app, and the same in a window of a phone's size |
 | `cockpit_voice` | lib | Dictation: the microphone, and speech to text on this computer |
 
 Dependencies point one way:
@@ -60,12 +61,15 @@ claude_protocol ◄── cockpit_daemon ──► cockpit_protocol ◄── co
                                       cockpit_voice
 ```
 
+`cockpit_mobile` depends on `cockpit_app`, `cockpit_client` and `cockpit_protocol` only, and nothing depends on it.
+
 The app hands its in-app daemon the receiving end of the client's in-memory link, so `cockpit_daemon` and `cockpit_client` do not depend on each other outside tests.
 `cockpit_mcp` takes from `cockpit_daemon` the names the daemon gives the MCP server in `claude`'s command line, and reaches the daemon with `cockpit_client`. `yetack mcp` runs it, and `yetack-desktop` can run it later with no code of `yetack`.
 `cockpit_protocol` does not depend on `claude_protocol`, so a change in Claude Code's wire format changes only `claude_protocol` and the daemon's conversion, never the app.
-`cockpit_app` holds what the app knows apart from its window: `AppState` and the pure functions that change it (`state/`), the config, the preferences and the keymap, and what turns the daemon's data into what a window shows (`render/`, `format`, `path_style`). It has no Dioxus, so a mobile app can draw the same state with its own components.
+`cockpit_app` holds what the app knows apart from its window: `AppState` and the pure functions that change it (`state/`), the config, the preferences and the keymap, and what turns the daemon's data into what a window shows (`render/`, `format`, `path_style`). It has no Dioxus, so the mobile app draws the same state with its own components.
 The rule of placement: `cockpit_app` knows of no desktop feature, and logic that any app's screens use, with no Dioxus, goes in `cockpit_app` rather than in a component. What only the desktop has stays in the desktop: its own state (`DesktopState`) sits in a signal beside the shared one, with the dialogs, the preferences and the app's own update of features only the desktop has. The desktop's dialog and the shared one take each other's place, so the window shows one at a time (`Cockpit::change`, `Cockpit::change_desktop`), and the shared key handler takes that a desktop dialog covers the views as part of the key (`KeyPress::covered`). It still holds the choice of where Local's agents run, which `Machines` and `MachineState` carry. It does not depend on `cockpit_daemon`: the names the daemon and the app share are in `cockpit_protocol` (`RELEASE_VERSION`, `build_commit`, `PROGRAM`, `NOT_SERVING_HINT`).
 Its `test-support` feature gives the apps' tests the fixtures they build a state from (`state/fixtures.rs`).
+`cockpit_mobile` is a member of the workspace whose program needs its `app` feature, which is off by default. Cargo unifies features over what one command builds: without the gate, each `--workspace` build would turn `cockpit_client`'s `russh` on for the desktop app and `yetack` too, and test them with a client they do not ship with. So a build of the workspace builds nothing of the crate, and its own lines in the `justfile` and in CI name the feature (`-p cockpit_mobile --features app`), as they do for `cockpit_client --features russh`. The crate takes Dioxus's `mobile` renderer on Android and the desktop app's `desktop` one elsewhere, so no build has both, and it adds no package to `Cargo.lock`. As a member it shares the lock file, the lints, the version and the advisories check, which a workspace of its own would copy.
 `cockpit_voice` holds the only C++ of the workspace, [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) on ggml, which builds with cmake and a C++ compiler. The app takes it through its `voice` feature, on by default: `cargo build -p cockpit_desktop --no-default-features` builds an app without dictation and without the C++. The daemon never depends on it.
 
 ## Data model (`cockpit_protocol`)
@@ -450,7 +454,7 @@ The daemon in the app has no socket to check (see [The daemon in the app](#the-d
   The forwarding options forward nothing to the laptop, whatever the user's ssh config asks.
   `ControlPath=none` keeps the app out of the user's shared ssh connections, so neither cuts the other off, and the user's port forwards never run in the app's ssh. `ControlMaster=no` would not do: ssh still joins an existing master. A `ProxyJump` hop runs a second ssh, which these options do not reach, so that hop can still share a connection.
   `--` keeps ssh from reading the host or the command as an option, and the quotes keep the host's shell from reading the command.
-- `Transport::InProcessSsh`, behind the `russh` feature, which no build turns on yet, speaks SSH in the process, for a platform without the `ssh` program such as Android. It runs the same `'<remote_command>' bridge` on an exec channel, so everything above the transport is the same.
+- `Transport::InProcessSsh`, behind the `russh` feature, which only the mobile app's build turns on, speaks SSH in the process, for a platform without the `ssh` program such as Android. It runs the same `'<remote_command>' bridge` on an exec channel, so everything above the transport is the same.
   It sends keepalives as `Transport::Ssh` does, and fails a write the link does not take for a minute, since russh counts no keepalive while it writes. It refuses every channel the server opens (agent, X11, forwarded ports), and asks for no forwarding.
   It reads no ssh config: it takes a host, port, user, a known-hosts file and a key. A connection only reads that file. It fails before the login with `UnknownHostKey` when the file holds no key for the host, and with `HostKeyChanged` when it holds another one.
   `UnknownHostKey` carries the `HostKey` the host presented: the app shows its fingerprint, and calls `HostKey::record` once the user confirms it. The next connection compares with the recorded key, so a host that presents another one by then fails as changed. `record` never adds a second key for a host.
@@ -752,7 +756,7 @@ The paths below are in `crates/cockpit_desktop/src/`, except `state/`, `render/`
 
 ## Mobile app
 
-Planned, nothing built yet. An Android app, in Dioxus like the desktop app, that reuses its state and logic with its own interface.
+An Android app (`cockpit_mobile`), in Dioxus like the desktop app, that reuses `cockpit_app`'s state and logic with its own interface. Its first slice shows the agents list, the machines, "Add a server", a server's host key and the phone's SSH key. An agent opens a page that says its chat is not built yet. The other screens are [decided](#decisions) and not built.
 
 ### Decisions
 
@@ -764,28 +768,41 @@ Planned, nothing built yet. An Android app, in Dioxus like the desktop app, that
 - **Versions.** A new app speaks to an older daemon, down to a minimum it chooses, and adapts to that daemon's protocol version. A daemon refuses an app older than itself, so an old app updates. Until the first release with the phone app, both minimums equal the current version.
 - **Not on the phone at first:** installing and updating daemons, which stays on a computer, and dictation, beyond the keyboard's own microphone.
 
+### Structure
+
+The paths are in `crates/cockpit_mobile/src/`.
+
+- `AppState` is the shared state. `PhoneState` (`phone_state.rs`) is the phone's own beside it: its servers, the screens over the agents list, the list's project and machine filters, the key, and the servers that wait for the user. `Phone` (`phone.rs`) holds both signals and the coroutine that keeps the connections, as `Cockpit` does in the desktop app.
+- `server_link` keeps one server's connection, one task per server: a `Session` over `Transport::InProcessSsh`, which reconnects by itself. An error that needs the user drops the session, so nothing tries again: the task then waits for `Command::Retry`, or for `Command::Confirm` with the host key the user saw. It knows no Dioxus, so its tests run it against a made-up daemon and a throwaway `sshd`.
+- `needs_user` alone says which errors need the user: an unknown or changed host key, a refused key, and a key that did not sign. Every other error keeps the session's backoff.
+- `server_feed` applies a daemon's updates to the shared state. It undoes the shared state's selection, which picks an agent by itself and marks it read: the phone's list shows none.
+- `agents_view` and `machines_view` make what the screens draw from the two states, with the shared grouping, filters, statuses and formats. `ui/` draws it.
+- `key` holds the `KeyStore` trait. On Android the key is ECDSA P-256, made in the Keystore (`keystore_key.rs`): in StrongBox when the phone has it, else where the Keystore puts it, and the key's screen says where. The app reaches the Keystore through JNI, without Java code of its own: the process holds the public key and the signatures, and `der.rs` turns both from DER into SSH's forms. In the window the key is an Ed25519 file of the app's folder, with mode 600.
+- `storage` keeps `servers.json` in the app's own folder, with mode 600 in a folder of mode 700, beside the `known_hosts` file that `cockpit_client` writes. The folder is the app's files folder on Android, and `$XDG_DATA_HOME/yetack-mobile` (`%LOCALAPPDATA%\yetack-mobile` on Windows) for the window, unless `--data` names another. A servers file that does not read is an error the app shows, and it saves nothing over it.
+- `platform` has what else differs: the folder, the clipboard and the launch.
+- The system's back gesture presses the top screen's own way out, or an open menu's: `MainActivity.kt` runs `yetackBack` in the page, and puts the app behind when nothing is left to close. The app never ends its activity, since the renderer does not start twice in a process.
+
 ### Building
 
-- The APK builds with `dx` for `aarch64-linux-android`. An x86_64 Linux host uses the stock Android SDK and NDK.
-- An aarch64 Linux host needs workarounds, since Google ships the NDK's tools and `aapt2` for x86_64 only: the NDK's sysroot with LLVM's ARM64 tools, and a community `aapt2`. It suits quick builds. Releases are built on x86_64.
+- `just mobile` runs the window, and `just mobile --demo` fills it with made-up servers and agents, without a network. `just mobile-screenshots` takes a picture of each scene of the demo.
+- `just mobile-apk` runs [contrib/android/build-apk.sh](../contrib/android/build-apk.sh), which builds a debug APK for arm64 phones and the x86_64 emulator. `dx` builds each library and the Gradle project, with the crate's `AndroidManifest.xml` and `MainActivity.kt`. The script then adds both libraries and the resources of `crates/cockpit_mobile/android/res`, which `dx` takes from nowhere, and runs Gradle again.
+- The manifest asks for `INTERNET` alone, and turns off the backup and the transfer of the app's data. No cleartext is permitted but to `127.0.0.1`, the renderer's own channel to its page. A debug build turns on WebView debugging. The app runs from Android 9 on, the first with StrongBox.
+- An x86_64 Linux host uses the stock Android SDK and NDK. An aarch64 Linux host needs workarounds, since Google ships the NDK's tools and `aapt2` for x86_64 only: the NDK's sysroot with LLVM's ARM64 tools, and a community `aapt2`. It suits quick builds. Releases are built on x86_64.
 
 ### Testing
 
-The plan (only the state's and the transport's tests exist so far).
-
 On the build host, without a phone:
 
-- The desktop's state has unit tests, which will move with it into a crate the phone shares.
-- The SSH transport has tests against a throwaway `sshd`, which run as the user on 127.0.0.1 (`crates/cockpit_client/tests/russh_sshd.rs`). They are ignored by default, and CI runs them.
-- The mobile interface will also build as a desktop window of a phone's size, and run with the demo's agents under Xvfb for screenshots, as `just readme-screenshot` does for the desktop app.
-- What only Android has (the Keystore, the fingerprint, the banner) will sit behind a trait. The desktop window will use a key file and no lock in its place.
-- An APK that builds is checked with `aapt2 dump badging`.
+- The shared state has unit tests in `cockpit_app`, and the phone's own in `cockpit_mobile`. The DER conversion is tested with signatures that OpenSSL made, whose `r` and `s` are short or have a high bit.
+- The SSH transport and `server_link` have tests against a throwaway `sshd`, which run as the user on 127.0.0.1. They are ignored by default, and CI runs them.
+- The window runs the same screens as the phone, under Xvfb with the demo or against a throwaway `sshd`.
+- What only Android has is compiled there and not run. An APK is checked with `aapt2 dump badging` and `apksigner verify`.
 
 On a Windows computer:
 
-- The phone-sized window will build and run on Windows, as the desktop app does: the quickest look at the interface.
-- The Android emulator of Android Studio runs an x86_64 system image, so a debug APK will also carry an x86_64 library.
-- On a phone, `adb install` installs the APK over USB or wireless debugging, and `adb logcat` shows the app's log. A debug build will turn on WebView debugging, so Chrome's `chrome://inspect` shows the page, its styles and its console.
+- `just mobile` opens the window, the quickest look at the interface.
+- The Android emulator of Android Studio runs an x86_64 system image, which the debug APK carries a library for.
+- On a phone, `adb install` installs the APK over USB or wireless debugging, and `adb logcat -s RustStdoutStderr` shows the app's log. Chrome's `chrome://inspect` shows the page of a debug build, its styles and its console.
 
 ## Security
 
@@ -804,6 +821,7 @@ On a Windows computer:
 - Sharing a terminal with its agent is the user's consent, not a security boundary. The agent's commands run as the user: they can read the terminal's shell's files, and one that detaches as above reaches the whole daemon. The share keeps an agent that follows its instructions out of the terminals the user did not offer, and the daemon gives `yetack mcp` only the shared terminals of the agent it runs under. Reading a shared terminal asks no approval, since its tools are allowed on `claude`'s command line.
 - `agent.git_status` lists the filters the checkout's config defines, then runs `git status` with each one turned off. A command the agent runs can make the two see different configs every time, as by serving an included config from a FIFO, and git then runs the filter as the daemon. Only an agent that already runs commands can do it, so it matters only under Claude Code's sandbox, as the socket does.
 - The SSH key is the only login to a server: the app runs `ssh <host> yetack bridge`, with `ForwardAgent=no` (see [Client](#client-cockpit_client)).
+  The mobile app's key never leaves the Android Keystore, so a copy of the app's files lets nobody in. Its key asks for no fingerprint yet: whoever uses the unlocked phone can use the app.
   `Transport::InProcessSsh` logs in only to a host whose key the user confirmed, as `ssh` in batch mode does by default. It opens no channel the server asks for.
 - A prompt goes to `claude` only through stdin (see [Claude Code processes](#claude-code-processes)).
 - The daemon never reads, stores or passes a credential on its own. The file view is the exception, as in an IDE: it shows any file the user opens, and sends it only to the user's app.

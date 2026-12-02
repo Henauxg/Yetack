@@ -40,10 +40,34 @@ A build with clang-cl rather than Microsoft's compiler needs `TRANSCRIBE_CMAKE_A
 
 Releases are built as [releasing.md](./releasing.md) says.
 
+## The mobile app
+
+`cockpit_mobile` builds only with its `app` feature, so `cargo check --workspace` passes over it. Name both:
+
+```sh
+cargo clippy -p cockpit_mobile --features app --all-targets -- -D warnings
+cargo test -p cockpit_mobile --features app
+cargo test -p cockpit_mobile --features app -- --ignored   # needs sshd and ssh-keygen
+```
+
+`just check` runs the first two. The [architecture](./architecture.md#mobile-app) says how the crate is split.
+
+- `just mobile` opens the app in a window of a phone's size, with the libraries the desktop app needs. `just mobile --demo` shows made-up servers and agents, and `just mobile --demo machines` opens another scene: `src/demo.rs` lists them. `just mobile --data <folder>` keeps the app's files in that folder.
+- `just mobile-screenshots` takes a picture of each scene under Xvfb, in `target/mobile-screenshots/`.
+- `just mobile-apk` builds the debug APK, `target/android/yetack-mobile-debug.apk`. [contrib/android/build-apk.sh](../contrib/android/build-apk.sh) says what it needs.
+
+To check the Android code without an APK, give `ring`'s build the NDK's compiler, `<llvm>` being `toolchains/llvm/prebuilt/linux-x86_64/bin` in the NDK:
+
+```sh
+CC_aarch64_linux_android=<llvm>/aarch64-linux-android28-clang \
+AR_aarch64_linux_android=<llvm>/llvm-ar \
+  cargo clippy -p cockpit_mobile --features app --target aarch64-linux-android -- -D warnings
+```
+
 ## CI
 
 CI (`.github/workflows/ci.yml`) runs on each push to `main` and on each pull request.
-It runs plain cargo, without Nix, on Linux and on Windows: it checks, lints and tests the workspace, and keeps the Windows desktop app's release build as an artifact.
+It runs plain cargo, without Nix, on Linux and on Windows: it checks, lints and tests the workspace and the mobile app's window, and keeps the Windows desktop app's release build as an artifact.
 Its Windows job is the only real Windows test.
 Its Linux job also puts the app in the tarball's layout with `contrib/release/speech-libs.sh`, as the release does, and checks that ldd finds every library there.
 To run it on another branch, use `gh workflow run ci.yml --ref <branch>` or the Actions tab.
