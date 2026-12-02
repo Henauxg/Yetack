@@ -5623,7 +5623,24 @@ html.reordering * {
   align-items: center;
   gap: 10px;
   padding: 6px;
+  border-radius: 8px;
+  transition: background var(--motion-hover) var(--ease);
   --task: var(--teal);
+}
+
+/* A row answers the pointer, and one that opens the agent map takes the click. */
+.background-task:hover {
+  background: var(--hover);
+}
+
+.background-task.opens {
+  cursor: pointer;
+}
+
+/* A press on the stop button makes its row :active too, yet stops the task without opening the
+   map. */
+.background-task.opens:active:not(:has(.stop-button:active)) {
+  background: var(--pressed);
 }
 
 .background-task.stopped {
@@ -12663,10 +12680,14 @@ button.map-toggle:hover {
   text-align: left;
 }
 
-.task-link:hover,
+/* The row takes the click, so the focus ring goes around the row, inside it. */
 .task-link:focus-visible {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  outline: none;
+}
+
+.background-task.opens:has(.task-link:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 @media (max-width: 1000px) {

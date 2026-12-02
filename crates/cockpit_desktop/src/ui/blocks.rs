@@ -834,6 +834,17 @@ fn task_meta(task: &BackgroundTask, now: SystemTime) -> String {
     }
 }
 
+/// A task row's tooltip: its whole description, which the row cuts, then its state, and what a
+/// click does when the row opens the agent map.
+fn task_title(description: &str, meta: &str, opens_map: bool) -> String {
+    let state = format::sentence(meta);
+    if opens_map {
+        format!("{description}\n{state} Click to show it in the agent map.")
+    } else {
+        format!("{description}\n{state}")
+    }
+}
+
 /// A subagent's background task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SubagentTask {
@@ -889,7 +900,13 @@ fn RunningBody(
                     rsx! {
                         div {
                             key: "{task.id.as_str()}",
-                            class: state_class,
+                            class: if subagent.is_some() { format!("{state_class} opens") } else { state_class.to_owned() },
+                            title: task_title(&task.description, &meta, subagent.is_some()),
+                            onclick: move |_| {
+                                if let Some(item) = subagent {
+                                    cockpit.update(|state| agent_map::open_on(state, agent, item));
+                                }
+                            },
                             oncontextmenu: move |event: MouseEvent| {
                                 let Some(item) = subagent else {
                                     return;
@@ -904,11 +921,11 @@ fn RunningBody(
                             span { class: "task-icon", Icon { kind: icon, size: 14 } }
                             span { class: "task-text",
                                 match subagent {
-                                    Some(item) => rsx! {
+                                    Some(_) => rsx! {
+                                        // Enter and Space click the button, and the row takes the click.
                                         button {
                                             class: "task-description task-link",
-                                            title: "Show it in the agent map",
-                                            onclick: move |_| cockpit.update(|state| agent_map::open_on(state, agent, item)),
+                                            "aria-description": "Shows it in the agent map",
                                             "{task.description}"
                                         }
                                     },
@@ -926,7 +943,9 @@ fn RunningBody(
                                     class: "stop-button",
                                     aria_label: "{stop_label}",
                                     title: "{stop_label}",
-                                    onclick: move |_| {
+                                    onclick: move |event: MouseEvent| {
+                                        // The row under it opens the agent map.
+                                        event.stop_propagation();
                                         let id = id.clone();
                                         cockpit.change(|_| actions::stop_task(agent, id));
                                     },
@@ -965,6 +984,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_task_tooltip_gives_the_whole_description_then_the_state() {
+        let subagent = task_title(
+            "Run the network loss simulation against the staging relay",
+            "5 tool calls, 2 min 41 s",
+            true,
+        );
+        let command = task_title("cargo test -p calc-stream", "running, 48 s", false);
+
+        assert_eq!(
+            subagent,
+            "Run the network loss simulation against the staging relay\n5 tool calls, 2 min 41 s. Click to show it in the agent map."
+        );
+        assert_eq!(command, "cargo test -p calc-stream\nRunning, 48 s.");
+    }
 
     fn task(status: BackgroundTaskStatus, kind: BackgroundTaskKind) -> BackgroundTask {
         BackgroundTask {
