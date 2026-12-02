@@ -6,10 +6,10 @@ use cockpit_app::machine::MachineId;
 use cockpit_app::state::machine_status::{
     self, MachineStatus, StatusAction, StatusLine, StripLine, Tone,
 };
-use cockpit_app::state::machines::{self, MachineRow, RowNote};
-use cockpit_app::state::{AppState, ConnectionState, MachineState};
+use cockpit_app::state::machines::{self, MachineRow, RowNote, RowVersion};
+use cockpit_app::state::{AppState, ConnectionState, MachineState, daemon_update};
 
-use crate::local::LocalDaemon;
+use crate::local::{self, LocalDaemon};
 use crate::no_daemon::{Absence, NoDaemon};
 
 /// The note of this computer's row while its daemon runs in the app.
@@ -49,18 +49,25 @@ impl LineAction {
 }
 
 /// What the window says of `machine`. While this computer shows its screen, the screen's words
-/// take the place of its connection's.
+/// take the place of its connection's, and its update is the restart of its background service
+/// unless its daemon runs over SSH.
 pub fn status(
     local: &LocalDaemon,
     machine: MachineId,
     known: &MachineState,
 ) -> MachineStatus<LineAction> {
-    match &local.screen {
-        Some(screen) if machine == MachineId::THIS => {
-            machine_status::with_update(known, screen_status(screen))
-        }
-        Some(_) | None => machine_status::status(known).into_actions(),
+    if machine != MachineId::THIS {
+        return machine_status::status(known).into_actions();
     }
+    let answers = match &local.screen {
+        Some(screen) => screen_status(screen),
+        None => machine_status::connection_status(known).into_actions(),
+    };
+    let update = match local::service_of(local, machine, known) {
+        Some(service) => service.update_line(known),
+        None => daemon_update::update_line(known),
+    };
+    machine_status::with_update(answers, update)
 }
 
 fn screen_status(screen: &NoDaemon) -> MachineStatus<LineAction> {
@@ -104,12 +111,14 @@ pub fn strip_lines(state: &AppState, local: &LocalDaemon) -> Vec<StripLine<LineA
 pub fn rows(state: &AppState, local: &LocalDaemon) -> Vec<MachineRow<LineAction>> {
     let mut rows = machines::rows(state, |machine, known| status(local, machine, known));
     for row in &mut rows {
-        let stops_with_app = state
-            .machines
-            .get(row.machine)
-            .is_some_and(|known| known.is_connected() && known.daemon.place == DaemonPlace::InApp);
-        if stops_with_app {
+        let Some(known) = state.machines.get(row.machine) else {
+            continue;
+        };
+        if known.is_connected() && known.daemon.place == DaemonPlace::InApp {
             row.note = Some(RowNote::Fixed(STOPS_WITH_APP));
+        }
+        if let Some(service) = local::service_of(local, row.machine, known) {
+            row.version = RowVersion::new(known, &state.app_build, service.plan.is_some());
         }
     }
     rows
@@ -133,12 +142,12 @@ mod tests {
 
     use cockpit_app::daemon_label::DaemonLabel;
     use cockpit_app::prefs::GroupBy;
-    use cockpit_app::state::daemon_update::UpdateLink;
+    use cockpit_app::state::update_view::UpdateLink;
     use cockpit_app::state::update_offer::{GapKind, VersionGap};
     use cockpit_protocol::PROTOCOL_VERSION;
 
     use super::*;
-    use crate::{local, no_daemon};
+    use crate::no_daemon;
 
     /// Shows this computer's screen.
     fn ask(state: &mut AppState, local: &mut LocalDaemon, error: &str, absence: Absence) {

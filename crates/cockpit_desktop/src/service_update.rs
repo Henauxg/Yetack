@@ -7,9 +7,9 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use cockpit_app::state::daemon_update::{RestartFailure, StopFailure};
-use cockpit_app::state::update_plan::{ServicePlan, UpdateStep};
 use cockpit_protocol::AgentId;
+
+use crate::service_restart::{RestartFailure, RestartStep, ServicePlan, StopFailure};
 
 /// What the service writes to stderr, in the app's state folder.
 pub const SERVICE_LOG: &str = "serve.log";
@@ -73,7 +73,7 @@ pub async fn restart(
     control: &impl ServiceControl,
     plan: &ServicePlan,
     check: Option<BusyCheck<'_>>,
-    mut steps: impl FnMut(UpdateStep),
+    mut steps: impl FnMut(RestartStep),
 ) -> Result<(), RestartFailure> {
     if let Some(BusyCheck {
         resting,
@@ -88,7 +88,7 @@ pub async fn restart(
             return Err(RestartFailure::HoldsJobs(holders));
         }
     }
-    steps(UpdateStep::Stop);
+    steps(RestartStep::Stop);
     let stopper = control.clone();
     let state_dir = plan.state_dir.clone();
     match tokio::task::spawn_blocking(move || stopper.stop(&state_dir)).await {
@@ -101,7 +101,7 @@ pub async fn restart(
             }));
         }
     }
-    steps(UpdateStep::Start);
+    steps(RestartStep::Start);
     let log = plan.log_folder.join(SERVICE_LOG);
     let logged_before = std::fs::metadata(&log).map_or(0, |metadata| metadata.len());
     control
@@ -188,8 +188,9 @@ fn job_holders(_state_dir: &Path, _agents: &[AgentId]) -> Vec<AgentId> {
 /// Stops the daemon as systemd stops the service, after checking that the lock names it.
 #[cfg(unix)]
 fn stop_lock_holder(state_dir: &Path) -> Result<(), StopFailure> {
-    use cockpit_app::state::daemon_update::HandStop;
     use cockpit_daemon::{LockHolderError, StopLockHolderError};
+
+    use crate::service_restart::HandStop;
 
     let error = match cockpit_daemon::stop_lock_holder(state_dir) {
         Ok(()) | Err(StopLockHolderError::NoDaemon) => return Ok(()),
@@ -238,11 +239,11 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
-    use cockpit_app::state::daemon_update::HandStop;
     use cockpit_protocol::ProcessId;
     use tempfile::TempDir;
 
     use super::*;
+    use crate::service_restart::HandStop;
 
     /// A system whose stop and start give the answers the test sets, and that records the calls.
     #[derive(Clone)]
@@ -316,7 +317,7 @@ mod tests {
     async fn restarted(
         fake: &Fake,
         plan: &ServicePlan,
-    ) -> (Result<(), RestartFailure>, Vec<UpdateStep>) {
+    ) -> (Result<(), RestartFailure>, Vec<RestartStep>) {
         restarted_keeping(fake, plan, None).await
     }
 
@@ -325,7 +326,7 @@ mod tests {
         fake: &Fake,
         plan: &ServicePlan,
         resting: Option<Vec<AgentId>>,
-    ) -> (Result<(), RestartFailure>, Vec<UpdateStep>) {
+    ) -> (Result<(), RestartFailure>, Vec<RestartStep>) {
         let check = resting.map(|resting| BusyCheck {
             resting,
             runs_something: Box::new(|| false),
@@ -337,7 +338,7 @@ mod tests {
         fake: &Fake,
         plan: &ServicePlan,
         check: Option<BusyCheck<'_>>,
-    ) -> (Result<(), RestartFailure>, Vec<UpdateStep>) {
+    ) -> (Result<(), RestartFailure>, Vec<RestartStep>) {
         let mut steps = Vec::new();
         let result = restart(fake, plan, check, |step| steps.push(step)).await;
         (result, steps)
@@ -391,7 +392,7 @@ mod tests {
         let (result, steps) = restarted_keeping(&fake, &plan, Some(vec![AgentId::new(1)])).await;
 
         assert_eq!(result, Ok(()));
-        assert_eq!(steps, [UpdateStep::Stop, UpdateStep::Start]);
+        assert_eq!(steps, [RestartStep::Stop, RestartStep::Start]);
         let read = format!(
             "read the jobs of [AgentId(1)] in {}",
             plan.state_dir.display()
@@ -483,7 +484,7 @@ mod tests {
         let (result, steps) = restarted(&fake, &plan).await;
 
         assert_eq!(result, Ok(()));
-        assert_eq!(steps, [UpdateStep::Stop, UpdateStep::Start]);
+        assert_eq!(steps, [RestartStep::Stop, RestartStep::Start]);
         assert_eq!(
             fake.calls(),
             [
@@ -511,7 +512,7 @@ mod tests {
         let (result, steps) = restarted(&fake, &plan(Path::new("/made-up"))).await;
 
         assert_eq!(result, Err(RestartFailure::NotStopped(failure)));
-        assert_eq!(steps, [UpdateStep::Stop]);
+        assert_eq!(steps, [RestartStep::Stop]);
         assert_eq!(fake.calls().len(), 1, "no start");
     }
 

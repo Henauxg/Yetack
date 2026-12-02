@@ -153,7 +153,7 @@ pub fn App() -> Element {
     let app_class = app_classes.join(" ");
     // With servers, the question shows from this computer's panel, and the servers stay in use.
     let no_daemon = cockpit.desktop.read().local.screen.is_some()
-        || daemon_update::takes_the_window(local::this(&state));
+        || local::update_takes_the_window(&state, &cockpit.desktop.read().local);
     if no_daemon && !state.machines.several() {
         return rsx! {
             NoDaemonScreen {}

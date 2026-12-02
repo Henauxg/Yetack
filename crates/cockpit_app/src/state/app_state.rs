@@ -37,7 +37,7 @@ use super::transcript::Transcript;
 use super::transfer::{RunId, TransferRun};
 use super::ui_state::UiState;
 use super::update_offer::{ProgramBuild, VersionGap};
-use super::update_plan::UpdatePlan;
+use super::update_plan::ServerPlan;
 use super::{file_edits, grouping, projects};
 use crate::config::MachineConfig;
 use crate::daemon_label::DaemonLabel;
@@ -529,23 +529,14 @@ pub struct MachineState {
     /// How the daemon stands against this app, when it does not run this app's build: from the
     /// protocol of a refusal, or from the build a connection told.
     pub version_gap: Option<VersionGap>,
-    /// How an update of this machine's daemon runs, `None` when the app cannot update it. The
-    /// connection task sets it from the daemon it reaches.
-    pub update_plan: Option<UpdatePlan>,
-    /// Where a server's daemon is installed and who owns it, which a server's update needs first.
+    /// How an update of this machine's daemon over SSH runs, `None` when the app cannot update it.
+    /// The connection task sets it from the daemon it reaches.
+    pub update_plan: Option<ServerPlan>,
+    /// Where the daemon is installed and who owns it, which its update needs first.
     pub daemon_probe: DaemonProbe,
     /// The update of this machine's daemon: waiting for idle agents, under way, or failed.
     pub update: Option<DaemonUpdate>,
-    /// The resting agents that may hold a scheduled job, which a restart loses, as the app last
-    /// read their raw logs. Only an update of this computer's background service reads them: a
-    /// server's script checks its own.
-    pub job_holders: Vec<AgentId>,
-    /// The app reads the raw logs of this computer's resting agents before it restarts its
-    /// service: the update's buttons and the machine's line show it as under way.
-    pub checking_jobs: bool,
-    /// How many times the app connected to the daemon in this run. An update of this computer's
-    /// service compares it with its count at the stop, to tell a connection to the daemon that
-    /// started since from one to the stopped daemon.
+    /// How many times the app connected to the daemon in this run.
     pub connections: u32,
     /// The server's entry in the config, which the Machines dialog edits. `None` for this
     /// computer.
@@ -587,8 +578,6 @@ impl MachineState {
             update_plan: None,
             daemon_probe: DaemonProbe::Unknown,
             update: None,
-            job_holders: Vec::new(),
-            checking_jobs: false,
             connections: 0,
             server: None,
             source: None,

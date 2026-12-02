@@ -39,7 +39,7 @@ use crate::ui::accounts::{self as accounts_view, AccountMini, AccountPicker};
 use crate::ui::agent_map::AgentMapDialog;
 use crate::ui::app_update::AppUpdateCard;
 use crate::ui::composer::mode_icon;
-use crate::ui::daemon_update::{ConfirmUpdateDialog, DaemonUpdateScreens};
+use crate::ui::daemon_update::{ConfirmRestartDialog, ConfirmUpdateDialog, DaemonUpdateScreens};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machines::{MachinesDialog, machine_choices};
 use crate::ui::no_daemon::NoDaemonCard;
@@ -173,6 +173,12 @@ pub fn Dialogs() -> Element {
                     },
                     WindowDialog::Desktop(DesktopDialog::NoDaemon) => rsx! {
                         NoDaemonCard {}
+                    },
+                    WindowDialog::Desktop(DesktopDialog::ServiceUpdate) => rsx! {
+                        DaemonUpdateScreens { machine: MachineId::THIS }
+                    },
+                    WindowDialog::Desktop(DesktopDialog::ConfirmRestart) => rsx! {
+                        ConfirmRestartDialog {}
                     },
                     WindowDialog::Shared(dialog) => shared_dialog(*dialog),
                 }

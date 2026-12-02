@@ -6,11 +6,12 @@ use cockpit_app::config::DaemonConfig;
 use cockpit_app::daemon_label::{DaemonLabel, DaemonPlace};
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::update_offer::OlderDaemon;
-use cockpit_app::state::update_plan::UpdatePlan;
+use cockpit_app::state::update_plan::ServerPlan;
 use cockpit_app::state::{AppState, ConnectionState, MachineState};
 
 use crate::desktop_state::{DesktopDialog, DesktopState};
 use crate::no_daemon::{NoDaemon, SERVICE_OFFERED};
+use crate::service_restart::{self, Service, ServicePlan, ServiceRestart};
 
 /// What the desktop app keeps of this computer's daemon.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +29,16 @@ pub struct LocalDaemon {
     /// Why the config did not take the last choice of where Local's agents run, which Settings
     /// says under it.
     pub start_error: Option<String>,
+    /// The background service, and its restart.
+    pub service: Service,
+}
+
+/// How an update of this computer's daemon runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalPlan {
+    /// The config reaches the daemon over SSH: it updates as any server's.
+    Server(ServerPlan),
+    Service(ServicePlan),
 }
 
 impl Default for LocalDaemon {
@@ -37,6 +48,7 @@ impl Default for LocalDaemon {
             service_offered: SERVICE_OFFERED,
             screen: None,
             start_error: None,
+            service: Service::default(),
         }
     }
 }
@@ -71,21 +83,78 @@ pub fn reached(
     state: &mut AppState,
     desktop: &mut DesktopState,
     daemon: DaemonLabel,
-    plan: Option<UpdatePlan>,
+    plan: Option<LocalPlan>,
 ) {
+    set_plan(state, &mut desktop.local, plan);
     let this = this_mut(state);
     this.daemon = daemon;
-    this.update_plan = plan;
     this.connection = ConnectionState::Connecting { attempt: 1 };
     desktop.local.screen = None;
-    if this.update.is_none() {
+    if this.update.is_none() && desktop.local.service.restart.is_none() {
         close_question(desktop);
     }
 }
 
-/// The app connected to this computer's daemon, which answers the question of its dialog.
-pub fn connected(desktop: &mut DesktopState) {
+/// How an update of this computer's daemon runs from now on.
+pub fn set_plan(state: &mut AppState, local: &mut LocalDaemon, plan: Option<LocalPlan>) {
+    let (server, service) = match plan {
+        Some(LocalPlan::Server(plan)) => (Some(plan), None),
+        Some(LocalPlan::Service(plan)) => (None, Some(plan)),
+        None => (None, None),
+    };
+    this_mut(state).update_plan = server;
+    local.service.plan = service;
+}
+
+/// The app connected to this computer's daemon, which answers the question of its dialog. The
+/// shared state has the connection already.
+pub fn connected(state: &AppState, desktop: &mut DesktopState) {
     close_question(desktop);
+    service_restart::connected(state, desktop);
+}
+
+/// Whether this computer's daemon, `this`, runs here, not over SSH: an update restarts the
+/// background service.
+fn runs_here(this: &MachineState) -> bool {
+    this.daemon.place != DaemonPlace::Ssh
+}
+
+/// The background service whose restart updates `machine`: this computer's, unless its daemon
+/// runs over SSH.
+pub fn service_of<'local>(
+    local: &'local LocalDaemon,
+    machine: MachineId,
+    known: &MachineState,
+) -> Option<&'local Service> {
+    (machine == MachineId::THIS && runs_here(known)).then_some(&local.service)
+}
+
+/// Whether the restart of this computer's background service updates `machine`.
+pub fn restarts_service(state: &AppState, machine: MachineId) -> bool {
+    machine == MachineId::THIS && runs_here(this(state))
+}
+
+/// Whether this computer's update screens take the place of the window's panes, while the app
+/// reaches no server: an update runs or failed, and the app cannot use the daemon meanwhile. A
+/// wait for idle agents, or a daemon that still answers, leaves the panes in use.
+pub fn update_takes_the_window(state: &AppState, local: &LocalDaemon) -> bool {
+    let this = this(state);
+    let server = this
+        .update
+        .as_ref()
+        .is_some_and(|update| !update.is_waiting());
+    let service = local
+        .service
+        .restart
+        .as_ref()
+        .is_some_and(|restart| *restart != ServiceRestart::Waiting);
+    (server || service) && !this.is_connected()
+}
+
+/// Whether this computer has an update to show, which its screens show in the question's place.
+pub fn has_update(state: &AppState, local: &LocalDaemon) -> bool {
+    let this = this(state);
+    this.update.is_some() || local.service.restart.is_some() || this.version_gap.is_some()
 }
 
 fn close_question(desktop: &mut DesktopState) {
@@ -150,14 +219,18 @@ mod tests {
     #[test]
     fn an_update_under_way_keeps_the_questions_dialog_until_the_new_daemon_answers() {
         let (mut state, mut desktop) = question();
-        this_mut(&mut state).update = Some(DaemonUpdate::Waiting);
+        let mut over_ssh = (state.clone(), desktop.clone());
+        desktop.local.service.restart = Some(ServiceRestart::Waiting);
+        this_mut(&mut over_ssh.0).update = Some(DaemonUpdate::Waiting);
 
-        reached(&mut state, &mut desktop, DaemonLabel::service(), None);
-        let while_connecting = desktop.dialog;
-        connected(&mut desktop);
+        for (state, desktop) in [(&mut state, &mut desktop), (&mut over_ssh.0, &mut over_ssh.1)] {
+            reached(state, desktop, DaemonLabel::service(), None);
+            let while_connecting = desktop.dialog;
+            connected(state, desktop);
 
-        assert_eq!(while_connecting, Some(DesktopDialog::NoDaemon));
-        assert_eq!(desktop.dialog, None);
+            assert_eq!(while_connecting, Some(DesktopDialog::NoDaemon));
+            assert_eq!(desktop.dialog, None);
+        }
     }
 
     #[test]
@@ -167,7 +240,7 @@ mod tests {
             ..DesktopState::default()
         };
 
-        connected(&mut desktop);
+        connected(&new_state(DaemonLabel::socket()), &mut desktop);
 
         assert_eq!(desktop.dialog, Some(DesktopDialog::AppUpdate));
     }

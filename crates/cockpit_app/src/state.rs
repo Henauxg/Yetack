@@ -70,6 +70,7 @@ mod ui_state;
 pub mod unread;
 pub mod update_offer;
 pub mod update_plan;
+pub mod update_view;
 mod utf16_offset;
 
 pub use app_state::{

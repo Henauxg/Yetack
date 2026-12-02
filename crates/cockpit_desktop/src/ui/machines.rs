@@ -89,7 +89,7 @@ pub fn run_action(cockpit: Cockpit, machine: MachineId, action: LineAction) {
         }
     };
     match action {
-        StatusAction::Update(_) => cockpit.update(|state| daemon_update::open(state, machine)),
+        StatusAction::Update(_) => cockpit.open_update(machine),
         StatusAction::Retry => cockpit.retry_machine(machine),
         StatusAction::StartDaemon => cockpit.start_daemon(machine),
         StatusAction::StartMachine => {

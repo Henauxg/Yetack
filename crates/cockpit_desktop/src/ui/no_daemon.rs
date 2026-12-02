@@ -34,10 +34,8 @@ pub fn NoDaemonScreen() -> Element {
 #[component]
 pub fn NoDaemonCard() -> Element {
     let cockpit: Cockpit = use_context();
-    let update_screens = {
-        let state = cockpit.state.read();
-        local::this(&state).update.is_some() || local::this(&state).version_gap.is_some()
-    };
+    let update_screens =
+        local::has_update(&cockpit.state.read(), &cockpit.desktop.read().local);
     if update_screens {
         return rsx! {
             DaemonUpdateScreens { machine: MachineId::THIS }

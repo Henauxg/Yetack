@@ -1,10 +1,9 @@
-//! How an update of a machine's daemon runs: the update script on a server, or a restart of this
-//! computer's background service with this app's own program. The daemon in the app needs no
-//! update: it runs this app's code.
+//! How an update of a server's daemon runs: the app sends the Linux daemon it carries, or without
+//! one the update script builds this app's commit on the server.
 
 use std::path::PathBuf;
 
-use cockpit_protocol::{AgentId, BuildCommit};
+use cockpit_protocol::BuildCommit;
 
 use super::daemon_probe::LinuxCpu;
 use crate::format;
@@ -14,17 +13,6 @@ pub const BUILDING_LINE: &str = "update-daemon: building";
 pub const CHECKING_LINE: &str = "update-daemon: checking";
 pub const RESTARTING_LINE: &str = "update-daemon: restarting the daemon";
 pub const DAEMON_RUNS_LINE: &str = "update-daemon: the daemon runs";
-
-/// How an update of a machine's daemon runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UpdatePlan {
-    /// A daemon reached over SSH: the app sends the Linux daemon it carries, or without one the
-    /// update script builds this app's commit on the server.
-    Server(ServerPlan),
-    /// This computer's background service: the app stops the daemon that holds its state folder,
-    /// then starts the service with its own program.
-    Service(ServicePlan),
-}
 
 /// What the update script runs on its server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,41 +63,32 @@ pub enum DaemonSource {
     Release(LinuxCpu),
 }
 
-/// The background service the app restarts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServicePlan {
-    /// The state folder whose `serve.lock` the daemon holds.
-    pub state_dir: PathBuf,
-    /// The app's own state folder, which holds the service's log.
-    pub log_folder: PathBuf,
-}
-
-impl UpdatePlan {
+impl ServerPlan {
     /// The steps the update's screen lists, in order.
     pub fn steps(&self) -> &'static [UpdateStep] {
-        match self {
-            Self::Server(plan) if plan.daemon.is_some() => &[
+        if self.daemon.is_some() {
+            &[
                 UpdateStep::Send,
                 UpdateStep::Check,
                 UpdateStep::Restart,
                 UpdateStep::Reconnect,
-            ],
-            Self::Server(_) => &[
+            ]
+        } else {
+            &[
                 UpdateStep::GetVersion,
                 UpdateStep::Build,
                 UpdateStep::Restart,
                 UpdateStep::Reconnect,
-            ],
-            Self::Service(_) => &[UpdateStep::Stop, UpdateStep::Start, UpdateStep::Reconnect],
+            ]
         }
     }
 
     /// The step an update of this plan starts at.
     pub fn first_step(&self) -> UpdateStep {
-        match self {
-            Self::Server(plan) if plan.daemon.is_some() => UpdateStep::Send,
-            Self::Server(_) => UpdateStep::GetVersion,
-            Self::Service(_) => UpdateStep::Stop,
+        if self.daemon.is_some() {
+            UpdateStep::Send
+        } else {
+            UpdateStep::GetVersion
         }
     }
 }
@@ -126,10 +105,6 @@ pub enum UpdateStep {
     Check,
     /// The script installs the build and restarts the daemon.
     Restart,
-    /// The app stops the daemon that holds the state folder.
-    Stop,
-    /// The app starts the service with its own program.
-    Start,
     Reconnect,
 }
 
@@ -187,28 +162,17 @@ impl SendProgress {
 /// What an update does about the machine's busy agents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BusyAgents {
-    /// The update refuses to restart while an agent is busy or may hold a scheduled job. A
-    /// server's script checks both. Before it restarts this computer's service, the app reads the
-    /// jobs again: it saw the running agents itself.
+    /// The update refuses to restart while an agent is busy or may hold a scheduled job.
     Refuse,
     /// "Update now": the restart ends their turns, which the new daemon resumes, and loses their
     /// scheduled jobs.
     Interrupt,
 }
 
-/// The raw logs to read before an update of this computer's service, to tell which of its resting
-/// agents may hold a scheduled job.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JobCheck {
-    pub plan: ServicePlan,
-    /// The resting agents, by the app's ids.
-    pub agents: Vec<AgentId>,
-}
-
 /// An update to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateRun {
-    pub plan: UpdatePlan,
+    pub plan: ServerPlan,
     pub busy: BusyAgents,
 }
 
@@ -227,29 +191,18 @@ mod tests {
         }
     }
 
-    fn server() -> UpdatePlan {
-        UpdatePlan::Server(server_plan())
-    }
-
-    fn sending_server() -> UpdatePlan {
-        UpdatePlan::Server(ServerPlan {
+    fn sending_server() -> ServerPlan {
+        ServerPlan {
             daemon: Some(DaemonSource::Carried(PathBuf::from(
                 "/opt/app/yetack-x86_64-linux",
             ))),
             ..server_plan()
-        })
-    }
-
-    fn service() -> UpdatePlan {
-        UpdatePlan::Service(ServicePlan {
-            state_dir: PathBuf::from("/home/someone/.local/state/yetack"),
-            log_folder: PathBuf::from("/home/someone/.local/state/yetack-desktop"),
-        })
+        }
     }
 
     #[test]
     fn each_plan_lists_its_steps_in_order_from_its_first() {
-        for plan in [server(), sending_server(), service()] {
+        for plan in [server_plan(), sending_server()] {
             let steps = plan.steps();
 
             assert_eq!(steps.first(), Some(&plan.first_step()), "{plan:?}");

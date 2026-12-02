@@ -30,6 +30,7 @@ mod self_update;
 mod server_daemon;
 #[cfg(unix)]
 mod service;
+mod service_restart;
 mod service_update;
 mod sign_in_listener;
 mod sign_in_tasks;

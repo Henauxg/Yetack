@@ -1,6 +1,7 @@
 //! What the desktop app holds beside the shared state: the values of features only the desktop
 //! has. A rule over both is the desktop's, and takes both.
 
+use cockpit_app::state::AppState;
 use serde::{Deserialize, Serialize};
 
 use crate::app_update::{AppUpdate, UpdatePrefs};
@@ -20,6 +21,14 @@ pub struct DesktopState {
     pub app_update: AppUpdate,
 }
 
+impl DesktopState {
+    /// Opens `dialog` in the place of the shared state's: the window shows one dialog at a time.
+    pub fn open_dialog(&mut self, state: &mut AppState, dialog: DesktopDialog) {
+        state.ui.dialog = None;
+        self.dialog = Some(dialog);
+    }
+}
+
 /// The dialogs of features only the desktop has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DesktopDialog {
@@ -27,6 +36,11 @@ pub enum DesktopDialog {
     AppUpdate,
     /// "Where should agents run?" for this computer, while servers are in use.
     NoDaemon,
+    /// The update screens of this computer's background service.
+    ServiceUpdate,
+    /// Names the busy agents before the restart of this computer's background service, which would
+    /// end their turns.
+    ConfirmRestart,
 }
 
 /// The desktop's own preferences, which `prefs.json` keeps beside the shared ones.

@@ -23,8 +23,7 @@ use cockpit_app::state::machines::{self, Adding, MachineChange};
 use cockpit_app::state::server_setup::{self, InstallReport, SetupRun};
 use cockpit_app::state::update_offer::{self, VersionGap};
 use cockpit_app::state::update_plan::{
-    BusyAgents, DaemonSource, JobCheck, SendProgress, ServerPlan, ServicePlan, UpdatePlan,
-    UpdateRun, UpdateStep,
+    BusyAgents, DaemonSource, SendProgress, ServerPlan, UpdateRun,
 };
 use cockpit_app::state::{
     self, AgentEntry, AppState, ConnectionState, Drafts, MachineState, Outgoing, Purpose,
@@ -47,11 +46,14 @@ use crate::app_update::{self, APP_VERSION};
 use crate::demo::{self, LocalScene};
 use crate::desktop_state::DesktopState;
 use crate::in_app_host::InAppHost;
-use crate::local::LocalDaemon;
+use crate::local::{LocalDaemon, LocalPlan};
 use crate::local_start::{self, StartDaemon};
 use crate::no_daemon::{self, Absence, Chosen, DaemonChoice, SERVICE_OFFERED};
 use crate::notifications::Notifier;
 use crate::reach::{self, Places, Reached, Unreached};
+use crate::service_restart::{
+    self, JobCheck, RestartRun, RestartStep, ServicePlan, ServiceRestart,
+};
 use crate::service_update::{self, BusyCheck, SystemService};
 use crate::source_runs::{self, Listed};
 use crate::terminal_feed::{self, FeedSender, Output};
@@ -101,6 +103,8 @@ pub enum ToDaemon {
     /// Runs or cancels the update of a machine's daemon, beside its connection: a daemon of an
     /// older protocol keeps refusing the app meanwhile.
     Update(UpdateCommand),
+    /// Runs the restart of this computer's background service, beside its connection.
+    Restart(RestartCommand),
     /// The notification levels changed, or the window got the focus back: each machine's notifier
     /// closes what they no longer let through.
     Notifications,
@@ -108,9 +112,6 @@ pub enum ToDaemon {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateCommand {
-    /// Reads the raw logs of this computer's resting agents, then starts the update as
-    /// `daemon_update::jobs_checked` says.
-    CheckJobs(MachineId, JobCheck),
     Start(MachineId, UpdateRun),
     /// Asks a server's running script to stop before it installs.
     Cancel(MachineId, ServerPlan),
@@ -123,6 +124,14 @@ pub enum UpdateCommand {
     StartDaemon(MachineId, StartRun),
     /// "Add it to my crontab" on a server's row in the Machines dialog, for the daemon named.
     BootStart(MachineId, StartRun),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestartCommand {
+    /// Reads the raw logs of the resting agents, then starts the restart as
+    /// `service_restart::jobs_checked` says.
+    CheckJobs(JobCheck),
+    Start(RestartRun),
 }
 
 /// What components hold to read and change the state and to reach the daemon. The drafts are a
@@ -184,27 +193,78 @@ impl Cockpit {
     /// reads which agents may hold a scheduled job, beside the window. A click during that read does
     /// nothing.
     pub fn update_daemon(&self, machine: MachineId) {
-        let mut signal = self.state;
-        let check = daemon_update::jobs_to_check(&mut signal.write(), machine);
+        if !self.restarts_service(machine) {
+            self.begin_update(machine, |state| daemon_update::start(state, machine));
+            return;
+        }
+        let check = self.write_both(|state, desktop| {
+            service_restart::jobs_to_check(state, &mut desktop.local.service)
+        });
         match check {
             Some(check) => {
                 self.daemon
-                    .send(ToDaemon::Update(UpdateCommand::CheckJobs(machine, check)));
+                    .send(ToDaemon::Restart(RestartCommand::CheckJobs(check)));
             }
-            None => self.begin_update(machine, |state| daemon_update::start(state, machine)),
+            None => self.begin_restart(service_restart::start),
         }
     }
 
     /// "Update when they are idle", on the confirmation.
     pub fn update_daemon_when_idle(&self, machine: MachineId) {
-        self.begin_update(machine, |state| {
-            daemon_update::wait_for_idle(state, machine)
-        });
+        if self.restarts_service(machine) {
+            self.begin_restart(|state, desktop| service_restart::wait_for_idle(state, desktop));
+        } else {
+            self.begin_update(machine, |state| {
+                daemon_update::wait_for_idle(state, machine)
+            });
+        }
     }
 
     /// "Update now": the restart ends the busy agents' turns.
     pub fn update_daemon_now(&self, machine: MachineId) {
-        self.begin_update(machine, |state| daemon_update::start_now(state, machine));
+        if self.restarts_service(machine) {
+            self.begin_restart(|state, desktop| service_restart::start_now(state, desktop));
+        } else {
+            self.begin_update(machine, |state| daemon_update::start_now(state, machine));
+        }
+    }
+
+    /// "Cancel" on a waiting update.
+    pub fn cancel_update_wait(&self, machine: MachineId) {
+        if self.restarts_service(machine) {
+            self.write_both(|state, desktop| service_restart::cancel_wait(state, desktop));
+        } else {
+            self.update(|state| daemon_update::cancel_wait(state, machine));
+        }
+    }
+
+    /// "Back" on a failed update.
+    pub fn leave_failed_update(&self, machine: MachineId) {
+        if self.restarts_service(machine) {
+            self.write_both(|state, desktop| service_restart::back(state, desktop));
+        } else {
+            self.update(|state| daemon_update::back(state, machine));
+        }
+    }
+
+    /// Opens the update screens of `machine`.
+    pub fn open_update(&self, machine: MachineId) {
+        if self.restarts_service(machine) {
+            self.write_both(service_restart::open);
+        } else {
+            self.update(|state| daemon_update::open(state, machine));
+        }
+    }
+
+    /// Whether the restart of this computer's background service updates `machine`.
+    fn restarts_service(&self, machine: MachineId) -> bool {
+        local::restarts_service(&self.state.peek(), machine)
+    }
+
+    /// Changes the shared state and the desktop's own at once, which asks the daemon nothing.
+    fn write_both<R>(&self, change: impl FnOnce(&mut AppState, &mut DesktopState) -> R) -> R {
+        let (mut state, mut desktop) = (self.state, self.desktop);
+        change(&mut state.write(), &mut desktop.write())
     }
 
     fn begin_update(
@@ -217,6 +277,16 @@ impl Cockpit {
         if let Some(run) = run {
             self.daemon
                 .send(ToDaemon::Update(UpdateCommand::Start(machine, run)));
+        }
+    }
+
+    fn begin_restart(
+        &self,
+        begin: impl FnOnce(&mut AppState, &mut DesktopState) -> Option<RestartRun>,
+    ) {
+        if let Some(run) = self.write_both(begin) {
+            self.daemon
+                .send(ToDaemon::Restart(RestartCommand::Start(run)));
         }
     }
 
@@ -705,6 +775,10 @@ async fn route(
             }
             ToDaemon::Update(command) => {
                 servers.start_update_command(state, command.clone());
+                continue;
+            }
+            ToDaemon::Restart(command) => {
+                servers.start_restart_command(state, command.clone());
                 continue;
             }
             ToDaemon::Notifications => {
@@ -1222,22 +1296,28 @@ impl Servers {
         }
     }
 
+    /// Runs the restart of this computer's background service, or the read before it, next to its
+    /// connection task.
+    fn start_restart_command(&self, state: Signal<AppState>, command: RestartCommand) {
+        let mut desktop = self.desktop;
+        let connects = self.tasks.contains_key(&MachineId::THIS);
+        match command {
+            RestartCommand::CheckJobs(_) if !connects => {
+                service_restart::job_check_dropped(&mut desktop.write().local.service);
+            }
+            RestartCommand::CheckJobs(check) => {
+                spawn(check_jobs(state, desktop, check, self.retries.clone()));
+            }
+            RestartCommand::Start(_) if !connects => {}
+            RestartCommand::Start(run) => {
+                spawn(run_restart(state, desktop, run, self.retries.clone()));
+            }
+        }
+    }
+
     /// Runs an update or a cancel next to the machine's connection task.
     fn start_update_command(&self, mut state: Signal<AppState>, command: UpdateCommand) {
         match command {
-            UpdateCommand::CheckJobs(machine, check) => {
-                if !self.tasks.contains_key(&machine) {
-                    daemon_update::job_check_dropped(&mut state.write(), machine);
-                    return;
-                }
-                spawn(check_jobs(
-                    state,
-                    self.desktop,
-                    machine,
-                    check,
-                    self.retries.clone(),
-                ));
-            }
             UpdateCommand::Start(machine, run) => {
                 if !self.tasks.contains_key(&machine) {
                     return;
@@ -1325,42 +1405,58 @@ struct Task {
 /// the window's closing kills ssh, and the update goes on there.
 async fn run_update(
     mut state: Signal<AppState>,
-    mut desktop: Signal<DesktopState>,
+    desktop: Signal<DesktopState>,
     machine: MachineId,
     run: UpdateRun,
     retries: mpsc::UnboundedSender<ToDaemon>,
 ) {
     let UpdateRun { plan, busy } = run;
-    let retry_now = match plan {
-        UpdatePlan::Server(plan) => match update_server(state, machine, &plan, busy).await {
-            ServerUpdateEnd::ScriptEnded(code) => {
-                daemon_update::finished(&mut state.write(), machine, code)
-            }
-            ServerUpdateEnd::NotSent => {
-                daemon_update::send_failed(&mut state.write(), machine);
-                false
-            }
-        },
-        UpdatePlan::Service(plan) => {
-            let check = match busy {
-                BusyAgents::Refuse => Some(BusyCheck {
-                    resting: update_offer::resting_agents(&state.peek(), machine),
-                    runs_something: Box::new(move || {
-                        daemon_update::runs_something_now(&state.peek(), machine)
-                    }),
-                }),
-                BusyAgents::Interrupt => None,
-            };
-            let restarted = service_update::restart(&SystemService, &plan, check, |step| {
-                daemon_update::step_started(&mut state.write(), machine, step);
-            })
-            .await;
-            daemon_update::restart_ended(&mut state.write(), machine, restarted)
+    let retry_now = match update_server(state, machine, &plan, busy).await {
+        ServerUpdateEnd::ScriptEnded(code) => {
+            daemon_update::finished(&mut state.write(), machine, code)
+        }
+        ServerUpdateEnd::NotSent => {
+            daemon_update::send_failed(&mut state.write(), machine);
+            false
         }
     };
-    if !retry_now {
-        return;
+    if retry_now {
+        try_again(desktop, machine, &retries);
     }
+}
+
+/// Runs the restart of this computer's background service and reports it to the desktop's state.
+/// Once it succeeds, the connection task tries again at once.
+async fn run_restart(
+    state: Signal<AppState>,
+    mut desktop: Signal<DesktopState>,
+    run: RestartRun,
+    retries: mpsc::UnboundedSender<ToDaemon>,
+) {
+    let RestartRun { plan, busy } = run;
+    let check = match busy {
+        BusyAgents::Refuse => Some(BusyCheck {
+            resting: update_offer::resting_agents(&state.peek(), MachineId::THIS),
+            runs_something: Box::new(move || service_restart::runs_something_now(&state.peek())),
+        }),
+        BusyAgents::Interrupt => None,
+    };
+    let restarted = service_update::restart(&SystemService, &plan, check, |step| {
+        let service = &mut desktop.write().local.service;
+        service_restart::step_started(&state.peek(), service, step);
+    })
+    .await;
+    if service_restart::ended(&state.peek(), &mut desktop.write(), restarted) {
+        try_again(desktop, MachineId::THIS, &retries);
+    }
+}
+
+/// Has the connection task of `machine` try again now, once its update ended.
+fn try_again(
+    mut desktop: Signal<DesktopState>,
+    machine: MachineId,
+    retries: &mpsc::UnboundedSender<ToDaemon>,
+) {
     let retry = retry_message(&mut desktop.write().local, machine);
     if let Some(retry) = retry {
         // The window closed: nothing tries the machine again.
@@ -1575,20 +1671,19 @@ async fn update_server(
     ServerUpdateEnd::ScriptEnded(code)
 }
 
-/// Reads which of this computer's resting agents may hold a scheduled job, then starts the update,
-/// or opens the confirmation that names them.
+/// Reads which of this computer's resting agents may hold a scheduled job, then starts the
+/// restart, or opens the confirmation that names them.
 async fn check_jobs(
     mut state: Signal<AppState>,
-    desktop: Signal<DesktopState>,
-    machine: MachineId,
+    mut desktop: Signal<DesktopState>,
     check: JobCheck,
     retries: mpsc::UnboundedSender<ToDaemon>,
 ) {
     let JobCheck { plan, agents } = check;
     let holders = service_update::read_job_holders(&SystemService, &plan, agents).await;
-    let run = daemon_update::jobs_checked(&mut state.write(), machine, holders);
+    let run = service_restart::jobs_checked(&mut state.write(), &mut desktop.write(), holders);
     if let Some(run) = run {
-        run_update(state, desktop, machine, run, retries).await;
+        run_restart(state, desktop, run, retries).await;
     }
 }
 
@@ -1731,6 +1826,7 @@ fn refuse(
         }
         ToDaemon::Machines(_)
         | ToDaemon::Update(_)
+        | ToDaemon::Restart(_)
         | ToDaemon::Notifications
         | ToDaemon::Choose(_)
         | ToDaemon::SaveStart(_) => {}
@@ -1777,11 +1873,19 @@ async fn run_demo(
                         spawn(play_demo_update(state, desktop, machine, run.plan));
                         continue;
                     }
+                    Some(ToDaemon::Restart(RestartCommand::Start(_))) => {
+                        spawn(play_demo_restart(state, desktop));
+                        continue;
+                    }
                     // The demo's agents have no raw logs: none holds a job.
-                    Some(ToDaemon::Update(UpdateCommand::CheckJobs(machine, _))) => {
-                        let run = daemon_update::jobs_checked(&mut state.write(), machine, Vec::new());
-                        if let Some(run) = run {
-                            spawn(play_demo_update(state, desktop, machine, run.plan));
+                    Some(ToDaemon::Restart(RestartCommand::CheckJobs(_))) => {
+                        let run = service_restart::jobs_checked(
+                            &mut state.write(),
+                            &mut desktop.write(),
+                            Vec::new(),
+                        );
+                        if run.is_some() {
+                            spawn(play_demo_restart(state, desktop));
                         }
                         continue;
                     }
@@ -1863,50 +1967,63 @@ async fn run_demo(
     }
 }
 
-/// Plays a successful update on the demo's screens: the script's lines or the service's steps,
-/// then the first connection.
+/// Plays a successful update on the demo's screens: the script's lines, then the first connection.
 async fn play_demo_update(
+    mut state: Signal<AppState>,
+    desktop: Signal<DesktopState>,
+    machine: MachineId,
+    plan: ServerPlan,
+) {
+    let lines = if plan.daemon.is_some() {
+        for fifth in 1..=5 {
+            tokio::time::sleep(demo::UPDATE_LINE_PAUSE / 2).await;
+            let sent = SendProgress {
+                sent: demo::SENT_SIZE * fifth / 5,
+                total: demo::SENT_SIZE,
+            };
+            daemon_update::sending(&mut state.write(), machine, sent);
+        }
+        demo::SENT_OUTPUT
+    } else {
+        demo::UPDATE_OUTPUT
+    };
+    for line in lines {
+        tokio::time::sleep(demo::UPDATE_LINE_PAUSE).await;
+        let line = OutputLine {
+            stream: OutputStream::Stdout,
+            text: (*line).to_owned(),
+        };
+        daemon_update::output(&mut state.write(), machine, vec![line]);
+    }
+    let reconnects = daemon_update::finished(&mut state.write(), machine, Some(0));
+    if reconnects {
+        play_demo_reconnection(state, desktop, machine).await;
+    }
+}
+
+/// Plays a successful restart of this computer's service on the demo's screens: its steps, then
+/// the first connection.
+async fn play_demo_restart(state: Signal<AppState>, mut desktop: Signal<DesktopState>) {
+    tokio::time::sleep(demo::UPDATE_LINE_PAUSE).await;
+    service_restart::step_started(
+        &state.peek(),
+        &mut desktop.write().local.service,
+        RestartStep::Start,
+    );
+    tokio::time::sleep(demo::UPDATE_LINE_PAUSE).await;
+    let reconnects = service_restart::ended(&state.peek(), &mut desktop.write(), Ok(()));
+    if reconnects {
+        play_demo_reconnection(state, desktop, MachineId::THIS).await;
+    }
+}
+
+async fn play_demo_reconnection(
     mut state: Signal<AppState>,
     mut desktop: Signal<DesktopState>,
     machine: MachineId,
-    plan: UpdatePlan,
 ) {
-    let reconnects = match plan {
-        UpdatePlan::Server(plan) => {
-            let lines = if plan.daemon.is_some() {
-                for fifth in 1..=5 {
-                    tokio::time::sleep(demo::UPDATE_LINE_PAUSE / 2).await;
-                    let sent = SendProgress {
-                        sent: demo::SENT_SIZE * fifth / 5,
-                        total: demo::SENT_SIZE,
-                    };
-                    daemon_update::sending(&mut state.write(), machine, sent);
-                }
-                demo::SENT_OUTPUT
-            } else {
-                demo::UPDATE_OUTPUT
-            };
-            for line in lines {
-                tokio::time::sleep(demo::UPDATE_LINE_PAUSE).await;
-                let line = OutputLine {
-                    stream: OutputStream::Stdout,
-                    text: (*line).to_owned(),
-                };
-                daemon_update::output(&mut state.write(), machine, vec![line]);
-            }
-            daemon_update::finished(&mut state.write(), machine, Some(0))
-        }
-        UpdatePlan::Service(_) => {
-            tokio::time::sleep(demo::UPDATE_LINE_PAUSE).await;
-            daemon_update::step_started(&mut state.write(), machine, UpdateStep::Start);
-            tokio::time::sleep(demo::UPDATE_LINE_PAUSE).await;
-            daemon_update::restart_ended(&mut state.write(), machine, Ok(()))
-        }
-    };
-    if reconnects {
-        tokio::time::sleep(demo::UPDATE_LINE_PAUSE).await;
-        demo::finish_update(&mut state.write(), &mut desktop.write(), machine);
-    }
+    tokio::time::sleep(demo::UPDATE_LINE_PAUSE).await;
+    demo::finish_update(&mut state.write(), &mut desktop.write(), machine);
 }
 
 /// What the connection task needs to reach a daemon.
@@ -1987,8 +2104,10 @@ async fn run(
                 absence,
                 every_time,
             );
-            local::this_mut(&mut state).update_plan = plan;
+            let mut desktop = desktop.write();
+            local::set_plan(&mut state, &mut desktop.local, plan);
             daemon_update::attempt_failed(&mut state, MachineId::THIS, gap);
+            service_restart::attempt_failed(&state, &mut desktop);
         }
         let Some(chosen) = next_choice(state, drafts, &mut requests).await else {
             return;
@@ -2015,14 +2134,14 @@ async fn run(
 /// the script over SSH, when the app knows its commit, or a restart of the background service,
 /// where the app runs it. That covers another daemon at the socket of a state folder, and the one
 /// the daemon in the app gave way to. The daemon in the app needs none: it runs this app's code.
-fn plan_for_this(daemon: &DaemonConfig, place: DaemonPlace, places: &Places) -> Option<UpdatePlan> {
+fn plan_for_this(daemon: &DaemonConfig, place: DaemonPlace, places: &Places) -> Option<LocalPlan> {
     match place {
         DaemonPlace::Ssh => match daemon {
             DaemonConfig::Ssh {
                 host,
                 remote_command,
                 source_dir,
-            } => server_plan(host, remote_command, source_dir.clone()),
+            } => server_plan(host, remote_command, source_dir.clone()).map(LocalPlan::Server),
             DaemonConfig::Local { .. } | DaemonConfig::InApp => None,
         },
         DaemonPlace::Service | DaemonPlace::Socket if SERVICE_OFFERED => {
@@ -2033,7 +2152,7 @@ fn plan_for_this(daemon: &DaemonConfig, place: DaemonPlace, places: &Places) -> 
                 DaemonConfig::InApp => places.daemon_state.clone(),
                 DaemonConfig::Ssh { .. } => return None,
             };
-            Some(UpdatePlan::Service(ServicePlan {
+            Some(LocalPlan::Service(ServicePlan {
                 state_dir,
                 log_folder: places.app_state.clone(),
             }))
@@ -2042,7 +2161,7 @@ fn plan_for_this(daemon: &DaemonConfig, place: DaemonPlace, places: &Places) -> 
     }
 }
 
-fn plan_for_machine(remote: &MachineConfig) -> Option<UpdatePlan> {
+fn plan_for_machine(remote: &MachineConfig) -> Option<ServerPlan> {
     server_plan(
         &remote.host,
         &remote.remote_command,
@@ -2051,15 +2170,15 @@ fn plan_for_machine(remote: &MachineConfig) -> Option<UpdatePlan> {
 }
 
 /// The script's plan on a server, when the app knows the commit it was built from.
-fn server_plan(host: &str, remote_command: &str, source_dir: Option<String>) -> Option<UpdatePlan> {
-    Some(UpdatePlan::Server(ServerPlan {
+fn server_plan(host: &str, remote_command: &str, source_dir: Option<String>) -> Option<ServerPlan> {
+    Some(ServerPlan {
         host: host.to_owned(),
         remote_command: remote_command.to_owned(),
         source_dir,
         commit: app_update::app_commit()?,
         carried: server_daemon::carried_daemons_now(),
         daemon: None,
-    }))
+    })
 }
 
 fn show_no_daemon(
@@ -2092,6 +2211,7 @@ async fn next_choice(
             ToDaemon::Choose(chosen) => return Some(chosen),
             ToDaemon::Machines(_)
             | ToDaemon::Update(_)
+            | ToDaemon::Restart(_)
             | ToDaemon::Notifications
             | ToDaemon::SaveStart(_) => {}
             ToDaemon::Send(Outgoing {
@@ -2235,7 +2355,7 @@ async fn serve(
                     | SessionUpdate::MoveProgress(_) => {}
                 }
                 let applying = Instant::now();
-                let (alerts, follow_up, idle_update) = {
+                let (alerts, follow_up, due) = {
                     let mut state = state.write();
                     let mut drafts = drafts.write();
                     let connected = matches!(update, SessionUpdate::Connected(_));
@@ -2243,20 +2363,29 @@ async fn serve(
                         state::apply_update(&mut state, &mut drafts, update, Instant::now(), machine);
                     if connected && machine == MachineId::THIS {
                         let mut desktop = task.desktop;
-                        local::connected(&mut desktop.write());
+                        local::connected(&state, &mut desktop.write());
                     }
                     let idle_update = daemon_update::start_when_idle(&mut state, machine);
                     let wait_probe = daemon_update::probe_for_wait(&mut state, machine);
-                    (alerts, state::needed_requests(&mut state), (idle_update, wait_probe))
+                    let idle_restart = if machine == MachineId::THIS {
+                        start_idle_restart(&state, task.desktop)
+                    } else {
+                        None
+                    };
+                    let due = (idle_update, wait_probe, idle_restart);
+                    (alerts, state::needed_requests(&mut state), due)
                 };
                 perf::event(applying.elapsed());
-                let (idle_update, wait_probe) = idle_update;
+                let (idle_update, wait_probe, idle_restart) = due;
                 // The window closed: nothing runs the update or the probe.
                 if let Some(run) = idle_update {
                     let _ = task.updates.send(ToDaemon::Update(UpdateCommand::Start(machine, run)));
                 }
                 if let Some(target) = wait_probe {
                     let _ = task.updates.send(ToDaemon::Update(UpdateCommand::Probe(machine, target)));
+                }
+                if let Some(run) = idle_restart {
+                    let _ = task.updates.send(ToDaemon::Restart(RestartCommand::Start(run)));
                 }
                 send_all(state, drafts, &requester, &task, follow_up);
                 if let Some(notifier) = &mut notifier {
@@ -2289,7 +2418,8 @@ async fn serve(
                     ToDaemon::Choose(_)
                     | ToDaemon::SaveStart(_)
                     | ToDaemon::Machines(_)
-                    | ToDaemon::Update(_),
+                    | ToDaemon::Update(_)
+                    | ToDaemon::Restart(_),
                 ) => {}
                 None => return Served::Closed,
             },
@@ -2304,6 +2434,18 @@ async fn serve(
             }
         }
     }
+}
+
+/// Starts the waiting restart of this computer's background service once its agents are idle.
+fn start_idle_restart(
+    state: &AppState,
+    mut desktop: Signal<DesktopState>,
+) -> Option<RestartRun> {
+    // A write tells every reader, so it waits until a restart does.
+    if desktop.peek().local.service.restart != Some(ServiceRestart::Waiting) {
+        return None;
+    }
+    service_restart::start_when_idle(state, &mut desktop.write())
 }
 
 /// Waits until `due`, or forever without one.

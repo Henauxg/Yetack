@@ -4,27 +4,24 @@
 //! Each screen is a card: the machine's icon with a title and a lead, then what the screen is
 //! about, then its buttons, which "Details" starts when the screen has details to fold open.
 
-use std::cmp::Ordering;
-
 use cockpit_app::daemon_label::DaemonPlace;
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::daemon_probe::{
     APP_BIN_FOLDER, DaemonOwner, DaemonProbe, PackageFormat, USER_BIN_FOLDER,
 };
-use cockpit_app::state::daemon_update::{
-    self, Confirmation, DaemonUpdate, FailedUpdate, UpdateProgress,
-};
+use cockpit_app::state::daemon_update::{self, DaemonUpdate, FailedUpdate, UpdateProgress};
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::update_offer::{self, GapKind, ProgramBuild, UpdateOffer};
-use cockpit_app::state::update_plan::{SendProgress, UpdatePlan, UpdateStep};
-use cockpit_app::state::{AppState, accounts};
+use cockpit_app::state::update_plan::ServerPlan;
+use cockpit_app::state::update_view::{Confirmation, FailureText, StepPlace, StepRow};
+use cockpit_app::state::{AppState, MachineState, accounts};
 use cockpit_protocol::{AgentId, AgentStatus, PROGRAM, PROTOCOL_VERSION};
 use dioxus::prelude::*;
 
-use crate::app_update;
 use crate::connection::Cockpit;
 use crate::no_daemon::{self, DaemonChoice};
+use crate::service_restart::{self, Service, ServiceRestart};
 use crate::ui::accounts::CommandBox;
 use crate::ui::app_update::ZypperNote;
 use crate::ui::icons::{Icon, IconKind};
@@ -58,17 +55,21 @@ pub fn DaemonUpdateScreens(machine: MachineId) -> Element {
         return rsx! {};
     };
     let MachineName { name, local } = MachineName::new(known);
+    let desktop = cockpit.desktop.read();
+    let service = local::service_of(&desktop.local, machine, known);
+    let screen = match service {
+        Some(service) => service_screen(&state, service, &name),
+        None => server_screen(known, &name, &state.app_build),
+    };
     let offer = update_offer::offer(&state, machine);
-    let body = match (known.update.clone(), offer) {
-        (Some(DaemonUpdate::Running(progress) | DaemonUpdate::Reconnecting(progress)), _) => {
-            rsx! {
-                ProgressCard { machine, name, local, progress }
-            }
-        }
-        (Some(DaemonUpdate::Waiting), _) => rsx! {
+    let body = match (screen, offer) {
+        (Some(UpdateScreen::Progress(progress)), _) => rsx! {
+            ProgressCard { machine, name, local, progress }
+        },
+        (Some(UpdateScreen::Waiting), _) => rsx! {
             WaitingCard { machine, name, local }
         },
-        (Some(DaemonUpdate::Failed(failed)), _) => rsx! {
+        (Some(UpdateScreen::Failed(failed)), _) => rsx! {
             FailedCard { machine, name, local, failed }
         },
         (None, Some(offer)) => match offer.kind {
@@ -98,6 +99,175 @@ pub fn DaemonUpdateScreens(machine: MachineId) -> Element {
     }
 }
 
+/// An update as its screens show it, whatever runs it.
+#[derive(Debug, Clone, PartialEq)]
+enum UpdateScreen {
+    Progress(ProgressView),
+    Waiting,
+    Failed(FailedView),
+}
+
+/// An update under way.
+#[derive(Debug, Clone, PartialEq)]
+struct ProgressView {
+    lead: String,
+    steps: Vec<StepRow>,
+    output: Option<OutputView>,
+    cancel: Option<CancelView>,
+}
+
+/// The output of a server's script.
+#[derive(Debug, Clone, PartialEq)]
+struct OutputView {
+    title: &'static str,
+    open: bool,
+    text: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CancelView {
+    label: &'static str,
+    asked: bool,
+}
+
+/// An update that failed.
+#[derive(Debug, Clone, PartialEq)]
+struct FailedView {
+    text: FailureText,
+    message: String,
+    /// The agents it lists.
+    agents: Vec<AgentId>,
+    /// The agent that the hint tells how to stop on the server.
+    stop_hint: Option<String>,
+    /// The button that tries again.
+    again: &'static str,
+    ready: bool,
+    /// The app looks at the server's daemon again first.
+    check_again: bool,
+    /// The plan of an update that is not ready, whose note says what it needs.
+    needs: Option<OfferedPlan>,
+    offers_update_now: bool,
+}
+
+fn server_screen(known: &MachineState, name: &str, app: &ProgramBuild) -> Option<UpdateScreen> {
+    Some(match known.update.as_ref()? {
+        DaemonUpdate::Running(progress) | DaemonUpdate::Reconnecting(progress) => {
+            UpdateScreen::Progress(server_progress(progress, name, app))
+        }
+        DaemonUpdate::Waiting => UpdateScreen::Waiting,
+        DaemonUpdate::Failed(failed) => UpdateScreen::Failed(server_failure(known, failed, name)),
+    })
+}
+
+fn server_progress(progress: &UpdateProgress, name: &str, app: &ProgramBuild) -> ProgressView {
+    let sends = progress.plan.daemon.is_some();
+    let lead = if sends {
+        format!(
+            "Hiding this card does not stop the update: the sidebar shows its progress under {name}. Once the file is checked, you can also close the app."
+        )
+    } else {
+        "The daemon keeps running until the new version is built. Hiding this card does not stop the update, and neither does closing the app: the update continues on the server.".to_owned()
+    };
+    let output: Vec<&str> = progress.output.iter().map(String::as_str).collect();
+    ProgressView {
+        lead,
+        steps: progress.rows(name, app),
+        output: Some(OutputView {
+            title: if sends { "Update output" } else { "Build output" },
+            open: !sends,
+            text: output.join("\n"),
+        }),
+        cancel: progress.offers_cancel().then_some(CancelView {
+            label: if !progress.cancel_asked {
+                "Cancel the update"
+            } else if sends {
+                "Cancelling…"
+            } else {
+                "Cancelling when the build ends…"
+            },
+            asked: progress.cancel_asked,
+        }),
+    }
+}
+
+/// A retry or an edit since the failure makes the app look at the daemon again.
+fn server_failure(known: &MachineState, failed: &FailedUpdate, name: &str) -> FailedView {
+    let ready = daemon_update::update_ready(known);
+    FailedView {
+        text: daemon_update::failure_text(failed, name),
+        message: failed.message.clone(),
+        agents: Vec::new(),
+        stop_hint: failed.stop_hint().map(str::to_owned),
+        again: "Update again",
+        ready,
+        check_again: daemon_update::owned_by_another(known)
+            || matches!(known.daemon_probe, DaemonProbe::Failed(_)),
+        needs: (!ready).then(|| OfferedPlan::Server(failed.plan.clone())),
+        offers_update_now: failed.offers_update_now(),
+    }
+}
+
+fn service_screen(state: &AppState, service: &Service, name: &str) -> Option<UpdateScreen> {
+    let app = &state.app_build;
+    Some(match service.restart.as_ref()? {
+        ServiceRestart::Running(progress) | ServiceRestart::Reconnecting(progress) => {
+            UpdateScreen::Progress(ProgressView {
+                lead: format!(
+                    "The agents resume once {name} runs version {}.",
+                    app.version
+                ),
+                steps: progress.rows(app),
+                output: None,
+                cancel: None,
+            })
+        }
+        ServiceRestart::Waiting => UpdateScreen::Waiting,
+        ServiceRestart::Failed(failed) => UpdateScreen::Failed(FailedView {
+            text: failed.text(name),
+            message: failed.message.clone(),
+            agents: failed.agents(state, service),
+            stop_hint: None,
+            again: "Retry",
+            ready: service.plan.is_some(),
+            check_again: false,
+            needs: service.plan.is_none().then_some(OfferedPlan::Service),
+            offers_update_now: failed.offers_update_now(),
+        }),
+    })
+}
+
+/// How the app updates a machine's daemon.
+#[derive(Debug, Clone, PartialEq)]
+enum OfferedPlan {
+    Server(ServerPlan),
+    /// Restarts this computer's background service.
+    Service,
+}
+
+/// The plan of `machine`'s update, when the app can update its daemon.
+fn offered_plan(cockpit: Cockpit, machine: MachineId) -> Option<OfferedPlan> {
+    let state = cockpit.state.read();
+    let known = state.machines.get(machine)?;
+    match local::service_of(&cockpit.desktop.read().local, machine, known) {
+        Some(service) => service.plan.as_ref().map(|_| OfferedPlan::Service),
+        None => known.update_plan.clone().map(OfferedPlan::Server),
+    }
+}
+
+/// Whether "Update" can start now.
+fn update_ready(cockpit: Cockpit, machine: MachineId) -> bool {
+    match offered_plan(cockpit, machine) {
+        Some(OfferedPlan::Service) => true,
+        Some(OfferedPlan::Server(_)) => cockpit
+            .state
+            .read()
+            .machines
+            .get(machine)
+            .is_some_and(daemon_update::update_ready),
+        None => false,
+    }
+}
+
 /// What the machine's choice on the "No daemon answers" screen allows. Only this computer has one.
 fn screen_choice(cockpit: Cockpit, machine: MachineId) -> (Option<DaemonChoice>, bool) {
     if machine != MachineId::THIS {
@@ -110,32 +280,37 @@ fn screen_choice(cockpit: Cockpit, machine: MachineId) -> (Option<DaemonChoice>,
     }
 }
 
-/// What "Update" does to `name`, as the card's note says it.
-fn what_the_update_does(plan: &UpdatePlan, name: &str, app: &ProgramBuild) -> String {
-    match plan {
-        UpdatePlan::Server(plan) if plan.daemon.is_some() => format!(
+/// What "Update" does to the server `name`, as the card's note says it.
+fn what_the_update_does(plan: &ServerPlan, name: &str, app: &ProgramBuild) -> String {
+    if plan.daemon.is_some() {
+        format!(
             "Sends {} to {name} and checks it there, then restarts {name}'s daemon. {AGENTS_RESUME}",
             app.version
-        ),
-        UpdatePlan::Server(_) => format!(
+        )
+    } else {
+        format!(
             "The update builds {} on {name} from its checkout, then restarts its daemon. {AGENTS_RESUME}",
             app.version
-        ),
-        UpdatePlan::Service(_) => format!(
-            "The update restarts {name}'s background service with this app's program. {AGENTS_RESUME}"
-        ),
+        )
     }
 }
 
 /// What the card says the update does. A server's waits for the probe of its daemon, which the
 /// card starts: the app replaces only a daemon it owns, and says how to update any other.
 #[component]
-fn UpdateNote(machine: MachineId, name: String, plan: UpdatePlan, app: ProgramBuild) -> Element {
+fn UpdateNote(machine: MachineId, name: String, plan: OfferedPlan, app: ProgramBuild) -> Element {
     let cockpit: Cockpit = use_context();
-    let UpdatePlan::Server(server) = &plan else {
-        return rsx! {
-            Callout { text: what_the_update_does(&plan, &name, &app) }
-        };
+    let server = match plan {
+        OfferedPlan::Server(plan) => plan,
+        OfferedPlan::Service => {
+            return rsx! {
+                Callout {
+                    text: format!(
+                        "The update restarts {name}'s background service with this app's program. {AGENTS_RESUME}"
+                    ),
+                }
+            };
+        }
     };
     let probe = cockpit
         .state
@@ -170,7 +345,7 @@ fn UpdateNote(machine: MachineId, name: String, plan: UpdatePlan, app: ProgramBu
     };
     match daemon.owner {
         DaemonOwner::App => {
-            let runs = UpdatePlan::Server(install.plan_for(server.clone()));
+            let runs = install.plan_for(server);
             rsx! {
                 Callout { text: what_the_update_does(&runs, &name, &app) }
             }
@@ -375,28 +550,28 @@ fn OlderCard(machine: MachineId, name: String, local: bool, offer: UpdateOffer) 
     let (busy, every_time) = screen_choice(cockpit, machine);
     let waiting = busy.is_some();
     let on_this_computer = machine == MachineId::THIS;
-    let (over_ssh, ready, owned_elsewhere) =
-        cockpit
-            .state
-            .read()
-            .machines
-            .get(machine)
-            .map_or((false, false, false), |known| {
-                (
-                    known.daemon.place == DaemonPlace::Ssh,
-                    daemon_update::update_ready(known),
-                    daemon_update::owned_by_another(known),
-                )
-            });
+    let plan = offered_plan(cockpit, machine);
+    let ready = update_ready(cockpit, machine);
+    let (over_ssh, owned_elsewhere) = cockpit
+        .state
+        .read()
+        .machines
+        .get(machine)
+        .map_or((false, false), |known| {
+            (
+                known.daemon.place == DaemonPlace::Ssh,
+                daemon_update::owned_by_another(known),
+            )
+        });
     let package = package_owned(cockpit, machine);
     let lead =
         format!("The app can reach {name}'s agents again once {name} runs this app's version.");
     rsx! {
         CardHead { local, title: format!("{name} runs an older version"), lead }
         VersionPair { name: name.clone(), offer: offer.clone() }
-        match &offer.plan {
+        match plan.clone() {
             Some(plan) => rsx! {
-                UpdateNote { machine, name: name.clone(), plan: plan.clone(), app: offer.app.clone() }
+                UpdateNote { machine, name: name.clone(), plan, app: offer.app.clone() }
             },
             None => rsx! {
                 p { class: "no-daemon-hint",
@@ -415,8 +590,8 @@ fn OlderCard(machine: MachineId, name: String, local: bool, offer: UpdateOffer) 
             if package {
                 ReleasePageButton {}
             }
-            RetryButton { machine, primary: offer.plan.is_none() || owned_elsewhere, busy }
-            if offer.plan.is_some() && !owned_elsewhere {
+            RetryButton { machine, primary: plan.is_none() || owned_elsewhere, busy }
+            if plan.is_some() && !owned_elsewhere {
                 UpdateButton { machine, label: format!("Update {name}"), disabled: waiting || !ready }
             }
         }
@@ -450,22 +625,19 @@ fn NewerCard(machine: MachineId, name: String, local: bool, offer: UpdateOffer) 
 #[component]
 fn AvailableCard(machine: MachineId, name: String, local: bool, offer: UpdateOffer) -> Element {
     let cockpit: Cockpit = use_context();
-    let Some(plan) = offer.plan.clone() else {
+    let Some(plan) = offered_plan(cockpit, machine) else {
         return rsx! {};
     };
-    let (ready, owned_elsewhere) =
-        cockpit
-            .state
-            .read()
-            .machines
-            .get(machine)
-            .map_or((false, false), |known| {
-                (
-                    daemon_update::update_ready(known),
-                    daemon_update::owned_by_another(known)
-                        || matches!(known.daemon_probe, DaemonProbe::Failed(_)),
-                )
-            });
+    let ready = update_ready(cockpit, machine);
+    let owned_elsewhere = cockpit
+        .state
+        .read()
+        .machines
+        .get(machine)
+        .is_some_and(|known| {
+            daemon_update::owned_by_another(known)
+                || matches!(known.daemon_probe, DaemonProbe::Failed(_))
+        });
     let package = package_owned(cockpit, machine);
     rsx! {
         CardHead {
@@ -523,12 +695,7 @@ fn NewerReleaseCard(name: String, local: bool, offer: UpdateOffer) -> Element {
 #[component]
 fn UpdateButton(machine: MachineId, label: String, disabled: bool) -> Element {
     let cockpit: Cockpit = use_context();
-    let checking = cockpit
-        .state
-        .read()
-        .machines
-        .get(machine)
-        .is_some_and(|known| known.checking_jobs);
+    let checking = machine == MachineId::THIS && cockpit.desktop.read().local.service.checking_jobs;
     rsx! {
         button {
             class: "button primary",
@@ -646,7 +813,7 @@ fn WaitingCard(machine: MachineId, name: String, local: bool) -> Element {
         CardActions { details: None,
             button {
                 class: "button",
-                onclick: move |_| cockpit.update(|state| daemon_update::cancel_wait(state, machine)),
+                onclick: move |_| cockpit.cancel_update_wait(machine),
                 "Cancel"
             }
             button {
@@ -658,29 +825,44 @@ fn WaitingCard(machine: MachineId, name: String, local: bool) -> Element {
     }
 }
 
-/// Names the machine's busy agents before its update, and what the update does to them. For this
-/// computer's service while the app cannot list its agents, it says so instead.
+/// Names a server's busy agents before its update, and what the update does to them.
 #[component]
 pub fn ConfirmUpdateDialog(machine: MachineId) -> Element {
     let cockpit: Cockpit = use_context();
-    let (name, confirmation, agents) = {
-        let state = cockpit.state.read();
-        let Some(known) = state.machines.get(machine) else {
-            return rsx! {};
-        };
-        let name = MachineName::new(known).name;
-        let Some(confirmation) = daemon_update::confirmation(&state, machine, &name) else {
-            return rsx! {};
-        };
-        let agents = busy_rows(&state, &confirmation.agents);
-        (name, confirmation, agents)
+    let state = cockpit.state.read();
+    let name = MachineName::of(&state, machine).name;
+    let Some(confirmation) = daemon_update::confirmation(&state, machine, &name) else {
+        return rsx! {};
     };
+    rsx! {
+        ConfirmDialog { machine, name, confirmation }
+    }
+}
+
+/// Names the busy agents before the restart of this computer's background service, and what the
+/// restart does to them. While the app cannot list its agents, it says so instead.
+#[component]
+pub fn ConfirmRestartDialog() -> Element {
+    let cockpit: Cockpit = use_context();
+    let state = cockpit.state.read();
+    let name = MachineName::of(&state, MachineId::THIS).name;
+    let confirmation =
+        service_restart::confirmation(&state, &cockpit.desktop.read().local.service, &name);
+    rsx! {
+        ConfirmDialog { machine: MachineId::THIS, name, confirmation }
+    }
+}
+
+#[component]
+fn ConfirmDialog(machine: MachineId, name: String, confirmation: Confirmation) -> Element {
+    let cockpit: Cockpit = use_context();
     let Confirmation {
         text,
         list_note,
+        agents,
         offers_wait,
-        ..
     } = confirmation;
+    let agents = busy_rows(&cockpit.state.read(), &agents);
     let close = move |_| cockpit.close_dialog();
     let focus = move |event: MountedEvent| async move {
         // The dialog may have closed already: nothing to focus then.
@@ -737,89 +919,40 @@ fn ProgressCard(
     machine: MachineId,
     name: String,
     local: bool,
-    progress: UpdateProgress,
+    progress: ProgressView,
 ) -> Element {
     let cockpit: Cockpit = use_context();
-    let app = cockpit.state.read().app_build.clone();
-    let UpdateProgress {
-        plan,
-        step,
-        replaces,
+    let ProgressView {
+        lead,
+        steps,
         output,
-        sent,
-        cancel_asked,
-        ..
-    } = &progress;
-    let sends = matches!(plan, UpdatePlan::Server(plan) if plan.daemon.is_some());
+        cancel,
+    } = progress;
     // This computer's screens fill the window while it reaches no daemon: there is nothing to
     // hide them behind.
     let hides = machine != MachineId::THIS
-        || cockpit
-            .state
-            .read()
-            .machines
-            .get(machine)
-            .is_some_and(|known| !daemon_update::takes_the_window(known));
-    let output = output
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join("\n");
-    let lead = match plan {
-        UpdatePlan::Server(_) if sends => format!(
-            "Hiding this card does not stop the update: the sidebar shows its progress under {name}. Once the file is checked, you can also close the app."
-        ),
-        UpdatePlan::Server(_) => {
-            "The daemon keeps running until the new version is built. Hiding this card does not stop the update, and neither does closing the app: the update continues on the server.".to_owned()
-        }
-        UpdatePlan::Service(_) => {
-            format!("The agents resume once {name} runs version {}.", app.version)
-        }
-    };
-    let labels = StepLabels {
-        name: name.clone(),
-        short_commit: match plan {
-            UpdatePlan::Server(plan) => plan.commit.short().to_owned(),
-            UpdatePlan::Service(_) => String::new(),
-        },
-        replaces: replaces.as_ref().map(ToString::to_string),
-        app: app.to_string(),
-        release: app.version.to_string(),
-        sent: *sent,
-    };
+        || !local::update_takes_the_window(&cockpit.state.read(), &cockpit.desktop.read().local);
     rsx! {
         CardHead { local, title: format!("Updating {name}"), lead }
         ol { class: "update-steps",
-            for shown in plan.steps().iter().copied() {
-                StepRow {
-                    key: "{shown:?}",
-                    shown,
-                    current: *step,
-                    label: labels.of(shown),
-                    detail: labels.detail(shown, *step),
-                }
+            for row in steps {
+                StepRowView { key: "{row.label}", row }
             }
         }
-        if matches!(plan, UpdatePlan::Server(_)) {
-            details { class: "no-daemon-details", open: !sends,
-                summary { if sends { "Update output" } else { "Build output" } }
-                ScrolledOutput { text: output }
+        if let Some(output) = output {
+            details { class: "no-daemon-details", open: output.open,
+                summary { "{output.title}" }
+                ScrolledOutput { text: output.text }
             }
         }
-        if progress.offers_cancel() || hides {
+        if cancel.is_some() || hides {
             CardActions { details: None,
-                if progress.offers_cancel() {
+                if let Some(cancel) = cancel {
                     button {
                         class: "button",
-                        disabled: *cancel_asked,
+                        disabled: cancel.asked,
                         onclick: move |_| cockpit.cancel_daemon_update(machine),
-                        if !*cancel_asked {
-                            "Cancel the update"
-                        } else if sends {
-                            "Cancelling…"
-                        } else {
-                            "Cancelling when the build ends…"
-                        }
+                        "{cancel.label}"
                     }
                 }
                 if hides {
@@ -830,55 +963,6 @@ fn ProgressCard(
                     }
                 }
             }
-        }
-    }
-}
-
-/// What the steps of an update say.
-struct StepLabels {
-    /// The machine, as the screens name it.
-    name: String,
-    short_commit: String,
-    /// The daemon's build the update replaces, when the app knew it.
-    replaces: Option<String>,
-    app: String,
-    /// This app's release, which a send names.
-    release: String,
-    /// How far the send of the daemon has gone.
-    sent: Option<SendProgress>,
-}
-
-impl StepLabels {
-    fn of(&self, step: UpdateStep) -> String {
-        match step {
-            UpdateStep::GetVersion => format!("Get version {}", self.short_commit),
-            UpdateStep::Build => format!("Build it on {}", self.name),
-            UpdateStep::Send => format!("Send {} to {}", self.release, self.name),
-            UpdateStep::Check => format!("Check it on {}", self.name),
-            UpdateStep::Restart => "Restart the daemon".to_owned(),
-            UpdateStep::Stop => match &self.replaces {
-                Some(build) => format!("Stop version {build}"),
-                None => "Stop the daemon".to_owned(),
-            },
-            UpdateStep::Start => format!("Start version {}", self.app),
-            UpdateStep::Reconnect => "Reconnect".to_owned(),
-        }
-    }
-
-    /// The line under a step, which says how it goes or went.
-    fn detail(&self, step: UpdateStep, current: UpdateStep) -> Option<String> {
-        match step {
-            UpdateStep::Send => self.sent.map(SendProgress::detail),
-            UpdateStep::Check if current == UpdateStep::Check => {
-                Some("Its checksum, then its version".to_owned())
-            }
-            UpdateStep::GetVersion
-            | UpdateStep::Build
-            | UpdateStep::Check
-            | UpdateStep::Restart
-            | UpdateStep::Stop
-            | UpdateStep::Start
-            | UpdateStep::Reconnect => None,
         }
     }
 }
@@ -894,19 +978,19 @@ fn ScrolledOutput(text: String) -> Element {
 }
 
 #[component]
-fn StepRow(
-    shown: UpdateStep,
-    current: UpdateStep,
-    label: String,
-    detail: Option<String>,
-) -> Element {
-    let (class, mark) = match shown.cmp(&current) {
-        Ordering::Less => ("done", rsx! { Icon { kind: IconKind::Check, size: 14 } }),
-        Ordering::Equal => (
+fn StepRowView(row: StepRow) -> Element {
+    let StepRow {
+        label,
+        detail,
+        place,
+    } = row;
+    let (class, mark) = match place {
+        StepPlace::Done => ("done", rsx! { Icon { kind: IconKind::Check, size: 14 } }),
+        StepPlace::UnderWay => (
             "now",
             rsx! { span { class: "spinner", role: "status", aria_label: "In progress" } },
         ),
-        Ordering::Greater => ("", rsx! { Icon { kind: IconKind::Circle, size: 12 } }),
+        StepPlace::ToCome => ("", rsx! { Icon { kind: IconKind::Circle, size: 12 } }),
     };
     rsx! {
         li { class,
@@ -924,37 +1008,27 @@ fn StepRow(
 }
 
 #[component]
-fn FailedCard(machine: MachineId, name: String, local: bool, failed: FailedUpdate) -> Element {
+fn FailedCard(machine: MachineId, name: String, local: bool, failed: FailedView) -> Element {
     let cockpit: Cockpit = use_context();
-    let text = daemon_update::failure_text(&failed, &name);
-    let stop_hint = failed.stop_hint().map(str::to_owned);
-    let listed = {
+    let FailedView {
+        text,
+        message,
+        agents,
+        stop_hint,
+        again,
+        ready,
+        check_again,
+        needs,
+        offers_update_now,
+    } = failed;
+    let (listed, app) = {
         let state = cockpit.state.read();
-        busy_rows(
-            &state,
-            &daemon_update::failure_agents(&state, machine, &failed),
-        )
+        (busy_rows(&state, &agents), state.app_build.clone())
     };
-    let again = match failed.plan {
-        UpdatePlan::Server(_) => "Update again",
-        UpdatePlan::Service(_) => "Retry",
-    };
-    // A retry or an edit since the failure makes the app look at the daemon again.
-    let (ready, check_again, app) = {
-        let state = cockpit.state.read();
-        let known = state.machines.get(machine);
-        let ready = known.is_some_and(daemon_update::update_ready);
-        let check_again = known.is_some_and(|known| {
-            daemon_update::owned_by_another(known)
-                || matches!(known.daemon_probe, DaemonProbe::Failed(_))
-        });
-        (ready, check_again, state.app_build.clone())
-    };
-    let note_plan = (!ready).then(|| failed.plan.clone());
     rsx! {
         CardHead { local, title: text.title, lead: text.lead }
-        if !failed.message.is_empty() {
-            ScrolledOutput { text: failed.message.clone() }
+        if !message.is_empty() {
+            ScrolledOutput { text: message }
         }
         if !listed.is_empty() {
             BusyAgentList { agents: listed }
@@ -969,13 +1043,13 @@ fn FailedCard(machine: MachineId, name: String, local: bool, failed: FailedUpdat
         if let Some(hint) = &text.hint {
             p { class: "no-daemon-hint", "{hint}" }
         }
-        if let Some(plan) = note_plan {
+        if let Some(plan) = needs {
             UpdateNote { machine, name: name.clone(), plan, app }
         }
         CardActions { details: None,
             button {
                 class: "button",
-                onclick: move |_| cockpit.update(|state| daemon_update::back(state, machine)),
+                onclick: move |_| cockpit.leave_failed_update(machine),
                 "Back"
             }
             if check_again {
@@ -985,7 +1059,7 @@ fn FailedCard(machine: MachineId, name: String, local: bool, failed: FailedUpdat
                     "Check again"
                 }
             }
-            if failed.offers_update_now() {
+            if offers_update_now {
                 button {
                     class: "button",
                     onclick: move |_| cockpit.update_daemon_now(machine),

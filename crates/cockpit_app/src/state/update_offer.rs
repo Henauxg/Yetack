@@ -10,7 +10,7 @@ use cockpit_protocol::{AgentId, AgentStatus, BuildCommit, PROTOCOL_VERSION, Rele
 
 use super::accounts;
 use super::app_state::{AgentEntry, AppState, MachineState};
-use super::update_plan::UpdatePlan;
+use super::update_view::Phase;
 use crate::machine::MachineId;
 use crate::version_order;
 
@@ -170,9 +170,6 @@ pub fn build_gap(daemon: &ProgramBuild, app: &ProgramBuild) -> Option<VersionGap
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateOffer {
     pub kind: GapKind,
-    /// How an update would run. `None` when the app cannot update the daemon: it is newer, or the
-    /// app does not know its own commit for a server's build.
-    pub plan: Option<UpdatePlan>,
     /// The daemon's build, as `VersionGap::daemon` has it.
     pub daemon: Option<ProgramBuild>,
     /// The protocol the daemon speaks.
@@ -188,14 +185,8 @@ pub struct UpdateOffer {
 pub fn offer(state: &AppState, machine: MachineId) -> Option<UpdateOffer> {
     let known = state.machines.get(machine)?;
     let gap = known.version_gap.as_ref()?;
-    let plan = if gap.kind.is_newer() {
-        None
-    } else {
-        known.update_plan.clone()
-    };
     Some(UpdateOffer {
         kind: gap.kind,
-        plan,
         daemon: gap.daemon.clone(),
         daemon_protocol: gap.protocol,
         app: state.app_build.clone(),
@@ -203,29 +194,44 @@ pub fn offer(state: &AppState, machine: MachineId) -> Option<UpdateOffer> {
     })
 }
 
-/// The agents of `machine` that a restart would hurt, in the sidebar's order: the running ones
-/// ([`running_agents`]), and the resting ones that may hold a scheduled job, which it would lose
-/// (`MachineState::job_holders`).
-pub fn busy_agents(state: &AppState, machine: MachineId) -> Vec<AgentId> {
-    let holders = job_holders(state, machine);
-    agents_where(state, machine, |entry| {
-        runs_something(entry) || (rests(entry) && holders.contains(&entry.id()))
-    })
+/// Whether an update may start for a daemon with this gap, while the last one stands at `phase`.
+pub fn wanted(gap: Option<GapKind>, phase: Option<&Phase>) -> bool {
+    match phase {
+        Some(Phase::Waiting | Phase::UnderWay(_)) => false,
+        // The failure may have left no daemon to compare with.
+        Some(Phase::Failed(_)) => !gap.is_some_and(GapKind::is_newer),
+        None => matches!(gap, Some(GapKind::OlderProtocol | GapKind::OtherBuild)),
+    }
 }
 
-/// The resting agents of `machine` that may hold a scheduled job, in the sidebar's order.
-pub fn job_holding_agents(state: &AppState, machine: MachineId) -> Vec<AgentId> {
-    let holders = job_holders(state, machine);
-    agents_where(state, machine, |entry| {
-        rests(entry) && holders.contains(&entry.id())
-    })
-}
-
-fn job_holders(state: &AppState, machine: MachineId) -> &[AgentId] {
+/// Whether a wait for idle agents may end: none of the machine's agents runs something. The app
+/// sees them only while it is connected.
+pub fn idle(state: &AppState, machine: MachineId) -> bool {
     state
         .machines
         .get(machine)
-        .map_or(&[], |known| known.job_holders.as_slice())
+        .is_some_and(MachineState::is_connected)
+        && running_agents(state, machine).is_empty()
+}
+
+/// Whether a wait for idle agents, or a failure, stays after an attempt to connect that failed. A
+/// daemon that is now newer ends both: an update would move it backwards.
+pub fn outlives_failed_attempt(gap: Option<&VersionGap>) -> bool {
+    !gap.is_some_and(|gap| gap.kind.is_newer())
+}
+
+/// Whether a wait for idle agents goes on once the app connected to a daemon with this gap.
+pub fn wait_outlives_connection(gap: &VersionGap) -> bool {
+    gap.kind == GapKind::OtherBuild
+}
+
+/// The build of `known`'s daemon that an update replaces, when the app knows it.
+pub fn replaced_build(known: &MachineState) -> Option<ProgramBuild> {
+    known
+        .version_gap
+        .as_ref()
+        .and_then(|gap| gap.daemon.clone())
+        .or_else(|| ProgramBuild::daemon_of(known))
 }
 
 /// The agents of `machine` that a restart would interrupt, in the sidebar's order: those that
@@ -279,7 +285,8 @@ mod tests {
     use crate::daemon_label::DaemonLabel;
     use crate::state::ConnectionState;
     use crate::state::fixtures::{MACHINE, state_with, summary, the_machine_mut};
-    use crate::state::update_plan::{CarriedDaemons, ServerPlan, ServicePlan};
+    use crate::state::update_plan::{CarriedDaemons, ServerPlan};
+    use crate::state::update_view::LineProgress;
 
     fn refused(reason: &str) -> SessionError {
         SessionError::Connect(ConnectError::Refused {
@@ -417,64 +424,71 @@ mod tests {
         );
     }
 
-    fn server_plan() -> UpdatePlan {
-        UpdatePlan::Server(ServerPlan {
+    fn server_plan() -> ServerPlan {
+        ServerPlan {
             host: "build-box".to_owned(),
             remote_command: "/opt/yetack".to_owned(),
             source_dir: None,
             commit: BuildCommit::new(APP_COMMIT.to_owned()),
             carried: CarriedDaemons::default(),
             daemon: None,
-        })
+        }
     }
 
-    fn service_plan() -> UpdatePlan {
-        UpdatePlan::Service(ServicePlan {
-            state_dir: PathBuf::from("/home/someone/.local/state/yetack"),
-            log_folder: PathBuf::from("/home/someone/.local/state/yetack-desktop"),
-        })
-    }
-
-    /// This computer, connected to its service, which runs `daemon`.
-    fn local_running(daemon: &ProgramBuild) -> AppState {
+    /// A machine the app is connected to, which runs `daemon`.
+    fn running(daemon: &ProgramBuild) -> AppState {
         let mut state = state_with(Vec::new());
         state.app_build = app();
-        let this = the_machine_mut(&mut state);
-        this.daemon = DaemonLabel::service();
-        this.connection = ConnectionState::Connected;
-        this.daemon_version = Some(daemon.version.clone());
-        this.daemon_commit.clone_from(&daemon.commit);
-        this.version_gap = build_gap(daemon, &app());
-        this.update_plan = Some(service_plan());
+        let known = the_machine_mut(&mut state);
+        known.connection = ConnectionState::Connected;
+        known.daemon_version = Some(daemon.version.clone());
+        known.daemon_commit.clone_from(&daemon.commit);
+        known.version_gap = build_gap(daemon, &app());
+        known.update_plan = Some(server_plan());
         state
     }
 
     #[test]
-    fn a_connected_machine_of_another_build_is_offered_its_plan_with_both_builds() {
+    fn a_connected_machine_of_another_build_is_offered_an_update_with_both_builds() {
         let daemon = build("0.4.2", Some(OTHER_COMMIT));
-        let state = local_running(&daemon);
+        let state = running(&daemon);
 
         let offered = offer(&state, MACHINE).unwrap();
 
         assert_eq!(offered.kind, GapKind::OtherBuild);
-        assert_eq!(offered.plan, Some(service_plan()));
+        assert!(wanted(Some(offered.kind), None));
         assert_eq!(offered.daemon, Some(daemon));
         assert_eq!(offered.app, app());
     }
 
     #[test]
-    fn a_newer_daemon_is_offered_no_plan() {
-        let state = local_running(&build("0.5.0", None));
+    fn a_newer_daemon_is_offered_no_update() {
+        let state = running(&build("0.5.0", None));
 
         let offered = offer(&state, MACHINE).unwrap();
 
         assert_eq!(offered.kind, GapKind::NewerRelease);
-        assert_eq!(offered.plan, None);
+        assert!(!wanted(Some(offered.kind), None));
+    }
+
+    #[test]
+    fn an_update_is_wanted_for_an_older_daemon_once_the_last_one_is_over() {
+        let progress = LineProgress::new("Building".to_owned(), &[1, 2], &1, 0);
+        let older = Some(GapKind::OlderProtocol);
+        let failed = Phase::Failed("Was not updated.");
+
+        assert!(wanted(older, None));
+        assert!(!wanted(older, Some(&Phase::Waiting)));
+        assert!(!wanted(older, Some(&Phase::UnderWay(progress))));
+        assert!(wanted(older, Some(&failed)));
+        assert!(wanted(None, Some(&failed)), "the failure may have left no daemon");
+        assert!(!wanted(Some(GapKind::NewerProtocol), Some(&failed)));
+        assert!(!wanted(None, None));
     }
 
     #[test]
     fn a_daemon_of_this_apps_build_is_offered_nothing() {
-        let state = local_running(&app());
+        let state = running(&app());
 
         assert_eq!(offer(&state, MACHINE), None);
     }
@@ -496,12 +510,11 @@ mod tests {
         let offered = offer(&state, server).unwrap();
 
         assert_eq!(offered.kind, GapKind::OlderProtocol);
-        assert_eq!(offered.plan, Some(server_plan()));
         assert_eq!(offered.daemon, None);
     }
 
     #[test]
-    fn busy_agents_are_the_working_and_waiting_ones_of_the_machine() {
+    fn running_agents_are_the_working_and_waiting_ones_of_the_machine() {
         let server = MachineId::new(1);
         let mut sign_in_only = summary(4, AgentStatus::NeedsYou);
         sign_in_only.sign_in_wait = SignInWait::Waiting;
@@ -516,57 +529,42 @@ mod tests {
             summary(6, AgentStatus::Exited),
         ]);
 
-        let mut busy = busy_agents(&state, MACHINE);
+        let mut busy = running_agents(&state, MACHINE);
         busy.sort();
 
         assert_eq!(busy, [AgentId::new(1), AgentId::new(2)]);
         assert_eq!(
-            busy_agents(&state, server),
+            running_agents(&state, server),
             [server.app_agent(AgentId::new(5))]
         );
     }
 
     #[test]
-    fn an_idle_agent_whose_background_tasks_run_is_busy() {
+    fn an_idle_agent_whose_background_tasks_run_runs_something() {
         let mut watching = summary(1, AgentStatus::Idle);
         watching.background_running = 2;
         let mut ended = summary(2, AgentStatus::Exited);
         ended.background_running = 1;
         let state = state_with(vec![watching, ended, summary(3, AgentStatus::Idle)]);
 
-        assert_eq!(busy_agents(&state, MACHINE), [AgentId::new(1)]);
+        assert_eq!(running_agents(&state, MACHINE), [AgentId::new(1)]);
     }
 
     #[test]
-    fn a_resting_agent_that_may_hold_a_scheduled_job_is_busy_without_running_anything() {
+    fn an_agent_rests_when_it_runs_no_turn_and_waits_at_most_for_a_sign_in() {
         let mut sign_in_only = summary(4, AgentStatus::NeedsYou);
         sign_in_only.sign_in_wait = SignInWait::Waiting;
-        let mut state = state_with(vec![
+        let state = state_with(vec![
             summary(1, AgentStatus::Idle),
             summary(2, AgentStatus::Exited),
             summary(3, AgentStatus::Working),
             sign_in_only,
             summary(5, AgentStatus::Idle),
         ]);
-        the_machine_mut(&mut state).job_holders = [1, 2, 3, 4].map(AgentId::new).to_vec();
 
-        let mut busy = busy_agents(&state, MACHINE);
-        busy.sort();
         let mut resting = resting_agents(&state, MACHINE);
         resting.sort();
 
-        assert_eq!(
-            busy,
-            [1, 3, 4].map(AgentId::new),
-            "an ended agent holds no job"
-        );
-        let mut holding = job_holding_agents(&state, MACHINE);
-        holding.sort();
-        assert_eq!(
-            holding,
-            [1, 4].map(AgentId::new),
-            "the working one is busy anyway"
-        );
         assert_eq!(running_agents(&state, MACHINE), [AgentId::new(3)]);
         assert_eq!(resting, [1, 4, 5].map(AgentId::new));
     }

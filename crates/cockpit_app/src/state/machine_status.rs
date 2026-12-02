@@ -4,11 +4,11 @@
 
 use super::app_state::{AppState, ConnectionState, MachineState};
 use super::daemon_start::{self, DaemonStart};
-use super::daemon_update::{self, DaemonUpdate, LineProgress, UpdateLink};
+use super::daemon_update;
 use super::machine_sources::ListedState;
 use super::machines::MachineName;
 use super::server_setup::{InstallStep, SetupStage};
-use super::update_offer::GapKind;
+use super::update_view::{LineProgress, UpdateLine, UpdateLink};
 use crate::machine::MachineId;
 use crate::prefs::GroupBy;
 
@@ -119,15 +119,15 @@ pub fn status(known: &MachineState) -> MachineStatus {
     if let Some(status) = source_status(known) {
         return status;
     }
-    with_update(known, connection_status(known))
+    with_update(connection_status(known), daemon_update::update_line(known))
 }
 
-/// What the app says of `known`, which answers as `answers` says: an update to show comes first.
+/// What the app says of a machine which answers as `answers` says: an update to show comes first.
 pub fn with_update<A: From<StatusAction>>(
-    known: &MachineState,
     answers: MachineStatus<A>,
+    update: Option<UpdateLine>,
 ) -> MachineStatus<A> {
-    let Some(update) = daemon_update::update_line(known) else {
+    let Some(update) = update else {
         return answers;
     };
     let mut actions = vec![A::from(StatusAction::Update(update.link))];
@@ -142,7 +142,7 @@ pub fn with_update<A: From<StatusAction>>(
         } else {
             Tone::Notice
         },
-        chip: update_chip(known).unwrap_or(answers.chip),
+        chip: update.chip,
         line: Some(StatusLine {
             text: update.text,
             progress: update.progress,
@@ -243,7 +243,8 @@ fn source_status(known: &MachineState) -> Option<MachineStatus> {
     })
 }
 
-fn connection_status(known: &MachineState) -> MachineStatus {
+/// What the app says of how `known` answers.
+pub fn connection_status(known: &MachineState) -> MachineStatus {
     let status = |tone, chip, line| MachineStatus { tone, chip, line };
     let line = |text, error, actions| {
         Some(StatusLine {
@@ -300,26 +301,6 @@ fn connection_status(known: &MachineState) -> MachineStatus {
     }
 }
 
-/// The chip of a machine whose daemon does not run the app's build, or whose update reads the
-/// scheduled jobs first, waits, runs or failed.
-fn update_chip(known: &MachineState) -> Option<&'static str> {
-    if known.checking_jobs {
-        return Some("Checking");
-    }
-    match (&known.update, &known.version_gap) {
-        (Some(DaemonUpdate::Running(_) | DaemonUpdate::Reconnecting(_)), _) => Some("Updating"),
-        (Some(DaemonUpdate::Waiting), _) => Some("Waiting"),
-        (Some(DaemonUpdate::Failed(_)), _) => Some("Update failed"),
-        (None, Some(gap)) => Some(match gap.kind {
-            GapKind::OlderProtocol => "Older version",
-            GapKind::OtherBuild if gap.is_other_commit() => "Other build",
-            GapKind::OtherBuild => "Update available",
-            GapKind::NewerRelease | GapKind::NewerProtocol => "Newer version",
-        }),
-        (None, None) => None,
-    }
-}
-
 /// A line of the strip at the top of a sidebar without machine panels: a machine and what its
 /// panel would say.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -361,11 +342,13 @@ mod tests {
     use cockpit_protocol::{BuildCommit, PROTOCOL_VERSION};
 
     use super::*;
+    use crate::state::daemon_update::DaemonUpdate;
+    use crate::state::update_offer::GapKind;
     use crate::daemon_label::DaemonLabel;
     use crate::state::daemon_probe::DaemonProbe;
     use crate::state::fixtures::{MACHINE, state_on, the_machine, the_machine_mut};
     use crate::state::update_offer::{ProgramBuild, VersionGap};
-    use crate::state::update_plan::{CarriedDaemons, ServerPlan, UpdatePlan};
+    use crate::state::update_plan::{CarriedDaemons, ServerPlan};
 
     fn down(error: &str) -> ConnectionState {
         ConnectionState::Disconnected {
@@ -383,15 +366,15 @@ mod tests {
         }
     }
 
-    fn lab_plan() -> UpdatePlan {
-        UpdatePlan::Server(ServerPlan {
+    fn lab_plan() -> ServerPlan {
+        ServerPlan {
             host: "dev@lab".to_owned(),
             remote_command: "/opt/yetack".to_owned(),
             source_dir: None,
             commit: BuildCommit::new("3f9c2e1a7b4d5c6e".to_owned()),
             carried: CarriedDaemons::default(),
             daemon: None,
-        })
+        }
     }
 
     /// Local in the app, connected, and the servers devbox (connected), gpu-box (not connected)
@@ -483,17 +466,10 @@ mod tests {
     }
 
     #[test]
-    fn checking_jobs_and_reconnecting_are_work_under_way_on_a_refused_server() {
+    fn reconnecting_is_work_under_way_on_a_refused_server() {
         let mut state = four_machines();
         let lab = MachineId::new(3);
         let tone = |state: &AppState| status(state.machines.get(lab).unwrap()).tone;
-        if let Some(known) = state.machines.get_mut(lab) {
-            known.checking_jobs = true;
-        }
-        let checking = tone(&state);
-        if let Some(known) = state.machines.get_mut(lab) {
-            known.checking_jobs = false;
-        }
 
         daemon_update::start(&mut state, lab);
         if let Some(known) = state.machines.get_mut(lab)
@@ -503,7 +479,7 @@ mod tests {
         }
         let reconnecting = tone(&state);
 
-        assert_eq!((checking, reconnecting), (Tone::Busy, Tone::Busy));
+        assert_eq!(reconnecting, Tone::Busy);
     }
 
     #[test]

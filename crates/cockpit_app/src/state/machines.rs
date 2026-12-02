@@ -18,7 +18,6 @@ use super::ui_state::{Dialog, MachineEdit, MachineMenu, MachinesView};
 use super::update_offer::ProgramBuild;
 use super::{
     claude_command, daemon_start, file_tree, machine_terminals, saved_files, terminals,
-    update_offer,
 };
 use crate::config::{MachineConfig, MachineSourceConfig};
 use crate::daemon_label::{DaemonLabel, DaemonPlace};
@@ -144,14 +143,17 @@ pub struct UpdateLine {
 }
 
 impl RowVersion {
-    fn of(state: &AppState, machine: MachineId, known: &MachineState) -> Option<Self> {
-        let update = update_offer::offer(state, machine).filter(|offer| offer.plan.is_some());
-        match update {
-            Some(offer) => Some(Self::Update {
-                from: offer.daemon,
-                to: offer.app,
-            }),
-            None => ProgramBuild::daemon_of(known).map(Self::Runs),
+    /// The version of `known` as its row shows it. `offers_update` says whether the app has a way
+    /// to update its daemon to `app`, its own build.
+    pub fn new(known: &MachineState, app: &ProgramBuild, offers_update: bool) -> Option<Self> {
+        match &known.version_gap {
+            Some(gap) if offers_update && !gap.kind.is_newer() => {
+                Some(Self::Update {
+                    from: gap.daemon.clone(),
+                    to: app.clone(),
+                })
+            }
+            Some(_) | None => ProgramBuild::daemon_of(known).map(Self::Runs),
         }
     }
 
@@ -228,7 +230,7 @@ pub fn rows<A: From<StatusAction> + Copy + PartialEq>(
                 tone,
                 chip,
                 error,
-                version: RowVersion::of(state, machine, known),
+                version: RowVersion::new(known, &state.app_build, known.update_plan.is_some()),
                 action,
                 source: known.source.as_ref().map(|from| from.source.clone()),
                 // A source's list decides its machines: no menu edits or removes them.
@@ -641,7 +643,7 @@ mod tests {
     use crate::state::daemon_update::UpdateLink;
     use crate::state::fixtures::{state_on, state_with, summary, the_machine_mut};
     use crate::state::update_offer::{GapKind, ProgramBuild, VersionGap};
-    use crate::state::update_plan::{CarriedDaemons, ServerPlan, UpdatePlan};
+    use crate::state::update_plan::{CarriedDaemons, ServerPlan};
     use crate::state::{AgentEntry, MachineState, machine_status};
     use cockpit_protocol::{AgentStatus, BuildCommit, PROTOCOL_VERSION, ReleaseVersion};
 
@@ -1103,7 +1105,7 @@ mod tests {
                 daemon: None,
                 protocol: PROTOCOL_VERSION - 1,
             });
-            known.update_plan = Some(UpdatePlan::Server(devbox_plan()));
+            known.update_plan = Some(devbox_plan());
             known.daemon_probe = DaemonProbe::owned_at("/opt/yetack");
         }
     }
@@ -1142,13 +1144,13 @@ mod tests {
         server(&mut state, 1, "devbox");
         let devbox = MachineId::new(1);
         refuses_as_older(&mut state, devbox);
-        let source_dir = |plan: Option<UpdatePlan>| match plan {
-            Some(UpdatePlan::Server(plan)) => plan.source_dir,
+        let source_dir = |plan: Option<ServerPlan>| match plan {
+            Some(plan) => plan.source_dir,
             other => panic!("expected a server's plan, got {other:?}"),
         };
         assert_eq!(
             daemon_update::start(&mut state, devbox).map(|run| run.plan),
-            Some(UpdatePlan::Server(devbox_plan()))
+            Some(devbox_plan())
         );
         daemon_update::finished(&mut state, devbox, Some(1));
         let config = MachineConfig {
