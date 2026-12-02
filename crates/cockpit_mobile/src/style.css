@@ -708,8 +708,6 @@ b { color: var(--text); font-weight: 600; }
 .command-box .c {
   flex: 1 1 auto;
   min-width: 0;
-  max-height: 120px;
-  overflow: hidden;
   padding: 8px 0;
   font-size: 12.5px;
   overflow-wrap: anywhere;
