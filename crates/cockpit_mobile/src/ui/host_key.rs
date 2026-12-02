@@ -45,17 +45,6 @@ impl KeyKind {
     }
 }
 
-/// "today 13:38", "yesterday 17:05", "8 Nov 09:12", from what the chat writes under a message.
-fn confirmed_when(time: &str) -> String {
-    if time.starts_with(|first: char| first.is_ascii_digit()) && !time.contains(' ') {
-        format!("today {time}")
-    } else if let Some(rest) = time.strip_prefix("Yesterday") {
-        format!("yesterday{rest}")
-    } else {
-        time.to_owned()
-    }
-}
-
 /// The question may open by itself under the finger that added the server: a tap this soon after
 /// confirms nothing.
 const READING_TIME: Duration = Duration::from_millis(700);
@@ -150,7 +139,7 @@ pub fn HostKeyChanged(machine: MachineId, host_key: PublicKey) -> Element {
                     div { class: "fl",
                         span { class: "l",
                             match format::message_time(confirmed.at, today()) {
-                                Some(time) => rsx! { "You confirmed it: {confirmed_when(&time)}" },
+                                Some(time) => rsx! { "You confirmed this key · {time}" },
                                 None => rsx! { "You confirmed" },
                             }
                         }
@@ -178,13 +167,6 @@ mod tests {
     const ED25519: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID0o7o/Tsk9iPIMFMw13k/npUcF3TBbplGrfVSYSgQyW";
     const P256: &str = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBDJnZmVyl0Nif3ibjs7CAzxpC3VsaH/Ts+8KvBhmSQ8FHsQ3LXIs4HgQZQduxsKm+eywU+kGZSk6popONX61fiw=";
-
-    #[test]
-    fn a_confirmation_says_when() {
-        assert_eq!(confirmed_when("13:38"), "today 13:38");
-        assert_eq!(confirmed_when("Yesterday 17:05"), "yesterday 17:05");
-        assert_eq!(confirmed_when("8 Nov 09:12"), "8 Nov 09:12");
-    }
 
     #[test]
     fn a_host_keys_kind_names_the_file_to_check() {

@@ -10,6 +10,7 @@ use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::{AppState, actions, grouping};
 use cockpit_protocol::AgentId;
+use strum::VariantArray;
 
 use crate::add_server::{AddServerForm, FormError};
 use crate::key::PhoneKey;
@@ -39,7 +40,7 @@ pub enum Picker {
 }
 
 /// How the agents list groups its rows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray)]
 pub enum Grouping {
     ProjectThenMachine,
     Project,
@@ -422,8 +423,6 @@ mod tests {
 
     #[test]
     fn each_grouping_reads_back() {
-        use strum::VariantArray;
-
         let mut state = AppState::new();
         for &grouping in Grouping::VARIANTS {
             grouping.apply(&mut state);

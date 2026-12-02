@@ -20,6 +20,8 @@ use cockpit_protocol::{
     Timestamp,
 };
 
+use strum::{EnumString, IntoStaticStr, VariantArray};
+
 use crate::add_server::FormError;
 use crate::key::{KeyPlace, PhoneKey};
 use crate::needs_user::NeedsUser;
@@ -35,17 +37,7 @@ const HOUR: u64 = 60 * 60;
 const DAY: u64 = 24 * HOUR;
 
 /// What the demo opens on: `--demo machines`.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Default,
-    strum::EnumString,
-    strum::IntoStaticStr,
-    strum::VariantArray,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, EnumString, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
 pub enum Scene {
     #[default]
@@ -486,8 +478,6 @@ impl SshSigner for DemoSigner {
 
 #[cfg(test)]
 mod tests {
-    use strum::VariantArray;
-
     use super::*;
 
     #[test]

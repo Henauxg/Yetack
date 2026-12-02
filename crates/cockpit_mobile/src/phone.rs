@@ -1,7 +1,7 @@
 //! What the screens hold: the state, and the task that keeps the servers' connections.
 
 use std::collections::BTreeMap;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::machine_load::LoadView;
@@ -384,7 +384,7 @@ impl Listener for ServerListener {
 pub struct Clock(pub Signal<SystemTime>);
 
 pub fn use_clock() -> Clock {
-    const TICK: std::time::Duration = std::time::Duration::from_secs(1);
+    const TICK: Duration = Duration::from_secs(1);
 
     let mut now = use_signal(SystemTime::now);
     use_future(move || async move {
