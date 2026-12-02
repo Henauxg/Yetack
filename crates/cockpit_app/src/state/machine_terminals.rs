@@ -28,6 +28,8 @@ pub struct MachineTerminals {
     pub list: Vec<MachineTerminalInfo>,
     /// The shells a terminal can run, the default one among them.
     pub shells: Vec<ShellChoice>,
+    /// The daemon answered with `shells`: empty, they say it found none.
+    pub shells_listed: bool,
     /// The folder a terminal opened without one starts in.
     pub home: Option<PathBuf>,
 }
@@ -211,7 +213,7 @@ pub fn opened(
     place(state);
 }
 
-/// `machine.terminals` answered. A failure comes with empty lists, and the app does not ask again.
+/// `machine.terminals` answered.
 pub fn listed(
     state: &mut AppState,
     machine: MachineId,
@@ -226,9 +228,18 @@ pub fn listed(
         listing: Listing::Listed,
         list,
         shells,
+        shells_listed: true,
         home,
     };
     place(state);
+}
+
+/// `machine.terminals` failed. The app does not ask again before the next connection.
+pub fn listing_failed(state: &mut AppState, machine: MachineId) {
+    listed(state, machine, Vec::new(), Vec::new(), None);
+    if let Some(known) = state.machines.get_mut(machine) {
+        known.terminals.shells_listed = false;
+    }
 }
 
 /// A connection to `machine`'s daemon came: its terminals are listed again, since it may be a new
@@ -410,7 +421,8 @@ mod tests {
     use crate::state::docks::{self, TabKey};
     use crate::state::fixtures::{MACHINE, the_machine, the_machine_mut};
     use crate::state::terminal_tab_menu::{self, TerminalTabItem};
-    use crate::state::{AgentEntry, Drafts, MachineState, machines, state_with, summary};
+    use crate::state::terminals::ShellsNote;
+    use crate::state::{AgentEntry, Drafts, MachineState, MenuSide, machines, state_with, summary};
 
     /// The server the agent runs on.
     fn server() -> MachineId {
@@ -878,5 +890,68 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    /// The agent's own shells come with its terminals, which the app lists only while they show.
+    /// Opened from a dock of files, the menu takes the shells its machine listed.
+    #[test]
+    fn the_shell_menu_shows_the_agents_machine_shells_before_its_terminals_are_listed() {
+        let mut state = two_machines();
+        let shells = vec![
+            ShellChoice {
+                program: PathBuf::from("/bin/bash"),
+                name: "bash".to_owned(),
+                default: true,
+            },
+            ShellChoice {
+                program: PathBuf::from("/bin/zsh"),
+                name: "zsh".to_owned(),
+                default: false,
+            },
+        ];
+        super::listed(&mut state, server(), Vec::new(), shells.clone(), None);
+        state.ui.selected = Some(agent());
+
+        terminals::toggle_shell_menu(&mut state, agent(), Dock::Side, 40, 60, MenuSide::Below);
+        let menu = terminals::shell_menu(&state).expect("two machines make a menu");
+
+        let own = menu.machines.iter().find(|machine| machine.own);
+        assert_eq!(own.map(|machine| &machine.shells), Some(&shells));
+    }
+
+    /// A machine that answered with no shell says so, rather than that it still looks for them.
+    /// A failed listing found nothing: the next connection asks again.
+    #[test]
+    fn a_machine_that_listed_no_shell_is_told_from_one_not_listed_yet() {
+        let mut state = two_machines();
+        state.ui.selected = Some(agent());
+        state.machines.get_mut(server()).unwrap().terminals = MachineTerminals::default();
+        let notes = |state: &mut AppState| {
+            terminals::toggle_shell_menu(state, agent(), Dock::Side, 40, 60, MenuSide::Below);
+            let menu = terminals::shell_menu(state).expect("two machines make a menu");
+            state.ui.popover = None;
+            menu.machines
+                .iter()
+                .map(|machine| (machine.own, machine.note))
+                .collect::<Vec<_>>()
+        };
+
+        let asking = notes(&mut state);
+        terminals::listed(&mut state, agent(), Some(Vec::new()), Vec::new());
+        listing_failed(&mut state, MACHINE);
+        let answered = notes(&mut state);
+
+        assert!(
+            asking.contains(&(true, Some(ShellsNote::Finding))),
+            "{asking:?}"
+        );
+        assert!(
+            answered.contains(&(true, Some(ShellsNote::NoneFound))),
+            "{answered:?}"
+        );
+        assert!(
+            answered.contains(&(false, Some(ShellsNote::Finding))),
+            "{answered:?}"
+        );
     }
 }

@@ -52,6 +52,8 @@ pub struct AgentTerminals {
     /// The shells a terminal can run, the default one among them. Empty from a daemon that
     /// predates them.
     pub shells: Vec<ShellChoice>,
+    /// The daemon answered with `shells`: empty, they say it found none.
+    pub shells_listed: bool,
     /// The terminals this window opened whose kept output has not come yet.
     pub fresh: BTreeSet<TerminalId>,
 }
@@ -457,15 +459,24 @@ pub fn move_terminal(
         .set_agent(&machine, MachineId::daemon_agent(agent), to);
 }
 
-/// While terminals show, the selected agent's are listed, and an agent with none gets one, in the
-/// dock it opens terminals in, else in the other dock that shows.
+/// While terminals or files show, the selected agent's terminals are listed, with the shells a
+/// dock's shell menu offers. While terminals show, an agent with none gets one, in the dock it
+/// opens terminals in, else in the other dock that shows.
 pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
-    if !pane_open(state) {
-        return Vec::new();
-    }
     let Some(agent) = state.ui.selected else {
         return Vec::new();
     };
+    // The listing goes once the machine answers: `connected` asks for it again.
+    if !state.reaches_agent(agent) {
+        return Vec::new();
+    }
+    let pane = pane_open(state);
+    let files = MAIN_DOCKS
+        .iter()
+        .any(|dock| state.ui.file_view_in(agent, *dock).is_some());
+    if !pane && !files {
+        return Vec::new();
+    }
     let default = docks::default_dock(state, agent);
     let dock = if docks::terminals_shown(state, agent, default) {
         default
@@ -485,7 +496,10 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
             )]
         }
         Listing::Listed
-            if terminals.tabs.is_empty() && !terminals.opening && !terminals.open_failed =>
+            if pane
+                && terminals.tabs.is_empty()
+                && !terminals.opening
+                && !terminals.open_failed =>
         {
             open(state, agent, None, dock)
         }
@@ -608,9 +622,21 @@ pub struct MenuMachine {
     /// Whether its daemon answers. The menu greys a machine whose daemon does not.
     pub answers: bool,
     pub shells: Vec<ShellChoice>,
+    /// What the row says in place of shells, when it has none to show.
+    pub note: Option<ShellsNote>,
     pub start: MenuFolder,
     /// Its terminals that no dock of this app shows, as those opened from another computer.
     pub unplaced: Vec<UnplacedTerminal>,
+}
+
+/// What a machine's row of the shell menu says when it shows no shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellsNote {
+    NotConnected,
+    /// Its shells are asked for, or the request failed: the next connection asks again.
+    Finding,
+    /// Its daemon found no shell.
+    NoneFound,
 }
 
 /// Where a terminal of a machine in the shell menu starts.
@@ -745,9 +771,17 @@ fn menu_machine(state: &AppState, agent: AgentId, machine: MachineId) -> Option<
     let known = state.machines.get(machine)?;
     let own = machine == MachineId::of(agent);
     let entry = state.agents.get(&agent)?;
+    let shells_listed = known.terminals.shells_listed || (own && entry.terminals.shells_listed);
     let (shells, start) = if own {
+        // The agent's list comes with its terminals, listed while its terminals or files show.
+        // The machine's list holds the same shells, from the same daemon.
+        let shells = if entry.terminals.shells.is_empty() {
+            &known.terminals.shells
+        } else {
+            &entry.terminals.shells
+        };
         (
-            entry.terminals.shells.clone(),
+            shells.clone(),
             MenuFolder::Agent(entry.summary.folder.clone()),
         )
     } else {
@@ -769,6 +803,15 @@ fn menu_machine(state: &AppState, agent: AgentId, machine: MachineId) -> Option<
         name: MachineName::of(state, machine),
         own,
         answers: known.is_connected(),
+        note: if !known.is_connected() {
+            Some(ShellsNote::NotConnected)
+        } else if !shells.is_empty() {
+            None
+        } else if shells_listed {
+            Some(ShellsNote::NoneFound)
+        } else {
+            Some(ShellsNote::Finding)
+        },
         shells,
         start,
         unplaced,
@@ -839,6 +882,7 @@ pub fn listed(
     };
     terminals.listing = Listing::Listed;
     terminals.shells = shells;
+    terminals.shells_listed = listed.is_some();
     let Some(listed) = listed else {
         terminals.opening = true;
         return;
@@ -1161,6 +1205,14 @@ mod tests {
         AgentId::new(1)
     }
 
+    /// The agent, on this computer, whose daemon answers.
+    fn reachable() -> AppState {
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        crate::state::fixtures::the_machine_mut(&mut state).connection =
+            crate::state::app_state::ConnectionState::Connected;
+        state
+    }
+
     fn tab(terminal: u32) -> TerminalInfo {
         TerminalInfo {
             terminal: TerminalId::new(terminal),
@@ -1182,7 +1234,7 @@ mod tests {
 
     #[test]
     fn opening_the_pane_lists_the_terminals_then_opens_one_for_an_agent_with_none() {
-        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let mut state = reachable();
         state.ui.selected = Some(agent());
         assert!(needed_requests(&mut state).is_empty(), "the pane is closed");
 
@@ -1213,6 +1265,58 @@ mod tests {
             state.agents[&agent()].terminals.shown,
             Some(TerminalId::new(7))
         );
+    }
+
+    /// A dock of files offers new terminals with its shell menu, whose shells come with the
+    /// agent's terminals. They are listed, and no terminal opens.
+    #[test]
+    fn a_dock_of_files_lists_the_terminals_and_opens_none() {
+        let mut state = reachable();
+        state.ui.selected = Some(agent());
+        actions::open_file(&mut state, agent(), PathBuf::from("a.rs"), None);
+        let bash = ShellChoice {
+            program: PathBuf::from("/bin/bash"),
+            name: "bash".to_owned(),
+            default: true,
+        };
+        let zsh = ShellChoice {
+            program: PathBuf::from("/bin/zsh"),
+            name: "zsh".to_owned(),
+            default: false,
+        };
+
+        let list = needed_requests(&mut state);
+        listed(&mut state, agent(), Some(Vec::new()), vec![bash, zsh]);
+        let after = needed_requests(&mut state);
+
+        assert!(matches!(
+            list.as_slice(),
+            [Outgoing {
+                request: Request::AgentTerminals(_),
+                ..
+            }]
+        ));
+        assert!(after.is_empty(), "{after:?}");
+        assert!(offers_menu(&state, agent()));
+        assert!(!pane_open(&state));
+    }
+
+    /// A request to a machine that does not answer fails at once, and its failure would leave
+    /// the dock's "+" waiting until the next connection.
+    #[test]
+    fn the_terminals_of_an_agent_whose_machine_is_away_wait_for_it() {
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        state.ui.selected = Some(agent());
+        actions::open_file(&mut state, agent(), PathBuf::from("a.rs"), None);
+        crate::state::fixtures::the_machine_mut(&mut state).connection =
+            crate::state::app_state::ConnectionState::Disconnected {
+                error: "gone".to_owned(),
+                retry_at: Instant::now(),
+            };
+
+        let sent = needed_requests(&mut state);
+
+        assert!(sent.is_empty(), "{sent:?}");
     }
 
     #[test]
@@ -1403,7 +1507,7 @@ mod tests {
     #[test]
     fn the_answer_to_the_listing_gives_the_pane_its_shells() {
         let shells = vec![shell("/usr/bin/bash", true), shell("/usr/bin/zsh", false)];
-        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let mut state = reachable();
         state.ui.selected = Some(agent());
         toggle_pane(&mut state);
         let list = needed_requests(&mut state);

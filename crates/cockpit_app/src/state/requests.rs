@@ -797,7 +797,7 @@ pub fn apply_response(
                 home,
             }) => machine_terminals::listed(state, machine, listed, shells, home),
             other => {
-                machine_terminals::listed(state, machine, Vec::new(), Vec::new(), None);
+                machine_terminals::listing_failed(state, machine);
                 report(state, method, other);
             }
         },

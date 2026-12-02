@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::bridge;
 use crate::connection::Cockpit;
 use crate::terminal_feed::FeedReceiver;
-use crate::ui::file_view::{DockTabRow, FileShown, close_by_key, focus_files};
+use crate::ui::file_view::{self, DockTabRow, FileShown, close_by_key, focus_files};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::popout::AwayChip;
 use crate::ui::shell_menu::ShellButton;
@@ -1647,10 +1647,11 @@ pub fn TerminalPane(leaving: bool) -> Element {
     }
 }
 
-/// What the tab of `terminal` shows.
+/// What the tab of `terminal` shows, in `dock`.
 pub fn tab_view(
     state: &AppState,
     agent: AgentId,
+    dock: Dock,
     terminals: &AgentTerminals,
     terminal: TerminalId,
     shown: Option<TerminalId>,
@@ -1667,6 +1668,7 @@ pub fn tab_view(
     });
     Some(TerminalTabViewProps {
         agent,
+        dock,
         terminal,
         title,
         machine: TabMachine::of(state, agent, terminal),
@@ -1728,6 +1730,7 @@ fn TabMachineChip(machine: TabMachine) -> Element {
 #[component]
 pub fn TerminalTabView(
     agent: AgentId,
+    dock: Dock,
     terminal: TerminalId,
     title: String,
     machine: Option<TabMachine>,
@@ -1741,8 +1744,15 @@ pub fn TerminalTabView(
     let key = TabKey::Terminal(terminal);
     let page_key = key.to_page();
     let tooltip = terminal_tab_menu::tooltip(&cockpit.state.read(), agent, terminal);
+    // A terminal opened past the end of a full tab bar would show with its tab out of sight.
+    use_effect(use_reactive!(|selected, dock| {
+        if selected {
+            bridge::reveal(file_view::shown_tab_id(dock));
+        }
+    }));
     rsx! {
         div {
+            id: selected.then(|| file_view::shown_tab_id(dock)),
             class: if selected { "file-tab terminal-tab selected" } else { "file-tab terminal-tab" },
             role: "tab",
             aria_selected: selected,
@@ -2096,7 +2106,7 @@ mod tests {
         terminals::listed(&mut state, agent, Some(vec![info]), Vec::new());
         let view = |state: &AppState| {
             let terminals = &state.agents[&agent].terminals;
-            tab_view(state, agent, terminals, terminal, None).unwrap()
+            tab_view(state, agent, Dock::Bottom, terminals, terminal, None).unwrap()
         };
 
         let before = view(&state);
