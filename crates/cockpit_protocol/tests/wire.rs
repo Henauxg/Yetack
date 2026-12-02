@@ -1351,10 +1351,12 @@ fn client_messages() -> Vec<ClientMessage> {
         ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
             last_seq: None,
+            heartbeat: false,
         },
         ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
             last_seq: Some(Seq::new(41)),
+            heartbeat: true,
         },
     ];
     let mut requests = requests();
@@ -1371,6 +1373,7 @@ fn client_messages() -> Vec<ClientMessage> {
             request,
         });
     }
+    messages.push(ClientMessage::Pong);
     messages
 }
 
@@ -1454,6 +1457,7 @@ fn server_messages() -> Vec<ServerMessage> {
             bytes,
         }));
     }
+    messages.push(ServerMessage::Ping);
     messages
 }
 
@@ -1635,7 +1639,10 @@ fn each_request_writes_its_method_name() {
 
 #[test]
 fn message_and_body_tags_are_pinned() {
-    assert_eq!(tags(&client_messages(), "type"), ["hello", "request"]);
+    assert_eq!(
+        tags(&client_messages(), "type"),
+        ["hello", "request", "pong"]
+    );
     assert_eq!(
         tags(&server_messages(), "type"),
         [
@@ -1644,7 +1651,8 @@ fn message_and_body_tags_are_pinned() {
             "response",
             "event",
             "terminal",
-            "move_progress"
+            "move_progress",
+            "ping"
         ]
     );
     assert_eq!(
@@ -1941,13 +1949,40 @@ fn hello_is_one_exact_line() {
     let hello = ClientMessage::Hello {
         protocol_version: 1,
         last_seq: Some(Seq::new(41)),
+        heartbeat: true,
     };
 
     let json = serde_json::to_string(&hello).unwrap();
 
     assert_eq!(
         json,
-        r#"{"type":"hello","protocol_version":1,"last_seq":41}"#
+        r#"{"type":"hello","protocol_version":1,"last_seq":41,"heartbeat":true}"#
+    );
+}
+
+#[test]
+fn a_ping_and_its_pong_are_one_exact_line_each() {
+    let ping = serde_json::to_string(&ServerMessage::Ping).unwrap();
+    let pong = serde_json::to_string(&ClientMessage::Pong).unwrap();
+
+    assert_eq!(ping, r#"{"type":"ping"}"#);
+    assert_eq!(pong, r#"{"type":"pong"}"#);
+}
+
+/// A client that predates the heartbeat leaves the field out, so the daemon never pings it.
+#[test]
+fn a_hello_without_heartbeat_reads_as_a_client_that_does_not_answer_pings() {
+    let older = r#"{"type":"hello","protocol_version":19,"last_seq":41}"#;
+
+    let read: ClientMessage = serde_json::from_str(older).unwrap();
+
+    assert_eq!(
+        read,
+        ClientMessage::Hello {
+            protocol_version: 19,
+            last_seq: Some(Seq::new(41)),
+            heartbeat: false,
+        }
     );
 }
 
@@ -3961,6 +3996,7 @@ fn a_missing_optional_field_reads_as_none() {
         ClientMessage::Hello {
             protocol_version: 1,
             last_seq: None,
+            heartbeat: false,
         }
     );
 }
@@ -3976,6 +4012,7 @@ fn unknown_fields_are_ignored() {
         ClientMessage::Hello {
             protocol_version: 1,
             last_seq: Some(Seq::new(2)),
+            heartbeat: false,
         }
     );
 }

@@ -157,6 +157,21 @@ A reader refuses a line over 16 MiB instead of buffering without bound.
 
 The snapshot holds no transcripts: the app asks for them with `agent.history`, a page at a time.
 
+#### Heartbeat
+
+After a network loss, such as a laptop that sleeps, the app's ssh gives up and the app connects again with a new bridge. sshd on the server may never learn that the old client is gone, so the old bridge and its connection to the daemon would stay for hours.
+So the daemon drops a client that went silent:
+
+- The hello says `heartbeat: true` when the client answers each `Ping` with a `Pong`.
+- The daemon sends such a client `{"type":"ping"}` every 30 seconds, and the client answers `{"type":"pong"}`.
+- The daemon closes the connection of such a client once it has sent no byte for 90 seconds, which is three pings unanswered. The old bridge then reads the end of its socket and exits, and its SSH session ends.
+- Any byte counts, so a long request that comes slowly over a slow link keeps the client alive. The count starts when the requests begin, after the welcome and its replay, and it stops while the daemon does not read (64 requests waiting for an answer).
+- A write to the client that waits more than 1 second and then ends counts as hearing from the client. On a slow link, a ping waits behind the megabytes the daemon already wrote, so its pong can come after 90 seconds. A dead client's pipe does not drain: a write to it either ends at once, which does not count, or waits until the 30-second write timeout closes the connection.
+
+An older app leaves `heartbeat` out, which reads as `false`: the daemon never pings it and never drops it for its silence.
+An older daemon ignores the field, as it ignores any unknown field, and sends no ping, so the app never sends a pong.
+The protocol version stays.
+
 ### Requests
 
 The requests are the methods of one enum, with fixed strings ([standards/rust/api_design.md](standards/rust/api_design.md#declare-a-reusable-string-once)).
@@ -264,6 +279,7 @@ The **Hub** owns every agent's state, numbers and logs the events, and sends the
 The hub handles one input at a time, so a wait on an agent's folder on a mount that never answers would hold every agent and every client. Resolving a folder the app sends, checking an agent's folder, starting `claude` in it (module `hub::start`) and starting a terminal's shell there (module `hub::terminals`) run in tasks, as the file and git requests do, and the hub carries on when the answer comes back as a `HubInput`.
 A **Claude process** task owns each running `claude`. The **Server** checks each peer, and a **Connection** task serves each client.
 A client that reads too slowly is disconnected rather than buffered without bound. It reconnects with its last `Seq`.
+A client that answers pings and goes silent for 90 seconds is disconnected too (see [Heartbeat](#heartbeat)). The **Connection** task sends the pings and watches the silence, so the hub knows nothing of it.
 
 ### Claude Code processes
 
@@ -465,6 +481,7 @@ The daemon in the app has no socket to check (see [The daemon in the app](#the-d
   The key is an `SshSigner`, which only signs, so a key that never leaves a hardware store fits. It may wait for the user for 75 seconds, which do not count in the setup's 30: together they stay under the 120 seconds that sshd's `LoginGraceTime` allows by default. `KeyFile` reads an Ed25519 or ECDSA P-256 key without a passphrase. The crypto is `ring`, which builds for Android without cmake.
   The tests against a real `sshd` are ignored, and CI's Linux job runs them: `tests/russh_sshd.rs` says how.
 - `Connection` reads the daemon at all times, so a response never waits behind events the app has not read.
+  Its hello offers the [heartbeat](#heartbeat), and its task answers each ping itself, so an app busy elsewhere still answers.
   Up to 4096 events wait for the app. When the queue is full, they are dropped and `next_event` returns `CloseError::EventsLost`.
 - `Session` reconnects with backoff, sending the last `Seq` it saw. After lost events, it sends none, so the daemon answers with a snapshot.
 

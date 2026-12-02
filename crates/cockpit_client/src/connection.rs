@@ -213,6 +213,7 @@ where
     let hello = ClientMessage::Hello {
         protocol_version: PROTOCOL_VERSION,
         last_seq,
+        heartbeat: true,
     };
     writer.send(&hello).await?;
     match reader.next_message().await? {
@@ -257,7 +258,8 @@ where
             ServerMessage::Response { .. }
             | ServerMessage::Event(_)
             | ServerMessage::Terminal(_)
-            | ServerMessage::MoveProgress(_),
+            | ServerMessage::MoveProgress(_)
+            | ServerMessage::Ping,
         ) => Err(ConnectError::Unexpected),
         None => Err(ConnectError::Closed),
     }
@@ -308,7 +310,7 @@ async fn run<R, W>(
         tokio::select! {
             message = reader.next_message::<ServerMessage>() => match message {
                 Ok(Some(message)) => {
-                    if !dispatch(message, &mut pending, &ends) {
+                    if !dispatch(message, &mut pending, &ends, &frames) {
                         break None;
                     }
                 }
@@ -357,10 +359,25 @@ async fn run<R, W>(
     drop(ssh);
 }
 
-/// Hands a message to whoever waits for it, without waiting. Returns `false` when the
-/// `Connection` is gone.
-fn dispatch(message: ServerMessage, pending: &mut HashMap<RequestId, Reply>, ends: &Ends) -> bool {
+/// Hands a message to whoever waits for it, without waiting, and answers a ping through `frames`.
+/// Returns `false` when the `Connection` is gone.
+fn dispatch(
+    message: ServerMessage,
+    pending: &mut HashMap<RequestId, Reply>,
+    ends: &Ends,
+    frames: &mpsc::UnboundedSender<Frame>,
+) -> bool {
     match message {
+        ServerMessage::Ping => {
+            match Frame::encode(&ClientMessage::Pong) {
+                // When the writer has stopped, `write_failure` ends the loop.
+                Ok(pong) => {
+                    let _ = frames.send(pong);
+                }
+                Err(error) => tracing::warn!(%error, "cannot answer the daemon's ping"),
+            }
+            true
+        }
         ServerMessage::Response { id, result } => {
             match pending.remove(&id) {
                 Some(reply) => {
@@ -416,7 +433,9 @@ async fn write_frames<W: AsyncWrite + Unpin>(
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
-    use cockpit_protocol::{AgentId, AgentParams, ErrorBody, ErrorCode, Event, ResponseResult};
+    use cockpit_protocol::{
+        AgentId, AgentParams, ErrorBody, ErrorCode, Event, RenameParams, ResponseResult,
+    };
 
     use super::*;
     use crate::test_daemon;
@@ -795,6 +814,49 @@ mod tests {
         ));
         let late = connection.request(stop()).await;
         assert!(matches!(late, Err(RequestError::NotConnected)), "{late:?}");
+    }
+
+    #[tokio::test]
+    async fn each_ping_gets_a_pong_and_the_connection_goes_on() {
+        let daemon = TestDaemon::new();
+        let (mut connection, mut peer) = connect(&daemon).await;
+
+        peer.send(&ServerMessage::Ping).await;
+        let first = in_time(peer.next()).await;
+        peer.send(&ServerMessage::Ping).await;
+        let second = in_time(peer.next()).await;
+        peer.event(6, removed(1)).await;
+        let next = in_time(connection.next_event()).await.unwrap();
+
+        assert_eq!(first, Some(ClientMessage::Pong));
+        assert_eq!(second, Some(ClientMessage::Pong));
+        assert_eq!((next.seq, next.event), (Seq::new(6), removed(1)));
+    }
+
+    #[tokio::test]
+    async fn a_ping_while_a_large_request_goes_out_gets_its_pong_after_the_whole_request() {
+        let daemon = TestDaemon::new();
+        let (connection, mut peer) = connect(&daemon).await;
+        // Larger than the socket's buffer, so the client is still writing it when the ping comes.
+        let rename = Request::AgentRename(RenameParams {
+            agent: AgentId::new(3),
+            title: "a".repeat(4 * 1024 * 1024),
+        });
+        let daemon_side = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            peer.send(&ServerMessage::Ping).await;
+            let (id, request) = peer.request().await;
+            let pong = peer.next().await;
+            peer.respond(id, ResponseBody::Done).await;
+            (request, pong)
+        };
+
+        let (response, (request, pong)) =
+            in_time(async { tokio::join!(connection.request(rename.clone()), daemon_side) }).await;
+
+        assert_eq!(request, rename);
+        assert_eq!(pong, Some(ClientMessage::Pong));
+        assert_eq!(response.unwrap(), ResponseBody::Done);
     }
 
     #[tokio::test]
