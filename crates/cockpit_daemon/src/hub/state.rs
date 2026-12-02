@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use claude_protocol::InputLine;
@@ -12,14 +13,15 @@ use cockpit_protocol::{
 #[cfg(test)]
 use cockpit_protocol::{ErrorBody, Request, ResponseBody, ResponseResult};
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 #[cfg(test)]
 use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::time::MissedTickBehavior;
 
 use crate::agent_tools::AgentTools;
 use crate::daemon_config::DaemonConfig;
+use crate::hub::claude_defaults;
 use crate::hub::closed_choices::ClosedChoices;
 use crate::hub::folders::{Clearing, ForkCopy, PendingMove};
 #[cfg(unix)]
@@ -94,6 +96,8 @@ pub(crate) struct Hub {
     /// The places a task takes a session out of.
     pub(super) clearing: Vec<Clearing>,
     pub(super) transfers: Transfers,
+    /// The `claude` processes of `claude.defaults` that may run at once.
+    pub(super) claude_probes: Arc<Semaphore>,
 }
 
 pub(super) struct Agent {
@@ -273,6 +277,7 @@ impl Hub {
             fork_copies: Vec::new(),
             clearing: Vec::new(),
             transfers: Transfers::default(),
+            claude_probes: Arc::new(Semaphore::new(claude_defaults::MAX_PROBES)),
         }
     }
 
@@ -706,6 +711,7 @@ impl Hub {
             state_dir: folder.to_owned(),
             claude_program: folder.join("no-claude"),
             claude_config_dir: folder.join("claude"),
+            claude_config_source: crate::daemon_config::ClaudeConfigSource::Home,
         };
         let (inputs, received) = mpsc::channel(16);
         (Self::new(state, config, None, restored, inputs), received)

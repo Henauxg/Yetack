@@ -159,30 +159,49 @@ choose_restart() {
 # Without these tools no daemon and no scheduled job would show, and a busy daemon would restart.
 check_tools() {
     command -v flock >/dev/null 2>&1 || die "cannot take the update lock: this needs flock"
-    if ! lists_locks ||
-        ! find "/proc/$$/fd" -maxdepth 1 -lname '*' >/dev/null 2>&1 ||
-        [ -z "$(ps -o etimes= -p "$$" 2>/dev/null)" ]; then
-        die "cannot tell whether a daemon runs: this needs a /proc/locks that lists locks, a stat with -c, a find with -lname and a ps with -o etimes"
+    if ! lists_locks; then
+        missing="a /proc/locks that lists locks, and a stat with -c"
+    elif ! find "/proc/$$/fd" -maxdepth 1 -lname '*' >/dev/null 2>&1; then
+        missing="a find with -lname"
+    elif [ -z "$(ps -o etimes= -p "$$" 2>/dev/null)" ]; then
+        missing="a ps with -o etimes"
+    else
+        return 0
     fi
+    die "cannot tell whether a daemon runs: this needs $missing"
 }
 
-# Whether /proc/locks lists a lock taken on a scratch file. Some sandboxed kernels list none. It
-# hides a lock whose process ended, so flock holds this one while awk reads.
+# Whether /proc/locks lists a lock taken on a scratch file. Some sandboxed kernels list none. In a
+# container it hides a lock whose process ended, so the flock process runs awk and outlives it.
 lists_locks() {
     probe=$(mktemp) || return 1
     inode=$(stat -L -c %i "$probe" 2>/dev/null)
-    listed=$([ -n "$inode" ] && flock -n "$probe" awk -v inode="$inode" "$lockers_program" /proc/locks)
+    listed=$([ -n "$inode" ] && lockers "$inode" flock -n "$probe")
     rm -f "$probe"
     [ -n "$listed" ]
 }
 
 # The pids that took a lock on the file of inode $1, from /proc/locks, which gives the file as
-# device:inode. A waiter's line has `->` first. On Btrfs, stat gives another device than
-# /proc/locks, so only the inode is compared.
+# device:inode. The arguments after $1, if any, are a command that runs awk. A waiter's line has
+# `->` first. On Btrfs, stat gives another device than /proc/locks, so only the inode is compared.
 # shellcheck disable=SC2016 # The program is awk's: its $2, $5 and $6 are fields, not variables.
 lockers_program='$2 == "FLOCK" && $6 ~ (":" inode "$") { print $5 }'
+# The kernel writes /proc/locks a page at a time, and a lock dropped between two pages shifts the
+# lines after it: a busy machine can skip a line, but never makes one up. So a lock not found is
+# looked for again.
+LOCK_READS=5
 lockers() {
-    awk -v inode="$1" "$lockers_program" /proc/locks
+    locked_inode=$1
+    shift
+    reads=0
+    while [ "$reads" -lt "$LOCK_READS" ]; do
+        found=$("$@" awk -v inode="$locked_inode" "$lockers_program" /proc/locks)
+        if [ -n "$found" ]; then
+            printf '%s\n' "$found"
+            return 0
+        fi
+        reads=$((reads + 1))
+    done
 }
 
 # The path of the state folder's lock file as `find -lname` matches it: that takes a shell pattern,

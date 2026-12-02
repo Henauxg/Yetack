@@ -76,6 +76,11 @@ impl<R: AsyncBufRead + Unpin> FrameReader<R> {
         Self::with_max_line_bytes(reader, MAX_LINE_BYTES)
     }
 
+    #[must_use]
+    pub fn get_ref(&self) -> &R {
+        &self.reader
+    }
+
     fn with_max_line_bytes(reader: R, max_line_bytes: usize) -> Self {
         Self {
             reader,
@@ -187,6 +192,7 @@ mod tests {
         ClientMessage::Hello {
             protocol_version: 1,
             last_seq: Some(Seq::new(last_seq)),
+            heartbeat: false,
         }
     }
 
@@ -360,7 +366,7 @@ mod tests {
         let written = String::from_utf8(writer.writer).unwrap();
         assert_eq!(
             written,
-            "{\"type\":\"hello\",\"protocol_version\":1,\"last_seq\":3}\n{\"type\":\"request\",\"id\":1,\"request\":{\"method\":\"agent.interrupt\",\"params\":{\"agent\":2}}}\n"
+            "{\"type\":\"hello\",\"protocol_version\":1,\"last_seq\":3,\"heartbeat\":false}\n{\"type\":\"request\",\"id\":1,\"request\":{\"method\":\"agent.interrupt\",\"params\":{\"agent\":2}}}\n"
         );
     }
 

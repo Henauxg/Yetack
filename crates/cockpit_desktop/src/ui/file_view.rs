@@ -46,8 +46,9 @@ use crate::ui::terminal_pane::{
 use crate::ui::zoom::{ZoomImage, ZoomKey};
 use crate::{bridge, browser, page_files};
 
-/// The id of the file tab `dock` shows, which keeps it in view in a long row of tabs.
-fn shown_tab_id(dock: Dock) -> &'static str {
+/// The id of the tab `dock` shows, a file's or a terminal's, which keeps it in view in a long row
+/// of tabs.
+pub(crate) fn shown_tab_id(dock: Dock) -> &'static str {
     match dock {
         Dock::Side => "file-tab-shown-side",
         Dock::Bottom => "file-tab-shown-bottom",
@@ -252,10 +253,15 @@ pub fn DockTabRow(agent: AgentId, dock: Dock) -> Element {
                 label: labels.next().unwrap_or_default(),
                 pinned: docks::is_pinned(&state, agent, key),
             }),
-            TabKey::Terminal(terminal) => {
-                terminal_pane::tab_view(&state, agent, &entry.terminals, *terminal, shown_terminal)
-                    .map(DockTab::Terminal)
-            }
+            TabKey::Terminal(terminal) => terminal_pane::tab_view(
+                &state,
+                agent,
+                dock,
+                &entry.terminals,
+                *terminal,
+                shown_terminal,
+            )
+            .map(DockTab::Terminal),
         })
         .collect();
     drop(state);
@@ -288,6 +294,7 @@ pub fn DockTabRow(agent: AgentId, dock: Dock) -> Element {
                         TerminalTabView {
                             key: "terminal-{tab.terminal.get()}",
                             agent: tab.agent,
+                            dock: tab.dock,
                             terminal: tab.terminal,
                             title: tab.title,
                             machine: tab.machine,

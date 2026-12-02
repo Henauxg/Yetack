@@ -141,9 +141,13 @@ pub(super) fn answered(
     }
 }
 
-/// The daemon's command, from its welcome or its event.
+/// The daemon's command, from its event. Another command may run another Claude Code, whose
+/// defaults differ.
 pub(super) fn changed(state: &mut AppState, machine: MachineId, command: Option<String>) {
     if let Some(known) = state.machines.get_mut(machine) {
+        if known.claude_command != command {
+            known.claude_defaults.forget();
+        }
         known.claude_command = command;
     }
 }

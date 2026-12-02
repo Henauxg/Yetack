@@ -22,3 +22,14 @@ pub fn FieldHelp(#[props(into)] field: String, #[props(into)] text: String) -> E
         }
     }
 }
+
+/// A "?" that says its line has a tooltip. The line's `title` holds the text, so hovering any of
+/// the line shows it.
+#[component]
+pub fn HelpMark() -> Element {
+    rsx! {
+        span { class: "help-mark", aria_hidden: true,
+            Icon { kind: IconKind::Question, size: 14 }
+        }
+    }
+}

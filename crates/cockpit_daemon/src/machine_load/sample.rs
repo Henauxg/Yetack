@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use cockpit_protocol::{AgentId, Cores, ProcessId, ResourceUse, ServerLoad, Timestamp};
+use cockpit_protocol::{AgentId, ClaudeLoad, Cores, ProcessId, ResourceUse, ServerLoad, Timestamp};
 
 use crate::machine_load::proc_files::{ProcessKey, ProcessStat};
 use crate::machine_load::reading::{AgentProcesses, Reading};
@@ -43,6 +43,8 @@ pub(super) struct AgentSample {
     pub(super) processes: u32,
     /// Heaviest first, the agent's `claude` and ended processes left out.
     pub(super) heaviest: Vec<HeavyProcess>,
+    /// `None` once it ended.
+    pub(super) claude: Option<ClaudeLoad>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -58,7 +60,11 @@ pub(super) fn sample(previous: &Reading, current: &Reading, units: Units) -> Sam
         .at
         .saturating_duration_since(previous.at)
         .as_secs_f64();
-    let rate = Rate { units, seconds };
+    let rate = Rate {
+        units,
+        seconds,
+        uptime: current.uptime_ticks,
+    };
     let busy = current
         .cpu
         .times
@@ -122,6 +128,8 @@ fn same_root(earlier: &AgentProcesses, now: &AgentProcesses) -> bool {
 struct Rate {
     units: Units,
     seconds: f64,
+    /// The later reading's uptime, in clock ticks.
+    uptime: u64,
 }
 
 impl Rate {
@@ -130,6 +138,11 @@ impl Rate {
             return Cores::default();
         }
         rounded(to_f64(ticks) / to_f64(self.units.ticks_per_second) / self.seconds)
+    }
+
+    /// Whole seconds in `ticks`.
+    fn seconds(self, ticks: u64) -> u64 {
+        ticks.checked_div(self.units.ticks_per_second).unwrap_or(0)
     }
 }
 
@@ -192,12 +205,22 @@ fn agent_sample(
             .then(right.memory_bytes.cmp(&left.memory_bytes))
     });
     heavy.truncate(MAX_HEAVIEST);
+    let claude = now
+        .root()
+        .filter(|root| !root.zombie)
+        .map(|root| ClaudeLoad {
+            cpu: rate.cores(grown(root, |stat| stat.own_ticks)),
+            memory_bytes: root.resident_pages.saturating_mul(rate.units.page_bytes),
+            running_seconds: rate.seconds(rate.uptime.saturating_sub(root.key.started)),
+            cpu_seconds: rate.seconds(root.own_ticks),
+        });
     AgentSample {
         agent: now.agent,
         cpu: rate.cores(gained.saturating_sub(ended)),
         memory_bytes: pages.saturating_mul(rate.units.page_bytes),
         processes: u32::try_from(now.processes.len()).unwrap_or(u32::MAX),
         heaviest: heavy,
+        claude,
     }
 }
 
@@ -358,6 +381,46 @@ mod tests {
             [("cargo", Cores::new(0.17))],
             "claude is left out"
         );
+    }
+
+    #[test]
+    fn claude_has_its_own_figures_without_its_childrens_time() {
+        let start = Instant::now();
+        let cpu = CpuTimes { busy: 0, total: 0 };
+        // The second reading's uptime is 100_300 ticks: claude has run 36_000 ticks, 6 minutes.
+        let claude = |own, total| stat(20, "claude", 10, 64_300, (own, total));
+        let before = reading(start, 0, cpu, vec![agent(1, vec![claude(500, 900)], &[])]);
+        let after = reading(start, 3, cpu, vec![agent(1, vec![claude(800, 2_000)], &[])]);
+
+        let sample = sample(&before, &after, UNITS);
+
+        let agent = sample.agents.first().unwrap();
+        assert_eq!(
+            agent.claude,
+            Some(ClaudeLoad {
+                cpu: Cores::new(1.0),
+                memory_bytes: 1000 * 4096,
+                running_seconds: 360,
+                cpu_seconds: 8,
+            })
+        );
+    }
+
+    #[test]
+    fn an_ended_claude_its_parent_has_not_reaped_has_no_figures() {
+        let start = Instant::now();
+        let cpu = CpuTimes { busy: 0, total: 0 };
+        let claude = stat(20, "claude", 10, 64_300, (500, 900));
+        let ended = ProcessStat {
+            zombie: true,
+            ..claude.clone()
+        };
+        let before = reading(start, 0, cpu, vec![agent(1, vec![claude], &[])]);
+        let after = reading(start, 3, cpu, vec![agent(1, vec![ended], &[])]);
+
+        let sample = sample(&before, &after, UNITS);
+
+        assert_eq!(sample.agents.first().unwrap().claude, None);
     }
 
     #[test]

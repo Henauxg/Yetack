@@ -15,6 +15,7 @@ use super::app_state::{
     NotFound, Reread,
 };
 use super::chat_images::ImageKey;
+use super::claude_defaults::{AskId, DefaultsKey};
 use super::drafts::{Draft, Drafts};
 use super::file_tree::Gone;
 use super::git::GitPurpose;
@@ -28,9 +29,9 @@ use super::transcript::HistoryState;
 use super::transfer::RunId;
 use super::ui_state::{Dialog, OpenFileView, RelocateAction};
 use super::{
-    account_copy, accounts, actions, chat_images, chat_reveal, claude_command, details_updates,
-    file_edits, file_tree, git, machine_terminals, mcp_reconnect, mcp_sign_in, page_copy,
-    saved_files, terminals, transfer,
+    account_copy, accounts, actions, chat_images, chat_reveal, claude_command, claude_defaults,
+    details_updates, file_edits, file_tree, git, machine_terminals, mcp_reconnect, mcp_sign_in,
+    page_copy, saved_files, terminals, transfer,
 };
 use crate::machine::MachineId;
 use crate::path_style;
@@ -175,6 +176,11 @@ pub enum Purpose {
     Folders {
         folder: PathBuf,
     },
+    /// What Claude Code gives a new agent, for the new agent dialog.
+    ClaudeDefaults {
+        key: DefaultsKey,
+        ask: AskId,
+    },
     /// `agent.start` or `sessions.resume`: the new agent opens, in the project picked for it.
     Start {
         project: Option<ProjectKey>,
@@ -311,6 +317,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     requests.extend(terminals::needed_requests(state));
     requests.extend(machine_terminals::needed_requests(state));
     requests.extend(claude_command::needed_requests(state));
+    requests.extend(claude_defaults::needed_requests(state));
     if let Some(reopening) = &state.ui.reopening {
         let back = state
             .agents
@@ -797,7 +804,7 @@ pub fn apply_response(
                 home,
             }) => machine_terminals::listed(state, machine, listed, shells, home),
             other => {
-                machine_terminals::listed(state, machine, Vec::new(), Vec::new(), None);
+                machine_terminals::listing_failed(state, machine);
                 report(state, method, other);
             }
         },
@@ -986,6 +993,16 @@ pub fn apply_response(
             if let Err(failure) = result {
                 accounts::send_again_failed(state, agent, turn_end, &failure.message);
             }
+        }
+        Purpose::ClaudeDefaults { key, ask } => {
+            let answer = match result {
+                Ok(ResponseBody::ClaudeDefaults(defaults)) => {
+                    claude_defaults::Answer::Known(defaults)
+                }
+                Err(failure) if failure.transient => claude_defaults::Answer::Lost,
+                other => claude_defaults::Answer::Failed(Failure::from_result(other).message),
+            };
+            claude_defaults::answered(state, machine, key, ask, answer);
         }
         Purpose::Sessions => {
             if let Some(known) = state.machines.get_mut(machine) {
@@ -1451,7 +1468,7 @@ mod tests {
         actions::open_new_agent(&mut state, &mut drafts);
         assert_eq!(
             methods(&needed_requests(&mut state)),
-            [Method::SessionsList]
+            [Method::ClaudeDefaults, Method::SessionsList]
         );
         drafts.new_agent.folder = "/home/dev/".to_owned();
         crate::state::folder_field::follow(&mut state, &drafts);
@@ -1613,9 +1630,10 @@ mod tests {
             Instant::now(),
             MACHINE,
         );
+        // The new connection also asks Claude Code's defaults again.
         assert_eq!(
             methods(&type_folder(&mut state, "/srv/")),
-            [Method::FoldersList]
+            [Method::ClaudeDefaults, Method::FoldersList]
         );
     }
 

@@ -13,6 +13,7 @@ use cockpit_protocol::{
 };
 use dioxus::prelude::*;
 
+use crate::APP_NAME;
 use crate::connection::{Clock, Cockpit};
 use crate::ui::blocks::KEPT_ROWS;
 use crate::ui::icons::{Icon, IconKind};
@@ -256,6 +257,19 @@ fn source_line(server: &McpServer) -> Option<String> {
     }
 }
 
+/// Where it comes from in a word, after its status: "user", "claude.ai", "Yetack". The full
+/// sentence of `source_line` is its tooltip.
+fn source_word(server: &McpServer) -> Option<&'static str> {
+    match server.scope {
+        Some(scope) => Some(format::scope_word(scope)),
+        None if from_yetack(server) => Some(APP_NAME),
+        None => None,
+    }
+}
+
+/// The tooltip of a hidden server's chip.
+const HIDDEN_NOTE: &str = "Hidden in every agent. It still runs, but the list and the red dot ignore it, even when it fails.";
+
 /// A labelled fact of a server's Details tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Fact {
@@ -349,7 +363,7 @@ fn McpDetail(
     // The note folds shut as it leaves.
     let note = use_presence(reconnect.as_ref().and_then(ReconnectNote::of));
     let disabled = status == McpServerStatus::Disabled;
-    let source = source_line(&server);
+    let source = source_line(&server).zip(source_word(&server));
     let signing_in = mcp_sign_in::shown(&cockpit.state.read(), agent, &name, Instant::now())
         .is_some_and(|sign_in| sign_in.is_running());
     let pending = format::mcp_status_class(McpServerStatus::Pending);
@@ -403,6 +417,12 @@ fn McpDetail(
             div { class: "mcp-title-row",
                 span { class: "mcp-name mono", "{name}" }
                 span { class: "mcp-chip {status_class}", "{status_label}" }
+                if hidden {
+                    span { class: "mcp-chip mcp-hidden", title: HIDDEN_NOTE, "Hidden" }
+                }
+                if let Some((line, word)) = &source {
+                    span { class: "mcp-scope", title: "{line}", "\u{b7} {word}" }
+                }
                 span { class: "spacer" }
                 span { class: "tooltip-anchor",
                     button {
@@ -446,9 +466,6 @@ fn McpDetail(
                     span { class: "tooltip", role: "tooltip", "{hide_label}" }
                 }
             }
-            if let Some(source) = source {
-                p { class: "mcp-source", "{source}" }
-            }
             if let Some(shown) = note {
                 div {
                     class: if shown.leaving { "{shown.value.class()} leaving" } else { "{shown.value.class()}" },
@@ -463,11 +480,6 @@ fn McpDetail(
                 }
             }
             SignInBox { agent, server: name.clone(), status, machine }
-            if hidden {
-                span { class: "block-note",
-                    "Hidden in every agent. It still runs, but the list and the red dot ignore it, even when it fails."
-                }
-            }
             div { class: "dialog-tabs mcp-tabs", role: "tablist", aria_label: "Server",
                 button {
                     class: tab_class(McpTab::Tools),
@@ -574,44 +586,49 @@ fn McpDetails(agent: AgentId, server: McpServer) -> Element {
     let cockpit: Cockpit = use_context();
     let mut confirming = use_signal(|| false);
     let facts = detail_facts(&server);
+    let last = facts.len().saturating_sub(1);
     let name = server.name.clone();
+    // The scope, the last fact, carries the Remove link, or why there is none.
+    let (link, refused) = match removal(&server) {
+        Removal::Command(scope) => (Some((scope, format::scope_word(scope))), None),
+        Removal::Refused(reason) => (None, Some(reason)),
+    };
+    let remove_name = name.clone();
     rsx! {
         dl { class: "mcp-facts",
-            for fact in facts {
+            for (index, fact) in facts.into_iter().enumerate() {
                 div { key: "{fact.label}", class: "mcp-fact",
                     dt { "{fact.label}" }
-                    dd { class: if fact.mono { "mono" }, "{fact.value}" }
-                }
-            }
-        }
-        div { class: "mcp-remove",
-            match removal(&server) {
-                Removal::Command(scope) => {
-                    let word = format::scope_word(scope);
-                    let remove_name = name.clone();
-                    rsx! {
-                        if confirming() {
-                            span { class: "block-note", "Remove {name} from the {word} config? Every agent that reads this config loses the server." }
-                            div { class: "card-actions",
-                                button {
-                                    class: "button danger small",
-                                    onclick: move |_| {
-                                        confirming.set(false);
-                                        cockpit.change(|_| actions::mcp_remove(agent, remove_name.clone(), scope));
-                                    },
-                                    "Remove"
-                                }
-                                button { class: "button small", onclick: move |_| confirming.set(false), "Cancel" }
-                            }
-                        } else {
-                            button { class: "link-button danger", onclick: move |_| confirming.set(true), "Remove from the {word} config" }
-                            span { class: "block-note small", "Runs claude mcp remove {name} -s {word}. Every agent that reads this config loses the server." }
+                    dd {
+                        class: if fact.mono { "mono" },
+                        title: (index == last).then(|| refused.clone()).flatten(),
+                        "{fact.value}"
+                    }
+                    if index == last && let Some((_, word)) = link {
+                        button {
+                            class: "link-button danger mcp-remove-link",
+                            title: "Removes {name} from the {word} config. Every agent that reads this config loses the server. It runs claude mcp remove {name} -s {word}.",
+                            onclick: move |_| confirming.set(true),
+                            "Remove"
                         }
                     }
                 }
-                Removal::Refused(reason) => rsx! {
-                    span { class: "block-note small", "{reason}" }
-                },
+            }
+        }
+        if let Some((scope, word)) = link.filter(|_| confirming()) {
+            div { class: "mcp-remove",
+                span { class: "block-note", "Remove {name} from the {word} config? Every agent that reads this config loses the server." }
+                div { class: "card-actions",
+                    button {
+                        class: "button danger small",
+                        onclick: move |_| {
+                            confirming.set(false);
+                            cockpit.change(|_| actions::mcp_remove(agent, remove_name.clone(), scope));
+                        },
+                        "Remove"
+                    }
+                    button { class: "button small", onclick: move |_| confirming.set(false), "Cancel" }
+                }
             }
         }
     }
@@ -635,17 +652,15 @@ fn ToolRow(tool: McpTool) -> Element {
     };
     rsx! {
         div { class: "tool-row",
-            div { class: "tool-row-head",
-                span { class: "mono tool-row-name", "{tool.name}" }
-                if let Some((class, label)) = chip {
-                    span { class, "{label}" }
-                }
-                if let Some((used, title)) = used {
-                    span { class: "tool-used", title, "{used}" }
-                }
+            span { class: "mono tool-row-name", "{tool.name}" }
+            span { class: "tool-description", title: tool.description.clone(),
+                {tool.description.as_deref().unwrap_or_default()}
             }
-            if let Some(description) = &tool.description {
-                span { class: "tool-description", "{description}" }
+            if let Some((class, label)) = chip {
+                span { class, "{label}" }
+            }
+            if let Some((used, title)) = used {
+                span { class: "tool-used", title, "{used}" }
             }
         }
     }

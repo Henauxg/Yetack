@@ -215,7 +215,7 @@ fn GeneralTab(start_error: Option<String>) -> Element {
             div { class: "setting-row",
                 div { class: "setting-text",
                     span { id: GROUP_BY_LABEL_ID, class: "setting-label", "Group the agents by" }
-                    span { class: "setting-help", "The line above the sidebar's list sets it too." }
+                    span { class: "setting-help", "The button beside the sidebar's bell sets it too." }
                 }
                 div { class: "segmented", role: "group", aria_labelledby: GROUP_BY_LABEL_ID,
                     for &choice in GroupBy::VARIANTS {

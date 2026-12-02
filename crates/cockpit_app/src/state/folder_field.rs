@@ -13,8 +13,8 @@ use cockpit_protocol::{DirEntry, EntryKind};
 use super::actions::Direction;
 use super::app_state::{AppState, MachineState};
 use super::drafts::Drafts;
-use super::open_file;
 use super::ui_state::{Dialog, FolderList};
+use super::{claude_defaults, open_file};
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
 
@@ -191,8 +191,8 @@ fn up(style: PathStyle, text: &str) -> Option<String> {
 }
 
 /// Puts a folder picked in the system's folder dialog in the field's draft, as a click on a recent
-/// folder does. The list under the field, of the folder typed before, closes. Returns whether the
-/// dialog was still open to take it.
+/// folder does. The list under the field, of the folder typed before, closes. The new agent dialog
+/// asks for Claude Code's defaults there. Returns whether the dialog was still open to take it.
 pub fn pick(state: &mut AppState, drafts: &mut Drafts, folder: String) -> bool {
     let Some(field) = state.ui.folder_field() else {
         return false;
@@ -200,7 +200,15 @@ pub fn pick(state: &mut AppState, drafts: &mut Drafts, folder: String) -> bool {
     *field.folders = None;
     drafts.new_agent.folder = folder;
     drafts.new_agent.folder_highlighted = None;
+    claude_defaults::take_folder(state, drafts);
     true
+}
+
+/// Puts a recent folder of the new agent dialog in the field's draft. The dialog asks for Claude
+/// Code's defaults there.
+pub fn pick_recent(state: &mut AppState, drafts: &mut Drafts, folder: String) {
+    drafts.new_agent.folder = folder;
+    claude_defaults::take_folder(state, drafts);
 }
 
 /// Puts `text` in the field's draft, and makes the list follow it.

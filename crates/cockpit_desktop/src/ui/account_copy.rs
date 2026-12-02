@@ -3,13 +3,16 @@
 
 use cockpit_app::state::account_copy::{self, CopyAccountsForm, CopyRow};
 use cockpit_app::state::accounts::AccountsView;
+use cockpit_app::state::machine_picker;
 use cockpit_app::state::machines::MachineName;
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
 use crate::ui::accounts::color_style;
 use crate::ui::icons::{Icon, IconKind};
-use crate::ui::machines::machine_choices;
+use crate::ui::machine_picker::MachinePicker;
+
+const TARGET_ID: &str = "copy-accounts-to";
 
 #[component]
 pub fn CopyAccountsDialog(form: CopyAccountsForm) -> Element {
@@ -17,17 +20,18 @@ pub fn CopyAccountsDialog(form: CopyAccountsForm) -> Element {
     let CopyAccountsForm {
         back: AccountsView { machine: from, .. },
         to,
+        menu,
         ..
     } = form;
     let (from_name, to_name, targets, rows) = {
         let state = cockpit.state.read();
         let name = |machine| MachineName::of(&state, machine).name;
-        let targets: Vec<_> = machine_choices(&state, to.unwrap_or(from))
+        let targets: Vec<_> = machine_picker::all_options(&state)
             .into_iter()
-            .filter(|choice| choice.machine != from)
-            .map(|choice| {
-                let takes = account_copy::takes_accounts(&state, choice.machine);
-                (choice, takes)
+            .filter(|option| option.machine != from)
+            .map(|option| {
+                let takes = account_copy::takes_accounts(&state, option.machine);
+                option.or_blocked((!takes).then_some("older than accounts"))
             })
             .collect();
         let to_name = to.map(name).unwrap_or_default();
@@ -41,12 +45,17 @@ pub fn CopyAccountsDialog(form: CopyAccountsForm) -> Element {
     let count = rows.iter().filter(|row| row.ticked).count();
     let target_answers = targets
         .iter()
-        .any(|(choice, takes)| choice.chosen && *takes);
+        .any(|option| Some(option.machine) == to && option.blocked.is_none());
     let copy_label = match count {
         1 => "Copy 1 account".to_owned(),
         count => format!("Copy {count} accounts"),
     };
     let close = move |_| cockpit.update(|state| state.ui.close_dialog());
+    let close_menu = move || {
+        if menu {
+            cockpit.update(account_copy::close_menu);
+        }
+    };
     rsx! {
         div {
             class: "dialog accounts copy-accounts",
@@ -57,38 +66,34 @@ pub fn CopyAccountsDialog(form: CopyAccountsForm) -> Element {
                 // The dialog may have closed already: nothing to focus then.
                 let _ = event.data().set_focus(true).await;
             },
-            onclick: move |event| event.stop_propagation(),
+            onclick: move |event| {
+                event.stop_propagation();
+                close_menu();
+            },
             div { class: "dialog-head",
                 h2 { "Copy accounts" }
                 button { class: "icon-button small", aria_label: "Close", onclick: close,
                     Icon { kind: IconKind::Close, size: 14 }
                 }
             }
-            div { class: "dialog-body",
+            div {
+                class: "dialog-body",
+                // An open dropdown would stay behind.
+                onscroll: move |_| close_menu(),
                 span { class: "dialog-note",
                     "Copies {from_name}'s accounts to another machine: their names, colors, order and how they sign in. Logins stay on each machine: sign each new account in there, with the command its card shows."
                 }
                 div { class: "field-group",
-                    span { class: "field-label", id: "copy-accounts-to", "To" }
-                    div { class: "machine-choice", role: "radiogroup", aria_labelledby: "copy-accounts-to",
-                        for (choice, takes) in targets {
-                            {
-                                let picked = choice.machine;
-                                rsx! {
-                                    button {
-                                        key: "{choice.name}",
-                                        class: if choice.chosen { "machine-option checked" } else { "machine-option" },
-                                        role: "radio",
-                                        aria_checked: choice.chosen,
-                                        disabled: !takes,
-                                        title: if !takes { "Its daemon does not answer, or is older than accounts" },
-                                        onclick: move |_| cockpit.update(|state| account_copy::pick_target(state, picked)),
-                                        Icon { kind: choice.icon, size: 13 }
-                                        "{choice.name}"
-                                    }
-                                }
-                            }
-                        }
+                    span { class: "field-label", "To" }
+                    MachinePicker {
+                        id: TARGET_ID,
+                        options: targets,
+                        picked: to,
+                        open: menu,
+                        on_toggle: move |()| cockpit.update(account_copy::toggle_menu),
+                        on_pick: move |picked| {
+                            cockpit.update(|state| account_copy::pick_target(state, picked));
+                        },
                     }
                 }
                 if to.is_none() {

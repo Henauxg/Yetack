@@ -14,6 +14,7 @@ use dioxus::prelude::*;
 use crate::bridge::{self, COMPOSER_ID};
 use crate::connection::{Clock, Cockpit};
 use crate::ui::icons::{Icon, IconKind};
+use crate::ui::stop_button::{STOP_WITH_LABEL_CLASS, StopMark};
 
 /// Where the lookup looked, and what it says about it. The card keeps its four checks in every
 /// state, so that it does not jump: only the last one changes.
@@ -175,7 +176,8 @@ impl Next {
     fn class(self) -> &'static str {
         match self {
             Self::SearchAll | Self::SearchLonger => "button primary small",
-            Self::Stop | Self::Ask => "button small",
+            Self::Stop => STOP_WITH_LABEL_CLASS,
+            Self::Ask => "button small",
         }
     }
 }
@@ -226,6 +228,9 @@ pub fn NotFoundCard(
                     class: next.class(),
                     title: next.title(),
                     onclick: act,
+                    if next == Next::Stop {
+                        StopMark {}
+                    }
                     "{next.label()}"
                 }
                 if next == Next::SearchLonger {

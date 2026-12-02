@@ -1,11 +1,12 @@
 //! What the app says of each machine's state: a tone, the Machines dialog's chip, and the line
 //! under the head of its panel in the sidebar while it does not answer or has an update to show.
-//! Without machine panels, the sidebar shows these lines in a strip at the top of its list.
+//! Without machine panels, the sidebar shows these lines in a strip at the top of its list, where
+//! the machines that say the same share one line.
 
 use super::app_state::{AppState, ConnectionState, MachineState};
 use super::daemon_start::{self, DaemonStart};
 use super::daemon_update::{self, DaemonUpdate, LineProgress, UpdateLink};
-use super::machine_sources::ListedState;
+use super::machine_sources::{ListedState, MachineStop};
 use super::machines::MachineName;
 use super::no_daemon::Absence;
 use super::server_setup::{InstallStep, SetupStage};
@@ -88,8 +89,13 @@ pub struct StatusLine {
     pub text: &'static str,
     /// An update under way, which the line shows in place of `text`, with a bar.
     pub progress: Option<LineProgress>,
-    /// The error, as a tooltip.
+    /// The error, on a row under the line, with the whole of it as a tooltip.
     pub error: Option<String>,
+    /// Words for the line's tooltip, without a row of their own.
+    pub tooltip: Option<String>,
+    /// Words that are no failure, such as a list's own state or a machine's system: dim under
+    /// the line, where an error would be, with no link.
+    pub detail: Option<String>,
     /// The links after the text, in order.
     pub actions: Vec<StatusAction>,
 }
@@ -129,13 +135,15 @@ pub fn status(known: &MachineState) -> MachineStatus {
             text: update.text,
             progress: update.progress,
             error: None,
+            tooltip: None,
+            detail: None,
             actions,
         }),
     }
 }
 
-/// What a source machine shows before the app can reach it: the state its list gives when it
-/// does not run, else where the app stands with its `yetack`.
+/// What a source machine shows while its stop command runs, or before the app can reach it: the
+/// state its list gives when it does not run, else where the app stands with its `yetack`.
 fn source_status(known: &MachineState) -> Option<MachineStatus> {
     let from = known.source.as_ref()?;
     let line = |text, error, actions| {
@@ -143,9 +151,18 @@ fn source_status(known: &MachineState) -> Option<MachineStatus> {
             text,
             progress: None,
             error,
+            tooltip: None,
+            detail: None,
             actions,
         })
     };
+    if from.stop == Some(MachineStop::Running) {
+        return Some(MachineStatus {
+            tone: Tone::Busy,
+            chip: "Stopping",
+            line: line("Stopping…", None, Vec::new()),
+        });
+    }
     if !from.running() {
         let listed: Option<ListedState> =
             from.state.as_deref().and_then(|state| state.parse().ok());
@@ -157,15 +174,24 @@ fn source_status(known: &MachineState) -> Option<MachineStatus> {
             Some(ListedState::Deleting) => (Tone::Quiet, "Deleting"),
             Some(ListedState::Running) | None => (Tone::Quiet, "Not running"),
         };
-        let actions = if from.offers_start() && tone != Tone::Busy {
+        let actions = if from.offers_start() && tone != Tone::Busy && !from.stopping() {
             vec![StatusAction::StartMachine]
         } else {
             Vec::new()
         };
+        // The list's own word, under the line, only where the line says "Not running" for it.
+        let unknown = from
+            .state
+            .as_ref()
+            .filter(|state| listed.is_none() && !state.trim().is_empty())
+            .cloned();
         return Some(MachineStatus {
             tone,
             chip: words,
-            line: line(words, from.state.clone(), actions),
+            line: line(words, None, actions).map(|line| StatusLine {
+                detail: unknown,
+                ..line
+            }),
         });
     }
     let setup = from.setup.as_ref()?;
@@ -184,11 +210,11 @@ fn source_status(known: &MachineState) -> Option<MachineStatus> {
             None,
             vec![StatusAction::InstallDaemon],
         ),
-        SetupStage::CannotInstall { system } => (
+        SetupStage::CannotInstall { .. } => (
             Tone::Down,
             "Not installed",
             "Yetack is not installed, and the app has none for this system",
-            Some(system.clone()),
+            None,
             Vec::new(),
         ),
         SetupStage::Installing { .. } => (
@@ -218,11 +244,27 @@ fn source_status(known: &MachineState) -> Option<MachineStatus> {
         ),
         SetupStage::Installed(_) => return None,
     };
+    // The system the app has no build for: no failure, but what the line is about.
+    let detail = match &setup.stage {
+        SetupStage::CannotInstall { system } => Some(system.clone()),
+        _ => None,
+    };
     Some(MachineStatus {
         tone,
         chip,
-        line: line(text, error, actions),
+        line: line(text, error, actions).map(|line| StatusLine { detail, ..line }),
     })
+}
+
+/// The error on the row under the line of a machine whose attempt to connect failed. The line
+/// keeps it while the next attempt runs.
+pub(super) fn failed_attempt_error(known: &MachineState) -> Option<String> {
+    match known.connection {
+        ConnectionState::Disconnected { .. } => connection_status(known).line?.error,
+        ConnectionState::Connecting { .. }
+        | ConnectionState::Connected
+        | ConnectionState::NoDaemon(_) => None,
+    }
 }
 
 fn connection_status(known: &MachineState) -> MachineStatus {
@@ -232,6 +274,8 @@ fn connection_status(known: &MachineState) -> MachineStatus {
             text,
             progress: None,
             error,
+            tooltip: None,
+            detail: None,
             actions,
         })
     };
@@ -240,7 +284,7 @@ fn connection_status(known: &MachineState) -> MachineStatus {
         ConnectionState::Connecting { .. } => status(
             Tone::Notice,
             "Connecting",
-            line("Connecting…", None, Vec::new()),
+            line("Connecting…", known.retry_error.clone(), Vec::new()),
         ),
         // The server answers SSH, and its bridge says no daemon listens.
         ConnectionState::Disconnected { error, .. } if daemon_start::no_daemon_runs(known) => {
@@ -259,14 +303,19 @@ fn connection_status(known: &MachineState) -> MachineStatus {
                         vec![StatusAction::StartDaemon, StatusAction::Retry],
                     ),
                 ),
+                // The bridge's words ask whether the daemon runs, which the line already says.
                 DaemonStart::Idle => status(
                     Tone::Down,
                     "Not running",
                     line(
                         "No daemon runs there.",
-                        Some(error.clone()),
+                        None,
                         vec![StatusAction::StartDaemon, StatusAction::Retry],
-                    ),
+                    )
+                    .map(|line| StatusLine {
+                        tooltip: Some(error.clone()),
+                        ..line
+                    }),
                 ),
             }
         }
@@ -306,7 +355,7 @@ fn update_chip(known: &MachineState) -> Option<&'static str> {
     }
     match (&known.update, &known.version_gap) {
         (Some(DaemonUpdate::Running(_) | DaemonUpdate::Reconnecting(_)), _) => Some("Updating"),
-        (Some(DaemonUpdate::Waiting), _) => Some("Waiting"),
+        (Some(DaemonUpdate::Waiting(_)), _) => Some("Waiting"),
         (Some(DaemonUpdate::Failed(_)), _) => Some("Update failed"),
         (None, Some(gap)) => Some(match gap.kind {
             GapKind::OlderProtocol => "Older version",
@@ -318,35 +367,152 @@ fn update_chip(known: &MachineState) -> Option<&'static str> {
     }
 }
 
-/// A line of the strip at the top of a sidebar without machine panels: a machine and what its
-/// panel would say.
+/// What a link of a strip's line does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripAction {
+    /// The machine's own link, on the line of one machine.
+    Machine(StatusAction),
+    /// Starts each machine's update once its agents are idle, as "Update when they are idle"
+    /// does for one.
+    UpdateAll,
+    RetryAll,
+    /// Opens the Machines dialog.
+    Details,
+}
+
+impl StripAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Machine(action) => action.label(),
+            Self::UpdateAll => "Update all",
+            Self::RetryAll => "Retry all",
+            Self::Details => "Details",
+        }
+    }
+}
+
+/// A line of the strip at the top of a sidebar without machine panels: what a machine's panel
+/// would say, or what two machines or more say alike.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StripLine {
-    pub machine: MachineId,
-    pub name: String,
+    /// The machines it speaks for, in the strip's order. The line shows in the first one's place.
+    pub machines: Vec<MachineId>,
+    /// Their names, in the same order.
+    pub names: Vec<String>,
     pub tone: Tone,
+    /// The line of each machine. The line of several has no error: each machine has its own.
     pub line: StatusLine,
+}
+
+impl StripLine {
+    /// The machine's name, or "3 machines".
+    pub fn name(&self) -> String {
+        match self.names.as_slice() {
+            [name] => name.clone(),
+            names => format!("{} machines", names.len()),
+        }
+    }
+
+    /// The names of the machines of a line of several: "lab, c3bxu and a7k2m".
+    pub fn tooltip(&self) -> Option<String> {
+        match self.names.as_slice() {
+            [] | [_] => None,
+            [first @ .., last] => Some(format!("{} and {last}", first.join(", "))),
+        }
+    }
+
+    /// The links after the text: the machine's own. A line of several offers "Update all" and
+    /// "Retry all" where each machine's line offers Update and "Retry now", then "Details".
+    pub fn actions(&self) -> Vec<StripAction> {
+        if self.machines.len() < 2 {
+            return self
+                .line
+                .actions
+                .iter()
+                .map(|action| StripAction::Machine(*action))
+                .collect();
+        }
+        let mut actions: Vec<StripAction> = self
+            .line
+            .actions
+            .iter()
+            .filter_map(|action| match action {
+                StatusAction::Update(UpdateLink::Update) => Some(StripAction::UpdateAll),
+                StatusAction::Retry => Some(StripAction::RetryAll),
+                _ => None,
+            })
+            .collect();
+        actions.push(StripAction::Details);
+        actions
+    }
+}
+
+/// Whether a machine's line may merge with the same line of other machines: each of its links
+/// can act on all of them, and it shows no progress, which is each machine's own.
+fn merges(line: &StatusLine) -> bool {
+    line.progress.is_none()
+        && line.actions.iter().all(|action| {
+            matches!(
+                action,
+                StatusAction::Update(UpdateLink::Update) | StatusAction::Retry
+            )
+        })
 }
 
 /// The strip's lines, this computer first. None while the sidebar groups by machine: each panel
 /// says it there.
+///
+/// - A source machine that its list gives as not running has no line. The Machines dialog shows
+///   its state.
+/// - The lines of two machines or more with the same text and links make one line, in the place
+///   of the first. It says "Older version." for "Runs an older version.", to fit beside
+///   "3 machines".
 pub fn strip_lines(state: &AppState) -> Vec<StripLine> {
     if state.prefs.sidebar.group_by == GroupBy::Machine {
         return Vec::new();
     }
-    state
-        .machines
-        .all()
-        .filter_map(|(machine, known)| {
-            let MachineStatus { tone, line, .. } = status(known);
-            Some(StripLine {
-                machine,
-                name: MachineName::new(known).name,
-                tone,
-                line: line?,
+    let mut lines: Vec<StripLine> = Vec::new();
+    for (machine, known) in state.machines.all() {
+        if known.source.as_ref().is_some_and(|from| !from.running()) {
+            continue;
+        }
+        let MachineStatus { tone, line, .. } = status(known);
+        let Some(line) = line else {
+            continue;
+        };
+        let name = MachineName::new(known).name;
+        let alike = if merges(&line) {
+            lines.iter_mut().find(|shown| {
+                shown.tone == tone
+                    && shown.line.text == line.text
+                    && shown.line.actions == line.actions
+                    && merges(&shown.line)
             })
-        })
-        .collect()
+        } else {
+            None
+        };
+        match alike {
+            Some(shown) => {
+                shown.machines.push(machine);
+                shown.names.push(name);
+                shown.line.error = None;
+                shown.line.tooltip = None;
+                shown.line.detail = None;
+            }
+            None => lines.push(StripLine {
+                machines: vec![machine],
+                names: vec![name],
+                tone,
+                line,
+            }),
+        }
+    }
+    for shown in &mut lines {
+        if shown.machines.len() > 1 && shown.line.text == daemon_update::OLDER_VERSION {
+            shown.line.text = "Older version.";
+        }
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -359,9 +525,10 @@ mod tests {
     use crate::daemon_label::DaemonLabel;
     use crate::state::daemon_probe::DaemonProbe;
     use crate::state::fixtures::{MACHINE, state_on, the_machine, the_machine_mut};
+    use crate::state::machine_sources::SourceMachine;
     use crate::state::no_daemon;
     use crate::state::update_offer::{ProgramBuild, VersionGap};
-    use crate::state::update_plan::{CarriedDaemons, ServerPlan, UpdatePlan};
+    use crate::state::update_plan::{BusyAgents, CarriedDaemons, ServerPlan, UpdatePlan};
 
     fn down(error: &str) -> ConnectionState {
         ConnectionState::Disconnected {
@@ -449,6 +616,8 @@ mod tests {
                 text: "Not connected.",
                 progress: None,
                 error: Some("ssh: connection refused".to_owned()),
+                tooltip: None,
+                detail: None,
                 actions: vec![StatusAction::Retry],
             })
         );
@@ -562,7 +731,8 @@ mod tests {
         });
         let other_build = chip(&state);
 
-        state.machines.get_mut(devbox).unwrap().update = Some(DaemonUpdate::Waiting);
+        state.machines.get_mut(devbox).unwrap().update =
+            Some(DaemonUpdate::Waiting(BusyAgents::Refuse));
         let waiting = chip(&state);
 
         let known = state.machines.get_mut(devbox).unwrap();
@@ -614,7 +784,10 @@ mod tests {
         for (kind, update) in [
             (GapKind::OtherBuild, None),
             (GapKind::NewerRelease, None),
-            (GapKind::OtherBuild, Some(DaemonUpdate::Waiting)),
+            (
+                GapKind::OtherBuild,
+                Some(DaemonUpdate::Waiting(BusyAgents::Refuse)),
+            ),
         ] {
             let known = state.machines.get_mut(devbox).unwrap();
             known.version_gap = Some(VersionGap {
@@ -640,7 +813,7 @@ mod tests {
 
         let names: Vec<(String, &str)> = strip_lines(&state)
             .into_iter()
-            .map(|strip| (strip.name, strip.line.text))
+            .map(|strip| (strip.name(), strip.line.text))
             .collect();
 
         assert_eq!(by_machine, []);
@@ -658,12 +831,189 @@ mod tests {
         let mut state = four_machines();
         state.prefs.sidebar.group_by = GroupBy::None;
         the_machine_mut(&mut state).connection = down("the daemon stopped");
+        // Alone in its trouble: a server that says the same would share its line.
+        state
+            .machines
+            .get_mut(MachineId::new(2))
+            .unwrap()
+            .connection = ConnectionState::Connected;
 
         let first = strip_lines(&state).into_iter().next();
 
         assert_eq!(
-            first.map(|strip| (strip.machine, strip.name, strip.tone)),
-            Some((MACHINE, "Local".to_owned(), Tone::Down))
+            first.map(|strip| (strip.machines.clone(), strip.name(), strip.tone)),
+            Some((vec![MACHINE], "Local".to_owned(), Tone::Down))
         );
+    }
+
+    /// `four_machines`, grouped by project, with more servers after lab, each like lab or gpu-box.
+    fn strip_with(servers: &[(&str, bool)]) -> AppState {
+        let mut state = four_machines();
+        state.prefs.sidebar.group_by = GroupBy::Project;
+        let lab = state.machines.get(MachineId::new(3)).cloned().unwrap();
+        let gpu_box = state.machines.get(MachineId::new(2)).cloned().unwrap();
+        for (id, (name, older)) in (4..).zip(servers) {
+            let mut known = if *older { lab.clone() } else { gpu_box.clone() };
+            known.daemon.machine = (*name).to_owned();
+            if let ConnectionState::Disconnected { error, .. } = &mut known.connection {
+                *error = format!("{name}: {error}");
+            }
+            state.machines.insert(MachineId::new(id), known);
+        }
+        state
+    }
+
+    fn from_source(state: &mut AppState, machine: u16, listed: &str) {
+        let known = state.machines.get_mut(MachineId::new(machine)).unwrap();
+        known.source = Some(SourceMachine {
+            source: "Coder".to_owned(),
+            listed: known.daemon.machine.clone(),
+            state: Some(listed.to_owned()),
+            startable: true,
+            stoppable: false,
+            stop: None,
+            setup: None,
+        });
+    }
+
+    #[test]
+    fn the_strip_gives_one_line_to_the_machines_that_say_the_same() {
+        let state = strip_with(&[("c3bxu", true), ("a7k2m", true), ("rrwj6", false)]);
+
+        let lines = strip_lines(&state);
+
+        let shown: Vec<_> = lines
+            .iter()
+            .map(|strip| {
+                (
+                    strip.machines.clone(),
+                    strip.name(),
+                    strip.tooltip(),
+                    strip.line.text,
+                    strip.actions(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    vec![MachineId::new(2), MachineId::new(6)],
+                    "2 machines".to_owned(),
+                    Some("gpu-box and rrwj6".to_owned()),
+                    "Not connected.",
+                    vec![StripAction::RetryAll, StripAction::Details],
+                ),
+                (
+                    vec![MachineId::new(3), MachineId::new(4), MachineId::new(5)],
+                    "3 machines".to_owned(),
+                    Some("lab, c3bxu and a7k2m".to_owned()),
+                    "Older version.",
+                    vec![StripAction::UpdateAll, StripAction::Details],
+                ),
+            ]
+        );
+        assert_eq!(
+            lines.first().map(|strip| strip.line.error.clone()),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn a_line_alone_keeps_its_name_its_error_and_its_own_links() {
+        let state = strip_with(&[]);
+
+        let gpu_box = strip_lines(&state).into_iter().next().unwrap();
+
+        assert_eq!(
+            (gpu_box.name(), gpu_box.tooltip(), gpu_box.actions()),
+            (
+                "gpu-box".to_owned(),
+                None,
+                vec![StripAction::Machine(StatusAction::Retry)]
+            )
+        );
+        assert_eq!(
+            gpu_box.line.error.as_deref(),
+            Some("ssh: connection refused")
+        );
+    }
+
+    #[test]
+    fn lines_with_a_link_for_one_machine_or_a_progress_stay_apart() {
+        let mut state = strip_with(&[("c3bxu", true), ("a7k2m", true)]);
+        // Without a plan, each older line opens its own machine's screens.
+        for machine in [3, 4] {
+            state
+                .machines
+                .get_mut(MachineId::new(machine))
+                .unwrap()
+                .update_plan = None;
+        }
+        daemon_update::start(&mut state, MachineId::new(5));
+
+        let lines: Vec<(Vec<MachineId>, Vec<StripAction>)> = strip_lines(&state)
+            .into_iter()
+            .skip(1)
+            .map(|strip| (strip.machines.clone(), strip.actions()))
+            .collect();
+
+        let details = vec![
+            StripAction::Machine(StatusAction::Update(UpdateLink::Details)),
+            StripAction::Machine(StatusAction::Retry),
+        ];
+        let show = StripAction::Machine(StatusAction::Update(UpdateLink::Show));
+        assert_eq!(
+            lines,
+            [
+                (vec![MachineId::new(3)], details.clone()),
+                (vec![MachineId::new(4)], details),
+                (vec![MachineId::new(5)], vec![show]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_source_machine_that_does_not_run_has_no_line_and_one_that_runs_keeps_its_trouble() {
+        let mut state = strip_with(&[("c3bxu", true), ("rrwj6", false)]);
+        from_source(&mut state, 4, "running");
+        from_source(&mut state, 5, "stopped");
+
+        let lines: Vec<Vec<MachineId>> = strip_lines(&state)
+            .into_iter()
+            .map(|strip| strip.machines)
+            .collect();
+
+        assert_eq!(
+            lines,
+            [
+                vec![MachineId::new(2)],
+                vec![MachineId::new(3), MachineId::new(4)]
+            ]
+        );
+        let stopped = status(state.machines.get(MachineId::new(5)).unwrap());
+        assert_eq!(stopped.chip, "Stopped");
+    }
+
+    /// The row under a line shows the list's own word only where the line cannot say it.
+    #[test]
+    fn a_source_machine_shows_its_listed_state_only_when_the_app_does_not_know_it() {
+        let mut state = strip_with(&[("c3bxu", true), ("a7k2m", true), ("rrwj6", false)]);
+        from_source(&mut state, 4, "stopped");
+        from_source(&mut state, 5, "hibernated");
+        from_source(&mut state, 6, " ");
+        let line = |machine| {
+            let known = state.machines.get(MachineId::new(machine)).unwrap();
+            status(known)
+                .line
+                .map(|line| (line.text, line.error, line.detail))
+        };
+
+        assert_eq!(line(4), Some(("Stopped", None, None)));
+        assert_eq!(
+            line(5),
+            Some(("Not running", None, Some("hibernated".to_owned())))
+        );
+        assert_eq!(line(6), Some(("Not running", None, None)));
     }
 }

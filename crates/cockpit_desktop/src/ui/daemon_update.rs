@@ -13,7 +13,7 @@ use cockpit_app::state::daemon_probe::{
     APP_BIN_FOLDER, DaemonOwner, DaemonProbe, PackageFormat, USER_BIN_FOLDER,
 };
 use cockpit_app::state::daemon_update::{
-    self, Confirmation, DaemonUpdate, FailedUpdate, UpdateProgress,
+    self, Confirmation, DaemonUpdate, FailedUpdate, UpdateProgress, WaitingText,
 };
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::no_daemon::{self, DaemonChoice};
@@ -65,7 +65,7 @@ pub fn DaemonUpdateScreens(machine: MachineId) -> Element {
                 ProgressCard { machine, name, local, progress }
             }
         }
-        (Some(DaemonUpdate::Waiting), _) => rsx! {
+        (Some(DaemonUpdate::Waiting(_)), _) => rsx! {
             WaitingCard { machine, name, local }
         },
         (Some(DaemonUpdate::Failed(failed)), _) => rsx! {
@@ -574,7 +574,7 @@ fn InAppButton(busy: Option<DaemonChoice>) -> Element {
 
 /// A busy agent, as the confirmation and the wait list it.
 #[derive(Debug, Clone, PartialEq)]
-struct BusyAgent {
+pub struct BusyAgent {
     key: String,
     title: String,
     /// The status class of its dot.
@@ -585,7 +585,7 @@ struct BusyAgent {
 
 /// `agents`, as the lists show them. An idle agent in such a list runs background tasks, or may
 /// hold a scheduled job.
-fn busy_rows(state: &AppState, agents: &[AgentId]) -> Vec<BusyAgent> {
+pub fn busy_rows(state: &AppState, agents: &[AgentId]) -> Vec<BusyAgent> {
     agents
         .iter()
         .filter_map(|agent| state.agents.get(agent))
@@ -616,7 +616,7 @@ fn busy_rows(state: &AppState, agents: &[AgentId]) -> Vec<BusyAgent> {
 }
 
 #[component]
-fn BusyAgentList(agents: Vec<BusyAgent>) -> Element {
+pub fn BusyAgentList(agents: Vec<BusyAgent>) -> Element {
     rsx! {
         ul { class: "busy-agents",
             for agent in agents {
@@ -634,27 +634,38 @@ fn BusyAgentList(agents: Vec<BusyAgent>) -> Element {
 #[component]
 fn WaitingCard(machine: MachineId, name: String, local: bool) -> Element {
     let cockpit: Cockpit = use_context();
-    let agents = {
+    let (text, agents) = {
         let state = cockpit.state.read();
-        busy_rows(&state, &update_offer::running_agents(&state, machine))
+        let Some(known) = state.machines.get(machine) else {
+            return rsx! {};
+        };
+        let text = daemon_update::waiting_text(known, &name);
+        let agents = busy_rows(&state, &update_offer::running_agents(&state, machine));
+        (text, agents)
     };
+    let WaitingText {
+        title,
+        lead,
+        for_agents,
+        offers_now,
+    } = text;
     rsx! {
-        CardHead {
-            local,
-            title: format!("{name} updates once its agents are idle"),
-            lead: "The update starts by itself once none of these agents works, waits for an answer or runs background tasks.".to_owned(),
+        CardHead { local, title, lead: lead.to_owned() }
+        if for_agents {
+            BusyAgentList { agents }
         }
-        BusyAgentList { agents }
         CardActions { details: None,
             button {
-                class: "button",
+                class: if offers_now { "button" } else { "button primary" },
                 onclick: move |_| cockpit.update(|state| daemon_update::cancel_wait(state, machine)),
                 "Cancel"
             }
-            button {
-                class: "button primary",
-                onclick: move |_| cockpit.update_daemon_now(machine),
-                "Update now"
+            if offers_now {
+                button {
+                    class: "button primary",
+                    onclick: move |_| cockpit.update_daemon_now(machine),
+                    "Update now"
+                }
             }
         }
     }

@@ -9,7 +9,7 @@ mod process_error;
 pub(crate) mod program;
 mod task;
 
-pub(crate) use claude_command::{ClaudeCommand, InterruptedTurn};
+pub(crate) use claude_command::{ClaudeCommand, InterruptedTurn, UserSetup};
 #[cfg(windows)]
 pub(crate) use job::Job;
 pub use process_error::ProcessError;

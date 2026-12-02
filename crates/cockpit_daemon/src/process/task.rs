@@ -53,6 +53,8 @@ enum ProcessCommand<T> {
     },
     /// Closes stdin, and kills `claude` if it does not exit in time.
     Stop,
+    /// Kills `claude` and the processes it started at once. The task reports nothing more.
+    Kill,
 }
 
 /// What the process tells the hub.
@@ -117,13 +119,18 @@ impl<T> ProcessHandle<T> {
             Err(unsent) => match unsent.0 {
                 ProcessCommand::Control { tag, .. } => Err(tag),
                 // The command sent is a control request, so this arm never runs.
-                ProcessCommand::Write(_) | ProcessCommand::Stop => Ok(()),
+                ProcessCommand::Write(_) | ProcessCommand::Stop | ProcessCommand::Kill => Ok(()),
             },
         }
     }
 
     pub(crate) fn stop(&self) {
         let _ = self.commands.send(ProcessCommand::Stop);
+    }
+
+    /// Kills `claude` and the processes it started at once, without a word to the hub.
+    pub(crate) fn kill(&self) {
+        let _ = self.commands.send(ProcessCommand::Kill);
     }
 }
 
@@ -418,6 +425,8 @@ where
                 self.close_stdin();
                 Ok(())
             }
+            // Ending the task as for a hub that is gone kills `claude`'s group.
+            ProcessCommand::Kill => Err(HubGone),
         }
     }
 
@@ -790,5 +799,38 @@ mod tests {
             panic!("expected the exit");
         };
         assert_eq!(notice, "claude exited");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn kill_ends_a_process_that_ignores_stdin_and_reports_nothing() {
+        let (events_sender, mut events) = mpsc::channel(16);
+        let handle: ProcessHandle<u8> = start(
+            shell("exec sleep 600"),
+            Path::new("sh"),
+            None,
+            events_sender,
+            |event| event,
+        )
+        .unwrap()
+        .run();
+        let pid = handle.pid().unwrap().get();
+
+        handle.kill();
+        let last = tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .expect("the task ends within 10 seconds");
+        let mut ended = false;
+        // Well under the 10 seconds a closed stdin gets before a kill.
+        for _ in 0..300 {
+            ended = !crate::test_script::runs(pid);
+            if ended {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert!(last.is_none(), "no event after a kill");
+        assert!(ended, "the process was killed");
     }
 }

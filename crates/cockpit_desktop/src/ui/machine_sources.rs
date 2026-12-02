@@ -1,20 +1,24 @@
 //! The machine sources in the Machines dialog: a card per source, which holds its machines' rows
-//! and folds, its ⋯ menu, and the form that adds or edits a source with its Test.
+//! and folds, its ⋯ menu, the form that adds or edits a source with its Test, and the question
+//! before a machine's stop.
 
 use std::rc::Rc;
 use std::time::Instant;
 
-use cockpit_app::config::InstallChoice;
+use cockpit_app::config::{InstallChoice, UpdateChoice};
 use cockpit_app::format;
+use cockpit_app::machine::MachineId;
 use cockpit_app::state::machine_sources::{
     self, EnvironmentRow, FailReason, ListFailure, SourceCard, SourceForm, SourceTest,
 };
-use cockpit_app::state::machines::{MachineChange, MachineRow};
+use cockpit_app::state::machines::{MachineChange, MachineName, MachineRow};
+use cockpit_app::state::source_stop::{self, StopConfirmation};
 use cockpit_app::state::{MachinesView, SourceMenu};
 use dioxus::prelude::*;
 
 use crate::connection::{Clock, Cockpit};
 use crate::source_runs;
+use crate::ui::daemon_update::{BusyAgentList, busy_rows};
 use crate::ui::field_help::FieldHelp;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machines::MachineRowView;
@@ -26,6 +30,7 @@ const FORM_NAME_ID: &str = "source-name";
 const FORM_LIST_ID: &str = "source-list";
 const FORM_HOST_ID: &str = "source-host";
 const FORM_START_ID: &str = "source-start";
+const FORM_STOP_ID: &str = "source-stop";
 const FORM_CLAUDE_ID: &str = "source-claude";
 const FORM_FOLDER_ID: &str = "source-folder";
 /// How the failure messages name the list command.
@@ -37,9 +42,11 @@ const MENU_GAP: f64 = 4.0;
 const LIST_HELP: &str = "A command run on this computer that prints the machines as a JSON array: [{\"name\": \"…\", \"host\": \"…\", \"state\": \"running\"}]. Only \"name\" is needed, and a machine without a state runs. It runs every minute, and when a machine of the source stops answering.";
 const HOST_HELP: &str = "The host the app gives ssh for a machine whose entry has no \"host\". {name} becomes the machine's name. Empty, the name itself.";
 const START_HELP: &str = "Starts a stopped machine, from its Start button. {name} becomes the machine's name, quoted for the shell.";
+const STOP_HELP: &str = "Stops a running machine, from the Stop beside its state. {name} becomes the machine's name, quoted for the shell. The app asks first while its agents are busy. A stop also ends the scheduled jobs of the idle agents.";
 const FOLDER_HELP: &str = "The folder the new agent dialog starts on for a machine of the source that has had no agent yet, as an absolute path on the machine.";
 const CLAUDE_HELP: &str = "How the daemon runs claude on these machines, in the agent's folder: for example, direnv exec . claude, to load the folder's environment first. The app sets it on each machine when it connects.";
 const ENVIRONMENT_HELP: &str = "Variables the app adds to the ssh it runs for these machines, which a ProxyCommand of your SSH config inherits.";
+const UPDATE_HELP: &str = "What the app does on a machine of the source whose yetack is older than the app: offer an Update button, or update it by itself once its agents are idle.";
 const INSTALL_HELP: &str = "What the app does on a machine of the source that has no yetack: offer an Install button, or install it at once.";
 const NAME_HELP: &str =
     "What the app calls the source, and the tag its machines carry in the sidebar.";
@@ -149,6 +156,7 @@ pub fn SourceCardView(card: SourceCard, rows: Vec<MachineRow>, view: MachinesVie
                     MachineRowView {
                         key: "{row.machine.get()}",
                         menu_open: false,
+                        focused: view.focus == Some(row.machine),
                         row: row.clone(),
                     }
                 }
@@ -234,6 +242,12 @@ pub fn SourceFormView(form: SourceForm) -> Element {
             cockpit.update(|state| machine_sources::edit_form(state, |form| *field(form) = typed));
         }
     };
+    let set_update = move |update: UpdateChoice| {
+        move |_| {
+            cockpit
+                .update(move |state| machine_sources::edit_form(state, |form| form.update = update))
+        }
+    };
     let set_install = move |install: InstallChoice| {
         move |_| {
             cockpit.update(move |state| {
@@ -273,7 +287,7 @@ pub fn SourceFormView(form: SourceForm) -> Element {
             class: "machine-add source-form",
             role: "group",
             aria_label: if new { "Add a machine source" } else { "Edit the machine source" },
-            div { class: "form-row",
+            div { class: "form-row three-up",
                 div { class: "field-group",
                     div { class: "field-head", label { class: "field-label", r#for: FORM_NAME_ID, "Name" } FieldHelp { field: "the name", text: NAME_HELP } }
                     input {
@@ -308,6 +322,23 @@ pub fn SourceFormView(form: SourceForm) -> Element {
                         }
                     }
                 }
+                div { class: "field-group",
+                    div { class: "field-head", span { class: "field-label", "Update yetack" } FieldHelp { field: "the update", text: UPDATE_HELP } }
+                    div { class: "segmented", role: "group", aria_label: "Update yetack",
+                        button {
+                            class: if form.update == UpdateChoice::Ask { "segment chosen" } else { "segment" },
+                            aria_pressed: form.update == UpdateChoice::Ask,
+                            onclick: set_update(UpdateChoice::Ask),
+                            "Ask"
+                        }
+                        button {
+                            class: if form.update == UpdateChoice::Auto { "segment chosen" } else { "segment" },
+                            aria_pressed: form.update == UpdateChoice::Auto,
+                            onclick: set_update(UpdateChoice::Auto),
+                            "Automatically"
+                        }
+                    }
+                }
             }
             div { class: "field-group",
                 div { class: "field-head", label { class: "field-label", r#for: FORM_LIST_ID, "List command" } FieldHelp { field: "the list command", text: LIST_HELP } }
@@ -318,6 +349,32 @@ pub fn SourceFormView(form: SourceForm) -> Element {
                     placeholder: "cloud list --json",
                     value: "{form.list}",
                     oninput: type_into(|form| &mut form.list),
+                }
+            }
+            div { class: "form-row halves",
+                div { class: "field-group",
+                    div { class: "field-head", label { class: "field-label", r#for: FORM_START_ID, "Start command" span { class: "optional", "optional" } } FieldHelp { field: "the start command", text: START_HELP } }
+                    input {
+                        id: FORM_START_ID,
+                        class: "text-input mono",
+                        r#type: "text",
+                        spellcheck: false,
+                        placeholder: "cloud start {{name}}",
+                        value: "{form.start}",
+                        oninput: type_into(|form| &mut form.start),
+                    }
+                }
+                div { class: "field-group",
+                    div { class: "field-head", label { class: "field-label", r#for: FORM_STOP_ID, "Stop command" span { class: "optional", "optional" } } FieldHelp { field: "the stop command", text: STOP_HELP } }
+                    input {
+                        id: FORM_STOP_ID,
+                        class: "text-input mono",
+                        r#type: "text",
+                        spellcheck: false,
+                        placeholder: "cloud stop {{name}}",
+                        value: "{form.stop}",
+                        oninput: type_into(|form| &mut form.stop),
+                    }
                 }
             }
             div { class: "form-row halves",
@@ -334,20 +391,6 @@ pub fn SourceFormView(form: SourceForm) -> Element {
                     }
                 }
                 div { class: "field-group",
-                    div { class: "field-head", label { class: "field-label", r#for: FORM_START_ID, "Start command" span { class: "optional", "optional" } } FieldHelp { field: "the start command", text: START_HELP } }
-                    input {
-                        id: FORM_START_ID,
-                        class: "text-input mono",
-                        r#type: "text",
-                        spellcheck: false,
-                        placeholder: "cloud start {{name}}",
-                        value: "{form.start}",
-                        oninput: type_into(|form| &mut form.start),
-                    }
-                }
-            }
-            div { class: "form-row halves",
-                div { class: "field-group",
                     div { class: "field-head", label { class: "field-label", r#for: FORM_FOLDER_ID, "Default folder" span { class: "optional", "optional" } } FieldHelp { field: "the default folder", text: FOLDER_HELP } }
                     input {
                         id: FORM_FOLDER_ID,
@@ -359,17 +402,17 @@ pub fn SourceFormView(form: SourceForm) -> Element {
                         oninput: type_into(|form| &mut form.default_folder),
                     }
                 }
-                div { class: "field-group",
-                    div { class: "field-head", label { class: "field-label", r#for: FORM_CLAUDE_ID, "Claude command" span { class: "optional", "optional" } } FieldHelp { field: "the Claude command", text: CLAUDE_HELP } }
-                    input {
-                        id: FORM_CLAUDE_ID,
-                        class: "text-input mono",
-                        r#type: "text",
-                        spellcheck: false,
-                        placeholder: "claude",
-                        value: "{form.claude_command}",
-                        oninput: type_into(|form| &mut form.claude_command),
-                    }
+            }
+            div { class: "field-group",
+                div { class: "field-head", label { class: "field-label", r#for: FORM_CLAUDE_ID, "Claude command" span { class: "optional", "optional" } } FieldHelp { field: "the Claude command", text: CLAUDE_HELP } }
+                input {
+                    id: FORM_CLAUDE_ID,
+                    class: "text-input mono",
+                    r#type: "text",
+                    spellcheck: false,
+                    placeholder: "claude",
+                    value: "{form.claude_command}",
+                    oninput: type_into(|form| &mut form.claude_command),
                 }
             }
             div { class: "field-group",
@@ -580,6 +623,82 @@ pub fn SourceMenuView(open: Option<SourceMenu>) -> Element {
                             None => {}
                         }
                     },
+                }
+            }
+        }
+    }
+}
+
+/// Names a source machine's busy agents before its stop command ends them, or the stop that waits
+/// for them. Each answer gives the Machines dialog back.
+#[component]
+pub fn ConfirmStopDialog(machine: MachineId) -> Element {
+    let cockpit: Cockpit = use_context();
+    let (confirmation, agents) = {
+        let state = cockpit.state.read();
+        let Some(known) = state.machines.get(machine) else {
+            return rsx! {};
+        };
+        let name = MachineName::new(known).name;
+        let Some(confirmation) = source_stop::confirmation(&state, machine, &name) else {
+            return rsx! {};
+        };
+        let agents = busy_rows(&state, &confirmation.agents);
+        (confirmation, agents)
+    };
+    let StopConfirmation {
+        title,
+        text,
+        list_note,
+        waiting,
+        offers_wait,
+        ..
+    } = confirmation;
+    let close = move |_| cockpit.update(|state| state.ui.close_dialog());
+    let stop_now = move |_| cockpit.stop_source_machine(machine, source_stop::stop_now);
+    let focus = move |event: MountedEvent| async move {
+        // The dialog may have closed already: nothing to focus then.
+        let _ = event.data().set_focus(true).await;
+    };
+    rsx! {
+        div {
+            class: "dialog confirm-update",
+            role: "alertdialog",
+            aria_label: "{title}",
+            onclick: move |event| event.stop_propagation(),
+            div { class: "dialog-head",
+                h2 { "{title}" }
+                button { class: "icon-button small", aria_label: "Close", onclick: close,
+                    Icon { kind: IconKind::Close, size: 14 }
+                }
+            }
+            p { class: "dialog-text", "{text}" }
+            if let Some(note) = list_note {
+                p { class: "dialog-text list-note", "{note}" }
+            }
+            if !agents.is_empty() {
+                BusyAgentList { agents }
+            }
+            div { class: "dialog-actions",
+                if waiting {
+                    button {
+                        class: "button",
+                        onclick: move |_| cockpit.update(|state| source_stop::cancel_wait(state, machine)),
+                        "Keep it running"
+                    }
+                    button { class: "button primary", onmounted: focus, onclick: stop_now, "Stop now" }
+                } else if offers_wait {
+                    button { class: "button", onclick: close, "Cancel" }
+                    button { class: "button", onclick: stop_now, "Stop now" }
+                    button {
+                        class: "button primary",
+                        onmounted: focus,
+                        onclick: move |_| cockpit.stop_source_machine(machine, source_stop::stop_when_idle),
+                        "Stop when idle"
+                    }
+                } else {
+                    button { class: "button", onclick: close, "Cancel" }
+                    button { class: "button primary", onmounted: focus, onclick: stop_now, "Stop now" }
                 }
             }
         }

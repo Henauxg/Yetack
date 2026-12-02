@@ -10,7 +10,7 @@ use cockpit_app::machine::MachineId;
 use cockpit_app::prefs::{AccountColor, NotificationLevel, StatusFilter};
 use cockpit_app::state::accounts::{self, AccountLabel, SignInLine};
 use cockpit_app::state::grouping::GroupKey;
-use cockpit_app::state::machine_status::{self, StatusLine, Tone};
+use cockpit_app::state::machine_status::{self, StatusLine, StripAction, Tone};
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::sidebar_keys::SidebarItem;
@@ -27,9 +27,9 @@ use crate::connection::{Clock, Cockpit};
 use crate::ui::accounts::{AccountLetter, AccountsButton};
 use crate::ui::app_update::ReleaseNotice;
 use crate::ui::branch_card::CardHover;
-use crate::ui::grouping::GroupSwitch;
+use crate::ui::grouping::GroupButton;
 use crate::ui::icons::{Icon, IconKind};
-use crate::ui::machines::{machine_icon, run_action};
+use crate::ui::machines::{machine_icon, run_strip_action};
 use crate::ui::notification_levels::{self as levels_ui, AppBell, LevelIcon};
 use crate::ui::presence::use_presence;
 use crate::ui::project_menu::ProjectNameField;
@@ -328,6 +328,7 @@ pub fn Sidebar() -> Element {
         nav { id: SIDEBAR_ID, class: "sidebar", aria_label: "Agents",
             div { class: "sidebar-head",
                 span { class: "app-name", "{APP_NAME}" }
+                GroupButton {}
                 AppBell {}
                 button {
                     class: "icon-button",
@@ -347,7 +348,6 @@ pub fn Sidebar() -> Element {
             if !chips.is_empty() {
                 StatusFilters { chips }
             }
-            GroupSwitch {}
             div { id: LIST_ID, class: "agent-list scroll",
                 MachineStrip {}
                 if selected_hidden {
@@ -446,10 +446,19 @@ impl MachineGroup {
             .as_ref()
             .is_some_and(|status| status.tone == Tone::Down);
         let line = status.and_then(|status| {
+            let line = status.line?;
             Some(ShownLine {
                 name: None,
+                names: None,
+                machines: vec![machine],
                 tone: status.tone,
-                line: status.line?,
+                actions: line
+                    .actions
+                    .iter()
+                    .copied()
+                    .map(StripAction::Machine)
+                    .collect(),
+                line,
             })
         });
         Self {
@@ -524,7 +533,7 @@ fn MachineGroupView(group: MachineGroup) -> Element {
                 }
                 span { class: "machine-count", "{count}" }
             }
-            MachineLineView { machine, line }
+            MachineLineView { line }
             if !folded {
                 for row in rows {
                     AgentRowView { key: "{row.id.get()}", row }
@@ -537,21 +546,122 @@ fn MachineGroupView(group: MachineGroup) -> Element {
 /// A machine's line, as its panel or the strip shows it.
 #[derive(Debug, Clone, PartialEq)]
 struct ShownLine {
-    /// The machine's name, in the strip, where no header says it.
+    /// The machine's name, or "3 machines", in the strip, where no header says it.
     name: Option<String>,
+    /// The names of the machines of a line of several, as the name's tooltip.
+    names: Option<String>,
+    /// The machines its links act on.
+    machines: Vec<MachineId>,
     tone: Tone,
     line: StatusLine,
+    actions: Vec<StripAction>,
+}
+
+/// What a machine's line has on the row under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Under {
+    /// What failed: a link to the Machines dialog on the machine, which shows the whole error.
+    Error(MachineId, String),
+    /// Words that are no failure, such as a list's own state: dim, with no link.
+    Detail(String),
+}
+
+/// What is under a machine's line, on a row of its own: one line cut at its start, since the end
+/// of an error such as ssh's says why, with the whole of it as the tooltip. An error is a link
+/// that opens the Machines dialog on the machine, where its row shows the whole error. The row
+/// folds open and shut as the words come and go.
+#[component]
+fn TroubleUnder(under: Option<Under>) -> Element {
+    let cockpit: Cockpit = use_context();
+    let Some(shown) = use_presence(under) else {
+        return rsx! {};
+    };
+    let leaving = shown.leaving;
+    match shown.value {
+        Under::Error(machine, error) => rsx! {
+            button {
+                class: if leaving { "trouble-error leaving" } else { "trouble-error" },
+                inert: leaving.then_some(true),
+                title: "{error}",
+                "aria-description": "Opens Machines",
+                onclick: move |_| cockpit.update(|state| machines::open_machines_on(state, machine)),
+                span { class: "trouble-error-arrow", aria_hidden: true, "↳" }
+                // A new text starts its measures afresh, rather than show the old cut for a frame.
+                StartCut { key: "{error}", text: error.clone() }
+            }
+        },
+        Under::Detail(detail) => rsx! {
+            span {
+                class: if leaving { "trouble-error quiet leaving" } else { "trouble-error quiet" },
+                title: "{detail}",
+                span { class: "trouble-error-arrow", aria_hidden: true, "↳" }
+                StartCut { key: "{detail}", text: detail.clone() }
+            }
+        },
+    }
+}
+
+/// Whether a text `width` pixels wide is cut in `room` pixels. Half a pixel of rounding is no cut.
+fn is_cut(width: f64, room: f64) -> bool {
+    width > room + 0.5
+}
+
+/// `text` on one line, cut at its start when it is wider than its place, so that its end, which
+/// says why, shows. A "…" before it marks the cut: WebKitGTK draws no ellipsis at the start of a
+/// right-to-left box.
+#[component]
+fn StartCut(text: String) -> Element {
+    let mut room = use_signal(|| 0.0_f64);
+    let mut width = use_signal(|| 0.0_f64);
+    let cut = is_cut(width(), room());
+    rsx! {
+        if cut {
+            span { class: "trouble-error-ellipsis", aria_hidden: true, "…" }
+        }
+        // A button does not cut its own text at its start: the span inside it does.
+        span {
+            class: "trouble-error-cut",
+            onresize: move |event: Event<ResizeData>| {
+                if let Ok(size) = event.get_content_box_size() {
+                    room.set(size.width);
+                }
+            },
+            span {
+                class: "trouble-error-text",
+                onresize: move |event: Event<ResizeData>| {
+                    // The event bubbles: the room above would take the text's width.
+                    event.stop_propagation();
+                    if let Ok(size) = event.get_content_box_size() {
+                        width.set(size.width);
+                    }
+                },
+                "{text}"
+            }
+        }
+    }
 }
 
 /// What a machine says, with what to do about it: under its panel's head, or in the strip. The
 /// line folds open and shut, so the rows under it move with it.
 #[component]
-fn MachineLineView(machine: MachineId, line: Option<ShownLine>) -> Element {
+fn MachineLineView(line: Option<ShownLine>) -> Element {
     let cockpit: Cockpit = use_context();
     let Some(shown) = use_presence(line) else {
         return rsx! {};
     };
-    let ShownLine { name, tone, line } = shown.value;
+    let ShownLine {
+        name,
+        names,
+        machines,
+        tone,
+        line,
+        actions,
+    } = shown.value;
+    let under = match (machines.first().copied(), line.error, line.detail) {
+        (Some(machine), Some(error), _) => Some(Under::Error(machine, error)),
+        (_, None, Some(detail)) => Some(Under::Detail(detail)),
+        _ => None,
+    };
     rsx! {
         div {
             class: if shown.leaving { "machine-trouble-fold leaving" } else { "machine-trouble-fold" },
@@ -559,14 +669,14 @@ fn MachineLineView(machine: MachineId, line: Option<ShownLine>) -> Element {
             div { class: "machine-trouble-clip",
                 p {
                     class: "machine-trouble {tone.class()}",
-                    title: line.error.unwrap_or_default(),
+                    title: line.tooltip,
                     if tone == Tone::Busy {
                         span { class: "spinner", aria_hidden: true }
                     } else {
                         span { class: "trouble-mark", aria_hidden: true }
                     }
                     if let Some(name) = name {
-                        span { class: "trouble-machine", "{name}" }
+                        span { class: "trouble-machine", title: names, "{name}" }
                     }
                     match &line.progress {
                         Some(progress) => rsx! {
@@ -576,14 +686,22 @@ fn MachineLineView(machine: MachineId, line: Option<ShownLine>) -> Element {
                             span { class: "trouble-text", "{line.text}" }
                         },
                     }
-                    for action in line.actions {
-                        button {
-                            key: "{action.label()}",
-                            class: "link-button",
-                            onclick: move |_| run_action(cockpit, machine, action),
-                            "{action.label()}"
+                    if !actions.is_empty() {
+                        span { class: "trouble-links",
+                            for action in actions {
+                                button {
+                                    key: "{action.label()}",
+                                    class: "link-button",
+                                    onclick: {
+                                        let machines = machines.clone();
+                                        move |_| run_strip_action(cockpit, &machines, action)
+                                    },
+                                    "{action.label()}"
+                                }
+                            }
                         }
                     }
+                    TroubleUnder { under }
                     if let Some(progress) = &line.progress {
                         span {
                             class: "update-bar",
@@ -603,23 +721,30 @@ fn MachineLineView(machine: MachineId, line: Option<ShownLine>) -> Element {
 }
 
 /// The machines with something to say, at the top of a sidebar without machine panels: a line
-/// each, as its panel would say it. Gone while every machine answers.
+/// each, as its panel would say it, or one line for the machines that say the same. Gone while
+/// every machine answers.
 #[component]
 fn MachineStrip() -> Element {
     let cockpit: Cockpit = use_context();
     let state = cockpit.state.read();
     let mut lines = machine_status::strip_lines(&state);
-    // A line per machine the app knows, so that each leaves on its own.
+    // A place per machine the app knows, so that each line leaves on its own. A line of several
+    // machines takes the place of the first.
     let machines: Vec<MachineId> = state.machines.all().map(|(machine, _)| machine).collect();
     let shown = use_presence((!lines.is_empty()).then_some(()));
     let Some(shown) = shown else {
         return rsx! {};
     };
     let mut line_of = |machine: MachineId| {
-        let at = lines.iter().position(|line| line.machine == machine)?;
+        let at = lines
+            .iter()
+            .position(|line| line.machines.first() == Some(&machine))?;
         let line = lines.remove(at);
         Some(ShownLine {
-            name: Some(line.name),
+            name: Some(line.name()),
+            names: line.tooltip(),
+            actions: line.actions(),
+            machines: line.machines,
             tone: line.tone,
             line: line.line,
         })
@@ -636,7 +761,7 @@ fn MachineStrip() -> Element {
             div { class: "machine-strip-clip",
                 div { class: "machine-strip-box",
                     for (machine, line) in strip {
-                        MachineLineView { key: "{machine.get()}", machine, line }
+                        MachineLineView { key: "{machine.get()}", line }
                     }
                 }
             }
@@ -1188,6 +1313,14 @@ mod tests {
 
     fn at(seconds: u64) -> Timestamp {
         Timestamp::from_unix_millis(seconds * 1000)
+    }
+
+    #[test]
+    fn a_text_is_cut_only_past_half_a_pixel_of_its_room() {
+        assert!(!is_cut(163.5, 163.5));
+        assert!(!is_cut(164.0, 163.5));
+        assert!(is_cut(164.1, 163.5));
+        assert!(is_cut(560.4, 163.8));
     }
 
     #[test]

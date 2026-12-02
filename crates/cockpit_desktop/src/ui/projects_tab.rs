@@ -289,10 +289,10 @@ fn KeptBody(
             div { class: "acct-card-actions",
                 button {
                     class: "button danger small",
+                    title: "Its agents go back to the project their folder matches, or to No project.",
                     onclick: move |_| cockpit.update(|state| settings::delete_project(state, id)),
                     "Delete"
                 }
-                span { class: "hint", "Its agents go back to the project their folder matches, or to No project." }
             }
         }
     }

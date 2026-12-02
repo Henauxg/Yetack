@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
 use crate::account::{AccountState, EnvironmentCredentials};
+use crate::agent::Effort;
 use crate::base64_bytes::Base64;
 use crate::details::{AgentDetails, ContextUsage, McpServer, SlashCommand};
 use crate::git::{GitBlame, GitCommitFile, GitFile, GitStatus, LogEntry};
@@ -200,6 +201,7 @@ pub enum ResponseBody {
         sessions: Vec<PastSession>,
     },
     MachineLoad(MachineLoad),
+    ClaudeDefaults(ClaudeDefaults),
     /// Every account, the default one first.
     Accounts {
         accounts: Vec<AccountState>,
@@ -211,6 +213,16 @@ pub enum ResponseBody {
     },
     /// The account added or changed.
     Account(AccountState),
+}
+
+/// What Claude Code applies to an agent started without an effort, and without a model when none
+/// was asked for, once it has read its settings files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaudeDefaults {
+    /// The full id, such as `claude-opus-5-5`. `None` when Claude Code did not say.
+    pub model: Option<String>,
+    /// `None` for a model without effort levels, and for a level this protocol does not know.
+    pub effort: Option<Effort>,
 }
 
 /// How an MCP server's OAuth sign-in goes on, once Claude Code started it.

@@ -656,6 +656,7 @@ fn peer(words: &[&str]) -> io::Result<String> {
     let hello = ClientMessage::Hello {
         protocol_version: PROTOCOL_VERSION,
         last_seq: None,
+        heartbeat: false,
     };
     if let ServerMessage::Refused { reason, .. } = exchange(&hello)? {
         return Ok(format!("refused: {reason}"));

@@ -76,6 +76,20 @@ pub struct AgentLoad {
     pub processes: u32,
     /// The processes under `claude` that use the most CPU, then memory, heaviest first.
     pub heaviest: Vec<CommandLoad>,
+    /// The agent's `claude` alone. `None` from a daemon that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude: Option<ClaudeLoad>,
+}
+
+/// The agent's `claude` process, without the processes under it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ClaudeLoad {
+    pub cpu: Cores,
+    pub memory_bytes: u64,
+    /// The seconds since it started.
+    pub running_seconds: u64,
+    /// The CPU time it used since it started, in seconds.
+    pub cpu_seconds: u64,
 }
 
 /// One process an agent runs.

@@ -98,6 +98,7 @@ pub fn MessagesBody(
                     let ago = prompt.sent_at.map(|sent_at| format::ago(sent_at, now));
                     rsx! {
                         div { key: "waiting-{prompt.id.get()}", class: "message-row waiting", role: "listitem",
+                            title: "{text}",
                             div { class: "message-entry",
                                 span { class: "message-meta",
                                     span { "You · not read yet" }
@@ -122,7 +123,7 @@ pub fn MessagesBody(
                             button {
                                 class: "message-entry message-link",
                                 aria_current: if here { "location" } else { "false" },
-                                title: "Show this message in the chat",
+                                title: message_title(&row.text),
                                 onclick: move |_| cockpit.update(|state| {
                                     state.ui.reveal_in_chat(agent, item, RevealPlace::Top);
                                 }),
@@ -153,14 +154,32 @@ fn shown_text(text: &str, image_count: usize, folder: &Path) -> Option<String> {
         .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
         .find(|line| !line.is_empty());
     if let Some(line) = line {
-        return Some(line.chars().take(SHOWN_CHARS).collect());
+        if line.chars().count() <= SHOWN_CHARS {
+            return Some(line);
+        }
+        let mut cut: String = line.chars().take(SHOWN_CHARS - 1).collect();
+        cut.push('\u{2026}');
+        return Some(cut);
     }
     (image_count > 0).then(|| format::count(image_count, "image", "images"))
+}
+
+/// A sent message's tooltip: the text its row holds, then what a click does.
+fn message_title(text: &str) -> String {
+    format!("{text}\nClick to show it in the chat.")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_tooltip_gives_its_text_then_what_a_click_does() {
+        assert_eq!(
+            message_title("Fix the parser"),
+            "Fix the parser\nClick to show it in the chat."
+        );
+    }
 
     #[test]
     fn a_row_shows_the_text_without_markdown_cut_or_the_images_count() {
@@ -171,7 +190,16 @@ mod tests {
             shown("Fix it:\n\n- count from **1**\n- test `parse`\n", 1),
             Some("Fix it: count from 1 test parse".to_owned())
         );
-        assert_eq!(shown(&long, 0), Some("é".repeat(SHOWN_CHARS)));
+        assert_eq!(
+            shown(&long, 0),
+            Some(format!("{}\u{2026}", "é".repeat(SHOWN_CHARS - 1))),
+            "a cut text ends with an ellipsis, for the tooltip"
+        );
+        assert_eq!(
+            shown(&"é".repeat(SHOWN_CHARS), 0),
+            Some("é".repeat(SHOWN_CHARS)),
+            "a text that fits is not cut"
+        );
         assert_eq!(shown(" ", 2), Some("2 images".to_owned()));
         assert_eq!(shown("", 0), None);
         assert_eq!(shown("---", 0), Some("---".to_owned()));

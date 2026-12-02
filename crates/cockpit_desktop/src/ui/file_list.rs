@@ -14,6 +14,7 @@ use crate::ui::dialogs::{PointerMoves, use_pointer_moves};
 use crate::ui::file_view::{self, CLOSE_TAB_KEY, ShortPath};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::Presence;
+use crate::ui::splitter::FILE_VIEW_ID;
 
 /// The list's filter, which takes the focus when the list opens and gets it back after a close.
 pub const FILTER_ID: &str = "file-list-filter";
@@ -21,16 +22,28 @@ pub const FILTER_ID: &str = "file-list-filter";
 #[component]
 pub fn FileListButton(agent: AgentId, count: usize, open: bool, covered: bool) -> Element {
     let cockpit: Cockpit = use_context();
+    // With one file, the list shows nothing its tab does not: the button folds away.
+    let single = count <= 1 && !open;
+    // A Ctrl+W on the button closes a file, and the button it leaves alone folds with the focus.
+    use_effect(use_reactive!(|single| {
+        if single {
+            bridge::focus_out_of_inert(FILE_VIEW_ID.to_owned());
+        }
+    }));
     rsx! {
-        div { class: "file-list-anchor",
-            button {
-                class: if open { "file-list-button open" } else { "file-list-button" },
-                aria_expanded: open,
-                aria_label: "All open files: {count}",
-                title: "All open files",
-                onclick: move |_| cockpit.update_with_drafts(|state, drafts| file_list::toggle(state, drafts, agent)),
-                span { class: "file-list-count", "{count}" }
-                Icon { kind: IconKind::ChevronDown, size: 12 }
+        div { class: if single { "file-list-anchor folded" } else { "file-list-anchor" },
+            div { class: "file-list-fold", inert: single.then_some(true),
+                div { class: "file-list-clip",
+                    button {
+                        class: if open { "file-list-button open" } else { "file-list-button" },
+                        aria_expanded: open,
+                        aria_label: "All open files: {count}",
+                        title: "All open files",
+                        onclick: move |_| cockpit.update_with_drafts(|state, drafts| file_list::toggle(state, drafts, agent)),
+                        span { class: "file-list-count", "{count}" }
+                        Icon { kind: IconKind::ChevronDown, size: 12 }
+                    }
+                }
             }
             Presence { open, FileList { agent, open, covered } }
         }

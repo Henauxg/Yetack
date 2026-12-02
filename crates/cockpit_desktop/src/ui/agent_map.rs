@@ -21,8 +21,9 @@ use crate::ui::cards::{ApprovalCard, PlanCard};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::markdown::MarkdownView;
 use crate::ui::question_card::{CardPlace, QuestionCard};
+use crate::ui::stop_button::StopButton;
 use crate::ui::subagent_menu::MapSubagentMenu;
-use crate::ui::transcript::{self, CallStage, CompactItem, ItemView};
+use crate::ui::transcript::{self, CallStage, CompactItem, ItemView, StatusMark};
 
 /// One level of the outline's indent, in pixels. The stylesheet draws its guide lines at the
 /// same step.
@@ -871,7 +872,7 @@ fn SubagentDetails(
                                 },
                                 None => rsx! {
                                     div { key: "{card.id.get()}", class: "map-call {stage}",
-                                        span { class: "tool-dot", aria_hidden: true }
+                                        StatusMark { agent, calls: vec![card.id], dot_class: "tool-dot" }
                                         div { class: "map-call-body",
                                             ItemView { agent, folder: folder.clone(), item: card, nested: Vec::new(), awaits_approval }
                                         }
@@ -907,21 +908,17 @@ fn SubagentDetails(
             }
             match stop {
                 Some(StopKind::Task) => rsx! {
-                    button {
-                        class: "button small danger",
+                    StopButton {
+                        label: "Stop",
                         title: "Stop this subagent and the subagents it started",
                         onclick: move |_| cockpit.change(|state| agent_map::stop(state, agent, item)),
-                        span { class: "stop-square", aria_hidden: true }
-                        "Stop"
                     }
                 },
                 Some(StopKind::Turn) => rsx! {
-                    button {
-                        class: "button small danger",
+                    StopButton {
+                        label: "Stop the turn",
                         title: "Claude Code stops a foreground subagent only with the agent's turn",
                         onclick: move |_| cockpit.change(|state| agent_map::stop(state, agent, item)),
-                        span { class: "stop-square", aria_hidden: true }
-                        "Stop the turn"
                     }
                 },
                 None => rsx! {},

@@ -30,13 +30,14 @@ use super::reload::{self, Reload};
 use super::requests::{Outgoing, Purpose, Shift, history_request};
 use super::transcript::HistoryState;
 use super::ui_state::{
-    Block, Dialog, FileView, NewAgentForm, NewAgentTab, PaletteOrigin, Popout, Popover, Reopening,
-    TitleEdit, TitlePlace, Travel, ViewMode, WindowSpot, is_markdown,
+    Block, Dialog, FileView, FormMenu, NewAgentForm, NewAgentTab, PaletteOrigin, Popout, Popover,
+    Reopening, TitleEdit, TitlePlace, Travel, ViewMode, WindowSpot, is_markdown,
 };
 use super::utf16_offset::Utf16Offset;
 use super::{
-    accounts, blocks_view, docks, export, file_edits, file_reread, file_tree, folder_field,
-    grouping, machine_sources, open_file, projects, quotes, sending, terminals, title_emoji,
+    accounts, blocks_view, claude_defaults, docks, export, file_edits, file_reread, file_tree,
+    folder_field, grouping, machine_sources, open_file, projects, quotes, sending, stop_session,
+    terminals, title_emoji,
 };
 use crate::format::{self, MODE_CHOICES, MODEL_CHOICES};
 use crate::machine::MachineId;
@@ -132,6 +133,7 @@ pub fn select_agent(state: &mut AppState, agent: AgentId) {
     state.ui.unread.remove(&agent);
     state.ui.leave_agent();
     if back {
+        state.ui.load_agent_folded = false;
         file_reread::reread(state, agent);
         if let Some(entry) = state.agents.get_mut(&agent) {
             file_tree::refresh(&mut entry.tree);
@@ -1280,11 +1282,17 @@ pub fn stop_from_dialog(state: &mut AppState, agent: AgentId, esc_stop: EscStop)
     interrupt(state, agent)
 }
 
-/// Closes the stop dialog once its agent has no turn left to stop.
+/// Closes a stop dialog once its agent has nothing left to stop: no turn, or no `claude`.
 pub fn follow_stop_dialog(state: &mut AppState) {
-    if let Some(Dialog::StopAgent(agent)) = state.ui.dialog
-        && !has_turn(state, agent)
-    {
+    let done = match state.ui.dialog {
+        Some(Dialog::StopAgent(agent)) => !has_turn(state, agent),
+        Some(Dialog::StopSession(agent)) => !state
+            .agents
+            .get(&agent)
+            .is_some_and(|entry| stop_session::can_stop(&entry.summary)),
+        _ => false,
+    };
+    if done {
         state.ui.close_dialog();
     }
 }
@@ -3075,6 +3083,7 @@ pub fn open_new_agent(state: &mut AppState, drafts: &mut Drafts) {
             known.sessions = Loadable::NotRequested;
         }
         known.sign_ins.refresh();
+        claude_defaults::forget_failures(known);
     }
     state.ui.popover = None;
     state.ui.dialog = Some(Dialog::NewAgent(NewAgentForm {
@@ -3084,6 +3093,7 @@ pub fn open_new_agent(state: &mut AppState, drafts: &mut Drafts) {
         mode: Some(mode),
         selected,
         project,
+        defaults_folder: PathBuf::from(folder.trim()),
         ..NewAgentForm::default()
     }));
     drafts.new_agent = NewAgentDraft {
@@ -3193,6 +3203,7 @@ pub fn pick_new_agent_machine(
     };
     let previous = form.machine;
     if previous == machine {
+        with_new_agent_form(state, |form| form.menu = None);
         return None;
     }
     let selected = form.selected;
@@ -3220,6 +3231,8 @@ pub fn pick_new_agent_machine(
         form.machine = machine;
         form.folders = None;
         form.account = None;
+        form.menu = None;
+        form.defaults_folder = claude_defaults::field_folder(drafts);
     });
     // Its sessions and sign-ins are asked again, as when the dialog opens.
     if let Some(known) = state.machines.get_mut(machine) {
@@ -3252,7 +3265,31 @@ pub fn pick_new_agent_project(
         form.project = Some(project);
         form.menu = None;
     });
+    claude_defaults::take_folder(state, drafts);
     new_folder
+}
+
+/// Picks the new agent's model, `None` for Claude Code's default, and closes the menu. The
+/// dialog asks for its defaults in the folder the field names now.
+pub fn pick_new_agent_model(state: &mut AppState, drafts: &Drafts, model: Option<String>) {
+    with_new_agent_form(state, |form| {
+        form.model = model;
+        form.menu = None;
+    });
+    claude_defaults::take_folder(state, drafts);
+}
+
+/// Opens one of the new agent dialog's menus, or closes it when it is open. The model menu asks
+/// for the defaults of the folder the field names now.
+pub fn toggle_new_agent_menu(state: &mut AppState, drafts: &Drafts, menu: FormMenu) {
+    let mut opens = false;
+    with_new_agent_form(state, |form| {
+        opens = form.menu != Some(menu);
+        form.menu = opens.then_some(menu);
+    });
+    if opens && menu == FormMenu::Model {
+        claude_defaults::take_folder(state, drafts);
+    }
 }
 
 /// The past sessions the "Resume a session" tab lists: those no agent runs, of `account` when
@@ -6977,6 +7014,28 @@ mod tests {
         assert_eq!(back.as_deref(), Some("/srv/shop"));
         assert_eq!(typed, None);
         assert_eq!(drafts.new_agent.folder, "/srv/typed");
+    }
+
+    #[test]
+    fn a_pick_closes_the_machine_dropdown_even_on_the_machine_picked_already() {
+        let (mut state, devbox) = two_machines();
+        let mut drafts = Drafts::default();
+        open_new_agent(&mut state, &mut drafts);
+        let open_menu = |state: &mut AppState| {
+            with_new_agent_form(state, |form| form.menu = Some(FormMenu::Machine));
+        };
+        let menu = |state: &AppState| match &state.ui.dialog {
+            Some(Dialog::NewAgent(form)) => form.menu,
+            _ => None,
+        };
+
+        open_menu(&mut state);
+        pick_new_agent_machine(&mut state, &mut drafts, devbox);
+        let after_a_change = menu(&state);
+        open_menu(&mut state);
+        pick_new_agent_machine(&mut state, &mut drafts, devbox);
+
+        assert_eq!((after_a_change, menu(&state)), (None, None));
     }
 
     /// A click on a notification selects another agent and leaves the dialog open. Devbox's

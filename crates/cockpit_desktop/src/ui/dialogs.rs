@@ -11,13 +11,14 @@ use cockpit_app::path_style::{self, PathStyle};
 use cockpit_app::prefs::{AccountColor, EscStop};
 use cockpit_app::state::accounts::{self, AccountLabel};
 use cockpit_app::state::actions::{self, Direction, StartField};
+use cockpit_app::state::claude_defaults::{self, DialogDefaults, Lookup};
 use cockpit_app::state::folder_field::{self, FolderRow};
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::new_agent_palette::{self, KeyResult, PaletteKey, Written};
 use cockpit_app::state::projects::{self, ProjectKey};
 use cockpit_app::state::{
     AppState, Dialog, FolderList, FormMenu, ImageView, Loadable, NewAgentForm, NewAgentTab,
-    TerminalFolderForm, Utf16Offset, relocate, terminal_folder,
+    TerminalFolderForm, Utf16Offset, machine_picker, relocate, terminal_folder,
 };
 use cockpit_protocol::{
     AgentId, AgentStatus, Completeness, Effort, MAX_TITLE_CHARS, PastSession, PermissionMode,
@@ -41,13 +42,16 @@ use crate::ui::app_update::AppUpdateCard;
 use crate::ui::composer::mode_icon;
 use crate::ui::daemon_update::{ConfirmUpdateDialog, DaemonUpdateScreens};
 use crate::ui::icons::{Icon, IconKind};
-use crate::ui::machines::{MachinesDialog, machine_choices};
+use crate::ui::machine_picker::MachinePicker;
+use crate::ui::machine_sources::ConfirmStopDialog;
+use crate::ui::machines::MachinesDialog;
 use crate::ui::no_daemon::NoDaemonCard;
 use crate::ui::open_file::{self as open_file_view, OpenFileDialog, UP_ROW};
 use crate::ui::palette::NewAgentPalette;
 use crate::ui::presence::{Presence, Shown, use_presence};
 use crate::ui::relocate_dialog::RelocateDialog;
 use crate::ui::settings::SettingsDialog;
+use crate::ui::stop_session::{StopIdleDialog, StopSessionDialog};
 use crate::ui::voice::{FieldMic, FieldWordsRow, stop_dictation_first};
 use crate::ui::zoom::ZoomImage;
 use crate::ui::{dialog_height, projects_tab};
@@ -71,6 +75,7 @@ const PLACEHOLDER_WIDTHS: [&str; RECENT_FOLDERS] = ["72%", "58%", "66%", "50%", 
 const FOLDER_LOADING_ROWS: [&str; 4] = ["34%", "22%", "46%", "28%"];
 
 const NAME_FIELD_ID: &str = "new-agent-name";
+const NEW_AGENT_MACHINE_ID: &str = "new-agent-machine";
 
 /// The "Resume a session" tab's search field.
 const SESSION_SEARCH_ID: &str = "new-agent-session-search";
@@ -196,6 +201,12 @@ fn shared_dialog(dialog: Dialog) -> Element {
         Dialog::StopAgent(agent) => rsx! {
             StopAgentDialog { agent }
         },
+        Dialog::StopSession(agent) => rsx! {
+            StopSessionDialog { agent }
+        },
+        Dialog::StopIdle(view) => rsx! {
+            StopIdleDialog { view }
+        },
         Dialog::AgentMap(view) => rsx! {
             AgentMapDialog { view }
         },
@@ -213,6 +224,9 @@ fn shared_dialog(dialog: Dialog) -> Element {
         },
         Dialog::ConfirmUpdate(machine) => rsx! {
             ConfirmUpdateDialog { machine }
+        },
+        Dialog::ConfirmStop(question) => rsx! {
+            ConfirmStopDialog { machine: question.machine }
         },
         Dialog::ImageView(view) => rsx! {
             ImageViewDialog { view }
@@ -571,17 +585,18 @@ fn NewAgentTarget(form: NewAgentForm) -> Element {
     } else {
         String::new()
     };
-    let (machine_choices, account, projects) = {
+    let (machines, account, projects) = {
         let state = cockpit.state.read();
         let account = accounts::shows_labels(&state, form.machine)
             .then(|| accounts::new_agent_account(&state, &form));
         let projects = FormProjects::new(&state, &form, typed_folder.trim());
-        (machine_choices(&state, form.machine), account, projects)
+        (machine_picker::all_options(&state), account, projects)
     };
     let has_projects = !projects.targets.is_empty();
-    if machine_choices.is_empty() && account.is_none() && !has_projects {
+    if machines.is_empty() && account.is_none() && !has_projects {
         return rsx! {};
     }
+    let machine_open = form.menu == Some(FormMenu::Machine);
     let account_open = form.menu == Some(FormMenu::Account);
     let project_open = form.menu == Some(FormMenu::Project);
     let project_button = projects.button();
@@ -593,28 +608,20 @@ fn NewAgentTarget(form: NewAgentForm) -> Element {
     };
     rsx! {
         div { class: "new-agent-target",
-            if !machine_choices.is_empty() {
+            if !machines.is_empty() {
                 div { class: "field-group",
                     span { class: "field-label", "Machine" }
-                    div { class: "machine-choice", role: "radiogroup", aria_label: "Machine",
-                        for choice in machine_choices {
-                            {
-                                let picked = choice.machine;
-                                rsx! {
-                                    button {
-                                        key: "{choice.name}",
-                                        class: if choice.chosen { "machine-option checked" } else { "machine-option" },
-                                        role: "radio",
-                                        aria_checked: choice.chosen,
-                                        disabled: !choice.answers,
-                                        title: if choice.answers { "" } else { "This machine does not answer" },
-                                        onclick: move |_| pick_machine(cockpit, picked),
-                                        Icon { kind: choice.icon, size: 13 }
-                                        "{choice.name}"
-                                    }
-                                }
-                            }
-                        }
+                    MachinePicker {
+                        id: NEW_AGENT_MACHINE_ID,
+                        options: machines,
+                        picked: Some(form.machine),
+                        open: machine_open,
+                        on_toggle: move |()| {
+                            change_form(cockpit, |form| {
+                                form.menu = (form.menu != Some(FormMenu::Machine)).then_some(FormMenu::Machine);
+                            });
+                        },
+                        on_pick: move |machine| pick_machine(cockpit, machine),
                     }
                 }
             }
@@ -850,17 +857,23 @@ fn StartForm(form: NewAgentForm) -> Element {
     let toggle_menu = move |menu: FormMenu| {
         move |event: MouseEvent| {
             event.stop_propagation();
-            change_form(cockpit, |form| {
-                form.menu = (form.menu != Some(menu)).then_some(menu);
+            cockpit.update(|state| {
+                actions::toggle_new_agent_menu(state, &cockpit.drafts.peek(), menu);
             });
         }
     };
+    let defaults = claude_defaults::shown(&cockpit.state.read(), &form);
     let model_label = form
         .model
         .as_deref()
         .and_then(|alias| MODEL_CHOICES.iter().find(|choice| choice.alias == alias))
         .map_or(DEFAULT_MODEL, |choice| choice.label);
-    let effort_label = form.effort.map(format::effort_label);
+    // Left to Claude Code, the effort shows as a chosen one does once the daemon said it.
+    let default_effort = match &defaults.effort {
+        Lookup::Known(known) => Some(known.effort),
+        Lookup::Asking | Lookup::Nothing => None,
+    };
+    let effort_label = use_presence(form.effort.or(default_effort).map(format::effort_label));
     let mode_label = form.mode.map_or(DEFAULT_MODE, format::mode_label);
     let mode_icon = mode_icon(form.mode.unwrap_or_default());
     let model_open = form.menu == Some(FormMenu::Model);
@@ -962,8 +975,8 @@ fn StartForm(form: NewAgentForm) -> Element {
                                         onclick: move |_| {
                                             let picked = picked.clone();
                                             bridge::set_field_text(FOLDER_FIELD_ID, picked.clone());
-                                            cockpit.update_with_drafts(|_, drafts| {
-                                                drafts.new_agent.folder = picked;
+                                            cockpit.update_with_drafts(|state, drafts| {
+                                                folder_field::pick_recent(state, drafts, picked);
                                             });
                                         },
                                         span { class: "folder-icon", Icon { kind: IconKind::Folder, size: 14 } }
@@ -1048,13 +1061,16 @@ fn StartForm(form: NewAgentForm) -> Element {
                             title: "Model and effort",
                             onclick: toggle_menu(FormMenu::Model),
                             "{model_label}"
-                            if let Some(effort_label) = effort_label {
-                                span { class: "muted", "{effort_label}" }
+                            if let Some(effort) = effort_label {
+                                span {
+                                    class: if effort.leaving { "muted button-level leaving" } else { "muted button-level" },
+                                    "{effort.value}"
+                                }
                             }
                             Icon { kind: IconKind::ChevronDown, size: 12 }
                         }
                         Presence { open: model_open,
-                            FormModelMenu { model: form.model.clone(), effort: form.effort }
+                            FormModelMenu { model: form.model.clone(), effort: form.effort, defaults }
                         }
                     }
                     span { class: "spacer" }
@@ -1378,13 +1394,27 @@ fn take_folder(cockpit: Cockpit, index: Option<usize>) -> bool {
 }
 
 /// The composer's model menu, for the form: with "Default", and without a running agent.
+/// `defaults` names what "Default" gives, once the daemon said it.
 #[component]
-fn FormModelMenu(model: Option<String>, effort: Option<Effort>) -> Element {
+fn FormModelMenu(
+    model: Option<String>,
+    effort: Option<Effort>,
+    defaults: DialogDefaults,
+) -> Element {
     use strum::VariantArray;
 
     let cockpit: Cockpit = use_context();
     let default_model = model.is_none();
     let default_effort = effort.is_none();
+    let default_source = match &defaults.model {
+        Some(name) => format!(" {name}, from your settings"),
+        None => " from your Claude Code settings".to_owned(),
+    };
+    let pick_model = move |model: Option<String>| {
+        cockpit.update(|state| {
+            actions::pick_new_agent_model(state, &cockpit.drafts.peek(), model);
+        });
+    };
     rsx! {
         // A click in the menu stays in it: the dialog closes its menus on the clicks it gets.
         div {
@@ -1394,11 +1424,8 @@ fn FormModelMenu(model: Option<String>, effort: Option<Effort>) -> Element {
             button {
                 class: if default_model { "menu-item chosen" } else { "menu-item" },
                 aria_pressed: default_model,
-                onclick: move |_| change_form(cockpit, |form| {
-                    form.model = None;
-                    form.menu = None;
-                }),
-                span { "Default" span { class: "muted", " from your Claude Code settings" } }
+                onclick: move |_| pick_model(None),
+                span { "Default" span { class: "muted", "{default_source}" } }
                 if default_model {
                     Icon { kind: IconKind::Check, size: 14 }
                 }
@@ -1411,10 +1438,7 @@ fn FormModelMenu(model: Option<String>, effort: Option<Effort>) -> Element {
                             key: "{choice.alias}",
                             class: if chosen { "menu-item chosen" } else { "menu-item" },
                             aria_pressed: chosen,
-                            onclick: move |_| change_form(cockpit, |form| {
-                                form.model = Some(choice.alias.to_owned());
-                                form.menu = None;
-                            }),
+                            onclick: move |_| pick_model(Some(choice.alias.to_owned())),
                             "{choice.label}"
                             if chosen {
                                 Icon { kind: IconKind::Check, size: 14 }
@@ -1424,7 +1448,24 @@ fn FormModelMenu(model: Option<String>, effort: Option<Effort>) -> Element {
                 }
             }
             div { class: "menu-divider" }
-            span { class: "menu-title", "Effort" }
+            div { class: "menu-title-row",
+                span { class: "menu-title", "Effort" }
+                match &defaults.effort {
+                    Lookup::Known(known) => rsx! {
+                        span { class: "menu-title default-note",
+                            "Default is "
+                            strong { "{format::effort_label(known.effort)}" }
+                            if let Some(model) = &known.model {
+                                " for {model}"
+                            }
+                        }
+                    },
+                    Lookup::Asking => rsx! {
+                        span { class: "menu-title default-note", "Default is …" }
+                    },
+                    Lookup::Nothing => rsx! {},
+                }
+            }
             div { class: "effort-row with-default", role: "group", aria_label: "Effort",
                 button {
                     class: if default_effort { "effort chosen" } else { "effort" },

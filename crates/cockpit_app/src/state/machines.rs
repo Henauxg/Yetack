@@ -11,8 +11,10 @@ use super::app_state::{AppState, ConnectionState, MachineState};
 use super::apply::forget_agent;
 use super::daemon_update::{self, DaemonUpdate};
 use super::drafts::Drafts;
+use super::machine_sources::{MachineStop, SourceMachine};
 use super::machine_status::{self, MachineStatus, StatusAction, Tone};
 use super::server_setup::{self, InstallReport, SetupRun};
+use super::source_stop::StopRun;
 use super::ui_state::{Dialog, MachineEdit, MachineMenu, MachinesView};
 
 use super::update_offer::ProgramBuild;
@@ -74,12 +76,16 @@ pub struct MachineRow {
     /// Where its daemon runs: "Background service", "SSH dev@devbox".
     pub place: String,
     pub agents: usize,
-    /// A line under the place: when the app tries again, or that the agents stop with the app.
+    /// A line under the place: when the app tries again, that the agents stop with the app, or
+    /// that the machine stops once they are idle.
     pub note: Option<RowNote>,
     pub tone: Tone,
     pub chip: &'static str,
-    /// The error, as the chip's tooltip.
+    /// The error, whole under the row, and as the chip's tooltip.
     pub error: Option<String>,
+    /// Words under the row that are no failure, dim: a list's own state, or a system the app has
+    /// no build for.
+    pub detail: Option<String>,
     pub version: Option<RowVersion>,
     /// Its button: the first link of its line in the sidebar.
     pub action: Option<StatusAction>,
@@ -87,6 +93,8 @@ pub struct MachineRow {
     pub server: Option<ServerRow>,
     /// The machine source that lists the machine.
     pub source: Option<String>,
+    /// A Stop beside its chip runs its source's stop command.
+    pub offers_stop: bool,
     /// After a start without systemd, the start at boot the row offers under it.
     pub boot_offer: Option<InstallReport>,
 }
@@ -209,9 +217,9 @@ pub fn rows(state: &AppState) -> Vec<MachineRow> {
             let retries = line
                 .as_ref()
                 .is_some_and(|line| line.actions.contains(&StatusAction::Retry));
-            let (error, action) = match line {
-                Some(line) => (line.error, line.actions.first().copied()),
-                None => (None, None),
+            let (error, detail, action) = match line {
+                Some(line) => (line.error, line.detail, line.actions.first().copied()),
+                None => (None, None, None),
             };
             MachineRow {
                 machine,
@@ -223,9 +231,14 @@ pub fn rows(state: &AppState) -> Vec<MachineRow> {
                 tone,
                 chip,
                 error,
+                detail,
                 version: RowVersion::of(state, machine, known),
                 action,
                 source: known.source.as_ref().map(|from| from.source.clone()),
+                offers_stop: known
+                    .source
+                    .as_ref()
+                    .is_some_and(SourceMachine::offers_stop),
                 // A source's list decides its machines: no menu edits or removes them.
                 server: known
                     .server
@@ -265,10 +278,19 @@ pub enum RowNote {
     Attempt(u32),
     /// The daemon runs in the app, and its agents with it.
     StopsWithApp,
+    /// "Stop when idle": its source's stop command runs once its agents are idle.
+    StopsWhenIdle,
 }
 
 impl RowNote {
     fn of(known: &MachineState) -> Option<Self> {
+        let waits = known
+            .source
+            .as_ref()
+            .is_some_and(|from| from.stop == Some(MachineStop::Waiting));
+        if waits {
+            return Some(Self::StopsWhenIdle);
+        }
         match &known.connection {
             ConnectionState::Disconnected { retry_at, .. } => Some(Self::RetryAt(*retry_at)),
             ConnectionState::Connecting { attempt } if *attempt > 1 => {
@@ -290,6 +312,7 @@ impl RowNote {
             ),
             Self::Attempt(attempt) => format!("Attempt {attempt}."),
             Self::StopsWithApp => "Its agents stop when the app closes.".to_owned(),
+            Self::StopsWhenIdle => "Stops once its agents are idle.".to_owned(),
         }
     }
 }
@@ -313,6 +336,8 @@ pub enum MachineChange {
     RefreshSource(String),
     /// Runs the source's start command for a stopped machine.
     StartSourceMachine(MachineId),
+    /// Runs the source's stop command for a running machine, whose state says so already.
+    StopSourceMachine(MachineId, StopRun),
     /// Installs the app's daemon on a source machine that has none.
     SourceInstall(MachineId),
     /// The daemon of a source machine is at this path: the app reaches it.
@@ -338,6 +363,21 @@ pub fn added(state: &mut AppState, machine: MachineId, server: &NewServer) {
 pub fn open_machines(state: &mut AppState) {
     state.ui.popover = None;
     state.ui.dialog = Some(Dialog::Machines(MachinesView::default()));
+}
+
+/// Opens the dialog on `machine`, whose row shows its whole error.
+pub fn open_machines_on(state: &mut AppState, machine: MachineId) {
+    state.ui.popover = None;
+    state.ui.dialog = Some(Dialog::Machines(MachinesView {
+        focus: Some(machine),
+        ..MachinesView::default()
+    }));
+}
+
+/// The dialog scrolled to the machine it opened on: a row that mounts again, as when its form
+/// closes, leaves the list where it is.
+pub fn focus_shown(state: &mut AppState) {
+    with_view(state, |view| view.focus = None);
 }
 
 pub fn with_view(state: &mut AppState, change: impl FnOnce(&mut MachinesView)) {
@@ -623,10 +663,18 @@ pub fn forget(state: &mut AppState, drafts: &mut Drafts, machine: MachineId) {
     state.ui.dialog.take_if(|dialog| {
         matches!(dialog, Dialog::DaemonUpdate(shown) | Dialog::ConfirmUpdate(shown) if *shown == machine)
     });
+    if matches!(&state.ui.dialog, Some(Dialog::ConfirmStop(question)) if question.machine == machine)
+    {
+        state.ui.close_dialog();
+    }
     with_view(state, |view| {
         view.menu.take_if(|menu| menu.machine == machine);
         view.editing.take_if(|edit| edit.machine == machine);
     });
+    // The dialogs hide their machine picker while one machine is left.
+    if !state.machines.several() {
+        state.ui.close_machine_menu();
+    }
     state.fix_selection();
 }
 
@@ -636,6 +684,7 @@ mod tests {
 
     use super::*;
     use crate::prefs::Dock;
+    use crate::state::accounts::AccountsView;
     use crate::state::claude_command::ClaudeCommandToSend;
     use crate::state::daemon_probe::DaemonProbe;
     use crate::state::daemon_update::UpdateLink;
@@ -678,6 +727,38 @@ mod tests {
             from: from.map(str::to_owned),
             to: to.map(str::to_owned),
         }
+    }
+
+    /// A click on the error under a machine's line opens the dialog on that machine, where its
+    /// row shows the whole error.
+    #[test]
+    fn the_dialog_opens_on_the_machine_whose_error_was_clicked() {
+        let mut state = state_with(Vec::new());
+        let focus = |state: &AppState| match &state.ui.dialog {
+            Some(Dialog::Machines(view)) => Some(view.focus),
+            _ => None,
+        };
+
+        open_machines_on(&mut state, MachineId::new(1));
+        assert_eq!(focus(&state), Some(Some(MachineId::new(1))));
+
+        open_machines(&mut state);
+        assert_eq!(focus(&state), Some(None));
+    }
+
+    /// The dialog scrolls to the machine it opened on once: its row mounts again as its form
+    /// closes, and the list stays where the user left it then.
+    #[test]
+    fn the_dialog_scrolls_to_its_machine_once() {
+        let mut state = state_with(Vec::new());
+        open_machines_on(&mut state, MachineId::new(1));
+
+        focus_shown(&mut state);
+
+        assert_eq!(
+            state.ui.dialog,
+            Some(Dialog::Machines(MachinesView::default()))
+        );
     }
 
     #[test]
@@ -1488,5 +1569,27 @@ mod tests {
             &state.ui.dialog,
             Some(Dialog::Machines(view)) if view.menu.is_none() && view.editing.is_none()
         ));
+    }
+
+    #[test]
+    fn the_machine_dropdown_closes_when_the_last_other_machine_goes() {
+        let mut state = state_on(DaemonLabel::in_app());
+        let devbox = MachineId::new(1);
+        state.machines.insert(
+            devbox,
+            MachineState::new(DaemonLabel::ssh("devbox".to_owned())),
+        );
+        state.ui.dialog = Some(Dialog::Accounts(AccountsView {
+            machine_menu: true,
+            ..AccountsView::default()
+        }));
+
+        forget(&mut state, &mut Drafts::default(), devbox);
+
+        assert!(matches!(
+            &state.ui.dialog,
+            Some(Dialog::Accounts(view)) if !view.machine_menu
+        ));
+        assert!(!state.ui.close_one_step(), "Esc closes the dialog at once");
     }
 }

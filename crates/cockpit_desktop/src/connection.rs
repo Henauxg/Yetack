@@ -14,7 +14,7 @@ use cockpit_app::machine::MachineId;
 use cockpit_app::prefs::NotificationLevel;
 use cockpit_app::state::daemon_probe::{LinuxCpu, ProbeTarget};
 use cockpit_app::state::daemon_start::{self, StartRun};
-use cockpit_app::state::daemon_update::{self, OutputLine, OutputStream};
+use cockpit_app::state::daemon_update::{self, OutputLine, OutputStream, UpdateStart};
 use cockpit_app::state::machine_load::{LOAD_POLL, LoadView, ShownLoad};
 use cockpit_app::state::machine_sources::{
     self, ListedState, SourceMachine, SourceState, SourceStep,
@@ -23,14 +23,15 @@ use cockpit_app::state::machines::{self, Adding, MachineChange};
 use cockpit_app::state::no_daemon::{self, Absence, Chosen, DaemonChoice, SERVICE_OFFERED};
 use cockpit_app::state::server_setup::{self, InstallReport, SetupRun};
 use cockpit_app::state::settings::{self, StartDaemon};
+use cockpit_app::state::source_stop::{self, StopRun};
 use cockpit_app::state::update_offer::{self, VersionGap};
 use cockpit_app::state::update_plan::{
     BusyAgents, DaemonSource, JobCheck, SendProgress, ServerPlan, ServicePlan, UpdatePlan,
     UpdateRun, UpdateStep,
 };
 use cockpit_app::state::{
-    self, AgentEntry, AppState, ConnectionState, Dialog, Drafts, MachineState, Outgoing, Purpose,
-    TitlePlace, Utf16Offset, actions, file_reread, new_agent_palette, notification_levels,
+    self, AgentEntry, AppState, ConnectionState, Dialog, Drafts, LastError, MachineState, Outgoing,
+    Purpose, TitlePlace, Utf16Offset, actions, file_reread, new_agent_palette, notification_levels,
     terminals,
 };
 use cockpit_app::{format, perf};
@@ -200,6 +201,20 @@ impl Cockpit {
         });
     }
 
+    /// "Update all", on the sidebar's line of several machines: each update starts once its
+    /// machine's agents are idle.
+    pub fn update_all(&self, machines: &[MachineId]) {
+        let mut signal = self.state;
+        let starts = daemon_update::update_all(&mut signal.write(), machines);
+        for (machine, start) in starts {
+            let command = match start {
+                UpdateStart::Run(run) => UpdateCommand::Start(machine, run),
+                UpdateStart::Probe(target) => UpdateCommand::Probe(machine, target),
+            };
+            self.daemon.send(ToDaemon::Update(command));
+        }
+    }
+
     /// "Update now": the restart ends the busy agents' turns.
     pub fn update_daemon_now(&self, machine: MachineId) {
         self.begin_update(machine, |state| daemon_update::start_now(state, machine));
@@ -304,6 +319,20 @@ impl Cockpit {
         if let Some(run) = run {
             self.daemon
                 .send(ToDaemon::Update(UpdateCommand::StartDaemon(machine, run)));
+        }
+    }
+
+    /// "Stop" on a source machine's row, or an answer to the question it may ask first: `decide`
+    /// returns the stop command to run now, if any.
+    pub fn stop_source_machine(
+        &self,
+        machine: MachineId,
+        decide: impl FnOnce(&mut AppState, MachineId) -> Option<StopRun>,
+    ) {
+        let mut signal = self.state;
+        let run = decide(&mut signal.write(), machine);
+        if let Some(run) = run {
+            self.change_machines(MachineChange::StopSourceMachine(machine, run));
         }
     }
 
@@ -709,6 +738,10 @@ async fn route(
                 servers.start_source_machine(state, *machine);
                 continue;
             }
+            ToDaemon::Machines(MachineChange::StopSourceMachine(machine, run)) => {
+                servers.stop_source_machine(state, *machine, run.clone());
+                continue;
+            }
             ToDaemon::Machines(MachineChange::SourceInstall(machine)) => {
                 let run = server_setup::install_on_source_machine(&mut state.write(), *machine);
                 if let Some(run) = run {
@@ -834,7 +867,6 @@ impl Servers {
         }
         let mut written = state.write();
         for source in &sources {
-            let startable = source.config.start.is_some();
             let ours: Vec<MachineId> = written
                 .machines
                 .all()
@@ -857,7 +889,7 @@ impl Servers {
                     );
                 }
                 if let Some(from) = known.source.as_mut() {
-                    from.startable = startable;
+                    from.follow_config(&source.config);
                 }
             }
         }
@@ -924,6 +956,8 @@ impl Servers {
                         listed: listed.name.clone(),
                         state: listed.state.clone(),
                         startable: config.start.is_some(),
+                        stoppable: config.stop.is_some(),
+                        stop: None,
                         setup: None,
                     });
                     state.write().machines.insert(machine, known);
@@ -956,7 +990,7 @@ impl Servers {
                             server.host = host;
                         }
                         if let Some(from) = known.source.as_mut() {
-                            from.state = listed_state;
+                            from.listed_as(listed_state);
                         }
                         moved
                     };
@@ -1097,6 +1131,19 @@ impl Servers {
             let _ = retries.send(ToDaemon::Machines(MachineChange::RefreshSource(source)));
         });
     }
+
+    /// Runs the stop command `source_stop` decided on for a running source machine, then lists
+    /// its source again.
+    fn stop_source_machine(&self, mut state: Signal<AppState>, machine: MachineId, run: StopRun) {
+        let retries = self.retries.clone();
+        spawn(async move {
+            let StopRun { command, source } = run;
+            let result = source_runs::stop(&command).await;
+            source_stop::stop_ended(&mut state.write(), machine, result);
+            let _ = retries.send(ToDaemon::Machines(MachineChange::RefreshSource(source)));
+        });
+    }
+
     /// The number the next server takes, while app ids have room for it.
     fn next_machine(&self) -> Option<MachineId> {
         Some(MachineId::new(self.next)).filter(|machine| *machine <= MachineId::LAST)
@@ -1206,6 +1253,7 @@ impl Servers {
             }
             UpdateCommand::Start(machine, run) => {
                 if !self.tasks.contains_key(&machine) {
+                    daemon_update::not_run(&mut state.write(), machine);
                     return;
                 }
                 spawn(run_update(state, machine, run, self.retries.clone()));
@@ -1226,8 +1274,11 @@ impl Servers {
                     let mut state = state.write();
                     daemon_update::carry(&mut state, machine, carried);
                     daemon_update::probed(&mut state, machine, &target, read);
-                    // A wait for idle agents may have waited for this probe.
-                    if let Some(run) = daemon_update::start_when_idle(&mut state, machine) {
+                    // A wait for idle agents, or an update by itself, may have waited for this
+                    // probe.
+                    let run = daemon_update::start_when_idle(&mut state, machine)
+                        .or_else(|| daemon_update::update_by_itself(&mut state, machine));
+                    if let Some(run) = run {
                         let _ = updates.send(ToDaemon::Update(UpdateCommand::Start(machine, run)));
                     }
                 });
@@ -1309,6 +1360,14 @@ async fn run_update(
             daemon_update::restart_ended(&mut state.write(), machine, restarted)
         }
     };
+    // A stop that waited for the update starts now, unless the app must reconnect to see the
+    // agents: the session starts it then.
+    let stop = source_stop::stop_if_idle(&mut state.write(), machine);
+    if let Some(stop) = stop {
+        let _ = retries.send(ToDaemon::Machines(MachineChange::StopSourceMachine(
+            machine, stop,
+        )));
+    }
     if !retry_now {
         return;
     }
@@ -1559,11 +1618,14 @@ async fn run_remote(
 ) {
     let machine = task.machine;
     let label = DaemonLabel::ssh(remote.name.clone());
+    // A new task, as with a new config, shows no error of the last one's.
+    let mut last_error = LastError::Forget;
     loop {
         if let Some(known) = state.write().machines.get_mut(machine) {
-            known.connection = ConnectionState::Connecting { attempt: 1 };
+            known.connecting(1, last_error);
             known.update_plan = plan_for_machine(&remote);
         }
+        last_error = LastError::Keep;
         let reached = Reached {
             transport: Transport::Ssh {
                 host: remote.host.clone(),
@@ -1584,6 +1646,21 @@ async fn run_remote(
                 known.connection = ConnectionState::Disconnected { error, retry_at };
             }
             daemon_update::attempt_failed(&mut state, machine, gap);
+            // A waiting update, and the update of a source machine that updates by itself, start
+            // while the daemon refuses the app: its script checks the agents.
+            let run = daemon_update::start_when_idle(&mut state, machine)
+                .or_else(|| daemon_update::update_by_itself(&mut state, machine));
+            if let Some(run) = run {
+                let _ = task
+                    .updates
+                    .send(ToDaemon::Update(UpdateCommand::Start(machine, run)));
+            } else if let Some(target) = daemon_update::probe_for_wait(&mut state, machine)
+                .or_else(|| daemon_update::probe_for_update_by_itself(&mut state, machine))
+            {
+                let _ = task
+                    .updates
+                    .send(ToDaemon::Update(UpdateCommand::Probe(machine, target)));
+            }
         }
         let waited = refuse_requests(
             state,
@@ -1735,7 +1812,22 @@ async fn run_demo(
                     }
                     Some(ToDaemon::Update(UpdateCommand::Probe(machine, target))) => {
                         let read = Ok(demo::probe_answer());
-                        daemon_update::probed(&mut state.write(), machine, &target, read);
+                        let run = {
+                            let mut state = state.write();
+                            daemon_update::probed(&mut state, machine, &target, read);
+                            daemon_update::start_when_idle(&mut state, machine)
+                        };
+                        if let Some(run) = run {
+                            spawn(play_demo_update(state, machine, run.plan));
+                        }
+                        continue;
+                    }
+                    Some(ToDaemon::Machines(MachineChange::StartSourceMachine(machine))) => {
+                        spawn(demo::play_source_start(state, machine));
+                        continue;
+                    }
+                    Some(ToDaemon::Machines(MachineChange::StopSourceMachine(machine, _))) => {
+                        spawn(demo::play_source_stop(state, machine));
                         continue;
                     }
                     Some(ToDaemon::Update(UpdateCommand::Setup(run))) => {
@@ -1771,6 +1863,11 @@ async fn run_demo(
                         spawn(demo::play_move(state, drafts, outgoing));
                         continue;
                     }
+                    // A `claude` starts for it: the requests behind it do not wait.
+                    if matches!(outgoing.request, Request::ClaudeDefaults(_)) {
+                        spawn(answer_aside(state, drafts, outgoing));
+                        continue;
+                    }
                     let machine = outgoing.machine();
                     let Outgoing { request, purpose, .. } = outgoing;
                     tokio::time::sleep(demo::latency(&request)).await;
@@ -1802,6 +1899,29 @@ async fn run_demo(
             }
         }
     }
+}
+
+/// Answers a demo request after its latency, beside the queue of the others. Its answer asks for
+/// nothing more.
+async fn answer_aside(
+    mut state: Signal<AppState>,
+    mut drafts: Signal<Drafts>,
+    mut outgoing: Outgoing,
+) {
+    let machine = outgoing.machine();
+    let Outgoing {
+        request, purpose, ..
+    } = outgoing;
+    tokio::time::sleep(demo::latency(&request)).await;
+    let result = demo::answer_from(&state.read(), machine, &request);
+    state::apply_response(
+        &mut state.write(),
+        &mut drafts.write(),
+        request.method(),
+        purpose,
+        result,
+        machine,
+    );
 }
 
 /// Plays a successful update on the demo's screens: the script's lines or the service's steps,
@@ -2158,14 +2278,16 @@ async fn serve(
                     | SessionUpdate::MoveProgress(_) => {}
                 }
                 let applying = Instant::now();
-                let (alerts, follow_up, idle_update) = {
+                let (alerts, follow_up, idle_update, idle_stop) = {
                     let mut state = state.write();
                     let mut drafts = drafts.write();
                     let alerts =
                         state::apply_update(&mut state, &mut drafts, update, Instant::now(), machine);
-                    let idle_update = daemon_update::start_when_idle(&mut state, machine);
+                    let idle_update = daemon_update::start_when_idle(&mut state, machine)
+                        .or_else(|| daemon_update::update_by_itself(&mut state, machine));
                     let wait_probe = daemon_update::probe_for_wait(&mut state, machine);
-                    (alerts, state::needed_requests(&mut state), (idle_update, wait_probe))
+                    let idle_stop = source_stop::stop_if_idle(&mut state, machine);
+                    (alerts, state::needed_requests(&mut state), (idle_update, wait_probe), idle_stop)
                 };
                 perf::event(applying.elapsed());
                 let (idle_update, wait_probe) = idle_update;
@@ -2175,6 +2297,9 @@ async fn serve(
                 }
                 if let Some(target) = wait_probe {
                     let _ = task.updates.send(ToDaemon::Update(UpdateCommand::Probe(machine, target)));
+                }
+                if let Some(run) = idle_stop {
+                    let _ = task.updates.send(ToDaemon::Machines(MachineChange::StopSourceMachine(machine, run)));
                 }
                 send_all(state, drafts, &requester, &task, follow_up);
                 if let Some(notifier) = &mut notifier {
@@ -2319,6 +2444,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::time::UNIX_EPOCH;
 
+    use cockpit_app::config::{InstallChoice, UpdateChoice};
     use cockpit_app::state::actions::Direction;
     use cockpit_app::state::{Dialog, state_with, summary};
     use cockpit_protocol::{AgentStatus, Method};
@@ -2582,8 +2708,10 @@ mod tests {
             list: list.to_owned(),
             host: Some("{name}.lab.example".to_owned()),
             start: None,
+            stop: None,
             remote_command: Some("/opt/yetack/bin/yetack".to_owned()),
-            install: cockpit_app::config::InstallChoice::Ask,
+            install: InstallChoice::Ask,
+            update: UpdateChoice::Ask,
             claude_command: None,
             default_folder: None,
             ssh_environment: BTreeMap::new(),
@@ -2690,6 +2818,8 @@ mod tests {
                 listed: "a1".to_owned(),
                 state: Some("running".to_owned()),
                 startable: false,
+                stoppable: false,
+                stop: None,
                 setup: None,
             });
             state.machines.insert(a1, known);
@@ -2734,6 +2864,8 @@ mod tests {
                 listed: "a1".to_owned(),
                 state: Some("stopped".to_owned()),
                 startable: true,
+                stoppable: false,
+                stop: None,
                 setup: None,
             });
             state.machines.insert(a1, known);
@@ -2772,6 +2904,8 @@ mod tests {
                 listed: "a1".to_owned(),
                 state: Some("stopped".to_owned()),
                 startable: false,
+                stoppable: false,
+                stop: None,
                 setup: None,
             });
             state.write().machines.insert(a1, known);
@@ -2799,6 +2933,71 @@ mod tests {
                 .map(|server| server.remote_command.clone())
         });
         assert_eq!(path.as_deref(), Some("/opt/yetack/bin/yetack"));
+    }
+
+    /// The source lists a1 as stopped, and the router ends its task, between the start of its
+    /// update and the router's turn to run it.
+    #[test]
+    fn an_update_whose_machine_lost_its_task_waits_again_instead_of_running_forever() {
+        use cockpit_app::state::daemon_probe::{
+            DaemonOwner, DaemonProbe, InstalledDaemon, ServerInstall,
+        };
+        use cockpit_app::state::daemon_update::DaemonUpdate;
+        use cockpit_app::state::update_offer::GapKind;
+        use cockpit_protocol::BuildCommit;
+
+        let (dom, cockpit) = window();
+        let a1 = MachineId::new(1);
+        let (servers, _retried) = servers_with(MachineId::THIS, mpsc::unbounded_channel().0);
+        let mut state = cockpit.state;
+        let run = dom.in_runtime(|| {
+            let mut state = state.write();
+            let mut known = MachineState::new(DaemonLabel::ssh("a1".to_owned()));
+            known.connection = ConnectionState::Disconnected {
+                error: "the daemon refused the connection".to_owned(),
+                retry_at: Instant::now(),
+            };
+            known.version_gap = Some(VersionGap {
+                kind: GapKind::OlderProtocol,
+                details: String::new(),
+                daemon: None,
+                protocol: cockpit_protocol::PROTOCOL_VERSION - 1,
+            });
+            known.update_plan = Some(UpdatePlan::Server(ServerPlan {
+                host: "a1.lab.example".to_owned(),
+                remote_command: "/opt/yetack/bin/yetack".to_owned(),
+                source_dir: None,
+                commit: BuildCommit::new("3f9c2e1a7b4d5c6e".to_owned()),
+                carried: Default::default(),
+                daemon: None,
+            }));
+            known.daemon_probe = DaemonProbe::Read(ServerInstall {
+                system: "Linux x86_64".to_owned(),
+                daemon: Some(InstalledDaemon {
+                    path: "/opt/yetack/bin/yetack".to_owned(),
+                    command: "/opt/yetack/bin/yetack".to_owned(),
+                    owner: DaemonOwner::App,
+                    version: "yetack 0.0.1".to_owned(),
+                }),
+            });
+            state.machines.insert(a1, known);
+            daemon_update::start(&mut state, a1)
+        });
+        let run = run.expect("the refused server's update starts");
+
+        dom.in_runtime(|| {
+            servers.start_update_command(cockpit.state, UpdateCommand::Start(a1, run))
+        });
+
+        let update = dom.in_runtime(|| {
+            cockpit
+                .state
+                .peek()
+                .machines
+                .get(a1)
+                .and_then(|known| known.update.clone())
+        });
+        assert_eq!(update, Some(DaemonUpdate::Waiting(BusyAgents::Refuse)));
     }
 
     #[test]

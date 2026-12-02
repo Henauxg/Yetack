@@ -111,12 +111,14 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::daemon_config::ClaudeConfigSource;
 
     fn config(temp: &Path) -> DaemonConfig {
         DaemonConfig {
             state_dir: temp.join("state"),
             claude_program: temp.join("no-claude"),
             claude_config_dir: temp.join("claude"),
+            claude_config_source: ClaudeConfigSource::Home,
         }
     }
 

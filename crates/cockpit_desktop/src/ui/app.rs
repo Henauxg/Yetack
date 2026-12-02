@@ -48,6 +48,7 @@ use crate::ui::tab_menu::TabMenu;
 use crate::ui::terminal_menu::TerminalMenu;
 use crate::ui::terminal_pane::{TerminalPane, use_terminal_script};
 use crate::ui::terminal_tab_menu::TerminalTabMenu;
+use crate::ui::tooltip::use_tooltips;
 use crate::ui::transcript::{TranscriptView, use_call_detail, use_undrawn_rows};
 use crate::ui::zoom::use_kept_zooms;
 use crate::voice_desk::use_voice;
@@ -64,6 +65,7 @@ pub fn App() -> Element {
     use_clock();
     let voice = use_voice(cockpit);
     use_bridge(cockpit, voice);
+    use_tooltips();
     use_terminal_script(cockpit);
     use_quotes(cockpit);
     use_find(cockpit, FindPlace::Main);

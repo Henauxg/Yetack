@@ -192,6 +192,10 @@ pub enum Request {
     /// `Directory`, which holds folders alone. Any folder the daemon's user can read lists: an
     /// agent can start in any of them.
     FoldersList(FoldersListParams),
+    /// The model and the effort Claude Code gives an agent started with these choices, for the
+    /// new agent dialog. The daemon starts a `claude` that loads no MCP server and runs no hook,
+    /// asks it `get_settings`, then ends it. Answered by `ClaudeDefaults`.
+    ClaudeDefaults(ClaudeDefaultsParams),
     /// The machine's load now and over the last five minutes. Answered by `MachineLoad`, or by
     /// `Unsupported` on a machine without `/proc`. The daemon samples only while clients ask.
     MachineLoad,
@@ -345,6 +349,8 @@ pub enum Method {
     SessionsResume,
     #[strum(serialize = "folders.list")]
     FoldersList,
+    #[strum(serialize = "claude.defaults")]
+    ClaudeDefaults,
     #[strum(serialize = "machine.load")]
     MachineLoad,
     #[strum(serialize = "machine.terminal_open")]
@@ -688,6 +694,17 @@ pub struct FoldersListParams {
     pub path: PathBuf,
 }
 
+/// What `claude.defaults` asks about: an agent of `account` started in `folder` on `model`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ClaudeDefaultsParams {
+    pub account: AccountId,
+    /// The folder the agent would start in. A path that names no folder gives the defaults of
+    /// the daemon's home folder.
+    pub folder: PathBuf,
+    /// `None` for Claude Code's default model.
+    pub model: Option<String>,
+}
+
 /// The daemon trims the name, and refuses it empty, over [`crate::MAX_ACCOUNT_NAME_CHARS`]
 /// characters, or another account's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -795,6 +812,7 @@ impl Request {
             Self::SessionsList => Method::SessionsList,
             Self::SessionsResume(_) => Method::SessionsResume,
             Self::FoldersList(_) => Method::FoldersList,
+            Self::ClaudeDefaults(_) => Method::ClaudeDefaults,
             Self::MachineLoad => Method::MachineLoad,
             Self::MachineTerminalOpen(_) => Method::MachineTerminalOpen,
             Self::MachineTerminals => Method::MachineTerminals,
@@ -894,6 +912,7 @@ impl Serialize for Request {
             .serialize(serializer),
             Self::SessionsResume(params) => tagged(method, params, serializer),
             Self::FoldersList(params) => tagged(method, params, serializer),
+            Self::ClaudeDefaults(params) => tagged(method, params, serializer),
             Self::MachineTerminalOpen(params) => tagged(method, params, serializer),
             Self::AccountsAdd(params) => tagged(method, params, serializer),
             Self::AccountsChange(params) => tagged(method, params, serializer),
@@ -978,6 +997,7 @@ impl<'de> Deserialize<'de> for Request {
             Method::SessionsList => Self::SessionsList,
             Method::SessionsResume => Self::SessionsResume(params(raw)?),
             Method::FoldersList => Self::FoldersList(params(raw)?),
+            Method::ClaudeDefaults => Self::ClaudeDefaults(params(raw)?),
             Method::MachineLoad => Self::MachineLoad,
             Method::MachineTerminalOpen => Self::MachineTerminalOpen(params(raw)?),
             Method::MachineTerminals => Self::MachineTerminals,

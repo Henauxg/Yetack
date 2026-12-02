@@ -121,14 +121,16 @@ impl Peer {
         self.reader.next_message().await.unwrap()
     }
 
-    /// Reads a `Hello` and returns its `last_seq`.
+    /// Reads a `Hello`, which must offer the heartbeat, and returns its `last_seq`.
     pub(crate) async fn hello(&mut self) -> Option<Seq> {
         match self.next().await {
             Some(ClientMessage::Hello {
                 protocol_version,
                 last_seq,
+                heartbeat,
             }) => {
                 assert_eq!(protocol_version, PROTOCOL_VERSION);
+                assert!(heartbeat, "the client answers pings");
                 last_seq
             }
             other => panic!("expected a hello, got {other:?}"),

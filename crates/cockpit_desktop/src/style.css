@@ -16,6 +16,8 @@
   --line-strong: #353535;
   --line-control: #393939;
   --line-divider: #323232;
+  --tooltip-bg: #262626;
+  --tooltip-line: rgba(255, 255, 255, 0.1);
   --scrollbar-thumb: #3e3e3e;
   --scrollbar-thumb-hover: #4d4d4d;
   --text: #f9f9f9;
@@ -137,13 +139,9 @@ button:disabled {
   color: var(--amber);
 }
 
-/* Thin dark scrollbars. */
-
-.scroll,
-.scroll-x {
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-}
+/* Thin dark scrollbars, from `::-webkit-scrollbar`. Never set `scrollbar-width` or
+   `scrollbar-color` to draw them: WebKitGTK then draws overlay scrollbars, which paint over menus
+   and tooltips. */
 
 .scroll {
   overflow-y: auto;
@@ -154,8 +152,8 @@ button:disabled {
 }
 
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -165,6 +163,17 @@ button:disabled {
 ::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
   border-radius: 4px;
+}
+
+/* A transparent border thins the thumb to 3px, off the content, and the pointer still takes it. */
+::-webkit-scrollbar-thumb:vertical {
+  border-left: 3px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:horizontal {
+  border-top: 3px solid transparent;
+  background-clip: padding-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -536,10 +545,8 @@ button:disabled {
 }
 
 /* The list reaches 4px into the sidebar's right padding, left of the splitter's grip. Its 6px
-   gutter stays when the list fits, so the panels keep their width when it starts to scroll.
-   `.scroll` sets `scrollbar-width`, which gives an overlay scrollbar in WebKitGTK that paints over
-   a row's menu. Set back to `auto`, the `::-webkit-scrollbar` style applies, which paints under
-   it. */
+   scrollbar stays when the list fits, so the panels keep their width when it starts to scroll.
+   WebKitGTK keeps no `scrollbar-gutter`. */
 .agent-list {
   flex: 1 1 auto;
   min-height: 0;
@@ -547,19 +554,7 @@ button:disabled {
   flex-direction: column;
   gap: 1px;
   margin-right: -4px;
-  scrollbar-gutter: stable;
-  scrollbar-width: auto;
-  scrollbar-color: auto;
-}
-
-.agent-list::-webkit-scrollbar {
-  width: 6px;
-}
-
-/* A transparent border keeps the thumb 3px off the panels, and the pointer still takes it. */
-.agent-list::-webkit-scrollbar-thumb {
-  border-left: 3px solid transparent;
-  background-clip: padding-box;
+  overflow-y: scroll;
 }
 
 /* With several machines, each is a panel of its own: its edge, not a coloured dot, sets it
@@ -582,41 +577,16 @@ button:disabled {
   border-color: rgba(244, 112, 103, 0.35);
 }
 
-/* The line above the list that says what the panels group, and opens the choices. */
+/* The grouping button of the sidebar's top bar, and its menu. */
 .group-anchor {
   position: relative;
   flex: none;
 }
 
-.group-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-  margin: 0 4px;
-  padding: 2px 6px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--dim);
-  font-size: 11.5px;
-}
-
-.group-switch b {
-  color: var(--muted);
-  font-weight: 600;
-}
-
-.group-switch:hover,
-.group-switch.open {
-  background: var(--hover);
-  color: var(--text);
-}
-
 .popover.menu.group-menu {
   --enter-y: -4px;
-  left: 4px;
-  top: calc(100% + 4px);
+  left: 0;
+  top: calc(100% + 6px);
   bottom: auto;
   width: 220px;
   transform-origin: top left;
@@ -926,6 +896,113 @@ button:disabled {
   background: var(--red);
 }
 
+/* What failed, on a row of its own under the line's text, from under the dot: a link to the
+   Machines dialog, which shows the whole error. The row folds open, and the line's 6 px gap
+   above it with it. */
+.trouble-error {
+  --error-gap: 5px;
+  flex: 1 0 100%;
+  display: flex;
+  align-items: baseline;
+  gap: var(--error-gap);
+  min-width: 0;
+  height: 1.4em;
+  margin: 0;
+  padding: 0 0 0 1px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  line-height: 1.4em;
+  text-align: left;
+  color: var(--dim);
+  cursor: pointer;
+  animation: trouble-error-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.trouble-error:hover,
+.trouble-error:focus-visible {
+  color: var(--text-bright);
+}
+
+/* The line's clip would cut a ring drawn outside the row, which spans its width. */
+.trouble-error:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Words that are no failure, such as a list's own state: dim, with no link. */
+.trouble-error.quiet {
+  cursor: default;
+}
+
+.trouble-error.quiet:hover {
+  color: var(--dim);
+}
+
+.trouble-error.quiet .trouble-error-text {
+  text-decoration: none;
+}
+
+/* Ties the row to its machine's line above. */
+.trouble-error-arrow {
+  flex: none;
+  color: var(--faint);
+}
+
+/* Marks the start that the cut hides, as the text's own ellipsis would. */
+.trouble-error-ellipsis {
+  flex: none;
+  margin-right: calc(2px - var(--error-gap));
+}
+
+/* One line cut at its start, so that its height never changes and the end, which says why,
+   shows. */
+.trouble-error-cut {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+.trouble-error:hover .trouble-error-text,
+.trouble-error:focus-visible .trouble-error-text {
+  text-decoration-color: currentColor;
+}
+
+/* Keeps the error's characters in order inside the right-to-left box. Its own box measures its
+   whole width, which the cut compares with its room. */
+.trouble-error-text {
+  display: inline-block;
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-decoration: underline dotted;
+  text-decoration-color: #525252;
+  text-underline-offset: 2px;
+  transition: text-decoration-color var(--motion-hover) var(--ease);
+}
+
+@keyframes trouble-error-in {
+  from {
+    height: 0;
+    margin-top: -6px;
+    opacity: 0;
+  }
+}
+
+/* The error went away while the line stays: its row folds shut, and the gap above it with it. */
+.trouble-error.leaving {
+  animation: trouble-error-out var(--motion-out) var(--ease-in) forwards;
+}
+
+@keyframes trouble-error-out {
+  to {
+    height: 0;
+    margin-top: -6px;
+    opacity: 0;
+  }
+}
+
 /* An update under way, under its step's name: the line wraps to give it a row of its own. The
    row folds open, and the line's 6 px gap above it with it. */
 .update-bar {
@@ -1036,6 +1113,45 @@ button:disabled {
   background: var(--raised);
 }
 
+/* The whole error under a machine's row, across the columns after its icon: wrapped, and
+   selectable to copy. It folds open and shut with the error. */
+.machine-error-fold {
+  grid-column: 2 / -1;
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: line-fold-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.machine-error-fold.leaving {
+  animation: line-fold-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.machine-error-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.machine-cell-error {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(248, 81, 73, 0.08);
+  color: #ff8f86;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* Words that are no failure, such as a list's own state: dim, without the error's box. */
+.machine-cell-error.quiet {
+  padding: 0;
+  background: transparent;
+  color: var(--dim);
+}
+
 .machine-cell-icon {
   display: inline-flex;
   color: var(--muted);
@@ -1062,6 +1178,24 @@ button:disabled {
 .machine-cell-note {
   font-size: 12px;
   color: var(--dim);
+}
+
+/* The chip, and a running source machine's Stop beside it. */
+.machine-cell-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.machine-stop {
+  flex: none;
+  font-size: 12px;
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.machine-stop.leaving {
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
 }
 
 .machine-chip {
@@ -1323,6 +1457,10 @@ button:disabled {
   grid-template-columns: 1fr 1fr;
 }
 
+.form-row.three-up {
+  grid-template-columns: 1fr auto auto;
+}
+
 .env-rows {
   display: flex;
   flex-direction: column;
@@ -1579,12 +1717,16 @@ button:disabled {
   font: 700 max(0.6em, 10px)/1 var(--sans);
 }
 
-/* Narrower than elsewhere, so that the name and three buttons fit the default sidebar. */
+/* Narrower than elsewhere, so that the name and four buttons fit the default sidebar. */
 .sidebar-head .icon-button {
   width: 30px;
 }
 
+/* At the narrowest sidebar, the name gives way to the buttons. */
 .sidebar-head .app-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -2487,7 +2629,7 @@ html.reordering * {
 .load-card {
   right: 0;
   top: calc(100% + 6px);
-  width: 440px;
+  width: 520px;
   /* A short window scrolls the card, whose stop buttons stay in reach. */
   max-height: calc(100vh - 80px);
   overflow-y: auto;
@@ -2526,11 +2668,11 @@ html.reordering * {
   gap: 1px;
 }
 
-/* An agent's line, the folded idle agents, and everything else: its name, its share of the
-   server's cores, then its cores and its memory. */
+/* An agent's line, the folded idle agents, and everything else: its name, its turn, its share of
+   the server's cores, then its cores and its memory. */
 .load-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 96px 72px 60px;
+  grid-template-columns: minmax(0, 1fr) 78px 64px 72px 60px;
   align-items: center;
   gap: 10px;
   width: calc(100% + 12px);
@@ -2565,24 +2707,29 @@ html.reordering * {
   color: var(--teal);
 }
 
-/* The idle line and its list sit in the card's list as its other rows do. */
+/* An agent's line and its detail, and the idle line and its list, sit in the card's list as its
+   other rows do. */
+.load-agent-group,
 .load-idle-group {
   display: contents;
 }
 
-/* The idle agents' line opens their list: its chevron turns down while the list shows. */
+/* A chevron opens the line: the idle agents' list, or the selected agent's detail. It turns down
+   while open. */
+.load-agent-title,
 .load-idle-title {
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
 
-.load-idle-chevron {
+.load-chevron {
   display: inline-flex;
   transition: transform var(--motion-out) var(--ease-in);
 }
 
-.load-idle.open .load-idle-chevron {
+.load-agent.open .load-chevron,
+.load-idle.open .load-chevron {
   transform: rotate(90deg);
   transition: transform var(--motion-in) var(--ease-out);
 }
@@ -2641,6 +2788,102 @@ html.reordering * {
 .load-command-line {
   font-size: 11.5px;
   color: var(--text);
+}
+
+.load-agent-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* An agent's turn. An idle agent whose claude keeps using CPU shows in amber, outlined; an agent
+   that waits for you is filled with amber, as in the sidebar. */
+.load-pill {
+  justify-self: start;
+  padding: 1px 7px;
+  border-radius: 9px;
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.load-pill.working {
+  border-color: rgba(45, 212, 191, 0.45);
+  color: var(--teal);
+}
+
+.load-pill.needs-you {
+  border-color: transparent;
+  background: rgba(245, 165, 36, 0.14);
+  color: var(--amber);
+}
+
+.load-pill.busy-idle {
+  border-color: rgba(245, 165, 36, 0.5);
+  color: var(--amber);
+}
+
+.load-figure.busy-idle {
+  color: var(--amber);
+}
+
+/* The selected agent's detail, under its line: its claude, its commands, and the stop of its
+   session. */
+.load-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 6px 8px 22px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-divider);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.load-claude .load-command-line {
+  font-weight: 600;
+}
+
+.load-claude-facts {
+  margin-bottom: 4px;
+  color: var(--dim);
+  font-size: 11.5px;
+}
+
+.load-busy-idle {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.load-detail-title {
+  margin-top: 4px;
+  color: var(--dim);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.load-detail-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-divider);
+}
+
+.load-detail-actions .stop-button {
+  margin-left: auto;
+}
+
+/* The card's foot: what the idle sessions use, and the button that stops them. */
+.load-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 /* Each part's share of the window, from its token count in an inline flex-grow. A gap of the
@@ -2918,14 +3161,17 @@ html.reordering * {
   min-height: 0;
   display: flex;
   flex-direction: column-reverse;
-  padding-right: 296px;
+  /* With its 6px scrollbar, kept when the chat fits, it ends where the composer does. WebKitGTK
+     keeps no `scrollbar-gutter`. */
+  padding-right: 290px;
+  overflow-y: scroll;
   /* The chat's scroll script anchors the view: a webview's own anchoring would correct twice. */
   overflow-anchor: none;
 }
 
 /* Folded into badges, the blocks leave the chat only the badges' strip. */
 .center.blocks-folded .chat-scroll {
-  padding-right: 52px;
+  padding-right: 46px;
 }
 
 /* The wrapper the chat's scroll script anchors on: its entry lays out as the column's own child.
@@ -3044,7 +3290,11 @@ html.reordering * {
 }
 
 /* The server detail widens the MCP block from 272 to 380 px. */
-.center:not(.blocks-folded):has(.block-card.wide) :is(.chat-scroll, .composer-wrap) {
+.center:not(.blocks-folded):has(.block-card.wide) .chat-scroll {
+  padding-right: 398px;
+}
+
+.center:not(.blocks-folded):has(.block-card.wide) .composer-wrap {
   padding-right: 404px;
 }
 
@@ -3907,21 +4157,18 @@ html.reordering * {
 /* What you answered when Claude Code asked, on the call's line. */
 .answer-tag {
   flex: none;
-  padding: 0 5px;
-  border: 1px solid var(--line-strong);
-  border-radius: 4px;
-  font-size: 10.5px;
-  line-height: 15px;
-  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--dim);
 }
 
-.answer-tag.allowed {
-  border-color: rgba(74, 194, 107, 0.35);
+.answer-tag.allowed > .icon {
   color: var(--green);
 }
 
-.answer-tag.denied {
-  border-color: rgba(244, 112, 103, 0.35);
+.answer-tag.denied > .icon {
   color: var(--red);
 }
 
@@ -4287,8 +4534,6 @@ html.reordering * {
    to 0. */
 .message-fold[data-tall]:not(.unfolded) .message-clip {
   overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 /* The fold script marks `data-end` a folded message scrolled to its end: no line is cut there. */
@@ -4384,16 +4629,6 @@ html.reordering * {
 .inline-diff {
   margin-left: 15px;
   overflow-y: hidden;
-}
-
-/* With `scrollbar-width` or `scrollbar-color` set, WebKitGTK draws overlay scrollbars that show
-   only while scrolling, so nothing tells that a line goes on. Unset, the always visible
-   `::-webkit-scrollbar` style applies. */
-.diff-box,
-.approval-diff-lines,
-.file-body {
-  scrollbar-width: auto;
-  scrollbar-color: auto;
 }
 
 .approval-diff {
@@ -5127,8 +5362,6 @@ html.reordering * {
   overflow-y: auto;
   /* Room for the cards' shadow, which the scrolling box would cut. */
   padding: 2px 10px 24px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 /* The open badge's card stays open while the user types, so it stays clear of the composer. */
@@ -5205,10 +5438,6 @@ html.reordering * {
 .block-note {
   font-size: 12.5px;
   color: var(--dim);
-}
-
-.block-note.small {
-  font-size: 11.5px;
 }
 
 .task-list {
@@ -5300,8 +5529,6 @@ html.reordering * {
 
 [data-kept-rows] {
   overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 .message-row {
@@ -5406,7 +5633,24 @@ html.reordering * {
   align-items: center;
   gap: 10px;
   padding: 6px;
+  border-radius: 8px;
+  transition: background var(--motion-hover) var(--ease);
   --task: var(--teal);
+}
+
+/* A row answers the pointer, and one that opens the agent map takes the click. */
+.background-task:hover {
+  background: var(--hover);
+}
+
+.background-task.opens {
+  cursor: pointer;
+}
+
+/* A press on the stop button makes its row :active too, yet stops the task without opening the
+   map. */
+.background-task.opens:active:not(:has(.stop-button:active)) {
+  background: var(--pressed);
 }
 
 .background-task.stopped {
@@ -5473,60 +5717,108 @@ html.reordering * {
   background: currentColor;
 }
 
-/* A background task's Stop: the composer's Stop, smaller and quieter, red under the pointer. */
+/* Every Stop of the app but the composer's (ui/stop_button.rs): grey at rest, red under the
+   pointer. Alone, the square sits in a ring of 20 pixels. With a word, both sit in a pill. */
 .stop-button {
   flex: none;
-  width: 26px;
-  height: 26px;
-  padding: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 7px;
-  border: 1px solid var(--line-control);
-  background: var(--raised);
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  transition:
+    background-color var(--motion-hover) var(--ease),
+    color var(--motion-hover) var(--ease),
+    box-shadow var(--motion-hover) var(--ease),
+    transform var(--motion-hover) var(--ease);
+}
+
+.stop-button.alone {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+}
+
+.stop-button.alone > .stop-ring {
+  width: 20px;
+  height: 20px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+
+.stop-button .stop-square {
+  width: 8px;
+  height: 8px;
+  border-radius: 1.5px;
+}
+
+.stop-button.with-label {
+  min-height: 32px;
+  padding: 0 12px 0 10px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px var(--line-control);
   color: var(--text-soft);
+}
+
+.stop-button.with-label > .stop-ring {
+  display: contents;
+}
+
+/* In place of a call's 7 px status dot while the call runs: a 17 px button that takes the dot's
+   room in a row, and sits on its center in a step's column. */
+.stop-button.dot {
+  width: 17px;
+  height: 17px;
+  margin: 0 -5px;
+}
+
+.stop-button.dot > .stop-ring {
+  width: 13px;
+  height: 13px;
+  box-shadow: inset 0 0 0 1.25px currentColor;
+}
+
+.stop-button.dot .stop-square {
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+}
+
+.step > .stop-button.dot {
+  position: absolute;
+  top: calc(var(--dot-top) - 5px);
+  left: -5px;
+  margin: 0;
+}
+
+.map-call > .stop-button.dot {
+  margin-top: 2px;
+}
+
+.compact-tool > .stop-button.dot {
+  margin: 0 -5px 0 -6px;
 }
 
 .stop-button:hover,
 .stop-button:focus-visible {
-  border-color: #713b37;
-  background: rgba(244, 112, 103, 0.16);
+  background: rgba(244, 112, 103, 0.14);
   color: var(--red);
 }
 
-/* A running call's own stop, after its time. */
-.call-stop {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 20px;
-  margin-left: 8px;
-  padding: 0 7px;
-  border: 1px solid var(--line-control);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-soft);
-  font-size: 11.5px;
-  vertical-align: 1px;
+.stop-button.with-label:hover,
+.stop-button.with-label:focus-visible {
+  box-shadow: inset 0 0 0 1px #713b37;
 }
 
-.call-stop,
+.stop-button.dot,
 .waiting-call {
   animation: fade-in var(--motion-in) var(--ease-out) backwards;
-}
-
-.call-stop .stop-square {
-  width: 7px;
-  height: 7px;
-}
-
-.call-stop:hover,
-.call-stop:focus-visible {
-  border-color: #713b37;
-  background: rgba(244, 112, 103, 0.16);
-  color: var(--red);
 }
 
 .badges {
@@ -5820,14 +6112,99 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   top: calc(100% + 6px);
   right: 0;
   z-index: 8;
-  padding: 4px 8px;
-  border-radius: 6px;
-  border: 1px solid #444444;
-  background: var(--line-divider);
+  width: max-content;
+  max-width: 340px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--tooltip-line);
+  background: var(--tooltip-bg);
+  color: var(--text-soft);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: normal;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+}
+
+/* The app's tooltip for a `title` (`ui/tooltip.rs`): over everything but the performance info,
+   blind to the pointer. The script places it and sets where its arrow points. */
+.app-tooltip {
+  --arrow-x: 50%;
+  position: fixed;
+  z-index: 9000;
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  max-width: 340px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--tooltip-line);
+  background: var(--tooltip-bg);
+  color: var(--text-soft);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-3px);
+  transition:
+    opacity var(--motion-out) var(--ease-in),
+    transform var(--motion-out) var(--ease-in),
+    visibility 0s linear var(--motion-out);
+}
+
+.app-tooltip.above {
+  transform: translateY(3px);
+}
+
+/* The lines. The script caps the tooltip's height to the room the window has, and this box cuts
+   what goes past it: the tooltip itself cannot, since its arrow sticks out of it. */
+.app-tooltip-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.app-tooltip.shown {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition:
+    opacity var(--motion-in) var(--ease-out),
+    transform var(--motion-in) var(--ease-out);
+}
+
+.app-tooltip b {
   color: var(--text);
-  font-size: 12px;
-  white-space: nowrap;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.6);
+  font-weight: 600;
+}
+
+.app-tooltip .key-hint {
+  margin-left: 6px;
+  vertical-align: 1px;
+}
+
+/* The arrow: a square turned on its corner, half under the box's edge, at the anchor's middle. */
+.app-tooltip::before {
+  content: "";
+  position: absolute;
+  top: -6px;
+  left: calc(var(--arrow-x) - 5px);
+  width: 10px;
+  height: 10px;
+  border-left: 1px solid var(--tooltip-line);
+  border-top: 1px solid var(--tooltip-line);
+  background: var(--tooltip-bg);
+  transform: rotate(45deg);
+}
+
+.app-tooltip.above::before {
+  top: auto;
+  bottom: -6px;
+  transform: rotate(225deg);
 }
 
 .tooltip-anchor:hover .tooltip,
@@ -5885,11 +6262,18 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   animation: note-out var(--motion-out) var(--ease-in) forwards;
 }
 
-/* Where the server comes from, under its name. */
-.mcp-source {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--text-soft);
+/* Where the server comes from, in a word after its status. */
+.mcp-scope {
+  flex: none;
+  font-size: 12px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.mcp-chip.mcp-hidden {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--dim);
+  font-weight: 500;
 }
 
 /* The Details tab's facts: a label column wide enough for "Version", and the values. */
@@ -5903,8 +6287,12 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
 
 .mcp-fact {
   display: grid;
-  grid-template-columns: 56px 1fr;
+  grid-template-columns: 56px 1fr auto;
   gap: 12px;
+}
+
+.mcp-remove-link {
+  font-size: 12.5px;
 }
 
 .mcp-fact dt {
@@ -6021,6 +6409,18 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   font-size: 12.5px;
 }
 
+/* The offer to sign in: its sentence and its button on one line. */
+.mcp-sign-in-offer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mcp-sign-in-offer .button {
+  flex: none;
+}
+
 .mcp-sign-in-text {
   margin: 0;
   overflow-wrap: anywhere;
@@ -6063,8 +6463,6 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line-divider);
 }
 
 .tool-filters {
@@ -6099,22 +6497,17 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
 .tool-row {
   flex: none;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 8px;
   padding: 6px 8px;
   border-radius: 7px;
   background: var(--well);
 }
 
-.tool-row-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .tool-row-name {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 65%;
   font-size: 12.5px;
   white-space: nowrap;
   overflow: hidden;
@@ -6145,8 +6538,13 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
 }
 
 .tool-description {
+  flex: 1 1 0;
+  min-width: 0;
   font-size: 12px;
   color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Composer. */
@@ -6501,6 +6899,12 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   min-width: 0;
 }
 
+/* The buttons after the message share one height, Send's. */
+.composer-tools .menu-button,
+.prompt-tools .menu-button {
+  min-height: 32px;
+}
+
 .menu-button-label {
   min-width: 0;
   overflow: hidden;
@@ -6541,6 +6945,36 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
 .menu-button.raised {
   background: var(--selected);
   color: var(--text);
+}
+
+/* The effort on the new agent dialog's model button, which can arrive from the daemon after the
+   dialog opens: the button widens and the level fades in. The negative margin takes back the
+   button's gap while the level has no width. The max-width holds "Extra high". */
+.button-level {
+  max-width: 8em;
+  overflow: hidden;
+  white-space: nowrap;
+  animation: button-level-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.button-level.leaving {
+  animation: button-level-out var(--motion-out) var(--ease-in) forwards;
+}
+
+@keyframes button-level-in {
+  from {
+    max-width: 0;
+    margin-left: -6px;
+    opacity: 0;
+  }
+}
+
+@keyframes button-level-out {
+  to {
+    max-width: 0;
+    margin-left: -6px;
+    opacity: 0;
+  }
 }
 
 .composer-tools .key-hint {
@@ -6591,15 +7025,13 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   transform: none;
 }
 
-/* The model is not downloaded yet. */
+/* The model is not downloaded yet: a dot at the top right corner, clear of the mic. */
 .mic-badge {
   position: absolute;
-  right: -2px;
-  bottom: -2px;
-  width: 14px;
-  height: 14px;
-  display: inline-grid;
-  place-items: center;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--teal);
   color: var(--bg);
@@ -7060,12 +7492,12 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
 
 /* Stop and Send share one cell: the glyph that does not apply fades and shrinks away. */
 .send-button {
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   margin-left: 4px;
   display: inline-grid;
   place-items: center;
-  border-radius: 10px;
+  border-radius: 50%;
   border: 0;
   background: var(--text);
   color: var(--bg);
@@ -7097,11 +7529,11 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
     transform var(--motion-out) var(--ease-in);
 }
 
-/* The square takes 14 of the button's 36 pixels, 11 on each side, to read as Stop at a glance. */
+/* The square takes 12 of the button's 32 pixels, 10 on each side, to read as Stop at a glance. */
 .send-button .stop-square {
-  width: 14px;
-  height: 14px;
-  border-radius: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 2.5px;
 }
 
 .send-button.stop:hover {
@@ -8496,6 +8928,23 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   color: var(--dim);
 }
 
+/* A title with a note on its right, such as the level a "Default" effort gives. */
+.menu-title-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.menu-title.default-note {
+  color: var(--muted);
+}
+
+.default-note strong {
+  color: var(--text);
+  font-weight: 500;
+}
+
 .menu-item {
   display: flex;
   justify-content: space-between;
@@ -9016,6 +9465,45 @@ html.splitting * {
   position: relative;
   flex: none;
   align-self: center;
+  margin-left: 0;
+  transition: margin-left var(--motion-in) var(--ease-out);
+}
+
+/* Folds the button away while its dock has one file, with the row's gap before it. */
+.file-list-anchor.folded {
+  margin-left: -4px;
+  transition: margin-left var(--motion-out) var(--ease-in);
+}
+
+.file-list-fold {
+  display: grid;
+  grid-template-columns: 1fr;
+  transition: grid-template-columns var(--motion-in) var(--ease-out);
+}
+
+.file-list-anchor.folded .file-list-fold {
+  grid-template-columns: 0fr;
+  transition: grid-template-columns var(--motion-out) var(--ease-in);
+}
+
+/* Its padding leaves room for the focus ring, which the hidden overflow would cut. */
+.file-list-clip {
+  min-width: 0;
+  margin: -4px;
+  padding: 4px;
+  overflow: hidden;
+  opacity: 1;
+  transition-property: margin, padding, opacity;
+  transition-duration: var(--motion-in);
+  transition-timing-function: var(--ease-out);
+}
+
+.file-list-anchor.folded .file-list-clip {
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  transition-duration: var(--motion-out);
+  transition-timing-function: var(--ease-in);
 }
 
 .file-list-button {
@@ -10885,12 +11373,145 @@ html.splitting * {
 }
 
 .dialog.close-agent,
-.dialog.stop-agent {
+.dialog.stop-agent,
+.dialog.stop-session {
   width: 440px;
 }
 
+/* The idle sessions to stop: a list that scrolls past about ten lines, its sum, and its buttons. */
+.dialog.stop-idle {
+  width: 540px;
+}
+
+.stop-idle-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  margin: 0 16px;
+  padding: 4px;
+  border: 1px solid var(--line-divider);
+  border-radius: 10px;
+}
+
+.stop-idle-empty {
+  padding: 6px 8px;
+}
+
+.stop-idle-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 78px 72px 62px;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    background var(--motion-hover) var(--ease),
+    color var(--motion-hover) var(--ease);
+}
+
+.stop-idle-row:hover {
+  background: var(--hover);
+}
+
+.stop-idle-row:active {
+  background: var(--pressed);
+}
+
+.stop-idle-row input {
+  margin: 0;
+  accent-color: var(--teal);
+}
+
+.stop-idle-row .load-figure {
+  color: var(--muted);
+}
+
+.stop-idle-row.unticked {
+  color: var(--muted);
+}
+
+.stop-idle-row.unticked .load-figure {
+  color: var(--dim);
+}
+
+.stop-idle-title {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.stop-idle-group {
+  cursor: default;
+}
+
+.stop-idle-group:hover {
+  background: transparent;
+}
+
+/* The quiet group's name opens its list, as the card's idle line does. */
+.stop-idle-unfold {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  text-align: left;
+  transition:
+    background var(--motion-hover) var(--ease),
+    color var(--motion-hover) var(--ease);
+}
+
+.stop-idle-unfold:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.stop-idle-unfold:active {
+  background: var(--pressed);
+}
+
+.stop-idle-unfold.open .load-chevron {
+  transform: rotate(90deg);
+  transition: transform var(--motion-in) var(--ease-out);
+}
+
+.stop-idle-quiet {
+  display: flex;
+  flex-direction: column;
+  padding-left: 28px;
+}
+
+/* The fold's clip stays inside the list: reaching past its sides would make the list scroll
+   sideways. */
+.stop-idle-list .load-idle-clip {
+  margin: 0;
+}
+
+.stop-idle-sum {
+  display: flex;
+  justify-content: space-between;
+  margin: 10px 20px 14px;
+  color: var(--text-soft);
+  font-size: 12.5px;
+}
+
+.stop-idle-sum b {
+  color: var(--text);
+  font-weight: 600;
+}
+
 /* The dialog takes the focus so that Enter stops: the key hint in its head says so, not a ring. */
-.dialog.stop-agent:focus {
+.dialog.stop-agent:focus,
+.dialog.stop-idle:focus {
   outline: none;
 }
 
@@ -11037,7 +11658,7 @@ html.splitting * {
 
 /* Placed in the window, under its picker: the dialog's body, which scrolls, would cut it. In a
    short window its rows scroll. */
-.relocate-menu {
+.picker-menu {
   --menu-top: max(8px, min(var(--menu-y), calc(100vh - 160px)));
   position: fixed;
   top: var(--menu-top);
@@ -11051,17 +11672,17 @@ html.splitting * {
   flex-direction: column;
 }
 
-.relocate-menu:focus {
+.picker-menu:focus {
   outline: none;
 }
 
-.relocate-menu .menu-item {
+.picker-menu .menu-item {
   flex: none;
   min-height: 30px;
   gap: 8px;
 }
 
-.relocate-menu .menu-item .menu-label {
+.picker-menu .menu-item .menu-label {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -11069,27 +11690,99 @@ html.splitting * {
   text-align: left;
 }
 
-.relocate-menu .menu-item:hover {
+.picker-menu .menu-item:hover {
   background: transparent;
 }
 
-.relocate-menu .menu-item.highlighted {
+.picker-menu .menu-item.highlighted {
   background: var(--selected);
 }
 
-.relocate-menu .menu-item:enabled:active {
+.picker-menu .menu-item:enabled:active {
   background: var(--pressed);
 }
 
-.relocate-menu .menu-item:disabled {
+.picker-menu .menu-item:disabled {
   opacity: 0.45;
 }
 
-.relocate-rows {
+.picker-rows {
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
+}
+
+/* A dialog's machine button: the picked machine's icon, its name and a chevron, as the Account
+   and Project buttons beside it. */
+.machine-picker {
+  max-width: 100%;
+  min-width: 150px;
+  border: 1px solid var(--line-control);
+}
+
+.machine-picker .name-badge-text {
+  flex: 1 1 auto;
+  text-align: left;
+}
+
+.machine-picker:disabled {
+  opacity: 0.6;
+}
+
+/* The machine list opens under its button, wider than the account list for the reasons on the
+   right of its rows. */
+.picker-menu.machine-dropdown {
+  --enter-y: -4px;
+  left: min(var(--menu-x), calc(100vw - 308px));
+  max-height: min(440px, calc(100vh - var(--menu-top) - 8px));
+  width: 300px;
+  transform-origin: top left;
+}
+
+.machine-dropdown .menu-heading {
+  padding: 8px 10px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--dim);
+}
+
+.machine-dropdown .menu-divider {
+  margin: 4px 6px;
+}
+
+.machine-dropdown .menu-value {
+  margin-left: 12px;
+}
+
+.machine-dropdown .menu-check {
+  justify-content: flex-end;
+  color: var(--teal);
+}
+
+/* A stopped machine's row, with its Start beside it: the row is greyed, the link is not. */
+.machine-row {
+  display: flex;
+  align-items: center;
+}
+
+.machine-row .menu-item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* A stopped machine's row that the keys light: the whole row, since its greyed button would dim
+   the highlight. */
+.picker-menu .machine-row.highlighted {
+  border-radius: 6px;
+  background: var(--selected);
+}
+
+.machine-start {
+  flex: none;
+  margin: 0 10px 0 -2px;
+  font-size: 12px;
 }
 
 .relocate-facts {
@@ -11338,7 +12031,9 @@ html.splitting * {
 }
 
 .dialog.close-agent .dialog-actions,
-.dialog.stop-agent .dialog-actions {
+.dialog.stop-agent .dialog-actions,
+.dialog.stop-session .dialog-actions,
+.dialog.stop-idle .dialog-actions {
   padding: 0 16px 16px;
 }
 
@@ -12054,10 +12749,14 @@ button.map-toggle:hover {
   text-align: left;
 }
 
-.task-link:hover,
+/* The row takes the click, so the focus ring goes around the row, inside it. */
 .task-link:focus-visible {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  outline: none;
+}
+
+.background-task.opens:has(.task-link:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 @media (max-width: 1000px) {
@@ -12149,16 +12848,29 @@ button.map-toggle:hover {
   transform: scale(var(--press-scale));
 }
 
+/* A "?" after a line whose title holds its help: it brightens while the line is hovered. */
+.help-mark {
+  display: inline-flex;
+  margin-left: 6px;
+  vertical-align: -2px;
+  color: var(--dim);
+  cursor: help;
+  transition: color var(--motion-hover) var(--ease);
+}
+
+[title]:hover .help-mark {
+  color: var(--text);
+}
+
 .field-help-text.tooltip {
   top: 22px;
   left: 0;
   right: auto;
   width: max-content;
-  max-width: min(100%, 360px);
+  max-width: min(100%, 340px);
   min-width: min(100%, 240px);
-  padding: 8px 10px;
+  padding: 8px 11px;
   font-weight: 400;
-  line-height: 1.45;
   white-space: normal;
   pointer-events: none;
 }
@@ -12239,37 +12951,6 @@ button.map-toggle:hover {
 .new-agent-target .menu {
   --enter-y: -4px;
   transform-origin: top left;
-}
-
-.machine-choice {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.machine-option {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 8px;
-  border: 1px solid var(--line-control);
-  background: transparent;
-  color: var(--muted);
-  font-size: 12.5px;
-  cursor: pointer;
-}
-
-.machine-option.checked {
-  border-color: rgba(45, 212, 191, 0.55);
-  background: rgba(45, 212, 191, 0.08);
-  color: var(--text);
-}
-
-.machine-option:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 
 .folder-input::placeholder {
@@ -13484,16 +14165,6 @@ label.icon-button,
   color: var(--text);
 }
 
-.machine-option:not(.checked, :disabled):hover {
-  border-color: #525252;
-  background: var(--hover);
-  color: var(--text);
-}
-
-.machine-option.checked:not(:disabled):hover {
-  border-color: rgba(45, 212, 191, 0.8);
-}
-
 .badge:hover {
   background: var(--hover);
   color: var(--text);
@@ -13661,12 +14332,12 @@ label.icon-button,
 .swatch:active,
 .waiting-thumb:active,
 .attachment-open:active,
-.call-stop:active,
 .waiting-call:active,
 .stop-button:active,
 .effort:active,
 .segment:active,
-.machine-option:not(:disabled):active,
+.machine-start:active,
+.machine-stop:active,
 .filter:active,
 .mcp-tab:active,
 .copy-button:not(:disabled):active,
@@ -13676,7 +14347,6 @@ label.icon-button,
 .repeat-count:active,
 .filter-chip:active,
 .question-tab:active,
-.group-switch:active,
 .keep-button:active,
 .add-machine:active,
 .file-list-button:active,
@@ -13773,7 +14443,7 @@ html.splitting .sidebar {
 
 /* A switch to another agent draws its layout at once. `!important` beats the rules above, some of
    which are more specific. */
-.app.switching :is(.chat-scroll, .composer-wrap, .block-card, .jump-latest, .send-button, .send-button > *, .terminal-shared, .mcp-tab-panel) {
+.app.switching :is(.chat-scroll, .composer-wrap, .block-card, .jump-latest, .send-button, .send-button > *, .terminal-shared, .mcp-tab-panel, .file-list-anchor, .file-list-fold, .file-list-clip) {
   transition-duration: 0s !important;
 }
 
@@ -15121,8 +15791,10 @@ html.splitting .sidebar {
   color: var(--amber);
 }
 
-.machine-trouble .link-button:not(:last-child) {
-  margin-right: 8px;
+/* The links wrap together, so a line of several keeps "Update all" beside "Details". */
+.trouble-links {
+  display: inline-flex;
+  gap: 10px;
 }
 
 /* The performance info (`perf.rs`): over everything, blind to the pointer, so it never takes a

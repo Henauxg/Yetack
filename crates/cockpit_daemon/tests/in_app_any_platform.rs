@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use cockpit_client::{Connection, InAppLink, Transport};
-use cockpit_daemon::{DaemonConfig, InAppDaemon};
+use cockpit_daemon::{ClaudeConfigSource, DaemonConfig, InAppDaemon};
 use cockpit_protocol::{
     AccountId, AgentStatus, Catchup, ClaudeCodeVersion, Event, Prompt, Request, ResponseBody,
     StartParams,
@@ -53,6 +53,7 @@ async fn an_agent_runs_and_is_still_there_after_the_app_runs_agents_again() {
         state_dir: temp.path().join("state"),
         claude_program: env!("CARGO_BIN_EXE_fake-claude").into(),
         claude_config_dir: temp.path().join("claude"),
+        claude_config_source: ClaudeConfigSource::Home,
     };
     let (daemon, transport) = start(&config).await;
     let (mut connection, _) = connect(&transport).await;

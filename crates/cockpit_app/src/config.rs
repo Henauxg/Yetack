@@ -29,7 +29,9 @@
 //! list = "coder list -o json | jq -c '[.[] | {name, state: .latest_build.status}]'"
 //! host = "coder.{name}"
 //! start = "coder start --yes {name}"
+//! stop = "coder stop --yes {name}"
 //! install = "auto"
+//! update = "auto"
 //! claude_command = "direnv exec . claude"
 //! default_folder = "/home/me/work/app"
 //! ssh_environment = { CODER_SSH_DISABLE_AUTOSTART = "true" }
@@ -110,11 +112,16 @@ pub struct MachineSourceConfig {
     /// A shell command that starts a stopped machine, where `{name}` is its name, quoted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<String>,
+    /// A shell command that stops a running machine, where `{name}` is its name, quoted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<String>,
     /// The absolute path of `yetack` on the machines. Unset, the app looks for it on each.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_command: Option<String>,
     #[serde(default, skip_serializing_if = "InstallChoice::is_ask")]
     pub install: InstallChoice,
+    #[serde(default, skip_serializing_if = "UpdateChoice::is_ask")]
+    pub update: UpdateChoice,
     /// How the machines' daemons run `claude`, which the app sets on each when it connects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_command: Option<String>,
@@ -140,6 +147,23 @@ pub enum InstallChoice {
 }
 
 impl InstallChoice {
+    fn is_ask(&self) -> bool {
+        *self == Self::Ask
+    }
+}
+
+/// What the app does on a machine of a source whose daemon is older than the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChoice {
+    /// The machine's line offers Update, as a server's does.
+    #[default]
+    Ask,
+    /// The app updates the daemon by itself, once the machine's agents are idle.
+    Auto,
+}
+
+impl UpdateChoice {
     fn is_ask(&self) -> bool {
         *self == Self::Ask
     }
@@ -785,7 +809,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_machine_source_needs_a_name_and_a_list_command_and_reads_the_rest() {
-        let text = "[[machine_sources]]\nname = \"Cloud\"\nlist = \"cloud ls --json\"\nhost = \"cloud.{name}\"\nstart = \"cloud start {name}\"\ninstall = \"auto\"\nclaude_command = \"direnv exec . claude\"\ndefault_folder = \"/work/app\"\nssh_environment = { CLOUD_NO_WAKE = \"1\" }\n\n[[machine_sources]]\nname = \"Lab\"\nlist = \"lab-machines\"\ninstall = \"ask\"\n";
+        let text = "[[machine_sources]]\nname = \"Cloud\"\nlist = \"cloud ls --json\"\nhost = \"cloud.{name}\"\nstart = \"cloud start {name}\"\nstop = \"cloud stop {name}\"\ninstall = \"auto\"\nupdate = \"auto\"\nclaude_command = \"direnv exec . claude\"\ndefault_folder = \"/work/app\"\nssh_environment = { CLOUD_NO_WAKE = \"1\" }\n\n[[machine_sources]]\nname = \"Lab\"\nlist = \"lab-machines\"\ninstall = \"ask\"\nupdate = \"ask\"\n";
         let config: Config = text.parse().unwrap();
 
         assert_eq!(
@@ -796,8 +820,10 @@ pub(crate) mod tests {
                     list: "cloud ls --json".to_owned(),
                     host: Some("cloud.{name}".to_owned()),
                     start: Some("cloud start {name}".to_owned()),
+                    stop: Some("cloud stop {name}".to_owned()),
                     remote_command: None,
                     install: InstallChoice::Auto,
+                    update: UpdateChoice::Auto,
                     claude_command: Some("direnv exec . claude".to_owned()),
                     default_folder: Some("/work/app".to_owned()),
                     ssh_environment: BTreeMap::from([("CLOUD_NO_WAKE".to_owned(), "1".to_owned())]),
@@ -807,8 +833,10 @@ pub(crate) mod tests {
                     list: "lab-machines".to_owned(),
                     host: None,
                     start: None,
+                    stop: None,
                     remote_command: None,
                     install: InstallChoice::Ask,
+                    update: UpdateChoice::Ask,
                     claude_command: None,
                     default_folder: None,
                     ssh_environment: BTreeMap::new(),
@@ -846,8 +874,10 @@ pub(crate) mod tests {
             list: "lab-machines --json".to_owned(),
             host: Some("{name}.lab".to_owned()),
             start: None,
+            stop: Some("lab-power off {name}".to_owned()),
             remote_command: None,
             install: InstallChoice::Ask,
+            update: UpdateChoice::Auto,
             claude_command: None,
             default_folder: None,
             ssh_environment: BTreeMap::new(),
@@ -863,7 +893,13 @@ pub(crate) mod tests {
         assert_eq!(one.machines.len(), 1);
         assert!(
             !saved.contains("install"),
-            "the default choice is not written"
+            "the default install choice is not written"
+        );
+        assert!(saved.contains("update = \"auto\""), "{saved}");
+        assert!(saved.contains("stop = \"lab-power off {name}\""), "{saved}");
+        assert!(
+            !saved.contains("start"),
+            "a missing start command is not written"
         );
         assert_eq!(none, text);
     }

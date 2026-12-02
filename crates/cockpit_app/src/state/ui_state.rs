@@ -24,6 +24,7 @@ use super::mcp_reconnect::Reconnects;
 use super::mcp_sign_in::SignIns;
 use super::projects::{ProjectKey, RuleKind};
 use super::relocate::{FormId, SizeFor};
+use super::stop_session::StopIdleView;
 use super::terminal_menu::MenuSpot;
 use super::terminals::{DockedTerminal, Screen};
 use super::transcript::{KEPT_ITEMS_AWAY, KEPT_ITEMS_SCROLLED_UP};
@@ -181,6 +182,10 @@ pub enum Dialog {
     CloseAgent(AgentId),
     /// Asks before Esc stops an agent that works or waits for you.
     StopAgent(AgentId),
+    /// Asks before a stop of the session of an agent that works or waits for you.
+    StopSession(AgentId),
+    /// The idle sessions to stop together, from the load card.
+    StopIdle(StopIdleView),
     /// The agent and every subagent it started (Ctrl+M).
     AgentMap(MapView),
     /// Every Claude account, from the sidebar's foot.
@@ -196,6 +201,8 @@ pub enum Dialog {
     DaemonUpdate(MachineId),
     /// Names the machine's busy agents before its update, whose restart would end their turns.
     ConfirmUpdate(MachineId),
+    /// Names a source machine's busy agents before its stop command ends them.
+    ConfirmStop(Box<StopQuestion>),
     /// An image over the whole window, from a message or the file view.
     ImageView(ImageView),
     /// Forks or moves an agent's conversation to another folder, account or machine, from its row's
@@ -334,10 +341,21 @@ pub struct MachinesView {
     pub editing: Option<MachineEdit>,
     /// The server whose ⋯ menu is open.
     pub menu: Option<MachineMenu>,
+    /// The machine the dialog opened on, from the error under its line in the sidebar: its row
+    /// scrolls into view.
+    pub focus: Option<MachineId>,
     /// The form of a machine source, new or edited.
     pub source_form: Option<Box<SourceForm>>,
     /// The machine source whose ⋯ menu is open.
     pub source_menu: Option<SourceMenu>,
+}
+
+/// The question before a source machine's stop, which gives the Machines dialog back once it is
+/// answered or closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopQuestion {
+    pub machine: MachineId,
+    pub back: MachinesView,
 }
 
 /// A machine source's ⋯ menu in the Machines dialog, at `x`, `y` in the window's pixels.
@@ -408,7 +426,9 @@ impl Dialog {
     /// or whose image it shows.
     pub fn agent(&self) -> Option<AgentId> {
         match self {
-            Self::CloseAgent(agent) | Self::StopAgent(agent) => Some(*agent),
+            Self::CloseAgent(agent) | Self::StopAgent(agent) | Self::StopSession(agent) => {
+                Some(*agent)
+            }
             Self::AgentMap(view) => Some(view.agent),
             Self::ImageView(view) => Some(view.agent),
             Self::Relocate(form) => Some(form.agent),
@@ -423,6 +443,8 @@ impl Dialog {
             | Self::NoDaemon
             | Self::DaemonUpdate(_)
             | Self::ConfirmUpdate(_)
+            | Self::ConfirmStop(_)
+            | Self::StopIdle(_)
             | Self::Settings(_) => None,
         }
     }
@@ -509,6 +531,8 @@ pub enum NewAgentTab {
 /// the dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormMenu {
+    /// The machine the agent starts on.
+    Machine,
     /// The Claude account the agent runs with.
     Account,
     /// The model and the effort.
@@ -540,6 +564,10 @@ pub struct NewAgentForm {
     /// The folders under the folder field, in the recent folders' place. `None` until the field is
     /// typed in.
     pub folders: Option<FolderList>,
+    /// The folder the dialog asks Claude Code's defaults for (`claude_defaults`): the field's when
+    /// the dialog opened, and at the last change of machine, account or model, pick of a folder or
+    /// a project, or opening of the model menu. Typing in the field leaves it.
+    pub defaults_folder: PathBuf,
 }
 
 /// The folder the new agent dialog's folder field names, with the folders the daemon listed in it.
@@ -898,6 +926,9 @@ pub struct UiState {
     pub finished_tasks_unfolded: BTreeSet<AgentId>,
     /// Whether the load card lists the idle agents under their line.
     pub idle_agents_unfolded: bool,
+    /// Whether the user folded the selected agent's line in the load card, which unfolds it
+    /// otherwise.
+    pub load_agent_folded: bool,
     pub popover: Option<Popover>,
     pub dialog: Option<Dialog>,
     /// The file views: one for each agent's dock that shows files.
@@ -981,6 +1012,7 @@ impl Default for UiState {
             chat_room: ChatRoom::ForCards,
             finished_tasks_unfolded: BTreeSet::new(),
             idle_agents_unfolded: false,
+            load_agent_folded: false,
             popover: None,
             dialog: None,
             file_views: BTreeMap::new(),
@@ -1200,9 +1232,11 @@ impl UiState {
     }
 
     /// Closes the dialog. The "Accounts", "Add an account" and "Copy accounts" dialogs go back to
-    /// the new agent dialog they were opened from, as it was.
+    /// the new agent dialog they were opened from, as it was, and the question before a machine's
+    /// stop to the Machines dialog.
     pub fn close_dialog(&mut self) {
         self.dialog = match self.dialog.take() {
+            Some(Dialog::ConfirmStop(question)) => Some(Dialog::Machines(question.back)),
             Some(
                 Dialog::Accounts(AccountsView {
                     from_new_agent: Some(form),
@@ -1290,17 +1324,34 @@ impl UiState {
         }
     }
 
+    /// Closes the machine dropdown of the new agent, Accounts or "Copy accounts" dialog. Returns
+    /// whether it was open.
+    pub fn close_machine_menu(&mut self) -> bool {
+        match &mut self.dialog {
+            Some(Dialog::NewAgent(form)) => form
+                .menu
+                .take_if(|menu| *menu == FormMenu::Machine)
+                .is_some(),
+            Some(Dialog::Accounts(view)) => std::mem::take(&mut view.machine_menu),
+            Some(Dialog::CopyAccounts(form)) => std::mem::take(&mut form.menu),
+            _ => false,
+        }
+    }
+
     /// Closes the overlay that closes alone when one is open ([`Self::close_one_step`]), else
     /// everything ([`Self::close_all`]). Returns whether anything was open.
     pub fn close_overlays(&mut self) -> bool {
         self.close_one_step() || self.close_all()
     }
 
-    /// Closes the overlay that closes alone, when one is open: the start tab's menu or folder list,
-    /// the Projects tab's rule field, the agent map's menu, a server's menu or form in the Machines
-    /// dialog, the form for a new server, or a tab menu opened from the list of open files. Returns
-    /// whether one was open.
+    /// Closes the overlay that closes alone, when one is open: a machine dropdown, the start tab's
+    /// menu or folder list, the Projects tab's rule field, the agent map's menu, a server's menu or
+    /// form in the Machines dialog, the form for a new server, or a tab menu opened from the list
+    /// of open files. Returns whether one was open.
     pub fn close_one_step(&mut self) -> bool {
+        if self.close_machine_menu() {
+            return true;
+        }
         if let Some(Dialog::NewAgent(form)) = &mut self.dialog
             && form.tab == NewAgentTab::Start
             && (form.menu.is_some() || form.folders.is_some())
@@ -1484,6 +1535,43 @@ mod tests {
 
         assert!(ui.close_overlays());
         assert_eq!(ui.dialog, None);
+    }
+
+    #[test]
+    fn escape_closes_a_machine_dropdown_before_its_dialog() {
+        let dropdowns = [
+            Dialog::NewAgent(NewAgentForm {
+                tab: NewAgentTab::Resume,
+                menu: Some(FormMenu::Machine),
+                ..NewAgentForm::default()
+            }),
+            Dialog::Accounts(AccountsView {
+                machine_menu: true,
+                ..AccountsView::default()
+            }),
+            Dialog::CopyAccounts(CopyAccountsForm {
+                back: AccountsView::default(),
+                to: None,
+                ticked: std::collections::BTreeSet::new(),
+                menu: true,
+            }),
+        ];
+        let open = |dialog: &Option<Dialog>| match dialog {
+            Some(Dialog::NewAgent(form)) => form.menu.is_some(),
+            Some(Dialog::Accounts(view)) => view.machine_menu,
+            Some(Dialog::CopyAccounts(form)) => form.menu,
+            _ => false,
+        };
+
+        for dialog in dropdowns {
+            let mut ui = UiState {
+                dialog: Some(dialog),
+                ..UiState::default()
+            };
+
+            assert!(ui.close_overlays());
+            assert!(ui.dialog.is_some() && !open(&ui.dialog), "{:?}", ui.dialog);
+        }
     }
 
     #[test]

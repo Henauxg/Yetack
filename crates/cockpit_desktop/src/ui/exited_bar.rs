@@ -60,6 +60,7 @@ fn BarContent(agent: AgentId, resuming: bool) -> Element {
         rsx! {
             button {
                 class,
+                title: "Starts its claude again on the same conversation.",
                 onclick: move |_| cockpit.change(|state| resume::send(state, agent)),
                 "{label}"
             }
@@ -84,18 +85,14 @@ fn BarContent(agent: AgentId, resuming: bool) -> Element {
             }
         };
     }
-    let ended = match entry.summary.last_activity_at {
-        Some(moment) => format!(
-            "The claude process ended {}.",
-            format::ago_in_sentence(moment, now())
-        ),
-        None => "The claude process ended.".to_owned(),
+    let text = match entry.summary.last_activity_at {
+        Some(moment) => format!("Ended {}", format::ago_in_sentence(moment, now())),
+        None => "Ended".to_owned(),
     };
-    let text = format!("{ended} Resume starts it again on the same conversation.");
     let sending = resuming || entry.resume == Resume::Sending;
     rsx! {
         span { class: "exited-state", "Exited" }
-        span { class: "exited-text", title: "{text}", "{text}" }
+        span { class: "exited-text", "{text}" }
         if sending {
             button { class: PRIMARY, disabled: true, "Resuming…" }
         } else {

@@ -9,10 +9,9 @@ use std::time::Instant;
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::daemon_probe::{APP_BIN_FOLDER, LinuxCpu, UNIT_FILE};
-use cockpit_app::state::machine_status::StatusAction;
+use cockpit_app::state::machine_status::{StatusAction, StripAction};
 use cockpit_app::state::machines::{
-    self, MachineChange, MachineName, MachineRow, RowNote, RowVersion, ServerRow, UpdateLine,
-    VersionCell,
+    self, MachineChange, MachineRow, RowNote, RowVersion, ServerRow, UpdateLine, VersionCell,
 };
 use cockpit_app::state::server_setup::{
     self, BootStart, InstallReport, InstallStep, ServerSetup, SetupStage, Starter,
@@ -20,10 +19,12 @@ use cockpit_app::state::server_setup::{
 use cockpit_app::state::update_offer::ProgramBuild;
 use cockpit_app::state::update_plan::SendProgress;
 use cockpit_app::state::{
-    AppState, Dialog, MachineEdit, MachineMenu, MachinesView, claude_command, daemon_update,
-    machine_sources,
+    Dialog, MachineEdit, MachineMenu, MachinesView, claude_command, daemon_update, machine_sources,
+    source_stop,
 };
 use cockpit_protocol::PROGRAM;
+use dioxus::html::ScrollBehavior;
+use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 
 use crate::bridge;
@@ -95,37 +96,22 @@ pub fn run_action(cockpit: Cockpit, machine: MachineId, action: StatusAction) {
     }
 }
 
-/// A machine a dialog offers to pick.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MachineChoice {
-    pub machine: MachineId,
-    pub name: String,
-    /// A laptop for this computer, a server otherwise, as in the sidebar's machine headers.
-    pub icon: IconKind,
-    pub chosen: bool,
-    pub answers: bool,
-}
-
-/// The machines a dialog offers, this computer first. None while the app reaches this computer
-/// alone.
-pub fn machine_choices(state: &AppState, chosen: MachineId) -> Vec<MachineChoice> {
-    if !state.machines.several() {
-        return Vec::new();
-    }
-    state
-        .machines
-        .all()
-        .map(|(machine, known)| {
-            let MachineName { name, local } = MachineName::new(known);
-            MachineChoice {
-                machine,
-                name,
-                icon: machine_icon(local),
-                chosen: machine == chosen,
-                answers: known.is_connected(),
+/// What a link of a line in the sidebar's strip does, on the machines the line speaks for.
+pub fn run_strip_action(cockpit: Cockpit, machines: &[MachineId], action: StripAction) {
+    match action {
+        StripAction::Machine(action) => {
+            if let Some(&machine) = machines.first() {
+                run_action(cockpit, machine, action);
             }
-        })
-        .collect()
+        }
+        StripAction::UpdateAll => cockpit.update_all(machines),
+        StripAction::RetryAll => {
+            for &machine in machines {
+                cockpit.retry_machine(machine);
+            }
+        }
+        StripAction::Details => cockpit.update(machines::open_machines),
+    }
 }
 
 #[component]
@@ -151,6 +137,13 @@ pub fn MachinesDialog(view: MachinesView) -> Element {
             class: "dialog accounts machines",
             role: "dialog",
             aria_label: "Machines",
+            // A press here is no press beside the dialog: a drag that selects an error to copy may
+            // end past its edge, which would close it. The mouse's side buttons go on to the page.
+            onmousedown: move |event| {
+                if event.trigger_button() == Some(MouseButton::Primary) {
+                    event.stop_propagation();
+                }
+            },
             onclick: move |event| {
                 event.stop_propagation();
                 if menu_open {
@@ -185,6 +178,7 @@ pub fn MachinesDialog(view: MachinesView) -> Element {
                                 MachineRowView {
                                     key: "{row.machine.get()}",
                                     menu_open: view.menu.is_some_and(|menu| menu.machine == row.machine),
+                                    focused: view.focus == Some(row.machine),
                                     row: row.clone(),
                                 }
                                 if let Some(report) = row.boot_offer.clone() {
@@ -219,7 +213,7 @@ pub fn MachinesDialog(view: MachinesView) -> Element {
 }
 
 #[component]
-pub fn MachineRowView(row: MachineRow, menu_open: bool) -> Element {
+pub fn MachineRowView(row: MachineRow, menu_open: bool, focused: bool) -> Element {
     let cockpit: Cockpit = use_context();
     let mut more = use_signal(|| None::<Rc<MountedData>>);
     let MachineRow {
@@ -231,14 +225,20 @@ pub fn MachineRowView(row: MachineRow, menu_open: bool) -> Element {
         tone,
         chip,
         error,
+        detail,
         version,
         action,
         server,
         // The dialog shows it under the row.
         boot_offer: _,
         source: _,
+        offers_stop,
     } = row;
     let agents_text = format::count(agents, "agent", "agents");
+    let words = error
+        .clone()
+        .map(UnderRow::Error)
+        .or(detail.map(UnderRow::Detail));
     let toggle_menu = move |event: MouseEvent| {
         // The dialog closes an open menu on the clicks it gets.
         event.stop_propagation();
@@ -263,7 +263,17 @@ pub fn MachineRowView(row: MachineRow, menu_open: bool) -> Element {
         });
     };
     rsx! {
-        div { class: "machine-grid-row",
+        div {
+            class: "machine-grid-row",
+            // The dialog opened on this machine, from the error under its line.
+            onmounted: move |event| async move {
+                if focused {
+                    // The dialog may have closed before the scroll: nothing to do then.
+                    let _ = event.data().scroll_to(ScrollBehavior::Smooth).await;
+                    // Once: the row mounts again as its form closes, which leaves the list be.
+                    cockpit.update(machines::focus_shown);
+                }
+            },
             span { class: "machine-cell-icon", Icon { kind: machine_icon(name.local), size: 18 } }
             div { class: "machine-cell-main",
                 span { class: "machine-cell-name", "{name.name}" }
@@ -277,6 +287,7 @@ pub fn MachineRowView(row: MachineRow, menu_open: bool) -> Element {
                     span { class: "chip-dot", aria_hidden: true }
                     "{chip}"
                 }
+                StopLink { machine, name: name.name.clone(), offered: offers_stop }
             }
             span { class: "machine-cell-version mono",
                 if let Some(version) = version {
@@ -306,6 +317,57 @@ pub fn MachineRowView(row: MachineRow, menu_open: bool) -> Element {
             } else {
                 span {}
             }
+            RowWords { words }
+        }
+    }
+}
+
+/// What a machine's row in the dialog has under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UnderRow {
+    /// What failed, in the red box.
+    Error(String),
+    /// Words that are no failure, dim.
+    Detail(String),
+}
+
+/// The whole error under the row, across its width: wrapped, and selectable to copy. Words that
+/// are no failure show there dim. They fold open and shut as they come and go.
+#[component]
+fn RowWords(words: Option<UnderRow>) -> Element {
+    let Some(shown) = use_presence(words) else {
+        return rsx! {};
+    };
+    let (words, class) = match shown.value {
+        UnderRow::Error(error) => (error, "machine-cell-error"),
+        UnderRow::Detail(detail) => (detail, "machine-cell-error quiet"),
+    };
+    rsx! {
+        div { class: if shown.leaving { "machine-error-fold leaving" } else { "machine-error-fold" },
+            div { class: "machine-error-clip",
+                p { class, "{words}" }
+            }
+        }
+    }
+}
+
+/// The Stop of a running source machine, beside its chip. It fades out once the stop command
+/// runs or the machine stops.
+#[component]
+fn StopLink(machine: MachineId, name: String, offered: bool) -> Element {
+    let cockpit: Cockpit = use_context();
+    let Some(shown) = use_presence(offered.then_some(())) else {
+        return rsx! {};
+    };
+    rsx! {
+        button {
+            key: "{shown.opening}",
+            class: if shown.leaving { "link-button machine-stop leaving" } else { "link-button machine-stop" },
+            inert: shown.leaving.then_some(true),
+            title: "Runs the source's stop command, which ends the machine's agents",
+            aria_label: "Stop {name}",
+            onclick: move |_| cockpit.stop_source_machine(machine, source_stop::stop),
+            "Stop"
         }
     }
 }
@@ -1134,8 +1196,8 @@ fn MachineEditView(name: String, agents: usize, edit: MachineEdit) -> Element {
 #[cfg(test)]
 mod tests {
     use cockpit_app::daemon_label::DaemonLabel;
-    use cockpit_app::state::MachineState;
     use cockpit_app::state::machines::THIS_COMPUTER;
+    use cockpit_app::state::{MachineState, machine_picker};
 
     use super::*;
     use crate::local;
@@ -1148,9 +1210,9 @@ mod tests {
                 MachineId::new(1),
                 MachineState::new(DaemonLabel::ssh("devbox".to_owned())),
             );
-            machine_choices(&state, MachineId::THIS)
+            machine_picker::all_options(&state)
                 .into_iter()
-                .map(|choice| (choice.name, choice.icon))
+                .map(|option| (option.name.name, machine_icon(option.name.local)))
                 .collect()
         };
 

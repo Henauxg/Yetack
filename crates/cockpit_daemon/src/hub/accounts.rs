@@ -53,6 +53,7 @@ impl Hub {
         let accounts = self.accounts();
         let inputs = self.inputs.clone();
         let launcher = self.claude_launcher();
+        let source = self.config.claude_config_source;
         tokio::spawn(async move {
             let checked = tokio::task::spawn_blocking(move || {
                 let program = program::resolve(&launcher).name;
@@ -65,7 +66,12 @@ impl Hub {
                             written,
                         });
                     }
-                    states.push(account_state(account, SignInShell::CURRENT, &program));
+                    states.push(account_state(
+                        account,
+                        SignInShell::CURRENT,
+                        &program,
+                        source,
+                    ));
                 }
                 (states, logins)
             })
@@ -310,7 +316,12 @@ impl Hub {
             );
         };
         let program = program::resolve(&self.claude_launcher()).name;
-        let command = sign_in_command(&account, SignInShell::CURRENT, &program);
+        let command = sign_in_command(
+            &account,
+            SignInShell::CURRENT,
+            &program,
+            self.config.claude_config_source,
+        );
         let name = &account.name;
         if account.credentials == CredentialSource::Environment
             && environment_credentials() == EnvironmentCredentials::Set
@@ -332,11 +343,12 @@ impl Hub {
             Err(error) => return agents::respond(reply, Err(error)),
         };
         let launcher = self.claude_launcher();
+        let source = self.config.claude_config_source;
         let waited_on = self.accounts_waited_on().contains(&account.id);
         tokio::spawn(async move {
             let state = tokio::task::spawn_blocking(move || {
                 let program = program::resolve(&launcher).name;
-                let mut state = account_state(account, SignInShell::CURRENT, &program);
+                let mut state = account_state(account, SignInShell::CURRENT, &program, source);
                 state.sign_in = usable(state.sign_in, waited_on);
                 state
             })

@@ -82,12 +82,14 @@ fn SignInBody(agent: AgentId, server: String, shown: Shown, machine: String) -> 
     };
     match shown {
         Shown::Offer => rsx! {
-            p { class: "mcp-sign-in-text", "{server} needs you to sign in." }
-            div { class: "card-actions",
-                button { class: "button primary small", onclick: start, "Sign in" }
-            }
-            p { class: "mcp-sign-in-note",
-                "The page opens in your browser. The sign-in is saved for this agent's account on {machine}. New agents of the account use it, and running ones once they reconnect."
+            div { class: "mcp-sign-in-offer",
+                p { class: "mcp-sign-in-text", "{server} needs you to sign in." }
+                button {
+                    class: "button primary small",
+                    title: "Opens the sign-in page in your browser. The sign-in is saved for this agent's account on {machine}. New agents of the account use it, and running ones once they reconnect.",
+                    onclick: start,
+                    "Sign in"
+                }
             }
         },
         Shown::Step(SignIn::Starting) => rsx! {
