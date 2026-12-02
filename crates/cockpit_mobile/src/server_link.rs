@@ -227,7 +227,8 @@ mod tests {
         Disconnected,
         Stopped(NeedsUser),
         Resumed,
-        Confirmed,
+        /// The key the listener was given.
+        Confirmed(PublicKey),
         NotConfirmed(String),
         Load,
     }
@@ -275,8 +276,8 @@ mod tests {
             self.note(Heard::Resumed);
         }
 
-        fn confirmed(&self, _key: &PublicKey) {
-            self.note(Heard::Confirmed);
+        fn confirmed(&self, key: &PublicKey) {
+            self.note(Heard::Confirmed(key.clone()));
         }
 
         fn not_confirmed(&self, error: String) {

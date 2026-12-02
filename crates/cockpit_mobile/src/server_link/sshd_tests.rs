@@ -201,8 +201,8 @@ async fn a_confirmed_key_connects_and_a_changed_one_stops_for_good() {
         let other = std::fs::read_to_string(host.temp.path().join("second.pub")).unwrap();
         let other = other.parse().unwrap();
         commands.send(Command::Confirm(other)).unwrap();
-        commands.send(Command::Confirm(key)).unwrap();
-        assert_eq!(next_strict(&mut heard).await, Heard::Confirmed);
+        commands.send(Command::Confirm(key.clone())).unwrap();
+        assert_eq!(next_strict(&mut heard).await, Heard::Confirmed(key));
         assert_eq!(next_strict(&mut heard).await, Heard::Resumed);
         let deadline = Instant::now() + WAIT;
         while host.logins() < 2 {
@@ -248,8 +248,8 @@ async fn a_refused_key_stops_after_one_login() {
         let NeedsUser::UnknownHostKey(key) = next_stop(&mut heard).await else {
             panic!("a first connection asks");
         };
-        commands.send(Command::Confirm(key)).unwrap();
-        assert_eq!(next_note(&mut heard).await, Heard::Confirmed);
+        commands.send(Command::Confirm(key.clone())).unwrap();
+        assert_eq!(next_note(&mut heard).await, Heard::Confirmed(key));
         assert_eq!(next_note(&mut heard).await, Heard::Resumed);
 
         let refused = next_stop(&mut heard).await;
@@ -313,8 +313,8 @@ async fn a_key_that_is_not_recorded_can_be_confirmed_again() {
             Heard::NotConfirmed(_)
         ));
         std::fs::create_dir(&folder).unwrap();
-        commands.send(Command::Confirm(key)).unwrap();
-        assert_eq!(next_strict(&mut heard).await, Heard::Confirmed);
+        commands.send(Command::Confirm(key.clone())).unwrap();
+        assert_eq!(next_strict(&mut heard).await, Heard::Confirmed(key));
         assert_eq!(next_strict(&mut heard).await, Heard::Resumed);
         assert!(folder.join("known_hosts").exists());
     })
