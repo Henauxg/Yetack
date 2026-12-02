@@ -5,7 +5,7 @@ use std::time::{Instant, SystemTime};
 
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::machine_load::LoadView;
-use cockpit_app::state::{self, AppState, ConnectionState, Drafts};
+use cockpit_app::state::{self, AppState, ConnectionState, Drafts, MachineState};
 use cockpit_client::ssh_key::{HashAlg, PublicKey};
 use cockpit_client::{Backoff, RequestError, SessionUpdate, Transport};
 use cockpit_protocol::{ResponseBody, Timestamp};
@@ -18,7 +18,7 @@ use crate::phone_state::{KeyState, PhoneState, Screen};
 use crate::platform::Platform;
 use crate::server::{ConfirmedKey, Server};
 use crate::server_feed;
-use crate::server_link::{Command, Link, Listener};
+use crate::server_link::{Command, Listener, ServerLink};
 use crate::startup::{Run, Startup};
 use crate::storage::Storage;
 
@@ -242,7 +242,7 @@ impl Links {
         else {
             return;
         };
-        let link = Link {
+        let link = ServerLink {
             transport: Transport::InProcessSsh(target),
             known_hosts,
             backoff: Backoff::default(),
@@ -305,7 +305,7 @@ impl Listener for ServerListener {
                     .peek()
                     .machines
                     .get(self.machine)
-                    .is_some_and(state::MachineState::is_connected);
+                    .is_some_and(MachineState::is_connected);
                 if was_connected {
                     phone
                         .write()

@@ -87,19 +87,24 @@ pub fn Button(
     #[props(default)]
     busy: bool,
     #[props(default)] grow: bool,
-    /// The system's back gesture presses it.
+    /// It submits its form, which handles it: Enter in a field presses it too. Any other button of
+    /// a form only does its own `onclick`.
     #[props(default)]
-    back: bool,
-    onclick: EventHandler<()>,
+    submits: bool,
+    #[props(default)] onclick: Option<EventHandler<()>>,
     children: Element,
 ) -> Element {
     let class = kind.class();
     rsx! {
         button {
             class: if grow { "{class} grow" } else { "{class}" },
-            "data-back": back.then_some(true),
+            r#type: if submits { "submit" } else { "button" },
             disabled: busy,
-            onclick: move |_| onclick.call(()),
+            onclick: move |_| {
+                if let Some(onclick) = onclick {
+                    onclick.call(());
+                }
+            },
             if busy {
                 span { class: "spinner", aria_hidden: true }
             }

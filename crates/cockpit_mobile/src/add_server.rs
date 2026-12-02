@@ -86,7 +86,14 @@ impl AddServerForm {
             text.is_empty() || text.contains(refused)
         };
         // A bracket or another at sign is a typing mistake, which no host or user holds.
-        if breaks(user) || breaks(host) || host.contains(['[', ']', '/']) || user.contains('@') {
+        // A colon is IPv6's alone: "lark:2222" names a port in the wrong field.
+        let ipv6 = host.contains(':');
+        if breaks(user)
+            || breaks(host)
+            || host.contains(['[', ']', '/'])
+            || user.contains('@')
+            || (ipv6 && host.parse::<std::net::Ipv6Addr>().is_err())
+        {
             return Err(FormError::Address);
         }
         let port = match self.port.trim().parse() {
@@ -181,6 +188,8 @@ mod tests {
             "ops@[lark",
             "ops@lark/home",
             "ops@la\u{7}rk",
+            "ops@lark:2222",
+            "ops@[lark]:2222",
         ] {
             assert_eq!(check(&form(address)), Err(FormError::Address), "{address}");
         }

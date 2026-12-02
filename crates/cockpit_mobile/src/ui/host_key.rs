@@ -1,5 +1,7 @@
 //! A server's host key: the first connection's question, and the stop at a changed key.
 
+use std::time::{Duration, Instant};
+
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_client::ssh_key::{Algorithm, EcdsaCurve, HashAlg, PublicKey};
@@ -43,6 +45,21 @@ impl KeyKind {
     }
 }
 
+/// "today 13:38", "yesterday 17:05", "8 Nov 09:12", from what the chat writes under a message.
+fn confirmed_when(time: &str) -> String {
+    if time.starts_with(|first: char| first.is_ascii_digit()) && !time.contains(' ') {
+        format!("today {time}")
+    } else if let Some(rest) = time.strip_prefix("Yesterday") {
+        format!("yesterday{rest}")
+    } else {
+        time.to_owned()
+    }
+}
+
+/// The question may open by itself under the finger that added the server: a tap this soon after
+/// confirms nothing.
+const READING_TIME: Duration = Duration::from_millis(700);
+
 fn fingerprint(key: &PublicKey) -> String {
     key.fingerprint(HashAlg::Sha256).to_string()
 }
@@ -60,6 +77,7 @@ pub fn FirstHostKey(machine: MachineId, host_key: PublicKey) -> Element {
         )
     };
     let shown = fingerprint(&host_key);
+    let opened = use_hook(Instant::now);
     rsx! {
         AppBar {
             title: title.name,
@@ -94,7 +112,11 @@ pub fn FirstHostKey(machine: MachineId, host_key: PublicKey) -> Element {
                 Button {
                     kind: ButtonKind::Primary,
                     busy: confirming,
-                    onclick: move |()| phone.confirm(machine, host_key.clone()),
+                    onclick: move |()| {
+                        if opened.elapsed() >= READING_TIME {
+                            phone.confirm(machine, host_key.clone());
+                        }
+                    },
                     "They match: connect"
                 }
                 Button { kind: ButtonKind::Quiet, onclick: move |()| phone.back(), "Do not connect" }
@@ -128,7 +150,7 @@ pub fn HostKeyChanged(machine: MachineId, host_key: PublicKey) -> Element {
                     div { class: "fl",
                         span { class: "l",
                             match format::message_time(confirmed.at, today()) {
-                                Some(time) => rsx! { "You confirmed, {time}" },
+                                Some(time) => rsx! { "You confirmed it: {confirmed_when(&time)}" },
                                 None => rsx! { "You confirmed" },
                             }
                         }
@@ -156,6 +178,13 @@ mod tests {
     const ED25519: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID0o7o/Tsk9iPIMFMw13k/npUcF3TBbplGrfVSYSgQyW";
     const P256: &str = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBDJnZmVyl0Nif3ibjs7CAzxpC3VsaH/Ts+8KvBhmSQ8FHsQ3LXIs4HgQZQduxsKm+eywU+kGZSk6popONX61fiw=";
+
+    #[test]
+    fn a_confirmation_says_when() {
+        assert_eq!(confirmed_when("13:38"), "today 13:38");
+        assert_eq!(confirmed_when("Yesterday 17:05"), "yesterday 17:05");
+        assert_eq!(confirmed_when("8 Nov 09:12"), "8 Nov 09:12");
+    }
 
     #[test]
     fn a_host_keys_kind_names_the_file_to_check() {

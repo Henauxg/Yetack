@@ -1,7 +1,5 @@
 //! What the window and the Android app share at their launch.
 
-pub const APP_NAME: &str = "Yetack";
-
 const STYLESHEET: &str = include_str!("style.css");
 
 /// The theme's background, so that nothing flashes white before the page draws.

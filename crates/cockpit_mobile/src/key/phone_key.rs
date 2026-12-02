@@ -22,6 +22,7 @@ pub trait KeyStore: Send + 'static {
 )]
 pub enum KeyPlace {
     /// A file of the app's own folder.
+    #[cfg_attr(target_os = "android", allow(dead_code, reason = "the window's key"))]
     File,
     /// A chip of its own in the phone.
     StrongBox,

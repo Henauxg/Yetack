@@ -37,9 +37,10 @@ pub fn SshKey() -> Element {
     }
 }
 
-/// The command that lets the phone in to the server it runs on.
+/// The command that lets the phone in to the server it runs on. The newline before the line keeps
+/// it apart from a last line that has none, and sshd skips the blank line it may leave.
 pub fn authorize_command(line: &str) -> String {
-    format!("echo '{line}' >> ~/.ssh/authorized_keys")
+    format!("mkdir -p -m 700 ~/.ssh && printf '\\n%s\\n' '{line}' >> ~/.ssh/authorized_keys")
 }
 
 #[component]
@@ -95,7 +96,7 @@ mod tests {
     fn the_command_adds_the_line_whole() {
         assert_eq!(
             authorize_command("ssh-ed25519 AAAA yetack-phone"),
-            "echo 'ssh-ed25519 AAAA yetack-phone' >> ~/.ssh/authorized_keys"
+            r"mkdir -p -m 700 ~/.ssh && printf '\n%s\n' 'ssh-ed25519 AAAA yetack-phone' >> ~/.ssh/authorized_keys"
         );
     }
 }

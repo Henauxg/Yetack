@@ -15,7 +15,7 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 
 use super::tests::{Heard, Recorder, beside, in_time};
-use super::{Backoff, Command, Link};
+use super::{Backoff, Command, ServerLink};
 use crate::key::{FileKeyStore, KeyStore, PhoneKey};
 use crate::needs_user::NeedsUser;
 use crate::server::Server;
@@ -81,7 +81,11 @@ impl Host {
         self.sshd.wait().unwrap();
     }
 
-    fn link(&self) -> Link {
+    fn link(&self) -> ServerLink {
+        self.link_with(self.temp.path().join("known_hosts"))
+    }
+
+    fn link_with(&self, known_hosts: std::path::PathBuf) -> ServerLink {
         let user = Process::new("id").arg("-un").output().unwrap().stdout;
         let server = Server {
             name: "host".to_owned(),
@@ -91,9 +95,8 @@ impl Host {
             remote_command: self.temp.path().join("yetack").display().to_string(),
             confirmed: None,
         };
-        let known_hosts = self.temp.path().join("known_hosts");
         let target = server.target(&known_hosts, self.key.client_key().clone());
-        Link {
+        ServerLink {
             transport: Transport::InProcessSsh(target),
             known_hosts,
             backoff: FAST,
@@ -305,6 +308,36 @@ async fn a_host_that_is_away_is_tried_again() {
             );
             assert_eq!(in_time(heard.recv()).await, Some(Heard::Disconnected));
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs sshd and ssh-keygen"]
+async fn a_key_that_is_not_recorded_can_be_confirmed_again() {
+    let host = Host::start();
+    let folder = host.temp.path().join("missing");
+    let (commands, received) = mpsc::unbounded_channel();
+    let (recorder, mut heard) = Recorder::new();
+    let link = host.link_with(folder.join("known_hosts"));
+
+    beside(link, received, recorder, async {
+        let NeedsUser::UnknownHostKey(key) = next_stop(&mut heard).await else {
+            panic!("a first connection asks");
+        };
+        commands.send(Command::Confirm(key.clone())).unwrap();
+        assert!(matches!(
+            next_note(&mut heard).await,
+            Heard::NotConfirmed(_)
+        ));
+        tokio::time::sleep(SEVERAL_RETRIES).await;
+        assert_eq!(host.connections(), 1, "it still waits");
+
+        std::fs::create_dir(&folder).unwrap();
+        commands.send(Command::Confirm(key)).unwrap();
+        assert_eq!(next_note(&mut heard).await, Heard::Confirmed);
+        assert_eq!(next_note(&mut heard).await, Heard::Resumed);
+        assert!(folder.join("known_hosts").exists());
     })
     .await;
 }

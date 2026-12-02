@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use cockpit_app::state::error_chain;
+use cockpit_app::state;
 use cockpit_app::state::machine_load::LOAD_POLL;
 use cockpit_client::ssh_key::PublicKey;
 use cockpit_client::{
@@ -43,7 +43,7 @@ pub trait Listener {
 }
 
 /// Where a server is.
-pub struct Link {
+pub struct ServerLink {
     pub transport: Transport,
     /// The file that keeps the confirmed host keys.
     pub known_hosts: PathBuf,
@@ -57,7 +57,7 @@ enum Ended {
     Closed,
 }
 
-impl Link {
+impl ServerLink {
     /// Stays connected until `commands` ends.
     pub async fn run(
         self,
@@ -184,7 +184,7 @@ impl Link {
         let known_hosts = self.known_hosts.clone();
         let recording = tokio::task::spawn_blocking(move || host_key.record(&known_hosts));
         match recording.await {
-            Ok(recorded) => recorded.map_err(|error: InProcessSshError| error_chain(&error)),
+            Ok(recorded) => recorded.map_err(|error: InProcessSshError| state::error_chain(&error)),
             Err(error) => Err(error.to_string()),
         }
     }
@@ -364,9 +364,9 @@ mod tests {
         }
     }
 
-    fn in_app() -> (Link, UnboundedReceiver<DuplexStream>) {
+    fn in_app() -> (ServerLink, UnboundedReceiver<DuplexStream>) {
         let (link, streams) = InAppLink::new();
-        let link = Link {
+        let link = ServerLink {
             transport: Transport::InApp(link),
             known_hosts: PathBuf::from("/nowhere/known_hosts"),
             backoff: FAST,
@@ -376,7 +376,7 @@ mod tests {
 
     /// Runs `test` beside `link`.
     pub(super) async fn beside<F: Future>(
-        link: Link,
+        link: ServerLink,
         commands: UnboundedReceiver<Command>,
         recorder: Recorder,
         test: F,

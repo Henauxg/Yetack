@@ -75,12 +75,7 @@ pub fn AddServer() -> Element {
                 }
                 div { class: "form-buttons",
                     Button { kind: ButtonKind::Plain, onclick: move |()| phone.back(), "Cancel" }
-                    Button {
-                        kind: ButtonKind::Primary,
-                        grow: true,
-                        onclick: move |()| phone.add_server(),
-                        "Add the server"
-                    }
+                    Button { kind: ButtonKind::Primary, grow: true, submits: true, "Add the server" }
                 }
             }
         }

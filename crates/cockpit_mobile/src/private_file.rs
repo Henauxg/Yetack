@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 const TEMPORARY_SUFFIX: &str = ".tmp";
 
-/// Makes `folder`, and the ones above it, with mode 700 where modes exist.
+/// Makes `folder`, and the ones above it, with mode 700 where modes exist. A folder that exists
+/// keeps its mode: `--data` may name one of the user's.
 pub fn create_folder(folder: &Path) -> io::Result<()> {
     let mut builder = DirBuilder::new();
     builder.recursive(true);

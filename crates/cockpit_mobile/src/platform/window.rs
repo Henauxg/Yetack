@@ -7,10 +7,13 @@ use std::path::{Path, PathBuf};
 use dioxus::desktop::{LogicalSize, WindowBuilder};
 use dioxus::{LaunchBuilder, document};
 
-use crate::app::{APP_NAME, BACKGROUND, page_head};
+use crate::app::{BACKGROUND, page_head};
 use crate::key::FileKeyStore;
 use crate::startup::Startup;
 use crate::ui;
+
+/// The window's title.
+const APP_NAME: &str = "Yetack";
 
 /// A common phone's page, in CSS pixels.
 const PHONE_SIZE: LogicalSize<f64> = LogicalSize::new(412.0, 915.0);
