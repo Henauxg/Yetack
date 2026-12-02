@@ -711,6 +711,7 @@ impl Hub {
             state_dir: folder.to_owned(),
             claude_program: folder.join("no-claude"),
             claude_config_dir: folder.join("claude"),
+            claude_config_source: crate::daemon_config::ClaudeConfigSource::Home,
         };
         let (inputs, received) = mpsc::channel(16);
         (Self::new(state, config, None, restored, inputs), received)

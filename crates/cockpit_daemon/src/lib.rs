@@ -42,7 +42,8 @@ pub use agent_tools::{
     AGENT_ENV, LIST_TERMINALS_TOOL, MCP_SERVER_NAME, MCP_SUBCOMMAND, McpCommand, READ_TERMINAL_TOOL,
 };
 pub use daemon_config::{
-    CLAUDE_CONFIG_DIR_ENV, CLAUDE_PROGRAM_ENV, DaemonConfig, HOME_ENV, STATE_DIR_FLAG,
+    CLAUDE_CONFIG_DIR_ENV, CLAUDE_PROGRAM_ENV, ClaudeConfigSource, DaemonConfig, HOME_ENV,
+    STATE_DIR_FLAG,
 };
 pub use in_app_daemon::InAppDaemon;
 #[cfg(unix)]

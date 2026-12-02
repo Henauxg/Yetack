@@ -3,7 +3,7 @@ use std::path::Path;
 use cockpit_protocol::{Account, AccountState, SignIn, Timestamp};
 
 use crate::accounts::route;
-use crate::daemon_config::{CLAUDE_CONFIG_DIR_ENV, DEFAULT_CLAUDE_PROGRAM};
+use crate::daemon_config::{CLAUDE_CONFIG_DIR_ENV, ClaudeConfigSource, DEFAULT_CLAUDE_PROGRAM};
 use crate::process::program::TerminalName;
 
 /// Where Claude Code keeps a login in its folder, outside the macOS Keychain.
@@ -157,14 +157,15 @@ impl LoginStore {
 
 /// The command that signs in to the account with `program`, the `claude` the daemon runs. The
 /// default account's `claude` gets the daemon's own `CLAUDE_CONFIG_DIR`, so its command sets the
-/// variable only when the daemon's environment does.
+/// variable only when the daemon's environment does (`source`).
 pub(crate) fn sign_in_command(
     account: &Account,
     shell: SignInShell,
     program: &TerminalName,
+    source: ClaudeConfigSource,
 ) -> String {
-    let variable = if account.id.is_default() {
-        std::env::var_os(CLAUDE_CONFIG_DIR_ENV).map(|_| account.folder.as_path())
+    let variable = if account.id.is_default() && source == ClaudeConfigSource::Home {
+        None
     } else {
         Some(account.folder.as_path())
     };
@@ -197,8 +198,9 @@ pub(crate) fn account_state(
     account: Account,
     shell: SignInShell,
     program: &TerminalName,
+    source: ClaudeConfigSource,
 ) -> AccountState {
-    let sign_in_command = sign_in_command(&account, shell, program);
+    let sign_in_command = sign_in_command(&account, shell, program, source);
     AccountState {
         sign_in: sign_in_of(&account),
         sign_in_command,
@@ -216,6 +218,7 @@ mod tests {
     use super::*;
 
     const PLAIN: TerminalName = TerminalName::Plain;
+    const HOME: ClaudeConfigSource = ClaudeConfigSource::Home;
 
     fn path(text: &str) -> TerminalName {
         TerminalName::Path(PathBuf::from(text))
@@ -323,6 +326,33 @@ mod tests {
         assert_eq!(keychain.failed_on(SignIn::Unknown), SignIn::Unknown);
     }
 
+    /// The default account's `claude` finds `.claude` by itself, so its command names the folder
+    /// only when the daemon's `CLAUDE_CONFIG_DIR` did. Another account's command always does.
+    #[test]
+    fn the_default_accounts_command_names_its_folder_only_after_the_environment() {
+        let account = |id, folder: &str| Account {
+            id,
+            name: "Personal".to_owned(),
+            folder: PathBuf::from(folder),
+            credentials: CredentialSource::SignIn,
+        };
+        let default = account(AccountId::DEFAULT, "/home/sam/.claude");
+        let work = account(AccountId::new(1), "/home/sam/.claude-work");
+        let command = |account: &Account, source| {
+            sign_in_command(account, SignInShell::Posix, &PLAIN, source)
+        };
+
+        assert_eq!(command(&default, HOME), "claude auth login");
+        assert_eq!(
+            command(&default, ClaudeConfigSource::Environment),
+            "CLAUDE_CONFIG_DIR='/home/sam/.claude' claude auth login"
+        );
+        assert_eq!(
+            command(&work, HOME),
+            "CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude auth login"
+        );
+    }
+
     #[test]
     fn an_account_is_signed_in_once_its_folder_holds_the_credentials_file() {
         let temp = tempfile::tempdir().unwrap();
@@ -333,10 +363,10 @@ mod tests {
             credentials: CredentialSource::SignIn,
         };
 
-        let before = account_state(account.clone(), SignInShell::Posix, &PLAIN);
+        let before = account_state(account.clone(), SignInShell::Posix, &PLAIN, HOME);
         std::fs::create_dir(&account.folder).unwrap();
         std::fs::write(account.folder.join(CREDENTIALS_FILE), "{}").unwrap();
-        let after = account_state(account.clone(), SignInShell::Posix, &PLAIN);
+        let after = account_state(account.clone(), SignInShell::Posix, &PLAIN, HOME);
 
         assert_eq!(before.sign_in, LoginStore::CURRENT.sign_in(false));
         assert!(login_written(&account).is_some());

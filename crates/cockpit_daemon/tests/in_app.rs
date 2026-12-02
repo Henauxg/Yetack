@@ -17,7 +17,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use cockpit_client::{Connection, InAppLink, Transport};
-use cockpit_daemon::{DaemonConfig, InAppDaemon, ServeError, StoreError};
+use cockpit_daemon::{ClaudeConfigSource, DaemonConfig, InAppDaemon, ServeError, StoreError};
 use cockpit_protocol::{
     AccountId, AgentStatus, AgentSummary, Catchup, Event, Prompt, Request, ResponseBody,
     StartParams,
@@ -77,6 +77,7 @@ impl Setup {
             state_dir: self.state(),
             claude_program: self.claude(),
             claude_config_dir: self.temp.path().join("claude"),
+            claude_config_source: ClaudeConfigSource::Home,
         }
     }
 

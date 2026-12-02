@@ -576,7 +576,7 @@ mod tests {
 
     use super::*;
     use crate::daemon::Daemon;
-    use crate::daemon_config::DaemonConfig;
+    use crate::daemon_config::{ClaudeConfigSource, DaemonConfig};
 
     const WAIT: Duration = Duration::from_secs(10);
 
@@ -586,6 +586,7 @@ mod tests {
             state_dir: temp.join("state"),
             claude_program: temp.join("no-claude"),
             claude_config_dir: temp.join("claude"),
+            claude_config_source: ClaudeConfigSource::Home,
         })
         .unwrap()
         .start()
@@ -754,6 +755,7 @@ mod tests {
             state_dir: other.path().join("state"),
             claude_program: other.path().join("no-claude"),
             claude_config_dir: other.path().join("claude"),
+            claude_config_source: ClaudeConfigSource::Home,
         })
         .unwrap();
         let command = McpCommand {

@@ -1644,7 +1644,8 @@ async fn a_restarted_daemon_resumes_its_agents_and_replays_or_snapshots() {
         "a restart is no activity of the agent"
     );
     assert_eq!(summary.turn_started_at, None);
-    let launches = setup.claude_args();
+    // The daemon resumes the agent apart from the welcome, so its `claude` may start after it.
+    let launches = setup.wait_for_launches(2);
     assert_eq!(launches.len(), 2);
     assert!(
         launches[1].contains(&format!("--resume={}", session.as_str())),
