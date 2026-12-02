@@ -9339,6 +9339,45 @@ html.splitting * {
   position: relative;
   flex: none;
   align-self: center;
+  margin-left: 0;
+  transition: margin-left var(--motion-in) var(--ease-out);
+}
+
+/* Folds the button away while its dock has one file, with the row's gap before it. */
+.file-list-anchor.folded {
+  margin-left: -4px;
+  transition: margin-left var(--motion-out) var(--ease-in);
+}
+
+.file-list-fold {
+  display: grid;
+  grid-template-columns: 1fr;
+  transition: grid-template-columns var(--motion-in) var(--ease-out);
+}
+
+.file-list-anchor.folded .file-list-fold {
+  grid-template-columns: 0fr;
+  transition: grid-template-columns var(--motion-out) var(--ease-in);
+}
+
+/* Its padding leaves room for the focus ring, which the hidden overflow would cut. */
+.file-list-clip {
+  min-width: 0;
+  margin: -4px;
+  padding: 4px;
+  overflow: hidden;
+  opacity: 1;
+  transition-property: margin, padding, opacity;
+  transition-duration: var(--motion-in);
+  transition-timing-function: var(--ease-out);
+}
+
+.file-list-anchor.folded .file-list-clip {
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  transition-duration: var(--motion-out);
+  transition-timing-function: var(--ease-in);
 }
 
 .file-list-button {
@@ -14267,7 +14306,7 @@ html.splitting .sidebar {
 
 /* A switch to another agent draws its layout at once. `!important` beats the rules above, some of
    which are more specific. */
-.app.switching :is(.chat-scroll, .composer-wrap, .block-card, .jump-latest, .send-button, .send-button > *, .terminal-shared, .mcp-tab-panel) {
+.app.switching :is(.chat-scroll, .composer-wrap, .block-card, .jump-latest, .send-button, .send-button > *, .terminal-shared, .mcp-tab-panel, .file-list-anchor, .file-list-fold, .file-list-clip) {
   transition-duration: 0s !important;
 }
 
