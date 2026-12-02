@@ -1226,8 +1226,11 @@ impl Servers {
                     let mut state = state.write();
                     daemon_update::carry(&mut state, machine, carried);
                     daemon_update::probed(&mut state, machine, &target, read);
-                    // A wait for idle agents may have waited for this probe.
-                    if let Some(run) = daemon_update::start_when_idle(&mut state, machine) {
+                    // A wait for idle agents, or an update by itself, may have waited for this
+                    // probe.
+                    let run = daemon_update::start_when_idle(&mut state, machine)
+                        .or_else(|| daemon_update::update_by_itself(&mut state, machine));
+                    if let Some(run) = run {
                         let _ = updates.send(ToDaemon::Update(UpdateCommand::Start(machine, run)));
                     }
                 });
@@ -1584,6 +1587,18 @@ async fn run_remote(
                 known.connection = ConnectionState::Disconnected { error, retry_at };
             }
             daemon_update::attempt_failed(&mut state, machine, gap);
+            // A source machine that updates by itself does so while its daemon refuses the app.
+            if let Some(run) = daemon_update::update_by_itself(&mut state, machine) {
+                let _ = task
+                    .updates
+                    .send(ToDaemon::Update(UpdateCommand::Start(machine, run)));
+            } else if let Some(target) =
+                daemon_update::probe_for_update_by_itself(&mut state, machine)
+            {
+                let _ = task
+                    .updates
+                    .send(ToDaemon::Update(UpdateCommand::Probe(machine, target)));
+            }
         }
         let waited = refuse_requests(
             state,
@@ -2163,7 +2178,8 @@ async fn serve(
                     let mut drafts = drafts.write();
                     let alerts =
                         state::apply_update(&mut state, &mut drafts, update, Instant::now(), machine);
-                    let idle_update = daemon_update::start_when_idle(&mut state, machine);
+                    let idle_update = daemon_update::start_when_idle(&mut state, machine)
+                        .or_else(|| daemon_update::update_by_itself(&mut state, machine));
                     let wait_probe = daemon_update::probe_for_wait(&mut state, machine);
                     (alerts, state::needed_requests(&mut state), (idle_update, wait_probe))
                 };
@@ -2319,6 +2335,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::time::UNIX_EPOCH;
 
+    use cockpit_app::config::{InstallChoice, UpdateChoice};
     use cockpit_app::state::actions::Direction;
     use cockpit_app::state::{Dialog, state_with, summary};
     use cockpit_protocol::{AgentStatus, Method};
@@ -2583,7 +2600,8 @@ mod tests {
             host: Some("{name}.lab.example".to_owned()),
             start: None,
             remote_command: Some("/opt/yetack/bin/yetack".to_owned()),
-            install: cockpit_app::config::InstallChoice::Ask,
+            install: InstallChoice::Ask,
+            update: UpdateChoice::Ask,
             claude_command: None,
             default_folder: None,
             ssh_environment: BTreeMap::new(),

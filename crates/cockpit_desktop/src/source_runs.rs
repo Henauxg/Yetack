@@ -259,7 +259,7 @@ pub async fn start(command: &str) -> Result<(), String> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use cockpit_app::config::InstallChoice;
+    use cockpit_app::config::{InstallChoice, UpdateChoice};
 
     use super::*;
 
@@ -271,6 +271,7 @@ mod tests {
             start: None,
             remote_command: None,
             install: InstallChoice::Ask,
+            update: UpdateChoice::Ask,
             claude_command: None,
             default_folder: None,
             ssh_environment: BTreeMap::new(),

@@ -4,7 +4,7 @@
 use std::rc::Rc;
 use std::time::Instant;
 
-use cockpit_app::config::InstallChoice;
+use cockpit_app::config::{InstallChoice, UpdateChoice};
 use cockpit_app::format;
 use cockpit_app::state::machine_sources::{
     self, EnvironmentRow, FailReason, ListFailure, SourceCard, SourceForm, SourceTest,
@@ -40,6 +40,7 @@ const START_HELP: &str = "Starts a stopped machine, from its Start button. {name
 const FOLDER_HELP: &str = "The folder the new agent dialog starts on for a machine of the source that has had no agent yet, as an absolute path on the machine.";
 const CLAUDE_HELP: &str = "How the daemon runs claude on these machines, in the agent's folder: for example, direnv exec . claude, to load the folder's environment first. The app sets it on each machine when it connects.";
 const ENVIRONMENT_HELP: &str = "Variables the app adds to the ssh it runs for these machines, which a ProxyCommand of your SSH config inherits.";
+const UPDATE_HELP: &str = "What the app does on a machine of the source whose yetack is older than the app: offer an Update button, or update it by itself once its agents are idle.";
 const INSTALL_HELP: &str = "What the app does on a machine of the source that has no yetack: offer an Install button, or install it at once.";
 const NAME_HELP: &str =
     "What the app calls the source, and the tag its machines carry in the sidebar.";
@@ -234,6 +235,12 @@ pub fn SourceFormView(form: SourceForm) -> Element {
             cockpit.update(|state| machine_sources::edit_form(state, |form| *field(form) = typed));
         }
     };
+    let set_update = move |update: UpdateChoice| {
+        move |_| {
+            cockpit
+                .update(move |state| machine_sources::edit_form(state, |form| form.update = update))
+        }
+    };
     let set_install = move |install: InstallChoice| {
         move |_| {
             cockpit.update(move |state| {
@@ -273,7 +280,7 @@ pub fn SourceFormView(form: SourceForm) -> Element {
             class: "machine-add source-form",
             role: "group",
             aria_label: if new { "Add a machine source" } else { "Edit the machine source" },
-            div { class: "form-row",
+            div { class: "form-row three-up",
                 div { class: "field-group",
                     div { class: "field-head", label { class: "field-label", r#for: FORM_NAME_ID, "Name" } FieldHelp { field: "the name", text: NAME_HELP } }
                     input {
@@ -304,6 +311,23 @@ pub fn SourceFormView(form: SourceForm) -> Element {
                             class: if form.install == InstallChoice::Auto { "segment chosen" } else { "segment" },
                             aria_pressed: form.install == InstallChoice::Auto,
                             onclick: set_install(InstallChoice::Auto),
+                            "Automatically"
+                        }
+                    }
+                }
+                div { class: "field-group",
+                    div { class: "field-head", span { class: "field-label", "Update yetack" } FieldHelp { field: "the update", text: UPDATE_HELP } }
+                    div { class: "segmented", role: "group", aria_label: "Update yetack",
+                        button {
+                            class: if form.update == UpdateChoice::Ask { "segment chosen" } else { "segment" },
+                            aria_pressed: form.update == UpdateChoice::Ask,
+                            onclick: set_update(UpdateChoice::Ask),
+                            "Ask"
+                        }
+                        button {
+                            class: if form.update == UpdateChoice::Auto { "segment chosen" } else { "segment" },
+                            aria_pressed: form.update == UpdateChoice::Auto,
+                            onclick: set_update(UpdateChoice::Auto),
                             "Automatically"
                         }
                     }

@@ -1323,6 +1323,10 @@ button:disabled {
   grid-template-columns: 1fr 1fr;
 }
 
+.form-row.three-up {
+  grid-template-columns: 1fr auto auto;
+}
+
 .env-rows {
   display: flex;
   flex-direction: column;

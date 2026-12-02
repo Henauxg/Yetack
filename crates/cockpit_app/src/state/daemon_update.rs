@@ -9,6 +9,7 @@ use cockpit_protocol::{AgentId, PROGRAM, ProcessId, SERVE_SUBCOMMAND};
 
 use super::app_state::{AppState, MachineState};
 use super::daemon_probe::{DaemonProbe, ProbeTarget, ServerInstall};
+use super::machine_sources;
 use super::ui_state::Dialog;
 use super::update_offer::{self, GapKind, ProgramBuild, VersionGap};
 use super::update_plan::{
@@ -445,8 +446,7 @@ pub fn start_when_idle(state: &mut AppState, machine: MachineId) -> Option<Updat
         return None;
     }
     // A daemon the app may not replace ends the wait: the card says how to update it.
-    let blocked = owned_by_another(known) || matches!(known.daemon_probe, DaemonProbe::Failed(_));
-    if blocked {
+    if may_not_replace(known) {
         state.machines.get_mut(machine)?.update = None;
         return None;
     }
@@ -454,6 +454,76 @@ pub fn start_when_idle(state: &mut AppState, machine: MachineId) -> Option<Updat
     runnable(known)?;
     state.machines.get_mut(machine)?.update = None;
     begin(state, machine, BusyAgents::Refuse)
+}
+
+/// The update of a source machine whose source updates its daemons by itself, when its daemon is
+/// older than the app and no update waits or runs. The app replaces each daemon build at most once
+/// ([`MachineState::replaced_by_itself`]). After a failure, the update waits for the user.
+///
+/// - While the app reaches the daemon, the update waits for idle agents, as "Update when idle"
+///   does, and the session starts it.
+/// - While the daemon refuses the app for its protocol, the app sees no agent. The update starts
+///   once the probe allows it, and a server's script refuses to stop a busy agent.
+#[must_use]
+pub fn update_by_itself(state: &mut AppState, machine: MachineId) -> Option<UpdateRun> {
+    if !machine_sources::updates_by_itself(state, machine) {
+        return None;
+    }
+    let known = state.machines.get_mut(machine)?;
+    let gap = known.version_gap.as_ref().map(|gap| gap.kind);
+    let older = matches!(gap, Some(GapKind::OlderProtocol | GapKind::OtherBuild));
+    if replaced_before(known)
+        || known.update.is_some()
+        || known.checking_jobs
+        || known.update_plan.is_none()
+        || may_not_replace(known)
+        || !older
+    {
+        return None;
+    }
+    if known.is_connected() {
+        note_replaced(known);
+        known.update = Some(DaemonUpdate::Waiting);
+        return start_when_idle(state, machine);
+    }
+    if gap != Some(GapKind::OlderProtocol) {
+        return None;
+    }
+    runnable(known)?;
+    note_replaced(known);
+    begin(state, machine, BusyAgents::Refuse)
+}
+
+/// The app already started an update by itself of the daemon build the machine runs.
+fn replaced_before(known: &MachineState) -> bool {
+    known
+        .version_gap
+        .as_ref()
+        .is_some_and(|gap| known.replaced_by_itself.contains(&gap.daemon))
+}
+
+fn note_replaced(known: &mut MachineState) {
+    if let Some(gap) = &known.version_gap {
+        known.replaced_by_itself.push(gap.daemon.clone());
+    }
+}
+
+/// The probe a source machine that updates by itself needs before its update can start, when
+/// its daemon refuses the app: the session's own probe needs an answering daemon.
+#[must_use]
+pub fn probe_for_update_by_itself(state: &mut AppState, machine: MachineId) -> Option<ProbeTarget> {
+    if !machine_sources::updates_by_itself(state, machine) {
+        return None;
+    }
+    let known = state.machines.get(machine)?;
+    let refused = !known.is_connected()
+        && !replaced_before(known)
+        && known.update.is_none()
+        && known.version_gap.as_ref().map(|gap| gap.kind) == Some(GapKind::OlderProtocol);
+    if !refused || !probe_due(state, machine) {
+        return None;
+    }
+    probe_to_run(state, machine)
 }
 
 /// "Update now", on the confirmation, a waiting update, or a server's refusal for busy agents: the
@@ -511,6 +581,11 @@ pub fn update_ready(known: &MachineState) -> bool {
 /// update by hand.
 pub fn owned_by_another(known: &MachineState) -> bool {
     matches!(&known.daemon_probe, DaemonProbe::Read(install) if install.replaceable().is_none())
+}
+
+/// Whether the probe found a daemon the app must not replace, or could not look at it.
+fn may_not_replace(known: &MachineState) -> bool {
+    owned_by_another(known) || matches!(known.daemon_probe, DaemonProbe::Failed(_))
 }
 
 /// Whether `machine` is a server whose daemon the app has not looked at yet.
@@ -1237,6 +1312,7 @@ pub fn failure_text(failed: &FailedUpdate, name: &str) -> FailureText {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::PathBuf;
     use std::time::Instant;
 
@@ -1244,9 +1320,11 @@ mod tests {
     use cockpit_protocol::{AgentId, AgentStatus, BuildCommit, PROTOCOL_VERSION, ReleaseVersion};
 
     use super::*;
+    use crate::config::{InstallChoice, MachineSourceConfig, UpdateChoice};
     use crate::daemon_label::{DaemonLabel, DaemonPlace};
     use crate::state::daemon_probe::LinuxCpu;
     use crate::state::fixtures::{MACHINE, state_with, summary, the_machine, the_machine_mut};
+    use crate::state::machine_sources::{SourceMachine, SourceState};
     use crate::state::update_plan::{CarriedDaemons, DaemonSource, ServicePlan};
     use crate::state::{AgentEntry, ConnectionState, Drafts, MachineState, machines};
 
@@ -3271,5 +3349,145 @@ mod tests {
 
             assert!(text.hint.is_some(), "{failure:?}");
         }
+    }
+
+    /// The machine comes from the source `Cloud`, which updates its daemons as `update` says.
+    fn from_source(state: &mut AppState, update: UpdateChoice) {
+        state.machines.sources = vec![SourceState::new(MachineSourceConfig {
+            name: "Cloud".to_owned(),
+            list: "cloud ls".to_owned(),
+            host: None,
+            start: None,
+            remote_command: None,
+            install: InstallChoice::Ask,
+            update,
+            claude_command: None,
+            default_folder: None,
+            ssh_environment: BTreeMap::new(),
+        })];
+        known_mut(state).source = Some(SourceMachine {
+            source: "Cloud".to_owned(),
+            listed: "build-box".to_owned(),
+            state: None,
+            startable: false,
+            setup: None,
+        });
+    }
+
+    #[test]
+    fn a_source_that_updates_by_itself_waits_for_idle_agents_then_updates() {
+        let mut state = with_server_of_another_build(&[AgentStatus::Working]);
+        from_source(&mut state, UpdateChoice::Auto);
+
+        assert_eq!(update_by_itself(&mut state, build_box()), None);
+        assert_eq!(update(&state), Some(&DaemonUpdate::Waiting));
+        assert_eq!(state.ui.dialog, None);
+
+        set_status(
+            &mut state,
+            build_box().app_agent(AgentId::new(1)),
+            AgentStatus::Idle,
+        );
+        assert_eq!(start_when_idle(&mut state, build_box()), Some(run(plan())));
+    }
+
+    #[test]
+    fn a_source_that_asks_leaves_the_update_to_the_user() {
+        let mut state = with_server_of_another_build(&[]);
+        from_source(&mut state, UpdateChoice::Ask);
+
+        assert_eq!(update_by_itself(&mut state, build_box()), None);
+        assert_eq!(update(&state), None);
+    }
+
+    #[test]
+    fn a_server_the_config_names_is_not_updated_by_itself() {
+        let mut state = with_server_of_another_build(&[]);
+
+        assert_eq!(update_by_itself(&mut state, build_box()), None);
+    }
+
+    #[test]
+    fn a_refused_daemon_whose_update_by_itself_failed_waits_for_the_user() {
+        let mut state = with_older_server();
+        from_source(&mut state, UpdateChoice::Auto);
+        assert_eq!(update_by_itself(&mut state, build_box()), Some(run(plan())));
+        finished(&mut state, build_box(), Some(1));
+        back(&mut state, build_box());
+
+        attempt_failed(&mut state, build_box(), Some(older()));
+        known_mut(&mut state).daemon_probe = DaemonProbe::Unknown;
+
+        assert_eq!(probe_for_update_by_itself(&mut state, build_box()), None);
+        known_mut(&mut state).daemon_probe = owned_probe();
+        assert_eq!(update_by_itself(&mut state, build_box()), None);
+        assert_eq!(update(&state), None);
+    }
+
+    #[test]
+    fn a_source_does_not_wait_to_update_a_daemon_the_app_may_not_replace() {
+        for probe in [
+            DaemonProbe::Failed("ssh: timed out".to_owned()),
+            DaemonProbe::Read(
+                "system=Linux x86_64\npath=/nix/store/0c4d9kx2-yetack/bin/yetack\nowner=nix\n"
+                    .parse()
+                    .unwrap(),
+            ),
+        ] {
+            let mut state = with_server_of_another_build(&[AgentStatus::Working]);
+            from_source(&mut state, UpdateChoice::Auto);
+            known_mut(&mut state).daemon_probe = probe;
+
+            assert_eq!(update_by_itself(&mut state, build_box()), None);
+            assert_eq!(update(&state), None);
+        }
+    }
+
+    #[test]
+    fn the_app_replaces_a_daemon_build_by_itself_at_most_once() {
+        let mut state = with_server_of_another_build(&[]);
+        from_source(&mut state, UpdateChoice::Auto);
+        assert_eq!(update_by_itself(&mut state, build_box()), Some(run(plan())));
+
+        known_mut(&mut state).update = None;
+        drop_connection(&mut state, build_box());
+        connect(&mut state, build_box(), &other_build());
+        assert_eq!(update_by_itself(&mut state, build_box()), None, "a failure");
+
+        let app = app_build(&state);
+        connect(&mut state, build_box(), &app);
+        connect(&mut state, build_box(), &other_build());
+        assert_eq!(
+            update_by_itself(&mut state, build_box()),
+            None,
+            "another app put its build back"
+        );
+
+        let third = ProgramBuild {
+            commit: Some(BuildCommit::new("0123456789abcdef".to_owned())),
+            ..other_build()
+        };
+        connect(&mut state, build_box(), &third);
+        assert_eq!(
+            update_by_itself(&mut state, build_box()),
+            Some(run(plan())),
+            "a build the app did not replace yet"
+        );
+    }
+
+    #[test]
+    fn a_refused_daemon_updates_by_itself_once_the_probe_owns_it() {
+        let mut state = with_older_server();
+        from_source(&mut state, UpdateChoice::Auto);
+        known_mut(&mut state).daemon_probe = DaemonProbe::Unknown;
+
+        assert_eq!(update_by_itself(&mut state, build_box()), None);
+        let target = probe_for_update_by_itself(&mut state, build_box()).unwrap();
+        assert_eq!(target.host, "build-box");
+        assert!(probe_for_update_by_itself(&mut state, build_box()).is_none());
+
+        known_mut(&mut state).daemon_probe = owned_probe();
+        assert_eq!(update_by_itself(&mut state, build_box()), Some(run(plan())));
+        assert!(matches!(update(&state), Some(DaemonUpdate::Running(_))));
     }
 }

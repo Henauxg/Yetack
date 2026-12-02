@@ -22,7 +22,7 @@ use super::machines::MachineChange;
 use super::requests::Outgoing;
 use super::server_setup::{ServerSetup, SetupStage};
 use super::ui_state::{Dialog, SourceMenu};
-use crate::config::{InstallChoice, MachineSourceConfig};
+use crate::config::{InstallChoice, MachineSourceConfig, UpdateChoice};
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
 
@@ -378,6 +378,11 @@ pub fn connected(state: &mut AppState, machine: MachineId) {
     claude_command::send(state, machine, Some(wanted), 0);
 }
 
+/// Whether the source of `machine` updates its machines' daemons by itself.
+pub fn updates_by_itself(state: &AppState, machine: MachineId) -> bool {
+    source_of(state, machine).is_some_and(|source| source.config.update == UpdateChoice::Auto)
+}
+
 /// The source's Claude command changed: its machines that answer get it now, and the requests
 /// that carry it.
 pub fn claude_command_changed(state: &mut AppState, source: &str) -> Vec<Outgoing> {
@@ -409,6 +414,7 @@ pub struct SourceForm {
     pub host: String,
     pub start: String,
     pub install: InstallChoice,
+    pub update: UpdateChoice,
     pub claude_command: String,
     pub default_folder: String,
     /// The ssh environment, in the form's order.
@@ -458,6 +464,7 @@ impl SourceForm {
             host: config.host.clone().unwrap_or_default(),
             start: config.start.clone().unwrap_or_default(),
             install: config.install,
+            update: config.update,
             claude_command: config.claude_command.clone().unwrap_or_default(),
             default_folder: config.default_folder.clone().unwrap_or_default(),
             environment: config
@@ -529,6 +536,7 @@ impl SourceForm {
             start: optional(&self.start),
             remote_command: kept.and_then(|kept| kept.remote_command.clone()),
             install: self.install,
+            update: self.update,
             claude_command,
             default_folder,
             ssh_environment,
@@ -800,6 +808,7 @@ mod tests {
             start: Some("cloud start {name}".to_owned()),
             remote_command: None,
             install: InstallChoice::Ask,
+            update: UpdateChoice::Ask,
             claude_command: None,
             default_folder: None,
             ssh_environment: BTreeMap::new(),
@@ -1280,5 +1289,19 @@ mod tests {
             Some("/work/app")
         );
         assert_eq!(form("").config(None).unwrap().default_folder, None);
+    }
+
+    #[test]
+    fn the_form_gives_back_the_source_it_opened_with() {
+        let source = MachineSourceConfig {
+            install: InstallChoice::Auto,
+            update: UpdateChoice::Auto,
+            claude_command: Some("direnv exec . claude".to_owned()),
+            default_folder: Some("/work/app".to_owned()),
+            ssh_environment: BTreeMap::from([("CLOUD_NO_WAKE".to_owned(), "1".to_owned())]),
+            ..cloud()
+        };
+
+        assert_eq!(SourceForm::of(&source).config(Some(&source)), Ok(source));
     }
 }

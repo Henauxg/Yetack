@@ -545,6 +545,14 @@ pub struct MachineState {
     /// The app reads the raw logs of this computer's resting agents before it restarts its
     /// service: the update's buttons and the machine's line show it as under way.
     pub checking_jobs: bool,
+    /// The daemon builds the app started an update of by itself, for the machine's source, in
+    /// this run. `None` stands for a daemon that named no build.
+    ///
+    /// The app replaces each build at most once:
+    /// - after a failure, or a wait the user stops, the update waits for the user;
+    /// - two apps built from other commits of one release, which each count the other's daemon
+    ///   as older, replace each other's daemon once, not forever.
+    pub replaced_by_itself: Vec<Option<ProgramBuild>>,
     /// How many times the app connected to the daemon in this run. An update of this computer's
     /// service compares it with its count at the stop, to tell a connection to the daemon that
     /// started since from one to the stopped daemon.
@@ -591,6 +599,7 @@ impl MachineState {
             update: None,
             job_holders: Vec::new(),
             checking_jobs: false,
+            replaced_by_itself: Vec::new(),
             connections: 0,
             server: None,
             source: None,
