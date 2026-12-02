@@ -414,11 +414,11 @@ fn AgentDetail(detail: Option<Detail>) -> Element {
                     }
                     div { class: "load-detail-actions",
                         if ended {
-                            span { class: "muted small", "Its session ended. Resume brings it back." }
+                            span { class: "muted small", title: "Resume brings it back.", "Its session ended" }
                         } else {
-                            span { class: "muted small", "Ends its claude and its commands. Resume brings it back." }
                             button {
                                 class: "button small warning-outline",
+                                title: "Ends its claude and its commands. Resume brings it back.",
                                 onclick: move |_| cockpit.change(|state| stop_session::request_stop(state, agent)),
                                 span { class: "stop-square", aria_hidden: true }
                                 "Stop the session"

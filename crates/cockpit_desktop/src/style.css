@@ -16,6 +16,8 @@
   --line-strong: #353535;
   --line-control: #393939;
   --line-divider: #323232;
+  --tooltip-bg: #262626;
+  --tooltip-line: rgba(255, 255, 255, 0.1);
   --scrollbar-thumb: #3e3e3e;
   --scrollbar-thumb-hover: #4d4d4d;
   --text: #f9f9f9;
@@ -2871,6 +2873,10 @@ html.reordering * {
   white-space: nowrap;
 }
 
+.load-detail-actions .button {
+  margin-left: auto;
+}
+
 /* The card's foot: what the idle sessions use, and the button that stops them. */
 .load-foot {
   display: flex;
@@ -5443,10 +5449,6 @@ html.reordering * {
   color: var(--dim);
 }
 
-.block-note.small {
-  font-size: 11.5px;
-}
-
 .task-list {
   display: flex;
   flex-direction: column;
@@ -6056,14 +6058,99 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   top: calc(100% + 6px);
   right: 0;
   z-index: 8;
-  padding: 4px 8px;
-  border-radius: 6px;
-  border: 1px solid #444444;
-  background: var(--line-divider);
+  width: max-content;
+  max-width: 340px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--tooltip-line);
+  background: var(--tooltip-bg);
+  color: var(--text-soft);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: normal;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+}
+
+/* The app's tooltip for a `title` (`ui/tooltip.rs`): over everything but the performance info,
+   blind to the pointer. The script places it and sets where its arrow points. */
+.app-tooltip {
+  --arrow-x: 50%;
+  position: fixed;
+  z-index: 9000;
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  max-width: 340px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--tooltip-line);
+  background: var(--tooltip-bg);
+  color: var(--text-soft);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-3px);
+  transition:
+    opacity var(--motion-out) var(--ease-in),
+    transform var(--motion-out) var(--ease-in),
+    visibility 0s linear var(--motion-out);
+}
+
+.app-tooltip.above {
+  transform: translateY(3px);
+}
+
+/* The lines. The script caps the tooltip's height to the room the window has, and this box cuts
+   what goes past it: the tooltip itself cannot, since its arrow sticks out of it. */
+.app-tooltip-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.app-tooltip.shown {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition:
+    opacity var(--motion-in) var(--ease-out),
+    transform var(--motion-in) var(--ease-out);
+}
+
+.app-tooltip b {
   color: var(--text);
-  font-size: 12px;
-  white-space: nowrap;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.6);
+  font-weight: 600;
+}
+
+.app-tooltip .key-hint {
+  margin-left: 6px;
+  vertical-align: 1px;
+}
+
+/* The arrow: a square turned on its corner, half under the box's edge, at the anchor's middle. */
+.app-tooltip::before {
+  content: "";
+  position: absolute;
+  top: -6px;
+  left: calc(var(--arrow-x) - 5px);
+  width: 10px;
+  height: 10px;
+  border-left: 1px solid var(--tooltip-line);
+  border-top: 1px solid var(--tooltip-line);
+  background: var(--tooltip-bg);
+  transform: rotate(45deg);
+}
+
+.app-tooltip.above::before {
+  top: auto;
+  bottom: -6px;
+  transform: rotate(225deg);
 }
 
 .tooltip-anchor:hover .tooltip,
@@ -6121,11 +6208,18 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   animation: note-out var(--motion-out) var(--ease-in) forwards;
 }
 
-/* Where the server comes from, under its name. */
-.mcp-source {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--text-soft);
+/* Where the server comes from, in a word after its status. */
+.mcp-scope {
+  flex: none;
+  font-size: 12px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.mcp-chip.mcp-hidden {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--dim);
+  font-weight: 500;
 }
 
 /* The Details tab's facts: a label column wide enough for "Version", and the values. */
@@ -6139,8 +6233,12 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
 
 .mcp-fact {
   display: grid;
-  grid-template-columns: 56px 1fr;
+  grid-template-columns: 56px 1fr auto;
   gap: 12px;
+}
+
+.mcp-remove-link {
+  font-size: 12.5px;
 }
 
 .mcp-fact dt {
@@ -6257,6 +6355,18 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   font-size: 12.5px;
 }
 
+/* The offer to sign in: its sentence and its button on one line. */
+.mcp-sign-in-offer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mcp-sign-in-offer .button {
+  flex: none;
+}
+
 .mcp-sign-in-text {
   margin: 0;
   overflow-wrap: anywhere;
@@ -6299,8 +6409,6 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line-divider);
 }
 
 .tool-filters {
@@ -6335,22 +6443,17 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
 .tool-row {
   flex: none;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 8px;
   padding: 6px 8px;
   border-radius: 7px;
   background: var(--well);
 }
 
-.tool-row-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .tool-row-name {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 65%;
   font-size: 12.5px;
   white-space: nowrap;
   overflow: hidden;
@@ -6381,8 +6484,13 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
 }
 
 .tool-description {
+  flex: 1 1 0;
+  min-width: 0;
   font-size: 12px;
   color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Composer. */
@@ -12585,16 +12693,29 @@ button.map-toggle:hover {
   transform: scale(var(--press-scale));
 }
 
+/* A "?" after a line whose title holds its help: it brightens while the line is hovered. */
+.help-mark {
+  display: inline-flex;
+  margin-left: 6px;
+  vertical-align: -2px;
+  color: var(--dim);
+  cursor: help;
+  transition: color var(--motion-hover) var(--ease);
+}
+
+[title]:hover .help-mark {
+  color: var(--text);
+}
+
 .field-help-text.tooltip {
   top: 22px;
   left: 0;
   right: auto;
   width: max-content;
-  max-width: min(100%, 360px);
+  max-width: min(100%, 340px);
   min-width: min(100%, 240px);
-  padding: 8px 10px;
+  padding: 8px 11px;
   font-weight: 400;
-  line-height: 1.45;
   white-space: normal;
   pointer-events: none;
 }

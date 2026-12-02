@@ -66,6 +66,7 @@ mod terminal_menu;
 mod terminal_pane;
 mod terminal_tab_menu;
 mod tool_rows;
+mod tooltip;
 mod transcript;
 mod voice;
 mod voice_tab;

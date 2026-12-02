@@ -43,8 +43,7 @@ pub fn StopSessionDialog(agent: AgentId) -> Element {
                 span { class: "key-hint", "Enter" }
             }
             p { class: "dialog-text",
-                "\u{201c}{title}\u{201d} {doing} its claude and the commands it started. "
-                "The agent stays in the sidebar, and Resume brings it back."
+                "\u{201c}{title}\u{201d} {doing} its claude and its commands."
             }
             div { class: "dialog-actions",
                 button {
@@ -54,6 +53,7 @@ pub fn StopSessionDialog(agent: AgentId) -> Element {
                 }
                 button {
                     class: "button warning-outline",
+                    title: "The agent stays in the sidebar. Resume brings it back.",
                     onmounted: move |event| async move {
                         // The dialog may have closed already: nothing to focus then.
                         let _ = event.data().set_focus(true).await;
@@ -113,7 +113,7 @@ pub fn StopIdleDialog(view: StopIdleView) -> Element {
                 span { class: "key-hint", "Enter" }
             }
             p { class: "dialog-text",
-                "Each one's claude ends, with the commands it started. The agents stay in the sidebar, and Resume brings any of them back where it was."
+                "Their claude and its commands end."
             }
             div { class: "stop-idle-list scroll",
                 if using.is_empty() && quiet.is_empty() {
@@ -180,6 +180,7 @@ pub fn StopIdleDialog(view: StopIdleView) -> Element {
                 button {
                     class: "button warning-outline",
                     disabled: count == 0,
+                    title: "The agents stay in the sidebar. Resume brings any of them back where it was.",
                     onmounted: move |event| async move {
                         // The dialog may have closed already: nothing to focus then.
                         let _ = event.data().set_focus(true).await;

@@ -25,6 +25,7 @@ use dioxus::prelude::*;
 use crate::connection::{Clock, Cockpit};
 use crate::ui::account_copy::CopyAccountsDialog;
 use crate::ui::code::{CopyButton, CopyLook};
+use crate::ui::field_help::HelpMark;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::MachinePicker;
 use crate::ui::presence::Presence;
@@ -510,11 +511,17 @@ pub fn Swatches(chosen: AccountColor, onpick: EventHandler<AccountColor>) -> Ele
     }
 }
 
-/// Whether the account takes its credentials from the daemon's environment, and what it means.
+/// Whether the account takes its credentials from the daemon's environment, and what it means:
+/// under the box, or in the line's tooltip behind a "?" when `note_in_tooltip`.
 #[component]
-fn EnvironmentChoice(uses: bool, note: String, onchange: EventHandler<bool>) -> Element {
+fn EnvironmentChoice(
+    uses: bool,
+    note: String,
+    onchange: EventHandler<bool>,
+    #[props(default)] note_in_tooltip: bool,
+) -> Element {
     rsx! {
-        label { class: "check-row",
+        label { class: "check-row", title: note_in_tooltip.then(|| note.clone()),
             input {
                 r#type: "checkbox",
                 checked: uses,
@@ -527,8 +534,13 @@ fn EnvironmentChoice(uses: bool, note: String, onchange: EventHandler<bool>) -> 
                     ", "
                     code { "{AUTH_TOKEN_ENV}" }
                     ")"
+                    if note_in_tooltip {
+                        HelpMark {}
+                    }
                 }
-                span { class: "hint", "{note}" }
+                if !note_in_tooltip {
+                    span { class: "hint", "{note}" }
+                }
             }
         }
     }
@@ -549,7 +561,11 @@ pub fn AccountsDialog(view: AccountsView) -> Element {
         };
         (ids, machine_picker::all_options(&state))
     };
-    let single = ids.len() < 2;
+    let intro = if ids.len() < 2 {
+        "Each account has its own sign-in, Claude Code settings and plan limits. An agent keeps the account it started with. Add a second account to pick one for each agent."
+    } else {
+        "Each account has its own sign-in, Claude Code settings and plan limits. An agent keeps the account it started with. Drag an account, or press Alt+Up or Alt+Down on it, to change its place: the plan card and the account menus follow this order."
+    };
     let older_daemon = ids.is_empty();
     let other_machines = !machines.is_empty();
     let menu_open = view.machine_menu;
@@ -574,7 +590,7 @@ pub fn AccountsDialog(view: AccountsView) -> Element {
                 close_menu();
             },
             div { class: "dialog-head",
-                h2 { "Accounts" }
+                h2 { title: "{intro}", "Accounts" HelpMark {} }
                 button { class: "icon-button small", aria_label: "Close", onclick: close,
                     Icon { kind: IconKind::Close, size: 14 }
                 }
@@ -583,14 +599,6 @@ pub fn AccountsDialog(view: AccountsView) -> Element {
                 class: "dialog-body",
                 // An open dropdown would stay behind.
                 onscroll: move |_| close_menu(),
-                span { class: "dialog-note",
-                    "Each account has its own sign-in, Claude Code settings and plan limits. An agent keeps the account it started with."
-                    if single {
-                        " Add a second account to pick one for each agent."
-                    } else {
-                        " Drag an account, or press Alt+Up or Alt+Down on it, to change its place: the plan card and the account menus follow this order."
-                    }
-                }
                 if other_machines {
                     div { class: "field-group",
                         span { class: "field-label", "Machine" }
@@ -767,6 +775,7 @@ fn AccountCard(machine: MachineId, account: AccountId, open: bool) -> Element {
                     }
                     EnvironmentChoice {
                         uses: data.uses_environment,
+                        note_in_tooltip: true,
                         note: if data.uses_environment {
                             "On: its agents bill the API key or token per token. A change applies to the agents it starts from now on.".to_owned()
                         } else {
@@ -787,11 +796,7 @@ fn AccountCard(machine: MachineId, account: AccountId, open: bool) -> Element {
                         button {
                             class: "button danger small",
                             disabled: data.blocked.is_some(),
-                            onclick: move |_| cockpit.change(|state| accounts::remove_account(state, machine, account)),
-                            "Remove"
-                        }
-                        span { class: "hint",
-                            match data.blocked {
+                            title: match data.blocked {
                                 Some(RemoveBlock::Default) => "The default account is your existing login: it stays.".to_owned(),
                                 Some(RemoveBlock::InUse(count)) => format!(
                                     "{} {} {}: close {} first. Removing leaves {} on {}.",
@@ -803,7 +808,9 @@ fn AccountCard(machine: MachineId, account: AccountId, open: bool) -> Element {
                                     data.machine,
                                 ),
                                 None => format!("Removing leaves {} on {}.", data.folder, data.machine),
-                            }
+                            },
+                            onclick: move |_| cockpit.change(|state| accounts::remove_account(state, machine, account)),
+                            "Remove"
                         }
                     }
                 }

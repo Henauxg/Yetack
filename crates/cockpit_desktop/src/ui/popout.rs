@@ -27,6 +27,7 @@ use crate::ui::icons::{Icon, IconKind};
 use crate::ui::tab_drag::use_tab_drag;
 use crate::ui::tab_drag_relay::TabDragRelay;
 use crate::ui::tab_menu::TabMenu;
+use crate::ui::tooltip::use_tooltips;
 use crate::ui::zoom::KeptZooms;
 
 /// The main window, which a pop-out's strip brings to the front.
@@ -160,6 +161,7 @@ fn window_title(cockpit: Cockpit, id: PopoutId) -> String {
 fn PopoutPage(id: PopoutId) -> Element {
     let cockpit: Cockpit = use_context();
     let windows: PopoutWindows = use_context();
+    use_tooltips();
     let leaving = windows.clone();
     // The user closed the window: its tabs go back to the main window.
     use_drop(move || {
