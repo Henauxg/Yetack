@@ -3988,6 +3988,7 @@ html.reordering * {
 .work-rows {
   display: grid;
   grid-template-rows: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   margin-top: -8px;
 }
 

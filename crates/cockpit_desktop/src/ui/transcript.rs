@@ -4462,4 +4462,22 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn an_open_run_keeps_its_rows_to_the_chat_width() {
+        const STYLESHEET: &str = include_str!("../style.css");
+
+        // An `auto` column would widen to a row's longest unwrapped line, a command on its call's
+        // line, and the rows would wrap and cut at that width instead of the chat's.
+        let rule: Vec<&str> = STYLESHEET
+            .split_once("\n.work-rows {")
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .map(|(body, _)| body.lines().map(str::trim).collect())
+            .unwrap_or_default();
+
+        assert!(
+            rule.contains(&"grid-template-columns: minmax(0, 1fr);"),
+            "the open run's rule is {rule:?}"
+        );
+    }
 }
