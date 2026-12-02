@@ -59,6 +59,7 @@ pub mod server_setup;
 pub mod settings;
 mod shortcuts;
 pub mod sidebar_keys;
+pub mod source_stop;
 pub mod stop_session;
 pub mod subagent_menu;
 pub mod tab_menu;
@@ -89,7 +90,7 @@ pub use ui_state::{
     Block, BranchCard, ChatReveal, Dialog, FileSearch, FolderList, FormMenu, ImageView,
     MachineEdit, MachineMenu, MachinesView, McpTab, McpView, MenuSide, NewAgentForm, NewAgentTab,
     NoteKind, OpenFileView, PaletteOrigin, Popover, RefusedChord, RelocateAction, RelocateForm,
-    RelocateMenu, RevealPlace, SettingsTab, SettingsView, SourceMenu, TabMenuOrigin,
+    RelocateMenu, RevealPlace, SettingsTab, SettingsView, SourceMenu, StopQuestion, TabMenuOrigin,
     TerminalFolderForm, TitleEdit, TitlePlace, ToolFilter, Travel, ViewMode, WindowSpot,
     is_markdown,
 };

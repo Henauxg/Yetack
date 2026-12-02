@@ -1,6 +1,6 @@
 //! Runs the commands of the machine sources on this computer: each source's list command every
-//! minute and when asked, and a machine's start command. See `cockpit_app::state::machine_sources`
-//! for what the app does with a list.
+//! minute and when asked, and a machine's start and stop commands. See
+//! `cockpit_app::state::machine_sources` for what the app does with a list.
 
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -21,14 +21,16 @@ pub const LIST_EVERY: Duration = Duration::from_secs(60);
 /// The least time between two runs of a list command that a refresh asked for: a machine whose
 /// session tries again every few seconds asks each time.
 const LIST_GAP: Duration = Duration::from_secs(10);
-/// How long a list or start command may run before the app stops it.
+/// How long a list command may run before the app stops it.
 const COMMAND_LIMIT: Duration = Duration::from_secs(30);
-/// A start command waits for the cloud to boot the machine, which takes longer.
-const START_LIMIT: Duration = Duration::from_secs(300);
+/// A start or stop command waits for the cloud to boot or stop the machine, which takes longer.
+const POWER_LIMIT: Duration = Duration::from_secs(300);
 /// How much of a command's output, and of its error output, the app keeps.
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 /// How the messages name a source's start command.
 const START_COMMAND: &str = "start command";
+/// How the messages name a source's stop command.
+const STOP_COMMAND: &str = "stop command";
 
 /// What a source's runner hands the router: the machines of a list that worked, and the config
 /// that listed them, so that the router drops a list from before an edit of the source.
@@ -237,7 +239,17 @@ fn source_mut<'state>(
 /// Runs `command`, a source's start command for one machine. Returns the error to show, with the
 /// command's output, when it fails.
 pub async fn start(command: &str) -> Result<(), String> {
-    match run_shell(command, START_LIMIT).await {
+    run_on_machine(command, START_COMMAND).await
+}
+
+/// Runs `command`, a source's stop command for one machine, as [`start`] runs a start command.
+pub async fn stop(command: &str) -> Result<(), String> {
+    run_on_machine(command, STOP_COMMAND).await
+}
+
+/// Runs a start or stop command, which `what` names in the error.
+async fn run_on_machine(command: &str, what: &str) -> Result<(), String> {
+    match run_shell(command, POWER_LIMIT).await {
         Ok(ran) if ran.status == Some(0) => Ok(()),
         Ok(ran) => {
             let shown = if ran.stderr.trim().is_empty() {
@@ -247,11 +259,11 @@ pub async fn start(command: &str) -> Result<(), String> {
             };
             Err(format!(
                 "{}\n{}",
-                FailReason::Exited(ran.status).sentence(START_COMMAND),
+                FailReason::Exited(ran.status).sentence(what),
                 machine_sources::output_tail(&shown)
             ))
         }
-        Err(reason) => Err(reason.sentence(START_COMMAND)),
+        Err(reason) => Err(reason.sentence(what)),
     }
 }
 
@@ -269,6 +281,7 @@ mod tests {
             list: list.to_owned(),
             host: None,
             start: None,
+            stop: None,
             remote_command: None,
             install: InstallChoice::Ask,
             update: UpdateChoice::Ask,
@@ -327,5 +340,17 @@ mod tests {
         assert_eq!(failed.output, "not logged in");
         assert!(matches!(not_json.reason, FailReason::NotAList(_)));
         assert_eq!(not_json.output, "hello");
+    }
+
+    #[tokio::test]
+    async fn a_failed_stop_command_says_so_with_its_output() {
+        let stopped = stop("true").await;
+        let failed = stop("echo 'not logged in' >&2; exit 1").await;
+
+        assert_eq!(stopped, Ok(()));
+        assert_eq!(
+            failed,
+            Err("The stop command failed with exit code 1.\nnot logged in".to_owned())
+        );
     }
 }

@@ -844,6 +844,8 @@ mod tests {
             listed: "lab".to_owned(),
             state: None,
             startable: false,
+            stoppable: false,
+            stop: None,
             setup: None,
         });
         state.machines.insert(MachineId::new(1), known);
@@ -855,6 +857,7 @@ mod tests {
                 list: "cloud ls".to_owned(),
                 host: None,
                 start: None,
+                stop: None,
                 remote_command: None,
                 install: if auto {
                     InstallChoice::Auto

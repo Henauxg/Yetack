@@ -140,8 +140,21 @@ pub struct SourceMachine {
     pub state: Option<String>,
     /// The source has a start command, which the machine offers while it does not run.
     pub startable: bool,
+    /// The source has a stop command, which the machine offers while it runs.
+    pub stoppable: bool,
+    /// The stop the user asked for, until the stop command ends.
+    pub stop: Option<MachineStop>,
     /// The search for `yetack` on the machine, and its install, while the app has no path for it.
     pub setup: Option<ServerSetup>,
+}
+
+/// Where a stop the user asked for stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachineStop {
+    /// "Stop when idle": the stop command runs once none of the machine's agents runs something.
+    Waiting,
+    /// The stop command runs.
+    Running,
 }
 
 impl SourceMachine {
@@ -153,6 +166,40 @@ impl SourceMachine {
     /// can take the machine's name quoted.
     pub fn offers_start(&self) -> bool {
         self.startable && Shell::HERE.quoted(&self.listed).is_some()
+    }
+
+    /// Its stop command runs, or its source lists it as stopping: a start now would race the stop.
+    pub fn stopping(&self) -> bool {
+        self.stop == Some(MachineStop::Running)
+            || self.state.as_deref().and_then(|state| state.parse().ok())
+                == Some(ListedState::Stopping)
+    }
+
+    /// Its Stop runs the source's stop command: the machine runs, no stop command runs yet, the
+    /// source has one, and this computer's shell can take the machine's name quoted.
+    pub fn offers_stop(&self) -> bool {
+        self.stoppable
+            && self.running()
+            && self.stop != Some(MachineStop::Running)
+            && Shell::HERE.quoted(&self.listed).is_some()
+    }
+
+    /// The state a new list gives. A machine that no longer runs drops a stop that waits for its
+    /// agents: it would stop the machine as soon as it runs again.
+    pub fn listed_as(&mut self, state: Option<String>) {
+        self.state = state;
+        if !self.running() {
+            self.stop.take_if(|stop| *stop == MachineStop::Waiting);
+        }
+    }
+
+    /// Its source's config changed. A stop that waits ends with the stop command it would run.
+    pub fn follow_config(&mut self, config: &MachineSourceConfig) {
+        self.startable = config.start.is_some();
+        self.stoppable = config.stop.is_some();
+        if !self.stoppable {
+            self.stop.take_if(|stop| *stop == MachineStop::Waiting);
+        }
     }
 }
 
@@ -246,12 +293,16 @@ impl Shell {
 /// The source's start command for `name`, which goes in quoted for this computer's shell. `None`
 /// without a start command, or on Windows for a name cmd cannot take quoted.
 pub fn start_command(source: &MachineSourceConfig, name: &str) -> Option<String> {
-    start_command_for(source, name, Shell::HERE)
+    with_name(source.start.as_deref(), name, Shell::HERE)
 }
 
-fn start_command_for(source: &MachineSourceConfig, name: &str, shell: Shell) -> Option<String> {
-    let start = source.start.as_ref()?;
-    Some(start.replace(NAME_PLACEHOLDER, &shell.quoted(name)?))
+/// The source's stop command for `name`, quoted as in [`start_command`].
+pub fn stop_command(source: &MachineSourceConfig, name: &str) -> Option<String> {
+    with_name(source.stop.as_deref(), name, Shell::HERE)
+}
+
+fn with_name(command: Option<&str>, name: &str, shell: Shell) -> Option<String> {
+    Some(command?.replace(NAME_PLACEHOLDER, &shell.quoted(name)?))
 }
 
 /// What a new list changes in the app's machines.
@@ -413,6 +464,7 @@ pub struct SourceForm {
     pub list: String,
     pub host: String,
     pub start: String,
+    pub stop: String,
     pub install: InstallChoice,
     pub update: UpdateChoice,
     pub claude_command: String,
@@ -463,6 +515,7 @@ impl SourceForm {
             list: config.list.clone(),
             host: config.host.clone().unwrap_or_default(),
             start: config.start.clone().unwrap_or_default(),
+            stop: config.stop.clone().unwrap_or_default(),
             install: config.install,
             update: config.update,
             claude_command: config.claude_command.clone().unwrap_or_default(),
@@ -534,6 +587,7 @@ impl SourceForm {
             list: list.to_owned(),
             host: optional(&self.host),
             start: optional(&self.start),
+            stop: optional(&self.stop),
             remote_command: kept.and_then(|kept| kept.remote_command.clone()),
             install: self.install,
             update: self.update,
@@ -806,6 +860,7 @@ mod tests {
             list: "cloud ls".to_owned(),
             host: Some("cloud.{name}".to_owned()),
             start: Some("cloud start {name}".to_owned()),
+            stop: Some("cloud stop {name}".to_owned()),
             remote_command: None,
             install: InstallChoice::Ask,
             update: UpdateChoice::Ask,
@@ -838,6 +893,8 @@ mod tests {
             listed: name.to_owned(),
             state: Some(ListedState::Running.to_string()),
             startable: true,
+            stoppable: true,
+            stop: None,
             setup: None,
         });
         state.machines.insert(MachineId::new(number), known);
@@ -904,18 +961,33 @@ mod tests {
     }
 
     #[test]
-    fn the_start_command_quotes_the_name_for_the_shell() {
-        let quoted = start_command_for(&cloud(), "a1; rm -rf ~ 'x'", Shell::Sh);
+    fn the_start_and_stop_commands_quote_the_name_for_the_shell() {
+        let name = "a1; rm -rf ~ 'x'";
+
+        let start = with_name(cloud().start.as_deref(), name, Shell::Sh);
+        let stop = with_name(cloud().stop.as_deref(), name, Shell::Sh);
+        let no_stop = stop_command(
+            &MachineSourceConfig {
+                stop: None,
+                ..cloud()
+            },
+            "a1",
+        );
 
         assert_eq!(
-            quoted.as_deref(),
+            start.as_deref(),
             Some(r"cloud start 'a1; rm -rf ~ '\''x'\'''")
         );
+        assert_eq!(
+            stop.as_deref(),
+            Some(r"cloud stop 'a1; rm -rf ~ '\''x'\'''")
+        );
+        assert_eq!(no_stop, None);
     }
 
     #[test]
     fn on_windows_the_start_command_quotes_the_name_for_cmd_or_refuses_it() {
-        let start = |name| start_command_for(&cloud(), name, Shell::Cmd);
+        let start = |name| with_name(cloud().start.as_deref(), name, Shell::Cmd);
 
         assert_eq!(start("a1").as_deref(), Some(r#"cloud start "a1""#));
         assert_eq!(
@@ -1165,6 +1237,51 @@ mod tests {
             Some(Vec::new())
         );
     }
+
+    /// A start while the machine stops would race the stop: Start waits for the list to say
+    /// "stopped".
+    #[test]
+    fn a_stopping_machine_offers_start_only_once_its_source_lists_it_as_stopped() {
+        use crate::state::machine_picker;
+        use crate::state::machine_status::{self, StatusAction};
+
+        let mut state = state_with(Vec::new());
+        with_cloud_machine(&mut state, 1, "kept");
+        let a1 = MachineId::new(1);
+        let shown = |state: &AppState| {
+            let known = state.machines.get(a1).unwrap();
+            let actions = machine_status::status(known)
+                .line
+                .map(|line| line.actions)
+                .unwrap_or_default();
+            let option = machine_picker::options(state, &[a1]).pop().unwrap();
+            (
+                actions.contains(&StatusAction::StartMachine),
+                option.offers_start,
+                option.blocked,
+            )
+        };
+        fn from(state: &mut AppState) -> &mut SourceMachine {
+            state
+                .machines
+                .get_mut(MachineId::new(1))
+                .and_then(|known| known.source.as_mut())
+                .unwrap()
+        }
+
+        from(&mut state).stop = Some(MachineStop::Running);
+        let stop_runs = shown(&state);
+        from(&mut state).stop = None;
+        from(&mut state).listed_as(Some(ListedState::Stopping.to_string()));
+        let listed_stopping = shown(&state);
+        from(&mut state).listed_as(Some(ListedState::Stopped.to_string()));
+        let listed_stopped = shown(&state);
+
+        assert_eq!(stop_runs, (false, false, Some("stopping")));
+        assert_eq!(listed_stopping, (false, false, Some("stopping")));
+        assert_eq!(listed_stopped, (true, true, Some("stopped")));
+    }
+
     #[test]
     fn a_connected_machine_gets_its_sources_claude_command_only_when_its_daemon_runs_another() {
         let wrapped = "direnv exec . claude".to_owned();

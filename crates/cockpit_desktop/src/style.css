@@ -1163,6 +1163,24 @@ button:disabled {
   color: var(--dim);
 }
 
+/* The chip, and a running source machine's Stop beside it. */
+.machine-cell-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.machine-stop {
+  flex: none;
+  font-size: 12px;
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.machine-stop.leaving {
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
+}
+
 .machine-chip {
   display: inline-flex;
   align-items: center;
@@ -11737,6 +11755,13 @@ html.splitting * {
   min-width: 0;
 }
 
+/* A stopped machine's row that the keys light: the whole row, since its greyed button would dim
+   the highlight. */
+.picker-menu .machine-row.highlighted {
+  border-radius: 6px;
+  background: var(--selected);
+}
+
 .machine-start {
   flex: none;
   margin: 0 10px 0 -2px;
@@ -14295,6 +14320,7 @@ label.icon-button,
 .effort:active,
 .segment:active,
 .machine-start:active,
+.machine-stop:active,
 .filter:active,
 .mcp-tab:active,
 .copy-button:not(:disabled):active,

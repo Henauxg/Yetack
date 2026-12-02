@@ -6,7 +6,7 @@
 use super::app_state::{AppState, ConnectionState, MachineState};
 use super::daemon_start::{self, DaemonStart};
 use super::daemon_update::{self, DaemonUpdate, LineProgress, UpdateLink};
-use super::machine_sources::ListedState;
+use super::machine_sources::{ListedState, MachineStop};
 use super::machines::MachineName;
 use super::no_daemon::Absence;
 use super::server_setup::{InstallStep, SetupStage};
@@ -142,8 +142,8 @@ pub fn status(known: &MachineState) -> MachineStatus {
     }
 }
 
-/// What a source machine shows before the app can reach it: the state its list gives when it
-/// does not run, else where the app stands with its `yetack`.
+/// What a source machine shows while its stop command runs, or before the app can reach it: the
+/// state its list gives when it does not run, else where the app stands with its `yetack`.
 fn source_status(known: &MachineState) -> Option<MachineStatus> {
     let from = known.source.as_ref()?;
     let line = |text, error, actions| {
@@ -156,6 +156,13 @@ fn source_status(known: &MachineState) -> Option<MachineStatus> {
             actions,
         })
     };
+    if from.stop == Some(MachineStop::Running) {
+        return Some(MachineStatus {
+            tone: Tone::Busy,
+            chip: "Stopping",
+            line: line("Stopping…", None, Vec::new()),
+        });
+    }
     if !from.running() {
         let listed: Option<ListedState> =
             from.state.as_deref().and_then(|state| state.parse().ok());
@@ -167,7 +174,7 @@ fn source_status(known: &MachineState) -> Option<MachineStatus> {
             Some(ListedState::Deleting) => (Tone::Quiet, "Deleting"),
             Some(ListedState::Running) | None => (Tone::Quiet, "Not running"),
         };
-        let actions = if from.offers_start() && tone != Tone::Busy {
+        let actions = if from.offers_start() && tone != Tone::Busy && !from.stopping() {
             vec![StatusAction::StartMachine]
         } else {
             Vec::new()
@@ -348,7 +355,7 @@ fn update_chip(known: &MachineState) -> Option<&'static str> {
     }
     match (&known.update, &known.version_gap) {
         (Some(DaemonUpdate::Running(_) | DaemonUpdate::Reconnecting(_)), _) => Some("Updating"),
-        (Some(DaemonUpdate::Waiting), _) => Some("Waiting"),
+        (Some(DaemonUpdate::Waiting(_)), _) => Some("Waiting"),
         (Some(DaemonUpdate::Failed(_)), _) => Some("Update failed"),
         (None, Some(gap)) => Some(match gap.kind {
             GapKind::OlderProtocol => "Older version",
@@ -521,7 +528,7 @@ mod tests {
     use crate::state::machine_sources::SourceMachine;
     use crate::state::no_daemon;
     use crate::state::update_offer::{ProgramBuild, VersionGap};
-    use crate::state::update_plan::{CarriedDaemons, ServerPlan, UpdatePlan};
+    use crate::state::update_plan::{BusyAgents, CarriedDaemons, ServerPlan, UpdatePlan};
 
     fn down(error: &str) -> ConnectionState {
         ConnectionState::Disconnected {
@@ -724,7 +731,8 @@ mod tests {
         });
         let other_build = chip(&state);
 
-        state.machines.get_mut(devbox).unwrap().update = Some(DaemonUpdate::Waiting);
+        state.machines.get_mut(devbox).unwrap().update =
+            Some(DaemonUpdate::Waiting(BusyAgents::Refuse));
         let waiting = chip(&state);
 
         let known = state.machines.get_mut(devbox).unwrap();
@@ -776,7 +784,10 @@ mod tests {
         for (kind, update) in [
             (GapKind::OtherBuild, None),
             (GapKind::NewerRelease, None),
-            (GapKind::OtherBuild, Some(DaemonUpdate::Waiting)),
+            (
+                GapKind::OtherBuild,
+                Some(DaemonUpdate::Waiting(BusyAgents::Refuse)),
+            ),
         ] {
             let known = state.machines.get_mut(devbox).unwrap();
             known.version_gap = Some(VersionGap {
@@ -859,6 +870,8 @@ mod tests {
             listed: known.daemon.machine.clone(),
             state: Some(listed.to_owned()),
             startable: true,
+            stoppable: false,
+            stop: None,
             setup: None,
         });
     }

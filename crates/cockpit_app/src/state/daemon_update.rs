@@ -9,7 +9,7 @@ use cockpit_protocol::{AgentId, PROGRAM, ProcessId, SERVE_SUBCOMMAND};
 
 use super::app_state::{AppState, MachineState};
 use super::daemon_probe::{DaemonProbe, ProbeTarget, ServerInstall};
-use super::machine_sources::{self, SourceMachine};
+use super::machine_sources::{self, MachineStop, SourceMachine};
 use super::ui_state::Dialog;
 use super::update_offer::{self, GapKind, ProgramBuild, VersionGap};
 use super::update_plan::{
@@ -235,8 +235,11 @@ impl FailedUpdate {
 /// attempts, which an old daemon keeps refusing while it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DaemonUpdate {
-    /// "Update when they are idle": the update starts once none of the machine's agents is busy.
-    Waiting,
+    /// The update waits, then runs as its `BusyAgents` says:
+    /// - `Refuse`, "Update when they are idle": it starts once none of the machine's agents is
+    ///   busy;
+    /// - `Interrupt`, "Update now" while the probe runs: it starts once the probe allows it.
+    Waiting(BusyAgents),
     Running(UpdateProgress),
     /// The update ended well: the app connects to the new daemon.
     Reconnecting(UpdateProgress),
@@ -244,9 +247,10 @@ pub enum DaemonUpdate {
 }
 
 impl DaemonUpdate {
-    /// Whether the update waits for idle agents, which leaves the machine in use meanwhile.
+    /// Whether the update waits, for idle agents or for the probe, which leaves the machine in use
+    /// meanwhile.
     pub fn is_waiting(&self) -> bool {
-        matches!(self, Self::Waiting)
+        matches!(self, Self::Waiting(_))
     }
 }
 
@@ -263,7 +267,7 @@ pub fn attempt_failed(state: &mut AppState, machine: MachineId, gap: Option<Vers
     known.update = match (known.update.take(), known.version_gap.as_ref()) {
         (Some(DaemonUpdate::Reconnecting(progress)), Some(gap)) => after_restart(progress, gap),
         (Some(DaemonUpdate::Reconnecting(_)), None) => None,
-        (Some(DaemonUpdate::Failed(_) | DaemonUpdate::Waiting), Some(gap))
+        (Some(DaemonUpdate::Failed(_) | DaemonUpdate::Waiting(_)), Some(gap))
             if gap.kind.is_newer() =>
         {
             None
@@ -296,8 +300,8 @@ pub fn connected(state: &mut AppState, machine: MachineId) {
     });
     known.update = match (known.update.take(), known.version_gap.as_ref()) {
         (None, _) | (Some(_), None) => None,
-        (Some(DaemonUpdate::Waiting), Some(gap)) => {
-            (gap.kind == GapKind::OtherBuild).then_some(DaemonUpdate::Waiting)
+        (Some(DaemonUpdate::Waiting(busy)), Some(gap)) => {
+            (gap.kind == GapKind::OtherBuild).then_some(DaemonUpdate::Waiting(busy))
         }
         (Some(DaemonUpdate::Running(progress)), Some(gap)) => match progress.plan {
             UpdatePlan::Service(_) if progress.step >= UpdateStep::Start => {
@@ -425,7 +429,7 @@ pub fn job_check_dropped(state: &mut AppState, machine: MachineId) {
 pub fn wait_for_idle(state: &mut AppState, machine: MachineId) -> Option<UpdateRun> {
     let known = state.machines.get_mut(machine)?;
     plan_to_run(known)?;
-    known.update = Some(DaemonUpdate::Waiting);
+    known.update = Some(DaemonUpdate::Waiting(BusyAgents::Refuse));
     show_progress(state, machine);
     start_when_idle(state, machine)
 }
@@ -465,7 +469,7 @@ pub fn update_all(state: &mut AppState, machines: &[MachineId]) -> Vec<(MachineI
             }
             continue;
         }
-        known.update = Some(DaemonUpdate::Waiting);
+        known.update = Some(DaemonUpdate::Waiting(BusyAgents::Refuse));
         if matches!(known.daemon_probe, DaemonProbe::Failed(_)) {
             known.daemon_probe = DaemonProbe::Unknown;
         }
@@ -506,6 +510,8 @@ fn agents_idle(state: &AppState, machine: MachineId, known: &MachineState) -> bo
 /// Starts a waiting update once none of the machine's agents runs something. The app sees them
 /// only while it is connected: a machine it does not reach keeps waiting, unless its daemon
 /// refuses the app and the update's script checks the agents.
+/// It also waits while its source's stop command runs. After "Update now", it waits for the probe
+/// alone, and the update interrupts the busy agents.
 ///
 /// An agent that may hold a scheduled job does not hold the wait: its job may never end, since
 /// one that runs once ends with no `CronDelete`. The update itself checks the jobs again, as it
@@ -513,8 +519,8 @@ fn agents_idle(state: &AppState, machine: MachineId, known: &MachineState) -> bo
 /// `UpdateFailure::HoldsJobs` on this computer), with "Update now" on its screen.
 pub fn start_when_idle(state: &mut AppState, machine: MachineId) -> Option<UpdateRun> {
     let known = state.machines.get(machine)?;
-    let idle = agents_idle(state, machine, known);
-    if !idle || !known.update.as_ref().is_some_and(DaemonUpdate::is_waiting) {
+    let busy = agents_allow(state, machine, known)?;
+    if stops(known) {
         return None;
     }
     // A daemon the app may not replace ends the wait: the card says how to update it.
@@ -525,7 +531,19 @@ pub fn start_when_idle(state: &mut AppState, machine: MachineId) -> Option<Updat
     // After an edit or a retry, the wait holds until the probe says the update can run.
     runnable(known)?;
     state.machines.get_mut(machine)?.update = None;
-    begin(state, machine, BusyAgents::Refuse)
+    begin(state, machine, busy)
+}
+
+/// How a waiting update of `known` runs, once its agents let it: at once after "Update now",
+/// else once none of them holds the wait ([`agents_idle`]). `None` while it does not wait.
+fn agents_allow(state: &AppState, machine: MachineId, known: &MachineState) -> Option<BusyAgents> {
+    match known.update {
+        Some(DaemonUpdate::Waiting(BusyAgents::Interrupt)) => Some(BusyAgents::Interrupt),
+        Some(DaemonUpdate::Waiting(BusyAgents::Refuse)) if agents_idle(state, machine, known) => {
+            Some(BusyAgents::Refuse)
+        }
+        _ => None,
+    }
 }
 
 /// The update of a source machine whose source updates its daemons by itself, when its daemon is
@@ -548,6 +566,7 @@ pub fn update_by_itself(state: &mut AppState, machine: MachineId) -> Option<Upda
         || known.update.is_some()
         || known.checking_jobs
         || known.update_plan.is_none()
+        || stops(known)
         || may_not_replace(known)
         || !older
     {
@@ -555,7 +574,7 @@ pub fn update_by_itself(state: &mut AppState, machine: MachineId) -> Option<Upda
     }
     if known.is_connected() {
         note_replaced(known);
-        known.update = Some(DaemonUpdate::Waiting);
+        known.update = Some(DaemonUpdate::Waiting(BusyAgents::Refuse));
         return start_when_idle(state, machine);
     }
     if gap != Some(GapKind::OlderProtocol) {
@@ -564,6 +583,14 @@ pub fn update_by_itself(state: &mut AppState, machine: MachineId) -> Option<Upda
     runnable(known)?;
     note_replaced(known);
     begin(state, machine, BusyAgents::Refuse)
+}
+
+/// Whether the stop command of `known`'s source runs: an update would end with the machine.
+fn stops(known: &MachineState) -> bool {
+    known
+        .source
+        .as_ref()
+        .is_some_and(|from| from.stop == Some(MachineStop::Running))
 }
 
 /// The app already started an update by itself of the daemon build the machine runs.
@@ -600,8 +627,16 @@ pub fn probe_for_update_by_itself(state: &mut AppState, machine: MachineId) -> O
 
 /// "Update now", on the confirmation, a waiting update, or a server's refusal for busy agents: the
 /// restart ends their turns, which the new daemon resumes.
+///
+/// A waiting update whose probe has not answered yet keeps waiting, for the probe alone
+/// ([`start_when_idle`]): without the probe, the app does not know what to run.
 pub fn start_now(state: &mut AppState, machine: MachineId) -> Option<UpdateRun> {
     let known = state.machines.get_mut(machine)?;
+    let waits = known.update.as_ref().is_some_and(DaemonUpdate::is_waiting);
+    if waits && probe_pending(known) {
+        known.update = Some(DaemonUpdate::Waiting(BusyAgents::Interrupt));
+        return None;
+    }
     known.update.take_if(|update| update.is_waiting());
     begin(state, machine, BusyAgents::Interrupt)
 }
@@ -619,9 +654,9 @@ pub fn cancel_wait(state: &mut AppState, machine: MachineId) {
 fn plan_to_run(known: &MachineState) -> Option<UpdatePlan> {
     let gap = known.version_gap.as_ref().map(|gap| gap.kind);
     let wanted = match &known.update {
-        Some(DaemonUpdate::Waiting | DaemonUpdate::Running(_) | DaemonUpdate::Reconnecting(_)) => {
-            false
-        }
+        Some(
+            DaemonUpdate::Waiting(_) | DaemonUpdate::Running(_) | DaemonUpdate::Reconnecting(_),
+        ) => false,
         Some(DaemonUpdate::Failed(_)) => !gap.is_some_and(GapKind::is_newer),
         None => matches!(gap, Some(GapKind::OlderProtocol | GapKind::OtherBuild)),
     };
@@ -660,6 +695,15 @@ fn may_not_replace(known: &MachineState) -> bool {
     owned_by_another(known) || matches!(known.daemon_probe, DaemonProbe::Failed(_))
 }
 
+/// Whether `known` is a server whose probe has not answered yet.
+fn probe_pending(known: &MachineState) -> bool {
+    matches!(known.update_plan, Some(UpdatePlan::Server(_)))
+        && matches!(
+            known.daemon_probe,
+            DaemonProbe::Unknown | DaemonProbe::Probing(_)
+        )
+}
+
 /// Whether `machine` is a server whose daemon the app has not looked at yet.
 pub fn probe_due(state: &AppState, machine: MachineId) -> bool {
     state.machines.get(machine).is_some_and(|known| {
@@ -688,15 +732,11 @@ pub fn probe_to_run(state: &mut AppState, machine: MachineId) -> Option<ProbeTar
     Some(target)
 }
 
-/// The probe a wait for idle agents needs before its update can start, once its agents are idle:
-/// an edit or a retry made the app forget the last one.
+/// The probe a wait for idle agents needs before its update can start, once its agents are idle or
+/// after "Update now": an edit or a retry made the app forget the last one.
 pub fn probe_for_wait(state: &mut AppState, machine: MachineId) -> Option<ProbeTarget> {
     let known = state.machines.get(machine)?;
-    let waits = known.update.as_ref().is_some_and(DaemonUpdate::is_waiting)
-        && agents_idle(state, machine, known);
-    if !waits {
-        return None;
-    }
+    agents_allow(state, machine, known)?;
     probe_to_run(state, machine)
 }
 
@@ -755,6 +795,17 @@ fn begin(state: &mut AppState, machine: MachineId, busy: BusyAgents) -> Option<U
     )));
     hide_progress(state, machine);
     Some(UpdateRun { plan, busy })
+}
+
+/// The update that [`begin`] started has no connection task to run it: its source stopped or
+/// dropped the machine before the run. The update waits again, as "Update when idle" does, so it
+/// starts once the machine is back, and never shows as running while nothing runs it.
+pub fn not_run(state: &mut AppState, machine: MachineId) {
+    if let Some(known) = state.machines.get_mut(machine)
+        && matches!(known.update, Some(DaemonUpdate::Running(_)))
+    {
+        known.update = Some(DaemonUpdate::Waiting(BusyAgents::Refuse));
+    }
 }
 
 /// The confirmation gives way to the machine's update screens, which show the wait.
@@ -998,7 +1049,9 @@ pub fn cancel_failed(state: &mut AppState, machine: MachineId, error: String) {
 pub fn follow_config(known: &mut MachineState, config: &MachineConfig) {
     let failed_plan = match &mut known.update {
         Some(DaemonUpdate::Failed(failed)) => Some(&mut failed.plan),
-        Some(DaemonUpdate::Waiting | DaemonUpdate::Running(_) | DaemonUpdate::Reconnecting(_))
+        Some(
+            DaemonUpdate::Waiting(_) | DaemonUpdate::Running(_) | DaemonUpdate::Reconnecting(_),
+        )
         | None => None,
     };
     known.daemon_probe = DaemonProbe::Unknown;
@@ -1025,7 +1078,9 @@ pub fn back(state: &mut AppState, machine: MachineId) {
 fn running_mut(state: &mut AppState, machine: MachineId) -> Option<&mut UpdateProgress> {
     match &mut state.machines.get_mut(machine)?.update {
         Some(DaemonUpdate::Running(progress)) => Some(progress),
-        Some(DaemonUpdate::Waiting | DaemonUpdate::Reconnecting(_) | DaemonUpdate::Failed(_))
+        Some(
+            DaemonUpdate::Waiting(_) | DaemonUpdate::Reconnecting(_) | DaemonUpdate::Failed(_),
+        )
         | None => None,
     }
 }
@@ -1134,8 +1189,19 @@ pub fn update_line(known: &MachineState) -> Option<UpdateLine> {
                 ..line("Updating…", UpdateLink::Show, false)
             })
         }
-        (Some(DaemonUpdate::Waiting), _) if !connected && !script_checks_agents(known) => None,
-        (Some(DaemonUpdate::Waiting), _) => Some(line(
+        (Some(DaemonUpdate::Waiting(_)), _) if !connected && !script_checks_agents(known) => None,
+        // The app sees no agent there, or "Update now" was pressed: the update waits for the probe.
+        (Some(DaemonUpdate::Waiting(busy)), _) if !connected || *busy == BusyAgents::Interrupt => {
+            Some(UpdateLine {
+                under_way: true,
+                ..line(
+                    "Checking the server before its update.",
+                    UpdateLink::Show,
+                    false,
+                )
+            })
+        }
+        (Some(DaemonUpdate::Waiting(_)), _) => Some(line(
             "Updates once its agents are idle.",
             UpdateLink::Show,
             false,
@@ -1165,6 +1231,48 @@ pub fn update_line(known: &MachineState) -> Option<UpdateLine> {
             }
         },
         (None, None) => None,
+    }
+}
+
+/// What the card of a waiting update says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingText {
+    pub title: String,
+    pub lead: &'static str,
+    /// The wait is for the busy agents, which the card lists.
+    pub for_agents: bool,
+    /// It offers "Update now": the update does not interrupt the busy agents yet.
+    pub offers_now: bool,
+}
+
+/// The card of `known`'s waiting update, for the machine the card calls `name`. A server whose
+/// daemon refuses the app shows no agent: its update waits for the probe, and its script checks
+/// the agents. After "Update now", the update waits for the probe alone.
+pub fn waiting_text(known: &MachineState, name: &str) -> WaitingText {
+    if matches!(
+        known.update,
+        Some(DaemonUpdate::Waiting(BusyAgents::Interrupt))
+    ) {
+        return WaitingText {
+            title: format!("The app checks {name} before its update"),
+            lead: "The update starts once the app has looked at the daemon there. A working agent stops its current turn, and every agent resumes its conversation after.",
+            for_agents: false,
+            offers_now: false,
+        };
+    }
+    if script_checks_agents(known) {
+        return WaitingText {
+            title: format!("The app checks {name} before its update"),
+            lead: "The update starts once the app has looked at the daemon there. Its script checks the agents, and does not interrupt a busy one.",
+            for_agents: false,
+            offers_now: true,
+        };
+    }
+    WaitingText {
+        title: format!("{name} updates once its agents are idle"),
+        lead: "The update starts by itself once none of these agents works, waits for an answer or runs background tasks.",
+        for_agents: true,
+        offers_now: true,
     }
 }
 
@@ -1396,9 +1504,9 @@ mod tests {
     use crate::daemon_label::{DaemonLabel, DaemonPlace};
     use crate::state::daemon_probe::LinuxCpu;
     use crate::state::fixtures::{MACHINE, state_with, summary, the_machine, the_machine_mut};
-    use crate::state::machine_sources::{SourceMachine, SourceState};
+    use crate::state::machine_sources::{MachineStop, SourceMachine, SourceState};
     use crate::state::update_plan::{CarriedDaemons, DaemonSource, ServicePlan};
-    use crate::state::{AgentEntry, ConnectionState, Drafts, MachineState, machines};
+    use crate::state::{AgentEntry, ConnectionState, Drafts, MachineState, machines, source_stop};
 
     fn build_box() -> MachineId {
         MachineId::new(1)
@@ -1904,6 +2012,20 @@ mod tests {
     }
 
     #[test]
+    fn an_update_nothing_ran_waits_again_and_starts_on_the_next_refused_attempt() {
+        let mut state = with_older_server();
+        start(&mut state, build_box()).unwrap();
+
+        not_run(&mut state, build_box());
+        let waiting = update(&state).cloned();
+        let again = start_when_idle(&mut state, build_box());
+
+        assert_eq!(waiting, Some(DaemonUpdate::Waiting(BusyAgents::Refuse)));
+        assert_eq!(again, Some(run(plan())));
+        assert!(matches!(update(&state), Some(DaemonUpdate::Running(_))));
+    }
+
+    #[test]
     fn a_machine_removed_during_its_update_leaves_nothing_behind() {
         let mut state = with_older_server();
         state.ui.dialog = Some(Dialog::DaemonUpdate(build_box()));
@@ -2153,6 +2275,117 @@ mod tests {
         assert_eq!(text(&state), None);
     }
 
+    /// "Update all" on a server whose daemon refuses the app: the update waits for the probe, not
+    /// for agents the app does not see.
+    #[test]
+    fn a_refused_servers_wait_for_its_probe_says_the_app_checks_the_server() {
+        let mut state = with_older_server();
+        known_mut(&mut state).daemon_probe = DaemonProbe::Unknown;
+
+        let starts = update_all(&mut state, &[build_box()]);
+        let shown = update_line(known(&state)).unwrap();
+
+        assert!(matches!(starts.as_slice(), [(_, UpdateStart::Probe(_))]));
+        assert_eq!(
+            update(&state),
+            Some(&DaemonUpdate::Waiting(BusyAgents::Refuse))
+        );
+        assert_eq!(
+            (shown.text, shown.link, shown.under_way),
+            (
+                "Checking the server before its update.",
+                UpdateLink::Show,
+                true
+            )
+        );
+    }
+
+    /// "Update now" while the probe runs: the update waits for the probe alone, then runs beside
+    /// the busy agents.
+    #[test]
+    fn update_now_while_the_probe_runs_starts_once_it_answers_even_with_busy_agents() {
+        let mut busy = with_server_of_another_build(&[AgentStatus::Working]);
+        assert_eq!(wait_for_idle(&mut busy, build_box()), None);
+        // An edit or a retry makes the app look at the daemon again.
+        forget_probe(&mut busy, build_box());
+        let target = probe_to_run(&mut busy, build_box()).unwrap();
+
+        let now = start_now(&mut busy, build_box());
+        let kept = update(&busy).is_some_and(DaemonUpdate::is_waiting);
+        let DaemonProbe::Read(install) = owned_probe() else {
+            panic!("the probe of an owned daemon reads it");
+        };
+        probed(&mut busy, build_box(), &target, Ok(install));
+        let after_probe = start_when_idle(&mut busy, build_box());
+
+        assert_eq!((now, kept), (None, true));
+        assert_eq!(
+            after_probe,
+            Some(UpdateRun {
+                plan: plan(),
+                busy: BusyAgents::Interrupt,
+            })
+        );
+    }
+
+    #[test]
+    fn update_now_on_a_refused_server_whose_probe_runs_keeps_the_update() {
+        let mut state = with_older_server();
+        known_mut(&mut state).daemon_probe = DaemonProbe::Unknown;
+        let starts = update_all(&mut state, &[build_box()]);
+        let [(_, UpdateStart::Probe(target))] = starts.as_slice() else {
+            panic!("expected a probe, got {starts:?}");
+        };
+
+        let now = start_now(&mut state, build_box());
+        let kept = update(&state).is_some_and(DaemonUpdate::is_waiting);
+        let line = update_line(known(&state)).map(|line| line.text);
+        let card = waiting_text(known(&state), "build-box");
+        let DaemonProbe::Read(install) = owned_probe() else {
+            panic!("the probe of an owned daemon reads it");
+        };
+        probed(&mut state, build_box(), target, Ok(install));
+        let after_probe = start_when_idle(&mut state, build_box());
+
+        assert_eq!((now, kept), (None, true));
+        assert_eq!(line, Some("Checking the server before its update."));
+        assert_eq!(
+            (card.title.as_str(), card.offers_now),
+            ("The app checks build-box before its update", false)
+        );
+        assert_eq!(after_probe.map(|run| run.busy), Some(BusyAgents::Interrupt));
+    }
+
+    /// The card that "Show" opens says so too, without an empty list of agents.
+    #[test]
+    fn a_refused_servers_waiting_card_says_the_app_checks_the_server() {
+        let mut state = with_older_server();
+        known_mut(&mut state).daemon_probe = DaemonProbe::Unknown;
+        update_all(&mut state, &[build_box()]);
+
+        let refused = waiting_text(known(&state), "build-box");
+        let mut busy = with_server_of_another_build(&[AgentStatus::Working]);
+        wait_for_idle(&mut busy, build_box());
+        let connected = waiting_text(known(&busy), "build-box");
+
+        assert_eq!(
+            (
+                refused.title.as_str(),
+                refused.for_agents,
+                refused.offers_now
+            ),
+            ("The app checks build-box before its update", false, true)
+        );
+        assert_eq!(
+            (
+                connected.title.as_str(),
+                connected.for_agents,
+                connected.offers_now
+            ),
+            ("build-box updates once its agents are idle", true, true)
+        );
+    }
+
     #[test]
     fn the_sidebar_says_how_the_update_ended() {
         for (code, expected) in [
@@ -2344,7 +2577,7 @@ mod tests {
     #[test]
     fn a_wait_whose_probe_was_forgotten_probes_once_its_agents_are_idle() {
         let mut state = with_server_of_another_build(&[AgentStatus::Idle]);
-        known_mut(&mut state).update = Some(DaemonUpdate::Waiting);
+        known_mut(&mut state).update = Some(DaemonUpdate::Waiting(BusyAgents::Refuse));
         known_mut(&mut state).daemon_probe = DaemonProbe::Unknown;
 
         let probe = probe_for_wait(&mut state, build_box());
@@ -2359,7 +2592,7 @@ mod tests {
     #[test]
     fn a_wait_ends_when_the_daemon_is_not_the_apps_to_replace() {
         let mut state = with_server_of_another_build(&[AgentStatus::Idle]);
-        known_mut(&mut state).update = Some(DaemonUpdate::Waiting);
+        known_mut(&mut state).update = Some(DaemonUpdate::Waiting(BusyAgents::Refuse));
         known_mut(&mut state).daemon_probe = DaemonProbe::Failed("ssh: timed out".to_owned());
 
         assert_eq!(start_when_idle(&mut state, build_box()), None);
@@ -2382,11 +2615,14 @@ mod tests {
     #[test]
     fn a_wait_holds_until_the_probe_says_the_update_can_run() {
         let mut state = with_server_of_another_build(&[AgentStatus::Idle]);
-        known_mut(&mut state).update = Some(DaemonUpdate::Waiting);
+        known_mut(&mut state).update = Some(DaemonUpdate::Waiting(BusyAgents::Refuse));
         known_mut(&mut state).daemon_probe = DaemonProbe::Unknown;
 
         assert_eq!(start_when_idle(&mut state, build_box()), None);
-        assert_eq!(update(&state), Some(&DaemonUpdate::Waiting));
+        assert_eq!(
+            update(&state),
+            Some(&DaemonUpdate::Waiting(BusyAgents::Refuse))
+        );
 
         known_mut(&mut state).daemon_probe = owned_probe();
         assert!(start_when_idle(&mut state, build_box()).is_some());
@@ -2534,7 +2770,10 @@ mod tests {
         );
 
         assert_eq!(wait_for_idle(&mut state, build_box()), None);
-        assert_eq!(update(&state), Some(&DaemonUpdate::Waiting));
+        assert_eq!(
+            update(&state),
+            Some(&DaemonUpdate::Waiting(BusyAgents::Refuse))
+        );
         assert_eq!(state.ui.dialog, Some(Dialog::DaemonUpdate(build_box())));
         let shown = update_line(known(&state)).unwrap();
         assert_eq!(
@@ -2576,10 +2815,16 @@ mod tests {
         );
 
         assert_eq!(start_when_idle(&mut state, build_box()), None);
-        assert_eq!(update(&state), Some(&DaemonUpdate::Waiting));
+        assert_eq!(
+            update(&state),
+            Some(&DaemonUpdate::Waiting(BusyAgents::Refuse))
+        );
 
         connect(&mut state, build_box(), &other_build());
-        assert_eq!(update(&state), Some(&DaemonUpdate::Waiting));
+        assert_eq!(
+            update(&state),
+            Some(&DaemonUpdate::Waiting(BusyAgents::Refuse))
+        );
         assert_eq!(start_when_idle(&mut state, build_box()), Some(run(plan())));
     }
 
@@ -3436,7 +3681,10 @@ mod tests {
             matches!(starts.as_slice(), [(machine, UpdateStart::Run(_))] if *machine == idle_box),
             "{starts:?}"
         );
-        assert_eq!(update(&state), Some(&DaemonUpdate::Waiting));
+        assert_eq!(
+            update(&state),
+            Some(&DaemonUpdate::Waiting(BusyAgents::Refuse))
+        );
         assert_eq!(state.ui.dialog, None, "no confirmation opens");
         let agent = build_box().app_agent(AgentId::new(1));
         set_status(&mut state, agent, AgentStatus::Idle);
@@ -3456,7 +3704,7 @@ mod tests {
         };
         assert_eq!(
             update_line(known(&state)).map(|line| line.text),
-            Some("Updates once its agents are idle.")
+            Some("Checking the server before its update.")
         );
         let DaemonProbe::Read(install) = owned_probe() else {
             panic!("the probe of an owned daemon reads it");
@@ -3484,7 +3732,10 @@ mod tests {
         drop_connection(&mut state, build_box());
 
         assert_eq!(start_when_idle(&mut state, build_box()), None);
-        assert_eq!(update(&state), Some(&DaemonUpdate::Waiting));
+        assert_eq!(
+            update(&state),
+            Some(&DaemonUpdate::Waiting(BusyAgents::Refuse))
+        );
     }
 
     #[test]
@@ -3514,6 +3765,8 @@ mod tests {
             listed: "build-box".to_owned(),
             state: Some("stopping".to_owned()),
             startable: true,
+            stoppable: false,
+            stop: None,
             setup: None,
         });
         let DaemonProbe::Read(install) = owned_probe() else {
@@ -3522,7 +3775,10 @@ mod tests {
         probed(&mut state, build_box(), target, Ok(install));
 
         assert_eq!(start_when_idle(&mut state, build_box()), None);
-        assert_eq!(update(&state), Some(&DaemonUpdate::Waiting));
+        assert_eq!(
+            update(&state),
+            Some(&DaemonUpdate::Waiting(BusyAgents::Refuse))
+        );
     }
 
     /// The machine comes from the source `Cloud`, which updates its daemons as `update` says.
@@ -3532,6 +3788,7 @@ mod tests {
             list: "cloud ls".to_owned(),
             host: None,
             start: None,
+            stop: None,
             remote_command: None,
             install: InstallChoice::Ask,
             update,
@@ -3544,6 +3801,8 @@ mod tests {
             listed: "build-box".to_owned(),
             state: None,
             startable: false,
+            stoppable: false,
+            stop: None,
             setup: None,
         });
     }
@@ -3554,7 +3813,10 @@ mod tests {
         from_source(&mut state, UpdateChoice::Auto);
 
         assert_eq!(update_by_itself(&mut state, build_box()), None);
-        assert_eq!(update(&state), Some(&DaemonUpdate::Waiting));
+        assert_eq!(
+            update(&state),
+            Some(&DaemonUpdate::Waiting(BusyAgents::Refuse))
+        );
         assert_eq!(state.ui.dialog, None);
 
         set_status(
@@ -3579,6 +3841,77 @@ mod tests {
         let mut state = with_server_of_another_build(&[]);
 
         assert_eq!(update_by_itself(&mut state, build_box()), None);
+    }
+
+    /// Gives the machine's source a stop command. The app sees the agents as they are now.
+    fn stoppable(state: &mut AppState) {
+        known_mut(state).caught_up = true;
+        for source in &mut state.machines.sources {
+            source.config.stop = Some("cloud stop {name}".to_owned());
+        }
+        if let Some(from) = known_mut(state).source.as_mut() {
+            from.stoppable = true;
+        }
+    }
+
+    /// "Update when idle" and "Stop when idle" on one machine: the update starts first, and the
+    /// stop waits for it, which it would cut short.
+    #[test]
+    fn a_stop_that_waits_lets_the_update_run_first() {
+        let mut state = with_server_of_another_build(&[AgentStatus::Working]);
+        from_source(&mut state, UpdateChoice::Ask);
+        stoppable(&mut state);
+        assert_eq!(wait_for_idle(&mut state, build_box()), None);
+        assert_eq!(source_stop::stop_when_idle(&mut state, build_box()), None);
+        set_status(
+            &mut state,
+            build_box().app_agent(AgentId::new(1)),
+            AgentStatus::Idle,
+        );
+
+        let update = start_when_idle(&mut state, build_box());
+        let during_update = source_stop::stop_if_idle(&mut state, build_box());
+        known_mut(&mut state).update = None;
+        let after_update = source_stop::stop_if_idle(&mut state, build_box());
+
+        assert_eq!(update, Some(run(plan())));
+        assert_eq!(during_update, None);
+        assert!(after_update.is_some());
+    }
+
+    /// No update starts by itself on a machine whose stop command runs: the stop would cut it
+    /// short. It waits until the machine is back.
+    #[test]
+    fn no_update_starts_by_itself_while_the_machines_stop_command_runs() {
+        let mut state = with_server_of_another_build(&[]);
+        from_source(&mut state, UpdateChoice::Auto);
+        stoppable(&mut state);
+        assert!(source_stop::stop(&mut state, build_box()).is_some());
+
+        let by_itself = update_by_itself(&mut state, build_box());
+        known_mut(&mut state).update = Some(DaemonUpdate::Waiting(BusyAgents::Refuse));
+        let waiting = start_when_idle(&mut state, build_box());
+
+        assert_eq!(by_itself, None);
+        assert_eq!(waiting, None);
+        assert_eq!(
+            update(&state),
+            Some(&DaemonUpdate::Waiting(BusyAgents::Refuse))
+        );
+    }
+
+    /// A refused daemon updates by itself while the app sees no agent: not while its machine stops.
+    #[test]
+    fn a_refused_daemon_does_not_update_by_itself_while_its_machine_stops() {
+        let mut state = with_older_server();
+        from_source(&mut state, UpdateChoice::Auto);
+        stoppable(&mut state);
+        if let Some(from) = known_mut(&mut state).source.as_mut() {
+            from.stop = Some(MachineStop::Running);
+        }
+
+        assert_eq!(update_by_itself(&mut state, build_box()), None);
+        assert_eq!(update(&state), None);
     }
 
     #[test]
@@ -3676,6 +4009,9 @@ mod tests {
             matches!(starts.as_slice(), [(_, UpdateStart::Probe(_))]),
             "{starts:?}"
         );
-        assert_eq!(update(&state), Some(&DaemonUpdate::Waiting));
+        assert_eq!(
+            update(&state),
+            Some(&DaemonUpdate::Waiting(BusyAgents::Refuse))
+        );
     }
 }

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::actions::Direction;
-use cockpit_app::state::machine_picker::{self, MachineOption};
+use cockpit_app::state::machine_picker::{self, MachineOption, RowEnter};
 use cockpit_app::state::machines::MachineChange;
 use dioxus::prelude::*;
 
@@ -143,19 +143,22 @@ fn MachineList(
     let pointer = use_pointer_moves();
     let groups = machine_picker::groups(&options, &find());
     let pickable = machine_picker::pickable(&groups);
+    let keyed = machine_picker::keyed(&groups);
     // The first match is lit, and the machine picked while nothing is typed.
     let current = lit()
-        .filter(|machine| pickable.contains(machine))
+        .filter(|machine| keyed.contains(machine))
         .or_else(|| picked.filter(|machine| pickable.contains(machine) && find().trim().is_empty()))
-        .or_else(|| pickable.first().copied());
+        .or_else(|| pickable.first().copied())
+        .or_else(|| keyed.first().copied());
+    let entered = current.and_then(|machine| machine_picker::enter(&groups, machine));
     let mut step = move |direction: Direction| {
-        let at = current.and_then(|machine| pickable.iter().position(|other| *other == machine));
+        let at = current.and_then(|machine| keyed.iter().position(|other| *other == machine));
         let next = match (at, direction) {
             (Some(at), Direction::Down) => at.saturating_add(1),
             (Some(at), Direction::Up) => at.saturating_sub(1),
             (None, _) => 0,
         };
-        if let Some(machine) = pickable.get(next.min(pickable.len().saturating_sub(1))) {
+        if let Some(machine) = keyed.get(next.min(keyed.len().saturating_sub(1))) {
             lit.set(Some(*machine));
             bridge::scroll_to_highlighted(HighlightedList::Dialog);
         }
@@ -197,8 +200,13 @@ fn MachineList(
                         Key::Enter => {
                             event.prevent_default();
                             event.stop_propagation();
-                            if let Some(machine) = current {
-                                on_pick.call(machine);
+                            match entered {
+                                Some(RowEnter::Pick(machine)) => on_pick.call(machine),
+                                // As a click on its Start: the list stays open.
+                                Some(RowEnter::Start(machine)) => {
+                                    cockpit.change_machines(MachineChange::StartSourceMachine(machine));
+                                }
+                                None => {}
                             }
                         }
                         Key::Tab => event.prevent_default(),
@@ -257,26 +265,38 @@ fn machine_row(
     } = row;
     let machine = option.machine;
     let blocked = option.blocked.is_some();
+    // A greyed row the keys stop on, which Enter starts. The highlight goes on the whole row:
+    // the greyed button would dim it.
+    let startable = blocked && option.offers_start;
+    let keyed = !blocked || startable;
     let value = option.blocked.or(option.note).unwrap_or_default();
-    let class = match (highlighted, picked) {
+    let row_class = if startable && highlighted {
+        format!("machine-row {HIGHLIGHTED_CLASS}")
+    } else {
+        "machine-row".to_owned()
+    };
+    let class = match (highlighted && !startable, picked) {
         (true, true) => format!("menu-item picked {HIGHLIGHTED_CLASS}"),
         (true, false) => format!("menu-item {HIGHLIGHTED_CLASS}"),
         (false, true) => "menu-item picked".to_owned(),
         (false, false) => "menu-item".to_owned(),
     };
     rsx! {
-        div { key: "{machine.get()}", class: "machine-row",
+        div {
+            key: "{machine.get()}",
+            class: row_class,
+            // On the row, since a disabled button gets no mouse event.
+            onmousemove: move |event| {
+                if keyed && pointer.moved(&event) && *lit.peek() != Some(machine) {
+                    lit.set(Some(machine));
+                }
+            },
             button {
                 class,
                 role: "option",
                 tabindex: -1,
                 aria_selected: picked,
                 disabled: blocked,
-                onmousemove: move |event| {
-                    if !blocked && pointer.moved(&event) && *lit.peek() != Some(machine) {
-                        lit.set(Some(machine));
-                    }
-                },
                 onclick: move |_| on_pick.call(machine),
                 Icon { kind: machine_icon(option.name.local), size: 13 }
                 span { class: "menu-label", "{option.name.name}" }

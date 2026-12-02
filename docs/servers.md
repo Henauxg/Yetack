@@ -56,6 +56,7 @@ name = "Coder"
 list = "coder list -o json | jq -c '[.[] | {name, state: .latest_build.status}]'"
 host = "coder.{name}"                                     # the SSH host of a machine
 start = "coder start --yes {name}"                        # optional: a Start button on a stopped machine
+stop = "coder stop --yes {name}"                          # optional: a Stop link on a running machine
 install = "auto"                                          # or "ask", the default
 update = "auto"                                           # or "ask", the default: an Update button
 claude_command = "direnv exec . claude"                   # optional: how the daemons run claude
@@ -63,7 +64,7 @@ default_folder = "/home/you/work/app"                     # optional: where a ne
 ssh_environment = { CODER_SSH_DISABLE_AUTOSTART = "true" } # optional: added to each ssh's environment
 ```
 
-`ssh_environment` reaches the `ProxyCommand` of your SSH config: there, it keeps `coder ssh` from starting a workspace you stopped when the app tries it again. `claude_command` is set on each machine's daemon when the app connects, as the Claude command of "Add a server" is. `default_folder` is where the new agent dialog starts on a machine of the source that has had no agent yet: a new workspace's checkout, for example. Once the machine has a recent folder, the dialog starts there, as for any machine.
+`ssh_environment` reaches the `ProxyCommand` of your SSH config: there, it keeps `coder ssh` from starting a workspace you stopped when the app tries it again. `stop` gives a running machine a **Stop** beside its state in the Machines dialog. Stopping a machine ends its agents and their scheduled jobs: with an agent busy, or while the app is not connected to see them, the app asks first, and can wait until the agents are idle, as before an update. When the command fails, the app shows its output. `claude_command` is set on each machine's daemon when the app connects, as the Claude command of "Add a server" is. `default_folder` is where the new agent dialog starts on a machine of the source that has had no agent yet: a new workspace's checkout, for example. Once the machine has a recent folder, the dialog starts there, as for any machine.
 
 ## Servers without systemd
 

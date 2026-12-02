@@ -201,6 +201,8 @@ pub enum Dialog {
     DaemonUpdate(MachineId),
     /// Names the machine's busy agents before its update, whose restart would end their turns.
     ConfirmUpdate(MachineId),
+    /// Names a source machine's busy agents before its stop command ends them.
+    ConfirmStop(Box<StopQuestion>),
     /// An image over the whole window, from a message or the file view.
     ImageView(ImageView),
     /// Forks or moves an agent's conversation to another folder, account or machine, from its row's
@@ -348,6 +350,14 @@ pub struct MachinesView {
     pub source_menu: Option<SourceMenu>,
 }
 
+/// The question before a source machine's stop, which gives the Machines dialog back once it is
+/// answered or closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopQuestion {
+    pub machine: MachineId,
+    pub back: MachinesView,
+}
+
 /// A machine source's ⋯ menu in the Machines dialog, at `x`, `y` in the window's pixels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceMenu {
@@ -433,6 +443,7 @@ impl Dialog {
             | Self::NoDaemon
             | Self::DaemonUpdate(_)
             | Self::ConfirmUpdate(_)
+            | Self::ConfirmStop(_)
             | Self::StopIdle(_)
             | Self::Settings(_) => None,
         }
@@ -1221,9 +1232,11 @@ impl UiState {
     }
 
     /// Closes the dialog. The "Accounts", "Add an account" and "Copy accounts" dialogs go back to
-    /// the new agent dialog they were opened from, as it was.
+    /// the new agent dialog they were opened from, as it was, and the question before a machine's
+    /// stop to the Machines dialog.
     pub fn close_dialog(&mut self) {
         self.dialog = match self.dialog.take() {
+            Some(Dialog::ConfirmStop(question)) => Some(Dialog::Machines(question.back)),
             Some(
                 Dialog::Accounts(AccountsView {
                     from_new_agent: Some(form),

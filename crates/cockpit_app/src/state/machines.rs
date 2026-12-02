@@ -11,8 +11,10 @@ use super::app_state::{AppState, ConnectionState, MachineState};
 use super::apply::forget_agent;
 use super::daemon_update::{self, DaemonUpdate};
 use super::drafts::Drafts;
+use super::machine_sources::{MachineStop, SourceMachine};
 use super::machine_status::{self, MachineStatus, StatusAction, Tone};
 use super::server_setup::{self, InstallReport, SetupRun};
+use super::source_stop::StopRun;
 use super::ui_state::{Dialog, MachineEdit, MachineMenu, MachinesView};
 
 use super::update_offer::ProgramBuild;
@@ -74,7 +76,8 @@ pub struct MachineRow {
     /// Where its daemon runs: "Background service", "SSH dev@devbox".
     pub place: String,
     pub agents: usize,
-    /// A line under the place: when the app tries again, or that the agents stop with the app.
+    /// A line under the place: when the app tries again, that the agents stop with the app, or
+    /// that the machine stops once they are idle.
     pub note: Option<RowNote>,
     pub tone: Tone,
     pub chip: &'static str,
@@ -90,6 +93,8 @@ pub struct MachineRow {
     pub server: Option<ServerRow>,
     /// The machine source that lists the machine.
     pub source: Option<String>,
+    /// A Stop beside its chip runs its source's stop command.
+    pub offers_stop: bool,
     /// After a start without systemd, the start at boot the row offers under it.
     pub boot_offer: Option<InstallReport>,
 }
@@ -230,6 +235,10 @@ pub fn rows(state: &AppState) -> Vec<MachineRow> {
                 version: RowVersion::of(state, machine, known),
                 action,
                 source: known.source.as_ref().map(|from| from.source.clone()),
+                offers_stop: known
+                    .source
+                    .as_ref()
+                    .is_some_and(SourceMachine::offers_stop),
                 // A source's list decides its machines: no menu edits or removes them.
                 server: known
                     .server
@@ -269,10 +278,19 @@ pub enum RowNote {
     Attempt(u32),
     /// The daemon runs in the app, and its agents with it.
     StopsWithApp,
+    /// "Stop when idle": its source's stop command runs once its agents are idle.
+    StopsWhenIdle,
 }
 
 impl RowNote {
     fn of(known: &MachineState) -> Option<Self> {
+        let waits = known
+            .source
+            .as_ref()
+            .is_some_and(|from| from.stop == Some(MachineStop::Waiting));
+        if waits {
+            return Some(Self::StopsWhenIdle);
+        }
         match &known.connection {
             ConnectionState::Disconnected { retry_at, .. } => Some(Self::RetryAt(*retry_at)),
             ConnectionState::Connecting { attempt } if *attempt > 1 => {
@@ -294,6 +312,7 @@ impl RowNote {
             ),
             Self::Attempt(attempt) => format!("Attempt {attempt}."),
             Self::StopsWithApp => "Its agents stop when the app closes.".to_owned(),
+            Self::StopsWhenIdle => "Stops once its agents are idle.".to_owned(),
         }
     }
 }
@@ -317,6 +336,8 @@ pub enum MachineChange {
     RefreshSource(String),
     /// Runs the source's start command for a stopped machine.
     StartSourceMachine(MachineId),
+    /// Runs the source's stop command for a running machine, whose state says so already.
+    StopSourceMachine(MachineId, StopRun),
     /// Installs the app's daemon on a source machine that has none.
     SourceInstall(MachineId),
     /// The daemon of a source machine is at this path: the app reaches it.
@@ -642,6 +663,10 @@ pub fn forget(state: &mut AppState, drafts: &mut Drafts, machine: MachineId) {
     state.ui.dialog.take_if(|dialog| {
         matches!(dialog, Dialog::DaemonUpdate(shown) | Dialog::ConfirmUpdate(shown) if *shown == machine)
     });
+    if matches!(&state.ui.dialog, Some(Dialog::ConfirmStop(question)) if question.machine == machine)
+    {
+        state.ui.close_dialog();
+    }
     with_view(state, |view| {
         view.menu.take_if(|menu| menu.machine == machine);
         view.editing.take_if(|edit| edit.machine == machine);

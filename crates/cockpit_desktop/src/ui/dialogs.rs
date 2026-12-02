@@ -43,6 +43,7 @@ use crate::ui::composer::mode_icon;
 use crate::ui::daemon_update::{ConfirmUpdateDialog, DaemonUpdateScreens};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::MachinePicker;
+use crate::ui::machine_sources::ConfirmStopDialog;
 use crate::ui::machines::MachinesDialog;
 use crate::ui::no_daemon::NoDaemonCard;
 use crate::ui::open_file::{self as open_file_view, OpenFileDialog, UP_ROW};
@@ -223,6 +224,9 @@ fn shared_dialog(dialog: Dialog) -> Element {
         },
         Dialog::ConfirmUpdate(machine) => rsx! {
             ConfirmUpdateDialog { machine }
+        },
+        Dialog::ConfirmStop(question) => rsx! {
+            ConfirmStopDialog { machine: question.machine }
         },
         Dialog::ImageView(view) => rsx! {
             ImageViewDialog { view }

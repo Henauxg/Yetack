@@ -482,6 +482,7 @@ pub fn toggle(state: &mut AppState) {
             | Dialog::AddAccount(_)
             | Dialog::CopyAccounts(_)
             | Dialog::Machines(_)
+            | Dialog::ConfirmStop(_)
             | Dialog::Relocate(_)
             | Dialog::StopIdle(_)
             | Dialog::TerminalFolder(_),

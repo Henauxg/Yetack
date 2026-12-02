@@ -20,6 +20,7 @@ use cockpit_app::state::update_offer::ProgramBuild;
 use cockpit_app::state::update_plan::SendProgress;
 use cockpit_app::state::{
     Dialog, MachineEdit, MachineMenu, MachinesView, claude_command, daemon_update, machine_sources,
+    source_stop,
 };
 use cockpit_protocol::PROGRAM;
 use dioxus::html::ScrollBehavior;
@@ -231,6 +232,7 @@ pub fn MachineRowView(row: MachineRow, menu_open: bool, focused: bool) -> Elemen
         // The dialog shows it under the row.
         boot_offer: _,
         source: _,
+        offers_stop,
     } = row;
     let agents_text = format::count(agents, "agent", "agents");
     let words = error
@@ -285,6 +287,7 @@ pub fn MachineRowView(row: MachineRow, menu_open: bool, focused: bool) -> Elemen
                     span { class: "chip-dot", aria_hidden: true }
                     "{chip}"
                 }
+                StopLink { machine, name: name.name.clone(), offered: offers_stop }
             }
             span { class: "machine-cell-version mono",
                 if let Some(version) = version {
@@ -344,6 +347,27 @@ fn RowWords(words: Option<UnderRow>) -> Element {
             div { class: "machine-error-clip",
                 p { class, "{words}" }
             }
+        }
+    }
+}
+
+/// The Stop of a running source machine, beside its chip. It fades out once the stop command
+/// runs or the machine stops.
+#[component]
+fn StopLink(machine: MachineId, name: String, offered: bool) -> Element {
+    let cockpit: Cockpit = use_context();
+    let Some(shown) = use_presence(offered.then_some(())) else {
+        return rsx! {};
+    };
+    rsx! {
+        button {
+            key: "{shown.opening}",
+            class: if shown.leaving { "link-button machine-stop leaving" } else { "link-button machine-stop" },
+            inert: shown.leaving.then_some(true),
+            title: "Runs the source's stop command, which ends the machine's agents",
+            aria_label: "Stop {name}",
+            onclick: move |_| cockpit.stop_source_machine(machine, source_stop::stop),
+            "Stop"
         }
     }
 }

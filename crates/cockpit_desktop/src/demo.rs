@@ -36,7 +36,7 @@ use cockpit_app::state::update_plan::{
 use cockpit_app::state::{
     AgentEntry, AppState, Block, ConnectionState, Dialog, Drafts, Loadable, MachineState, Popover,
     Utf16Offset, ViewMode, actions, claude_code_version, file_edits, machines, quotes, resume,
-    sending, terminals,
+    sending, source_stop, terminals,
 };
 use cockpit_client::RequestError;
 use cockpit_protocol::{
@@ -176,6 +176,8 @@ const SHOWCASE_PROJECTS: [(&str, &[&str]); 3] = [
 const GPU_SERVER: MachineId = MachineId::new(3);
 const GPU_HOST: &str = "gpu-box";
 const GPU_FOLDER: &str = "/home/dev/ml/ranking";
+/// The folder of the agent on a machine of `MachinesScene::Cloud`.
+const CLOUD_FOLDER: &str = "/home/coder/billing";
 
 /// The agents of this computer the showcase leaves out: the sign-in, the map and the plan.
 const SHOWCASE_LEFT_OUT: [u32; 3] = [SIGN_IN_AGENT, MAP_AGENT, PLAN_AGENT];
@@ -1327,6 +1329,7 @@ pub async fn play_source_start(mut state: Signal<AppState>, machine: MachineId) 
     listed(&mut state, ListedState::Running);
     if let Some(known) = state.machines.get_mut(machine) {
         known.connection = ConnectionState::Connected;
+        known.caught_up = true;
         known.daemon_version = Some(ReleaseVersion::new(APP_VERSION.to_owned()));
         known.daemon_commit = app_update::app_commit();
     }
@@ -1626,7 +1629,7 @@ fn setup_at(state: &mut AppState, stage: SetupStage) {
     });
 }
 
-/// Adds the source of `MachinesScene::Cloud` and its machines, with a start command.
+/// Adds the source of `MachinesScene::Cloud` and its machines, with start and stop commands.
 fn show_cloud(state: &mut AppState) {
     state
         .machines
@@ -1635,7 +1638,8 @@ fn show_cloud(state: &mut AppState) {
             name: CLOUD_SOURCE.to_owned(),
             list: "coder list --output json".to_owned(),
             host: Some("coder.{name}".to_owned()),
-            start: Some("coder start {name}".to_owned()),
+            start: Some("coder start --yes {name}".to_owned()),
+            stop: Some("coder stop --yes {name}".to_owned()),
             remote_command: None,
             install: InstallChoice::Auto,
             update: UpdateChoice::Ask,
@@ -1656,6 +1660,8 @@ fn show_cloud(state: &mut AppState) {
             listed: name.to_owned(),
             state: Some(listed.to_string()),
             startable: true,
+            stoppable: true,
+            stop: None,
             setup: None,
         });
         state.machines.insert(MachineId::new(number), known);
@@ -1691,6 +1697,55 @@ fn show_cloud(state: &mut AppState) {
                 sent: None,
             },
         });
+    }
+    // A machine whose agent works, which its Stop asks about.
+    let working = MachineId::new(FIRST_CLOUD_MACHINE + 4);
+    let agents = [(
+        SummaryParts {
+            id: 1,
+            title: "Migrate the billing tables",
+            folder: CLOUD_FOLDER,
+            status: AgentStatus::Working,
+            activity: Some("Running cargo test"),
+            pending: 0,
+            since: Duration::from_secs(4 * 60),
+        },
+        [
+            user("Move the billing tables to the new schema."),
+            text("The migration runs, and the tests check it."),
+        ],
+    )];
+    insert_server(state, SystemTime::now(), working, "k4w7n", agents);
+    if let Some(known) = state.machines.get_mut(working) {
+        if let Some(server) = known.server.as_mut() {
+            server.host = "coder.k4w7n".to_owned();
+        }
+        known.source = Some(SourceMachine {
+            source: CLOUD_SOURCE.to_owned(),
+            listed: "k4w7n".to_owned(),
+            state: Some(ListedState::Running.to_string()),
+            startable: true,
+            stoppable: true,
+            stop: None,
+            setup: None,
+        });
+    }
+}
+
+/// Plays a source machine's stop: the command takes a moment, then the source lists the machine
+/// as stopped.
+pub async fn play_source_stop(mut state: Signal<AppState>, machine: MachineId) {
+    tokio::time::sleep(UPDATE_LINE_PAUSE * 4).await;
+    let mut state = state.write();
+    source_stop::stop_ended(&mut state, machine, Ok(()));
+    if let Some(known) = state.machines.get_mut(machine) {
+        if let Some(from) = known.source.as_mut() {
+            from.listed_as(Some(ListedState::Stopped.to_string()));
+        }
+        known.connection = ConnectionState::Disconnected {
+            error: format!("{CLOUD_SOURCE} lists it as not running."),
+            retry_at: Instant::now() + DEMO_RETRY,
+        };
     }
 }
 
@@ -2038,6 +2093,7 @@ fn insert_server<const N: usize>(
 ) {
     let mut server = MachineState::new(DaemonLabel::ssh(host.to_owned()));
     server.connection = ConnectionState::Connected;
+    server.caught_up = true;
     server.daemon_version = Some(ReleaseVersion::new(APP_VERSION.to_owned()));
     server.daemon_commit = app_update::app_commit();
     server.agent_tools = true;

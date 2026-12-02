@@ -59,7 +59,10 @@ pub fn options(state: &AppState, machines: &[MachineId]) -> Vec<MachineOption> {
                 blocked: blocked(known),
                 note: None,
                 offers_start: from.is_some_and(|from| {
-                    !from.running() && from.offers_start() && !starting(from.state.as_deref())
+                    !from.running()
+                        && from.offers_start()
+                        && !starting(from.state.as_deref())
+                        && !from.stopping()
                 }),
             })
         })
@@ -68,9 +71,13 @@ pub fn options(state: &AppState, machines: &[MachineId]) -> Vec<MachineOption> {
     options
 }
 
-/// Why `known` cannot be picked: it does not answer, and the reason that every dialog shares.
+/// Why `known` cannot be picked: it stops or does not answer, the reasons that
+/// every dialog shares.
 fn blocked(known: &MachineState) -> Option<&'static str> {
     if let Some(from) = &known.source {
+        if from.stopping() {
+            return Some("stopping");
+        }
         if !from.running() {
             return Some(if starting(from.state.as_deref()) {
                 "starting"
@@ -137,14 +144,53 @@ pub fn groups(options: &[MachineOption], find: &str) -> Vec<OptionGroup> {
     groups
 }
 
-/// The machines the keys move through, in the rows' order: those that can be picked.
+/// The machines that can be picked, in the rows' order.
 pub fn pickable(groups: &[OptionGroup]) -> Vec<MachineId> {
+    machines_where(groups, |option| option.blocked.is_none())
+}
+
+/// The machines the keys move through, in the rows' order: those that can be picked, and the
+/// stopped ones that offer Start, which Enter starts. The other greyed rows are skipped.
+pub fn keyed(groups: &[OptionGroup]) -> Vec<MachineId> {
+    machines_where(groups, |option| {
+        option.blocked.is_none() || option.offers_start
+    })
+}
+
+fn machines_where(
+    groups: &[OptionGroup],
+    wanted: impl Fn(&MachineOption) -> bool,
+) -> Vec<MachineId> {
     groups
         .iter()
         .flat_map(|group| &group.options)
-        .filter(|option| option.blocked.is_none())
+        .filter(|option| wanted(option))
         .map(|option| option.machine)
         .collect()
+}
+
+/// What Enter does on the lit row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowEnter {
+    /// Picks the machine, as a click on its row does.
+    Pick(MachineId),
+    /// Runs the source's start command, as a click on the row's Start does: the list stays open.
+    Start(MachineId),
+}
+
+/// What Enter does on `machine`'s row: `None` for a row the keys do not stop on.
+pub fn enter(groups: &[OptionGroup], machine: MachineId) -> Option<RowEnter> {
+    let option = groups
+        .iter()
+        .flat_map(|group| &group.options)
+        .find(|option| option.machine == machine)?;
+    if option.blocked.is_none() {
+        Some(RowEnter::Pick(machine))
+    } else if option.offers_start {
+        Some(RowEnter::Start(machine))
+    } else {
+        None
+    }
 }
 
 /// Every machine of the app, as a dialog that may pick any of them offers them. None while the app
@@ -169,7 +215,7 @@ mod tests {
     use crate::daemon_label::DaemonLabel;
     use crate::state::ConnectionState;
     use crate::state::fixtures::{state_on, the_machine_mut};
-    use crate::state::machine_sources::{SourceMachine, SourceState};
+    use crate::state::machine_sources::{MachineStop, SourceMachine, SourceState};
     use crate::state::machines::NewServer;
     use crate::state::server_setup::ServerSetup;
     use crate::state::update_offer::VersionGap;
@@ -180,6 +226,7 @@ mod tests {
             list: "list".to_owned(),
             host: None,
             start: start.then(|| "start {name}".to_owned()),
+            stop: None,
             remote_command: None,
             install: InstallChoice::Ask,
             update: UpdateChoice::Ask,
@@ -220,6 +267,8 @@ mod tests {
                 listed: name.to_owned(),
                 state: listed.map(str::to_owned),
                 startable: from == "Coder",
+                stoppable: false,
+                stop: None,
                 setup: None,
             });
             state.machines.insert(MachineId::new(number), known);
@@ -333,6 +382,57 @@ mod tests {
         assert_eq!(before, ["rrwj6"]);
         assert_eq!(after, Vec::<String>::new());
         assert_eq!(reason, Some("starting"));
+    }
+
+    /// A new agent there would end with the machine a moment later.
+    #[test]
+    fn a_machine_whose_stop_command_runs_cannot_be_picked() {
+        let mut state = machines();
+        let c3bxu = MachineId::new(5);
+        if let Some(from) = state
+            .machines
+            .get_mut(c3bxu)
+            .and_then(|known| known.source.as_mut())
+        {
+            from.stop = Some(MachineStop::Running);
+        }
+
+        let options = all_options(&state);
+        let shown = options.iter().find(|option| option.machine == c3bxu);
+
+        assert_eq!(
+            shown.map(|option| (option.blocked, option.offers_start)),
+            Some((Some("stopping"), false))
+        );
+    }
+
+    #[test]
+    fn the_keys_stop_on_a_stopped_machine_that_offers_start_and_skip_the_other_greyed_rows() {
+        let state = machines();
+        let groups = groups(&all_options(&state), "");
+
+        let keyed = keyed(&groups);
+
+        // gpu-box does not answer, lab is older and a7k2m installs yetack: skipped.
+        assert_eq!(keyed, [0, 1, 5, 7, 4].map(MachineId::new));
+        assert_eq!(pickable(&groups), [0, 1, 5, 4].map(MachineId::new));
+    }
+
+    #[test]
+    fn enter_starts_a_stopped_machine_picks_a_pickable_one_and_skips_the_others() {
+        let state = machines();
+        let groups = groups(&all_options(&state), "");
+        let rrwj6 = MachineId::new(7);
+        let devbox = MachineId::new(1);
+
+        assert_eq!(enter(&groups, rrwj6), Some(RowEnter::Start(rrwj6)));
+        assert_eq!(enter(&groups, devbox), Some(RowEnter::Pick(devbox)));
+        assert_eq!(enter(&groups, MachineId::new(3)), None, "lab is older");
+        assert_eq!(
+            enter(&groups, MachineId::new(6)),
+            None,
+            "a7k2m installs yetack"
+        );
     }
 
     #[test]

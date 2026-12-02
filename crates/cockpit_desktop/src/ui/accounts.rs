@@ -1159,6 +1159,7 @@ pub fn dialog(dialog: Dialog) -> Element {
         | Dialog::NoDaemon
         | Dialog::DaemonUpdate(_)
         | Dialog::ConfirmUpdate(_)
+        | Dialog::ConfirmStop(_)
         | Dialog::ImageView(_)
         | Dialog::Relocate(_)
         | Dialog::TerminalFolder(_)
