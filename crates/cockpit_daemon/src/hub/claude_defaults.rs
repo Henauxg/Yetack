@@ -312,6 +312,7 @@ mod tests {
     }
 
     /// The answer of the `claude` that [`claude_script`] writes.
+    #[cfg(target_os = "linux")]
     const SCRIPT_ANSWER: &str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"cockpit-1","response":{"effective":{},"applied":{"model":"claude-opus-5-5","effort":"high"}}}}"#;
 
     /// A `claude` in `folder` that writes its pid to `claude.pid`, runs `answer`, then `after`.
@@ -366,6 +367,7 @@ mod tests {
         false
     }
 
+    #[cfg(target_os = "linux")]
     fn probes() -> Arc<Semaphore> {
         Arc::new(Semaphore::new(MAX_PROBES))
     }
