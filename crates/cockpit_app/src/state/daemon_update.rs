@@ -3255,4 +3255,405 @@ mod tests {
             assert!(text.hint.is_some(), "{failure:?}");
         }
     }
+
+    /// This computer's service, whose restart ended well: the app connects to the new daemon.
+    fn with_local_service_reconnecting() -> AppState {
+        let mut state = with_local_service(&[]);
+        start(&mut state, MACHINE).unwrap();
+        restart_ended(&mut state, MACHINE, Ok(()));
+        drop_connection(&mut state, MACHINE);
+        state
+    }
+
+    /// A restart of this computer's service that failed, with no daemon left.
+    fn with_local_service_not_started() -> AppState {
+        let mut state = with_local_service(&[]);
+        start(&mut state, MACHINE).unwrap();
+        let failure = RestartFailure::NotStarted {
+            error: "made-up".to_owned(),
+            log: None,
+        };
+        restart_ended(&mut state, MACHINE, Err(failure));
+        drop_connection(&mut state, MACHINE);
+        state
+    }
+
+    #[test]
+    fn an_attempt_that_fails_after_the_services_restart_ends_its_screen() {
+        let mut no_answer = with_local_service_reconnecting();
+        no_answer.ui.dialog = Some(Dialog::DaemonUpdate(MACHINE));
+        let mut newer = with_local_service_reconnecting();
+
+        attempt_failed(&mut no_answer, MACHINE, None);
+        attempt_failed(&mut newer, MACHINE, newer_over_ssh());
+
+        assert_eq!(this_update(&no_answer), None);
+        assert_eq!(no_answer.ui.dialog, None, "nothing is left to show");
+        assert_eq!(this_update(&newer), None, "a newer daemon is no failure");
+    }
+
+    #[test]
+    fn a_newer_release_after_the_services_restart_ends_it_without_a_failure() {
+        let mut reconnecting = with_local_service_reconnecting();
+        let mut starting = with_local_service(&[]);
+        start(&mut starting, MACHINE).unwrap();
+        step_started(&mut starting, MACHINE, UpdateStep::Start);
+        drop_connection(&mut starting, MACHINE);
+
+        connect(&mut reconnecting, MACHINE, &newer_build());
+        connect(&mut starting, MACHINE, &newer_build());
+
+        assert_eq!(this_update(&reconnecting), None);
+        assert_eq!(this_update(&starting), None);
+    }
+
+    #[test]
+    fn a_failed_attempt_during_the_services_restart_keeps_it_and_its_open_dialog() {
+        let mut state = with_local_service(&[]);
+        start(&mut state, MACHINE).unwrap();
+        step_started(&mut state, MACHINE, UpdateStep::Stop);
+        open(&mut state, MACHINE);
+        drop_connection(&mut state, MACHINE);
+
+        attempt_failed(&mut state, MACHINE, None);
+        assert_eq!(state.ui.dialog, Some(Dialog::DaemonUpdate(MACHINE)));
+        attempt_failed(&mut state, MACHINE, newer_over_ssh());
+
+        assert!(matches!(
+            this_update(&state),
+            Some(DaemonUpdate::Running(_))
+        ));
+        assert_eq!(state.ui.dialog, Some(Dialog::DaemonUpdate(MACHINE)));
+    }
+
+    #[test]
+    fn the_services_failure_stays_until_a_daemon_answers_or_is_newer() {
+        let mut state = with_local_service_not_started();
+        open(&mut state, MACHINE);
+        attempt_failed(&mut state, MACHINE, None);
+        let after_no_answer = this_update(&state).cloned();
+        let dialog = state.ui.dialog.clone();
+        attempt_failed(&mut state, MACHINE, Some(older()));
+        let after_a_refusal = this_update(&state).cloned();
+        let mut newer = state.clone();
+        attempt_failed(&mut newer, MACHINE, newer_over_ssh());
+        connect(&mut state, MACHINE, &other_build());
+
+        assert!(matches!(after_no_answer, Some(DaemonUpdate::Failed(_))));
+        assert_eq!(dialog, Some(Dialog::DaemonUpdate(MACHINE)));
+        assert!(matches!(after_a_refusal, Some(DaemonUpdate::Failed(_))));
+        assert_eq!(this_update(&newer), None);
+        assert_eq!(
+            start(&mut newer, MACHINE),
+            None,
+            "it would move it backwards"
+        );
+        assert_eq!(this_update(&state), None, "the offer comes back");
+        assert_eq!(
+            update_line(the_machine(&state)).map(|line| line.text),
+            Some("Update available.")
+        );
+    }
+
+    /// The wait of this computer's service for its one working agent.
+    fn with_local_service_waiting() -> AppState {
+        let mut state = with_local_service(&[AgentStatus::Working]);
+        start(&mut state, MACHINE);
+        wait_for_idle(&mut state, MACHINE);
+        state
+    }
+
+    #[test]
+    fn the_services_wait_shows_in_the_confirmations_place_and_its_cancel_keeps_the_offer() {
+        let mut state = with_local_service(&[AgentStatus::Working]);
+        start(&mut state, MACHINE);
+        let asked = state.ui.dialog.clone();
+
+        let started = wait_for_idle(&mut state, MACHINE);
+        let waits = (this_update(&state).cloned(), state.ui.dialog.clone());
+        let line = update_line(the_machine(&state)).unwrap();
+        let again = (
+            start(&mut state, MACHINE),
+            jobs_to_check(&mut state, MACHINE),
+            wait_for_idle(&mut state, MACHINE),
+        );
+        cancel_wait(&mut state, MACHINE);
+
+        assert_eq!(asked, Some(Dialog::ConfirmUpdate(MACHINE)));
+        assert_eq!(started, None);
+        assert_eq!(
+            waits,
+            (
+                Some(DaemonUpdate::Waiting),
+                Some(Dialog::DaemonUpdate(MACHINE))
+            )
+        );
+        assert_eq!(
+            (line.text, line.link, line.down),
+            ("Updates once its agents are idle.", UpdateLink::Show, false)
+        );
+        assert_eq!(again, (None, None, None));
+        assert_eq!(this_update(&state), None);
+        assert_eq!(state.ui.dialog, Some(Dialog::DaemonUpdate(MACHINE)));
+    }
+
+    #[test]
+    fn the_services_wait_holds_while_the_app_does_not_see_its_agents() {
+        let mut state = with_local_service_waiting();
+        drop_connection(&mut state, MACHINE);
+        set_status(&mut state, AgentId::new(1), AgentStatus::Idle);
+
+        let unseen = start_when_idle(&mut state, MACHINE);
+        let line = update_line(the_machine(&state));
+        attempt_failed(&mut state, MACHINE, Some(older()));
+        let after_a_refusal = this_update(&state).cloned();
+        connect(&mut state, MACHINE, &other_build());
+
+        assert_eq!(unseen, None);
+        assert_eq!(line, None, "the lost connection shows instead");
+        assert_eq!(after_a_refusal, Some(DaemonUpdate::Waiting));
+        assert_eq!(this_update(&state), Some(&DaemonUpdate::Waiting));
+        assert_eq!(
+            start_when_idle(&mut state, MACHINE),
+            Some(run(service_plan()))
+        );
+        assert_eq!(start_when_idle(&mut state, MACHINE), None, "once");
+    }
+
+    #[test]
+    fn the_services_wait_ends_for_the_apps_build_and_for_a_newer_daemon() {
+        let mut updated = with_local_service_waiting();
+        let mut newer_release = updated.clone();
+        let mut newer_protocol = updated.clone();
+        let app = app_build(&updated);
+
+        connect(&mut updated, MACHINE, &app);
+        connect(&mut newer_release, MACHINE, &newer_build());
+        attempt_failed(&mut newer_protocol, MACHINE, newer_over_ssh());
+
+        assert_eq!(this_update(&updated), None);
+        assert_eq!(updated.ui.dialog, None);
+        assert_eq!(this_update(&newer_release), None);
+        assert_eq!(this_update(&newer_protocol), None);
+        assert_eq!(start(&mut newer_release, MACHINE), None);
+        assert_eq!(jobs_to_check(&mut newer_release, MACHINE), None);
+    }
+
+    #[test]
+    fn a_service_of_the_apps_build_has_nothing_to_restart() {
+        let mut state = with_local_service(&[AgentStatus::Idle]);
+        let app = app_build(&state);
+        connect(&mut state, MACHINE, &app);
+
+        assert_eq!(jobs_to_check(&mut state, MACHINE), None);
+        assert_eq!(start(&mut state, MACHINE), None);
+        assert_eq!(start_now(&mut state, MACHINE), None);
+        assert_eq!(wait_for_idle(&mut state, MACHINE), None);
+    }
+
+    #[test]
+    fn another_build_of_this_computer_the_app_cannot_restart_shows_nothing() {
+        let mut state = with_local_service(&[AgentStatus::Idle]);
+        the_machine_mut(&mut state).update_plan = None;
+
+        assert_eq!(update_line(the_machine(&state)), None);
+        assert_eq!(jobs_to_check(&mut state, MACHINE), None);
+        assert_eq!(start(&mut state, MACHINE), None);
+    }
+
+    #[test]
+    fn a_run_of_the_services_restart_cannot_start_again() {
+        let mut state = with_local_service(&[AgentStatus::Idle]);
+        start(&mut state, MACHINE).unwrap();
+        let again = |state: &mut AppState| {
+            (
+                start(state, MACHINE),
+                start_now(state, MACHINE),
+                jobs_to_check(state, MACHINE),
+                wait_for_idle(state, MACHINE),
+            )
+        };
+
+        let running = again(&mut state);
+        restart_ended(&mut state, MACHINE, Ok(()));
+        let reconnecting = again(&mut state);
+
+        assert_eq!(running, (None, None, None, None));
+        assert_eq!(reconnecting, (None, None, None, None));
+    }
+
+    #[test]
+    fn a_read_of_the_jobs_that_will_not_run_lets_the_next_click_read_again() {
+        let mut state = with_local_service(&[AgentStatus::Idle]);
+        jobs_to_check(&mut state, MACHINE).unwrap();
+
+        job_check_dropped(&mut state, MACHINE);
+
+        assert!(!update_line(the_machine(&state)).unwrap().under_way);
+        assert!(jobs_to_check(&mut state, MACHINE).is_some());
+    }
+
+    #[test]
+    fn the_sidebar_line_names_the_steps_of_the_services_restart() {
+        let mut state = with_local_service(&[]);
+        let progress = |state: &AppState| {
+            update_line(the_machine(state))
+                .and_then(|line| line.progress)
+                .map(|progress| (progress.text, progress.percent))
+        };
+        start(&mut state, MACHINE).unwrap();
+        let stopping = progress(&state);
+        step_started(&mut state, MACHINE, UpdateStep::Start);
+        let starting = progress(&state);
+        step_started(&mut state, MACHINE, UpdateStep::Stop);
+        let never_back = progress(&state);
+        restart_ended(&mut state, MACHINE, Ok(()));
+
+        assert_eq!(stopping, Some(("Stopping".to_owned(), 0)));
+        assert_eq!(starting, Some(("Starting".to_owned(), 33)));
+        assert_eq!(never_back, starting);
+        assert_eq!(progress(&state), Some(("Reconnecting".to_owned(), 66)));
+    }
+
+    #[test]
+    fn the_services_run_says_which_build_it_replaces() {
+        let replaces = |state: &AppState| match this_update(state) {
+            Some(DaemonUpdate::Running(progress)) => progress.replaces.clone(),
+            other => panic!("expected a run, got {other:?}"),
+        };
+        let mut connected = with_local_service(&[]);
+        let mut unknown = with_local_service_not_started();
+        attempt_failed(&mut unknown, MACHINE, None);
+
+        start(&mut connected, MACHINE).unwrap();
+        start(&mut unknown, MACHINE).unwrap();
+
+        assert_eq!(replaces(&connected), Some(other_build()));
+        assert_eq!(replaces(&unknown), None, "no daemon runs");
+    }
+
+    #[test]
+    fn the_confirmation_says_what_the_services_restart_does_to_the_agents() {
+        let text = |agents: &[AgentStatus], holders: Vec<AgentId>| {
+            let mut state = with_local_service(agents);
+            jobs_checked(&mut state, MACHINE, holders);
+            let asked = confirmation(&state, MACHINE, "Local").unwrap();
+            (asked.text, asked.offers_wait)
+        };
+        let restart = format!(
+            "The update restarts the background service with this app's version, {}.",
+            app_build(&with_local_service(&[])).version
+        );
+
+        assert_eq!(
+            text(&[AgentStatus::Working], Vec::new()),
+            (
+                format!(
+                    "{restart} It interrupts these agents, which resume their conversations after it."
+                ),
+                true
+            )
+        );
+        assert_eq!(
+            text(
+                &[AgentStatus::Working, AgentStatus::Idle],
+                vec![AgentId::new(2)]
+            ),
+            (
+                format!(
+                    "{restart} It interrupts the busy agents, which resume their conversations after it, and loses the scheduled jobs the idle ones may hold."
+                ),
+                true
+            )
+        );
+        assert_eq!(
+            text(&[AgentStatus::Idle], vec![AgentId::new(1)]),
+            (
+                format!("{restart} These agents may hold scheduled jobs, which it loses."),
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn a_service_that_lost_its_connection_is_asked_about_since_its_agents_cannot_be_seen() {
+        let mut state = with_local_service(&[AgentStatus::Idle]);
+        drop_connection(&mut state, MACHINE);
+
+        let started = start(&mut state, MACHINE);
+        let asked = confirmation(&state, MACHINE, "Local").unwrap();
+
+        assert_eq!(started, None);
+        assert_eq!(state.ui.dialog, Some(Dialog::ConfirmUpdate(MACHINE)));
+        assert!(
+            asked.text.contains(
+                "The app cannot list Local's agents while the app is not connected to it."
+            ),
+            "{}",
+            asked.text
+        );
+        assert_eq!(asked.list_note, None, "none was busy");
+        assert!(!asked.offers_wait);
+    }
+
+    #[test]
+    fn a_stop_that_failed_with_nothing_to_stop_by_hand_says_the_old_version_runs() {
+        let failed = FailedUpdate {
+            plan: service_plan(),
+            failure: UpdateFailure::NotStopped { by_hand: None },
+            message: String::new(),
+        };
+
+        let text = failure_text(&failed, "Local");
+
+        assert_eq!(text.title, "Local was not updated");
+        assert_eq!(
+            text.lead,
+            "The app could not stop the daemon, so Local still runs its old version."
+        );
+        assert_eq!(text.hint, None);
+        assert!(!failed.offers_update_now());
+    }
+
+    #[test]
+    fn a_restart_that_left_no_daemon_says_so() {
+        let state = with_local_service_not_started();
+        let Some(DaemonUpdate::Failed(failed)) = this_update(&state).cloned() else {
+            panic!("expected a failure, got {:?}", this_update(&state));
+        };
+
+        let text = failure_text(&failed, "Local");
+        let line = update_line(the_machine(&state)).unwrap();
+
+        assert_eq!(text.title, "The new daemon did not start");
+        assert_eq!(
+            (line.text, line.link, line.down, line.retry),
+            (
+                "Update failed during the restart.",
+                UpdateLink::Show,
+                true,
+                true
+            )
+        );
+        assert!(!failed.offers_update_now());
+    }
+
+    #[test]
+    fn back_on_the_services_failure_leaves_the_offer_or_closes_the_dialog() {
+        let mut offered = with_local_service(&[]);
+        start(&mut offered, MACHINE).unwrap();
+        restart_ended(&mut offered, MACHINE, Err(RestartFailure::Busy));
+        open(&mut offered, MACHINE);
+        let mut nothing_left = with_local_service_not_started();
+        attempt_failed(&mut nothing_left, MACHINE, None);
+        open(&mut nothing_left, MACHINE);
+
+        back(&mut offered, MACHINE);
+        back(&mut nothing_left, MACHINE);
+
+        assert_eq!(this_update(&offered), None);
+        assert_eq!(offered.ui.dialog, Some(Dialog::DaemonUpdate(MACHINE)));
+        assert_eq!(this_update(&nothing_left), None);
+        assert_eq!(nothing_left.ui.dialog, None);
+    }
 }
