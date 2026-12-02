@@ -15,6 +15,7 @@ use dioxus::prelude::*;
 use crate::connection::Cockpit;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::use_presence;
+use crate::ui::stop_button::StopButton;
 
 /// The class of a value the daemon could not give.
 const UNKNOWN_CLASS: &str = "load-unknown";
@@ -161,12 +162,10 @@ fn known_load(
                     {format::count(idle.count, "idle session", "idle sessions")}
                     ": {format::cores(idle.cpu)} cores, {format::memory(idle.memory_bytes)}"
                 }
-                button {
-                    class: "button small warning-outline",
+                StopButton {
+                    label: "Stop the idle sessions…",
                     title: "Pick the idle sessions to stop",
                     onclick: move |_| open_stop_idle(cockpit, machine),
-                    span { class: "stop-square", aria_hidden: true }
-                    "Stop the idle sessions…"
                 }
             }
         }
@@ -403,12 +402,10 @@ fn AgentDetail(detail: Option<Detail>) -> Element {
                             span { class: "load-command-line mono", title: "{command.command}", "{command.command}" }
                             span { class: "load-figure", "{format::cores(command.cpu)} cores" }
                             span { class: "load-figure", "{format::memory(command.memory_bytes)}" }
-                            button {
-                                class: "stop-button",
+                            StopButton {
                                 aria_label: "Stop {command.command}",
                                 title: "Stop this command (SIGTERM to process {command.pid.get()})",
                                 onclick: move |_| cockpit.change(|_| machine_load::stop_process(agent, command.pid)),
-                                span { class: "stop-square", aria_hidden: true }
                             }
                         }
                     }
@@ -416,12 +413,10 @@ fn AgentDetail(detail: Option<Detail>) -> Element {
                         if ended {
                             span { class: "muted small", title: "Resume brings it back.", "Its session ended" }
                         } else {
-                            button {
-                                class: "button small warning-outline",
+                            StopButton {
+                                label: "Stop the session",
                                 title: "Ends its claude and its commands. Resume brings it back.",
                                 onclick: move |_| cockpit.change(|state| stop_session::request_stop(state, agent)),
-                                span { class: "stop-square", aria_hidden: true }
-                                "Stop the session"
                             }
                         }
                     }
@@ -446,5 +441,25 @@ fn LoadBar(
             div { class: "bar", div { class: "bar-fill {class}", style: "width: {percent}%" } }
             span { class: "load-figure mono", "{value}" }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_session_stop_sits_at_the_right_of_its_row() {
+        const STYLESHEET: &str = include_str!("../style.css");
+
+        // The row spreads its children apart, so its only child, the Stop, would sit at its left.
+        let rule: Vec<&str> = STYLESHEET
+            .split_once(".load-detail-actions .stop-button {")
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .map(|(body, _)| body.lines().map(str::trim).collect())
+            .unwrap_or_default();
+
+        assert!(
+            rule.contains(&"margin-left: auto;"),
+            "the session's Stop rule is {rule:?}"
+        );
     }
 }

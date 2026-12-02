@@ -364,8 +364,16 @@ impl AgentEntry {
         }))
     }
 
-    /// The running task that a running call started: stopping the task stops the call.
+    /// The running task that a running tool call started: stopping the task stops the call. `None`
+    /// for a subagent, which the agent map stops with the subagents under it, and once the call
+    /// ends, though a task it launched in the background runs on.
     pub fn call_task(&self, item: ItemId) -> Option<&BackgroundTask> {
+        let ItemBody::ToolCall(call) = &self.transcript.get(item)?.body else {
+            return None;
+        };
+        if call.status != ToolCallStatus::Running {
+            return None;
+        }
         self.details
             .loaded()?
             .background_tasks
@@ -1141,6 +1149,41 @@ mod tests {
                 item: ItemId::new(CALL + 1)
             })
         );
+    }
+
+    #[test]
+    fn a_task_stops_its_call_only_while_the_call_runs() {
+        let mut entry = AgentEntry::new(summary(1, AgentStatus::Working));
+        entry.details = Loadable::Loaded(AgentDetails {
+            background_tasks: vec![BackgroundTask {
+                id: BackgroundTaskId::new("task-1".to_owned()),
+                kind: BackgroundTaskKind::Command,
+                description: "cargo build".to_owned(),
+                status: BackgroundTaskStatus::Running,
+                started_at: Timestamp::from_unix_millis(0),
+                ended_at: None,
+                tool_calls: 0,
+                call: Some(ItemId::new(CALL)),
+            }],
+            ..AgentDetails::default()
+        });
+        assert!(entry.call_task(ItemId::new(CALL)).is_none());
+
+        entry.transcript.append(bash_call(ToolCallStatus::Running));
+        assert!(entry.call_task(ItemId::new(CALL)).is_some());
+
+        // A command launched in the background ends its call at once, while its task runs on.
+        entry.transcript.append(bash_call(ToolCallStatus::Done));
+        assert!(entry.call_task(ItemId::new(CALL)).is_none());
+
+        let ItemBody::ToolCall(call) = bash_call(ToolCallStatus::Running).body else {
+            panic!("bash_call makes a tool call");
+        };
+        entry.transcript.append(TranscriptItem {
+            body: ItemBody::Subagent(call),
+            ..bash_call(ToolCallStatus::Running)
+        });
+        assert!(entry.call_task(ItemId::new(CALL)).is_none());
     }
 
     #[test]

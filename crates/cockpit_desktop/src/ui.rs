@@ -57,6 +57,7 @@ mod settings;
 mod shell_menu;
 mod sidebar;
 mod splitter;
+mod stop_button;
 mod stop_session;
 mod subagent_menu;
 mod tab_drag;

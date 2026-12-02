@@ -28,6 +28,7 @@ use crate::ui::messages::MessagesBody;
 use crate::ui::presence::use_agent_presence;
 use crate::ui::reorder::block_id;
 use crate::ui::splitter::APP_ID;
+use crate::ui::stop_button::StopButton;
 use crate::{bridge, local};
 
 /// The floating blocks' box. The quotes' notes go below its cards.
@@ -939,9 +940,7 @@ fn RunningBody(
                                 }
                             }
                             if running {
-                                button {
-                                    class: "stop-button",
-                                    aria_label: "{stop_label}",
+                                StopButton {
                                     title: "{stop_label}",
                                     onclick: move |event: MouseEvent| {
                                         // The row under it opens the agent map.
@@ -949,7 +948,6 @@ fn RunningBody(
                                         let id = id.clone();
                                         cockpit.change(|_| actions::stop_task(agent, id));
                                     },
-                                    span { class: "stop-square", aria_hidden: true }
                                 }
                             }
                         }

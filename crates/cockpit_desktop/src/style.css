@@ -2838,13 +2838,7 @@ html.reordering * {
   border-top: 1px solid var(--line-divider);
 }
 
-.load-detail-actions .button,
-.load-foot .button {
-  flex: none;
-  white-space: nowrap;
-}
-
-.load-detail-actions .button {
+.load-detail-actions .stop-button {
   margin-left: auto;
 }
 
@@ -4127,21 +4121,18 @@ html.reordering * {
 /* What you answered when Claude Code asked, on the call's line. */
 .answer-tag {
   flex: none;
-  padding: 0 5px;
-  border: 1px solid var(--line-strong);
-  border-radius: 4px;
-  font-size: 10.5px;
-  line-height: 15px;
-  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--dim);
 }
 
-.answer-tag.allowed {
-  border-color: rgba(74, 194, 107, 0.35);
+.answer-tag.allowed > .icon {
   color: var(--green);
 }
 
-.answer-tag.denied {
-  border-color: rgba(244, 112, 103, 0.35);
+.answer-tag.denied > .icon {
   color: var(--red);
 }
 
@@ -5690,60 +5681,108 @@ html.reordering * {
   background: currentColor;
 }
 
-/* A background task's Stop: the composer's Stop, smaller and quieter, red under the pointer. */
+/* Every Stop of the app but the composer's (ui/stop_button.rs): grey at rest, red under the
+   pointer. Alone, the square sits in a ring of 20 pixels. With a word, both sit in a pill. */
 .stop-button {
   flex: none;
-  width: 26px;
-  height: 26px;
-  padding: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 7px;
-  border: 1px solid var(--line-control);
-  background: var(--raised);
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  transition:
+    background-color var(--motion-hover) var(--ease),
+    color var(--motion-hover) var(--ease),
+    box-shadow var(--motion-hover) var(--ease),
+    transform var(--motion-hover) var(--ease);
+}
+
+.stop-button.alone {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+}
+
+.stop-button.alone > .stop-ring {
+  width: 20px;
+  height: 20px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+
+.stop-button .stop-square {
+  width: 8px;
+  height: 8px;
+  border-radius: 1.5px;
+}
+
+.stop-button.with-label {
+  min-height: 32px;
+  padding: 0 12px 0 10px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px var(--line-control);
   color: var(--text-soft);
+}
+
+.stop-button.with-label > .stop-ring {
+  display: contents;
+}
+
+/* In place of a call's 7 px status dot while the call runs: a 17 px button that takes the dot's
+   room in a row, and sits on its center in a step's column. */
+.stop-button.dot {
+  width: 17px;
+  height: 17px;
+  margin: 0 -5px;
+}
+
+.stop-button.dot > .stop-ring {
+  width: 13px;
+  height: 13px;
+  box-shadow: inset 0 0 0 1.25px currentColor;
+}
+
+.stop-button.dot .stop-square {
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+}
+
+.step > .stop-button.dot {
+  position: absolute;
+  top: calc(var(--dot-top) - 5px);
+  left: -5px;
+  margin: 0;
+}
+
+.map-call > .stop-button.dot {
+  margin-top: 2px;
+}
+
+.compact-tool > .stop-button.dot {
+  margin: 0 -5px 0 -6px;
 }
 
 .stop-button:hover,
 .stop-button:focus-visible {
-  border-color: #713b37;
-  background: rgba(244, 112, 103, 0.16);
+  background: rgba(244, 112, 103, 0.14);
   color: var(--red);
 }
 
-/* A running call's own stop, after its time. */
-.call-stop {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 20px;
-  margin-left: 8px;
-  padding: 0 7px;
-  border: 1px solid var(--line-control);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-soft);
-  font-size: 11.5px;
-  vertical-align: 1px;
+.stop-button.with-label:hover,
+.stop-button.with-label:focus-visible {
+  box-shadow: inset 0 0 0 1px #713b37;
 }
 
-.call-stop,
+.stop-button.dot,
 .waiting-call {
   animation: fade-in var(--motion-in) var(--ease-out) backwards;
-}
-
-.call-stop .stop-square {
-  width: 7px;
-  height: 7px;
-}
-
-.call-stop:hover,
-.call-stop:focus-visible {
-  border-color: #713b37;
-  background: rgba(244, 112, 103, 0.16);
-  color: var(--red);
 }
 
 .badges {
@@ -6824,6 +6863,12 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   min-width: 0;
 }
 
+/* The buttons after the message share one height, Send's. */
+.composer-tools .menu-button,
+.prompt-tools .menu-button {
+  min-height: 32px;
+}
+
 .menu-button-label {
   min-width: 0;
   overflow: hidden;
@@ -6944,15 +6989,13 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   transform: none;
 }
 
-/* The model is not downloaded yet. */
+/* The model is not downloaded yet: a dot at the top right corner, clear of the mic. */
 .mic-badge {
   position: absolute;
-  right: -2px;
-  bottom: -2px;
-  width: 14px;
-  height: 14px;
-  display: inline-grid;
-  place-items: center;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--teal);
   color: var(--bg);
@@ -7413,12 +7456,12 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
 
 /* Stop and Send share one cell: the glyph that does not apply fades and shrinks away. */
 .send-button {
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   margin-left: 4px;
   display: inline-grid;
   place-items: center;
-  border-radius: 10px;
+  border-radius: 50%;
   border: 0;
   background: var(--text);
   color: var(--bg);
@@ -7450,11 +7493,11 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
     transform var(--motion-out) var(--ease-in);
 }
 
-/* The square takes 14 of the button's 36 pixels, 11 on each side, to read as Stop at a glance. */
+/* The square takes 12 of the button's 32 pixels, 10 on each side, to read as Stop at a glance. */
 .send-button .stop-square {
-  width: 14px;
-  height: 14px;
-  border-radius: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 2.5px;
 }
 
 .send-button.stop:hover {
@@ -14246,7 +14289,6 @@ label.icon-button,
 .swatch:active,
 .waiting-thumb:active,
 .attachment-open:active,
-.call-stop:active,
 .waiting-call:active,
 .stop-button:active,
 .effort:active,
