@@ -553,6 +553,10 @@ pub struct NewAgentForm {
     /// The folders under the folder field, in the recent folders' place. `None` until the field is
     /// typed in.
     pub folders: Option<FolderList>,
+    /// The folder the dialog asks Claude Code's defaults for (`claude_defaults`): the field's when
+    /// the dialog opened, and at the last change of machine, account or model, pick of a folder or
+    /// a project, or opening of the model menu. Typing in the field leaves it.
+    pub defaults_folder: PathBuf,
 }
 
 /// The folder the new agent dialog's folder field names, with the folders the daemon listed in it.

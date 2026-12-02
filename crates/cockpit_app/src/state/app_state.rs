@@ -17,6 +17,7 @@ use strum::VariantArray;
 use super::accounts::SignIns;
 use super::chat_images::KeptImage;
 use super::claude_command::ClaudeCommandToSend;
+use super::claude_defaults::KnownDefaults;
 use super::daemon_probe::DaemonProbe;
 use super::daemon_start::DaemonStart;
 use super::daemon_update::DaemonUpdate;
@@ -541,6 +542,8 @@ pub struct MachineState {
     /// The daemon is older than `folders.list`: the folder field lists nothing until the app
     /// connects again.
     pub folders_unknown: bool,
+    /// What Claude Code gives a new agent, for the new agent dialog.
+    pub claude_defaults: KnownDefaults,
     /// How the daemon stands against this app, when it does not run this app's build: from the
     /// protocol of a refusal, or from the build a connection told.
     pub version_gap: Option<VersionGap>,
@@ -607,6 +610,7 @@ impl MachineState {
             sign_ins: SignIns::default(),
             sessions: Loadable::NotRequested,
             folders_unknown: false,
+            claude_defaults: KnownDefaults::default(),
             version_gap: None,
             update_plan: None,
             daemon_probe: DaemonProbe::Unknown,

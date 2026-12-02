@@ -16,6 +16,7 @@ use cockpit_protocol::{
 
 use super::actions::Direction;
 use super::app_state::{AgentEntry, AppState, MachineState};
+use super::claude_defaults;
 use super::drafts::Drafts;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::{Dialog, NewAgentForm};
@@ -399,6 +400,7 @@ pub fn pick_new_agent_account(state: &mut AppState, drafts: &mut Drafts, id: Acc
     if let Some(Dialog::NewAgent(form)) = &mut state.ui.dialog {
         form.account = Some(id);
         form.menu = None;
+        form.defaults_folder = claude_defaults::field_folder(drafts);
         drafts.new_agent.session_highlighted = 0;
     }
 }
@@ -942,10 +944,11 @@ pub(super) fn keep_state(state: &mut AppState, machine: MachineId, account_state
         Some(kept) => *kept = account,
         None => known.accounts.push(account),
     }
+    let states = &mut known.sign_ins.states;
     known
-        .sign_ins
-        .states
-        .insert(account_state.account.id, account_state);
+        .claude_defaults
+        .account_seen(states.get(&account_state.account.id), &account_state);
+    states.insert(account_state.account.id, account_state);
 }
 
 /// An answer to `accounts.list` from `machine`.
@@ -963,6 +966,10 @@ pub fn listed(state: &mut AppState, machine: MachineId, result: Result<ResponseB
             environment_credentials,
         }) => {
             sign_ins.environment_credentials = environment_credentials;
+            for now in &accounts {
+                let before = sign_ins.states.get(&now.account.id);
+                known.claude_defaults.account_seen(before, now);
+            }
             sign_ins.states = accounts
                 .into_iter()
                 .map(|account| (account.account.id, account))

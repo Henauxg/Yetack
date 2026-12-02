@@ -103,6 +103,7 @@ fn apply_session_update(
             };
             // The daemon may have been updated.
             known.folders_unknown = false;
+            known.claude_defaults.forget();
             daemon_start::connected(known);
             daemon_update::connected(state, machine);
             apply_catchup(state, drafts, catchup, machine);

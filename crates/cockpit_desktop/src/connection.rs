@@ -1814,6 +1814,11 @@ async fn run_demo(
                         spawn(demo::play_move(state, drafts, outgoing));
                         continue;
                     }
+                    // A `claude` starts for it: the requests behind it do not wait.
+                    if matches!(outgoing.request, Request::ClaudeDefaults(_)) {
+                        spawn(answer_aside(state, drafts, outgoing));
+                        continue;
+                    }
                     let machine = outgoing.machine();
                     let Outgoing { request, purpose, .. } = outgoing;
                     tokio::time::sleep(demo::latency(&request)).await;
@@ -1845,6 +1850,29 @@ async fn run_demo(
             }
         }
     }
+}
+
+/// Answers a demo request after its latency, beside the queue of the others. Its answer asks for
+/// nothing more.
+async fn answer_aside(
+    mut state: Signal<AppState>,
+    mut drafts: Signal<Drafts>,
+    mut outgoing: Outgoing,
+) {
+    let machine = outgoing.machine();
+    let Outgoing {
+        request, purpose, ..
+    } = outgoing;
+    tokio::time::sleep(demo::latency(&request)).await;
+    let result = demo::answer_from(&state.read(), machine, &request);
+    state::apply_response(
+        &mut state.write(),
+        &mut drafts.write(),
+        request.method(),
+        purpose,
+        result,
+        machine,
+    );
 }
 
 /// Plays a successful update on the demo's screens: the script's lines or the service's steps,

@@ -30,14 +30,14 @@ use super::reload::{self, Reload};
 use super::requests::{Outgoing, Purpose, Shift, history_request};
 use super::transcript::HistoryState;
 use super::ui_state::{
-    Block, Dialog, FileView, NewAgentForm, NewAgentTab, PaletteOrigin, Popout, Popover, Reopening,
-    TitleEdit, TitlePlace, Travel, ViewMode, WindowSpot, is_markdown,
+    Block, Dialog, FileView, FormMenu, NewAgentForm, NewAgentTab, PaletteOrigin, Popout, Popover,
+    Reopening, TitleEdit, TitlePlace, Travel, ViewMode, WindowSpot, is_markdown,
 };
 use super::utf16_offset::Utf16Offset;
 use super::{
-    accounts, blocks_view, docks, export, file_edits, file_reread, file_tree, folder_field,
-    grouping, machine_sources, open_file, projects, quotes, sending, stop_session, terminals,
-    title_emoji,
+    accounts, blocks_view, claude_defaults, docks, export, file_edits, file_reread, file_tree,
+    folder_field, grouping, machine_sources, open_file, projects, quotes, sending, stop_session,
+    terminals, title_emoji,
 };
 use crate::format::{self, MODE_CHOICES, MODEL_CHOICES};
 use crate::machine::MachineId;
@@ -3083,6 +3083,7 @@ pub fn open_new_agent(state: &mut AppState, drafts: &mut Drafts) {
             known.sessions = Loadable::NotRequested;
         }
         known.sign_ins.refresh();
+        claude_defaults::forget_failures(known);
     }
     state.ui.popover = None;
     state.ui.dialog = Some(Dialog::NewAgent(NewAgentForm {
@@ -3092,6 +3093,7 @@ pub fn open_new_agent(state: &mut AppState, drafts: &mut Drafts) {
         mode: Some(mode),
         selected,
         project,
+        defaults_folder: PathBuf::from(folder.trim()),
         ..NewAgentForm::default()
     }));
     drafts.new_agent = NewAgentDraft {
@@ -3230,6 +3232,7 @@ pub fn pick_new_agent_machine(
         form.folders = None;
         form.account = None;
         form.menu = None;
+        form.defaults_folder = claude_defaults::field_folder(drafts);
     });
     // Its sessions and sign-ins are asked again, as when the dialog opens.
     if let Some(known) = state.machines.get_mut(machine) {
@@ -3262,7 +3265,31 @@ pub fn pick_new_agent_project(
         form.project = Some(project);
         form.menu = None;
     });
+    claude_defaults::take_folder(state, drafts);
     new_folder
+}
+
+/// Picks the new agent's model, `None` for Claude Code's default, and closes the menu. The
+/// dialog asks for its defaults in the folder the field names now.
+pub fn pick_new_agent_model(state: &mut AppState, drafts: &Drafts, model: Option<String>) {
+    with_new_agent_form(state, |form| {
+        form.model = model;
+        form.menu = None;
+    });
+    claude_defaults::take_folder(state, drafts);
+}
+
+/// Opens one of the new agent dialog's menus, or closes it when it is open. The model menu asks
+/// for the defaults of the folder the field names now.
+pub fn toggle_new_agent_menu(state: &mut AppState, drafts: &Drafts, menu: FormMenu) {
+    let mut opens = false;
+    with_new_agent_form(state, |form| {
+        opens = form.menu != Some(menu);
+        form.menu = opens.then_some(menu);
+    });
+    if opens && menu == FormMenu::Model {
+        claude_defaults::take_folder(state, drafts);
+    }
 }
 
 /// The past sessions the "Resume a session" tab lists: those no agent runs, of `account` when
@@ -3405,7 +3432,7 @@ mod tests {
     use crate::state::grouping::GroupKey;
     use crate::state::requests::{apply_response, needed_requests};
     use crate::state::transcript::KEPT_ITEMS_AWAY;
-    use crate::state::ui_state::{BranchCard, ClosedAgent, FormMenu, MAX_FILE_HISTORY, NoteKind};
+    use crate::state::ui_state::{BranchCard, ClosedAgent, MAX_FILE_HISTORY, NoteKind};
 
     const AGENT: u32 = 1;
 

@@ -26,7 +26,7 @@ use crate::hub::input::{ControlPurpose, HubInput, Reply};
 use crate::hub::state::{Agent, Hub};
 use crate::hub::transfers::{self, Arrival};
 use crate::hub::{errors, state};
-use crate::process::{ClaudeCommand, InterruptedTurn, Spawned};
+use crate::process::{ClaudeCommand, InterruptedTurn, Spawned, UserSetup};
 use crate::store::{AgentRecord, RawLog};
 use crate::transcript::{ProcessSession, words};
 use crate::{machine_load, read_file};
@@ -250,6 +250,7 @@ impl Hub {
                 .as_ref()
                 .map(|tools| tools.claude_args(record.id))
                 .unwrap_or_default(),
+            setup: UserSetup::Full,
         })
     }
 
@@ -653,6 +654,7 @@ mod tests {
             interrupted_turn: InterruptedTurn::Leave,
             env: ClaudeEnv::for_tests(),
             agent_tools: Vec::new(),
+            setup: UserSetup::Full,
         };
         let (inputs, _received) = mpsc::channel(16);
         let pid_file = folder.join("claude.pid");

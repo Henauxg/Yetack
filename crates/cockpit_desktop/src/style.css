@@ -6866,6 +6866,36 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   color: var(--text);
 }
 
+/* The effort on the new agent dialog's model button, which can arrive from the daemon after the
+   dialog opens: the button widens and the level fades in. The negative margin takes back the
+   button's gap while the level has no width. The max-width holds "Extra high". */
+.button-level {
+  max-width: 8em;
+  overflow: hidden;
+  white-space: nowrap;
+  animation: button-level-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.button-level.leaving {
+  animation: button-level-out var(--motion-out) var(--ease-in) forwards;
+}
+
+@keyframes button-level-in {
+  from {
+    max-width: 0;
+    margin-left: -6px;
+    opacity: 0;
+  }
+}
+
+@keyframes button-level-out {
+  to {
+    max-width: 0;
+    margin-left: -6px;
+    opacity: 0;
+  }
+}
+
 .composer-tools .key-hint {
   margin-left: 6px;
 }
@@ -8817,6 +8847,23 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   padding: 6px 10px 4px;
   font-size: 12px;
   color: var(--dim);
+}
+
+/* A title with a note on its right, such as the level a "Default" effort gives. */
+.menu-title-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.menu-title.default-note {
+  color: var(--muted);
+}
+
+.default-note strong {
+  color: var(--text);
+  font-weight: 500;
 }
 
 .menu-item {

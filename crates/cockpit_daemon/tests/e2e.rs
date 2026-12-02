@@ -20,21 +20,21 @@ use cockpit_client::{Connection, RequestError, Transport};
 use cockpit_protocol::{
     Account, AccountAddParams, AccountId, AccountParams, AccountPlanUsage, AccountState, AgentId,
     AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState, Approval,
-    ApprovalAnswer, ApprovalDecision, BackgroundTaskId, Base64, Catchup, ClaudeSessionId,
-    CommandChanges, CommandKind, CostUsd, CredentialSource, DaemonId, DetailsChange, EditTexts,
-    Effort, EffortSource, EnvironmentCredentials, ErrorCode, Event, EventRecord, ExportEndParams,
-    ExportOutcome, ExportReadParams, ExportStartParams, FileEdit, HistoryParams, IgnoredSearch,
-    IgnoredSearched, Image, ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody,
-    MAX_CHUNK_BYTES, MachineTerminalOpenParams, McpCallbackParams, McpRemoveParams, McpScope,
-    McpServerParams, McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, MemoryCopy,
-    MoveParams, PROTOCOL_VERSION, PendingId, PermissionMode, Plan, PlanAnswer, PlanDecision,
-    PlanUsage, ProcessId, Prompt, PromptDelivery, PromptParams, Question, QuestionAnswer,
-    QueuedPromptParams, ReadFileParams, RenameParams, Request, ResponseBody, Seq,
-    SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams, Settings, SignIn,
-    SignInWait, StartParams, StopProcessParams, StopTaskParams, TerminalId, TerminalInputParams,
-    TerminalOpenParams, TerminalOwner, TerminalParams, TerminalResizeParams, TerminalSize,
-    TranscriptItem, TransferAction, TransferParams, TurnOutcome, UsageWindow, WaitingPrompt,
-    WaitingState,
+    ApprovalAnswer, ApprovalDecision, BackgroundTaskId, Base64, Catchup, ClaudeDefaults,
+    ClaudeDefaultsParams, ClaudeSessionId, CommandChanges, CommandKind, CostUsd, CredentialSource,
+    DaemonId, DetailsChange, EditTexts, Effort, EffortSource, EnvironmentCredentials, ErrorCode,
+    Event, EventRecord, ExportEndParams, ExportOutcome, ExportReadParams, ExportStartParams,
+    FileEdit, HistoryParams, IgnoredSearch, IgnoredSearched, Image, ImageMediaType,
+    ImportStartParams, ImportWriteParams, ItemBody, MAX_CHUNK_BYTES, MachineTerminalOpenParams,
+    McpCallbackParams, McpRemoveParams, McpScope, McpServerParams, McpServerStatus, McpSignIn,
+    McpToggleAction, McpToggleParams, MemoryCopy, MoveParams, PROTOCOL_VERSION, PendingId,
+    PermissionMode, Plan, PlanAnswer, PlanDecision, PlanUsage, ProcessId, Prompt, PromptDelivery,
+    PromptParams, Question, QuestionAnswer, QueuedPromptParams, ReadFileParams, RenameParams,
+    Request, ResponseBody, Seq, SessionResumeParams, SetEffortParams, SetModeParams,
+    SetModelParams, Settings, SignIn, SignInWait, StartParams, StopProcessParams, StopTaskParams,
+    TerminalId, TerminalInputParams, TerminalOpenParams, TerminalOwner, TerminalParams,
+    TerminalResizeParams, TerminalSize, TranscriptItem, TransferAction, TransferParams,
+    TurnOutcome, UsageWindow, WaitingPrompt, WaitingState,
 };
 use rustix::process::{Pid, Signal};
 use serde_json::{Value, json};
@@ -844,6 +844,64 @@ async fn a_model_typed_in_the_composer_shows_its_own_default_effort() {
     assert_eq!(applied.effort, Some(Effort::Medium));
     assert_eq!(changed.model.as_deref(), Some("other-model"));
     assert_eq!(changed.effort_source, EffortSource::ClaudeCodeDefault);
+}
+
+#[tokio::test]
+async fn claude_defaults_come_from_a_claude_without_mcp_servers_or_hooks() {
+    let setup = Setup::new();
+    let client = setup.connect().await;
+    let ask = |account, folder: PathBuf, model: Option<&str>| {
+        Request::ClaudeDefaults(ClaudeDefaultsParams {
+            account,
+            folder,
+            model: model.map(str::to_owned),
+        })
+    };
+
+    let default = client.ok(ask(AccountId::DEFAULT, setup.work(), None)).await;
+    let missing_folder = setup.temp.path().join("gone");
+    let other = client
+        .ok(ask(AccountId::DEFAULT, missing_folder, Some("other-model")))
+        .await;
+    let unknown_account = client
+        .error_code(ask(AccountId::new(9), setup.work(), None))
+        .await;
+    let launches = setup.wait_for_launches(2);
+    let no_hooks = setup.state().join("no-hooks-settings.json");
+    let settings = format!("--settings={}", no_hooks.display());
+
+    assert_eq!(
+        default,
+        ResponseBody::ClaudeDefaults(ClaudeDefaults {
+            model: Some("fake-model".to_owned()),
+            effort: Some(Effort::Medium),
+        })
+    );
+    assert_eq!(
+        other,
+        ResponseBody::ClaudeDefaults(ClaudeDefaults {
+            model: Some("other-model".to_owned()),
+            effort: Some(Effort::Low),
+        })
+    );
+    assert_eq!(unknown_account, ErrorCode::NotFound);
+    assert_eq!(
+        std::fs::read_to_string(&no_hooks).unwrap(),
+        r#"{"disableAllHooks":true}"#
+    );
+    assert_eq!(launches.len(), 2, "no claude for an unknown account");
+    for launch in &launches {
+        assert!(launch.contains(&"--strict-mcp-config".to_owned()));
+        assert!(launch.contains(&settings));
+        let agent_only = ["--mcp-config", "--resume", "--effort", "--permission-mode"];
+        assert!(
+            !launch
+                .iter()
+                .any(|arg| agent_only.iter().any(|flag| arg.starts_with(flag))),
+            "{launch:?}"
+        );
+    }
+    assert!(launches[1].contains(&"--model=other-model".to_owned()));
 }
 
 #[tokio::test]

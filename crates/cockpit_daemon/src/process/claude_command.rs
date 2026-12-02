@@ -28,6 +28,10 @@ const PERMISSION_MODE_FLAG: &str = "--permission-mode";
 const EFFORT_FLAG: &str = "--effort";
 const RESUME_FLAG: &str = "--resume";
 const FORK_SESSION_FLAG: &str = "--fork-session";
+/// Loads no MCP server but those `--mcp-config` names.
+const STRICT_MCP_CONFIG_FLAG: &str = "--strict-mcp-config";
+/// Settings on top of the user's, from a file or a JSON text.
+const SETTINGS_FLAG: &str = "--settings";
 
 /// Set by a Claude Code session for the commands it runs: a `claude` that sees it thinks it runs
 /// inside another session.
@@ -44,6 +48,20 @@ pub(crate) enum InterruptedTurn {
     Resume,
     /// A user resumes the agent, which a user's stop may have cut off: the turn stays cut.
     Leave,
+}
+
+/// What `claude` starts of the user's own setup, beside reading the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UserSetup {
+    /// The MCP servers and the hooks, as in a terminal.
+    Full,
+    /// No MCP server and no hook, for a `claude` that only answers `get_settings`. The model and
+    /// the effort the settings files give still apply.
+    SettingsOnly {
+        /// A settings file that turns every hook off. It goes as a path: `cmd.exe`, which runs an
+        /// npm `claude.cmd`, refuses an argument that holds a quote.
+        no_hooks: PathBuf,
+    },
 }
 
 /// How to start `claude` for one agent. A prompt never goes on the command line: other users
@@ -66,6 +84,7 @@ pub(crate) struct ClaudeCommand {
     /// The arguments that give `claude` the daemon's MCP server, from `AgentTools::claude_args`.
     /// Empty when the daemon's caller gave no MCP server.
     pub(crate) agent_tools: Vec<OsString>,
+    pub(crate) setup: UserSetup,
 }
 
 impl ClaudeCommand {
@@ -88,6 +107,12 @@ impl ClaudeCommand {
             }
         }
         args.extend(self.agent_tools.iter().cloned());
+        if let UserSetup::SettingsOnly { no_hooks } = &self.setup {
+            args.push(OsString::from(STRICT_MCP_CONFIG_FLAG));
+            let mut settings = OsString::from(format!("{SETTINGS_FLAG}="));
+            settings.push(no_hooks);
+            args.push(settings);
+        }
         args
     }
 
@@ -136,6 +161,7 @@ mod tests {
             interrupted_turn: InterruptedTurn::Leave,
             env: ClaudeEnv::for_tests(),
             agent_tools: Vec::new(),
+            setup: UserSetup::Full,
         }
     }
 
@@ -167,6 +193,33 @@ mod tests {
                 "--resume=session-1"
             ]
             .map(OsString::from)
+        );
+    }
+
+    #[test]
+    fn a_claude_for_the_settings_alone_loads_no_mcp_server_and_runs_no_hook() {
+        let command = ClaudeCommand {
+            model: Some("opus".to_owned()),
+            setup: UserSetup::SettingsOnly {
+                no_hooks: PathBuf::from("/srv/state/no-hooks-settings.json"),
+            },
+            ..command()
+        };
+
+        let args = command.args();
+
+        assert_eq!(
+            args.get(FIXED_ARGS.len()..).unwrap(),
+            [
+                "--model=opus",
+                "--strict-mcp-config",
+                "--settings=/srv/state/no-hooks-settings.json"
+            ]
+            .map(OsString::from)
+        );
+        assert!(
+            args.iter().all(|arg| !arg.to_string_lossy().contains('"')),
+            "cmd.exe refuses an argument with a quote: {args:?}"
         );
     }
 

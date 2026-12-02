@@ -19,35 +19,35 @@ use cockpit_protocol::{
     AgentSummary, Answer, AnswerParams, AnswerState, Approval, ApprovalAnswer, ApprovalDecision,
     AskedQuestion, BackgroundTask, BackgroundTaskId, BackgroundTaskKind, BackgroundTaskStatus,
     Base64, BlameRun, BranchState, BuildCommit, ByteCount, Catchup, ChangedFile, CheckoutKind,
-    CheckoutState, ClaudeCodeVersion, ClaudeCommandParams, ClaudeLoad, ClaudeRoute,
-    ClaudeSessionId, ClientMessage, CommandChanges, CommandKind, CommandLoad, Commit, CommitHash,
-    CommitTexts, Completeness, ContextCategory, ContextUsage, Conversation, ConversationParams,
-    ConversationPlace, ConversationSize, Cores, CostUsd, CredentialSource, DEFAULT_TITLE_MAX_CHARS,
-    DaemonId, DetailsChange, DirEntry, DirListing, EditTexts, Effort, EffortSource, EntryKind,
-    EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, Event, EventRecord, ExportEndParams,
-    ExportOutcome, ExportReadParams, ExportStartParams, FileChange, FileEdit, FileStatus,
-    FindFilesParams, FoldersListParams, FoundFile, GitBlame, GitCommitFile, GitFile, GitFileParams,
-    GitIgnore, GitShowParams, GitStatus, HistoryPage, HistoryParams, IgnoredSearch,
-    IgnoredSearched, Image, ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody, ItemId,
-    LineCounts, ListDirParams, LoadAverage, LoadHistory, LogEntry, MachineLoad,
-    MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams, McpCallbackParams,
-    McpRemoveParams, McpScope, McpServer, McpServerParams, McpServerStatus, McpSignIn,
-    McpToggleAction, McpToggleParams, McpTool, McpTransport, MemoryCopy, Method, MoveParams,
-    MoveProgress, MoveStep, Notes, NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession,
-    PendingId, PermissionMode, PlaceParams, Plan, PlanAnswer, PlanDecision, PlanUsage, Position,
-    ProcessId, Prompt, PromptDelivery, PromptId, PromptParams, Question, QuestionAnswer,
-    QuestionOption, QueuedPromptParams, RateLimitStatus, ReadFileParams, ReleaseVersion, Remote,
-    RenameParams, Repository, Request, RequestId, ResourceUse, ResponseBody, ResponseResult,
-    Selection, Seq, ServerLoad, ServerMessage, ServerPoint, SessionResumeParams, SessionUse,
-    SetEffortParams, SetModeParams, SetModelParams, Settings, ShellChoice, SignIn, SignInWait,
-    SlashCommand, Snapshot, StartParams, StopProcessParams, StopTaskParams, Subagent, SubagentRun,
-    SubagentStatus, SubagentToolCall, TaskListItem, TaskProgress, TaskStatus, TerminalChange,
-    TerminalExit, TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalOwner,
-    TerminalParams, TerminalReadParams, TerminalRenameParams, TerminalResizeParams,
-    TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate, Timestamp, TokenUsage,
-    ToolCall, ToolCallStatus, TranscriptItem, TransferAction, TransferFile, TransferId,
-    TransferParams, TransferPart, TurnEnd, TurnOutcome, Upstream, UsageWindow, UserMessage,
-    WaitingPrompt, WaitingState, WindowUsage,
+    CheckoutState, ClaudeCodeVersion, ClaudeCommandParams, ClaudeDefaults, ClaudeDefaultsParams,
+    ClaudeLoad, ClaudeRoute, ClaudeSessionId, ClientMessage, CommandChanges, CommandKind,
+    CommandLoad, Commit, CommitHash, CommitTexts, Completeness, ContextCategory, ContextUsage,
+    Conversation, ConversationParams, ConversationPlace, ConversationSize, Cores, CostUsd,
+    CredentialSource, DEFAULT_TITLE_MAX_CHARS, DaemonId, DetailsChange, DirEntry, DirListing,
+    EditTexts, Effort, EffortSource, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody,
+    ErrorCode, Event, EventRecord, ExportEndParams, ExportOutcome, ExportReadParams,
+    ExportStartParams, FileChange, FileEdit, FileStatus, FindFilesParams, FoldersListParams,
+    FoundFile, GitBlame, GitCommitFile, GitFile, GitFileParams, GitIgnore, GitShowParams,
+    GitStatus, HistoryPage, HistoryParams, IgnoredSearch, IgnoredSearched, Image, ImageMediaType,
+    ImportStartParams, ImportWriteParams, ItemBody, ItemId, LineCounts, ListDirParams, LoadAverage,
+    LoadHistory, LogEntry, MachineLoad, MachineTerminalInfo, MachineTerminalOpenParams, Mark,
+    MarkParams, McpCallbackParams, McpRemoveParams, McpScope, McpServer, McpServerParams,
+    McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpTransport,
+    MemoryCopy, Method, MoveParams, MoveProgress, MoveStep, Notes, NoticeKind, OlderItems,
+    OnRemote, PROTOCOL_VERSION, PastSession, PendingId, PermissionMode, PlaceParams, Plan,
+    PlanAnswer, PlanDecision, PlanUsage, Position, ProcessId, Prompt, PromptDelivery, PromptId,
+    PromptParams, Question, QuestionAnswer, QuestionOption, QueuedPromptParams, RateLimitStatus,
+    ReadFileParams, ReleaseVersion, Remote, RenameParams, Repository, Request, RequestId,
+    ResourceUse, ResponseBody, ResponseResult, Selection, Seq, ServerLoad, ServerMessage,
+    ServerPoint, SessionResumeParams, SessionUse, SetEffortParams, SetModeParams, SetModelParams,
+    Settings, ShellChoice, SignIn, SignInWait, SlashCommand, Snapshot, StartParams,
+    StopProcessParams, StopTaskParams, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
+    TaskListItem, TaskProgress, TaskStatus, TerminalChange, TerminalExit, TerminalId, TerminalInfo,
+    TerminalInputParams, TerminalOpenParams, TerminalOwner, TerminalParams, TerminalReadParams,
+    TerminalRenameParams, TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt,
+    TerminalUpdate, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TranscriptItem,
+    TransferAction, TransferFile, TransferId, TransferParams, TransferPart, TurnEnd, TurnOutcome,
+    Upstream, UsageWindow, UserMessage, WaitingPrompt, WaitingState, WindowUsage,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -880,6 +880,11 @@ fn requests() -> Vec<Request> {
         Request::FoldersList(FoldersListParams {
             path: PathBuf::from("/srv/projects"),
         }),
+        Request::ClaudeDefaults(ClaudeDefaultsParams {
+            account: work_account().id,
+            folder: PathBuf::from("/srv/projects/shop"),
+            model: Some("opus".to_owned()),
+        }),
         Request::MachineLoad,
         Request::MachineTerminalOpen(machine_terminal_open()),
         Request::MachineTerminals,
@@ -1267,6 +1272,10 @@ fn response_bodies() -> Vec<ResponseBody> {
             }],
         },
         ResponseBody::MachineLoad(machine_load()),
+        ResponseBody::ClaudeDefaults(ClaudeDefaults {
+            model: Some("claude-opus-5-5".to_owned()),
+            effort: Some(Effort::High),
+        }),
         ResponseBody::Accounts {
             accounts: vec![
                 AccountState {
@@ -1604,6 +1613,7 @@ fn method_names_are_pinned() {
             "sessions.list",
             "sessions.resume",
             "folders.list",
+            "claude.defaults",
             "machine.load",
             "machine.terminal_open",
             "machine.terminals",
@@ -1691,6 +1701,7 @@ fn message_and_body_tags_are_pinned() {
             "git_status",
             "sessions",
             "machine_load",
+            "claude_defaults",
             "accounts",
             "account",
         ]
@@ -4670,5 +4681,39 @@ fn a_move_progress_on_the_wire() {
             "steps": ["stop", "copy", "set_aside"],
             "step": "set_aside",
         }),
+    );
+}
+
+#[test]
+fn the_claude_defaults_request_and_its_answer_on_the_wire() {
+    let asked = Request::ClaudeDefaults(ClaudeDefaultsParams {
+        account: AccountId::new(2),
+        folder: PathBuf::from("/srv/projects/shop"),
+        model: None,
+    });
+    let known = ResponseBody::ClaudeDefaults(ClaudeDefaults {
+        model: Some("claude-opus-5-5".to_owned()),
+        effort: Some(Effort::Xhigh),
+    });
+    let without_levels = ResponseBody::ClaudeDefaults(ClaudeDefaults {
+        model: Some("claude-haiku-4-5".to_owned()),
+        effort: None,
+    });
+
+    assert_wire(
+        &asked,
+        json!({"method": "claude.defaults", "params": {
+            "account": 2,
+            "folder": "/srv/projects/shop",
+            "model": null,
+        }}),
+    );
+    assert_wire(
+        &known,
+        json!({"type": "claude_defaults", "model": "claude-opus-5-5", "effort": "xhigh"}),
+    );
+    assert_wire(
+        &without_levels,
+        json!({"type": "claude_defaults", "model": "claude-haiku-4-5", "effort": null}),
     );
 }

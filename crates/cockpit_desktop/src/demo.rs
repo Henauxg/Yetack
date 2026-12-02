@@ -9,6 +9,7 @@ use cockpit_app::config::{
     DaemonConfig, InstallChoice, MachineConfig, MachineSourceConfig, UpdateChoice,
 };
 use cockpit_app::daemon_label::DaemonLabel;
+use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::path_style::PathStyle;
 use cockpit_app::prefs::{CommentPlacement, Dock, GroupBy, ProjectRule, ProjectSplit};
@@ -43,22 +44,23 @@ use cockpit_protocol::{
     AgentSummary, Answer, AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion,
     BackgroundTask, BackgroundTaskId, BackgroundTaskKind, BackgroundTaskStatus, Base64, BlameRun,
     BranchState, BuildCommit, ChangedFile, CheckoutKind, CheckoutState, ClaudeCodeVersion,
-    ClaudeLoad, ClaudeRoute, ClaudeSessionId, CommandChanges, CommandKind, CommandLoad, Commit,
-    CommitHash, CommitTexts, Completeness, ContextCategory, ContextUsage, ConversationSize, Cores,
-    CostUsd, CredentialSource, DaemonId, DirEntry, DirListing, EditTexts, Effort, EffortSource,
-    EntryKind, EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, FileChange, FileEdit,
-    FileStatus, GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus, HistoryPage, IgnoredSearch,
-    IgnoredSearched, Image, ImageMediaType, ItemBody, ItemId, LineCounts as GitLineCounts,
-    LoadAverage, LoadHistory, LogEntry, MachineLoad, MachineTerminalInfo, Mark, McpScope,
-    McpServer, McpServerStatus, McpTool, McpTransport, NOT_SERVING_HINT, Notes, NoticeKind,
-    OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PendingId, PermissionMode, Plan,
-    PlanUsage, Position, ProcessId, Prompt, PromptId, Question, QuestionAnswer, QuestionOption,
-    RateLimitStatus, ReleaseVersion, Remote, Repository, Request, ResourceUse, ResponseBody,
-    Selection, ServerLoad, ServerPoint, SessionUse, ShellChoice, SignIn, SignInWait, SlashCommand,
-    Subagent, SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem, TaskProgress,
-    TaskStatus, TerminalChange, TerminalId, TerminalInfo, TerminalOwner, TerminalUpdate, Timestamp,
-    TokenUsage, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome, Upstream,
-    UsageWindow, UserMessage, WaitingPrompt, WaitingState, WindowUsage, is_pdf_name,
+    ClaudeDefaults, ClaudeLoad, ClaudeRoute, ClaudeSessionId, CommandChanges, CommandKind,
+    CommandLoad, Commit, CommitHash, CommitTexts, Completeness, ContextCategory, ContextUsage,
+    ConversationSize, Cores, CostUsd, CredentialSource, DaemonId, DirEntry, DirListing, EditTexts,
+    Effort, EffortSource, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode,
+    FileChange, FileEdit, FileStatus, GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus,
+    HistoryPage, IgnoredSearch, IgnoredSearched, Image, ImageMediaType, ItemBody, ItemId,
+    LineCounts as GitLineCounts, LoadAverage, LoadHistory, LogEntry, MachineLoad,
+    MachineTerminalInfo, Mark, McpScope, McpServer, McpServerStatus, McpTool, McpTransport,
+    NOT_SERVING_HINT, Notes, NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession,
+    PendingId, PermissionMode, Plan, PlanUsage, Position, ProcessId, Prompt, PromptId, Question,
+    QuestionAnswer, QuestionOption, RateLimitStatus, ReleaseVersion, Remote, Repository, Request,
+    ResourceUse, ResponseBody, Selection, ServerLoad, ServerPoint, SessionUse, ShellChoice, SignIn,
+    SignInWait, SlashCommand, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
+    TaskListItem, TaskProgress, TaskStatus, TerminalChange, TerminalId, TerminalInfo,
+    TerminalOwner, TerminalUpdate, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TranscriptItem,
+    TurnEnd, TurnOutcome, Upstream, UsageWindow, UserMessage, WaitingPrompt, WaitingState,
+    WindowUsage, is_pdf_name,
 };
 use dioxus::prelude::{Signal, WritableExt};
 use serde_json::Value;
@@ -2380,6 +2382,8 @@ pub fn latency(request: &Request) -> Duration {
         }
         // `claude` starts.
         Request::AgentResume(_) => Duration::from_millis(500),
+        // The daemon starts a `claude` to ask it.
+        Request::ClaudeDefaults(_) => Duration::from_millis(1200),
         // The screen must come after the pane fits the terminal to its box, past its opening. A
         // screen drawn narrower wraps its prompt, and the widening leaves the cursor in the middle
         // of it: the demo has no shell to draw the prompt again.
@@ -2694,6 +2698,9 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
             Err(refused(ErrorCode::Unsupported, "The demo runs no shell."))
         }
         Request::FoldersList(params) => list_folders(state, MachineId::THIS, &params.path),
+        Request::ClaudeDefaults(params) => Ok(ResponseBody::ClaudeDefaults(claude_defaults(
+            params.model.as_deref(),
+        ))),
         Request::AgentResume(params)
             if state
                 .agents
@@ -2780,6 +2787,27 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
             .map(ResponseBody::GitCommitFile)
             .ok_or_else(|| refused(ErrorCode::NotFound, "The demo has no such commit.")),
         _ => Ok(ResponseBody::Done),
+    }
+}
+
+/// What Claude Code gives a new agent in the demo: Opus by default, at a high effort, and a medium
+/// one on the other models.
+fn claude_defaults(model: Option<&str>) -> ClaudeDefaults {
+    let model = match model.unwrap_or(format::OPUS.alias) {
+        "fable" => "claude-fable-5-2",
+        "opus" => "claude-opus-5-5",
+        "sonnet" => "claude-sonnet-5-5",
+        "haiku" => "claude-haiku-4-5",
+        other => other,
+    };
+    let effort = if model == "claude-opus-5-5" {
+        Effort::High
+    } else {
+        Effort::Medium
+    };
+    ClaudeDefaults {
+        model: Some(model.to_owned()),
+        effort: Some(effort),
     }
 }
 
@@ -5830,13 +5858,39 @@ mod tests {
     use cockpit_app::state::daemon_update::{DaemonUpdate, FailedUpdate};
     use cockpit_app::state::{HistoryState, WaitingKind};
     use cockpit_protocol::{
-        AgentParams, AnswerParams, FoldersListParams, HistoryParams, MarkParams, PlanAnswer,
-        PlanDecision, PromptDelivery, PromptParams, ReadFileParams, RenameParams,
-        TerminalOpenParams, TerminalParams, TerminalSize,
+        AgentParams, AnswerParams, ClaudeDefaultsParams, FoldersListParams, HistoryParams,
+        MarkParams, PlanAnswer, PlanDecision, PromptDelivery, PromptParams, ReadFileParams,
+        RenameParams, TerminalOpenParams, TerminalParams, TerminalSize,
     };
 
     use super::*;
     use crate::desktop_state::DesktopDialog;
+
+    #[test]
+    fn the_demo_names_a_high_default_effort_for_opus_alone() {
+        let state = state(label());
+        let ask = |model: Option<&str>| {
+            let request = Request::ClaudeDefaults(ClaudeDefaultsParams {
+                account: AccountId::DEFAULT,
+                folder: PathBuf::from("/home/dev/projects/shop"),
+                model: model.map(str::to_owned),
+            });
+            match answer(&state, &request) {
+                Ok(ResponseBody::ClaudeDefaults(defaults)) => (defaults.model, defaults.effort),
+                other => panic!("expected the defaults, got {other:?}"),
+            }
+        };
+
+        assert_eq!(
+            ask(None),
+            (Some("claude-opus-5-5".to_owned()), Some(Effort::High))
+        );
+        assert_eq!(ask(Some("opus")), ask(None));
+        assert_eq!(
+            ask(Some("sonnet")),
+            (Some("claude-sonnet-5-5".to_owned()), Some(Effort::Medium))
+        );
+    }
 
     #[test]
     fn an_update_screen_needs_the_demo() {

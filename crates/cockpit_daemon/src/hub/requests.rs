@@ -223,6 +223,7 @@ impl Hub {
             Request::SessionsList => self.sessions_list(reply),
             Request::SessionsResume(params) => self.sessions_resume(params, reply),
             Request::FoldersList(params) => list_folders(params, reply),
+            Request::ClaudeDefaults(params) => self.claude_defaults(params, reply),
             Request::MachineLoad => {
                 let roots = self.agent_roots();
                 self.load.query(roots, reply);
