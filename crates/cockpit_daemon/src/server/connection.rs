@@ -568,9 +568,9 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
-    use cockpit_protocol::{
-        ClaudeCommandParams, Event, EventRecord, FrameWriter, Request, Settings,
-    };
+    #[cfg(unix)]
+    use cockpit_protocol::FrameWriter;
+    use cockpit_protocol::{ClaudeCommandParams, Event, EventRecord, Request, Settings};
     use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
     use tokio::sync::Semaphore;
 
