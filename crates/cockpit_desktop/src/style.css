@@ -545,7 +545,8 @@ button:disabled {
 }
 
 /* The list reaches 4px into the sidebar's right padding, left of the splitter's grip. Its 6px
-   gutter stays when the list fits, so the panels keep their width when it starts to scroll. */
+   scrollbar stays when the list fits, so the panels keep their width when it starts to scroll.
+   WebKitGTK keeps no `scrollbar-gutter`. */
 .agent-list {
   flex: 1 1 auto;
   min-height: 0;
@@ -553,7 +554,7 @@ button:disabled {
   flex-direction: column;
   gap: 1px;
   margin-right: -4px;
-  scrollbar-gutter: stable;
+  overflow-y: scroll;
 }
 
 /* With several machines, each is a panel of its own: its edge, not a coloured dot, sets it
