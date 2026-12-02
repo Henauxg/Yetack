@@ -334,6 +334,9 @@ pub struct MachinesView {
     pub editing: Option<MachineEdit>,
     /// The server whose ⋯ menu is open.
     pub menu: Option<MachineMenu>,
+    /// The machine the dialog opened on, from the error under its line in the sidebar: its row
+    /// scrolls into view.
+    pub focus: Option<MachineId>,
     /// The form of a machine source, new or edited.
     pub source_form: Option<Box<SourceForm>>,
     /// The machine source whose ⋯ menu is open.

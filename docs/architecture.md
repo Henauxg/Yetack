@@ -444,8 +444,9 @@ The daemon in the app has no socket to check (see [The daemon in the app](#the-d
 ## Client (`cockpit_client`)
 
 - `Transport::Local` connects to the socket, and `Transport::InApp` to a daemon in the same process.
-- `Transport::Ssh` runs `ssh -T -x -o BatchMode=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- <host> '<remote_command>' bridge`.
+- `Transport::Ssh` runs `ssh -T -x -o BatchMode=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ControlPath=none -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- <host> '<remote_command>' bridge`.
   The keepalives end ssh after a minute of silence, so a dead link shows as a lost connection.
+  `ConnectTimeout` makes ssh drop a host address that does not answer within 10 s and try the next one. A dead address, such as a broken NAT64 one, would otherwise hold ssh for about two minutes on Linux, past the 30 s handshake limit, so the working address would never be tried. What is left of the 10 s then bounds the wait for the server's SSH banner, and through a `ProxyCommand` or `ProxyJump` all of it does: a proxy that takes longer, such as `coder ssh` waiting for a workspace's agent, fails with "Connection timed out during banner exchange".
   `BatchMode` makes a missing key fail at once, since the app cannot show a password prompt.
   The forwarding options forward nothing to the laptop, whatever the user's ssh config asks.
   `ControlPath=none` keeps the app out of the user's shared ssh connections, so neither cuts the other off, and the user's port forwards never run in the app's ssh. `ControlMaster=no` would not do: ssh still joins an existing master. A `ProxyJump` hop runs a second ssh, which these options do not reach, so that hop can still share a connection.

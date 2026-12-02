@@ -22,6 +22,8 @@ use cockpit_app::state::{
     Dialog, MachineEdit, MachineMenu, MachinesView, claude_command, daemon_update, machine_sources,
 };
 use cockpit_protocol::PROGRAM;
+use dioxus::html::ScrollBehavior;
+use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 
 use crate::bridge;
@@ -134,6 +136,13 @@ pub fn MachinesDialog(view: MachinesView) -> Element {
             class: "dialog accounts machines",
             role: "dialog",
             aria_label: "Machines",
+            // A press here is no press beside the dialog: a drag that selects an error to copy may
+            // end past its edge, which would close it. The mouse's side buttons go on to the page.
+            onmousedown: move |event| {
+                if event.trigger_button() == Some(MouseButton::Primary) {
+                    event.stop_propagation();
+                }
+            },
             onclick: move |event| {
                 event.stop_propagation();
                 if menu_open {
@@ -168,6 +177,7 @@ pub fn MachinesDialog(view: MachinesView) -> Element {
                                 MachineRowView {
                                     key: "{row.machine.get()}",
                                     menu_open: view.menu.is_some_and(|menu| menu.machine == row.machine),
+                                    focused: view.focus == Some(row.machine),
                                     row: row.clone(),
                                 }
                                 if let Some(report) = row.boot_offer.clone() {
@@ -202,7 +212,7 @@ pub fn MachinesDialog(view: MachinesView) -> Element {
 }
 
 #[component]
-pub fn MachineRowView(row: MachineRow, menu_open: bool) -> Element {
+pub fn MachineRowView(row: MachineRow, menu_open: bool, focused: bool) -> Element {
     let cockpit: Cockpit = use_context();
     let mut more = use_signal(|| None::<Rc<MountedData>>);
     let MachineRow {
@@ -214,6 +224,7 @@ pub fn MachineRowView(row: MachineRow, menu_open: bool) -> Element {
         tone,
         chip,
         error,
+        detail,
         version,
         action,
         server,
@@ -222,6 +233,10 @@ pub fn MachineRowView(row: MachineRow, menu_open: bool) -> Element {
         source: _,
     } = row;
     let agents_text = format::count(agents, "agent", "agents");
+    let words = error
+        .clone()
+        .map(UnderRow::Error)
+        .or(detail.map(UnderRow::Detail));
     let toggle_menu = move |event: MouseEvent| {
         // The dialog closes an open menu on the clicks it gets.
         event.stop_propagation();
@@ -246,7 +261,17 @@ pub fn MachineRowView(row: MachineRow, menu_open: bool) -> Element {
         });
     };
     rsx! {
-        div { class: "machine-grid-row",
+        div {
+            class: "machine-grid-row",
+            // The dialog opened on this machine, from the error under its line.
+            onmounted: move |event| async move {
+                if focused {
+                    // The dialog may have closed before the scroll: nothing to do then.
+                    let _ = event.data().scroll_to(ScrollBehavior::Smooth).await;
+                    // Once: the row mounts again as its form closes, which leaves the list be.
+                    cockpit.update(machines::focus_shown);
+                }
+            },
             span { class: "machine-cell-icon", Icon { kind: machine_icon(name.local), size: 18 } }
             div { class: "machine-cell-main",
                 span { class: "machine-cell-name", "{name.name}" }
@@ -288,6 +313,36 @@ pub fn MachineRowView(row: MachineRow, menu_open: bool) -> Element {
                 }
             } else {
                 span {}
+            }
+            RowWords { words }
+        }
+    }
+}
+
+/// What a machine's row in the dialog has under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UnderRow {
+    /// What failed, in the red box.
+    Error(String),
+    /// Words that are no failure, dim.
+    Detail(String),
+}
+
+/// The whole error under the row, across its width: wrapped, and selectable to copy. Words that
+/// are no failure show there dim. They fold open and shut as they come and go.
+#[component]
+fn RowWords(words: Option<UnderRow>) -> Element {
+    let Some(shown) = use_presence(words) else {
+        return rsx! {};
+    };
+    let (words, class) = match shown.value {
+        UnderRow::Error(error) => (error, "machine-cell-error"),
+        UnderRow::Detail(detail) => (detail, "machine-cell-error quiet"),
+    };
+    rsx! {
+        div { class: if shown.leaving { "machine-error-fold leaving" } else { "machine-error-fold" },
+            div { class: "machine-error-clip",
+                p { class, "{words}" }
             }
         }
     }

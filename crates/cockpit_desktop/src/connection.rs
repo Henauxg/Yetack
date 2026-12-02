@@ -29,8 +29,8 @@ use cockpit_app::state::update_plan::{
     UpdateRun, UpdateStep,
 };
 use cockpit_app::state::{
-    self, AgentEntry, AppState, ConnectionState, Dialog, Drafts, MachineState, Outgoing, Purpose,
-    TitlePlace, Utf16Offset, actions, file_reread, new_agent_palette, notification_levels,
+    self, AgentEntry, AppState, ConnectionState, Dialog, Drafts, LastError, MachineState, Outgoing,
+    Purpose, TitlePlace, Utf16Offset, actions, file_reread, new_agent_palette, notification_levels,
     terminals,
 };
 use cockpit_app::{format, perf};
@@ -1576,11 +1576,14 @@ async fn run_remote(
 ) {
     let machine = task.machine;
     let label = DaemonLabel::ssh(remote.name.clone());
+    // A new task, as with a new config, shows no error of the last one's.
+    let mut last_error = LastError::Forget;
     loop {
         if let Some(known) = state.write().machines.get_mut(machine) {
-            known.connection = ConnectionState::Connecting { attempt: 1 };
+            known.connecting(1, last_error);
             known.update_plan = plan_for_machine(&remote);
         }
+        last_error = LastError::Keep;
         let reached = Reached {
             transport: Transport::Ssh {
                 host: remote.host.clone(),

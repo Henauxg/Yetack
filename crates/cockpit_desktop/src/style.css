@@ -926,6 +926,96 @@ button:disabled {
   background: var(--red);
 }
 
+/* What failed, on a row of its own under the line's text, past the dot and its gap: a link to
+   the Machines dialog, which shows the whole error. The row folds open, and the line's 6 px gap
+   above it with it. */
+.trouble-error {
+  flex: 1 0 100%;
+  display: block;
+  min-width: 0;
+  height: 1.4em;
+  margin: 0;
+  padding: 0 0 0 13px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  line-height: 1.4em;
+  text-align: left;
+  color: var(--dim);
+  cursor: pointer;
+  animation: trouble-error-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.trouble-error:hover,
+.trouble-error:focus-visible {
+  color: var(--text-bright);
+}
+
+/* The line's clip would cut a ring drawn outside the row, which spans its width. */
+.trouble-error:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Words that are no failure, such as a list's own state: dim, with no link. */
+.trouble-error.quiet {
+  cursor: default;
+}
+
+.trouble-error.quiet:hover {
+  color: var(--dim);
+}
+
+.trouble-error.quiet .trouble-error-cut {
+  text-decoration: none;
+}
+
+/* One line cut at its start, so that its height never changes and the end, which says why,
+   shows. */
+.trouble-error-cut {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+  text-decoration: underline dotted;
+  text-decoration-color: #525252;
+  text-underline-offset: 2px;
+  transition: text-decoration-color var(--motion-hover) var(--ease);
+}
+
+.trouble-error:hover .trouble-error-cut,
+.trouble-error:focus-visible .trouble-error-cut {
+  text-decoration-color: currentColor;
+}
+
+/* Keeps the error's characters in order inside the right-to-left box. */
+.trouble-error-text {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+@keyframes trouble-error-in {
+  from {
+    height: 0;
+    margin-top: -6px;
+    opacity: 0;
+  }
+}
+
+/* The error went away while the line stays: its row folds shut, and the gap above it with it. */
+.trouble-error.leaving {
+  animation: trouble-error-out var(--motion-out) var(--ease-in) forwards;
+}
+
+@keyframes trouble-error-out {
+  to {
+    height: 0;
+    margin-top: -6px;
+    opacity: 0;
+  }
+}
+
 /* An update under way, under its step's name: the line wraps to give it a row of its own. The
    row folds open, and the line's 6 px gap above it with it. */
 .update-bar {
@@ -1034,6 +1124,45 @@ button:disabled {
   padding: 8px 8px 8px 12px;
   border-radius: 10px;
   background: var(--raised);
+}
+
+/* The whole error under a machine's row, across the columns after its icon: wrapped, and
+   selectable to copy. It folds open and shut with the error. */
+.machine-error-fold {
+  grid-column: 2 / -1;
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: line-fold-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.machine-error-fold.leaving {
+  animation: line-fold-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.machine-error-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.machine-cell-error {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(248, 81, 73, 0.08);
+  color: #ff8f86;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* Words that are no failure, such as a list's own state: dim, without the error's box. */
+.machine-cell-error.quiet {
+  padding: 0;
+  background: transparent;
+  color: var(--dim);
 }
 
 .machine-cell-icon {

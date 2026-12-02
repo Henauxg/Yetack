@@ -39,7 +39,7 @@ use super::transfer::{RunId, TransferRun};
 use super::ui_state::UiState;
 use super::update_offer::{ProgramBuild, VersionGap};
 use super::update_plan::UpdatePlan;
-use super::{file_edits, grouping, projects};
+use super::{file_edits, grouping, machine_status, projects};
 use crate::config::{DaemonConfig, MachineConfig};
 use crate::daemon_label::DaemonLabel;
 use crate::format;
@@ -479,11 +479,24 @@ impl AgentEntry {
     }
 }
 
+/// What an attempt to connect does with the error the last one failed with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LastError {
+    /// A retry: the line keeps the error while the attempt runs.
+    Keep,
+    /// A first attempt, such as with a new config: the line shows none.
+    Forget,
+}
+
 /// What the app knows of one machine's daemon.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MachineState {
     pub daemon: DaemonLabel,
     pub connection: ConnectionState,
+    /// The error the last attempt failed with, while the next one runs: the line under the
+    /// machine keeps it, so its row does not fold shut and open on each retry. `None` once
+    /// connected.
+    pub retry_error: Option<String>,
     /// The release the daemon said it runs, at its last connection.
     pub daemon_version: Option<ReleaseVersion>,
     /// The commit the daemon said its program was built from, at its last connection. `None`
@@ -575,6 +588,7 @@ impl MachineState {
         Self {
             daemon,
             connection: ConnectionState::Connecting { attempt: 1 },
+            retry_error: None,
             daemon_version: None,
             daemon_commit: None,
             replayed_through: None,
@@ -610,6 +624,21 @@ impl MachineState {
 
     pub fn is_connected(&self) -> bool {
         self.connection == ConnectionState::Connected
+    }
+
+    /// An attempt to connect begins. A retry keeps the error under the machine's line that the
+    /// last attempt failed with, so that its row does not fold shut and open on each attempt. A
+    /// first attempt, such as with a new config, shows none.
+    pub fn connecting(&mut self, attempt: u32, last_error: LastError) {
+        match last_error {
+            LastError::Forget => self.retry_error = None,
+            LastError::Keep => {
+                if matches!(self.connection, ConnectionState::Disconnected { .. }) {
+                    self.retry_error = machine_status::failed_attempt_error(self);
+                }
+            }
+        }
+        self.connection = ConnectionState::Connecting { attempt };
     }
 
     /// What the app knows of a machine it does not reach: nothing.

@@ -150,6 +150,7 @@ pub fn SourceCardView(card: SourceCard, rows: Vec<MachineRow>, view: MachinesVie
                     MachineRowView {
                         key: "{row.machine.get()}",
                         menu_open: false,
+                        focused: view.focus == Some(row.machine),
                         row: row.clone(),
                     }
                 }

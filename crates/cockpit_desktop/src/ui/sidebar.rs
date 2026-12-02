@@ -557,6 +557,52 @@ struct ShownLine {
     actions: Vec<StripAction>,
 }
 
+/// What a machine's line has on the row under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Under {
+    /// What failed: a link to the Machines dialog on the machine, which shows the whole error.
+    Error(MachineId, String),
+    /// Words that are no failure, such as a list's own state: dim, with no link.
+    Detail(String),
+}
+
+/// What is under a machine's line, on a row of its own: one line cut at its start, since the end
+/// of an error such as ssh's says why, with the whole of it as the tooltip. An error is a link
+/// that opens the Machines dialog on the machine, where its row shows the whole error. The row
+/// folds open and shut as the words come and go.
+#[component]
+fn TroubleUnder(under: Option<Under>) -> Element {
+    let cockpit: Cockpit = use_context();
+    let Some(shown) = use_presence(under) else {
+        return rsx! {};
+    };
+    let leaving = shown.leaving;
+    match shown.value {
+        Under::Error(machine, error) => rsx! {
+            button {
+                class: if leaving { "trouble-error leaving" } else { "trouble-error" },
+                inert: leaving.then_some(true),
+                title: "{error}",
+                "aria-description": "Opens Machines",
+                onclick: move |_| cockpit.update(|state| machines::open_machines_on(state, machine)),
+                // A button does not cut its own text at its start: the span inside it does.
+                span { class: "trouble-error-cut",
+                    span { class: "trouble-error-text", "{error}" }
+                }
+            }
+        },
+        Under::Detail(detail) => rsx! {
+            span {
+                class: if leaving { "trouble-error quiet leaving" } else { "trouble-error quiet" },
+                title: "{detail}",
+                span { class: "trouble-error-cut",
+                    span { class: "trouble-error-text", "{detail}" }
+                }
+            }
+        },
+    }
+}
+
 /// What a machine says, with what to do about it: under its panel's head, or in the strip. The
 /// line folds open and shut, so the rows under it move with it.
 #[component]
@@ -573,6 +619,11 @@ fn MachineLineView(line: Option<ShownLine>) -> Element {
         line,
         actions,
     } = shown.value;
+    let under = match (machines.first().copied(), line.error, line.detail) {
+        (Some(machine), Some(error), _) => Some(Under::Error(machine, error)),
+        (_, None, Some(detail)) => Some(Under::Detail(detail)),
+        _ => None,
+    };
     rsx! {
         div {
             class: if shown.leaving { "machine-trouble-fold leaving" } else { "machine-trouble-fold" },
@@ -580,7 +631,7 @@ fn MachineLineView(line: Option<ShownLine>) -> Element {
             div { class: "machine-trouble-clip",
                 p {
                     class: "machine-trouble {tone.class()}",
-                    title: line.error.unwrap_or_default(),
+                    title: line.tooltip,
                     if tone == Tone::Busy {
                         span { class: "spinner", aria_hidden: true }
                     } else {
@@ -612,6 +663,7 @@ fn MachineLineView(line: Option<ShownLine>) -> Element {
                             }
                         }
                     }
+                    TroubleUnder { under }
                     if let Some(progress) = &line.progress {
                         span {
                             class: "update-bar",

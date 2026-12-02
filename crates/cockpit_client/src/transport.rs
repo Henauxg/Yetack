@@ -255,6 +255,11 @@ pub(crate) fn bridge_words(remote_command: &str) -> [String; 2] {
 /// - `ControlPath=none` keeps ssh out of connection sharing, as a client and as a master: the app
 ///   never joins or hosts a connection shared with the user's own sessions, so neither cuts the
 ///   other off. A `ProxyJump` hop runs its own ssh, which these options do not reach.
+/// - `ConnectTimeout` gives each of the host's addresses 10 s to answer before ssh tries the next
+///   one. Without it, a dead address, such as a broken NAT64 one, holds ssh for about two minutes
+///   on Linux, past the connection's 30 s handshake limit, so the address that works is never
+///   tried, and ssh never says what failed. What is left of the 10 s then bounds the wait for the
+///   server's SSH banner, and through a `ProxyCommand` or `ProxyJump` all of it does.
 /// - `ServerAliveInterval` and `ServerAliveCountMax` end ssh after a minute of silence, where a
 ///   dead link would otherwise look alive for many minutes.
 /// - `--` ends the options, since ssh reads options after the host too.
@@ -272,6 +277,8 @@ fn ssh_to(host: &str) -> Command {
             "ClearAllForwardings=yes",
             "-o",
             "ControlPath=none",
+            "-o",
+            "ConnectTimeout=10",
             "-o",
             "ServerAliveInterval=15",
             "-o",
@@ -425,6 +432,8 @@ mod tests {
                 "-o",
                 "ControlPath=none",
                 "-o",
+                "ConnectTimeout=10",
+                "-o",
                 "ServerAliveInterval=15",
                 "-o",
                 "ServerAliveCountMax=4",
@@ -434,6 +443,27 @@ mod tests {
                 "bridge",
             ]
         );
+    }
+
+    #[test]
+    fn the_bridge_and_a_script_both_give_up_on_an_address_that_does_not_answer() {
+        let bridge = ssh_command("build-box", "/opt/yetack");
+        let script = ssh_script_command("build-box", &["--cancel"]).unwrap();
+
+        for command in [bridge, script] {
+            let args: Vec<&str> = command
+                .as_std()
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect();
+            let options = args.split(|&arg| arg == "--").next().unwrap();
+            assert!(
+                options
+                    .windows(2)
+                    .any(|pair| pair == ["-o", "ConnectTimeout=10"]),
+                "{args:?}"
+            );
+        }
     }
 
     #[test]

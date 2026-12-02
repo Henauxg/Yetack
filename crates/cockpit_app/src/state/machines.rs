@@ -78,8 +78,11 @@ pub struct MachineRow {
     pub note: Option<RowNote>,
     pub tone: Tone,
     pub chip: &'static str,
-    /// The error, as the chip's tooltip.
+    /// The error, whole under the row, and as the chip's tooltip.
     pub error: Option<String>,
+    /// Words under the row that are no failure, dim: a list's own state, or a system the app has
+    /// no build for.
+    pub detail: Option<String>,
     pub version: Option<RowVersion>,
     /// Its button: the first link of its line in the sidebar.
     pub action: Option<StatusAction>,
@@ -209,9 +212,9 @@ pub fn rows(state: &AppState) -> Vec<MachineRow> {
             let retries = line
                 .as_ref()
                 .is_some_and(|line| line.actions.contains(&StatusAction::Retry));
-            let (error, action) = match line {
-                Some(line) => (line.error, line.actions.first().copied()),
-                None => (None, None),
+            let (error, detail, action) = match line {
+                Some(line) => (line.error, line.detail, line.actions.first().copied()),
+                None => (None, None, None),
             };
             MachineRow {
                 machine,
@@ -223,6 +226,7 @@ pub fn rows(state: &AppState) -> Vec<MachineRow> {
                 tone,
                 chip,
                 error,
+                detail,
                 version: RowVersion::of(state, machine, known),
                 action,
                 source: known.source.as_ref().map(|from| from.source.clone()),
@@ -338,6 +342,21 @@ pub fn added(state: &mut AppState, machine: MachineId, server: &NewServer) {
 pub fn open_machines(state: &mut AppState) {
     state.ui.popover = None;
     state.ui.dialog = Some(Dialog::Machines(MachinesView::default()));
+}
+
+/// Opens the dialog on `machine`, whose row shows its whole error.
+pub fn open_machines_on(state: &mut AppState, machine: MachineId) {
+    state.ui.popover = None;
+    state.ui.dialog = Some(Dialog::Machines(MachinesView {
+        focus: Some(machine),
+        ..MachinesView::default()
+    }));
+}
+
+/// The dialog scrolled to the machine it opened on: a row that mounts again, as when its form
+/// closes, leaves the list where it is.
+pub fn focus_shown(state: &mut AppState) {
+    with_view(state, |view| view.focus = None);
 }
 
 pub fn with_view(state: &mut AppState, change: impl FnOnce(&mut MachinesView)) {
@@ -683,6 +702,38 @@ mod tests {
             from: from.map(str::to_owned),
             to: to.map(str::to_owned),
         }
+    }
+
+    /// A click on the error under a machine's line opens the dialog on that machine, where its
+    /// row shows the whole error.
+    #[test]
+    fn the_dialog_opens_on_the_machine_whose_error_was_clicked() {
+        let mut state = state_with(Vec::new());
+        let focus = |state: &AppState| match &state.ui.dialog {
+            Some(Dialog::Machines(view)) => Some(view.focus),
+            _ => None,
+        };
+
+        open_machines_on(&mut state, MachineId::new(1));
+        assert_eq!(focus(&state), Some(Some(MachineId::new(1))));
+
+        open_machines(&mut state);
+        assert_eq!(focus(&state), Some(None));
+    }
+
+    /// The dialog scrolls to the machine it opened on once: its row mounts again as its form
+    /// closes, and the list stays where the user left it then.
+    #[test]
+    fn the_dialog_scrolls_to_its_machine_once() {
+        let mut state = state_with(Vec::new());
+        open_machines_on(&mut state, MachineId::new(1));
+
+        focus_shown(&mut state);
+
+        assert_eq!(
+            state.ui.dialog,
+            Some(Dialog::Machines(MachinesView::default()))
+        );
     }
 
     #[test]
