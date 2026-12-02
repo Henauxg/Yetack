@@ -896,16 +896,19 @@ button:disabled {
   background: var(--red);
 }
 
-/* What failed, on a row of its own under the line's text, past the dot and its gap: a link to
-   the Machines dialog, which shows the whole error. The row folds open, and the line's 6 px gap
+/* What failed, on a row of its own under the line's text, from under the dot: a link to the
+   Machines dialog, which shows the whole error. The row folds open, and the line's 6 px gap
    above it with it. */
 .trouble-error {
+  --error-gap: 5px;
   flex: 1 0 100%;
-  display: block;
+  display: flex;
+  align-items: baseline;
+  gap: var(--error-gap);
   min-width: 0;
   height: 1.4em;
   margin: 0;
-  padding: 0 0 0 13px;
+  padding: 0 0 0 1px;
   border: 0;
   background: transparent;
   font: inherit;
@@ -935,34 +938,48 @@ button:disabled {
   color: var(--dim);
 }
 
-.trouble-error.quiet .trouble-error-cut {
+.trouble-error.quiet .trouble-error-text {
   text-decoration: none;
+}
+
+/* Ties the row to its machine's line above. */
+.trouble-error-arrow {
+  flex: none;
+  color: var(--faint);
+}
+
+/* Marks the start that the cut hides, as the text's own ellipsis would. */
+.trouble-error-ellipsis {
+  flex: none;
+  margin-right: calc(2px - var(--error-gap));
 }
 
 /* One line cut at its start, so that its height never changes and the end, which says why,
    shows. */
 .trouble-error-cut {
   display: block;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
-  text-overflow: ellipsis;
   direction: rtl;
   text-align: left;
+}
+
+.trouble-error:hover .trouble-error-text,
+.trouble-error:focus-visible .trouble-error-text {
+  text-decoration-color: currentColor;
+}
+
+/* Keeps the error's characters in order inside the right-to-left box. Its own box measures its
+   whole width, which the cut compares with its room. */
+.trouble-error-text {
+  display: inline-block;
+  direction: ltr;
+  unicode-bidi: isolate;
   text-decoration: underline dotted;
   text-decoration-color: #525252;
   text-underline-offset: 2px;
   transition: text-decoration-color var(--motion-hover) var(--ease);
-}
-
-.trouble-error:hover .trouble-error-cut,
-.trouble-error:focus-visible .trouble-error-cut {
-  text-decoration-color: currentColor;
-}
-
-/* Keeps the error's characters in order inside the right-to-left box. */
-.trouble-error-text {
-  direction: ltr;
-  unicode-bidi: isolate;
 }
 
 @keyframes trouble-error-in {

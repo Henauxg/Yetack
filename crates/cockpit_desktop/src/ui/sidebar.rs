@@ -585,21 +585,59 @@ fn TroubleUnder(under: Option<Under>) -> Element {
                 title: "{error}",
                 "aria-description": "Opens Machines",
                 onclick: move |_| cockpit.update(|state| machines::open_machines_on(state, machine)),
-                // A button does not cut its own text at its start: the span inside it does.
-                span { class: "trouble-error-cut",
-                    span { class: "trouble-error-text", "{error}" }
-                }
+                span { class: "trouble-error-arrow", aria_hidden: true, "↳" }
+                // A new text starts its measures afresh, rather than show the old cut for a frame.
+                StartCut { key: "{error}", text: error.clone() }
             }
         },
         Under::Detail(detail) => rsx! {
             span {
                 class: if leaving { "trouble-error quiet leaving" } else { "trouble-error quiet" },
                 title: "{detail}",
-                span { class: "trouble-error-cut",
-                    span { class: "trouble-error-text", "{detail}" }
-                }
+                span { class: "trouble-error-arrow", aria_hidden: true, "↳" }
+                StartCut { key: "{detail}", text: detail.clone() }
             }
         },
+    }
+}
+
+/// Whether a text `width` pixels wide is cut in `room` pixels. Half a pixel of rounding is no cut.
+fn is_cut(width: f64, room: f64) -> bool {
+    width > room + 0.5
+}
+
+/// `text` on one line, cut at its start when it is wider than its place, so that its end, which
+/// says why, shows. A "…" before it marks the cut: WebKitGTK draws no ellipsis at the start of a
+/// right-to-left box.
+#[component]
+fn StartCut(text: String) -> Element {
+    let mut room = use_signal(|| 0.0_f64);
+    let mut width = use_signal(|| 0.0_f64);
+    let cut = is_cut(width(), room());
+    rsx! {
+        if cut {
+            span { class: "trouble-error-ellipsis", aria_hidden: true, "…" }
+        }
+        // A button does not cut its own text at its start: the span inside it does.
+        span {
+            class: "trouble-error-cut",
+            onresize: move |event: Event<ResizeData>| {
+                if let Ok(size) = event.get_content_box_size() {
+                    room.set(size.width);
+                }
+            },
+            span {
+                class: "trouble-error-text",
+                onresize: move |event: Event<ResizeData>| {
+                    // The event bubbles: the room above would take the text's width.
+                    event.stop_propagation();
+                    if let Ok(size) = event.get_content_box_size() {
+                        width.set(size.width);
+                    }
+                },
+                "{text}"
+            }
+        }
     }
 }
 
@@ -1275,6 +1313,14 @@ mod tests {
 
     fn at(seconds: u64) -> Timestamp {
         Timestamp::from_unix_millis(seconds * 1000)
+    }
+
+    #[test]
+    fn a_text_is_cut_only_past_half_a_pixel_of_its_room() {
+        assert!(!is_cut(163.5, 163.5));
+        assert!(!is_cut(164.0, 163.5));
+        assert!(is_cut(164.1, 163.5));
+        assert!(is_cut(560.4, 163.8));
     }
 
     #[test]
