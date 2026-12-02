@@ -1,4 +1,4 @@
-//! The line above the sidebar's list that says what its panels group, and opens the choices.
+//! The button of the sidebar's top bar that shows what its panels group, and opens the choices.
 
 use cockpit_app::prefs::{GroupBy, ProjectSplit};
 use cockpit_app::state::{Popover, grouping};
@@ -9,7 +9,7 @@ use crate::connection::Cockpit;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::Presence;
 
-/// A choice, as the switch and the Settings dialog name it.
+/// A choice, as the menu and the Settings dialog name it.
 pub fn group_by_label(group_by: GroupBy) -> &'static str {
     match group_by {
         GroupBy::Machine => "Machine",
@@ -26,7 +26,7 @@ pub fn project_split_label(split: ProjectSplit) -> &'static str {
     }
 }
 
-/// The choice inside the line's sentence.
+/// The choice in the button's tooltip.
 fn group_by_words(group_by: GroupBy) -> &'static str {
     match group_by {
         GroupBy::Machine => "by machine",
@@ -35,8 +35,17 @@ fn group_by_words(group_by: GroupBy) -> &'static str {
     }
 }
 
+/// The icon of the grouping: a folder by project, a server by machine, a list with no groups.
+fn group_by_icon(group_by: GroupBy) -> IconKind {
+    match group_by {
+        GroupBy::Machine => IconKind::Server,
+        GroupBy::Project => IconKind::Folder,
+        GroupBy::None => IconKind::List,
+    }
+}
+
 #[component]
-pub fn GroupSwitch() -> Element {
+pub fn GroupButton() -> Element {
     let cockpit: Cockpit = use_context();
     let state = cockpit.state.read();
     let group_by = state.prefs.sidebar.group_by;
@@ -48,18 +57,22 @@ pub fn GroupSwitch() -> Element {
     } else {
         group_by_words(group_by)
     };
+    let label = if group_by == GroupBy::None {
+        format!("Agents {words}")
+    } else {
+        format!("Agents grouped {words}")
+    };
     let open = state.ui.popover == Some(Popover::GroupBy);
     rsx! {
         div { class: "group-anchor",
             button {
-                class: if open { "group-switch open" } else { "group-switch" },
+                class: if open { "icon-button active" } else { "icon-button" },
                 aria_haspopup: "menu",
                 aria_expanded: open,
-                title: "Group the agents",
+                aria_label: "{label}",
+                title: if open { String::new() } else { label.clone() },
                 onclick: move |_| cockpit.update(|state| state.ui.toggle_popover(Popover::GroupBy)),
-                "Grouped "
-                b { "{words}" }
-                Icon { kind: IconKind::ChevronDown, size: 12 }
+                Icon { kind: group_by_icon(group_by), size: 16 }
             }
             Presence { open,
                 div { class: "popover menu group-menu", role: "menu",

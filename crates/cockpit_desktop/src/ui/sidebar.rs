@@ -27,7 +27,7 @@ use crate::connection::{Clock, Cockpit};
 use crate::ui::accounts::{AccountLetter, AccountsButton};
 use crate::ui::app_update::ReleaseNotice;
 use crate::ui::branch_card::CardHover;
-use crate::ui::grouping::GroupSwitch;
+use crate::ui::grouping::GroupButton;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machines::{machine_icon, run_strip_action};
 use crate::ui::notification_levels::{self as levels_ui, AppBell, LevelIcon};
@@ -328,6 +328,7 @@ pub fn Sidebar() -> Element {
         nav { id: SIDEBAR_ID, class: "sidebar", aria_label: "Agents",
             div { class: "sidebar-head",
                 span { class: "app-name", "{APP_NAME}" }
+                GroupButton {}
                 AppBell {}
                 button {
                     class: "icon-button",
@@ -347,7 +348,6 @@ pub fn Sidebar() -> Element {
             if !chips.is_empty() {
                 StatusFilters { chips }
             }
-            GroupSwitch {}
             div { id: LIST_ID, class: "agent-list scroll",
                 MachineStrip {}
                 if selected_hidden {
