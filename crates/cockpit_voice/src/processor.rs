@@ -61,3 +61,37 @@ impl fmt::Display for NoGpu {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn where_the_model_runs_reads_as_a_sentence() {
+        let failed = NoGpu::Failed {
+            gpu: "Example Graphics 9000".to_owned(),
+            error: "out of device memory".to_owned(),
+        };
+        let lines = [
+            Runs::Cpu,
+            Runs::Gpu("Example Graphics 9000".to_owned()),
+            Runs::CpuInstead(NoGpu::NotBuilt),
+            Runs::CpuInstead(NoGpu::NoneFound),
+            Runs::CpuInstead(NoGpu::Restart),
+            Runs::CpuInstead(failed),
+        ]
+        .map(|runs| runs.to_string());
+
+        assert_eq!(
+            lines,
+            [
+                "on the CPU",
+                "on Example Graphics 9000",
+                "on the CPU, since this build has no GPU support",
+                "on the CPU, since no dedicated GPU was found",
+                "on the CPU, since the GPU needs a restart of the app",
+                "on the CPU, since Example Graphics 9000 failed: out of device memory",
+            ]
+        );
+    }
+}
