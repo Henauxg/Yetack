@@ -2382,10 +2382,13 @@ html.reordering * {
   min-width: 0;
 }
 
-/* A click on the title renames the agent. */
+/* A click on the title renames the agent. The title gives way first down to 12em, then the status
+   and the account tag do. */
 .header-title h1 {
+  flex: 1 1 12em;
   margin: 0;
   min-width: 0;
+  max-width: max-content;
   font-size: 15px;
   font-weight: 600;
   white-space: nowrap;
@@ -2532,6 +2535,63 @@ html.reordering * {
   height: 7px;
 }
 
+/* Below the title's 12em, the status and the account tag shrink before the title does: the pill
+   down to its dot, the tag down to a letter. */
+.title-line > .status-pill,
+.title-line > .acct-tag {
+  flex: 0 1000 auto;
+}
+
+/* The notification override tag shrinks too, down to its bell. Its menu opens inside `.tag-anchor`,
+   so the button cuts, not the anchor. Like the status's label, a text with no room for a letter
+   and "…" wraps to a second line, which the button hides. */
+.title-line .tag-anchor {
+  flex: 0 1000 auto;
+  min-width: 30px;
+}
+
+.title-line .notification-tag {
+  flex-wrap: wrap;
+  justify-content: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.title-line .notification-tag > :first-child {
+  margin: 4px 0;
+}
+
+.notification-tag-text {
+  flex: 1 1 0;
+  min-width: 2em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A label with no room for a letter and "…" wraps to a second line, which the pill hides: a cut
+   letter would show as a mark beside the dot. */
+.title-line > .status-pill {
+  flex-wrap: wrap;
+  justify-content: center;
+  height: 22px;
+  min-width: 23px;
+  overflow: hidden;
+}
+
+.title-line > .status-pill > .status-dot {
+  margin: 7.5px 0;
+}
+
+.title-line .pill-label {
+  flex: 1 1 0;
+  min-width: 2em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .header-folder {
   font-size: 11.5px;
   color: var(--dim);
@@ -2634,6 +2694,12 @@ html.reordering * {
   .status-pill {
     padding: 0;
     background: transparent;
+  }
+
+  /* The pill is its dot alone: no room kept for the label. */
+  .title-line > .status-pill {
+    flex: none;
+    min-width: 0;
   }
 }
 
@@ -4420,6 +4486,13 @@ html.reordering * {
 .tool-name {
   font-weight: 600;
   font-size: 13px;
+}
+
+.tool-name.mcp-server {
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .call-description {
@@ -9080,6 +9153,11 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   padding: 8px 10px;
 }
 
+/* A menu that scrolls would otherwise squeeze its rows below their content's height. */
+.menu > .menu-item {
+  flex: none;
+}
+
 .menu-item.chosen,
 .menu-item:hover {
   background: var(--selected);
@@ -13404,6 +13482,7 @@ button.map-toggle:hover {
 }
 
 .title-line .acct-tag {
+  min-width: 36px;
   height: 22px;
   padding: 0 8px;
   font-size: 12px;

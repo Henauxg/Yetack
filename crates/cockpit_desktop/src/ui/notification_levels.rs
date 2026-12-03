@@ -290,11 +290,11 @@ pub fn AgentNotificationTag(agent: AgentId) -> Element {
             span { class: "tag-anchor",
                 button {
                     class: if open { "notification-tag open" } else { "notification-tag" },
-                    title: if open { "" } else { "This agent overrides the app's notifications. Click to change it." },
+                    title: if open { String::new() } else { format!("{}. Click to change it.", override_label(shown_level)) },
                     aria_expanded: open,
                     onclick: move |_| cockpit.update(|state| state.ui.toggle_popover(Popover::AgentNotifications)),
                     LevelIcon { level: shown_level, size: 12 }
-                    "{override_label(shown_level)}"
+                    span { class: "notification-tag-text", "{override_label(shown_level)}" }
                 }
                 Presence { open,
                     div { class: "popover menu compact-menu notification-menu agent-notifications", role: "menu",

@@ -2257,7 +2257,11 @@ fn tool_title(
             span { class: "tool-name", "{call.tool}" }
         },
         ToolShape::Mcp { server, tool, .. } => rsx! {
-            span { class: "tool-name", "{server}" }
+            span {
+                class: "tool-name mcp-server",
+                title: if tool.is_empty() { "{server}" } else { "{server} [{tool}]" },
+                "{server}"
+            }
             if !tool.is_empty() {
                 code { class: "tool-summary", title: "{tool}", "[{tool}]" }
             }
