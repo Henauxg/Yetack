@@ -596,6 +596,7 @@ button:disabled {
    one chip. The machine's whole name shows on hover. */
 .row-chip {
   flex: none;
+  max-width: 45%;
   display: inline-flex;
   align-items: stretch;
   height: 16px;
@@ -612,6 +613,7 @@ button:disabled {
 }
 
 .row-machine {
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -625,6 +627,7 @@ button:disabled {
 /* Grouped by project: the tag of the machine all the project's agents run on, after its name. */
 .head-machine {
   flex: none;
+  max-width: 120px;
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -635,6 +638,16 @@ button:disabled {
   color: var(--dim);
   font-size: 10.5px;
   font-weight: 600;
+}
+
+/* A machine's tag, after its icon in a chip: two machines' names can share a long start. Its own
+   line height keeps the "_", "g" and "y" that the chip's `line-height: 1` would cut. */
+.machine-tag-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: normal;
 }
 
 /* Split by machine: the line above a machine's agents in a project's panel. */
@@ -1167,6 +1180,7 @@ button:disabled {
 .machine-cell-name {
   font-size: 14px;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .machine-cell-detail {
@@ -1503,13 +1517,16 @@ button:disabled {
 
 .test-rows {
   display: grid;
-  grid-template-columns: max-content max-content 1fr;
+  grid-template-columns: minmax(0, max-content) minmax(0, max-content) 1fr;
   column-gap: 18px;
   row-gap: 4px;
   font-size: 12px;
 }
 
 .test-rows .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-soft);
 }
 
@@ -1519,6 +1536,11 @@ button:disabled {
 
 /* The source a sidebar machine panel comes from, after its name. */
 .machine-source {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   margin-left: 6px;
   font-size: 11px;
   font-weight: 400;
@@ -1770,6 +1792,7 @@ button:disabled {
 
 /* "Like the app", with the level that gives now. */
 .menu-follow {
+  margin-left: 4px;
   color: var(--dim);
   font-size: 12px;
 }
@@ -1914,6 +1937,7 @@ button:disabled {
   font-size: 11.5px;
   line-height: 1.3;
   color: var(--dim);
+  overflow-wrap: anywhere;
 }
 
 /* A menu that takes the keys has one highlight, which the pointer and the keys move: no hover of
@@ -1938,13 +1962,6 @@ button:disabled {
 
 .keyed-menu .menu-item:enabled:active {
   background: var(--pressed);
-}
-
-/* A label too long for the menu is cut, so its key stays in the menu. */
-.keyed-menu .menu-label {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
 }
 
 /* The hints, the chevrons and the current value end in one column. */
@@ -2082,10 +2099,20 @@ button:disabled {
   direction: ltr;
 }
 
+/* A label can be a name from outside the app: it takes the row's free width and is cut there. */
 .menu-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Above its line of help, a label keeps its height and is cut at the row's width. */
+.menu-item.two-lines > .menu-label {
+  flex: none;
+  max-width: 100%;
 }
 
 .menu-hint {
@@ -5530,6 +5557,11 @@ html.reordering * {
   font-size: 13px;
 }
 
+.task-content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .task.done {
   color: var(--dim);
 }
@@ -6040,6 +6072,13 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   font-size: 12.5px;
 }
 
+.mcp-row-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .mcp-row:hover {
   background: var(--hover);
 }
@@ -6092,6 +6131,7 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
 }
 
 .mcp-detail {
+  flex: none;
   font-size: 12px;
   color: var(--mcp);
 }
@@ -6101,6 +6141,7 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
 }
 
 .hidden-tag {
+  flex: none;
   font-size: 11.5px;
   color: var(--dim);
 }
@@ -6985,11 +7026,8 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
 .menu-button-label {
   min-width: 0;
   overflow: hidden;
-  white-space: nowrap;
-}
-
-.model-button .menu-button-label {
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cache-timer {
@@ -7353,10 +7391,6 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   border: 1px solid var(--line-control);
 }
 
-.mic-choice .menu-button-label {
-  text-overflow: ellipsis;
-}
-
 /* Under its button: `.menu` opens above, later in this sheet. */
 .menu.mic-menu {
   top: calc(100% + 6px);
@@ -7517,6 +7551,7 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
 }
 
 .voice-finishing {
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -9003,6 +9038,7 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   padding: 6px 10px 4px;
   font-size: 12px;
   color: var(--dim);
+  overflow-wrap: anywhere;
 }
 
 /* A title with a note on its right, such as the level a "Default" effort gives. */
@@ -9249,6 +9285,13 @@ html.splitting * {
   font: inherit;
 }
 
+/* A file's name is cut at its end. The tab's title gives the whole path. */
+.file-tab:not(.terminal-tab) > .file-tab-name {
+  max-width: 40ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Shown on the active tab, and on the others while the pointer is over them. */
 .file-tab-close {
   width: 20px;
@@ -9428,6 +9471,7 @@ html.splitting * {
    show a machine. */
 .tab-machine {
   flex: none;
+  max-width: 120px;
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -10098,6 +10142,10 @@ html.splitting * {
 }
 
 .terminal-machine {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   margin-right: 4px;
   padding: 0 6px;
   border: 1px solid #2e2e2e;
@@ -10129,11 +10177,12 @@ html.splitting * {
   padding: 5px 8px 3px;
   font-size: 12px;
   color: var(--dim);
+  overflow-wrap: anywhere;
 }
 
 /* The name, "default" after it, and the program at the end of the row. */
 .shell-menu .menu-label {
-  flex: none;
+  flex: 0 1 auto;
 }
 
 .shell-default {
@@ -10305,8 +10354,12 @@ html.splitting * {
   font-size: 11.5px;
 }
 
+/* "where “title” runs" holds an agent's title. */
 .mm-why {
   flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -11436,8 +11489,16 @@ html.splitting * {
   color: var(--status);
 }
 
+/* Cut at its start, as `.folder-path` is: the end of a path tells folders apart. */
 .switcher-folder {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
   font-size: 11.5px;
   color: var(--dim);
 }
@@ -11757,14 +11818,6 @@ html.splitting * {
   flex: none;
   min-height: 30px;
   gap: 8px;
-}
-
-.picker-menu .menu-item .menu-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  text-align: left;
 }
 
 .picker-menu .menu-item:hover {
@@ -12105,6 +12158,7 @@ html.splitting * {
   margin: 0;
   padding: 4px 20px 18px;
   color: var(--text-soft);
+  overflow-wrap: anywhere;
 }
 
 .dialog.close-agent .dialog-actions,
@@ -12500,12 +12554,19 @@ button.map-toggle:hover {
 }
 
 .map-line > .map-title,
+.map-line > .map-tool,
 .map-line > .map-tool-summary,
+.map-line > .map-ref,
 .map-line > .map-line-text {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* An MCP tool's name can be long: its summary keeps half the line. */
+.map-line > .map-tool {
+  max-width: 50%;
 }
 
 .map-row.root .map-title {
@@ -13011,6 +13072,15 @@ button.map-toggle:hover {
   padding: 4px 20px 14px;
 }
 
+/* A long machine, account or project name is cut in its button. */
+.new-agent-target .field-group {
+  min-width: 0;
+}
+
+.new-agent-target .menu-button {
+  max-width: min(100%, 260px);
+}
+
 .new-agent-target .acct-button,
 .new-agent-target .project-button {
   border: 1px solid var(--line-control);
@@ -13122,10 +13192,14 @@ button.map-toggle:hover {
   align-items: center;
   gap: 6px;
   max-width: 160px;
-  overflow: hidden;
   font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
+}
+
+.folder-project-name {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
 }
 
@@ -13201,11 +13275,6 @@ button.map-toggle:hover {
 .project-menu .menu-item:not(.two-lines) {
   justify-content: flex-start;
   gap: 8px;
-}
-
-.project-menu .menu-label {
-  flex: 1 1 auto;
-  min-width: 0;
 }
 
 .form-menu.mode-menu {
@@ -13320,6 +13389,7 @@ button.map-toggle:hover {
    card of an agent whose account is not signed in. */
 .acct-tag {
   flex: none;
+  max-width: 200px;
   display: inline-flex;
   align-items: center;
   height: 18px;
@@ -13372,12 +13442,22 @@ button.map-toggle:hover {
 
 .acct-mini {
   flex: none;
+  max-width: 140px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   font-size: 12px;
   color: var(--dim);
   white-space: nowrap;
+}
+
+/* The name in an account's tag or mini label. Its own line height keeps the "_", "g" and "y" that
+   the tag's `line-height: 1` would cut. */
+.acct-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: normal;
 }
 
 .acct-mini .acct-dot,
@@ -13433,6 +13513,7 @@ button.map-toggle:hover {
   align-items: center;
   gap: 8px;
   font-weight: 500;
+  overflow-wrap: anywhere;
 }
 
 .acct-item-detail {
@@ -13449,6 +13530,7 @@ button.map-toggle:hover {
 }
 
 .default-word {
+  flex: none;
   font-size: 11px;
   color: var(--dim);
   font-weight: 400;

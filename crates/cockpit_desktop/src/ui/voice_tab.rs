@@ -23,6 +23,11 @@ const AFTER_LABEL_ID: &str = "voice-after-label";
 const MICROPHONE_LABEL_ID: &str = "voice-microphone-label";
 const LIVE_LABEL_ID: &str = "voice-live-label";
 
+/// The microphone choice that follows the system's.
+const SYSTEM_DEFAULT: &str = "System default";
+/// The mark of a chosen microphone that is not plugged in.
+const NOT_CONNECTED: &str = "not connected";
+
 fn after_label(after: AfterDictation) -> &'static str {
     match after {
         AfterDictation::Insert => "Insert the text",
@@ -161,6 +166,12 @@ fn MicrophoneChoice(
         names.push(missing.clone());
     }
     let open = menu();
+    let shown = match (&chosen, &default) {
+        (Some(chosen), _) if missing.is_some() => format!("{chosen} \u{b7} {NOT_CONNECTED}"),
+        (Some(chosen), _) => chosen.clone(),
+        (None, Some(default)) => format!("{SYSTEM_DEFAULT} \u{b7} {default}"),
+        (None, None) => SYSTEM_DEFAULT.to_owned(),
+    };
     let mut pick = move |microphone: Option<String>| {
         menu.set(false);
         // `None` records from the system default.
@@ -172,6 +183,7 @@ fn MicrophoneChoice(
                 class: if open { "menu-button mic-choice raised" } else { "menu-button mic-choice" },
                 aria_labelledby: MICROPHONE_LABEL_ID,
                 aria_expanded: open,
+                title: "{shown}",
                 onclick: move |event| {
                     event.stop_propagation();
                     menu.set(!open);
@@ -181,14 +193,14 @@ fn MicrophoneChoice(
                         (Some(chosen), _) => rsx! {
                             "{chosen}"
                             if missing.is_some() {
-                                span { class: "muted", " · not connected" }
+                                span { class: "muted", " · {NOT_CONNECTED}" }
                             }
                         },
                         (None, Some(default)) => rsx! {
-                            "System default"
+                            "{SYSTEM_DEFAULT}"
                             span { class: "muted", " · {default}" }
                         },
-                        (None, None) => rsx! { "System default" },
+                        (None, None) => rsx! { "{SYSTEM_DEFAULT}" },
                     }
                 }
                 Icon { kind: IconKind::ChevronDown, size: 12 }
@@ -202,7 +214,7 @@ fn MicrophoneChoice(
                         aria_pressed: chosen.is_none(),
                         onclick: move |_| pick(None),
                         span { class: "mic-menu-line",
-                            span { class: "menu-label", "System default" }
+                            span { class: "menu-label", "{SYSTEM_DEFAULT}" }
                             if chosen.is_none() {
                                 Icon { kind: IconKind::Check, size: 14 }
                             }
@@ -224,10 +236,11 @@ fn MicrophoneChoice(
                                     key: "{name}",
                                     class: if picked { "menu-item chosen" } else { "menu-item" },
                                     aria_pressed: picked,
+                                    title: "{name}",
                                     onclick: move |_| pick(Some(value.clone())),
                                     span { class: "menu-label", "{name}" }
                                     if absent {
-                                        span { class: "menu-tag", "not connected" }
+                                        span { class: "menu-tag", "{NOT_CONNECTED}" }
                                     }
                                     if picked {
                                         Icon { kind: IconKind::Check, size: 14 }

@@ -376,7 +376,7 @@ pub fn AgentMapDialog(view: MapView) -> Element {
             div { class: "map-head",
                 span { class: "map-head-icon", Icon { kind: IconKind::Map, size: 18 } }
                 h2 { "Agent map" }
-                span { class: "map-agent", "{title}" }
+                span { class: "map-agent", title: "{title}", "{title}" }
                 span { class: "spacer" }
                 span { class: "map-stats",
                     for StatusCount { class, text } in counts {
@@ -540,8 +540,8 @@ fn SecondLineView(second: SecondLine) -> Element {
     match second {
         SecondLine::Tool { tool, summary } => rsx! {
             div { class: "map-line second",
-                span { class: "map-tool", "{tool}" }
-                span { class: "map-tool-summary mono", "{summary}" }
+                span { class: "map-tool", title: "{tool}", "{tool}" }
+                span { class: "map-tool-summary mono", title: "{summary}", "{summary}" }
             }
         },
         SecondLine::WaitsFor { item, description } => rsx! {
@@ -549,6 +549,7 @@ fn SecondLineView(second: SecondLine) -> Element {
                 span { "Waits for" }
                 button {
                     class: "map-ref",
+                    title: "{description}",
                     onclick: move |event| {
                         event.stop_propagation();
                         cockpit.update(|state| agent_map::select_subagent(state, item));
@@ -558,16 +559,16 @@ fn SecondLineView(second: SecondLine) -> Element {
             }
         },
         SecondLine::WaitsForYou(text) => rsx! {
-            div { class: "map-line second waiting", span { class: "map-line-text", "{text}" } }
+            div { class: "map-line second waiting", span { class: "map-line-text", title: "{text}", "{text}" } }
         },
         SecondLine::Failed(error) => rsx! {
-            div { class: "map-line second failed", span { class: "map-line-text", "{error}" } }
+            div { class: "map-line second failed", span { class: "map-line-text", title: "{error}", "{error}" } }
         },
         SecondLine::Stopped => rsx! {
             div { class: "map-line second", span { class: "map-line-text", "Stopped by you" } }
         },
         SecondLine::Plain(text) => rsx! {
-            div { class: "map-line second", span { class: "map-line-text", "{text}" } }
+            div { class: "map-line second", span { class: "map-line-text", title: "{text}", "{text}" } }
         },
     }
 }
@@ -1058,6 +1059,7 @@ fn SubagentRef(child: Subagent) -> Element {
             span { class: "tool-name", "Agent" }
             button {
                 class: "map-ref",
+                title: "{child.description}",
                 onclick: move |_| cockpit.update(|state| agent_map::select_subagent(state, item)),
                 "{child.description}"
             }

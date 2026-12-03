@@ -262,7 +262,7 @@ fn AgentStrip(agent: AgentId) -> Element {
     rsx! {
         div { class: "popout-strip {status}",
             span { class: "status-dot", aria_hidden: true }
-            span { class: "popout-agent", "{title}" }
+            span { class: "popout-agent", title: "{title}", "{title}" }
             span { class: "popout-where mono", title: "{folder}",
                 if !machine.is_empty() {
                     "{machine} · "

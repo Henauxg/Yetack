@@ -622,7 +622,7 @@ pub fn BusyAgentList(agents: Vec<BusyAgent>) -> Element {
             for agent in agents {
                 li { key: "{agent.key}", class: "{agent.status_class}",
                     span { class: "status-dot", aria_hidden: true }
-                    span { class: "busy-title", "{agent.title}" }
+                    span { class: "busy-title", title: "{agent.title}", "{agent.title}" }
                     span { class: "busy-doing", "{agent.doing}" }
                 }
             }

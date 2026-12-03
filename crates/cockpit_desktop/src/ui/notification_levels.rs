@@ -206,7 +206,12 @@ pub fn OverrideOfferBox() -> Element {
                     span { {format::count(count, "agent overrides it.", "agents override it.")} }
                     span { class: "override-offer-agents",
                         for OfferedAgent { agent, title, own } in agents {
-                            span { key: "{agent.get()}", class: "override-offer-agent", "{title}: {override_word(own)}" }
+                            span {
+                                key: "{agent.get()}",
+                                class: "override-offer-agent",
+                                title: "{title}: {override_word(own)}",
+                                "{title}: {override_word(own)}"
+                            }
                         }
                     }
                     div { class: "override-offer-buttons",

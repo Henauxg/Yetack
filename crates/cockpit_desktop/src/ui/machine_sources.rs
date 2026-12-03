@@ -496,8 +496,8 @@ pub fn SourceFormView(form: SourceForm) -> Element {
                     SourceTest::Listed(machines) => rsx! {
                         div { class: "test-rows",
                             for machine in machines {
-                                span { key: "name-{machine.name}", class: "mono", "{machine.name}" }
-                                span { class: "mono", "{machine.host}" }
+                                span { key: "name-{machine.name}", class: "mono", title: "{machine.name}", "{machine.name}" }
+                                span { class: "mono", title: "{machine.host}", "{machine.host}" }
                                 span { class: "dim", "{machine.shown_state()}" }
                             }
                         }

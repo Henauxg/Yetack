@@ -78,7 +78,7 @@ pub(super) fn MoveBar() -> Element {
             }
             button {
                 class: "move-bar-open",
-                title: "Show the steps",
+                title: open_title(&view.text),
                 onclick: move |_| cockpit.update_with_drafts(|state, drafts| {
                     move_progress::reopen(state, drafts, agent);
                 }),
@@ -98,5 +98,28 @@ pub(super) fn MoveBar() -> Element {
                 }
             }
         }
+    }
+}
+
+/// The bar's tooltip: its text, which the bar may cut, then what a click does.
+fn open_title(text: &str) -> String {
+    format!("{}. Show the steps", text.trim_end_matches('.'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A failure's text is a sentence that ends with its own period.
+    #[test]
+    fn the_tooltip_ends_the_bars_text_with_one_period() {
+        assert_eq!(
+            open_title("The disk is full."),
+            "The disk is full. Show the steps"
+        );
+        assert_eq!(
+            open_title("Moving to devbox: copying the files"),
+            "Moving to devbox: copying the files. Show the steps"
+        );
     }
 }

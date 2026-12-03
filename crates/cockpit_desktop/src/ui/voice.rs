@@ -369,7 +369,9 @@ pub fn AwayStrip(agent: AgentId) -> Element {
                                 span { class: "voice-dot", aria_hidden: true }
                                 LevelMeter {}
                                 RecordingTime { since }
-                                span { class: "voice-away",
+                                span {
+                                    class: "voice-away",
+                                    title: title.as_ref().map(|title| format!("Dictating into {title}")),
                                     if let Some(title) = &title {
                                         "Dictating into "
                                         b { "{title}" }
@@ -381,7 +383,9 @@ pub fn AwayStrip(agent: AgentId) -> Element {
                             VoicePhase::Finishing { .. } | VoicePhase::Idle => rsx! {
                                 span { class: "voice-finishing",
                                     span { class: "spinner", aria_hidden: true }
-                                    span { class: "voice-away",
+                                    span {
+                                        class: "voice-away",
+                                        title: title.as_ref().map(|title| format!("Writing the last words for {title}")),
                                         if let Some(title) = &title {
                                             "Writing the last words for "
                                             b { "{title}" }

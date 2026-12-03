@@ -90,6 +90,7 @@ pub fn MachinePicker(
                 aria_haspopup: "listbox",
                 aria_expanded: open,
                 aria_label: "Machine",
+                title: shown.as_ref().map(|name| format!("Machine: {}", name.name)),
                 disabled,
                 onmounted: move |event| button.set(Some(event.data())),
                 onclick: move |event| {
@@ -285,6 +286,7 @@ fn machine_row(
         div {
             key: "{machine.get()}",
             class: row_class,
+            title: "{option.name.name}",
             // On the row, since a disabled button gets no mouse event.
             onmousemove: move |event| {
                 if keyed && pointer.moved(&event) && *lit.peek() != Some(machine) {

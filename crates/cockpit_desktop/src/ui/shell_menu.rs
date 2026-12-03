@@ -186,7 +186,7 @@ fn ShellList(menu: terminals::ShellMenu) -> Element {
                             class: if now == Some(index) { format!("menu-item {HIGHLIGHTED_CLASS}") } else { "menu-item".to_owned() },
                             role: "menuitem",
                             tabindex: -1,
-                            title: "{path}",
+                            title: "{shell.name}: {path}",
                             onmouseenter: move |_| {
                                 if *highlighted.peek() != Some(index) {
                                     highlighted.set(Some(index));
@@ -400,7 +400,7 @@ fn MachinePane(
                             class: if lit == Some(index) { format!("menu-item {HIGHLIGHTED_CLASS}") } else { "menu-item".to_owned() },
                             role: "menuitem",
                             tabindex: -1,
-                            title: "{path}",
+                            title: "{shell.name}: {path}",
                             onmouseenter: move |_| on_light.call(index),
                             onclick: move |_| {
                                 let program = program.clone();
@@ -422,7 +422,9 @@ fn MachinePane(
                 for unplaced in machine.unplaced.clone() {
                     div { key: "{unplaced.terminal.get()}", class: "machine-menu-unplaced",
                         span { class: "machine-menu-unplaced-text",
-                            span { class: "menu-label",
+                            span {
+                                class: "menu-label",
+                                title: "Terminal {MachineId::daemon_terminal(unplaced.terminal).get()} · {unplaced.title}",
                                 "Terminal {MachineId::daemon_terminal(unplaced.terminal).get()} · {unplaced.title}"
                             }
                             span { class: "menu-sub", "In {path_style::shown(&unplaced.folder)}, opened from another computer" }
@@ -469,7 +471,7 @@ fn MachineRow(machine: MenuMachine, chosen: bool, on_choose: EventHandler<Machin
             onmousedown: move |event| event.prevent_default(),
             onclick: move |_| on_choose.call(picked),
             Icon { kind: icon, size: 12 }
-            span { class: "machine-menu-name", "{machine.name.name}" }
+            span { class: "machine-menu-name", title: "{machine.name.name}", "{machine.name.name}" }
             if machine.own {
                 span { class: "machine-menu-tag", "this agent" }
             } else if !machine.answers {
@@ -507,7 +509,7 @@ fn FolderLine(agent: AgentId, dock: Dock, machine: MenuMachine) -> Element {
             if !path.is_empty() {
                 span { class: "mono mm-path", title: "{path}", "{path}" }
             }
-            span { class: "mm-why", "{why}" }
+            span { class: "mm-why", title: "{why}", "{why}" }
             if !machine.own && machine.answers {
                 button {
                     class: "keep-button mm-change",

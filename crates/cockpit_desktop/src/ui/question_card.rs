@@ -504,7 +504,7 @@ fn EndedPart(asked: AskedQuestion, index: usize, answer: Option<QuestionAnswer>)
     let other = answer.as_ref().and_then(|answer| answer.other.as_deref());
     rsx! {
         div { class: "ended-question",
-            span { class: "question-tag", "{tab_label(&asked, index)}" }
+            span { class: "question-tag", title: "{tab_label(&asked, index)}", "{tab_label(&asked, index)}" }
             div { class: "ended-question-body",
                 span { class: "question-text",
                     "{asked.text}"

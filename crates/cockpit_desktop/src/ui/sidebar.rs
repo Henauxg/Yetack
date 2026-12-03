@@ -521,7 +521,7 @@ fn MachineGroupView(group: MachineGroup) -> Element {
                 span { class: "machine-icon", Icon { kind: icon, size: 14 } }
                 span { class: "machine-name", "{name}" }
                 if let Some(source) = source {
-                    span { class: "machine-source", "{source}" }
+                    span { class: "machine-source", title: "{source}", "{source}" }
                 }
                 if folded && needs_you > 0 {
                     span { class: "machine-needs-you", title: "Agents that wait for you", "{needs_you}" }
@@ -939,7 +939,7 @@ fn ProjectGroupView(group: ProjectGroup) -> Element {
                         if let Some(machine) = &machine {
                             span { class: "head-machine", title: "Its agents run on {machine.name}",
                                 Icon { kind: IconKind::Server, size: 11 }
-                                "{machine.tag}"
+                                span { class: "machine-tag-text", "{machine.tag}" }
                             }
                         }
                         if folded && needs_you > 0 {
@@ -976,7 +976,7 @@ fn ProjectGroupView(group: ProjectGroup) -> Element {
                                 key: "machine-{line.machine.get()}",
                                 class: "machine-line",
                                 Icon { kind: line.icon, size: 12 }
-                                span { class: "machine-line-name", "{line.name}" }
+                                span { class: "machine-line-name", title: "{line.name}", "{line.name}" }
                                 span { class: "machine-line-count", "{line.count}" }
                             }
                         },
@@ -1145,7 +1145,7 @@ fn AgentRowButton(row: AgentRow, class: String) -> Element {
                         }
                         span { class: "row-machine", title: "Runs on {machine.name}",
                             Icon { kind: IconKind::Server, size: 10 }
-                            span { aria_hidden: true, "{machine.tag}" }
+                            span { class: "machine-tag-text", aria_hidden: true, "{machine.tag}" }
                             span { class: "visually-hidden", "on {machine.name}" }
                         }
                     }

@@ -52,7 +52,10 @@ pub fn TabMenu(window: Option<PopoutId>) -> Element {
                 .map_or_else(|| row.item.label(target.origin).into(), Into::into),
             key: row.item.key(target.origin),
             enabled: row.enabled,
-            title: title(row.item, row.enabled),
+            title: row
+                .name
+                .clone()
+                .unwrap_or_else(|| title(row.item, row.enabled)),
             divided: matches!(row.item, TabItem::Close(TabGroup::This) | TabItem::CopyPath)
                 || Some(row.item) == first_outside,
             danger: false,

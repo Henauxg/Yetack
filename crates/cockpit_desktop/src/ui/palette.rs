@@ -462,6 +462,7 @@ fn CommandRow(
         button {
             id: row_id(highlighted),
             class: if highlighted { "palette-item {HIGHLIGHTED_CLASS}" } else { "palette-item" },
+            title: if command.description.is_empty() { format!("/{}", command.name) } else { format!("/{}: {}", command.name, command.description) },
             onmousemove: move |event: MouseEvent| pointer.point(cockpit, host, index, &event),
             onclick: move |_| pick(cockpit, host, Some(index)),
             span { class: "palette-item-head",

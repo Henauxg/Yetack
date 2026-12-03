@@ -231,7 +231,7 @@ pub fn entry_parts(entry: &DirEntry) -> Element {
     let size = entry.size.map(format::bytes).unwrap_or_default();
     rsx! {
         Icon { kind: icon, size: 14 }
-        span { class: "open-file-name mono", "{entry.name}" }
+        span { class: "open-file-name mono", title: "{entry.name}", "{entry.name}" }
         if entry.link == EntryLink::SymbolicLink {
             span { class: "open-file-link", title: "A symbolic link", "\u{2192}" }
         }

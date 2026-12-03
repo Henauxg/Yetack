@@ -1617,7 +1617,7 @@ pub fn TerminalPane(leaving: bool) -> Element {
                 NewTerminal { agent, dock: Dock::Bottom }
                 div { class: "terminal-controls",
                     if !machine.is_empty() {
-                        span { class: "terminal-machine", title: "The shell runs on this machine", "{machine}" }
+                        span { class: "terminal-machine", title: "The shell runs on {machine}", "{machine}" }
                     }
                     button {
                         class: "icon-button",
@@ -1717,7 +1717,7 @@ fn TabMachineChip(machine: TabMachine) -> Element {
     rsx! {
         span { class: "tab-machine", title: "The shell runs on {machine.name}",
             Icon { kind: icon, size: 11 }
-            "{machine.tag}"
+            span { class: "machine-tag-text", "{machine.tag}" }
         }
     }
 }

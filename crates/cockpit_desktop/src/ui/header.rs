@@ -244,7 +244,7 @@ pub fn Header() -> Element {
                         }
                     } else {
                         h1 {
-                            title: "Rename",
+                            title: "{summary.title}: click to rename",
                             onclick: move |_| start_rename(),
                             if let Some(emoji) = &title_emoji {
                                 span {
@@ -284,11 +284,18 @@ pub fn Header() -> Element {
                     }
                     AgentNotificationTag { agent }
                 }
-                span { class: "header-folder",
+                span {
+                    class: "header-folder",
+                    title: match &branch_words {
+                        Some(words) => format!("{folder} \u{b7} {words}"),
+                        None => folder.to_string(),
+                    },
                     "{folder}"
                     if let Some(words) = branch_words.clone() {
                         span {
                             class: "header-branch",
+                            // Its card says it: no tooltip over it.
+                            title: "",
                             onmouseenter: move |event: MouseEvent| {
                                 let point = event.client_coordinates();
                                 // Whole pixels are enough to place a card.

@@ -284,7 +284,7 @@ pub fn Composer() -> Element {
                         }
                         button {
                             class: "menu-button raised model-button",
-                            title: "Model and effort",
+                            title: format!("Model and effort: {model_label} {effort_label}").trim_end().to_owned(),
                             onclick: move |_| cockpit.update(|state| state.ui.toggle_popover(Popover::Model)),
                             span { class: "menu-button-label",
                                 "{model_label}"

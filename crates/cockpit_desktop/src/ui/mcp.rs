@@ -161,7 +161,7 @@ fn McpList(servers: Vec<McpServer>, hidden: BTreeSet<String>, show_hidden: bool)
                                 });
                             },
                             span { class: "mcp-dot", aria_hidden: true }
-                            span { class: "mono", "{server.name}" }
+                            span { class: "mono mcp-row-name", title: "{server.name}", "{server.name}" }
                             if is_hidden {
                                 span { class: "hidden-tag", "hidden" }
                             }
@@ -415,7 +415,7 @@ fn McpDetail(
                 "All servers"
             }
             div { class: "mcp-title-row",
-                span { class: "mcp-name mono", "{name}" }
+                span { class: "mcp-name mono", title: "{name}", "{name}" }
                 span { class: "mcp-chip {status_class}", "{status_label}" }
                 if hidden {
                     span { class: "mcp-chip mcp-hidden", title: HIDDEN_NOTE, "Hidden" }
@@ -652,7 +652,7 @@ fn ToolRow(tool: McpTool) -> Element {
     };
     rsx! {
         div { class: "tool-row",
-            span { class: "mono tool-row-name", "{tool.name}" }
+            span { class: "mono tool-row-name", title: "{tool.name}", "{tool.name}" }
             span { class: "tool-description", title: tool.description.clone(),
                 {tool.description.as_deref().unwrap_or_default()}
             }

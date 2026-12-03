@@ -665,7 +665,12 @@ fn MenuBody(shown: RowMenuShown) -> Element {
                 },
                 span { class: "menu-label", "{label}" }
                 if let Some(value) = value {
-                    span { class: "menu-value", "{value}" }
+                    span {
+                        class: "menu-value",
+                        // The project and the branch come from outside the app.
+                        title: (submenu != Submenu::Notifications).then(|| value.to_owned()),
+                        "{value}"
+                    }
                 }
                 Icon { kind: IconKind::ChevronRight, size: 14 }
             }
@@ -686,6 +691,7 @@ fn MenuBody(shown: RowMenuShown) -> Element {
                 role: "menuitemradio",
                 tabindex: -1,
                 aria_checked: choice.chosen,
+                title: "{choice.name}",
                 onmouseenter: move |_| point_in_submenu(index, /* can_run */ true),
                 onclick: move |_| act(pick),
                 span { class: "menu-check",

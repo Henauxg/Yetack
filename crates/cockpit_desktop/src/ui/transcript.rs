@@ -2259,7 +2259,7 @@ fn tool_title(
         ToolShape::Mcp { server, tool, .. } => rsx! {
             span { class: "tool-name", "{server}" }
             if !tool.is_empty() {
-                code { class: "tool-summary", "[{tool}]" }
+                code { class: "tool-summary", title: "{tool}", "[{tool}]" }
             }
         },
         ToolShape::File { path, line } if !call.summary.is_empty() => {
@@ -2273,7 +2273,7 @@ fn tool_title(
         ToolShape::Command { .. } | ToolShape::File { .. } | ToolShape::Other => rsx! {
             span { class: "tool-name", "{call.tool}" }
             if !call.summary.is_empty() {
-                code { class: "tool-summary", "{call.summary}" }
+                code { class: "tool-summary", title: "{call.summary}", "{call.summary}" }
             }
         },
     }
@@ -3240,7 +3240,7 @@ pub(crate) fn CompactItem(
                     let shown = file_edits::call_path(&folder, &edit.path);
                     rsx! {
                         span { class: "tool-name", "{call.tool}" }
-                        code { class: "tool-summary", "{shown.name}" }
+                        code { class: "tool-summary", title: "{path_style::shown(&edit.path)}", "{shown.name}" }
                         {call_folder(&shown.folder, &edit.path)}
                     }
                 }

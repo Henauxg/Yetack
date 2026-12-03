@@ -70,7 +70,7 @@ pub fn AccountTag(label: AccountLabel) -> Element {
             class: "acct-tag",
             style: color_style(label.color),
             title: "Account: {label.name}",
-            "{label.name}"
+            span { class: "acct-name", "{label.name}" }
         }
     }
 }
@@ -108,7 +108,7 @@ pub fn AccountMini(label: AccountLabel) -> Element {
     rsx! {
         span { class: "acct-mini", title: "Account: {label.name}",
             AccountDot { color: label.color }
-            "{label.name}"
+            span { class: "acct-name", "{label.name}" }
         }
     }
 }
@@ -253,7 +253,7 @@ pub fn AccountPicker(account: AccountId, open: bool) -> Element {
                 class: if open { "menu-button acct-button open" } else { "menu-button acct-button" },
                 aria_haspopup: "menu",
                 aria_expanded: open,
-                title: "Account",
+                title: "Account: {label.name}",
                 onclick: move |event| {
                     event.stop_propagation();
                     cockpit.update(|state| actions::with_new_agent_form(state, |form| {
@@ -261,7 +261,7 @@ pub fn AccountPicker(account: AccountId, open: bool) -> Element {
                     }));
                 },
                 AccountDot { color: label.color }
-                "{label.name}"
+                span { class: "menu-button-label", "{label.name}" }
                 Icon { kind: IconKind::ChevronDown, size: 12 }
             }
             Presence { open,
@@ -735,7 +735,7 @@ fn AccountCard(machine: MachineId, account: AccountId, open: bool) -> Element {
                             span { class: "default-tag", "Default" }
                         }
                     }
-                    span { class: "acct-card-folder", "{data.folder}" }
+                    span { class: "acct-card-folder", title: "{data.folder}", "{data.folder}" }
                 }
                 span { class: state_class,
                     span { class: "status-dot", aria_hidden: true }
@@ -894,7 +894,7 @@ pub fn AddAccountDialog(form: AddAccountForm) -> Element {
                         span { class: "acct-swatch", aria_hidden: true }
                         span { class: "acct-card-name",
                             b { "{data.label.name}" }
-                            span { class: "acct-card-folder", "{data.folder}" }
+                            span { class: "acct-card-folder", title: "{data.folder}", "{data.folder}" }
                         }
                         span { class: "acct-card-state ok",
                             Icon { kind: IconKind::Check, size: 14 }

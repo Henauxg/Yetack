@@ -201,7 +201,7 @@ fn MenuBody(shown: ProjectMenuShown) -> Element {
             },
             div { class: "menu-title project-menu-title",
                 span { class: swatch_class, style: swatch_style, aria_hidden: true }
-                span { class: "project-menu-name", "{shown.name}" }
+                span { class: "project-menu-name", title: "{shown.name}", "{shown.name}" }
                 if shown.temporary {
                     span { class: "menu-tag", "temporary" }
                 }

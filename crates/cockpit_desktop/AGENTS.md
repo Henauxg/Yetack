@@ -37,3 +37,12 @@ Check each new or changed element against these rules before you call the work d
 A 140 ms animation is over before a screenshot is taken.
 To see one, build with `--motion-in` and `--motion-out` set to 1500ms, capture a frame halfway, then put the values back before you commit.
 An exit still lasts `EXIT` in `ui/presence.rs` (120 ms), whatever the tokens say.
+
+## Text the app does not write
+
+A name from outside the app can be any length: an agent's title, a device, a machine, an account, a branch, a path, a model, a tool.
+
+- It never sets the width of its control: the control has a width or a maximum, and the flex child that holds the text gets `min-width: 0`.
+- It is cut on one line with "…" (`overflow: hidden; text-overflow: ellipsis; white-space: nowrap` on a block element, never on an `inline-flex` one), or it wraps with `overflow-wrap: anywhere`.
+- When it is cut, the element's `title` gives it whole.
+- Check it in the demo with a long name that has no space.

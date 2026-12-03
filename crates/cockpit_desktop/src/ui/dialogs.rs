@@ -74,6 +74,9 @@ const PLACEHOLDER_WIDTHS: [&str; RECENT_FOLDERS] = ["72%", "58%", "66%", "50%", 
 /// The widths of the rows that stand for the folder field's folders on their way.
 const FOLDER_LOADING_ROWS: [&str; 4] = ["34%", "22%", "46%", "28%"];
 
+/// The project choice that lets the app pick the project from the folder.
+const AUTOMATIC: &str = "Automatic";
+
 const NAME_FIELD_ID: &str = "new-agent-name";
 const NEW_AGENT_MACHINE_ID: &str = "new-agent-machine";
 
@@ -508,10 +511,16 @@ fn SwitcherDialog() -> Element {
                         },
                         onclick: move |_| cockpit.update_with_drafts(|state, drafts| actions::switcher_pick(state, drafts, Some(index))),
                         span { class: "status-dot", aria_hidden: true }
-                        span { class: if row.unread { "switcher-title unread" } else { "switcher-title" }, "{row.title}" }
+                        span {
+                            class: if row.unread { "switcher-title unread" } else { "switcher-title" },
+                            title: "{row.title}",
+                            "{row.title}"
+                        }
                         span { class: "switcher-status", "{format::status_label(row.status)}" }
                         span { class: "spacer" }
-                        span { class: "mono switcher-folder", "{row.folder}" }
+                        span { class: "mono switcher-folder", title: "{row.folder}",
+                            span { class: "folder-path-text", "{row.folder}" }
+                        }
                     }
                 }
             }
@@ -600,6 +609,11 @@ fn NewAgentTarget(form: NewAgentForm) -> Element {
     let account_open = form.menu == Some(FormMenu::Account);
     let project_open = form.menu == Some(FormMenu::Project);
     let project_button = projects.button();
+    let project_shown = match (&projects.picked, &projects.automatic) {
+        (Some(picked), _) => picked.name.clone(),
+        (None, Some(automatic)) => format!("{AUTOMATIC} {}", automatic.name),
+        (None, None) => AUTOMATIC.to_owned(),
+    };
     let toggle_project = move |event: MouseEvent| {
         event.stop_propagation();
         change_form(cockpit, |form| {
@@ -639,15 +653,15 @@ fn NewAgentTarget(form: NewAgentForm) -> Element {
                             class: if project_open { "menu-button project-button open" } else { "menu-button project-button" },
                             aria_haspopup: "menu",
                             aria_expanded: project_open,
-                            title: if project_open { "" } else { "The project the sidebar shows the agent under. Picking one lists its folders." },
+                            title: if project_open { String::new() } else { format!("{project_shown}: the project the sidebar shows the agent under. Picking one lists its folders.") },
                             onclick: toggle_project,
                             if projects.picked.is_some() {
                                 ProjectSwatch { project: project_button.clone() }
-                                "{project_button.name}"
+                                span { class: "menu-button-label", "{project_button.name}" }
                             } else {
-                                "Automatic"
+                                "{AUTOMATIC}"
                                 if let Some(automatic) = &projects.automatic {
-                                    span { class: "muted", "{automatic.name}" }
+                                    span { class: "menu-button-label muted", "{automatic.name}" }
                                 }
                             }
                             Icon { kind: IconKind::ChevronDown, size: 12 }
@@ -984,7 +998,7 @@ fn StartForm(form: NewAgentForm) -> Element {
                                         if let Some(project) = project {
                                             span { class: "folder-project", title: "An agent started here joins {project.name}",
                                                 ProjectSwatch { project: project.clone() }
-                                                "{project.name}"
+                                                span { class: "folder-project-name", "{project.name}" }
                                             }
                                         }
                                         if let Some(label) = account {
@@ -1594,7 +1608,7 @@ fn FormProjectMenu(projects: FormProjects) -> Element {
                     form.project = None;
                     form.menu = None;
                 }),
-                span { "Automatic" }
+                span { "{AUTOMATIC}" }
                 span { class: "muted small", "{automatic_note}" }
             }
             div { class: "menu-divider" }
@@ -1607,6 +1621,7 @@ fn FormProjectMenu(projects: FormProjects) -> Element {
                             key: "{project.key}",
                             class: if chosen { "menu-item chosen" } else { "menu-item" },
                             aria_pressed: chosen,
+                            title: "{project.name}",
                             onclick: move |_| {
                                 let mut new_text = None;
                                 cockpit.update_with_drafts(|state, drafts| {
@@ -1802,7 +1817,7 @@ fn ResumeList(starting: bool) -> Element {
                                         onclick: move |_| cockpit.change_with_drafts(|state, drafts| actions::session_pick(state, drafts, Some(index))),
                                         span { class: "session-text",
                                             span { class: "session-title-line",
-                                                span { class: "session-title", "{session.title}" }
+                                                span { class: "session-title", title: "{session.title}", "{session.title}" }
                                             }
                                             FolderPath { folder: session.folder.clone() }
                                         }

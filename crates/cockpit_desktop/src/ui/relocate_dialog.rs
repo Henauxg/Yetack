@@ -417,7 +417,7 @@ fn StepRow(line: StepLine) -> Element {
                     StepState::Failed => rsx! { Icon { kind: IconKind::Close, size: 12 } },
                 }
             }
-            span { class: "relocate-step-text",
+            span { class: "relocate-step-text", title: "{line.text}",
                 "{line.text}"
                 span { class: "visually-hidden", ", {said}" }
             }
@@ -548,6 +548,7 @@ fn RelocateAccount(form: RelocateForm, label: Option<AccountLabel>) -> Element {
                 aria_haspopup: "listbox",
                 aria_expanded: open,
                 aria_label: "Account",
+                title: label.as_ref().map(|label| format!("Account: {}", label.name)),
                 disabled: form.sending,
                 onmounted: move |event| picker.set(Some(event.data())),
                 onclick: move |event| {
@@ -635,6 +636,7 @@ fn AccountList(form: RelocateForm, spot: MenuSpot) -> Element {
                     role: "option",
                     tabindex: -1,
                     aria_selected: Some(choice.label.id) == form.account,
+                    title: "{choice.label.name}",
                     disabled: choice.blocked.is_some(),
                     onmousemove: move |_| {
                         if choice.blocked.is_none() && *lit.peek() != Some(index) {

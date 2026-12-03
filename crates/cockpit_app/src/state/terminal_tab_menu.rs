@@ -10,6 +10,7 @@ use super::machines::MachineName;
 use super::requests::Outgoing;
 use super::tab_menu::{PIN_LABEL, UNPIN_LABEL};
 use super::terminal_menu::{CLOSE_LABEL, move_label};
+use super::terminals::TerminalTab;
 use super::ui_state::Popover;
 use super::{machine_terminals, terminals};
 use crate::machine::MachineId;
@@ -81,18 +82,21 @@ pub fn heading(state: &AppState, agent: AgentId, terminal: TerminalId) -> String
     }
 }
 
-/// The tab's tooltip: the heading, and for a terminal of another machine, the folder its shell
-/// started in.
+/// The tab's tooltip: the title the tab shows, which it may cut, on its own line, then the heading,
+/// and for a terminal of another machine, the folder its shell started in.
 pub fn tooltip(state: &AppState, agent: AgentId, terminal: TerminalId) -> String {
     let heading = heading(state, agent, terminal);
-    let folder = state
+    let tab = state
         .agents
         .get(&agent)
-        .and_then(|entry| entry.terminals.tab(terminal))
-        .and_then(|tab| tab.folder.as_deref());
-    match folder {
+        .and_then(|entry| entry.terminals.tab(terminal));
+    let place = match tab.and_then(|tab| tab.folder.as_deref()) {
         Some(folder) => format!("{heading}, in {}", path_style::shown(folder)),
         None => heading,
+    };
+    match tab.map(TerminalTab::shown_title) {
+        Some(title) if !title.is_empty() => format!("{title}\n{place}"),
+        _ => place,
     }
 }
 
@@ -263,6 +267,14 @@ mod tests {
         };
         terminals::listed(&mut state, agent, Some(vec![info]), Vec::new());
         (state, agent, terminal)
+    }
+
+    /// The tab cuts a long title: its tooltip gives it whole.
+    #[test]
+    fn the_tooltip_gives_the_tabs_title_then_its_id() {
+        let (state, agent, terminal) = one_terminal();
+
+        assert_eq!(tooltip(&state, agent, terminal), "zsh\nTerminal 1");
     }
 
     fn first_item(state: &AppState) -> Option<TerminalTabItem> {

@@ -752,7 +752,7 @@ fn TasksBody(tasks: Vec<TaskListItem>) -> Element {
                             } else {
                                 span { class: "task-mark", span { class: "task-dot" } }
                             }
-                            span {
+                            span { class: "task-content",
                                 "{text}"
                                 span { class: "visually-hidden", ", {words}" }
                             }

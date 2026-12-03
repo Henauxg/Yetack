@@ -191,7 +191,7 @@ fn ProjectCardView(
                     if summary.is_empty() {
                         span { class: "acct-card-folder", "No rule: only the agents moved to it" }
                     } else {
-                        span { class: "acct-card-folder mono", "{summary}" }
+                        span { class: "acct-card-folder mono", title: "{summary}", "{summary}" }
                     }
                 }
                 span { class: "acct-card-agents", "{agents}" }
