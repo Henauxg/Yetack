@@ -280,9 +280,14 @@ mod tests {
         }
     }
 
+    /// The name goes in quoted for this computer's shell: sh's quotes, or cmd's on Windows.
     fn cloud_stop() -> Option<StopRun> {
+        #[cfg(not(windows))]
+        let command = "cloud stop 'a1'";
+        #[cfg(windows)]
+        let command = r#"cloud stop "a1""#;
         Some(StopRun {
-            command: "cloud stop 'a1'".to_owned(),
+            command: command.to_owned(),
             source: "Cloud".to_owned(),
         })
     }
