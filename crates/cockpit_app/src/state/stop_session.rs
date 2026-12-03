@@ -20,14 +20,17 @@ use crate::machine::MachineId;
 /// The "Stop the idle sessions" dialog ticks the sessions idle this long when it opens. A shorter
 /// wait is likely an agent waiting for your reply.
 pub const LONG_IDLE: Duration = Duration::from_secs(60 * 60);
-/// An idle agent whose `claude` uses this much CPU or more is busy while idle: it shows in amber.
+/// An agent idle for `LONG_IDLE` whose `claude` uses this much CPU or more is busy while idle: it
+/// shows in amber.
 pub const BUSY_IDLE_CORES: f64 = 0.5;
 
-/// Whether an idle agent is busy: its `claude` alone uses CPU, and a server it left running does
-/// not count. An older daemon does not tell `claude` apart: then the agent's whole CPU counts.
-pub(crate) fn busy_while_idle(measured: &AgentLoad) -> bool {
+/// Whether an idle agent is busy: idle for `LONG_IDLE` or more, its `claude` alone still uses CPU.
+/// A server it left running does not count. An older daemon does not tell `claude` apart: then the
+/// agent's whole CPU counts. An agent that went idle a moment ago is not busy yet: one that works
+/// in bursts would show in amber between them.
+pub(crate) fn busy_while_idle(measured: &AgentLoad, idle_for: Option<Duration>) -> bool {
     let cpu = measured.claude.map_or(measured.cpu, |claude| claude.cpu);
-    cpu.get() >= BUSY_IDLE_CORES
+    idle_for.is_some_and(|idle| idle >= LONG_IDLE) && cpu.get() >= BUSY_IDLE_CORES
 }
 
 /// Whether the agent has a `claude` to stop.
@@ -94,7 +97,7 @@ impl IdleSession {
         self.cpu.get() < IDLE_CORES
     }
 
-    /// Its `claude` keeps using CPU while nothing waits on it.
+    /// Idle for `LONG_IDLE` or more, its `claude` keeps using CPU.
     pub fn busy(&self) -> bool {
         self.busy
     }
@@ -114,13 +117,14 @@ pub fn idle_sessions(load: &MachineLoad, state: &AppState, now: SystemTime) -> V
             if accounts::turn_status(summary) != AgentStatus::Idle {
                 return None;
             }
+            let idle_for = idle_for(summary, now);
             Some(IdleSession {
                 agent: measured.agent,
                 title: summary.title.clone(),
-                idle_for: idle_for(summary, now),
+                idle_for,
                 cpu: measured.cpu,
                 memory_bytes: measured.memory_bytes,
-                busy: busy_while_idle(measured),
+                busy: busy_while_idle(measured, idle_for),
             })
         })
         .collect();
@@ -347,6 +351,33 @@ mod tests {
             .collect();
 
         assert_eq!(busy, [(1, true), (2, false)]);
+    }
+
+    #[test]
+    fn a_busy_claude_turns_a_session_amber_from_an_hour_of_idle() {
+        let state = state_with(vec![
+            idle_since(1, 60),
+            idle_since(2, 59),
+            // Its daemon does not say since when it waits.
+            summary(3, AgentStatus::Idle),
+        ]);
+        let busy_claude = |id: u32| AgentLoad {
+            claude: Some(ClaudeLoad {
+                cpu: Cores::new(2.0),
+                memory_bytes: 1,
+                running_seconds: 7200,
+                cpu_seconds: 60,
+            }),
+            ..measured(id, 2.0, 2)
+        };
+        let measured = load(vec![busy_claude(1), busy_claude(2), busy_claude(3)]);
+
+        let busy: Vec<(u32, bool)> = idle_sessions(&measured, &state, now())
+            .iter()
+            .map(|session| (session.agent.get(), session.busy()))
+            .collect();
+
+        assert_eq!(busy, [(1, true), (2, false), (3, false)]);
     }
 
     #[test]

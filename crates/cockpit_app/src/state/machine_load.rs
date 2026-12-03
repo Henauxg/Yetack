@@ -179,7 +179,8 @@ pub enum AgentLine {
 pub enum TurnPill {
     Working,
     NeedsYou,
-    /// `idle_for` is `None` when the daemon does not say. `busy`: its `claude` keeps using CPU.
+    /// `idle_for` is `None` when the daemon does not say. `busy`: idle for an hour or more, its
+    /// `claude` keeps using CPU.
     Idle {
         idle_for: Option<Duration>,
         busy: bool,
@@ -219,10 +220,13 @@ fn turn_pill(summary: &AgentSummary, measured: &AgentLoad, now: SystemTime) -> O
     match accounts::turn_status(summary) {
         AgentStatus::Working => Some(TurnPill::Working),
         AgentStatus::NeedsYou => Some(TurnPill::NeedsYou),
-        AgentStatus::Idle => Some(TurnPill::Idle {
-            idle_for: stop_session::idle_for(summary, now),
-            busy: stop_session::busy_while_idle(measured),
-        }),
+        AgentStatus::Idle => {
+            let idle_for = stop_session::idle_for(summary, now);
+            Some(TurnPill::Idle {
+                idle_for,
+                busy: stop_session::busy_while_idle(measured, idle_for),
+            })
+        }
         AgentStatus::Exited => None,
     }
 }
@@ -714,12 +718,23 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_idle_agent_is_busy_by_its_claude_alone() {
+    fn an_idle_agent_is_busy_by_its_claude_alone_and_after_an_hour() {
+        const NOW_SECONDS: u64 = 1_800_000_000;
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(NOW_SECONDS);
+        let idle_since = |id: u32, minutes: u64| {
+            let mut summary = summary(id, AgentStatus::Idle);
+            summary.last_activity_at = Some(Timestamp::from_unix_millis(
+                (NOW_SECONDS - minutes * 60) * 1000,
+            ));
+            summary
+        };
         let mut state = state_with(vec![
-            summary(1, AgentStatus::Idle),
-            summary(2, AgentStatus::Idle),
-            summary(3, AgentStatus::Idle),
+            idle_since(1, 120),
+            idle_since(2, 120),
+            idle_since(3, 120),
             summary(4, AgentStatus::Working),
+            // Its claude is just as busy, but it went idle a moment ago.
+            idle_since(5, 13),
         ]);
         state.ui.load_agent_folded = true;
         let with_claude = |id: u32, agent_cpu: f64, claude_cpu: f64| AgentLoad {
@@ -738,31 +753,22 @@ pub(crate) mod tests {
             // An older daemon: the agent's CPU counts.
             measured(3, 2.0, 2),
             with_claude(4, 5.0, 5.0),
+            with_claude(5, 3.95, 3.9),
         ]);
 
-        let pills: Vec<(u32, Option<TurnPill>)> =
-            agent_lines(&answer, &state, SystemTime::UNIX_EPOCH)
-                .iter()
-                .filter_map(|line| match line {
-                    AgentLine::Agent { agent, pill, .. } => Some((agent.get(), *pill)),
-                    AgentLine::Idle { .. } => None,
-                })
-                .collect();
-
-        let idle = |busy| {
-            Some(TurnPill::Idle {
-                idle_for: None,
-                busy,
+        let busy: Vec<(u32, bool)> = agent_lines(&answer, &state, now)
+            .iter()
+            .filter_map(|line| match line {
+                AgentLine::Agent { agent, pill, .. } => {
+                    Some((agent.get(), pill.is_some_and(TurnPill::is_busy_idle)))
+                }
+                AgentLine::Idle { .. } => None,
             })
-        };
+            .collect();
+
         assert_eq!(
-            pills,
-            [
-                (4, Some(TurnPill::Working)),
-                (1, idle(true)),
-                (2, idle(false)),
-                (3, idle(true)),
-            ]
+            busy,
+            [(4, false), (1, true), (5, false), (2, false), (3, true)]
         );
     }
 }

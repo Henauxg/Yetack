@@ -2783,10 +2783,6 @@ html.reordering * {
   outline-offset: -2px;
 }
 
-.load-agent.selected .load-row-title {
-  color: var(--teal);
-}
-
 /* An agent's line and its detail, and the idle line and its list, sit in the card's list as its
    other rows do. */
 .load-agent-group,
