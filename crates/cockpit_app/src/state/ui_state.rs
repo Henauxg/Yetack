@@ -22,6 +22,7 @@ use super::find::FindFocus;
 use super::machine_sources::SourceForm;
 use super::mcp_reconnect::Reconnects;
 use super::mcp_sign_in::SignIns;
+use super::notification_levels::OverrideOffer;
 use super::projects::{ProjectKey, RuleKind};
 use super::relocate::{FormId, SizeFor};
 use super::stop_session::StopIdleView;
@@ -929,6 +930,8 @@ pub struct UiState {
     /// Whether the user folded the selected agent's line in the load card, which unfolds it
     /// otherwise.
     pub load_agent_folded: bool,
+    /// The offer to put the agents that override the app's new level on it too.
+    pub notification_offer: Option<OverrideOffer>,
     pub popover: Option<Popover>,
     pub dialog: Option<Dialog>,
     /// The file views: one for each agent's dock that shows files.
@@ -1012,6 +1015,7 @@ impl Default for UiState {
             chat_room: ChatRoom::ForCards,
             finished_tasks_unfolded: BTreeSet::new(),
             idle_agents_unfolded: false,
+            notification_offer: None,
             load_agent_folded: false,
             popover: None,
             dialog: None,

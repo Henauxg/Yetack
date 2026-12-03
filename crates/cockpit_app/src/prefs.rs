@@ -439,22 +439,22 @@ pub struct NotificationPrefs {
     /// `[notifications]` gives it until then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<NotificationLevel>,
-    /// The agents whose level is not `All`, by daemon machine, then by the daemon's agent id.
+    /// The agents that override the app's level, by daemon machine, then by the daemon's agent id.
     pub agents: BTreeMap<String, BTreeMap<AgentId, NotificationLevel>>,
 }
 
 impl NotificationPrefs {
-    pub fn agent(&self, machine: &str, agent: AgentId) -> NotificationLevel {
+    /// The agent's override, `None` when it follows the app.
+    pub fn agent(&self, machine: &str, agent: AgentId) -> Option<NotificationLevel> {
         self.agents
             .get(machine)
             .and_then(|levels| levels.get(&agent))
             .copied()
-            .unwrap_or_default()
     }
 
-    /// Sets the agent's level. `All` removes its entry, and the machine's once it is empty.
-    pub fn set_agent(&mut self, machine: &str, agent: AgentId, level: NotificationLevel) {
-        if level != NotificationLevel::All {
+    /// Sets the agent's override. `None` removes its entry, and the machine's once it is empty.
+    pub fn set_agent(&mut self, machine: &str, agent: AgentId, level: Option<NotificationLevel>) {
+        if let Some(level) = level {
             self.agents
                 .entry(machine.to_owned())
                 .or_default()
@@ -1866,19 +1866,26 @@ mod tests {
         assert_eq!(prefs.notifications.app, Some(NotificationLevel::Off));
         assert_eq!(
             prefs.notifications.agent("build-box", AgentId::new(4)),
-            NotificationLevel::NeedsYou
+            Some(NotificationLevel::NeedsYou)
         );
         assert_eq!(
             prefs.notifications.agent("build-box", AgentId::new(7)),
-            NotificationLevel::All
+            Some(NotificationLevel::All)
         );
     }
 
     #[test]
-    fn an_agent_back_to_all_leaves_no_entry() {
+    fn an_agent_back_to_the_apps_level_leaves_no_entry_and_all_is_an_override() {
+        let mut all = NotificationPrefs::default();
+        all.set_agent("build-box", AgentId::new(4), Some(NotificationLevel::All));
         let mut notifications = NotificationPrefs::default();
-        notifications.set_agent("build-box", AgentId::new(4), NotificationLevel::Off);
-        notifications.set_agent("build-box", AgentId::new(4), NotificationLevel::All);
+        notifications.set_agent("build-box", AgentId::new(4), Some(NotificationLevel::Off));
+        notifications.set_agent("build-box", AgentId::new(4), None);
+
+        assert_eq!(
+            all.agent("build-box", AgentId::new(4)),
+            Some(NotificationLevel::All)
+        );
 
         assert_eq!(notifications, NotificationPrefs::default());
         let text = serde_json::to_string(&notifications).unwrap();

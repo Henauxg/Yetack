@@ -250,7 +250,7 @@ mod tests {
                 summary(1, AgentStatus::Idle),
                 summary(2, AgentStatus::NeedsYou),
             ]);
-            notification_levels::set_agent(&mut state, AgentId::new(1), level);
+            notification_levels::set_agent(&mut state, AgentId::new(1), Some(level));
             state
         };
         let needs_you_only = state_of(NotificationLevel::NeedsYou);

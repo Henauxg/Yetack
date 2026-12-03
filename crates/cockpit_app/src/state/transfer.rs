@@ -362,7 +362,8 @@ fn carried(state: &AppState, agent: AgentId) -> Carried {
         level: state
             .agents
             .contains_key(&agent)
-            .then(|| notification_levels::agent_level(state, agent)),
+            .then(|| notification_levels::agent_override(state, agent))
+            .flatten(),
     }
 }
 
@@ -514,7 +515,7 @@ fn hand_over(state: &mut AppState, drafts: &mut Drafts, to: AgentId) {
             projects::pick_for_new_agent(state, to, project);
         }
         if let Some(level) = carried.level {
-            notification_levels::carry(state, to, level);
+            notification_levels::carry(state, to, Some(level));
         }
         if let Some(draft) = drafts.composer.remove(&from) {
             drafts.draft_written(from);
@@ -696,7 +697,7 @@ mod tests {
                 ..Draft::default()
             },
         );
-        notification_levels::set_agent(&mut state, agent(), NotificationLevel::Off);
+        notification_levels::set_agent(&mut state, agent(), Some(NotificationLevel::Off));
 
         let methods = play(&mut state, &mut drafts, None);
 

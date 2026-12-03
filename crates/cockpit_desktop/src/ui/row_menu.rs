@@ -17,7 +17,6 @@ use cockpit_app::state::{
 };
 use cockpit_protocol::{AgentId, Mark};
 use dioxus::prelude::*;
-use strum::VariantArray;
 
 use crate::bridge::{self, HIGHLIGHTED_CLASS};
 use crate::connection::Cockpit;
@@ -126,6 +125,14 @@ impl Submenu {
     }
 }
 
+/// The Notifications submenu's rows: like the app, then the overrides.
+const LEVEL_PICKS: [Option<NotificationLevel>; 4] = [
+    None,
+    Some(NotificationLevel::All),
+    Some(NotificationLevel::NeedsYou),
+    Some(NotificationLevel::Off),
+];
+
 /// What a click, Enter or a key picks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pick {
@@ -137,7 +144,8 @@ enum Pick {
     /// The project at this place among the ones the submenu lists (`projects::move_targets`).
     Project(usize),
     NewProject,
-    Level(NotificationLevel),
+    /// The agent's override, `None` to follow the app.
+    Level(Option<NotificationLevel>),
     Relocate(RelocateAction),
     CopyBranch,
     ShowUncommitted,
@@ -148,9 +156,10 @@ impl Pick {
     /// The key that picks it, for a submenu's row.
     fn key(self) -> Option<char> {
         match self {
-            Self::Level(NotificationLevel::All) => Some('1'),
-            Self::Level(NotificationLevel::NeedsYou) => Some('2'),
-            Self::Level(NotificationLevel::Off) => Some('3'),
+            Self::Level(None) => Some('0'),
+            Self::Level(Some(NotificationLevel::All)) => Some('1'),
+            Self::Level(Some(NotificationLevel::NeedsYou)) => Some('2'),
+            Self::Level(Some(NotificationLevel::Off)) => Some('3'),
             Self::CopyBranch => Some('b'),
             Self::ShowUncommitted => Some('c'),
             Self::OpenBranch => Some('g'),
@@ -214,7 +223,10 @@ struct RowMenuShown {
     /// The agent's project, and the ones it can move to.
     project: String,
     projects: Vec<ProjectChoice>,
-    notifications: NotificationLevel,
+    /// The agent's override, `None` when it follows the app.
+    notifications: Option<NotificationLevel>,
+    /// The app's level, which "Like the app" gives.
+    app_notifications: NotificationLevel,
     /// Why the fork or the move cannot run now.
     fork_blocked: Option<&'static str>,
     move_blocked: Option<&'static str>,
@@ -254,7 +266,7 @@ impl RowMenuShown {
                     enabled: true,
                 }))
                 .collect(),
-            Submenu::Notifications => NotificationLevel::VARIANTS
+            Submenu::Notifications => LEVEL_PICKS
                 .iter()
                 .map(|&level| SubRow {
                     pick: Pick::Level(level),
@@ -495,7 +507,8 @@ pub fn RowMenu() -> Element {
                     unread: state.is_unread(agent),
                     project: projects::look(&state, &projects::project_of(&state, entry)).name,
                     projects: project_choices(&state, entry),
-                    notifications: notification_levels::agent_level(&state, agent),
+                    notifications: notification_levels::agent_override(&state, agent),
+                    app_notifications: notification_levels::app_level(&state),
                     fork_blocked: relocate::blocked(&state, agent, RelocateAction::Fork),
                     move_blocked: relocate::blocked(&state, agent, RelocateAction::Move),
                     stop_blocked: (!stop_session::can_stop(&entry.summary))
@@ -545,6 +558,7 @@ fn MenuBody(shown: RowMenuShown) -> Element {
         ref project,
         ref projects,
         notifications,
+        app_notifications,
         ref git,
         ..
     } = shown;
@@ -688,9 +702,19 @@ fn MenuBody(shown: RowMenuShown) -> Element {
         }
     };
     let new_project_index = projects.len();
-    let level_row = move |index: usize, level: NotificationLevel| {
+    // The submenu's rows after "Like the app", which comes first.
+    let overrides = LEVEL_PICKS.iter().copied().enumerate().skip(1);
+    let level_row = move |index: usize, level: Option<NotificationLevel>| {
         let pick = Pick::Level(level);
         let chosen = level == notifications;
+        let label = match level {
+            Some(level) => levels_ui::choice_label(level).to_owned(),
+            None => format!(
+                "{} \u{b7} {}",
+                levels_ui::FOLLOW_LABEL,
+                levels_ui::override_word(app_notifications)
+            ),
+        };
         let hint = pick.key().unwrap_or(' ');
         rsx! {
             button {
@@ -706,7 +730,7 @@ fn MenuBody(shown: RowMenuShown) -> Element {
                         Icon { kind: IconKind::Check, size: 14 }
                     }
                 }
-                span { class: "menu-label", "{levels_ui::choice_label(level)}" }
+                span { class: "menu-label", "{label}" }
                 span { class: "menu-hint", "{hint}" }
             }
         }
@@ -780,13 +804,16 @@ fn MenuBody(shown: RowMenuShown) -> Element {
                 }
             }
             div { class: "submenu-anchor",
-                {trigger_row(Submenu::Notifications, "Notifications", Some(levels_ui::short_label(notifications)))}
+                {trigger_row(Submenu::Notifications, "Notifications", Some(notifications.map_or(levels_ui::FOLLOW_LABEL, levels_ui::short_label)))}
                 Presence { open: now.open == Some(Submenu::Notifications),
                     div {
-                        class: "popover menu submenu",
+                        class: "popover menu submenu notification-submenu",
                         role: "menu",
                         aria_label: "Notifications",
-                        for (index, level) in NotificationLevel::VARIANTS.iter().copied().enumerate() {
+                        {level_row(0, None)}
+                        div { class: "menu-divider" }
+                        span { class: "menu-title menu-section", "{levels_ui::OVERRIDE_TITLE}" }
+                        for (index, level) in overrides {
                             {level_row(index, level)}
                         }
                     }
@@ -865,7 +892,7 @@ fn run(cockpit: Cockpit, agent: AgentId, next_mark: Mark, unread: bool, pick: Pi
                 settings::open_project(state, project);
             }
         }),
-        Pick::Level(level) => cockpit.set_notifications(Some(agent), level),
+        Pick::Level(level) => cockpit.set_agent_notifications(agent, level),
         Pick::Relocate(action) => cockpit.update_with_drafts(|state, drafts| {
             relocate::open(state, drafts, agent, action);
         }),
@@ -946,7 +973,8 @@ mod tests {
             unread: false,
             project: "billing".to_owned(),
             projects: Vec::new(),
-            notifications: NotificationLevel::All,
+            notifications: None,
+            app_notifications: NotificationLevel::All,
             fork_blocked: None,
             move_blocked: None,
             stop_blocked: None,
@@ -1137,14 +1165,14 @@ mod tests {
         let (opened, nothing) = press(on(Item::Notifications), &[MenuKey::Enter], &shown);
         let (_, off) = press(
             opened,
-            &[MenuKey::Down, MenuKey::Down, MenuKey::Enter],
+            &[MenuKey::Down, MenuKey::Down, MenuKey::Down, MenuKey::Enter],
             &shown,
         );
 
         assert_eq!(close, Some(Pick::Close));
         assert_eq!(nothing, None);
         assert_eq!(opened.open, Some(Submenu::Notifications));
-        assert_eq!(off, Some(Pick::Level(NotificationLevel::Off)));
+        assert_eq!(off, Some(Pick::Level(Some(NotificationLevel::Off))));
     }
 
     #[test]
@@ -1200,11 +1228,20 @@ mod tests {
 
         let (_, closed_two) = press(Cursor::default(), &[MenuKey::Char('2')], &shown);
         let (_, open_two) = press(open, &[MenuKey::Char('2')], &shown);
+        let (_, open_zero) = press(open, &[MenuKey::Char('0')], &shown);
         let (_, close) = press(open, &[MenuKey::Char('w')], &shown);
         let (_, mark) = press(Cursor::default(), &[MenuKey::Char('h')], &shown);
 
         assert_eq!(closed_two, None);
-        assert_eq!(open_two, Some(Pick::Level(NotificationLevel::NeedsYou)));
+        assert_eq!(
+            open_two,
+            Some(Pick::Level(Some(NotificationLevel::NeedsYou)))
+        );
+        assert_eq!(
+            open_zero,
+            Some(Pick::Level(None)),
+            "0 makes the agent follow the app"
+        );
         assert_eq!(close, Some(Pick::Close));
         assert_eq!(mark, Some(Pick::Mark));
     }

@@ -143,6 +143,7 @@ pub fn save_start(
 /// Opens the dialog, from the gear in the sidebar's foot.
 pub fn open(state: &mut AppState) {
     state.ui.popover = None;
+    state.ui.notification_offer = None;
     state.ui.dialog = Some(Dialog::Settings(SettingsView::default()));
 }
 
@@ -272,6 +273,7 @@ pub fn open_project(state: &mut AppState, project: ProjectId) {
 /// Opens the dialog on the Projects tab, with the card of `project` open.
 pub fn show_project(state: &mut AppState, project: ProjectId) {
     state.ui.popover = None;
+    state.ui.notification_offer = None;
     state.ui.dialog = Some(Dialog::Settings(SettingsView {
         tab: SettingsTab::Projects,
         project: Some(ProjectKey::Kept(project)),
@@ -337,12 +339,15 @@ fn view_mut(state: &mut AppState) -> Option<&mut SettingsView> {
 mod tests {
     use std::path::PathBuf;
 
+    use cockpit_protocol::AgentId;
+
     use super::*;
     use crate::config::Config;
     use crate::daemon_label::DaemonLabel;
-    use crate::prefs::ProjectRule;
+    use crate::prefs::{NotificationLevel, ProjectRule};
     use crate::state::Popover;
     use crate::state::no_daemon::{Absence, DaemonChoice};
+    use crate::state::notification_levels::OverrideOffer;
 
     const READ_ONLY: &str =
         "/nix/store/made-up-home-manager-files/.config/yetack/config.toml is read-only";
@@ -658,6 +663,20 @@ mod tests {
         assert_eq!(view(&state), SettingsView::default());
         assert_eq!(state.prefs.chat.comments, CommentPlacement::Hidden);
         assert_eq!(state.prefs.files_pane.new_agents, PaneState::Open);
+    }
+
+    #[test]
+    fn settings_opened_on_a_project_drop_an_offer_left_from_the_bells_menu() {
+        let mut state = crate::state::state_with(Vec::new());
+        state.ui.notification_offer = Some(OverrideOffer {
+            level: NotificationLevel::Off,
+            agents: vec![AgentId::new(1)],
+        });
+        let id = projects::create(&mut state, "Work");
+
+        show_project(&mut state, id);
+
+        assert_eq!(state.ui.notification_offer, None);
     }
 
     #[test]

@@ -272,7 +272,7 @@ fn GeneralTab(start_error: Option<String>) -> Element {
                 div { class: "setting-text",
                     span { id: NOTIFICATIONS_LABEL_ID, class: "setting-label", "Notifications for the app" }
                     span { class: "setting-help",
-                        "The bell in the sidebar sets it too. Each agent keeps its own setting, from its row's menu, which applies again once the app's are on."
+                        "The bell in the sidebar sets it too. Agents without an override follow it, and an agent's row menu sets its override."
                     }
                 }
                 div { class: "segmented", role: "group", aria_labelledby: NOTIFICATIONS_LABEL_ID,
@@ -281,12 +281,13 @@ fn GeneralTab(start_error: Option<String>) -> Element {
                             key: "{levels_ui::choice_label(level)}",
                             class: if level == notifications { "segment chosen" } else { "segment" },
                             aria_pressed: level == notifications,
-                            onclick: move |_| cockpit.set_notifications(None, level),
+                            onclick: move |_| cockpit.set_app_notifications(level),
                             "{levels_ui::choice_label(level)}"
                         }
                     }
                 }
             }
+            levels_ui::OverrideOfferBox {}
             h3 { class: "settings-title", "Chat" }
             div { class: "setting-row",
                 div { class: "setting-text",

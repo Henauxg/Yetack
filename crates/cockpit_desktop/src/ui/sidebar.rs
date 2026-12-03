@@ -65,7 +65,8 @@ struct AgentRow {
     mark: Mark,
     /// The machine the agent runs on, when nothing above the row says it.
     machine: Option<RowMachine>,
-    notifications: NotificationLevel,
+    /// The agent's override of the app's notifications, `None` when it follows the app.
+    notifications: Option<NotificationLevel>,
     /// The shortcut that closes the selected agent, for the close button's tooltip.
     close_keys: String,
 }
@@ -92,7 +93,7 @@ impl AgentRow {
             mark: summary.mark,
             machine: grouping::machine_shown_on_row(state, entry.id())
                 .and_then(|machine| RowMachine::new(state, machine)),
-            notifications: notification_levels::agent_level(state, entry.id()),
+            notifications: notification_levels::agent_override(state, entry.id()),
             close_keys: state.prefs.keys.shown(Command::CloseAgent),
             edit,
         }
@@ -237,21 +238,21 @@ const TO_HANDLE_CLASS: &str = "to-handle";
 
 const PROJECT_GROUP_CLASS: &str = "machine-group project-group";
 
-/// The bell of an agent whose level is not "All". Always there, so that the style sheet can grow
-/// it in and shrink it out, and it keeps its last bell while it shrinks.
+/// The bell of an agent that overrides the app's notifications. Always there, so that the style
+/// sheet can grow it in and shrink it out, and it keeps its last bell while it shrinks.
 #[component]
-fn RowBell(level: NotificationLevel) -> Element {
-    let shown = use_presence((level != NotificationLevel::All).then_some(level));
+fn RowBell(level: Option<NotificationLevel>) -> Element {
+    let shown = use_presence(level);
     let bell = shown.map_or(NotificationLevel::Off, |shown| shown.value);
-    let on = level != NotificationLevel::All;
+    let label = level.map(levels_ui::override_label);
     rsx! {
         span {
-            class: if on { "row-bell on" } else { "row-bell" },
-            title: if on { levels_ui::agent_label(level) } else { "" },
-            aria_hidden: !on,
+            class: if level.is_some() { "row-bell on" } else { "row-bell" },
+            title: label.clone(),
+            aria_hidden: level.is_none(),
             LevelIcon { level: bell, size: 12 }
-            if on {
-                span { class: "visually-hidden", "{levels_ui::agent_label(level)}" }
+            if let Some(label) = &label {
+                span { class: "visually-hidden", "{label}" }
             }
         }
     }

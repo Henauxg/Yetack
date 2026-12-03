@@ -898,7 +898,7 @@ mod tests {
         let work = ProjectKey::Kept(projects::create(&mut state, "Work"));
         for agent in [AgentId::new(1), AgentId::new(2)] {
             projects::move_agent(&mut state, agent, &work);
-            notification_levels::set_agent(&mut state, agent, NotificationLevel::Off);
+            notification_levels::set_agent(&mut state, agent, Some(NotificationLevel::Off));
         }
 
         apply_catchup(

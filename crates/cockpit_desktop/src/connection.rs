@@ -366,13 +366,20 @@ impl Cockpit {
         }
     }
 
-    /// Sets the notification level of `agent`, or the app's for `None`.
-    pub fn set_notifications(&self, agent: Option<AgentId>, level: NotificationLevel) {
+    /// Sets the app's notification level.
+    pub fn set_app_notifications(&self, level: NotificationLevel) {
+        self.change_notifications(|state| notification_levels::set_app(state, level));
+    }
+
+    /// Sets the agent's override, or makes it follow the app with `None`.
+    pub fn set_agent_notifications(&self, agent: AgentId, level: Option<NotificationLevel>) {
+        self.change_notifications(|state| notification_levels::set_agent(state, agent, level));
+    }
+
+    /// A change of the levels, which the shown notifications follow.
+    pub fn change_notifications(&self, change: impl FnOnce(&mut AppState)) {
         let mut signal = self.state;
-        match agent {
-            Some(agent) => notification_levels::set_agent(&mut signal.write(), agent, level),
-            None => notification_levels::set_app(&mut signal.write(), level),
-        }
+        change(&mut signal.write());
         self.daemon.send(ToDaemon::Notifications);
     }
 
