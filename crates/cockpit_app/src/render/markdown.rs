@@ -138,12 +138,50 @@ pub fn parse_markdown_file(markdown: &str, folder: &Path, file_folder: &Path) ->
 fn build_blocks(markdown: &str, folder: &Path, file_folder: Option<&Path>) -> Vec<Block> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let (front_matter, body) = match file_folder {
+        Some(_) => split_front_matter(markdown, options),
+        None => (None, markdown),
+    };
     let mut builder = Builder {
-        events: Parser::new_ext(markdown, options).peekable(),
+        events: Parser::new_ext(body, options).peekable(),
         file_folder,
         style: PathStyle::of(folder),
     };
-    builder.blocks(None, 0)
+    let mut blocks: Vec<Block> = front_matter.into_iter().collect();
+    blocks.extend(builder.blocks(None, 0));
+    blocks
+}
+
+/// The YAML front matter between the `---` lines that open a file, as a code block, and the text
+/// after it. Read as Markdown, the first line is a rule and the lines above the second turn into a
+/// heading.
+///
+/// pulldown-cmark finds a metadata block anywhere in the text, so only a block that opens it
+/// counts. Further down, a `---` line above a line of text is a rule.
+fn split_front_matter(markdown: &str, options: Options) -> (Option<Block>, &str) {
+    let mut events = Parser::new_ext(
+        markdown,
+        options | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS,
+    )
+    .into_offset_iter();
+    let Some((Event::Start(Tag::MetadataBlock(_)), range)) = events.next() else {
+        return (None, markdown);
+    };
+    let mut code = String::new();
+    for (event, _) in events {
+        let Event::Text(part) = event else {
+            break;
+        };
+        code.push_str(&part);
+    }
+    if code.ends_with('\n') {
+        code.pop();
+    }
+    let block = (!code.trim().is_empty()).then(|| Block::Code {
+        language: Some("yaml".to_owned()),
+        code,
+    });
+    (block, markdown.get(range.end..).unwrap_or_default())
 }
 
 /// The text of inlines without formatting, for notifications and copies.
@@ -963,6 +1001,92 @@ mod tests {
 
     fn parse(markdown: &str) -> Vec<Block> {
         parse_markdown(markdown, Path::new(FOLDER))
+    }
+
+    fn parse_file(markdown: &str) -> Vec<Block> {
+        parse_markdown_file(markdown, Path::new(FOLDER), Path::new("/work/calc/docs"))
+    }
+
+    #[test]
+    fn a_files_front_matter_reads_as_yaml_and_a_messages_dashes_as_markdown() {
+        let text = "---\nname: sizing\ndescription: Size a rare case\n---\n\n# Size a Rare Case\n";
+
+        let file = parse_file(text);
+        let message = parse(text);
+
+        assert_eq!(
+            file,
+            [
+                Block::Code {
+                    language: Some("yaml".to_owned()),
+                    code: "name: sizing\ndescription: Size a rare case".to_owned(),
+                },
+                Block::Heading {
+                    level: 1,
+                    content: vec![Inline::Text("Size a Rare Case".to_owned())],
+                },
+            ]
+        );
+        assert_eq!(message.first(), Some(&Block::Rule));
+    }
+
+    #[test]
+    fn a_files_rules_below_its_start_stay_rules() {
+        let markdown = "# Plan\n\nIntro.\n\n---\n## Steps\n\nRun it.\n\n---\n## Notes\n";
+
+        let blocks = parse_file(markdown);
+
+        assert_eq!(
+            blocks,
+            [
+                Block::Heading {
+                    level: 1,
+                    content: vec![text("Plan")],
+                },
+                Block::Paragraph(vec![text("Intro.")]),
+                Block::Rule,
+                Block::Heading {
+                    level: 2,
+                    content: vec![text("Steps")],
+                },
+                Block::Paragraph(vec![text("Run it.")]),
+                Block::Rule,
+                Block::Heading {
+                    level: 2,
+                    content: vec![text("Notes")],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_files_front_matter_with_windows_line_endings_reads_without_carriage_returns() {
+        let blocks = parse_file("---\r\nname: sizing\r\ntags: [a]\r\n---\r\n\r\n# Sizing\r\n");
+
+        assert_eq!(
+            blocks.first(),
+            Some(&Block::Code {
+                language: Some("yaml".to_owned()),
+                code: "name: sizing\ntags: [a]".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_files_front_matter_that_never_closes_reads_as_markdown() {
+        let blocks = parse_file("---\nname: sizing\n\n# Sizing\n");
+
+        assert_eq!(
+            blocks,
+            [
+                Block::Rule,
+                Block::Paragraph(vec![text("name: sizing")]),
+                Block::Heading {
+                    level: 1,
+                    content: vec![text("Sizing")],
+                },
+            ]
+        );
     }
 
     fn text(value: &str) -> Inline {

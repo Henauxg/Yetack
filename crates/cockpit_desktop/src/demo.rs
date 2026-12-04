@@ -609,7 +609,13 @@ const GRAMMAR_TEXT: &str = "# Grammar
     factor = number | name | call | '(' expr ')'
 ";
 
-const ERRORS_DOC_TEXT: &str = "# Errors
+const ERRORS_DOC_TEXT: &str = "---
+title: Errors
+description: How the parser names a bad token.
+tags: [parser, errors]
+---
+
+# Errors
 
 Each error names the line and the column of the token it is about, counted from 1.
 ";
