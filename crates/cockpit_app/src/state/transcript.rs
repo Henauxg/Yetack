@@ -488,6 +488,7 @@ mod tests {
             parent: None,
             body: ItemBody::AssistantText {
                 markdown: markdown.to_owned(),
+                sent_at: None,
             },
         }
     }
@@ -508,7 +509,7 @@ mod tests {
         transcript
             .items()
             .map(|item| match &item.body {
-                ItemBody::AssistantText { markdown } => markdown.clone(),
+                ItemBody::AssistantText { markdown, .. } => markdown.clone(),
                 other => format!("{other:?}"),
             })
             .collect()

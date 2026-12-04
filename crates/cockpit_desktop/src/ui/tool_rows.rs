@@ -405,6 +405,7 @@ mod tests {
             parent: None,
             body: ItemBody::AssistantText {
                 markdown: "Now the lexer.".to_owned(),
+                sent_at: None,
             },
         }
     }

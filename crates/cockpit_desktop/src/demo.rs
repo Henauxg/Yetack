@@ -3779,7 +3779,8 @@ fn item(id: u32, parent: Option<u32>, body: ItemBody) -> TranscriptItem {
     }
 }
 
-/// The demo's messages were sent minutes apart, the last one 3 minutes ago.
+/// The demo's messages were sent minutes apart, the last one 3 minutes ago. The agent's texts and
+/// the turn's end follow the message before them, 40 seconds apart, and never later than `now`.
 fn date_messages(items: &mut [TranscriptItem], now: SystemTime) {
     let messages = items
         .iter_mut()
@@ -3790,6 +3791,28 @@ fn date_messages(items: &mut [TranscriptItem], now: SystemTime) {
         });
     for (message, minutes_ago) in messages.zip((3..).step_by(7)) {
         message.sent_at = Some(at(now, minutes_ago * 60));
+    }
+    let latest = at(now, 0);
+    let mut sent: Option<Timestamp> = None;
+    let mut answers: u64 = 0;
+    for item in items.iter_mut() {
+        let time = match &mut item.body {
+            ItemBody::UserMessage(message) => {
+                sent = message.sent_at;
+                answers = 0;
+                continue;
+            }
+            ItemBody::AssistantText { sent_at, .. } => sent_at,
+            ItemBody::TurnEnd(end) => &mut end.ended_at,
+            _ => continue,
+        };
+        answers = answers.saturating_add(1);
+        *time = sent.map(|sent| {
+            let millis = sent
+                .unix_millis()
+                .saturating_add(answers.saturating_mul(40_000));
+            Timestamp::from_unix_millis(millis).min(latest)
+        });
     }
 }
 
@@ -3816,6 +3839,7 @@ fn user_with_image(text: &str, png: &[u8]) -> ItemBody {
 fn text(markdown: &str) -> ItemBody {
     ItemBody::AssistantText {
         markdown: markdown.to_owned(),
+        sent_at: None,
     }
 }
 
@@ -4719,6 +4743,7 @@ fn benchmark_agent(now: SystemTime) -> Sample {
                 usage: TokenUsage::default(),
                 outcome: TurnOutcome::Completed,
                 error: None,
+                ended_at: None,
             }),
         ),
     ];
@@ -4823,6 +4848,7 @@ fn sign_in_agent(now: SystemTime) -> Sample {
                 usage: TokenUsage::default(),
                 outcome: TurnOutcome::NotSignedIn,
                 error: Some("The account is not signed in".to_owned()),
+                ended_at: None,
             }),
         ),
     ];

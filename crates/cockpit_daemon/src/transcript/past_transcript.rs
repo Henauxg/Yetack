@@ -77,7 +77,7 @@ impl PastTranscript {
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{ToolCallStatus, UserMessage};
+    use cockpit_protocol::{Timestamp, ToolCallStatus, UserMessage};
     use serde_json::{Value, json};
 
     use super::*;
@@ -142,7 +142,8 @@ mod tests {
         assert_eq!(
             items[3].body,
             ItemBody::AssistantText {
-                markdown: "One test file.".to_owned()
+                markdown: "One test file.".to_owned(),
+                sent_at: None,
             }
         );
         let ItemBody::ToolCall(unfinished) = &items[4].body else {
@@ -200,6 +201,31 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_takes_its_lines_time_and_none_without_one() {
+        let mut past = PastTranscript::new(PathBuf::from("/srv/work/shop"));
+
+        past.add(line(json!({
+            "type": "assistant",
+            "message": {"content": [{"type": "text", "text": "One test file."}]},
+            "timestamp": "2030-01-01T10:00:00.000Z",
+        })));
+        past.add(answer("It passes."));
+        let items = past.into_items();
+
+        let times: Vec<Option<Timestamp>> = items
+            .iter()
+            .filter_map(|item| match item.body {
+                ItemBody::AssistantText { sent_at, .. } => Some(sent_at),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            times,
+            [Some(Timestamp::from_unix_millis(1_893_492_000_000)), None]
+        );
+    }
+
+    #[test]
     fn a_long_session_keeps_its_newest_items_under_a_notice() {
         let mut past = PastTranscript::new(PathBuf::from("/srv/work/shop"));
 
@@ -225,7 +251,8 @@ mod tests {
         assert_eq!(
             items[1].body,
             ItemBody::AssistantText {
-                markdown: "Answer 2010".to_owned()
+                markdown: "Answer 2010".to_owned(),
+                sent_at: None,
             }
         );
         assert_eq!(

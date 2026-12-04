@@ -291,6 +291,7 @@ fn bodies() -> Vec<ItemBody> {
         }),
         ItemBody::AssistantText {
             markdown: "The regex rejects `+` in the local part.".to_owned(),
+            sent_at: Some(at(1_700_000_030_000)),
         },
         ItemBody::Thinking {
             text: "The form calls validate() twice.".to_owned(),
@@ -351,6 +352,7 @@ fn bodies() -> Vec<ItemBody> {
             },
             outcome: TurnOutcome::Failed,
             error: Some("The turn reached the maximum number of turns".to_owned()),
+            ended_at: Some(at(1_700_000_090_000)),
         }),
         ItemBody::Notice {
             text: "Conversation compacted".to_owned(),
@@ -3644,6 +3646,7 @@ fn an_approval_and_a_turn_end_on_the_wire() {
         usage: TokenUsage::default(),
         outcome: TurnOutcome::NotSignedIn,
         error: Some("The account is not signed in".to_owned()),
+        ended_at: Some(at(1_700_000_090_000)),
     });
 
     assert_wire(
@@ -3676,6 +3679,7 @@ fn an_approval_and_a_turn_end_on_the_wire() {
             "usage": {"input": 0, "output": 0, "cache_creation": 0, "cache_read": 0},
             "outcome": "not_signed_in",
             "error": "The account is not signed in",
+            "ended_at": 1_700_000_090_000_u64,
         }),
     );
 }
@@ -3777,6 +3781,7 @@ fn a_stopped_turn_end_on_the_wire() {
         usage: TokenUsage::default(),
         outcome: TurnOutcome::Stopped,
         error: None,
+        ended_at: None,
     });
 
     assert_wire(
@@ -3790,6 +3795,43 @@ fn a_stopped_turn_end_on_the_wire() {
             "error": null,
         }),
     );
+}
+
+#[test]
+fn an_agent_message_on_the_wire_with_and_without_its_time() {
+    let timed = ItemBody::AssistantText {
+        markdown: "The tests pass.".to_owned(),
+        sent_at: Some(at(1_700_000_030_000)),
+    };
+    let untimed = ItemBody::AssistantText {
+        markdown: "The tests pass.".to_owned(),
+        sent_at: None,
+    };
+
+    assert_wire(
+        &timed,
+        json!({
+            "type": "assistant_text",
+            "markdown": "The tests pass.",
+            "sent_at": 1_700_000_030_000_u64,
+        }),
+    );
+    assert_wire(
+        &untimed,
+        json!({"type": "assistant_text", "markdown": "The tests pass."}),
+    );
+}
+
+#[test]
+fn a_turn_end_saved_without_its_end_time_still_loads() {
+    let saved = r#"{"type":"turn_end","duration_ms":6100,"cost":0.01,"usage":{"input":0,"output":0,"cache_creation":0,"cache_read":0},"outcome":"completed","error":null}"#;
+
+    let ItemBody::TurnEnd(end) = serde_json::from_str::<ItemBody>(saved).unwrap() else {
+        panic!("not a turn end");
+    };
+
+    assert_eq!(end.ended_at, None);
+    assert_eq!(end.outcome, TurnOutcome::Completed);
 }
 
 /// An event log of an older daemon holds `stopped` and `not_signed_in`, two `bool`s that may be

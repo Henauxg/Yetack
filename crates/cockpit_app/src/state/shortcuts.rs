@@ -1683,6 +1683,7 @@ mod tests {
                 usage: TokenUsage::default(),
                 outcome: TurnOutcome::NotSignedIn,
                 error: Some("The account is not signed in".to_owned()),
+                ended_at: None,
             }),
         ];
         let items = items

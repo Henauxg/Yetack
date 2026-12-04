@@ -744,7 +744,7 @@ mod tests {
             .iter()
             .map(|item| match &item.body {
                 ItemBody::UserMessage(message) => format!("user: {}", message.text),
-                ItemBody::AssistantText { markdown } => format!("text: {markdown}"),
+                ItemBody::AssistantText { markdown, .. } => format!("text: {markdown}"),
                 ItemBody::Notice { text, .. } => format!("notice: {text}"),
                 other => format!("{other:?}"),
             })

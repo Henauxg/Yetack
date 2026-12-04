@@ -2268,6 +2268,7 @@ mod tests {
                 usage: TokenUsage::default(),
                 outcome: TurnOutcome::Completed,
                 error: None,
+                ended_at: None,
             }),
         };
 

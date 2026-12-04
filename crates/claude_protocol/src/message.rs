@@ -17,6 +17,10 @@ pub struct AssistantMessage {
     pub error: Option<String>,
     pub session_id: Option<SessionId>,
     pub uuid: Option<MessageUuid>,
+    /// When Claude Code wrote the line, as [`crate::line_time_millis`] reads it. `None` when it
+    /// is no string, so the line's text still shows.
+    #[serde(default, deserialize_with = "wire::default_on_error")]
+    pub timestamp: Option<String>,
 }
 
 /// The API message inside an `assistant` line.
@@ -58,8 +62,9 @@ pub struct UserMessage {
     pub tool_use_result: Option<Value>,
     pub session_id: Option<SessionId>,
     pub uuid: Option<MessageUuid>,
-    /// When Claude Code wrote the line, as [`crate::line_time_millis`] reads it.
-    #[serde(default)]
+    /// When Claude Code wrote the line, as [`crate::line_time_millis`] reads it. `None` when it
+    /// is no string, so the line still reads.
+    #[serde(default, deserialize_with = "wire::default_on_error")]
     pub timestamp: Option<String>,
 }
 

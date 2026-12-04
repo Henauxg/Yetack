@@ -525,6 +525,11 @@ pub fn time_of_day(moment: Timestamp) -> Option<String> {
     Some(local(moment)?.strftime(TIME_TO_SECOND).to_string())
 }
 
+/// The local time of day, to the minute: "14:07".
+pub fn time_to_minute(moment: Timestamp) -> Option<String> {
+    Some(local(moment)?.strftime(TIME_TO_MINUTE).to_string())
+}
+
 /// The day `now` falls on, in this computer's time zone.
 pub fn local_day(now: SystemTime) -> Date {
     local_now(now).date()
@@ -551,6 +556,32 @@ fn message_time_on(moment: DateTime, today: Date) -> String {
         }
         _ => format!(
             "{} {} {} {time}",
+            moment.day(),
+            moment.strftime(SHORT_MONTH),
+            moment.year()
+        ),
+    }
+}
+
+/// A moment inside a sentence: "at 13:38", "yesterday at 17:05", "on 8 Nov at 09:12".
+pub fn moment_in_sentence(moment: Timestamp, today: Date) -> Option<String> {
+    Some(moment_in_sentence_on(local(moment)?, today))
+}
+
+fn moment_in_sentence_on(moment: DateTime, today: Date) -> String {
+    let time = moment.strftime(TIME_TO_MINUTE);
+    match (today - moment.date()).get_days() {
+        0 => format!("at {time}"),
+        1 => format!("yesterday at {time}"),
+        _ if moment.year() == today.year() => {
+            format!(
+                "on {} {} at {time}",
+                moment.day(),
+                moment.strftime(SHORT_MONTH)
+            )
+        }
+        _ => format!(
+            "on {} {} {} at {time}",
             moment.day(),
             moment.strftime(SHORT_MONTH),
             moment.year()
@@ -839,6 +870,39 @@ mod tests {
         assert_eq!(message_time_on(at(11, 17, 5), today), "Yesterday 17:05");
         assert_eq!(message_time_on(at(8, 9, 12), today), "8 Nov 09:12");
         assert_eq!(message_time_on(last_year, today), "8 Nov 2025 09:12");
+        assert_eq!(moment_in_sentence_on(at(12, 13, 38), today), "at 13:38");
+        assert_eq!(
+            moment_in_sentence_on(at(11, 17, 5), today),
+            "yesterday at 17:05"
+        );
+        assert_eq!(
+            moment_in_sentence_on(at(8, 9, 12), today),
+            "on 8 Nov at 09:12"
+        );
+        assert_eq!(
+            moment_in_sentence_on(last_year, today),
+            "on 8 Nov 2025 at 09:12"
+        );
+    }
+
+    #[test]
+    fn a_moment_in_a_sentence_changes_its_day_at_midnight_and_across_a_new_year() {
+        let new_year = civil::date(2027, 1, 1);
+        let last_minute = civil::date(2026, 12, 31).at(23, 59, 0, 0);
+        let two_days_before = civil::date(2026, 12, 30).at(23, 59, 0, 0);
+
+        assert_eq!(
+            moment_in_sentence_on(new_year.at(0, 0, 0, 0), new_year),
+            "at 00:00"
+        );
+        assert_eq!(
+            moment_in_sentence_on(last_minute, new_year),
+            "yesterday at 23:59"
+        );
+        assert_eq!(
+            moment_in_sentence_on(two_days_before, new_year),
+            "on 30 Dec 2026 at 23:59"
+        );
     }
 
     #[test]
@@ -923,6 +987,7 @@ mod tests {
         let after = Timestamp::from_unix_millis(last + 1);
 
         assert_eq!(time_of_day(after), None);
+        assert_eq!(time_to_minute(after), None);
         assert_eq!(full_time(after), None);
         assert_eq!(message_time(after, local_day(now)), None);
         assert_eq!(reset_time(after, now), None);

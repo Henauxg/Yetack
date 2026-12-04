@@ -3652,6 +3652,7 @@ mod tests {
     fn text(markdown: &str) -> ItemBody {
         ItemBody::AssistantText {
             markdown: markdown.to_owned(),
+            sent_at: None,
         }
     }
 
@@ -5031,6 +5032,7 @@ mod tests {
                         parent: None,
                         body: ItemBody::AssistantText {
                             markdown: "Done.".to_owned(),
+                            sent_at: None,
                         },
                     }],
                     older_items,

@@ -142,7 +142,7 @@ enum HiddenOutput {
     Quiet,
 }
 
-/// Where a `user` line comes from.
+/// Where a line comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LineSource {
     /// `claude`'s stdout, which marks a prompt it echoes with `isReplay`.
@@ -340,14 +340,9 @@ impl AgentView {
     }
 
     /// Reads one line of a session file. Its lines read as on stdout, except a prompt the user
-    /// typed, which has no `isReplay` there.
+    /// typed, which has no `isReplay` there. A line without a `timestamp` gives its text no time.
     pub(super) fn apply_session_line(&mut self, line: OutputLine) {
         match line {
-            OutputLine::User(message) => self.apply_user(
-                message,
-                LineSource::SessionFile,
-                Timestamp::from_unix_millis(0),
-            ),
             OutputLine::System(SystemEvent::Other(value))
                 if untyped_subtype(&value) == Some(UntypedSystemSubtype::LocalCommand) =>
             {
@@ -368,7 +363,11 @@ impl AgentView {
             }
             line => {
                 // A session file holds no `result` line, so nothing follows up.
-                self.apply(line, Timestamp::from_unix_millis(0));
+                self.apply_from(
+                    line,
+                    LineSource::SessionFile,
+                    Timestamp::from_unix_millis(0),
+                );
             }
         }
     }
@@ -486,6 +485,15 @@ impl AgentView {
 
     /// Reads one line from `claude`.
     pub(crate) fn apply(&mut self, line: OutputLine, now: Timestamp) -> Vec<FollowUp> {
+        self.apply_from(line, LineSource::Process, now)
+    }
+
+    fn apply_from(
+        &mut self,
+        line: OutputLine,
+        source: LineSource,
+        now: Timestamp,
+    ) -> Vec<FollowUp> {
         let mut follow_ups = Vec::new();
         match line {
             OutputLine::System(event) => self.apply_system(event, now),
@@ -495,9 +503,9 @@ impl AgentView {
                     follow_ups.push(FollowUp::SignInNeeded);
                 }
                 self.sign_in_failed |= sign_in_failed;
-                self.apply_assistant(message, now);
+                self.apply_assistant(message, source, now);
             }
-            OutputLine::User(message) => self.apply_user(message, LineSource::Process, now),
+            OutputLine::User(message) => self.apply_user(message, source, now),
             OutputLine::Result(result) => {
                 if self.apply_result(&result, now) {
                     follow_ups.push(FollowUp::TurnEnded);
@@ -1126,8 +1134,9 @@ impl AgentView {
         }
     }
 
-    fn apply_assistant(&mut self, message: AssistantMessage, now: Timestamp) {
+    fn apply_assistant(&mut self, message: AssistantMessage, source: LineSource, now: Timestamp) {
         self.expected_context = None;
+        let sent_at = written_at(message.timestamp.as_deref(), source, now);
         let parent = self.parent_item(message.parent_tool_use_id.as_ref());
         let synthetic = message.message.model.as_deref() == Some(SYNTHETIC_MODEL);
         if message.parent_tool_use_id.is_none() {
@@ -1170,6 +1179,7 @@ impl AgentView {
                         parent,
                         ItemBody::AssistantText {
                             markdown: text.text,
+                            sent_at,
                         },
                     );
                 }
@@ -1263,10 +1273,7 @@ impl AgentView {
             timestamp,
             ..
         } = message;
-        let line_time = timestamp
-            .as_deref()
-            .and_then(claude_protocol::line_time_millis)
-            .map(Timestamp::from_unix_millis);
+        let line_time = line_time(timestamp.as_deref());
         let mut texts: Vec<String> = Vec::new();
         let mut images: Vec<Image> = Vec::new();
         for block in body.content {
@@ -1543,6 +1550,7 @@ impl AgentView {
                 usage: token_usage(result.usage),
                 outcome,
                 error,
+                ended_at: Some(now),
             }),
         );
         true
@@ -2129,6 +2137,22 @@ fn holds_lines(text: &str, lines: &str) -> bool {
     format!("\n{text}\n").contains(&format!("\n{lines}\n"))
 }
 
+/// When Claude Code wrote a line, as its `timestamp` says.
+fn line_time(timestamp: Option<&str>) -> Option<Timestamp> {
+    timestamp
+        .and_then(claude_protocol::line_time_millis)
+        .map(Timestamp::from_unix_millis)
+}
+
+/// When Claude wrote a line's text: the line's own time, else `now` for a line `claude` just
+/// wrote. A session file's line without a time has none.
+fn written_at(timestamp: Option<&str>, source: LineSource, now: Timestamp) -> Option<Timestamp> {
+    line_time(timestamp).or(match source {
+        LineSource::Process => Some(now),
+        LineSource::SessionFile => None,
+    })
+}
+
 fn user_message(text: String, images: Vec<Image>, sent_at: Option<Timestamp>) -> ItemBody {
     ItemBody::UserMessage(UserMessage {
         text,
@@ -2464,7 +2488,8 @@ mod tests {
             [
                 &user_message("Fix the cart total".to_owned(), Vec::new(), Some(now())),
                 &ItemBody::AssistantText {
-                    markdown: "The total is fixed.".to_owned()
+                    markdown: "The total is fixed.".to_owned(),
+                    sent_at: Some(now()),
                 },
                 &ItemBody::TurnEnd(TurnEnd {
                     duration: Duration::from_millis(1500),
@@ -2477,6 +2502,7 @@ mod tests {
                     },
                     outcome: TurnOutcome::Completed,
                     error: None,
+                    ended_at: Some(now()),
                 }),
             ]
         );
@@ -2507,6 +2533,54 @@ mod tests {
         assert_eq!(
             kinds,
             ["appended", "appended", "details", "commands", "updated"]
+        );
+    }
+
+    #[test]
+    fn the_agents_text_takes_its_lines_time_else_the_arrival_and_the_turn_end_the_arrival() {
+        let mut view = view();
+        let arrived = Timestamp::from_unix_millis(1_893_456_009_000);
+        let line = |line: Value| line.to_string().parse::<OutputLine>().unwrap();
+
+        view.add_prompt(&prompt("Fix the cart total"), now());
+        view.apply(line(init()), now());
+        view.apply(
+            line(json!({
+                "type": "assistant",
+                "message": {"content": [{"type": "text", "text": "Reading the cart."}]},
+                "timestamp": "2030-01-01T00:00:05.000Z",
+            })),
+            arrived,
+        );
+        view.apply(
+            line(assistant(
+                json!([{"type": "text", "text": "The total is fixed."}]),
+            )),
+            arrived,
+        );
+        view.apply(line(result(0.25)), arrived);
+
+        let times: Vec<(&str, Option<Timestamp>)> = view
+            .items()
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::AssistantText { markdown, sent_at } => {
+                    Some((markdown.as_str(), *sent_at))
+                }
+                ItemBody::TurnEnd(end) => Some(("end", end.ended_at)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            times,
+            [
+                (
+                    "Reading the cart.",
+                    Some(Timestamp::from_unix_millis(1_893_456_005_000))
+                ),
+                ("The total is fixed.", Some(arrived)),
+                ("end", Some(arrived)),
+            ]
         );
     }
 

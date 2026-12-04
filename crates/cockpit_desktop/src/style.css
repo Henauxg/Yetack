@@ -3358,6 +3358,13 @@ html.reordering * {
   contain-intrinsic-size: auto 60px;
 }
 
+/* The entry's padding reaches the chat's edge, so its clip leaves room for the time of the
+   agent's text (`.step-time`). */
+.transcript-entry.timed-entry {
+  padding-left: 20px;
+  margin-left: -20px;
+}
+
 /* An entry the chat scrolled to, from the agent map or the Messages block, for a moment. */
 .chat-revealed {
   border-radius: 8px;
@@ -4128,6 +4135,39 @@ html.reordering * {
 
 .step.agent-says > .step-dot {
   background: var(--text-soft);
+  transition: opacity var(--motion-hover) var(--ease);
+}
+
+/* The time the agent wrote its text takes the place of its dot under the pointer, right-aligned
+   in the step's and the chat's left padding, so nothing moves. */
+.step-time {
+  position: absolute;
+  top: calc(var(--dot-top) - 3px);
+  right: calc(100% - 18px);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity var(--motion-hover) var(--ease),
+    visibility var(--motion-hover) var(--ease);
+}
+
+/* Drawn content: a selection, a copy, a quote's offsets and the find leave it out. */
+.step-time::before {
+  content: attr(data-text);
+}
+
+.step.agent-says:hover > .step-time {
+  visibility: visible;
+  opacity: 1;
+}
+
+.step.agent-says:hover:has(> .step-time) > .step-dot {
+  opacity: 0;
 }
 
 .notice-line-icon.message + .notice-line-label {
@@ -4239,6 +4279,12 @@ html.reordering * {
 .step.linked-below::after {
   top: calc(var(--dot-top) + 9px);
   bottom: -14px;
+  transition: top var(--motion-hover) var(--ease);
+}
+
+/* The time in place of the dot reaches lower than the dot: the line starts below it. */
+.step.agent-says.linked-below:hover:has(> .step-time)::after {
+  top: calc(var(--dot-top) + 15px);
 }
 
 /* A tool call's row: smaller and dimmer than the agent's text, on a smaller dot. Calls in a row

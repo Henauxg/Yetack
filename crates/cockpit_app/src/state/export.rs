@@ -74,7 +74,7 @@ pub fn conversation_markdown(entry: &AgentEntry) -> String {
                     say(&mut parts, Speaker::You, Part::Paragraph(line));
                 }
             }
-            ItemBody::AssistantText { markdown } => {
+            ItemBody::AssistantText { markdown, .. } => {
                 say(
                     &mut parts,
                     Speaker::Claude,
@@ -354,6 +354,7 @@ mod tests {
                     None,
                     ItemBody::AssistantText {
                         markdown: "I read the lexer first.\n".to_owned(),
+                        sent_at: None,
                     },
                 ),
                 (
@@ -387,6 +388,7 @@ mod tests {
                     None,
                     ItemBody::AssistantText {
                         markdown: "The columns count from 1 now.".to_owned(),
+                        sent_at: None,
                     },
                 ),
                 (
@@ -483,6 +485,7 @@ Thanks
                 usage: TokenUsage::default(),
                 outcome,
                 error: error.map(str::to_owned),
+                ended_at: None,
             })
         };
         let push = || ItemBody::ToolCall(call("Bash", "git push", ToolCallStatus::Running, None));

@@ -470,7 +470,7 @@ impl Client {
     async fn says(&mut self, agent: AgentId, expected: &str) {
         self.item_with(
             agent,
-            |body| matches!(body, ItemBody::AssistantText { markdown } if markdown == expected),
+            |body| matches!(body, ItemBody::AssistantText { markdown, .. } if markdown == expected),
         )
         .await;
     }
@@ -1839,10 +1839,10 @@ async fn a_stopped_agent_that_hangs_is_killed_with_its_children() {
     let agent = client.start(&setup.work(), "linger").await;
     let started = client
         .item_with(agent, |body| {
-            matches!(body, ItemBody::AssistantText { markdown } if markdown.starts_with("Started child "))
+            matches!(body, ItemBody::AssistantText { markdown, .. } if markdown.starts_with("Started child "))
         })
         .await;
-    let ItemBody::AssistantText { markdown } = started.body else {
+    let ItemBody::AssistantText { markdown, .. } = started.body else {
         panic!("expected the child's pid");
     };
     let child: i32 = markdown["Started child ".len()..].parse().unwrap();
@@ -1875,10 +1875,10 @@ async fn the_machine_load_shows_an_agents_command_which_it_can_stop() {
     let agent = client.start(&setup.work(), "linger").await;
     let started = client
         .item_with(agent, |body| {
-            matches!(body, ItemBody::AssistantText { markdown } if markdown.starts_with("Started child "))
+            matches!(body, ItemBody::AssistantText { markdown, .. } if markdown.starts_with("Started child "))
         })
         .await;
-    let ItemBody::AssistantText { markdown } = started.body else {
+    let ItemBody::AssistantText { markdown, .. } = started.body else {
         panic!("expected the child's pid");
     };
     let child: u32 = markdown["Started child ".len()..].parse().unwrap();

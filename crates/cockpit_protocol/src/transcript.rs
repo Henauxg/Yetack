@@ -36,6 +36,10 @@ pub enum ItemBody {
     UserMessage(UserMessage),
     AssistantText {
         markdown: String,
+        /// When Claude wrote it, as Claude Code's line or the daemon's clock says. `None` from an
+        /// older daemon, and in an event log it wrote.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sent_at: Option<Timestamp>,
     },
     /// Folded in the app.
     Thinking {
@@ -319,6 +323,10 @@ pub struct TurnEnd {
     pub outcome: TurnOutcome,
     /// Why the turn failed: `Some` with `Failed` and `NotSignedIn`, else `None`.
     pub error: Option<String>,
+    /// When the turn ended, on the daemon's clock. `None` from an older daemon, and in an event
+    /// log it wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<Timestamp>,
 }
 
 /// How a turn ended.
@@ -350,6 +358,8 @@ struct StoredTurnEnd {
     stopped: bool,
     #[serde(default)]
     not_signed_in: bool,
+    #[serde(default)]
+    ended_at: Option<Timestamp>,
 }
 
 impl From<StoredTurnEnd> for TurnEnd {
@@ -367,6 +377,7 @@ impl From<StoredTurnEnd> for TurnEnd {
             usage: stored.usage,
             outcome,
             error: stored.error,
+            ended_at: stored.ended_at,
         }
     }
 }

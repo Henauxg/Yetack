@@ -1607,6 +1607,9 @@ pub(crate) fn subtree(children: &Children<'_>, root: ItemId) -> Vec<TranscriptIt
 /// The note above an item whose step sits in older messages the window has not loaded.
 const OLDER_STEP_NOTE: &str = "Part of a step in older messages: scroll up to see it.";
 
+/// Marks an entry whose step shows its time on hover, left of its dot.
+const TIMED_ENTRY_CLASS: &str = "timed-entry";
+
 /// A row of the main conversation, on the steps' line when it is a step of a turn.
 #[component]
 fn TranscriptRow(
@@ -1643,6 +1646,32 @@ fn TranscriptRow(
         } => Vec::new(),
         RowView::Item { item, .. } | RowView::Skill { item, .. } => vec![item.id],
         RowView::Explored(calls) => calls.iter().map(|call| call.id).collect(),
+    };
+    let written = match &view {
+        RowView::Item {
+            item:
+                TranscriptItem {
+                    body:
+                        ItemBody::AssistantText {
+                            sent_at: Some(sent_at),
+                            ..
+                        },
+                    ..
+                },
+            ..
+        } => Some(*sent_at),
+        _ => None,
+    };
+    // The time to the minute, and the whole moment for the tooltip.
+    let written: Option<(String, String)> =
+        written.filter(|_| step.is_some()).and_then(|sent_at| {
+            let shown = format::time_to_minute(sent_at)?;
+            Some((shown, format::full_time(sent_at).unwrap_or_default()))
+        });
+    let class = if written.is_some() {
+        format!("{class} {TIMED_ENTRY_CLASS}")
+    } else {
+        class
     };
     let view = match view {
         RowView::Item {
@@ -1682,6 +1711,9 @@ fn TranscriptRow(
         Some(step) => rsx! {
             div { class: step.class(),
                 StatusMark { agent, calls: marked, dot_class: "step-dot" }
+                if let Some((shown, full)) = written {
+                    span { class: "step-time", title: "{full}", "data-text": "{shown}" }
+                }
                 {view}
             }
         },
@@ -1794,7 +1826,7 @@ pub fn ItemView(
         ItemBody::UserMessage(message) => rsx! {
             UserBubble { agent, folder, message, item: Some(id), hides_time, untimed }
         },
-        ItemBody::AssistantText { markdown } => rsx! {
+        ItemBody::AssistantText { markdown, .. } => rsx! {
             MarkdownView { agent, folder, markdown, item: Some(id) }
         },
         ItemBody::Thinking { text } => rsx! {
@@ -3276,20 +3308,42 @@ pub(crate) fn CompactItem(
 
 #[component]
 fn TurnEndView(end: TurnEnd) -> Element {
+    let Today(today) = use_context::<Today>();
+    let ended = end
+        .ended_at
+        .and_then(|ended_at| format::moment_in_sentence(ended_at, today()));
+    let text = turn_end_text(&end, ended.as_deref());
+    let class = match end.outcome {
+        TurnOutcome::Failed | TurnOutcome::NotSignedIn => "turn-end failed",
+        TurnOutcome::Stopped | TurnOutcome::Completed => "turn-end",
+    };
+    rsx! {
+        p { class, "{text}" }
+    }
+}
+
+/// The line under a turn, such as "Turn done at 15:12, in 6 min 12 s, $0.62 at API prices".
+/// `ended` is when the turn ended, as [`format::moment_in_sentence`] gives it: "at 15:12".
+fn turn_end_text(end: &TurnEnd, ended: Option<&str>) -> String {
     let duration = format::duration(end.duration);
     let cost = format::cost(end.cost);
-    let error = end.error.unwrap_or_default();
-    rsx! {
-        match end.outcome {
-            TurnOutcome::Failed | TurnOutcome::NotSignedIn => rsx! {
-                p { class: "turn-end failed", "The turn failed after {duration}: {error}" }
-            },
-            TurnOutcome::Stopped => rsx! {
-                p { class: "turn-end", "Stopped after {duration}, {cost} at API prices" }
-            },
-            TurnOutcome::Completed => rsx! {
-                p { class: "turn-end", "Turn done in {duration}, {cost} at API prices" }
-            },
+    let error = end.error.as_deref().unwrap_or_default();
+    match (end.outcome, ended) {
+        (TurnOutcome::Failed | TurnOutcome::NotSignedIn, Some(ended)) => {
+            format!("The turn failed {ended}, after {duration}: {error}")
+        }
+        (TurnOutcome::Failed | TurnOutcome::NotSignedIn, None) => {
+            format!("The turn failed after {duration}: {error}")
+        }
+        (TurnOutcome::Stopped, Some(ended)) => {
+            format!("Stopped {ended}, after {duration}, {cost} at API prices")
+        }
+        (TurnOutcome::Stopped, None) => format!("Stopped after {duration}, {cost} at API prices"),
+        (TurnOutcome::Completed, Some(ended)) => {
+            format!("Turn done {ended}, in {duration}, {cost} at API prices")
+        }
+        (TurnOutcome::Completed, None) => {
+            format!("Turn done in {duration}, {cost} at API prices")
         }
     }
 }
@@ -3299,11 +3353,51 @@ mod tests {
     use std::time::UNIX_EPOCH;
 
     use cockpit_protocol::{
-        Approval, ApprovalAnswer, ApprovalDecision, EditTexts, FileEdit, NoticeKind, PendingId,
-        Timestamp,
+        Approval, ApprovalAnswer, ApprovalDecision, CostUsd, EditTexts, FileEdit, NoticeKind,
+        PendingId, Timestamp, TokenUsage,
     };
 
     use super::*;
+
+    #[test]
+    fn the_turns_last_line_says_when_it_ended_once_the_time_is_known() {
+        let end = |outcome: TurnOutcome, error: Option<&str>| TurnEnd {
+            duration: Duration::from_secs(372),
+            cost: CostUsd::new(0.62),
+            usage: TokenUsage::default(),
+            outcome,
+            error: error.map(str::to_owned),
+            ended_at: None,
+        };
+        let done = end(TurnOutcome::Completed, None);
+        let stopped = end(TurnOutcome::Stopped, None);
+        let failed = end(TurnOutcome::Failed, Some("overloaded"));
+
+        assert_eq!(
+            turn_end_text(&done, Some("at 15:12")),
+            "Turn done at 15:12, in 6 min 12 s, $0.62 at API prices"
+        );
+        assert_eq!(
+            turn_end_text(&done, None),
+            "Turn done in 6 min 12 s, $0.62 at API prices"
+        );
+        assert_eq!(
+            turn_end_text(&stopped, Some("yesterday at 15:12")),
+            "Stopped yesterday at 15:12, after 6 min 12 s, $0.62 at API prices"
+        );
+        assert_eq!(
+            turn_end_text(&stopped, None),
+            "Stopped after 6 min 12 s, $0.62 at API prices"
+        );
+        assert_eq!(
+            turn_end_text(&failed, Some("at 15:12")),
+            "The turn failed at 15:12, after 6 min 12 s: overloaded"
+        );
+        assert_eq!(
+            turn_end_text(&failed, None),
+            "The turn failed after 6 min 12 s: overloaded"
+        );
+    }
 
     #[test]
     fn the_working_line_says_how_long_the_agent_has_been_quiet() {
@@ -3966,6 +4060,7 @@ mod tests {
             None,
             ItemBody::AssistantText {
                 markdown: "Done.".to_owned(),
+                sent_at: None,
             },
         );
         let items = [
@@ -4240,6 +4335,7 @@ mod tests {
             None,
             ItemBody::AssistantText {
                 markdown: "Done.".to_owned(),
+                sent_at: None,
             },
         );
         let subagent = item(5, None, ItemBody::Subagent(call("Agent", "Map", done)));
@@ -4307,7 +4403,8 @@ mod tests {
         assert_eq!(
             step(
                 ItemBody::AssistantText {
-                    markdown: "Done.".to_owned()
+                    markdown: "Done.".to_owned(),
+                    sent_at: None,
                 },
                 false
             ),
@@ -4442,6 +4539,7 @@ mod tests {
                 None,
                 ItemBody::AssistantText {
                     markdown: "Built.".to_owned(),
+                    sent_at: None,
                 },
             ),
         ];

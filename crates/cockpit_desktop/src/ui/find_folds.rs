@@ -424,7 +424,7 @@ impl Gatherer<'_, '_> {
     fn shown(&mut self, item: &TranscriptItem) {
         match &item.body {
             ItemBody::UserMessage(message) => self.add(&message.text),
-            ItemBody::AssistantText { markdown } => self.add(markdown),
+            ItemBody::AssistantText { markdown, .. } => self.add(markdown),
             ItemBody::Notice { text, .. } => self.add(text),
             ItemBody::ToolCall(call) => {
                 let stage = CallStage::new(call, self.awaiting.contains(&item.id));

@@ -247,6 +247,10 @@ fn assistant_text() {
     );
     assert_eq!(assistant.message.stop_reason.as_deref(), Some("end_turn"));
     assert_eq!(
+        assistant.timestamp.as_deref(),
+        Some("2030-01-01T00:00:00.000Z")
+    );
+    assert_eq!(
         assistant.message.usage,
         Some(Usage {
             input_tokens: 3,
@@ -370,6 +374,42 @@ fn a_synthetic_mark_that_does_not_read_reads_as_false() {
         .collect();
 
     assert_eq!(marks, [true, false, false, false, false]);
+}
+
+#[test]
+fn a_user_time_that_is_no_string_reads_as_none() {
+    let line =
+        r#"{"type":"user","message":{"role":"user","content":"Hi"},"timestamp":1893456000000}"#;
+
+    let parsed = line.parse::<OutputLine>();
+
+    match parsed {
+        Ok(OutputLine::User(user)) => assert_eq!(user.timestamp, None),
+        other => panic!("{line} gave {other:?}"),
+    }
+}
+
+#[test]
+fn an_assistant_time_that_is_no_string_reads_as_none() {
+    let line = |time: &str| {
+        let line = format!(
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"Done."}}]}},"timestamp":{time}}}"#
+        );
+        match line.parse::<OutputLine>() {
+            Ok(OutputLine::Assistant(assistant)) => assistant.timestamp,
+            other => panic!("{line} gave {other:?}"),
+        }
+    };
+
+    let times: Vec<Option<String>> = [r#""2030-01-01T00:00:00.000Z""#, "null", "1893456000000"]
+        .into_iter()
+        .map(line)
+        .collect();
+
+    assert_eq!(
+        times,
+        [Some("2030-01-01T00:00:00.000Z".to_owned()), None, None]
+    );
 }
 
 #[test]

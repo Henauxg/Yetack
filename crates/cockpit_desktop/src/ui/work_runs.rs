@@ -380,6 +380,7 @@ mod tests {
             id,
             ItemBody::AssistantText {
                 markdown: "Fixed.".to_owned(),
+                sent_at: None,
             },
         )
     }
