@@ -5,7 +5,9 @@ use std::iter::{self, Peekable};
 use std::path::Path;
 
 use cockpit_protocol::ImageMediaType;
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{
+    CodeBlockKind, Event, HeadingLevel, MetadataBlockKind, Options, Parser, Tag, TagEnd,
+};
 
 use crate::path_style::PathStyle;
 
@@ -139,7 +141,8 @@ fn build_blocks(markdown: &str, folder: &Path, file_folder: Option<&Path>) -> Ve
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let (front_matter, body) = match file_folder {
-        Some(_) => split_front_matter(markdown, options),
+        // An editor may save a byte order mark first, which would hide the front matter.
+        Some(_) => split_front_matter(markdown.trim_start_matches('\u{feff}'), options),
         None => (None, markdown),
     };
     let mut builder = Builder {
@@ -152,19 +155,21 @@ fn build_blocks(markdown: &str, folder: &Path, file_folder: Option<&Path>) -> Ve
     blocks
 }
 
-/// The YAML front matter between the `---` lines that open a file, as a code block, and the text
-/// after it. Read as Markdown, the first line is a rule and the lines above the second turn into a
-/// heading.
+/// The front matter that opens a file, as a code block, and the text after it: YAML between `---`
+/// lines, or TOML between `+++` lines. Read as Markdown, a YAML block's first line is a rule and the
+/// lines above its second turn into a heading.
 ///
 /// pulldown-cmark finds a metadata block anywhere in the text, so only a block that opens it
 /// counts. Further down, a `---` line above a line of text is a rule.
 fn split_front_matter(markdown: &str, options: Options) -> (Option<Block>, &str) {
     let mut events = Parser::new_ext(
         markdown,
-        options | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS,
+        options
+            | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+            | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS,
     )
     .into_offset_iter();
-    let Some((Event::Start(Tag::MetadataBlock(_)), range)) = events.next() else {
+    let Some((Event::Start(Tag::MetadataBlock(kind)), range)) = events.next() else {
         return (None, markdown);
     };
     let mut code = String::new();
@@ -178,7 +183,13 @@ fn split_front_matter(markdown: &str, options: Options) -> (Option<Block>, &str)
         code.pop();
     }
     let block = (!code.trim().is_empty()).then(|| Block::Code {
-        language: Some("yaml".to_owned()),
+        language: Some(
+            match kind {
+                MetadataBlockKind::YamlStyle => "yaml",
+                MetadataBlockKind::PlusesStyle => "toml",
+            }
+            .to_owned(),
+        ),
         code,
     });
     (block, markdown.get(range.end..).unwrap_or_default())
@@ -1028,6 +1039,66 @@ mod tests {
             ]
         );
         assert_eq!(message.first(), Some(&Block::Rule));
+    }
+
+    #[test]
+    fn a_files_toml_front_matter_reads_as_toml_and_a_byte_order_mark_hides_nothing() {
+        let file =
+            |text: &str| parse_markdown_file(text, Path::new(FOLDER), Path::new("/work/calc/docs"));
+        let front = |blocks: Vec<Block>| blocks.into_iter().next();
+
+        let toml = front(file("+++\ntitle = \"Errors\"\n+++\n\n# Errors\n"));
+        let marked = front(file("\u{feff}---\ntitle: Errors\n---\n\n# Errors\n"));
+
+        assert_eq!(
+            toml,
+            Some(Block::Code {
+                language: Some("toml".to_owned()),
+                code: "title = \"Errors\"".to_owned(),
+            })
+        );
+        assert_eq!(
+            marked,
+            Some(Block::Code {
+                language: Some("yaml".to_owned()),
+                code: "title: Errors".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_files_pluses_below_its_start_or_never_closed_stay_markdown() {
+        let below = parse_file("# Plan\n\n+++\na = 1\n+++\n");
+        let unclosed = parse_file("+++\na = 1\n\n# Plan\n");
+        let only_a_mark = parse_file("\u{feff}");
+
+        assert_eq!(
+            below,
+            [
+                Block::Heading {
+                    level: 1,
+                    content: vec![text("Plan")],
+                },
+                Block::Paragraph(vec![
+                    text("+++"),
+                    Inline::LineBreak,
+                    text("a = 1"),
+                    Inline::LineBreak,
+                    text("+++"),
+                ]),
+            ]
+        );
+        assert_eq!(
+            unclosed,
+            [
+                Block::Paragraph(vec![text("+++"), Inline::LineBreak, text("a = 1")]),
+                Block::Heading {
+                    level: 1,
+                    content: vec![text("Plan")],
+                },
+            ]
+        );
+        assert_eq!(only_a_mark, []);
     }
 
     #[test]
