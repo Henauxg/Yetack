@@ -36,6 +36,7 @@ pub mod machine_sources;
 pub mod machine_status;
 pub mod machine_terminals;
 pub mod machines;
+pub mod mcp_auth_check;
 pub mod mcp_reconnect;
 pub mod mcp_sign_in;
 pub mod menu_keys;

@@ -4,8 +4,8 @@
 use std::time::Instant;
 
 use cockpit_app::format;
-use cockpit_app::state::mcp_reconnect;
 use cockpit_app::state::mcp_sign_in::{self, Finish, SignIn};
+use cockpit_app::state::{mcp_auth_check, mcp_reconnect};
 use cockpit_protocol::{AgentId, McpServerStatus};
 use dioxus::dioxus_core::spawn_forever;
 use dioxus::prelude::*;
@@ -17,6 +17,9 @@ use crate::{browser, sign_in_tasks};
 /// What the box shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Shown {
+    /// The server says it needs a sign-in, and the app reconnects it first to see whether it does
+    /// (see `mcp_auth_check`).
+    Checking,
     /// The server needs a sign-in, and none runs.
     Offer,
     Step(SignIn),
@@ -27,7 +30,7 @@ impl Shown {
         match self {
             Self::Step(SignIn::SignedIn { .. }) => "mcp-sign-in-box done-box",
             Self::Step(SignIn::Failed(_)) => "mcp-sign-in-box error-box",
-            Self::Offer | Self::Step(_) => "mcp-sign-in-box warning-box",
+            Self::Checking | Self::Offer | Self::Step(_) => "mcp-sign-in-box warning-box",
         }
     }
 }
@@ -48,7 +51,13 @@ pub fn SignInBox(
     }
     let current = match sign_in {
         Some(sign_in) => Some(Shown::Step(sign_in)),
-        None if status == McpServerStatus::NeedsAuth => Some(Shown::Offer),
+        None if status == McpServerStatus::NeedsAuth => {
+            if mcp_auth_check::checked_already(&cockpit.state.read(), agent, &server) {
+                Some(Shown::Offer)
+            } else {
+                Some(Shown::Checking)
+            }
+        }
         None => None,
     };
     // The box folds shut as it leaves, once the server connected.
@@ -81,6 +90,9 @@ fn SignInBody(agent: AgentId, server: String, shown: Shown, machine: String) -> 
         sign_in_tasks::drive(cockpit);
     };
     match shown {
+        Shown::Checking => rsx! {
+            Busy { text: "Reconnecting to see whether it needs a sign-in…" }
+        },
         Shown::Offer => rsx! {
             div { class: "mcp-sign-in-offer",
                 p { class: "mcp-sign-in-text", "{server} needs you to sign in." }

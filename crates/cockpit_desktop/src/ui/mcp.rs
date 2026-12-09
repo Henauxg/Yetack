@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use cockpit_app::format;
 use cockpit_app::state::mcp_reconnect::{self, Reconnect};
-use cockpit_app::state::{McpTab, McpView, ToolFilter, actions, mcp_sign_in};
+use cockpit_app::state::{McpTab, McpView, ToolFilter, actions, mcp_auth_check, mcp_sign_in};
 use cockpit_daemon::MCP_SERVER_NAME;
 use cockpit_protocol::{
     AgentId, McpScope, McpServer, McpServerStatus, McpToggleAction, McpTool, McpTransport,
@@ -366,8 +366,12 @@ fn McpDetail(
     let source = source_line(&server).zip(source_word(&server));
     let signing_in = mcp_sign_in::shown(&cockpit.state.read(), agent, &name, Instant::now())
         .is_some_and(|sign_in| sign_in.is_running());
+    let checking = status == McpServerStatus::NeedsAuth
+        && !mcp_auth_check::checked_already(&cockpit.state.read(), agent, &name);
     let pending = format::mcp_status_class(McpServerStatus::Pending);
-    let (status_class, status_label) = if busy {
+    // The automatic check reconnects too, unless a sign-in that runs holds it off.
+    let reconnecting = busy || (checking && !signing_in);
+    let (status_class, status_label) = if reconnecting {
         (pending, "Reconnecting…")
     } else if signing_in {
         (pending, "Signing in…")
@@ -427,19 +431,23 @@ fn McpDetail(
                 span { class: "tooltip-anchor",
                     button {
                         class: "icon-button framed",
-                        aria_label: if busy { "Reconnecting" } else { "Reconnect" },
-                        aria_busy: busy,
+                        aria_label: if reconnecting { "Reconnecting" } else { "Reconnect" },
+                        aria_busy: reconnecting,
                         // Not `disabled`, which would take the focus away: a press while busy
                         // does nothing.
-                        aria_disabled: busy,
-                        onclick: move |_| cockpit.change(|state| mcp_reconnect::start(state, agent, &reconnect_name)),
-                        if busy {
+                        aria_disabled: reconnecting,
+                        onclick: move |_| {
+                            if !reconnecting {
+                                cockpit.change(|state| mcp_reconnect::start(state, agent, &reconnect_name));
+                            }
+                        },
+                        if reconnecting {
                             span { class: "spinner", aria_hidden: true }
                         } else {
                             Icon { kind: IconKind::Reconnect, size: 14 }
                         }
                     }
-                    span { class: "tooltip", role: "tooltip", if busy { "Reconnecting…" } else { "Reconnect" } }
+                    span { class: "tooltip", role: "tooltip", if reconnecting { "Reconnecting…" } else { "Reconnect" } }
                 }
                 span { class: "tooltip-anchor",
                     button {

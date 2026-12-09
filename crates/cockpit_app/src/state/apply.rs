@@ -270,6 +270,10 @@ pub fn apply_catchup(
         .retain(|(agent, _), _| agents.contains_key(agent));
     state
         .ui
+        .mcp_auth_checks
+        .retain(|(agent, _), _| agents.contains_key(agent));
+    state
+        .ui
         .mcp
         .retain_agents(|agent| agents.contains_key(&agent));
     state
@@ -575,6 +579,10 @@ pub fn forget_agent(
     state
         .ui
         .mcp_sign_ins
+        .retain(|(owner, _), _| *owner != agent);
+    state
+        .ui
+        .mcp_auth_checks
         .retain(|(owner, _), _| *owner != agent);
     state.ui.mcp.retain_agents(|owner| owner != agent);
     state.ui.file_views.retain(|(owner, _), _| *owner != agent);

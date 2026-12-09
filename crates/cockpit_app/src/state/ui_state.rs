@@ -20,6 +20,7 @@ use super::blocks_view::ChatRoom;
 use super::docks::{AgentLayout, Dock, MAIN_DOCKS, PopoutId, TabKey};
 use super::find::FindFocus;
 use super::machine_sources::SourceForm;
+use super::mcp_auth_check::AuthChecks;
 use super::mcp_reconnect::Reconnects;
 use super::mcp_sign_in::SignIns;
 use super::notification_levels::OverrideOffer;
@@ -958,6 +959,8 @@ pub struct UiState {
     pub mcp_reconnects: Reconnects,
     /// The MCP sign-ins running, and the outcomes their servers' pages show.
     pub mcp_sign_ins: SignIns,
+    /// The reconnects tried before a sign-in is offered.
+    pub mcp_auth_checks: AuthChecks,
     /// The agent title the header or a sidebar row shows as a text field.
     pub title_edit: Option<TitleEdit>,
     /// The notes at the bottom left: errors, and what an action did.
@@ -1030,6 +1033,7 @@ impl Default for UiState {
             mcp: McpView::default(),
             mcp_reconnects: Reconnects::new(),
             mcp_sign_ins: SignIns::new(),
+            mcp_auth_checks: AuthChecks::new(),
             title_edit: None,
             errors: Vec::new(),
             next_error: 0,

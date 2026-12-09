@@ -30,8 +30,8 @@ use super::transfer::RunId;
 use super::ui_state::{Dialog, OpenFileView, RelocateAction};
 use super::{
     account_copy, accounts, actions, chat_images, chat_reveal, claude_command, claude_defaults,
-    details_updates, file_edits, file_tree, git, machine_terminals, mcp_reconnect, mcp_sign_in,
-    page_copy, saved_files, terminals, transfer,
+    details_updates, file_edits, file_tree, git, machine_terminals, mcp_auth_check, mcp_reconnect,
+    mcp_sign_in, page_copy, saved_files, terminals, transfer,
 };
 use crate::machine::MachineId;
 use crate::path_style;
@@ -87,6 +87,18 @@ pub enum Purpose {
     },
     /// The servers' status once Claude Code tried to reconnect `server`.
     McpReconnected {
+        agent: AgentId,
+        server: String,
+        details_seq: Option<Seq>,
+    },
+    /// `agent.mcp_reconnect` the app sends on its own for a `needs-auth` server, before it offers
+    /// a sign-in.
+    McpAuthCheck {
+        agent: AgentId,
+        server: String,
+    },
+    /// The servers' status once Claude Code tried the reconnect of `McpAuthCheck`.
+    McpAuthChecked {
         agent: AgentId,
         server: String,
         details_seq: Option<Seq>,
@@ -312,6 +324,7 @@ pub fn keep_first_answers(state: &mut AppState, requests: &mut Vec<Outgoing>) {
 pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     let mut requests = Vec::new();
     requests.extend(mcp_reconnect::status_requests(state));
+    requests.extend(mcp_auth_check::needed_requests(state));
     requests.extend(transfer::needed_requests(state));
     requests.extend(relocate::size_request(state));
     requests.extend(terminals::needed_requests(state));
@@ -739,6 +752,29 @@ pub fn apply_response(
             }
             Err(failure) => {
                 mcp_reconnect::checked(state, agent, &server, Err(failure.message), Instant::now());
+            }
+        },
+        Purpose::McpAuthCheck { agent, server } => match result {
+            Err(failure) if failure.transient => {
+                mcp_auth_check::interrupted(state, agent, &server);
+            }
+            Ok(_) | Err(_) => mcp_auth_check::answered(state, agent, &server),
+        },
+        Purpose::McpAuthChecked {
+            agent,
+            server,
+            details_seq,
+        } => match result {
+            Err(failure) if failure.transient => {
+                mcp_auth_check::interrupted(state, agent, &server);
+            }
+            result => {
+                mcp_auth_check::checked(state, agent, &server);
+                if let Ok(ResponseBody::McpServers { servers }) = result
+                    && let Some(details) = details_unchanged_since(state, agent, details_seq)
+                {
+                    details.mcp_servers = servers;
+                }
             }
         },
         Purpose::McpSignIn { agent, server } => {

@@ -2556,7 +2556,9 @@ pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
                     .mcp_servers
                     .iter_mut()
                     .find(|server| server.name == params.server)
-            }) {
+            }) && server.status != McpServerStatus::NeedsAuth
+            {
+                // As Claude Code does, a reconnect leaves a server that needs a sign-in as it is.
                 server.status = McpServerStatus::Connected;
                 server.error = None;
             }
