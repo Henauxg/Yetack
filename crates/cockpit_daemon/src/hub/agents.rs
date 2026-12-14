@@ -26,7 +26,7 @@ use crate::hub::state::{Agent, DetailsOut, Hub, QueuedPrompt};
 use crate::hub::{errors, start, state};
 use crate::process::{InterruptedTurn, ProcessEvent, STOP_TIMEOUT, Spawned};
 use crate::sessions::{FoundSession, SessionPast};
-use crate::store::{AgentRecord, LogName, ResumeAs};
+use crate::store::{AgentRecord, LogName, ResumeAs, ScheduledFile};
 use crate::transcript::prompts::TypedSetting;
 use crate::transcript::{AgentView, AnswerError, FollowUp, prompts, words};
 use crate::{repository, sessions};
@@ -38,7 +38,7 @@ const REPOSITORY_TIME: Duration = Duration::from_secs(10);
 /// The notice of an agent that came stopped from another machine.
 const STOPPED_ELSEWHERE: &str = "moved here while it was stopped";
 /// The notice of an agent stopped while its `claude` started.
-const STOPPED_WHILE_STARTING: &str = "stopped before claude started";
+pub(super) const STOPPED_WHILE_STARTING: &str = "stopped before claude started";
 
 impl Hub {
     pub(super) fn start_restored_agents(&mut self) {
@@ -153,6 +153,7 @@ impl Hub {
                 queue: VecDeque::new(),
                 moving: None,
                 details_out: DetailsOut::default(),
+                scheduled: ScheduledFile::default(),
             },
         );
         match spawned {
@@ -595,8 +596,11 @@ impl Hub {
                 .view
                 .process_exited(STOPPED_WHILE_STARTING.to_owned(), state::now());
             agent.record.running = false;
+            // Left due, they would make the next tick start the agent again.
+            let due = agent.scheduled.due(state::now());
             self.save_agents();
             self.publish(id);
+            self.scheduled_failed(id, &due, STOPPED_WHILE_STARTING);
             // Its conversation is in the new place already.
             self.move_arrived(id);
             return Ok(ResponseBody::Done);
@@ -681,6 +685,9 @@ impl Hub {
             tracing::warn!(error = %errors::chain(&error), "cannot delete an agent's log");
         }
         self.remove_raw_log(id);
+        if let Err(error) = ScheduledFile::remove(&self.state.scheduled_file(id)) {
+            tracing::warn!(%error, "cannot delete an agent's scheduled prompts");
+        }
         // The agent's events left with its log: a client that saw less cannot replay.
         self.replay_floor = self.last_seq;
         self.save_agents();
@@ -997,6 +1004,7 @@ pub(super) fn initial_summary(record: &AgentRecord) -> AgentSummary {
         // Read off the hub: `read_repository`.
         repository: None,
         claude_code_version: None,
+        next_scheduled_at: None,
     }
 }
 

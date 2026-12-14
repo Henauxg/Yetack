@@ -315,13 +315,17 @@ pub fn FloatingBlocks(in_view: Signal<Option<InView>>) -> Element {
         .collect();
     let servers = details.mcp_servers;
     let waiting = details.waiting_prompts;
+    let scheduled = details.scheduled_prompts;
     let folder = entry.summary.folder.clone();
     let sent = entry.transcript.sent_messages().count();
     let messages_summary = format!("{sent} sent");
-    let messages_label = match waiting.len() {
+    let mut messages_label = match waiting.len() {
         0 => messages_summary.clone(),
         count => format!("{messages_summary}, {count} not read yet"),
     };
+    if !scheduled.is_empty() {
+        messages_label = format!("{messages_label}, {} to send later", scheduled.len());
+    }
     let done = tasks
         .iter()
         .filter(|task| task.status == TaskStatus::Completed)
@@ -330,7 +334,7 @@ pub fn FloatingBlocks(in_view: Signal<Option<InView>>) -> Element {
     let tasks_badge = format!("{done}/{}", tasks.len());
     let background_head = BackgroundHead::new(&background);
     let (mcp_alert, mcp_text) = mcp_summary(alive, &servers, &hidden);
-    let has_messages = sent > 0 || !waiting.is_empty();
+    let has_messages = sent > 0 || !waiting.is_empty() || !scheduled.is_empty();
     let has_content = |block: &Block| match block {
         Block::Tasks => !tasks.is_empty(),
         Block::Messages => has_messages,
@@ -425,7 +429,7 @@ pub fn FloatingBlocks(in_view: Signal<Option<InView>>) -> Element {
                         badge_mode: card_box.from_badge,
                         wide: false,
                         shown: card_box.cards.clone(),
-                        MessagesBody { agent, folder: folder.clone(), waiting: waiting.clone(), in_view }
+                        MessagesBody { agent, folder: folder.clone(), waiting: waiting.clone(), scheduled: scheduled.clone(), in_view }
                     }
                 }
                 if block == Block::Running {

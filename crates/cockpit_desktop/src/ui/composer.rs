@@ -3,11 +3,12 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use cockpit_app::format::{self, MODE_CHOICES, MODEL_CHOICES};
 use cockpit_app::keymap::Command;
 use cockpit_app::state::actions::ImageTooLarge;
+use cockpit_app::state::send_later::{self, SEND_LATER};
 use cockpit_app::state::sending::{SendingPlace, SendingPrompt};
 use cockpit_app::state::{
     Draft, PaletteOrigin, Popover, accounts, actions, agent_map, chat_images,
@@ -28,6 +29,7 @@ use crate::ui::move_bar::MoveBar;
 use crate::ui::palette::Palette;
 use crate::ui::presence::Presence;
 use crate::ui::quotes::{QuoteRows, chat_is_wide};
+use crate::ui::send_later::SendLaterMenu;
 use crate::ui::voice::{AwayStrip, MicButton, VoiceStrip};
 use crate::ui::waiting_prompts::WaitingPrompts;
 
@@ -119,6 +121,21 @@ pub fn Composer() -> Element {
             .unwrap_or_default();
         bridge::set_field_text_at(COMPOSER_ID, text, caret);
     });
+    // The "Send later" menu gives the focus back to the message as it closes, after a pick or Esc.
+    let later_shown = use_memo(move || {
+        matches!(
+            cockpit.state.read().ui.popover,
+            Some(Popover::SendLater { .. })
+        )
+    });
+    let mut was_shown = use_hook(|| CopyValue::new(false));
+    use_effect(move || {
+        let shown = later_shown();
+        if *was_shown.peek() && !shown {
+            bridge::focus_field_from(COMPOSER_ID, ".send-later-menu");
+        }
+        was_shown.set(shown);
+    });
     let state = cockpit.state.read();
     let drafts = cockpit.drafts.read();
     let Some(entry) = state.selected() else {
@@ -168,6 +185,8 @@ pub fn Composer() -> Element {
         None => format!("Agent map ({map_keys})"),
     };
     let waiting = entry.waiting_prompts().to_vec();
+    let scheduled = entry.scheduled_prompts().to_vec();
+    let later_open = popover == Some(Popover::SendLater { agent });
     let hold = entry.message_hold();
     let waiting_images: BTreeMap<PromptId, Vec<Arc<Image>>> = waiting
         .iter()
@@ -193,9 +212,12 @@ pub fn Composer() -> Element {
                 Presence { open: popover == Some(Popover::Mode),
                     ModeMenu { agent, mode }
                 }
+                Presence { open: later_open,
+                    SendLaterMenu { agent }
+                }
                 MoveBar {}
                 ExitedBar {}
-                WaitingPrompts { agent, prompts: waiting, sending, hold, images: waiting_images }
+                WaitingPrompts { agent, prompts: waiting, sending, scheduled, hold, images: waiting_images }
                 div { class: "composer",
                     if !draft.quotes.is_empty() {
                         QuoteRows { agent, quotes: draft.quotes.clone(), wide: chat_is_wide(&state, agent) }
@@ -304,6 +326,14 @@ pub fn Composer() -> Element {
                             Icon { kind: IconKind::ChevronDown, size: 12 }
                         }
                         MicButton { agent, exited }
+                        button {
+                            class: if later_open { "icon-button later-chevron active" } else { "icon-button later-chevron" },
+                            aria_label: SEND_LATER,
+                            aria_expanded: later_open,
+                            title: "{SEND_LATER}: pick when the message goes. The server sends it, even with this app closed.",
+                            onclick: move |_| cockpit.update(|state| send_later::toggle(state, agent, SystemTime::now())),
+                            Icon { kind: IconKind::ChevronUp, size: 14 }
+                        }
                         // One button, so that it changes in place rather than another appearing.
                         button {
                             class: match (end, resting) {
@@ -315,6 +345,10 @@ pub fn Composer() -> Element {
                             title: end.title(),
                             disabled: end == EndButton::Send && !can_send && !resting,
                             aria_disabled: resting,
+                            oncontextmenu: move |event| {
+                                event.prevent_default();
+                                cockpit.update(|state| send_later::open(state, agent, SystemTime::now()));
+                            },
                             onclick: move |_| {
                                 if resting {
                                     bridge::focus_field(COMPOSER_ID);

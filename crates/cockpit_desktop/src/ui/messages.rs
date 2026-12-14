@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use cockpit_app::format;
 use cockpit_app::render::{blocks_plain_text, parse_markdown};
-use cockpit_app::state::RevealPlace;
-use cockpit_protocol::{AgentId, ItemId, Timestamp, WaitingPrompt};
+use cockpit_app::state::{RevealPlace, send_later};
+use cockpit_protocol::{AgentId, ItemId, ScheduledPrompt, Timestamp, WaitingPrompt};
 use dioxus::prelude::*;
 
 use crate::connection::{Clock, Cockpit};
@@ -68,6 +68,7 @@ pub fn MessagesBody(
     agent: AgentId,
     folder: PathBuf,
     waiting: Vec<WaitingPrompt>,
+    scheduled: Vec<ScheduledPrompt>,
     in_view: Signal<Option<InView>>,
 ) -> Element {
     let cockpit: Cockpit = use_context();
@@ -91,6 +92,27 @@ pub fn MessagesBody(
     // last row.
     rsx! {
         div { class: "message-list scroll", role: "list", "data-kept-rows": KEPT_ROWS,
+            for prompt in scheduled.into_iter().rev() {
+                {
+                    let image_count = usize::try_from(prompt.image_count).unwrap_or(usize::MAX);
+                    let text = shown_text(&prompt.text, image_count, &folder).unwrap_or_default();
+                    let meta = send_later::message_meta(&prompt, now);
+                    let failed = prompt.failed.is_some();
+                    let until = if failed { String::new() } else { format::time_until(prompt.at, now) };
+                    rsx! {
+                        div { key: "scheduled-{prompt.id.get()}", class: if failed { "message-row scheduled failed" } else { "message-row scheduled" }, role: "listitem",
+                            title: "{text}",
+                            div { class: "message-entry",
+                                span { class: "message-meta",
+                                    span { class: "message-when", "{meta}" }
+                                    span { "{until}" }
+                                }
+                                span { class: "message-text", "{text}" }
+                            }
+                        }
+                    }
+                }
+            }
             for prompt in waiting.into_iter().rev() {
                 {
                     let image_count = usize::try_from(prompt.image_count).unwrap_or(usize::MAX);

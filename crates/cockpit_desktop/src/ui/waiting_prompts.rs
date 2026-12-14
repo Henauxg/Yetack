@@ -6,8 +6,10 @@ use std::time::{Duration, Instant};
 
 use cockpit_app::format;
 use cockpit_app::state::sending::{self, SendingPrompt};
-use cockpit_app::state::{MessageHold, RevealPlace, actions, chat_images};
-use cockpit_protocol::{AgentId, COMMAND_PREFIX, Image, PromptId, WaitingPrompt, WaitingState};
+use cockpit_app::state::{MessageHold, RevealPlace, actions, chat_images, send_later};
+use cockpit_protocol::{
+    AgentId, COMMAND_PREFIX, Image, PromptId, ScheduledPrompt, WaitingPrompt, WaitingState,
+};
 use dioxus::prelude::*;
 
 use crate::bridge;
@@ -17,7 +19,8 @@ use crate::ui::icons::{Icon, IconKind};
 use crate::ui::kept_folds::KeptFolds;
 use crate::ui::transcript;
 
-/// `sending` are the messages on their way that the daemon will most likely add here.
+/// `sending` are the messages on their way that the daemon will most likely add here, and
+/// `scheduled` those the daemon sends later.
 /// `hold` is what a message Claude has waits for. `images` are the images of the waiting messages
 /// this window sent.
 #[component]
@@ -25,10 +28,11 @@ pub fn WaitingPrompts(
     agent: AgentId,
     prompts: Vec<WaitingPrompt>,
     sending: Vec<SendingPrompt>,
+    scheduled: Vec<ScheduledPrompt>,
     hold: Option<MessageHold>,
     images: BTreeMap<PromptId, Vec<Arc<Image>>>,
 ) -> Element {
-    if prompts.is_empty() && sending.is_empty() {
+    if prompts.is_empty() && sending.is_empty() && scheduled.is_empty() {
         return rsx! {};
     }
     rsx! {
@@ -38,6 +42,9 @@ pub fn WaitingPrompts(
             }
             for prompt in sending {
                 SendingRow { key: "sending-{prompt.id.get()}", agent, prompt }
+            }
+            for prompt in scheduled {
+                ScheduledRow { key: "scheduled-{prompt.id.get()}", agent, prompt }
             }
         }
     }
@@ -99,6 +106,10 @@ fn WaitingRow(
     let kept: KeptFolds = use_context();
     let Clock(now) = use_context::<Clock>();
     let id = prompt.id;
+    let busy = send_later::is_pending(
+        &cockpit.state.read(),
+        send_later::Pending::Queued { agent, prompt: id },
+    );
     let hold = hold.filter(|_| prompt.state == WaitingState::Sent);
     let (class, label, title) = match (prompt.state, &hold) {
         (WaitingState::Sent, Some(MessageHold::Answer { .. })) => (
@@ -183,7 +194,9 @@ fn WaitingRow(
                     class: "icon-button tiny",
                     aria_label: "Send now",
                     title: "Send now: Claude reads it at its next step",
-                    onclick: move |_| cockpit.change(|_| actions::send_queued(agent, id)),
+                    aria_busy: busy,
+                    aria_disabled: busy,
+                    onclick: move |_| cockpit.change(|state| actions::send_queued(state, agent, id)),
                     Icon { kind: IconKind::Send, size: 13 }
                 }
             }
@@ -192,7 +205,9 @@ fn WaitingRow(
                     class: "icon-button tiny",
                     aria_label: "Cancel the message",
                     title: "Cancel the message",
-                    onclick: move |_| cockpit.change(|_| actions::cancel_queued(agent, id)),
+                    aria_busy: busy,
+                    aria_disabled: busy,
+                    onclick: move |_| cockpit.change(|state| actions::cancel_queued(state, agent, id)),
                     Icon { kind: IconKind::Close, size: 13 }
                 }
             }
@@ -228,6 +243,71 @@ fn Thumbnails(agent: AgentId, images: Vec<Arc<Image>>) -> Element {
             }
             if more > 0 {
                 span { class: "waiting-images", "+{more}" }
+            }
+        }
+    }
+}
+
+/// A message the daemon sends at its time, even with the app closed. The edit cancels it and puts
+/// it back in the composer, after any text there. One that could not go shows why, with Retry.
+#[component]
+fn ScheduledRow(agent: AgentId, prompt: ScheduledPrompt) -> Element {
+    let cockpit: Cockpit = use_context();
+    let Clock(now) = use_context::<Clock>();
+    let now = now();
+    let label = send_later::row_label(&prompt, now);
+    let until = format::time_until(prompt.at, now);
+    let id = prompt.id;
+    let busy = send_later::is_pending(
+        &cockpit.state.read(),
+        send_later::Pending::Scheduled { agent, prompt: id },
+    );
+    let failed = prompt.failed.is_some();
+    let count = (prompt.image_count > 0).then(|| {
+        let count = usize::try_from(prompt.image_count).unwrap_or(usize::MAX);
+        format!("+{}", format::count(count, "image", "images"))
+    });
+    let state_title = if failed {
+        label.clone()
+    } else {
+        format!("The server sends it {until}, even with this app closed")
+    };
+    rsx! {
+        div { class: if failed { "waiting-row scheduled failed" } else { "waiting-row scheduled" }, role: "listitem",
+            span { class: "waiting-state", title: "{state_title}",
+                Icon { kind: if failed { IconKind::Warning } else { IconKind::Clock }, size: 11 }
+                span { class: "waiting-state-text", "{label}" }
+            }
+            span { class: "waiting-text", title: "{prompt.text}", "{prompt.text}" }
+            if let Some(count) = count {
+                span { class: "waiting-images", title: "The server keeps the images with the message", "{count}" }
+            }
+            button {
+                class: "icon-button tiny",
+                aria_label: if failed { "Retry" } else { "Send now" },
+                title: if failed { "Retry: send it now" } else { "Send now" },
+                aria_busy: busy,
+                aria_disabled: busy,
+                onclick: move |_| cockpit.change(|state| send_later::send_now(state, agent, id)),
+                Icon { kind: if failed { IconKind::Reconnect } else { IconKind::Send }, size: 13 }
+            }
+            button {
+                class: "icon-button tiny",
+                aria_label: "Edit the message",
+                title: "Edit: the message comes back to the composer, after any text there",
+                aria_busy: busy,
+                aria_disabled: busy,
+                onclick: move |_| cockpit.change(|state| send_later::edit(state, agent, id)),
+                Icon { kind: IconKind::Pencil, size: 13 }
+            }
+            button {
+                class: "icon-button tiny",
+                aria_label: "Cancel the message",
+                title: "Cancel the message",
+                aria_busy: busy,
+                aria_disabled: busy,
+                onclick: move |_| cockpit.change(|state| send_later::cancel(state, agent, id)),
+                Icon { kind: IconKind::Close, size: 13 }
             }
         }
     }

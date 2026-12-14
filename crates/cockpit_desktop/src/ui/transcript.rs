@@ -11,10 +11,11 @@ use cockpit_app::keymap::Command;
 use cockpit_app::perf::{self, Timed};
 use cockpit_app::prefs::ToolCallDetail;
 use cockpit_app::render::{self, Diff, Found, Language, OutputPart, SearchTool, diff_lines};
+use cockpit_app::state::send_later::LimitStop;
 use cockpit_app::state::sending::{SendingPlace, SendingPrompt};
 use cockpit_app::state::{
     self, AgentEntry, AppState, CARD_EXIT, ChatReveal, HistoryState, Revision, TurnStart, accounts,
-    actions, chat_images, file_edits,
+    actions, chat_images, file_edits, send_later,
 };
 use cockpit_app::{format, path_style};
 use cockpit_protocol::{
@@ -44,6 +45,7 @@ use crate::ui::loading::{OlderSkeleton, TranscriptSkeleton};
 use crate::ui::markdown::{MARKDOWN_CLASS, MarkdownView};
 use crate::ui::presence::{Shown, use_presence};
 use crate::ui::question_card::{CardPlace, QuestionCard};
+use crate::ui::send_later::LimitStopActions;
 use crate::ui::stop_button::{StopButton, StopPlace};
 use crate::ui::tool_rows::{self, ExploredView, Row, SkillView};
 use crate::ui::work_runs::{self, Unit, WorkSummary};
@@ -490,6 +492,8 @@ struct ChatInputs {
     sending: Vec<SendingPrompt>,
     /// The requests answered while the chat showed them, whose card is leaving.
     leaving: BTreeSet<ItemId>,
+    /// Follows the summary and the plan's use too, which change no transcript.
+    limit_stop: Option<LimitStop>,
 }
 
 impl ChatInputs {
@@ -513,6 +517,7 @@ impl ChatInputs {
                 .cloned()
                 .collect(),
             leaving: entry.cards_leaving_ids(),
+            limit_stop: send_later::limit_stop(state, entry, SystemTime::now()),
         })
     }
 }
@@ -554,6 +559,7 @@ impl ChatView {
         drawn: Option<Drawn>,
         today: Date,
         quoted: &BTreeSet<(AgentId, ItemId)>,
+        limit_stop: Option<&LimitStop>,
     ) -> Self {
         let agent = entry.id();
         let status = entry.summary.status;
@@ -629,7 +635,15 @@ impl ChatView {
                 hides_time: grouped.contains(&row.first().id),
                 new_above: divider
                     .is_some_and(|divider| row.items().iter().any(|item| item.id == divider)),
-                view: RowView::of(row, &children, &awaiting, &allowed, &leaving, sign_in_end),
+                view: RowView::of(
+                    row,
+                    &children,
+                    &awaiting,
+                    &allowed,
+                    &leaving,
+                    sign_in_end,
+                    limit_stop,
+                ),
                 step: states
                     .get(index)
                     .copied()
@@ -854,6 +868,7 @@ pub fn TranscriptView(in_view: Signal<Option<InView>>) -> Element {
             drawn(),
             today(),
             &quoted.read(),
+            inputs.limit_stop.as_ref(),
         ))
     });
     // The scroll script reveals only an entry the chat draws: a reveal of a row above the drawn
@@ -1174,6 +1189,9 @@ enum RowView {
         leaving: Option<CardLeaves>,
         /// The item is the end of a turn that found no login: it shows as the sign-in card.
         sign_in_card: bool,
+        /// The item is the end of a turn that stopped at the plan's limit: buttons under it send a
+        /// message once the limit resets.
+        limit_stop: Option<LimitStop>,
     },
     Skill {
         item: TranscriptItem,
@@ -1192,6 +1210,7 @@ impl RowView {
         allowed: &BTreeSet<ItemId>,
         leaving: &BTreeMap<ItemId, CardLeaves>,
         sign_in_end: Option<ItemId>,
+        limit_stop: Option<&LimitStop>,
     ) -> Self {
         match row {
             Row::Item(item) => Self::Item {
@@ -1201,6 +1220,7 @@ impl RowView {
                 allowed: allowed.contains(&item.id),
                 leaving: leaving.get(&item.id).copied(),
                 sign_in_card: Some(item.id) == sign_in_end,
+                limit_stop: limit_stop.filter(|stop| stop.turn_end == item.id).cloned(),
             },
             Row::Skill { call, instructions } => Self::Skill {
                 item: (*call).clone(),
@@ -1685,9 +1705,13 @@ fn TranscriptRow(
             awaits_approval,
             allowed,
             leaving,
+            limit_stop,
             ..
         } => rsx! {
             ItemView { agent, folder, item, nested, awaits_approval, allowed, leaving, hides_time }
+            if let Some(stop) = limit_stop {
+                LimitStopActions { agent, stop }
+            }
         },
         RowView::Skill {
             item:
@@ -4183,6 +4207,7 @@ mod tests {
             &BTreeSet::new(),
             &BTreeMap::new(),
             None,
+            None,
         );
 
         assert!(matches!(
@@ -4581,5 +4606,59 @@ mod tests {
             rule.contains(&"grid-template-columns: minmax(0, 1fr);"),
             "the open run's rule is {rule:?}"
         );
+    }
+
+    #[test]
+    fn the_limit_buttons_follow_the_plan_and_the_scheduled_messages() {
+        use cockpit_protocol::{PlanUsage, RateLimitStatus, UsageWindow, WindowUsage};
+
+        let agent = AgentId::new(1);
+        let mut state = state::state_with(vec![state::summary(1, AgentStatus::Idle)]);
+        state.ui.selected = Some(agent);
+        let failed = TurnEnd {
+            duration: Duration::from_secs(40),
+            cost: CostUsd::new(0.1),
+            usage: TokenUsage::default(),
+            outcome: TurnOutcome::Failed,
+            error: Some("Claude usage limit reached".to_owned()),
+            ended_at: None,
+        };
+        state
+            .agents
+            .get_mut(&agent)
+            .unwrap()
+            .transcript
+            .append(TranscriptItem {
+                id: ItemId::new(1),
+                parent: None,
+                body: ItemBody::TurnEnd(failed),
+            });
+        let before_the_limit = ChatInputs::of(&state);
+
+        state::fixtures::the_machine_mut(&mut state).plan_usage = PlanUsage {
+            windows: BTreeMap::from([(
+                UsageWindow::FiveHour,
+                WindowUsage {
+                    utilization: Some(1.0),
+                    resets_at: Timestamp::from_system_time(
+                        SystemTime::now() + Duration::from_secs(3_600),
+                    ),
+                    status: RateLimitStatus::Rejected,
+                    updated_at: None,
+                },
+            )]),
+        };
+        let at_the_limit = ChatInputs::of(&state);
+        state
+            .agents
+            .get_mut(&agent)
+            .unwrap()
+            .summary
+            .next_scheduled_at =
+            Timestamp::from_system_time(SystemTime::now() + Duration::from_secs(3_660));
+        let scheduled = ChatInputs::of(&state);
+
+        assert_ne!(before_the_limit, at_the_limit, "the buttons come");
+        assert_ne!(at_the_limit, scheduled, "the buttons leave");
     }
 }

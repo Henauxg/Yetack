@@ -152,6 +152,31 @@ impl PromptId {
     }
 }
 
+/// A prompt of one agent that the daemon sends at a set time, numbered by the daemon. The daemon
+/// keeps the next number with the prompts, so a number never comes back for that agent, even
+/// after a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ScheduledPromptId(u32);
+
+impl ScheduledPromptId {
+    #[must_use]
+    pub fn new(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    #[must_use]
+    pub fn get(self) -> u32 {
+        self.0
+    }
+
+    /// The id after this one, or `None` past `u32::MAX`.
+    #[must_use]
+    pub fn next(self) -> Option<Self> {
+        self.0.checked_add(1).map(Self)
+    }
+}
+
 /// Claude Code's `session_id`, which `--resume` takes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]

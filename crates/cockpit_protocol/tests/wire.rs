@@ -38,11 +38,12 @@ use cockpit_protocol::{
     PlanAnswer, PlanDecision, PlanUsage, Position, ProcessId, Prompt, PromptDelivery, PromptId,
     PromptParams, Question, QuestionAnswer, QuestionOption, QueuedPromptParams, RateLimitStatus,
     ReadFileParams, ReleaseVersion, Remote, RenameParams, Repository, Request, RequestId,
-    ResourceUse, ResponseBody, ResponseResult, Selection, Seq, ServerLoad, ServerMessage,
-    ServerPoint, SessionResumeParams, SessionUse, SetEffortParams, SetModeParams, SetModelParams,
-    Settings, ShellChoice, SignIn, SignInWait, SlashCommand, Snapshot, StartParams,
-    StopProcessParams, StopTaskParams, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
-    TaskListItem, TaskProgress, TaskStatus, TerminalChange, TerminalExit, TerminalId, TerminalInfo,
+    ResourceUse, ResponseBody, ResponseResult, ScheduleParams, ScheduledPrompt, ScheduledPromptId,
+    ScheduledPromptParams, Selection, SendTrigger, Seq, ServerLoad, ServerMessage, ServerPoint,
+    SessionResumeParams, SessionUse, SetEffortParams, SetModeParams, SetModelParams, Settings,
+    ShellChoice, SignIn, SignInWait, SlashCommand, Snapshot, StartParams, StopProcessParams,
+    StopTaskParams, Subagent, SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem,
+    TaskProgress, TaskStatus, TerminalChange, TerminalExit, TerminalId, TerminalInfo,
     TerminalInputParams, TerminalOpenParams, TerminalOwner, TerminalParams, TerminalReadParams,
     TerminalRenameParams, TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt,
     TerminalUpdate, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TranscriptItem,
@@ -144,6 +145,7 @@ fn summary() -> AgentSummary {
         mark: Mark::ToHandle,
         repository: None,
         claude_code_version: Some(ClaudeCodeVersion::new("9.9.9".to_owned())),
+        next_scheduled_at: Some(at(1_700_010_060_000)),
     }
 }
 
@@ -177,6 +179,7 @@ fn idle_summary() -> AgentSummary {
         mark: Mark::Unmarked,
         repository: None,
         claude_code_version: None,
+        next_scheduled_at: None,
     }
 }
 
@@ -522,6 +525,20 @@ fn details() -> AgentDetails {
                 sent_at: None,
             },
         ],
+        scheduled_prompts: vec![scheduled_prompt()],
+    }
+}
+
+/// A prompt that waits for the account's 5-hour window to reset.
+fn scheduled_prompt() -> ScheduledPrompt {
+    ScheduledPrompt {
+        id: ScheduledPromptId::new(2),
+        text: "continue".to_owned(),
+        image_count: 1,
+        at: at(1_700_010_060_000),
+        trigger: SendTrigger::LimitReset,
+        created_at: at(1_700_000_200_000),
+        failed: None,
     }
 }
 
@@ -577,6 +594,7 @@ fn details_changes() -> Vec<DetailsChange> {
         mcp_servers,
         subagents,
         waiting_prompts,
+        scheduled_prompts,
     } = details();
     vec![
         DetailsChange::Tasks { tasks },
@@ -585,6 +603,7 @@ fn details_changes() -> Vec<DetailsChange> {
         DetailsChange::Context { context },
         DetailsChange::McpServers { mcp_servers },
         DetailsChange::WaitingPrompts { waiting_prompts },
+        DetailsChange::ScheduledPrompts { scheduled_prompts },
         DetailsChange::Subagents {
             changed: subagents,
             removed: vec![ItemId::new(12)],
@@ -667,6 +686,20 @@ fn requests() -> Vec<Request> {
         Request::AgentSendQueued(QueuedPromptParams {
             agent,
             prompt: PromptId::new(5),
+        }),
+        Request::AgentSchedulePrompt(ScheduleParams {
+            agent,
+            prompt: prompt(),
+            at: at(1_700_010_060_000),
+            trigger: SendTrigger::LimitReset,
+        }),
+        Request::AgentCancelScheduled(ScheduledPromptParams {
+            agent,
+            prompt: ScheduledPromptId::new(2),
+        }),
+        Request::AgentSendScheduled(ScheduledPromptParams {
+            agent,
+            prompt: ScheduledPromptId::new(2),
         }),
         Request::AgentAnswer(AnswerParams {
             agent,
@@ -1037,6 +1070,7 @@ fn git_commit() -> Commit {
 fn response_bodies() -> Vec<ResponseBody> {
     vec![
         ResponseBody::Done,
+        ResponseBody::CancelledPrompt { prompt: prompt() },
         ResponseBody::AgentStarted { agent: agent() },
         ResponseBody::Conversation(ConversationSize {
             bytes: 5012,
@@ -1560,6 +1594,9 @@ fn method_names_are_pinned() {
             "agent.prompt",
             "agent.cancel_queued",
             "agent.send_queued",
+            "agent.schedule_prompt",
+            "agent.cancel_scheduled",
+            "agent.send_scheduled",
             "agent.answer",
             "agent.interrupt",
             "agent.stop",
@@ -1678,6 +1715,7 @@ fn message_and_body_tags_are_pinned() {
         tags(&response_bodies(), "type"),
         [
             "done",
+            "cancelled_prompt",
             "agent_started",
             "conversation",
             "export_started",
@@ -1758,6 +1796,7 @@ fn message_and_body_tags_are_pinned() {
             "context",
             "mcp_servers",
             "waiting_prompts",
+            "scheduled_prompts",
             "subagents",
         ]
     );
@@ -1872,6 +1911,7 @@ fn words_are_pinned() {
     assert_eq!(words::<PromptDelivery>(), ["steer", "queue"]);
     assert_eq!(words::<IgnoredSearch>(), ["quick", "all", "longer"]);
     assert_eq!(words::<WaitingState>(), ["queued", "sent"]);
+    assert_eq!(words::<SendTrigger>(), ["time", "limit_reset"]);
     assert_eq!(
         words::<UsageWindow>(),
         [
@@ -2070,6 +2110,83 @@ fn waiting_prompts_and_their_requests_on_the_wire() {
             "request": {"method": "agent.send_queued", "params": {"agent": 3, "prompt": 5}},
         }),
     );
+}
+
+#[test]
+fn scheduled_prompts_and_their_requests_on_the_wire() {
+    let schedule = Request::AgentSchedulePrompt(ScheduleParams {
+        agent: agent(),
+        prompt: Prompt {
+            text: "continue".to_owned(),
+            images: Vec::new(),
+        },
+        at: at(1_700_010_060_000),
+        trigger: SendTrigger::LimitReset,
+    });
+    let cancel = Request::AgentCancelScheduled(ScheduledPromptParams {
+        agent: agent(),
+        prompt: ScheduledPromptId::new(2),
+    });
+    let cancelled = ResponseBody::CancelledPrompt { prompt: prompt() };
+    let failed = ScheduledPrompt {
+        failed: Some("cannot start claude".to_owned()),
+        ..scheduled_prompt()
+    };
+
+    assert_wire(
+        &scheduled_prompt(),
+        json!({
+            "id": 2,
+            "text": "continue",
+            "image_count": 1,
+            "at": 1_700_010_060_000_u64,
+            "trigger": "limit_reset",
+            "created_at": 1_700_000_200_000_u64,
+        }),
+    );
+    assert_eq!(
+        serde_json::to_value(&failed).unwrap()["failed"],
+        json!("cannot start claude")
+    );
+    assert_wire(
+        &schedule,
+        json!({
+            "method": "agent.schedule_prompt",
+            "params": {
+                "agent": 3,
+                "prompt": {"text": "continue", "images": []},
+                "at": 1_700_010_060_000_u64,
+                "trigger": "limit_reset",
+            },
+        }),
+    );
+    assert_wire(
+        &cancel,
+        json!({"method": "agent.cancel_scheduled", "params": {"agent": 3, "prompt": 2}}),
+    );
+    assert_wire(
+        &cancelled,
+        json!({
+            "type": "cancelled_prompt",
+            "prompt": {
+                "text": "Why does the form reject valid emails?",
+                "images": [{"media_type": "image/png", "data": "iVBORw0KGgo="}],
+            },
+        }),
+    );
+}
+
+/// An app that predates scheduled prompts reads details without them as before.
+#[test]
+fn details_without_scheduled_prompts_leave_the_field_out() {
+    let written = serde_json::to_value(AgentDetails::default()).unwrap();
+    let mut sent = serde_json::to_value(details()).unwrap();
+    sent.as_object_mut().unwrap().remove("scheduled_prompts");
+
+    let read: AgentDetails = serde_json::from_value(sent).unwrap();
+
+    assert!(written.get("scheduled_prompts").is_none(), "{written}");
+    assert_eq!(read.scheduled_prompts, []);
 }
 
 #[test]
@@ -3304,6 +3421,7 @@ fn an_agent_update_on_the_wire() {
                 "background_running": 2,
                 "mark": "to_handle",
                 "claude_code_version": "9.9.9",
+                "next_scheduled_at": 1_700_010_060_000_u64,
             },
         }),
     );

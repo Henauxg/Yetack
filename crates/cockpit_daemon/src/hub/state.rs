@@ -7,8 +7,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use claude_protocol::InputLine;
 use cockpit_protocol::{
-    AccountId, AccountPlanUsage, AgentDetails, AgentId, DaemonId, Event, EventRecord, Frame,
-    PlanUsage, Prompt, PromptId, Seq, ServerMessage, SignIn, Snapshot, Timestamp,
+    AccountId, AccountPlanUsage, AgentDetails, AgentId, DaemonId, DetailsChange, Event,
+    EventRecord, Frame, PlanUsage, Prompt, PromptId, Seq, ServerMessage, SignIn, Snapshot,
+    Timestamp,
 };
 #[cfg(test)]
 use cockpit_protocol::{ErrorBody, Request, ResponseBody, ResponseResult};
@@ -35,7 +36,8 @@ use crate::machine_load::LoadSampler;
 use crate::process::ProcessHandle;
 use crate::session_copy;
 use crate::store::{
-    AgentRecord, AgentsFile, DaemonSettings, DetailsFrame, EventLogs, LogName, StateDir,
+    AgentRecord, AgentsFile, DaemonSettings, DetailsFrame, EventLogs, LogName, ScheduledFile,
+    StateDir,
 };
 use crate::transcript::AgentView;
 
@@ -116,6 +118,8 @@ pub(super) struct Agent {
     /// The move `agent.change_folder` asked for, until the agent runs in its new place.
     pub(super) moving: Option<PendingMove>,
     pub(super) details_out: DetailsOut,
+    /// The prompts the daemon sends at a set time, which outlive `claude`, as its file keeps them.
+    pub(super) scheduled: ScheduledFile,
 }
 
 /// How an agent's details go out: whole in the agent's first details event, then as updates of
@@ -142,8 +146,8 @@ struct SentDetails {
 /// What becomes of a details change.
 #[derive(Debug, PartialEq)]
 enum Spaced {
-    /// It goes out now, as this event.
-    Send(Box<Event>),
+    /// It goes out now, as these events.
+    Send(Vec<Event>),
     /// It waits. The first change held asks to be woken in `wake_in`; a later one replaces it.
     Held { wake_in: Option<Duration> },
     /// The clients already hold these details.
@@ -153,12 +157,16 @@ enum Spaced {
 impl DetailsOut {
     /// Sends a change at once, unless the last one went out less than [`DETAILS_SPACING`] before
     /// `now`. A change of the waiting prompts goes out at once, in its place among the transcript
-    /// events: a client matches the two to show a message once.
+    /// events: a client matches the two to show a message once. So does a change of the scheduled
+    /// prompts, which the user waits to see after a click.
     fn space(&mut self, agent: AgentId, details: AgentDetails, now: Instant) -> Spaced {
         let wait = self
             .sent
             .as_ref()
-            .filter(|sent| sent.details.waiting_prompts == details.waiting_prompts)
+            .filter(|sent| {
+                sent.details.waiting_prompts == details.waiting_prompts
+                    && sent.details.scheduled_prompts == details.scheduled_prompts
+            })
             .map(|sent| DETAILS_SPACING.saturating_sub(now.saturating_duration_since(sent.at)))
             .filter(|wait| !wait.is_zero());
         let Some(wait) = wait else {
@@ -178,24 +186,33 @@ impl DetailsOut {
         }
     }
 
-    /// The event that brings the clients from the details they hold to `details`.
+    /// The events that bring the clients from the details they hold to `details`. A change of the
+    /// scheduled prompts goes alone, after the others: an app that predates them cannot read that
+    /// event, and skips it alone.
     fn send(&mut self, agent: AgentId, details: AgentDetails, now: Instant) -> Spaced {
         self.held = None;
-        let event = match &self.sent {
-            None => Event::DetailsChanged {
+        let events = match &self.sent {
+            None => vec![Event::DetailsChanged {
                 agent,
                 details: details.clone(),
-            },
+            }],
             Some(sent) => {
                 let changes = details.changes_since(&sent.details);
                 if changes.is_empty() {
                     return Spaced::Unchanged;
                 }
-                Event::DetailsUpdated { agent, changes }
+                let (scheduled, others): (Vec<DetailsChange>, Vec<DetailsChange>) = changes
+                    .into_iter()
+                    .partition(|change| matches!(change, DetailsChange::ScheduledPrompts { .. }));
+                [others, scheduled]
+                    .into_iter()
+                    .filter(|changes| !changes.is_empty())
+                    .map(|changes| Event::DetailsUpdated { agent, changes })
+                    .collect()
             }
         };
         self.sent = Some(SentDetails { details, at: now });
-        Spaced::Send(Box::new(event))
+        Spaced::Send(events)
     }
 }
 
@@ -230,14 +247,17 @@ impl Hub {
         let agents: BTreeMap<AgentId, Agent> = restored
             .agents
             .into_iter()
-            .map(|(record, view)| {
+            .map(|(record, mut view)| {
                 let latest = details.remove(&record.id).map(|latest| DetailsFrame {
                     seq: latest.seq,
                     frame: latest.frame,
                 });
+                let scheduled = load_scheduled(&state, record.id);
+                view.set_scheduled_prompts(scheduled.summaries());
                 let agent = Agent {
                     record,
                     view,
+                    scheduled,
                     process: None,
                     generation: 0,
                     starting: false,
@@ -288,6 +308,7 @@ impl Hub {
             tracing::warn!(%error, "cannot delete the transfers of an earlier daemon");
         }
         self.start_restored_agents();
+        self.send_due_scheduled(now());
         let mut checks = tokio::time::interval(SIGN_IN_CHECK);
         checks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut quiet = tokio::time::interval(QUIET_CHECK);
@@ -303,6 +324,7 @@ impl Hub {
                 _ = checks.tick() => self.check_sign_ins(),
                 _ = quiet.tick() => {
                     self.check_quiet();
+                    self.send_due_scheduled(now());
                     self.end_idle_transfers(Instant::now());
                 }
                 _ = aside.tick() => self.clean_set_aside(),
@@ -516,6 +538,12 @@ impl Hub {
         self.broadcast(&frame);
     }
 
+    fn emit_all_details(&mut self, agent: AgentId, events: Vec<Event>) {
+        for event in events {
+            self.emit_details(agent, event);
+        }
+    }
+
     /// Numbers an agent's details event and sends it to every client. Its details file takes the
     /// whole details instead of its log, as a `DetailsChanged` frame at the event's seq.
     fn emit_details(&mut self, agent: AgentId, event: Event) {
@@ -648,13 +676,13 @@ impl Hub {
         };
         // Without a runtime, as in some tests, nothing would send them later.
         let Ok(runtime) = Handle::try_current() else {
-            if let Spaced::Send(event) = found.details_out.send(agent, details, now) {
-                self.emit_details(agent, *event);
+            if let Spaced::Send(events) = found.details_out.send(agent, details, now) {
+                self.emit_all_details(agent, events);
             }
             return;
         };
         match found.details_out.space(agent, details, now) {
-            Spaced::Send(event) => self.emit_details(agent, *event),
+            Spaced::Send(events) => self.emit_all_details(agent, events),
             Spaced::Held {
                 wake_in: Some(wait),
             } => {
@@ -674,8 +702,8 @@ impl Hub {
         let Some(found) = self.agents.get_mut(&agent) else {
             return;
         };
-        if let Spaced::Send(event) = found.details_out.take_held(agent, Instant::now()) {
-            self.emit_details(agent, *event);
+        if let Spaced::Send(events) = found.details_out.take_held(agent, Instant::now()) {
+            self.emit_all_details(agent, events);
         }
     }
 
@@ -770,6 +798,17 @@ fn saved_record(agent: &Agent) -> Option<AgentRecord> {
     Some(record)
 }
 
+/// The scheduled prompts of `agent`, or none when its file does not read.
+fn load_scheduled(state: &StateDir, agent: AgentId) -> ScheduledFile {
+    ScheduledFile::load(&state.scheduled_file(agent)).unwrap_or_else(|error| {
+        tracing::error!(
+            error = %crate::hub::errors::chain(&error),
+            "cannot read an agent's scheduled prompts"
+        );
+        ScheduledFile::default()
+    })
+}
+
 pub(super) fn now() -> Timestamp {
     Timestamp::from_system_time(SystemTime::now()).unwrap_or(Timestamp::from_unix_millis(0))
 }
@@ -779,9 +818,10 @@ mod tests {
     use std::path::Path;
 
     use cockpit_protocol::{
-        AgentParams, BackgroundTaskId, DetailsChange, ItemId, Mark, Position, PromptId, Request,
-        ResponseBody, ResponseResult, Settings, Subagent, SubagentRun, SubagentStatus,
-        SubagentToolCall, TaskListItem, TaskStatus, WaitingPrompt, WaitingState,
+        AgentParams, BackgroundTaskId, ItemId, Mark, Position, PromptId, Request, ResponseBody,
+        ResponseResult, ScheduledPrompt, ScheduledPromptId, SendTrigger, Settings, Subagent,
+        SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem, TaskStatus, WaitingPrompt,
+        WaitingState,
     };
     use tokio::sync::oneshot;
 
@@ -1187,10 +1227,10 @@ mod tests {
     }
 
     fn update(changes: Vec<DetailsChange>) -> Spaced {
-        Spaced::Send(Box::new(Event::DetailsUpdated {
+        Spaced::Send(vec![Event::DetailsUpdated {
             agent: AgentId::new(1),
             changes,
-        }))
+        }])
     }
 
     #[test]
@@ -1211,10 +1251,10 @@ mod tests {
 
         assert_eq!(
             first,
-            Spaced::Send(Box::new(Event::DetailsChanged {
+            Spaced::Send(vec![Event::DetailsChanged {
                 agent,
                 details: with_task("one"),
-            }))
+            }])
         );
         assert_eq!(
             second,
@@ -1269,6 +1309,48 @@ mod tests {
             update(vec![DetailsChange::WaitingPrompts {
                 waiting_prompts: waiting("Then run the tests").waiting_prompts,
             }])
+        );
+    }
+
+    /// An app that predates scheduled prompts cannot read their change, and skips its event alone.
+    #[test]
+    fn a_change_of_the_scheduled_prompts_goes_in_an_event_of_its_own_after_the_others() {
+        let agent = AgentId::new(1);
+        let start = Instant::now();
+        let mut out = DetailsOut::default();
+        let scheduled = ScheduledPrompt {
+            id: ScheduledPromptId::new(1),
+            text: "continue".to_owned(),
+            image_count: 0,
+            at: Timestamp::from_unix_millis(5_000),
+            trigger: SendTrigger::LimitReset,
+            created_at: Timestamp::from_unix_millis(1_000),
+            failed: None,
+        };
+        let both = AgentDetails {
+            scheduled_prompts: vec![scheduled.clone()],
+            ..with_task("two")
+        };
+
+        out.space(agent, with_task("one"), start);
+        let changed = out.space(agent, both, start + Duration::from_millis(10));
+
+        assert_eq!(
+            changed,
+            Spaced::Send(vec![
+                Event::DetailsUpdated {
+                    agent,
+                    changes: vec![DetailsChange::Tasks {
+                        tasks: with_task("two").tasks,
+                    }],
+                },
+                Event::DetailsUpdated {
+                    agent,
+                    changes: vec![DetailsChange::ScheduledPrompts {
+                        scheduled_prompts: vec![scheduled],
+                    }],
+                },
+            ])
         );
     }
 

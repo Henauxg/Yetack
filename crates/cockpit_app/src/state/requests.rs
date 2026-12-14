@@ -7,7 +7,8 @@ use cockpit_client::RequestError;
 use cockpit_protocol::{
     AccountId, AgentDetails, AgentId, AgentParams, ClaudeSessionId, ErrorCode, FileEdit,
     FindFilesParams, FoldersListParams, HistoryParams, IgnoredSearch, ItemId, ListDirParams,
-    Method, PendingId, Position, ReadFileParams, Request, ResponseBody, Seq, TerminalId, Timestamp,
+    Method, PendingId, Position, ReadFileParams, Request, ResponseBody, ScheduledPromptId, Seq,
+    TerminalId, Timestamp,
 };
 
 use super::app_state::{
@@ -31,7 +32,7 @@ use super::ui_state::{Dialog, OpenFileView, RelocateAction};
 use super::{
     account_copy, accounts, actions, chat_images, chat_reveal, claude_command, claude_defaults,
     details_updates, file_edits, file_tree, git, machine_terminals, mcp_auth_check, mcp_reconnect,
-    mcp_sign_in, page_copy, saved_files, terminals, transfer,
+    mcp_sign_in, page_copy, saved_files, send_later, terminals, transfer,
 };
 use crate::machine::MachineId;
 use crate::path_style;
@@ -270,6 +271,22 @@ pub enum Purpose {
     SendAgain {
         agent: AgentId,
         turn_end: ItemId,
+    },
+    /// `agent.schedule_prompt` from the "Send later" menu: the draft comes back to the composer
+    /// when it fails.
+    Schedule {
+        agent: AgentId,
+        draft: Draft,
+    },
+    /// `agent.cancel_scheduled` of a message to edit: it comes back to the composer.
+    EditScheduled {
+        agent: AgentId,
+        prompt: ScheduledPromptId,
+    },
+    /// Another request about a message to send later, or a waiting message: its button takes
+    /// clicks again once it answers, and only a failure shows.
+    Pending {
+        pending: send_later::Pending,
     },
 }
 
@@ -1030,6 +1047,40 @@ pub fn apply_response(
                 accounts::send_again_failed(state, agent, turn_end, &failure.message);
             }
         }
+        Purpose::Schedule { agent, draft } => {
+            send_later::answered(state, send_later::Pending::Schedule(agent));
+            if let Err(failure) = result {
+                sending::restore_draft(drafts, agent, draft);
+                let message = send_later_failure(&failure, "The message was not scheduled");
+                state.ui.report(message);
+            }
+        }
+        Purpose::EditScheduled { agent, prompt } => {
+            send_later::answered(state, send_later::Pending::Scheduled { agent, prompt });
+            match result {
+                Ok(ResponseBody::CancelledPrompt { prompt }) => {
+                    send_later::edited(drafts, agent, prompt)
+                }
+                Ok(other) => report(state, method, Ok(other)),
+                Err(failure) => {
+                    let message = send_later_failure(&failure, "The message did not come back");
+                    state.ui.report(message);
+                }
+            }
+        }
+        Purpose::Pending { pending } => {
+            send_later::answered(state, pending);
+            if let Err(failure) = result {
+                let what = format!("{method} failed");
+                let message = match pending {
+                    send_later::Pending::Queued { .. } => format!("{what}: {}", failure.message),
+                    send_later::Pending::Schedule(_) | send_later::Pending::Scheduled { .. } => {
+                        send_later_failure(&failure, &what)
+                    }
+                };
+                state.ui.report(message);
+            }
+        }
         Purpose::ClaudeDefaults { key, ask } => {
             let answer = match result {
                 Ok(ResponseBody::ClaudeDefaults(defaults)) => {
@@ -1323,6 +1374,15 @@ fn started(
     }
 }
 
+/// What a failed request about a message to send later says: `what` failed, and why.
+fn send_later_failure(failure: &Failure, what: &str) -> String {
+    if failure.unknown_method {
+        return "This machine's daemon is older than the app: update it to send messages later."
+            .to_owned();
+    }
+    format!("{what}: {}", failure.message)
+}
+
 fn report(state: &mut AppState, method: Method, result: Result<ResponseBody, Failure>) {
     let failure = Failure::from_result(result);
     state
@@ -1400,7 +1460,7 @@ mod tests {
     use cockpit_protocol::{
         AgentStatus, ApprovalDecision, Catchup, Completeness, DirListing, ErrorBody, ErrorCode,
         FoundFile, HistoryPage, IgnoredSearched, ItemBody, NoticeKind, OlderItems, PlanUsage,
-        Settings, Snapshot, TranscriptItem,
+        Prompt, PromptId, Settings, Snapshot, TranscriptItem,
     };
 
     use super::*;
@@ -2482,5 +2542,145 @@ mod tests {
             Some(FolderState::Gone)
         );
         assert_eq!(state.ui.errors.len(), 1, "the bar says it, not a note");
+    }
+
+    fn draft_of(text: &str) -> Draft {
+        Draft {
+            text: text.to_owned(),
+            ..Draft::default()
+        }
+    }
+
+    #[test]
+    fn a_refused_schedule_brings_the_message_back_after_the_text_typed_since() {
+        let mut state = connected_with_selection();
+        let agent = AgentId::new(1);
+        let mut drafts = Drafts::default();
+        drafts.draft_mut(agent).text = "Also run the linter".to_owned();
+        let body = ErrorBody::new(
+            ErrorCode::InvalidRequest,
+            "a message can wait at most 30 days".to_owned(),
+        );
+
+        apply_response(
+            &mut state,
+            &mut drafts,
+            Method::AgentSchedulePrompt,
+            Purpose::Schedule {
+                agent,
+                draft: draft_of("Deploy the fix"),
+            },
+            Err(RequestError::Failed(body)),
+            MACHINE,
+        );
+
+        assert_eq!(
+            drafts.draft(agent).map(|draft| draft.text.as_str()),
+            Some("Also run the linter\n\nDeploy the fix")
+        );
+        let notes: Vec<&str> = state
+            .ui
+            .errors
+            .iter()
+            .map(|note| note.text.as_str())
+            .collect();
+        assert_eq!(
+            notes,
+            ["The message was not scheduled: a message can wait at most 30 days"]
+        );
+    }
+
+    #[test]
+    fn an_older_daemon_asks_for_its_update_to_send_later() {
+        let mut state = connected_with_selection();
+        let agent = AgentId::new(1);
+        let mut drafts = Drafts::default();
+        let unknown = "unknown method `agent.schedule_prompt` at line 1 column 34";
+
+        apply_response(
+            &mut state,
+            &mut drafts,
+            Method::AgentSchedulePrompt,
+            Purpose::Schedule {
+                agent,
+                draft: draft_of("Deploy the fix"),
+            },
+            Err(RequestError::Failed(ErrorBody::new(
+                ErrorCode::InvalidRequest,
+                unknown.to_owned(),
+            ))),
+            MACHINE,
+        );
+
+        assert_eq!(drafts.draft(agent), Some(&draft_of("Deploy the fix")));
+        let notes: Vec<&str> = state
+            .ui
+            .errors
+            .iter()
+            .map(|note| note.text.as_str())
+            .collect();
+        assert_eq!(
+            notes,
+            ["This machine's daemon is older than the app: update it to send messages later."]
+        );
+    }
+
+    /// "Send now" of a message that waits for the turn's end is no send-later request.
+    #[test]
+    fn a_queued_message_refused_says_why_without_naming_send_later() {
+        let mut state = connected_with_selection();
+        let agent = AgentId::new(1);
+        let pending = send_later::Pending::Queued {
+            agent,
+            prompt: PromptId::new(4),
+        };
+        let unknown = "unknown method `agent.send_queued` at line 1 column 30";
+
+        apply_response(
+            &mut state,
+            &mut Drafts::default(),
+            Method::AgentSendQueued,
+            Purpose::Pending { pending },
+            Err(RequestError::Failed(ErrorBody::new(
+                ErrorCode::InvalidRequest,
+                unknown.to_owned(),
+            ))),
+            MACHINE,
+        );
+
+        let notes: Vec<&str> = state
+            .ui
+            .errors
+            .iter()
+            .map(|note| note.text.as_str())
+            .collect();
+        assert_eq!(notes, [format!("agent.send_queued failed: {unknown}")]);
+    }
+
+    #[test]
+    fn an_edited_message_comes_back_to_the_composer() {
+        let mut state = connected_with_selection();
+        let agent = AgentId::new(1);
+        let mut drafts = Drafts::default();
+
+        apply_response(
+            &mut state,
+            &mut drafts,
+            Method::AgentCancelScheduled,
+            Purpose::EditScheduled {
+                agent,
+                prompt: ScheduledPromptId::new(1),
+            },
+            Ok(ResponseBody::CancelledPrompt {
+                prompt: Prompt {
+                    text: "Deploy the fix".to_owned(),
+                    images: Vec::new(),
+                },
+            }),
+            MACHINE,
+        );
+
+        assert_eq!(drafts.draft(agent), Some(&draft_of("Deploy the fix")));
+        assert!(state.ui.errors.is_empty());
     }
 }

@@ -458,7 +458,14 @@ pub fn what_happens(state: &AppState, form: &RelocateForm, folder: &str) -> What
             "Title, project and sidebar place"
         }));
     }
+    let scheduled = scheduled_line(state, form.agent);
+    if moves && let Some(line) = &scheduled {
+        goes.push(Line::new(line));
+    }
     let mut stays = Vec::new();
+    if !moves && let Some(line) = &scheduled {
+        stays.push(Line::new(line));
+    }
     if changed.machine {
         stays.push(files_line(state, form));
         stays.push(Line::new("Settings, MCP servers, terminals"));
@@ -502,6 +509,23 @@ pub fn what_happens(state: &AppState, form: &RelocateForm, folder: &str) -> What
         stays,
         note,
         memory,
+    }
+}
+
+/// "2 messages to send later", which a move takes along and a fork leaves here. Without the
+/// agent's details, the summary says only that there is one or more.
+fn scheduled_line(state: &AppState, agent: AgentId) -> Option<String> {
+    let entry = state.agents.get(&agent)?;
+    match entry.scheduled_prompts().len() {
+        0 => entry
+            .summary
+            .next_scheduled_at
+            .map(|_| "Messages to send later".to_owned()),
+        count => Some(format::count(
+            count,
+            "message to send later",
+            "messages to send later",
+        )),
     }
 }
 
@@ -929,9 +953,10 @@ pub fn short_folder(folder: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        Account, AccountState, BranchState, CheckoutKind, CheckoutState, ClaudeRoute,
+        Account, AccountState, AgentDetails, BranchState, CheckoutKind, CheckoutState, ClaudeRoute,
         ClaudeSessionId, CommitHash, CredentialSource, Event, EventRecord, FileChange, FileStatus,
-        GitStatus, Remote, Repository, Seq, SignIn, Upstream,
+        GitStatus, Remote, Repository, ScheduledPrompt, ScheduledPromptId, SendTrigger, Seq,
+        SignIn, Timestamp, Upstream,
     };
 
     use super::*;
@@ -1811,6 +1836,40 @@ mod tests {
         assert_eq!(
             with_upstream.as_deref(),
             Some("1 uncommitted, 2 commits not pushed")
+        );
+    }
+
+    #[test]
+    fn the_dialog_counts_the_messages_to_send_later() {
+        let agent = AgentId::new(1);
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let none = scheduled_line(&state, agent);
+        state
+            .agents
+            .get_mut(&agent)
+            .unwrap()
+            .summary
+            .next_scheduled_at = Some(Timestamp::from_unix_millis(5_000));
+        let unloaded = scheduled_line(&state, agent);
+        let prompt = |id| ScheduledPrompt {
+            id: ScheduledPromptId::new(id),
+            text: "continue".to_owned(),
+            image_count: 0,
+            at: Timestamp::from_unix_millis(5_000),
+            trigger: SendTrigger::Time,
+            created_at: Timestamp::from_unix_millis(0),
+            failed: None,
+        };
+        state.agents.get_mut(&agent).unwrap().details = Loadable::Loaded(AgentDetails {
+            scheduled_prompts: vec![prompt(1), prompt(2)],
+            ..AgentDetails::default()
+        });
+
+        assert_eq!(none, None);
+        assert_eq!(unloaded.as_deref(), Some("Messages to send later"));
+        assert_eq!(
+            scheduled_line(&state, agent).as_deref(),
+            Some("2 messages to send later")
         );
     }
 }

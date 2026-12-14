@@ -12,6 +12,7 @@ use crate::details::{AgentDetails, ContextUsage, McpServer, SlashCommand};
 use crate::git::{GitBlame, GitCommitFile, GitFile, GitStatus, LogEntry};
 use crate::ids::{AccountId, AgentId, ClaudeSessionId, Seq};
 use crate::machine_load::MachineLoad;
+use crate::request::Prompt;
 use crate::terminal::{MachineTerminalInfo, ShellChoice, TerminalId, TerminalInfo, TerminalSizeAt};
 use crate::time::Timestamp;
 use crate::transcript::{FileEdit, Image, TranscriptItem};
@@ -49,6 +50,11 @@ impl From<Result<ResponseBody, ErrorBody>> for ResponseResult {
 pub enum ResponseBody {
     /// The request was carried out and returns nothing.
     Done,
+    /// For `agent.cancel_scheduled`: the prompt it removed, whole, so that the app can put it back
+    /// in the composer.
+    CancelledPrompt {
+        prompt: Prompt,
+    },
     AgentStarted {
         agent: AgentId,
     },

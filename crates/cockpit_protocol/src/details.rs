@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
-use crate::ids::{BackgroundTaskId, ItemId, PromptId};
+use crate::ids::{BackgroundTaskId, ItemId, PromptId, ScheduledPromptId};
 use crate::time::Timestamp;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -27,6 +27,10 @@ pub struct AgentDetails {
     /// reads it.
     #[serde(default)]
     pub waiting_prompts: Vec<WaitingPrompt>,
+    /// The prompts the daemon sends at a set time, soonest first. They stay when `claude` exits.
+    /// Left out when empty, so an app that predates them reads the details.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scheduled_prompts: Vec<ScheduledPrompt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +52,36 @@ pub enum WaitingState {
     Queued,
     /// `claude` has it: Claude reads it at its next step, or starts a turn with it.
     Sent,
+}
+
+/// A prompt the daemon keeps until `at`, then sends as a queued prompt: at once to an idle agent,
+/// else after the turn. An exited agent resumes first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledPrompt {
+    pub id: ScheduledPromptId,
+    pub text: String,
+    /// The images stay in the daemon, as a waiting prompt's do.
+    pub image_count: u32,
+    /// When the daemon sends it, on its own clock.
+    pub at: Timestamp,
+    pub trigger: SendTrigger,
+    pub created_at: Timestamp,
+    /// Why the daemon could not send it at its time, as when its agent's `claude` did not start.
+    /// The daemon then keeps it and sends it only on `agent.send_scheduled`. `None` from an older
+    /// daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+}
+
+/// Why a scheduled prompt has its time, for the app to say. The daemon sends it at `at` either
+/// way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, VariantArray)]
+#[serde(rename_all = "snake_case")]
+pub enum SendTrigger {
+    /// The user picked the time.
+    Time,
+    /// The time is when a window of the account's plan resets.
+    LimitReset,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

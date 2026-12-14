@@ -16,6 +16,10 @@ impl Request {
         let agent = match self {
             Self::AgentPrompt(params) => &mut params.agent,
             Self::AgentCancelQueued(params) | Self::AgentSendQueued(params) => &mut params.agent,
+            Self::AgentSchedulePrompt(params) => &mut params.agent,
+            Self::AgentCancelScheduled(params) | Self::AgentSendScheduled(params) => {
+                &mut params.agent
+            }
             Self::AgentAnswer(params) => &mut params.agent,
             Self::AgentInterrupt(params)
             | Self::AgentStop(params)
@@ -107,6 +111,7 @@ impl ResponseBody {
             Self::AgentStarted { agent } => *agent = map(*agent),
             Self::MachineLoad(load) => load.map_agents(map),
             Self::Done
+            | Self::CancelledPrompt { .. }
             | Self::Conversation(_)
             | Self::ExportStarted { .. }
             | Self::TransferChunk { .. }

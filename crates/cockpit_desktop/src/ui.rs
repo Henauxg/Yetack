@@ -53,6 +53,7 @@ mod quotes;
 mod relocate_dialog;
 mod reorder;
 mod row_menu;
+mod send_later;
 mod settings;
 mod shell_menu;
 mod sidebar;

@@ -12,15 +12,15 @@ use std::time::Duration;
 
 use claude_protocol::ControlRequest;
 use cockpit_protocol::{
-    AccountId, AgentId, ErrorBody, ErrorCode, ImportStartParams, Prompt, ResponseBody, StartParams,
-    TranscriptItem,
+    AccountId, AgentId, ErrorBody, ErrorCode, ImportStartParams, Prompt, ResponseBody,
+    ScheduledPromptId, StartParams, TranscriptItem,
 };
 use tokio::sync::mpsc;
 use tokio::time;
 
 use crate::accounts::ClaudeEnv;
 use crate::blocking::{self, BlockingError, Scope};
-use crate::hub::agents::respond;
+use crate::hub::agents::{STOPPED_WHILE_STARTING, respond};
 use crate::hub::folders::{PlacedCopy, Target};
 use crate::hub::input::{ControlPurpose, HubInput, Reply};
 use crate::hub::state::{Agent, Hub};
@@ -72,6 +72,9 @@ pub(crate) enum AfterStart {
     Arrive,
     /// The move failed with `error`, and the agent runs in its old place again.
     Back { error: ErrorBody, reply: Reply },
+    /// Scheduled prompts came due for an exited agent. They stay in the schedule while `claude`
+    /// starts, go once it runs, and are marked failed when it does not.
+    Scheduled { prompts: Vec<ScheduledPromptId> },
 }
 
 /// A new agent whose first `claude` starts. It is listed once `claude` runs.
@@ -111,7 +114,7 @@ impl AfterStart {
             Self::Resume { reply, .. } | Self::Back { reply, .. } => {
                 respond(reply, Err(errors::stopping()));
             }
-            Self::Restored | Self::Arrive => {}
+            Self::Restored | Self::Arrive | Self::Scheduled { .. } => {}
         }
     }
 }
@@ -327,6 +330,29 @@ impl Hub {
                     self.publish(id);
                 }
                 respond(reply, self.unless_gone(id, result.map(|()| answer)));
+            }
+            AfterStart::Scheduled { prompts } => {
+                let result = self.finish_start(id, current, started);
+                if !current {
+                    self.scheduled_failed(id, &prompts, STOPPED_WHILE_STARTING);
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        if let Some(agent) = self.agents.get_mut(&id) {
+                            agent.record.running = true;
+                            agent.view.resumed_by_user(state::now());
+                        }
+                        self.save_agents();
+                        self.deliver_scheduled(id, &prompts);
+                    }
+                    Err(error) => {
+                        self.exited_at_start(id, &error.message);
+                        let reason = format!("cannot start claude: {}", error.message);
+                        self.scheduled_failed(id, &prompts, &reason);
+                    }
+                }
+                self.publish(id);
             }
             AfterStart::Arrive => {
                 let result = self.finish_start(id, current, started);

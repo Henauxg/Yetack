@@ -19,8 +19,8 @@ use cockpit_protocol::{
     BackgroundTask, BackgroundTaskId, BackgroundTaskStatus, Base64, ClaudeCodeVersion,
     ClaudeSessionId, CommandChanges, ContextUsage, CostUsd, Effort, EffortSource, Event, Image,
     ItemBody, ItemId, Mark, McpServer, NoticeKind, PendingId, PermissionMode, Plan, Position,
-    Prompt, PromptId, Question, Repository, SessionUse, SignInWait, SlashCommand, SubagentRun,
-    SubagentStatus, SubagentToolCall, Timestamp, TokenUsage, ToolCall, ToolCallStatus,
+    Prompt, PromptId, Question, Repository, ScheduledPrompt, SessionUse, SignInWait, SlashCommand,
+    SubagentRun, SubagentStatus, SubagentToolCall, Timestamp, TokenUsage, ToolCall, ToolCallStatus,
     TranscriptItem, TurnEnd, TurnOutcome, UserMessage, WaitingPrompt, WaitingState,
 };
 use serde_json::{Map, Value};
@@ -335,6 +335,7 @@ impl AgentView {
             mark: Mark::Unmarked,
             repository: None,
             claude_code_version: None,
+            next_scheduled_at: None,
         };
         Self::new(summary, Duration::ZERO)
     }
@@ -860,6 +861,18 @@ impl AgentView {
                     kind: NoticeKind::Plain,
                 },
             );
+        }
+    }
+
+    /// The prompts the daemon sends at a set time, soonest first, and the summary's soonest time.
+    pub(crate) fn set_scheduled_prompts(&mut self, prompts: Vec<ScheduledPrompt>) {
+        self.summary.next_scheduled_at = prompts
+            .iter()
+            .find(|prompt| prompt.failed.is_none())
+            .map(|prompt| prompt.at);
+        if self.details.scheduled_prompts != prompts {
+            self.details.scheduled_prompts = prompts;
+            self.details_changed = true;
         }
     }
 
@@ -2331,6 +2344,7 @@ mod tests {
             repository: None,
             background_running: 0,
             claude_code_version: None,
+            next_scheduled_at: None,
         };
         let mut view = AgentView::new(summary, Duration::from_secs(3600));
         view.mark_published();

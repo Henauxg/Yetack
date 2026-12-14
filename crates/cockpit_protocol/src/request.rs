@@ -12,16 +12,18 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::account::CredentialSource;
 use crate::agent::{Effort, Mark, PermissionMode};
-use crate::details::McpScope;
+use crate::details::{McpScope, SendTrigger};
 use crate::git::{GitFileParams, GitShowParams};
 use crate::ids::{
     AccountId, AgentId, BackgroundTaskId, ClaudeSessionId, ItemId, PendingId, ProcessId, PromptId,
+    ScheduledPromptId,
 };
 use crate::settings::Settings;
 use crate::terminal::{
     MachineTerminalOpenParams, TerminalInputParams, TerminalOpenParams, TerminalParams,
     TerminalReadParams, TerminalRenameParams, TerminalResizeParams, TerminalShareParams,
 };
+use crate::time::Timestamp;
 use crate::transcript::{ApprovalAnswer, Image, PlanAnswer, QuestionAnswer};
 use crate::transfer::{
     ConversationParams, ExportEndParams, ExportReadParams, ExportStartParams, ImportStartParams,
@@ -40,6 +42,13 @@ pub enum Request {
     AgentCancelQueued(QueuedPromptParams),
     /// Sends a queued prompt now, for Claude to read at its next step. Answered by `Done`.
     AgentSendQueued(QueuedPromptParams),
+    /// Keeps a prompt until `at`, then sends it as a queued prompt, after resuming an exited
+    /// agent. A time already past sends it at once. Answered by `Done`.
+    AgentSchedulePrompt(ScheduleParams),
+    /// Removes a scheduled prompt. Answered by `CancelledPrompt`, with its text and images.
+    AgentCancelScheduled(ScheduledPromptParams),
+    /// Sends a scheduled prompt now, as when its time comes. Answered by `Done`.
+    AgentSendScheduled(ScheduledPromptParams),
     /// Answers an approval, a question or a plan. Answered by `Done`.
     AgentAnswer(AnswerParams),
     /// Stops the current turn; the process keeps running. Answered by `Done`.
@@ -231,6 +240,12 @@ pub enum Method {
     AgentCancelQueued,
     #[strum(serialize = "agent.send_queued")]
     AgentSendQueued,
+    #[strum(serialize = "agent.schedule_prompt")]
+    AgentSchedulePrompt,
+    #[strum(serialize = "agent.cancel_scheduled")]
+    AgentCancelScheduled,
+    #[strum(serialize = "agent.send_scheduled")]
+    AgentSendScheduled,
     #[strum(serialize = "agent.answer")]
     AgentAnswer,
     #[strum(serialize = "agent.interrupt")]
@@ -451,6 +466,26 @@ pub enum PromptDelivery {
 pub struct QueuedPromptParams {
     pub agent: AgentId,
     pub prompt: PromptId,
+}
+
+/// The most prompts an agent may have scheduled at once.
+pub const MAX_SCHEDULED_PROMPTS: usize = 20;
+/// How far ahead a prompt may be scheduled.
+pub const MAX_SCHEDULE_AHEAD: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleParams {
+    pub agent: AgentId,
+    pub prompt: Prompt,
+    /// On the daemon's clock.
+    pub at: Timestamp,
+    pub trigger: SendTrigger,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledPromptParams {
+    pub agent: AgentId,
+    pub prompt: ScheduledPromptId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -753,6 +788,9 @@ impl Request {
             Self::AgentPrompt(_) => Method::AgentPrompt,
             Self::AgentCancelQueued(_) => Method::AgentCancelQueued,
             Self::AgentSendQueued(_) => Method::AgentSendQueued,
+            Self::AgentSchedulePrompt(_) => Method::AgentSchedulePrompt,
+            Self::AgentCancelScheduled(_) => Method::AgentCancelScheduled,
+            Self::AgentSendScheduled(_) => Method::AgentSendScheduled,
             Self::AgentAnswer(_) => Method::AgentAnswer,
             Self::AgentInterrupt(_) => Method::AgentInterrupt,
             Self::AgentStop(_) => Method::AgentStop,
@@ -844,6 +882,10 @@ impl Serialize for Request {
             Self::AgentPrompt(params) => tagged(method, params, serializer),
             Self::AgentCancelQueued(params) => tagged(method, params, serializer),
             Self::AgentSendQueued(params) => tagged(method, params, serializer),
+            Self::AgentSchedulePrompt(params) => tagged(method, params, serializer),
+            Self::AgentCancelScheduled(params) | Self::AgentSendScheduled(params) => {
+                tagged(method, params, serializer)
+            }
             Self::AgentAnswer(params) => tagged(method, params, serializer),
             Self::AgentInterrupt(params) => tagged(method, params, serializer),
             Self::AgentStop(params) => tagged(method, params, serializer),
@@ -938,6 +980,9 @@ impl<'de> Deserialize<'de> for Request {
             Method::AgentPrompt => Self::AgentPrompt(params(raw)?),
             Method::AgentCancelQueued => Self::AgentCancelQueued(params(raw)?),
             Method::AgentSendQueued => Self::AgentSendQueued(params(raw)?),
+            Method::AgentSchedulePrompt => Self::AgentSchedulePrompt(params(raw)?),
+            Method::AgentCancelScheduled => Self::AgentCancelScheduled(params(raw)?),
+            Method::AgentSendScheduled => Self::AgentSendScheduled(params(raw)?),
             Method::AgentAnswer => Self::AgentAnswer(params(raw)?),
             Method::AgentInterrupt => Self::AgentInterrupt(params(raw)?),
             Method::AgentStop => Self::AgentStop(params(raw)?),

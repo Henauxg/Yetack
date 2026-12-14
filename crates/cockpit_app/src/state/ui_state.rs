@@ -26,6 +26,7 @@ use super::mcp_sign_in::SignIns;
 use super::notification_levels::OverrideOffer;
 use super::projects::{ProjectKey, RuleKind};
 use super::relocate::{FormId, SizeFor};
+use super::send_later::{Pending, SendLaterForm};
 use super::stop_session::StopIdleView;
 use super::terminal_menu::MenuSpot;
 use super::terminals::{DockedTerminal, Screen};
@@ -142,6 +143,10 @@ pub enum Popover {
         item: ItemId,
         x: i32,
         y: i32,
+    },
+    /// "Send later", above the composer of `agent`. `UiState::send_later` holds its custom line.
+    SendLater {
+        agent: AgentId,
     },
 }
 
@@ -974,6 +979,11 @@ pub struct UiState {
     pub chat_new_from: BTreeMap<AgentId, ItemId>,
     /// The performance info's box shows (`perf.rs`).
     pub perf_info: bool,
+    /// The custom line of the "Send later" menu.
+    pub send_later: SendLaterForm,
+    /// The requests about messages to send later or waiting messages on their way, whose buttons
+    /// stay off until their answer.
+    pub pending: BTreeSet<Pending>,
     /// Counts the sends that take the chat to its bottom: the chat's scroll script jumps at each.
     pub chat_jumps: u64,
     /// The next id of a message on its way, one count for every agent.
@@ -1040,6 +1050,8 @@ impl Default for UiState {
             chat_scrolled_up: BTreeMap::new(),
             chat_new_from: BTreeMap::new(),
             perf_info: false,
+            send_later: SendLaterForm::default(),
+            pending: BTreeSet::new(),
             chat_jumps: 0,
             next_sending: 0,
             chat_reveal: None,

@@ -1,5 +1,5 @@
 //! The state folder: the lock, the daemon's id, `agents.json`, `settings.json`,
-//! `closed-sessions.json`, and the event and raw logs.
+//! `closed-sessions.json`, the event and raw logs, and the scheduled prompts.
 
 mod agents_file;
 mod atomic_file;
@@ -7,6 +7,7 @@ mod daemon_id;
 mod daemon_settings;
 mod event_log;
 mod raw_log;
+mod scheduled_file;
 mod state_dir;
 mod store_error;
 
@@ -21,6 +22,7 @@ pub(crate) use event_log::{
     move_details_out, read_latest_details, read_replay,
 };
 pub(crate) use raw_log::{Direction, LoggedLine, RawLog};
+pub(crate) use scheduled_file::{ScheduledFile, StoredPrompt};
 #[cfg(unix)]
 pub(crate) use state_dir::lock_path;
 pub(crate) use state_dir::{ServeLock, StateDir, create_private_folder, owner_only, raw_log_path};

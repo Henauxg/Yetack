@@ -55,12 +55,12 @@ use cockpit_protocol::{
     NOT_SERVING_HINT, Notes, NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession,
     PendingId, PermissionMode, Plan, PlanUsage, Position, ProcessId, Prompt, PromptId, Question,
     QuestionAnswer, QuestionOption, RateLimitStatus, ReleaseVersion, Remote, Repository, Request,
-    ResourceUse, ResponseBody, Selection, ServerLoad, ServerPoint, SessionUse, ShellChoice, SignIn,
-    SignInWait, SlashCommand, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
-    TaskListItem, TaskProgress, TaskStatus, TerminalChange, TerminalId, TerminalInfo,
-    TerminalOwner, TerminalUpdate, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TranscriptItem,
-    TurnEnd, TurnOutcome, Upstream, UsageWindow, UserMessage, WaitingPrompt, WaitingState,
-    WindowUsage, is_pdf_name,
+    ResourceUse, ResponseBody, ScheduledPrompt, ScheduledPromptId, Selection, SendTrigger,
+    ServerLoad, ServerPoint, SessionUse, ShellChoice, SignIn, SignInWait, SlashCommand, Subagent,
+    SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem, TaskProgress, TaskStatus,
+    TerminalChange, TerminalId, TerminalInfo, TerminalOwner, TerminalUpdate, Timestamp, TokenUsage,
+    ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome, Upstream, UsageWindow,
+    UserMessage, WaitingPrompt, WaitingState, WindowUsage, is_pdf_name,
 };
 use dioxus::prelude::{Signal, WritableExt};
 use serde_json::Value;
@@ -2025,6 +2025,21 @@ pub fn state(daemon: DaemonLabel) -> AppState {
     local::this_mut(&mut state).accounts = accounts();
     local::this_mut(&mut state).other_plan_usage =
         BTreeMap::from([(AccountId::new(WORK_ACCOUNT), work_plan_usage(now))]);
+    if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
+        let prompt = scheduled_prompt(
+            now,
+            1,
+            "Open a pull request for the column fix once the tests pass.",
+            188,
+        );
+        // Its time came while `claude` could not start: the row says why.
+        let failed = ScheduledPrompt {
+            at: at(now, 20 * 60),
+            failed: Some("cannot start claude: the agent's folder is gone".to_owned()),
+            ..scheduled_prompt(now, 2, "Rebase on main, then run the parser benchmarks.", 0)
+        };
+        change_scheduled(entry, |scheduled| scheduled.extend([failed, prompt]));
+    }
     state.ui.selected = Some(AgentId::new(1));
     state.ui.unread.insert(AgentId::new(BENCHMARK_AGENT));
     add_server(&mut state, now);
@@ -2087,6 +2102,16 @@ fn add_server(state: &mut AppState, now: SystemTime) {
         ),
     ];
     insert_server(state, now, SERVER, SERVER_HOST, agents);
+    // The idle agent waits for a message it sends later, which its row shows in place of its time.
+    if let Some(entry) = state.agents.get_mut(&SERVER.app_agent(AgentId::new(2))) {
+        let prompt = scheduled_prompt(
+            now,
+            1,
+            "Add the index in a migration, then run the invoice tests.",
+            128,
+        );
+        change_scheduled(entry, |scheduled| scheduled.push(prompt));
+    }
 }
 
 /// Adds a connected server with `agents`, listed top first, each with a short conversation.
@@ -2575,7 +2600,84 @@ pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
                 echo_prompt(entry, &params.prompt);
             }
         }
+        Request::AgentSchedulePrompt(params) => {
+            if let Some(entry) = state.agents.get_mut(&params.agent) {
+                let next = entry
+                    .scheduled_prompts()
+                    .iter()
+                    .map(|prompt| prompt.id.get())
+                    .max()
+                    .map_or(1, |last| last.saturating_add(1));
+                let prompt = ScheduledPrompt {
+                    id: ScheduledPromptId::new(next),
+                    text: params.prompt.text.clone(),
+                    image_count: u32::try_from(params.prompt.images.len()).unwrap_or(u32::MAX),
+                    at: params.at,
+                    trigger: params.trigger,
+                    created_at: at(SystemTime::now(), 0),
+                    failed: None,
+                };
+                change_scheduled(entry, |scheduled| {
+                    scheduled.push(prompt);
+                    scheduled.sort_by_key(|prompt| (prompt.at, prompt.id));
+                });
+            }
+        }
+        Request::AgentCancelScheduled(params) => {
+            if let Some(entry) = state.agents.get_mut(&params.agent) {
+                change_scheduled(entry, |scheduled| {
+                    scheduled.retain(|prompt| prompt.id != params.prompt);
+                });
+            }
+        }
+        Request::AgentSendScheduled(params) => {
+            if let Some(entry) = state.agents.get_mut(&params.agent) {
+                let sent = demo_scheduled(entry, params.prompt).map(|prompt| Prompt {
+                    text: prompt.text.clone(),
+                    images: Vec::new(),
+                });
+                change_scheduled(entry, |scheduled| {
+                    scheduled.retain(|prompt| prompt.id != params.prompt);
+                });
+                if let Some(sent) = sent {
+                    echo_prompt(entry, &sent);
+                }
+            }
+        }
         _ => {}
+    }
+}
+
+/// Changes the agent's messages to send later, and the soonest time its sidebar row shows.
+fn change_scheduled(entry: &mut AgentEntry, change: impl FnOnce(&mut Vec<ScheduledPrompt>)) {
+    if let Loadable::Loaded(details) = &mut entry.details {
+        change(&mut details.scheduled_prompts);
+        entry.summary.next_scheduled_at = details
+            .scheduled_prompts
+            .iter()
+            .find(|prompt| prompt.failed.is_none())
+            .map(|prompt| prompt.at);
+    }
+}
+
+fn demo_scheduled(entry: &AgentEntry, id: ScheduledPromptId) -> Option<&ScheduledPrompt> {
+    entry
+        .scheduled_prompts()
+        .iter()
+        .find(|prompt| prompt.id == id)
+}
+
+/// A message to send `minutes` from `now`.
+fn scheduled_prompt(now: SystemTime, id: u32, text: &str, minutes: u64) -> ScheduledPrompt {
+    let moment = now + Duration::from_secs(minutes * 60);
+    ScheduledPrompt {
+        id: ScheduledPromptId::new(id),
+        text: text.to_owned(),
+        image_count: 0,
+        at: Timestamp::from_system_time(moment).unwrap_or(Timestamp::from_unix_millis(0)),
+        trigger: SendTrigger::Time,
+        created_at: at(now, 600),
+        failed: None,
     }
 }
 
@@ -2665,6 +2767,19 @@ pub fn answer_from(
 
 /// What this computer's daemon, holding the sample, would answer.
 pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, RequestError> {
+    if let Request::AgentCancelScheduled(params) = request {
+        return state
+            .agents
+            .get(&params.agent)
+            .and_then(|entry| demo_scheduled(entry, params.prompt))
+            .map(|prompt| ResponseBody::CancelledPrompt {
+                prompt: Prompt {
+                    text: prompt.text.clone(),
+                    images: Vec::new(),
+                },
+            })
+            .ok_or_else(|| refused(ErrorCode::NotFound, "The demo has no such message."));
+    }
     let agent_details = |agent: AgentId| -> Result<AgentDetails, RequestError> {
         state
             .agents
@@ -3769,6 +3884,7 @@ fn summary(parts: SummaryParts<'_>, now: SystemTime) -> AgentSummary {
         claude_code_version: Some(ClaudeCodeVersion::new(
             claude_code_version::TESTED_VERSION.to_owned(),
         )),
+        next_scheduled_at: None,
     }
 }
 

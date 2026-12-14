@@ -147,6 +147,11 @@ pub struct AgentSummary {
     /// `claude` writes one, and from a daemon that predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_code_version: Option<ClaudeCodeVersion>,
+    /// When the soonest of the agent's scheduled prompts goes, for the sidebar, which has no
+    /// details of the agents it does not show. `None` without one, and from a daemon that predates
+    /// them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_scheduled_at: Option<Timestamp>,
 }
 
 /// A Claude Code version as `claude` reports it, such as "2.1.319".

@@ -36,8 +36,8 @@ use super::ui_state::{
 use super::utf16_offset::Utf16Offset;
 use super::{
     accounts, blocks_view, claude_defaults, docks, export, file_edits, file_reread, file_tree,
-    folder_field, grouping, machine_sources, open_file, projects, quotes, sending, stop_session,
-    terminals, title_emoji,
+    folder_field, grouping, machine_sources, open_file, projects, quotes, send_later, sending,
+    stop_session, terminals, title_emoji,
 };
 use crate::format::{self, MODE_CHOICES, MODEL_CHOICES};
 use crate::machine::MachineId;
@@ -458,6 +458,8 @@ pub enum MenuAction {
     Rename,
     /// Opens the emoji picker, whose emoji starts the title.
     SetEmoji,
+    /// Opens the "Send later" menu above the composer.
+    SendLater,
     /// Opens the "Open file" dialog.
     OpenFile,
     CloseAgent,
@@ -486,6 +488,7 @@ impl MenuAction {
             Self::ExportConversation => "Export conversation",
             Self::Rename => "Rename",
             Self::SetEmoji => "Set emoji",
+            Self::SendLater => send_later::SEND_LATER,
             Self::OpenFile => "Open file",
             Self::CloseAgent => "Close agent",
             Self::PerformanceInfo => "Performance info",
@@ -503,6 +506,7 @@ impl MenuAction {
             | Self::ExportConversation
             | Self::Rename
             | Self::SetEmoji
+            | Self::SendLater
             | Self::OpenFile
             | Self::CloseAgent
             | Self::PerformanceInfo => MenuSection::Context,
@@ -523,6 +527,7 @@ impl MenuAction {
             | Self::ExportConversation
             | Self::Rename
             | Self::SetEmoji
+            | Self::SendLater
             | Self::OpenFile
             | Self::CloseAgent
             | Self::PerformanceInfo
@@ -563,6 +568,7 @@ impl MenuAction {
             | Self::ExportConversation
             | Self::Rename
             | Self::SetEmoji
+            | Self::SendLater
             | Self::OpenFile
             | Self::CloseAgent
             | Self::PerformanceInfo => Vec::new(),
@@ -762,6 +768,10 @@ pub fn palette_pick(
         }
         MenuAction::SetEmoji => {
             state.ui.popover = Some(Popover::TitleEmoji);
+            return Picked::default();
+        }
+        MenuAction::SendLater => {
+            send_later::open(state, agent, SystemTime::now());
             return Picked::default();
         }
         MenuAction::OpenFile => {
@@ -1055,6 +1065,7 @@ pub fn setting_choices(summary: &AgentSummary, action: MenuAction) -> Vec<Settin
         | MenuAction::ExportConversation
         | MenuAction::Rename
         | MenuAction::SetEmoji
+        | MenuAction::SendLater
         | MenuAction::OpenFile
         | MenuAction::CloseAgent
         | MenuAction::PerformanceInfo => Vec::new(),
@@ -1087,6 +1098,7 @@ pub fn choose_setting(
         | MenuAction::ExportConversation
         | MenuAction::Rename
         | MenuAction::SetEmoji
+        | MenuAction::SendLater
         | MenuAction::OpenFile
         | MenuAction::CloseAgent
         | MenuAction::PerformanceInfo => None,
@@ -1151,6 +1163,7 @@ fn unknown_value_choice(action: MenuAction) -> Option<usize> {
         | MenuAction::ExportConversation
         | MenuAction::Rename
         | MenuAction::SetEmoji
+        | MenuAction::SendLater
         | MenuAction::OpenFile
         | MenuAction::CloseAgent
         | MenuAction::PerformanceInfo => None,
@@ -1564,19 +1577,33 @@ pub fn pick_by_number(
     }
 }
 
-pub fn cancel_queued(agent: AgentId, prompt: PromptId) -> Vec<Outgoing> {
-    vec![Outgoing::action(
-        agent,
-        Request::AgentCancelQueued(QueuedPromptParams { agent, prompt }),
-    )]
+pub fn cancel_queued(state: &mut AppState, agent: AgentId, prompt: PromptId) -> Vec<Outgoing> {
+    let request = Request::AgentCancelQueued(QueuedPromptParams { agent, prompt });
+    queued_request(state, agent, prompt, request)
 }
 
 /// Sends a queued prompt now, for the agent to read at its next step.
-pub fn send_queued(agent: AgentId, prompt: PromptId) -> Vec<Outgoing> {
-    vec![Outgoing::action(
-        agent,
-        Request::AgentSendQueued(QueuedPromptParams { agent, prompt }),
-    )]
+pub fn send_queued(state: &mut AppState, agent: AgentId, prompt: PromptId) -> Vec<Outgoing> {
+    let request = Request::AgentSendQueued(QueuedPromptParams { agent, prompt });
+    queued_request(state, agent, prompt, request)
+}
+
+/// `request` about the queued `prompt`, unless one is on its way.
+fn queued_request(
+    state: &mut AppState,
+    agent: AgentId,
+    prompt: PromptId,
+    request: Request,
+) -> Vec<Outgoing> {
+    let pending = send_later::Pending::Queued { agent, prompt };
+    if !state.ui.pending.insert(pending) {
+        return Vec::new();
+    }
+    vec![Outgoing {
+        request,
+        purpose: Purpose::Pending { pending },
+        to: MachineId::of(agent),
+    }]
 }
 
 /// Opens the file view on `path`, at `line` when a link names one, in its tab, in the mode
@@ -4718,6 +4745,7 @@ mod tests {
                 "Export conversation",
                 "Rename",
                 "Set emoji",
+                "Send later",
                 "Open file",
                 "Close agent",
                 "Performance info",
@@ -4755,6 +4783,22 @@ mod tests {
                 "/reload-skills",
                 "/reload-plugins"
             ]
+        );
+    }
+
+    #[test]
+    fn send_later_in_the_menu_opens_its_menu_above_the_composer() {
+        let mut state = state(AgentStatus::Exited);
+        let mut drafts = Drafts::default();
+        open_menu(&mut state, &mut drafts, "send later");
+
+        let picked = palette_pick(&mut state, &mut drafts, agent(), None);
+
+        assert_eq!(picked, Picked::default());
+        assert_eq!(
+            state.ui.popover,
+            Some(Popover::SendLater { agent: agent() }),
+            "the daemon resumes an exited agent to send it"
         );
     }
 
@@ -4815,7 +4859,7 @@ mod tests {
         };
 
         let up_at_the_top = press(Direction::Up, 1);
-        let on_the_first_command = press(Direction::Down, 12);
+        let on_the_first_command = press(Direction::Down, 13);
         let at_the_bottom = press(Direction::Down, 5);
         let back_on_the_settings = press(Direction::Up, 5);
 
@@ -4826,7 +4870,7 @@ mod tests {
                 at_the_bottom,
                 back_on_the_settings
             ),
-            (0, 12, 15, 10)
+            (0, 13, 16, 11)
         );
     }
 

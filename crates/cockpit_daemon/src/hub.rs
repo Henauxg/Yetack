@@ -14,6 +14,7 @@ mod input;
 mod order;
 mod requests;
 mod restore;
+mod scheduled;
 mod shells;
 mod start;
 mod state;

@@ -34,6 +34,7 @@ mod tests {
     fn running(version: Option<&str>) -> AgentSummary {
         AgentSummary {
             claude_code_version: version.map(|text| ClaudeCodeVersion::new(text.to_owned())),
+            next_scheduled_at: None,
             ..summary(1, AgentStatus::Idle)
         }
     }

@@ -8,19 +8,20 @@ use std::mem;
 use std::path::PathBuf;
 
 use cockpit_protocol::{
-    AccountId, AgentId, Base64, Conversation, ExportEndParams, ExportOutcome, ExportReadParams,
-    ExportStartParams, ImportStartParams, ImportWriteParams, MemoryCopy, Request, ResponseBody,
-    TransferAction, TransferId, TransferParams,
+    AccountId, AgentId, AgentParams, Base64, Conversation, ExportEndParams, ExportOutcome,
+    ExportReadParams, ExportStartParams, ImportStartParams, ImportWriteParams, MemoryCopy, Prompt,
+    Request, ResponseBody, ScheduleParams, ScheduledPrompt, ScheduledPromptId,
+    ScheduledPromptParams, SendTrigger, Timestamp, TransferAction, TransferId, TransferParams,
 };
 
 use super::app_state::AppState;
-use super::drafts::Drafts;
+use super::drafts::{Draft, Drafts};
 use super::move_progress::{self, Destination, StepKind};
 use super::projects::ProjectKey;
 use super::relocate::FormId;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::RelocateAction;
-use super::{actions, notification_levels, projects, quotes, relocate};
+use super::{actions, notification_levels, projects, quotes, relocate, sending};
 use crate::format;
 use crate::machine::MachineId;
 use crate::prefs::NotificationLevel;
@@ -57,6 +58,10 @@ pub struct TransferRun {
     pub(super) stops: bool,
     /// The last step under way, which a failure or a cancel stopped.
     at: StepKind,
+    /// The messages to send later that the other machine did not take, which went to its composer.
+    to_composer: usize,
+    /// The messages to send later that could not go here, which went to its composer unscheduled.
+    not_sent: usize,
 }
 
 /// What the app keeps of the agent, for the one that takes its place on the other machine.
@@ -94,6 +99,37 @@ impl Failed {
     }
 }
 
+/// A message to send later that goes along with a moved conversation, as it was scheduled here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Carry {
+    id: ScheduledPromptId,
+    at: Timestamp,
+    trigger: SendTrigger,
+    /// It could not go here. Its time is past, so a schedule there would send it at once.
+    failed: bool,
+}
+
+impl Carry {
+    fn of(prompt: &ScheduledPrompt) -> Self {
+        Self {
+            id: prompt.id,
+            at: prompt.at,
+            trigger: prompt.trigger,
+            failed: prompt.failed.is_some(),
+        }
+    }
+}
+
+/// The step after a message to send later went along, or did not: the next one, or the end of
+/// the export.
+fn next_carry(agent: AgentId, left: Vec<Carry>) -> Step {
+    if left.is_empty() {
+        Step::Arrived { agent }
+    } else {
+        Step::TakeScheduled { agent, left }
+    }
+}
+
 /// What the transfer does next.
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
@@ -109,6 +145,23 @@ enum Step {
         data: Base64,
     },
     Finish,
+    /// The conversation of a move runs on the other machine, as `agent`: the app lists the
+    /// messages to send later here, which go there before the agent here closes.
+    ListScheduled {
+        agent: AgentId,
+    },
+    /// Takes the first of `left` out of the schedule here.
+    TakeScheduled {
+        agent: AgentId,
+        left: Vec<Carry>,
+    },
+    /// Schedules a message taken here for the agent there.
+    PlaceScheduled {
+        agent: AgentId,
+        prompt: Prompt,
+        carry: Carry,
+        left: Vec<Carry>,
+    },
     /// The conversation runs on the other machine: the export ends.
     Arrived {
         agent: AgentId,
@@ -149,6 +202,8 @@ impl TransferRun {
             carried: Carried::default(),
             stops: true,
             at: StepKind::Stop,
+            to_composer: 0,
+            not_sent: 0,
         }
     }
 
@@ -192,17 +247,24 @@ impl TransferRun {
     /// The machine the step's request goes to.
     fn asks(&self) -> MachineId {
         match self.step {
-            Step::Export | Step::Read { .. } | Step::Arrived { .. } | Step::EndExport => {
-                MachineId::of(self.agent)
-            }
-            Step::Import | Step::Write { .. } | Step::Finish | Step::DropImport => self.to,
+            Step::Export
+            | Step::Read { .. }
+            | Step::ListScheduled { .. }
+            | Step::TakeScheduled { .. }
+            | Step::Arrived { .. }
+            | Step::EndExport => MachineId::of(self.agent),
+            Step::Import
+            | Step::Write { .. }
+            | Step::Finish
+            | Step::PlaceScheduled { .. }
+            | Step::DropImport => self.to,
         }
     }
 
     /// The app no longer knows a machine, whose side ends by itself. A request on its way to the
     /// other one comes back first: it may have started a side to end.
     fn lose(&mut self, known: Known) {
-        if matches!(self.step, Step::Arrived { .. }) {
+        if self.has_arrived() {
             return;
         }
         if !self.cancelled && self.failure.is_none() {
@@ -222,6 +284,17 @@ impl TransferRun {
         if !self.asked || !answers {
             self.wind_down();
         }
+    }
+
+    /// The conversation runs on the other machine: what is left goes on, or ends the export.
+    fn has_arrived(&self) -> bool {
+        matches!(
+            self.step,
+            Step::ListScheduled { .. }
+                | Step::TakeScheduled { .. }
+                | Step::PlaceScheduled { .. }
+                | Step::Arrived { .. }
+        )
     }
 
     fn transfer_action(&self) -> TransferAction {
@@ -298,6 +371,24 @@ impl TransferRun {
             Step::DropImport => Request::SessionsImportCancel(TransferParams {
                 transfer: self.import?,
             }),
+            Step::ListScheduled { .. } => Request::AgentDetails(AgentParams { agent: self.agent }),
+            Step::TakeScheduled { left, .. } => {
+                Request::AgentCancelScheduled(ScheduledPromptParams {
+                    agent: self.agent,
+                    prompt: left.first()?.id,
+                })
+            }
+            Step::PlaceScheduled {
+                agent,
+                prompt,
+                carry,
+                ..
+            } => Request::AgentSchedulePrompt(ScheduleParams {
+                agent: *agent,
+                prompt: prompt.clone(),
+                at: carry.at,
+                trigger: carry.trigger,
+            }),
             Step::Arrived { .. } => self.end(ExportOutcome::Arrived)?,
             Step::EndExport => self.end(ExportOutcome::Cancelled)?,
         };
@@ -327,7 +418,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
         here: knows(MachineId::of(run.agent)),
         there: knows(run.to),
     };
-    if !known.here && matches!(run.step, Step::Arrived { .. }) {
+    if !known.here && run.has_arrived() {
         arrived(state, Ok(()));
         return Vec::new();
     }
@@ -445,8 +536,60 @@ pub fn answered(
             transfer.step = transfer.next_part(file, offset.saturating_add(length));
         }
         (Step::Finish, Ok(ResponseBody::AgentStarted { agent })) => {
-            transfer.step = Step::Arrived { agent };
+            transfer.step = match transfer.action {
+                RelocateAction::Move => Step::ListScheduled { agent },
+                RelocateAction::Fork => Step::Arrived { agent },
+            };
             return hand_over(state, drafts, agent);
+        }
+        (Step::ListScheduled { agent }, result) => {
+            let left: Vec<Carry> = match result {
+                Ok(ResponseBody::Details { details, .. }) => {
+                    details.scheduled_prompts.iter().map(Carry::of).collect()
+                }
+                Ok(_) | Err(_) => Vec::new(),
+            };
+            transfer.step = next_carry(agent, left);
+            return;
+        }
+        (Step::TakeScheduled { agent, left }, result) => {
+            let mut left = left.into_iter();
+            let carry = left.next();
+            let left: Vec<Carry> = left.collect();
+            transfer.step = match (carry, result) {
+                (Some(carry), Ok(ResponseBody::CancelledPrompt { prompt })) if carry.failed => {
+                    transfer.not_sent += 1;
+                    to_composer(drafts, agent, prompt);
+                    next_carry(agent, left)
+                }
+                (Some(carry), Ok(ResponseBody::CancelledPrompt { prompt })) => {
+                    Step::PlaceScheduled {
+                        agent,
+                        prompt,
+                        carry,
+                        left,
+                    }
+                }
+                // It went or was cancelled meanwhile.
+                _ => next_carry(agent, left),
+            };
+            return;
+        }
+        (
+            Step::PlaceScheduled {
+                agent,
+                prompt,
+                left,
+                ..
+            },
+            result,
+        ) => {
+            if !matches!(result, Ok(ResponseBody::Done)) {
+                transfer.to_composer += 1;
+                to_composer(drafts, agent, prompt);
+            }
+            transfer.step = next_carry(agent, left);
+            return;
         }
         (Step::Arrived { .. }, result) => {
             return arrived(state, result.map(drop).map_err(|failed| failed.message));
@@ -479,6 +622,16 @@ pub fn answered(
     }
 }
 
+/// A message to send later goes to the composer of `agent`, after any text, without its time.
+fn to_composer(drafts: &mut Drafts, agent: AgentId, prompt: Prompt) {
+    let draft = Draft {
+        text: prompt.text,
+        images: prompt.images,
+        quotes: Vec::new(),
+    };
+    sending::restore_draft(drafts, agent, draft);
+}
+
 /// The step a request of the transfer belongs to. `None` for those that end it.
 fn live_kind(step: &Step, action: RelocateAction) -> Option<StepKind> {
     match step {
@@ -486,7 +639,10 @@ fn live_kind(step: &Step, action: RelocateAction) -> Option<StepKind> {
         Step::Export | Step::Import | Step::Read { .. } | Step::Write { .. } => {
             Some(StepKind::Send)
         }
-        Step::Finish => Some(StepKind::Start),
+        Step::Finish
+        | Step::ListScheduled { .. }
+        | Step::TakeScheduled { .. }
+        | Step::PlaceScheduled { .. } => Some(StepKind::Start),
         Step::Arrived { .. } => Some(StepKind::SetAside),
         Step::DropImport | Step::EndExport => None,
     }
@@ -545,6 +701,27 @@ fn arrived(state: &mut AppState, ended: Result<(), String>) {
         state.ui.inform(done);
     }
     relocate::close(state, run.form);
+    if run.to_composer > 0 {
+        let left = match run.to_composer {
+            1 => "1 message to send later: it waits in the agent's message there, without its time"
+                .to_owned(),
+            count => format!(
+                "{count} messages to send later: they wait in the agent's message there, without their times"
+            ),
+        };
+        state
+            .ui
+            .report(format!("The other machine's daemon did not take {left}."));
+    }
+    if run.not_sent > 0 {
+        state.ui.report(match run.not_sent {
+            1 => "1 message to send later could not go: it waits in the agent's message there, without its time."
+                .to_owned(),
+            count => format!(
+                "{count} messages to send later could not go: they wait in the agent's message there, without their times."
+            ),
+        });
+    }
     if let Err(message) = ended {
         state.ui.report(match run.action {
             RelocateAction::Move => format!(
@@ -559,8 +736,8 @@ fn arrived(state: &mut AppState, ended: Result<(), String>) {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        AgentStatus, ClaudeSessionId, Event, EventRecord, Mark, Method, Seq, TransferFile,
-        TransferPart,
+        AgentDetails, AgentStatus, ClaudeSessionId, Event, EventRecord, Image, ImageMediaType,
+        Mark, Method, Seq, TransferFile, TransferPart,
     };
 
     use super::*;
@@ -713,6 +890,7 @@ mod tests {
                 Method::SessionsExportRead,
                 Method::SessionsImportWrite,
                 Method::SessionsImportFinish,
+                Method::AgentDetails,
                 Method::SessionsExportEnd,
             ]
         );
@@ -724,6 +902,186 @@ mod tests {
             NotificationLevel::Off
         );
         assert!(errors(&state).is_empty());
+    }
+
+    fn scheduled(id: u32, text: &str) -> (ScheduledPrompt, Prompt) {
+        let prompt = Prompt {
+            text: text.to_owned(),
+            images: vec![Image {
+                media_type: ImageMediaType::Png,
+                data: Base64::encode(b"png"),
+            }],
+        };
+        let listed = ScheduledPrompt {
+            id: ScheduledPromptId::new(id),
+            text: text.to_owned(),
+            image_count: 1,
+            at: Timestamp::from_unix_millis(1_800_000_000_000 + u64::from(id)),
+            trigger: SendTrigger::LimitReset,
+            created_at: Timestamp::from_unix_millis(1_700_000_000_000),
+            failed: None,
+        };
+        (listed, prompt)
+    }
+
+    /// Plays a move whose agent here has `listed` to send later, which cancel with `prompts`. The
+    /// daemon there answers its schedules with `placed`.
+    fn play_carrying(
+        listed: Vec<ScheduledPrompt>,
+        prompts: Vec<Prompt>,
+        placed: impl Fn() -> Result<ResponseBody, Failed>,
+    ) -> (AppState, Drafts, Vec<Request>) {
+        let mut state = state(RelocateAction::Move);
+        let mut drafts = Drafts::default();
+        let mut requests = Vec::new();
+        let mut cancelled = prompts.into_iter();
+        while state.transfer.is_some() {
+            let (request, _, run) = next(&mut state);
+            let result = match &request {
+                Request::AgentDetails(_) => Ok(ResponseBody::Details {
+                    details: AgentDetails {
+                        scheduled_prompts: listed.clone(),
+                        ..AgentDetails::default()
+                    },
+                    last_seq: None,
+                }),
+                Request::AgentCancelScheduled(_) => Ok(ResponseBody::CancelledPrompt {
+                    prompt: cancelled.next().unwrap(),
+                }),
+                Request::AgentSchedulePrompt(_) => placed(),
+                other => Ok(answer(other)),
+            };
+            requests.push(request);
+            answered(&mut state, &mut drafts, run, result);
+        }
+        (state, drafts, requests)
+    }
+
+    #[test]
+    fn a_move_takes_its_messages_to_send_later_to_the_agent_there_before_it_closes_here() {
+        let (first, first_prompt) = scheduled(2, "continue");
+        let (second, second_prompt) = scheduled(5, "Then open the pull request");
+
+        let (state, drafts, requests) = play_carrying(
+            vec![first.clone(), second.clone()],
+            vec![first_prompt.clone(), second_prompt.clone()],
+            || Ok(ResponseBody::Done),
+        );
+
+        let carried: Vec<&Request> = requests
+            .iter()
+            .skip_while(|request| request.method() != Method::AgentDetails)
+            .collect();
+        assert_eq!(
+            carried,
+            [
+                &Request::AgentDetails(AgentParams { agent: agent() }),
+                &Request::AgentCancelScheduled(ScheduledPromptParams {
+                    agent: agent(),
+                    prompt: first.id,
+                }),
+                &Request::AgentSchedulePrompt(ScheduleParams {
+                    agent: there(),
+                    prompt: first_prompt,
+                    at: first.at,
+                    trigger: first.trigger,
+                }),
+                &Request::AgentCancelScheduled(ScheduledPromptParams {
+                    agent: agent(),
+                    prompt: second.id,
+                }),
+                &Request::AgentSchedulePrompt(ScheduleParams {
+                    agent: there(),
+                    prompt: second_prompt,
+                    at: second.at,
+                    trigger: second.trigger,
+                }),
+                &Request::SessionsExportEnd(ExportEndParams {
+                    transfer: TransferId::new(3),
+                    outcome: ExportOutcome::Arrived,
+                }),
+            ]
+        );
+        assert!(drafts.draft(there()).is_none());
+        assert!(errors(&state).is_empty());
+    }
+
+    /// An older daemon there knows no scheduled messages: each one comes to the composer there,
+    /// with its images, and a note says so.
+    #[test]
+    fn messages_an_older_daemon_there_cannot_take_come_to_its_composer() {
+        let (first, first_prompt) = scheduled(2, "continue");
+        let unknown = Method::unknown_message(Method::AgentSchedulePrompt.as_str());
+
+        let (state, drafts, requests) =
+            play_carrying(vec![first], vec![first_prompt.clone()], || {
+                Err(refused(&unknown))
+            });
+
+        let draft = drafts.draft(there()).unwrap();
+        assert_eq!(draft.text, "continue");
+        assert_eq!(draft.images, first_prompt.images);
+        assert_eq!(
+            requests.last().map(Request::method),
+            Some(Method::SessionsExportEnd)
+        );
+        assert_eq!(
+            errors(&state),
+            [
+                "The other machine's daemon did not take 1 message to send later: it waits in the agent's message there, without its time."
+            ]
+        );
+    }
+
+    /// Its time is past, so the daemon there would send it at once.
+    #[test]
+    fn a_message_that_could_not_go_comes_to_the_composer_there_unscheduled() {
+        let (failed, failed_prompt) = scheduled(2, "continue");
+        let failed = ScheduledPrompt {
+            failed: Some("cannot start claude".to_owned()),
+            ..failed
+        };
+        let (waiting, waiting_prompt) = scheduled(5, "Then open the pull request");
+
+        let (state, drafts, requests) = play_carrying(
+            vec![failed, waiting.clone()],
+            vec![failed_prompt.clone(), waiting_prompt.clone()],
+            || Ok(ResponseBody::Done),
+        );
+
+        let scheduled: Vec<&Request> = requests
+            .iter()
+            .filter(|request| request.method() == Method::AgentSchedulePrompt)
+            .collect();
+        assert_eq!(
+            scheduled,
+            [&Request::AgentSchedulePrompt(ScheduleParams {
+                agent: there(),
+                prompt: waiting_prompt,
+                at: waiting.at,
+                trigger: waiting.trigger,
+            })]
+        );
+        let draft = drafts.draft(there()).unwrap();
+        assert_eq!(draft.text, "continue");
+        assert_eq!(draft.images, failed_prompt.images);
+        assert_eq!(
+            errors(&state),
+            [
+                "1 message to send later could not go: it waits in the agent's message there, without its time."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fork_leaves_the_messages_to_send_later_here() {
+        let mut state = state(RelocateAction::Fork);
+        let mut drafts = Drafts::default();
+
+        let methods = play(&mut state, &mut drafts, None);
+
+        assert!(!methods.contains(&Method::AgentDetails));
+        assert!(!methods.contains(&Method::AgentCancelScheduled));
     }
 
     #[test]

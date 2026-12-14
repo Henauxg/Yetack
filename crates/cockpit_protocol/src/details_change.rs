@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::details::{
-    AgentDetails, BackgroundTask, ChangedFile, ContextUsage, McpServer, Subagent, TaskListItem,
-    WaitingPrompt,
+    AgentDetails, BackgroundTask, ChangedFile, ContextUsage, McpServer, ScheduledPrompt, Subagent,
+    TaskListItem, WaitingPrompt,
 };
 use crate::ids::ItemId;
 
@@ -33,6 +33,9 @@ pub enum DetailsChange {
     WaitingPrompts {
         waiting_prompts: Vec<WaitingPrompt>,
     },
+    ScheduledPrompts {
+        scheduled_prompts: Vec<ScheduledPrompt>,
+    },
     /// Takes out the subagents that `removed` names, then puts each of `changed` in place of the
     /// entry with its item, or at the end of the list when none has it.
     Subagents {
@@ -54,6 +57,7 @@ impl AgentDetails {
             mcp_servers,
             subagents,
             waiting_prompts,
+            scheduled_prompts,
         } = self;
         let mut changes = Vec::new();
         if *tasks != older.tasks {
@@ -86,6 +90,11 @@ impl AgentDetails {
                 waiting_prompts: waiting_prompts.clone(),
             });
         }
+        if *scheduled_prompts != older.scheduled_prompts {
+            changes.push(DetailsChange::ScheduledPrompts {
+                scheduled_prompts: scheduled_prompts.clone(),
+            });
+        }
         changes.extend(subagent_changes(&older.subagents, subagents));
         changes
     }
@@ -102,6 +111,9 @@ impl AgentDetails {
             DetailsChange::McpServers { mcp_servers } => self.mcp_servers = mcp_servers,
             DetailsChange::WaitingPrompts { waiting_prompts } => {
                 self.waiting_prompts = waiting_prompts;
+            }
+            DetailsChange::ScheduledPrompts { scheduled_prompts } => {
+                self.scheduled_prompts = scheduled_prompts;
             }
             DetailsChange::Subagents { changed, removed } => {
                 let removed: HashSet<ItemId> = removed.into_iter().collect();

@@ -113,7 +113,7 @@ impl Waiting {
 
 impl Transcript {
     /// In transcript order.
-    pub fn items(&self) -> impl Iterator<Item = &TranscriptItem> {
+    pub fn items(&self) -> impl DoubleEndedIterator<Item = &TranscriptItem> {
         self.items.values()
     }
 

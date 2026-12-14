@@ -125,6 +125,8 @@ enum RowTime {
     Waiting(Timestamp),
     /// How long ago the agent last did something.
     LastActive(Timestamp),
+    /// When the agent's next scheduled message goes.
+    Scheduled(Timestamp),
 }
 
 /// `None` from a daemon that does not send the times.
@@ -132,9 +134,10 @@ fn row_time(summary: &AgentSummary) -> Option<RowTime> {
     match summary.status {
         AgentStatus::Working => summary.turn_started_at.map(RowTime::Turn),
         AgentStatus::NeedsYou => summary.last_activity_at.map(RowTime::Waiting),
-        AgentStatus::Idle | AgentStatus::Exited => {
-            summary.last_activity_at.map(RowTime::LastActive)
-        }
+        AgentStatus::Idle | AgentStatus::Exited => summary
+            .next_scheduled_at
+            .map(RowTime::Scheduled)
+            .or_else(|| summary.last_activity_at.map(RowTime::LastActive)),
     }
 }
 
@@ -179,6 +182,12 @@ fn row_time_text(time: RowTime, now: SystemTime) -> RowTimeText {
         RowTime::Turn(moment) => (moment, |text| format!("Turn running: {text}")),
         RowTime::Waiting(moment) => (moment, |text| format!("Waiting for you: {text}")),
         RowTime::LastActive(moment) => (moment, |text| format!("Last active {text} ago")),
+        RowTime::Scheduled(moment) => {
+            let text = format::scheduled_time(moment, now).unwrap_or_default();
+            let until = format::time_until(moment, now);
+            let tooltip = format!("Sends a message at {text}, {until}");
+            return RowTimeText { text, tooltip };
+        }
     };
     let text = format::elapsed(format::since(moment, now));
     let tooltip = describe(&text);
@@ -1264,10 +1273,18 @@ fn RowActivity(activity: String, warns: bool, back: bool) -> Element {
 fn RowTimeView(time: RowTime, back: bool) -> Element {
     let Clock(now) = use_context::<Clock>();
     let RowTimeText { text, tooltip } = row_time_text(time, now());
+    let scheduled = matches!(time, RowTime::Scheduled(_));
+    let class = match (scheduled, back) {
+        (true, true) => "row-time scheduled back",
+        (true, false) => "row-time scheduled",
+        (false, true) => "row-time back",
+        (false, false) => "row-time",
+    };
     rsx! {
-        span {
-            class: if back { "row-time back" } else { "row-time" },
-            title: "{tooltip}",
+        span { class, title: "{tooltip}",
+            if scheduled {
+                Icon { kind: IconKind::Clock, size: 11 }
+            }
             "{text}"
         }
     }
@@ -1373,6 +1390,45 @@ mod tests {
         assert_eq!(
             row_time(&timed(AgentStatus::Exited)),
             Some(RowTime::LastActive(at(1_000)))
+        );
+    }
+
+    #[test]
+    fn an_agent_with_a_message_to_send_later_shows_its_time_unless_it_works_or_waits() {
+        let scheduled = |status| AgentSummary {
+            next_scheduled_at: Some(at(5_000)),
+            ..timed(status)
+        };
+
+        assert_eq!(
+            row_time(&scheduled(AgentStatus::Idle)),
+            Some(RowTime::Scheduled(at(5_000)))
+        );
+        assert_eq!(
+            row_time(&scheduled(AgentStatus::Exited)),
+            Some(RowTime::Scheduled(at(5_000)))
+        );
+        assert_eq!(
+            row_time(&scheduled(AgentStatus::Working)),
+            Some(RowTime::Turn(at(700)))
+        );
+        assert_eq!(
+            row_time(&scheduled(AgentStatus::NeedsYou)),
+            Some(RowTime::Waiting(at(1_000)))
+        );
+    }
+
+    #[test]
+    fn a_scheduled_time_reads_as_the_clock_and_its_tooltip_says_how_long() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let time = format::scheduled_time(at(4_720), now).unwrap();
+
+        assert_eq!(
+            row_time_text(RowTime::Scheduled(at(4_720)), now),
+            RowTimeText {
+                text: time.clone(),
+                tooltip: format!("Sends a message at {time}, in 1 h 2 min"),
+            }
         );
     }
 

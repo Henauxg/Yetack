@@ -50,6 +50,15 @@ impl Hub {
                 agents::respond(reply, self.cancel_queued(params))
             }
             Request::AgentSendQueued(params) => agents::respond(reply, self.send_queued(params)),
+            Request::AgentSchedulePrompt(params) => {
+                agents::respond(reply, self.schedule_prompt(params));
+            }
+            Request::AgentCancelScheduled(params) => {
+                agents::respond(reply, self.cancel_scheduled(params));
+            }
+            Request::AgentSendScheduled(params) => {
+                agents::respond(reply, self.send_scheduled(params));
+            }
             Request::AgentAnswer(params) => agents::respond(reply, self.answer(params)),
             Request::AgentInterrupt(params) => self.control(
                 params.agent,

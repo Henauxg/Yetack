@@ -58,8 +58,8 @@ pub use claude_command::{ClaudeCommandError, ClaudeCommandLine, MAX_CLAUDE_COMMA
 pub use details::{
     AgentDetails, BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ChangedFile,
     CommandKind, ContextCategory, ContextUsage, McpScope, McpServer, McpServerStatus, McpTool,
-    McpTransport, SlashCommand, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
-    TaskListItem, TaskStatus, WaitingPrompt, WaitingState,
+    McpTransport, ScheduledPrompt, SendTrigger, SlashCommand, Subagent, SubagentRun,
+    SubagentStatus, SubagentToolCall, TaskListItem, TaskStatus, WaitingPrompt, WaitingState,
 };
 pub use details_change::DetailsChange;
 pub use event::{Event, EventRecord};
@@ -72,7 +72,7 @@ pub use git::{
 };
 pub use ids::{
     AccountId, AgentId, BackgroundTaskId, ClaudeSessionId, ItemId, PendingId, ProcessId, PromptId,
-    RequestId, Seq,
+    RequestId, ScheduledPromptId, Seq,
 };
 pub use machine_load::{
     AgentHistory, AgentLoad, ClaudeLoad, CommandLoad, Cores, LoadAverage, LoadHistory, MachineLoad,
@@ -86,9 +86,10 @@ pub use request::{
     AccountAddParams, AccountChangeParams, AccountParams, AgentParams, Answer, AnswerParams,
     COMMAND_PREFIX, ClaudeCommandParams, ClaudeDefaultsParams, DEFAULT_TITLE_MAX_CHARS,
     FindFilesParams, FoldersListParams, HistoryParams, IgnoredSearch, ListDirParams,
-    MAX_TITLE_CHARS, MarkParams, McpCallbackParams, McpRemoveParams, McpServerParams,
-    McpToggleAction, McpToggleParams, MemoryCopy, Method, MoveParams, PlaceParams, Prompt,
-    PromptDelivery, PromptParams, QueuedPromptParams, ReadFileParams, RenameParams, Request,
+    MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PROMPTS, MAX_TITLE_CHARS, MarkParams, McpCallbackParams,
+    McpRemoveParams, McpServerParams, McpToggleAction, McpToggleParams, MemoryCopy, Method,
+    MoveParams, PlaceParams, Prompt, PromptDelivery, PromptParams, QueuedPromptParams,
+    ReadFileParams, RenameParams, Request, ScheduleParams, ScheduledPromptParams,
     SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams, StartParams,
     StopProcessParams, StopTaskParams, default_title,
 };

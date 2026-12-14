@@ -34,6 +34,8 @@ const RAW_FOLDER: &str = "raw";
 const DETAILS_FOLDER: &str = "details";
 const SET_ASIDE_FOLDER: &str = "set-aside";
 const INCOMING_FOLDER: &str = "incoming";
+const SCHEDULED_FOLDER: &str = "scheduled";
+const SCHEDULED_EXTENSION: &str = "json";
 const RAW_LOG_EXTENSION: &str = "jsonl";
 
 /// Only the owner may enter the folders.
@@ -107,6 +109,7 @@ impl StateDir {
             state.events(),
             state.raw(),
             state.details(),
+            state.scheduled(),
         ] {
             create_private_folder(&folder)?;
         }
@@ -199,6 +202,17 @@ impl StateDir {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         }
+    }
+
+    /// `scheduled/`: each agent's scheduled prompts, with their images.
+    pub(crate) fn scheduled(&self) -> PathBuf {
+        self.root.join(SCHEDULED_FOLDER)
+    }
+
+    /// `scheduled/<agent-id>.json`.
+    pub(crate) fn scheduled_file(&self, agent: AgentId) -> PathBuf {
+        self.scheduled()
+            .join(format!("{}.{SCHEDULED_EXTENSION}", agent.get()))
     }
 
     /// `raw/<agent-id>.jsonl`.

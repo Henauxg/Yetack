@@ -64,6 +64,9 @@ const SHORT_MONTH: &str = "%b";
 /// jiff's `strftime` format for a weekday's name, as in "Monday".
 const WEEKDAY: &str = "%A";
 
+/// jiff's `strftime` format for a weekday's short name, as in "Tue".
+const SHORT_WEEKDAY: &str = "%a";
+
 /// jiff's `strftime` format for a time to the minute, as in "09:05".
 const TIME_TO_MINUTE: &str = "%H:%M";
 
@@ -530,6 +533,11 @@ pub fn time_to_minute(moment: Timestamp) -> Option<String> {
     Some(local(moment)?.strftime(TIME_TO_MINUTE).to_string())
 }
 
+/// A day's weekday by name: "Wednesday".
+pub fn weekday(day: Date) -> String {
+    day.strftime(WEEKDAY).to_string()
+}
+
 /// The day `now` falls on, in this computer's time zone.
 pub fn local_day(now: SystemTime) -> Date {
     local_now(now).date()
@@ -629,6 +637,40 @@ fn clock_time(moment: DateTime, now: DateTime) -> String {
             moment.day(),
             moment.strftime(SHORT_MONTH)
         ),
+    }
+}
+
+/// When a scheduled message goes, in a narrow place: "17:00" today, "Tue 08:00" within a week,
+/// "15 Dec 08:00" later.
+pub fn scheduled_time(moment: Timestamp, now: SystemTime) -> Option<String> {
+    Some(scheduled_time_on(local(moment)?, local_now(now)))
+}
+
+fn scheduled_time_on(moment: DateTime, now: DateTime) -> String {
+    let time = moment.strftime(TIME_TO_MINUTE);
+    match (moment.date() - now.date()).get_days() {
+        0 => time.to_string(),
+        1..=6 => format!("{} {time}", moment.strftime(SHORT_WEEKDAY)),
+        _ => format!("{} {} {time}", moment.day(), moment.strftime(SHORT_MONTH)),
+    }
+}
+
+/// How long until `moment`: "in 12 min", "in 3 h 8 min", "in 2 days". A moment that passed reads
+/// [`NOW`].
+pub fn time_until(moment: Timestamp, now: SystemTime) -> String {
+    const DAY: u64 = 24 * 60 * 60;
+    let remaining = moment
+        .to_system_time()
+        .and_then(|moment| moment.duration_since(now).ok())
+        .unwrap_or_default();
+    match remaining.as_secs() {
+        0 => NOW.to_owned(),
+        1..60 => "in less than a minute".to_owned(),
+        seconds @ 60..DAY => format!("in {}", duration(Duration::from_secs(seconds / 60 * 60))),
+        seconds => {
+            let days = usize::try_from(seconds / DAY).unwrap_or(usize::MAX);
+            format!("in {}", count(days, "day", "days"))
+        }
     }
 }
 
@@ -1010,5 +1052,36 @@ mod tests {
     fn counts_agree_with_their_noun() {
         assert_eq!(count(1, "file", "files"), "1 file");
         assert_eq!(count(3, "file", "files"), "3 files");
+    }
+
+    #[test]
+    fn a_scheduled_time_reads_as_short_as_its_distance_allows() {
+        let now = at(10, 14, 52);
+
+        assert_eq!(scheduled_time_on(at(10, 17, 0), now), "17:00");
+        assert_eq!(scheduled_time_on(at(11, 8, 0), now), "Wed 08:00");
+        assert_eq!(scheduled_time_on(at(16, 8, 0), now), "Mon 08:00");
+        assert_eq!(scheduled_time_on(at(17, 8, 0), now), "17 Nov 08:00");
+    }
+
+    #[test]
+    fn the_time_until_a_moment_reads_in_minutes_hours_or_days() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let after =
+            |seconds: u64| Timestamp::from_system_time(now + Duration::from_secs(seconds)).unwrap();
+
+        assert_eq!(time_until(after(0), now), NOW);
+        assert_eq!(time_until(after(30), now), "in less than a minute");
+        assert_eq!(time_until(after(12 * 60 + 40), now), "in 12 min");
+        assert_eq!(
+            time_until(after(3 * 3600 + 8 * 60 + 5), now),
+            "in 3 h 8 min"
+        );
+        assert_eq!(time_until(after(2 * 86_400 + 3600), now), "in 2 days");
+        assert_eq!(
+            time_until(Timestamp::from_unix_millis(0), now),
+            NOW,
+            "a moment that passed"
+        );
     }
 }

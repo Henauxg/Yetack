@@ -9,8 +9,8 @@ use cockpit_protocol::{
     Account, AccountId, AgentDetails, AgentId, AgentStatus, AgentSummary, AnswerState,
     BackgroundTask, BackgroundTaskStatus, BuildCommit, ClaudeSessionId, DaemonId, FileEdit,
     FoundFile, IgnoredSearch, IgnoredSearched, Image, ItemBody, ItemId, PastSession, PendingId,
-    PlanUsage, ReleaseVersion, Seq, SessionUse, Settings, SlashCommand, Timestamp, ToolCallStatus,
-    TranscriptItem, WaitingPrompt, list_order,
+    PlanUsage, ReleaseVersion, ScheduledPrompt, Seq, SessionUse, Settings, SlashCommand, Timestamp,
+    ToolCallStatus, TranscriptItem, WaitingPrompt, list_order,
 };
 use strum::VariantArray;
 
@@ -463,6 +463,13 @@ impl AgentEntry {
         self.details
             .loaded()
             .map_or(&[], |details| details.waiting_prompts.as_slice())
+    }
+
+    /// The messages the daemon sends later, soonest first.
+    pub fn scheduled_prompts(&self) -> &[ScheduledPrompt] {
+        self.details
+            .loaded()
+            .map_or(&[], |details| details.scheduled_prompts.as_slice())
     }
 
     /// Whether the commands and skills are on their way.

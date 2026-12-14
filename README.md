@@ -12,6 +12,7 @@ Features:
 - Persistent sessions via daemons
 - Daemons installed and updated from the app
 - Steering, questions, plans, approvals, MCPs, notifications
+- Send later, or when the usage limit resets
 - Terminal, file explorer, find, diffs
 - Projects grouping
 - Intuitive quotes & replies

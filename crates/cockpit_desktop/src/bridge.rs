@@ -546,6 +546,16 @@ if (element !== null && active !== null && element.contains(active) && active.cl
 }
 "#;
 
+/// Gives the focus to a field when the focus is in what a selector finds, or on nothing.
+const FOCUS_FROM_SCRIPT: &str = r#"
+const [selector, field_id] = await dioxus.recv();
+await new Promise((resolve) => requestAnimationFrame(resolve));
+const active = document.activeElement;
+if (active === null || active === document.body || active.closest(selector) !== null) {
+  document.getElementById(field_id)?.focus({ preventScroll: true });
+}
+"#;
+
 /// Gives the focus to the field whose id it receives, the caret at the end of its text.
 const FOCUS_AT_END_SCRIPT: &str = r#"
 const field_id = await dioxus.recv();
@@ -1206,6 +1216,15 @@ pub fn use_menu_fit() {
             }
         });
     });
+}
+
+/// Gives the focus back to the field `field_id` from a menu, found by `selector`, that closed with
+/// the focus in it. A focus the user moved elsewhere stays.
+pub fn focus_field_from(field_id: &'static str, selector: &'static str) {
+    let script = document::eval(FOCUS_FROM_SCRIPT);
+    if let Err(error) = script.send((selector, field_id)) {
+        tracing::warn!("cannot give the focus to {field_id}: {error}");
+    }
 }
 
 pub fn focus_field_at_end(field_id: &'static str) {

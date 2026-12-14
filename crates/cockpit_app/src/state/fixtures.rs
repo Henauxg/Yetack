@@ -44,6 +44,7 @@ pub fn summary(id: u32, status: AgentStatus) -> AgentSummary {
         mark: Mark::Unmarked,
         repository: None,
         claude_code_version: None,
+        next_scheduled_at: None,
     }
 }
 
