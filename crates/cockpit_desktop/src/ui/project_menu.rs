@@ -178,6 +178,7 @@ fn MenuBody(shown: ProjectMenuShown) -> Element {
             x: shown.x,
             y: shown.y,
             focus_back: None,
+            fits_window: true,
             on_key: {
                 let items = items.clone();
                 let pick_color = pick_color.clone();

@@ -1874,12 +1874,12 @@ button:disabled {
   color: var(--violet);
 }
 
-/* A row's menu, at the pointer that opened it, kept inside the window. */
+/* A row's menu, at the pointer that opened it, kept inside the window by a guess of its height,
+   unless the page's script fits it (`fits-window`). */
 .popover.row-menu {
   --enter-y: -4px;
   position: fixed;
   left: min(var(--menu-x), calc(100vw - 330px));
-  /* The agent menu is about 290 px high. */
   top: max(8px, min(var(--menu-y), calc(100vh - 300px)));
   bottom: auto;
   min-width: 200px;
@@ -1888,9 +1888,10 @@ button:disabled {
   transform-origin: top left;
 }
 
-/* A terminal's menu holds up to 10 rows and 4 lines, about 330 px. */
-.popover.row-menu.terminal-menu {
-  top: max(8px, min(var(--menu-y), calc(100vh - 370px)));
+/* A menu that the page's script fits to its measured size opens right at the pointer. */
+.popover.row-menu.fits-window {
+  left: var(--menu-x);
+  top: var(--menu-y);
 }
 
 /* A compact menu: the row menu's spacing, which the composer's model and mode menus share. */

@@ -480,6 +480,7 @@ pub fn TreeMenu() -> Element {
                     key: "{key}",
                     x: target.x,
                     y: target.y,
+                    fits_window: true,
                     rows: rows.clone(),
                     focus_back: None,
                     on_pick: {

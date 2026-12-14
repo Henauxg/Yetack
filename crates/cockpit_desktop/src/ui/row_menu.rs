@@ -772,6 +772,7 @@ fn MenuBody(shown: RowMenuShown) -> Element {
             x,
             y,
             focus_back: None,
+            fits_window: true,
             on_key: move |key: MenuKey| {
                 cancel_delay();
                 let (moved, pick) = cursor.peek().after_key(&key, &shown_for_keys);

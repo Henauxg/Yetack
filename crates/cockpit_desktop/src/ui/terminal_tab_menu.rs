@@ -49,6 +49,7 @@ pub fn TerminalTabMenu() -> Element {
                     key: "{key}",
                     x: menu.x,
                     y: menu.y,
+                    fits_window: true,
                     rows: rows.clone(),
                     focus_back: None,
                     heading: menu.heading.clone(),

@@ -19,6 +19,7 @@ use cockpit_protocol::AgentId;
 use dioxus::desktop::DesktopContext;
 use dioxus::prelude::*;
 
+use crate::bridge;
 use crate::connection::{Clock, Cockpit};
 use crate::ui::file_git::FileHistory;
 use crate::ui::file_view::{DockTabRow, FileShown, close_by_key, focus_files};
@@ -207,6 +208,7 @@ fn PopoutBody(id: PopoutId, agent: AgentId, agents: Vec<AgentId>) -> Element {
     let windows: PopoutWindows = use_context();
     use_window_find(cockpit, id);
     use_tab_drag(cockpit, Some(id));
+    bridge::use_menu_fit();
     use_hook(|| {
         let mut script = document::eval(FOCUS_SCRIPT);
         spawn(async move {

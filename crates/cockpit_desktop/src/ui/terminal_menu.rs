@@ -47,6 +47,7 @@ pub fn TerminalMenu() -> Element {
                     key: "{key}",
                     x: spot.x,
                     y: spot.y,
+                    fits_window: true,
                     rows: flat.clone(),
                     focus_back: None,
                     class: Some("terminal-menu"),

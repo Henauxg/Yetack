@@ -71,6 +71,7 @@ pub fn TabMenu(window: Option<PopoutId>) -> Element {
                     key: "{key}",
                     x: target.x,
                     y: target.y,
+                    fits_window: true,
                     rows: rows.clone(),
                     focus_back,
                     on_pick: {

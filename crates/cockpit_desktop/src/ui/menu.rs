@@ -45,6 +45,11 @@ pub fn menu_key(key: &Key, code: Code) -> Option<MenuKey> {
     }
 }
 
+/// The class of a menu opened at the pointer, which the page's script keeps inside the window by its
+/// measured size, its submenus too. A menu under a button places itself: moved, it would cover the
+/// button, and a click to close it would pick a row.
+const FITS_WINDOW: &str = "fits-window";
+
 /// The classes of a keyed menu's frame. `compact-menu` gives its rows their spacing, which the
 /// composer's menus share.
 const MENU_CLASSES: &str = "popover menu row-menu compact-menu keyed-menu";
@@ -52,7 +57,8 @@ const MENU_CLASSES: &str = "popover menu row-menu compact-menu keyed-menu";
 /// The menu's frame, at `x`, `y` in the window's pixels: it takes the focus as it opens and passes
 /// on the keys it takes. Esc reaches the app through the page's script, which closes the menu:
 /// the focus then goes to `focus_back`, or to where the menu took it from. `class` adds to the
-/// frame's classes.
+/// frame's classes. `fits_window`: opened at the pointer, the page's script keeps it inside the
+/// window (`FITS_WINDOW`).
 #[component]
 pub fn KeyedMenu(
     x: i32,
@@ -60,12 +66,17 @@ pub fn KeyedMenu(
     focus_back: Option<&'static str>,
     on_key: EventHandler<MenuKey>,
     class: Option<&'static str>,
+    #[props(default)] fits_window: bool,
     children: Element,
 ) -> Element {
-    let class = match class {
+    let mut class = match class {
         Some(class) => format!("{MENU_CLASSES} {class}"),
         None => MENU_CLASSES.to_owned(),
     };
+    if fits_window {
+        class.push(' ');
+        class.push_str(FITS_WINDOW);
+    }
     rsx! {
         div {
             class,
@@ -123,6 +134,7 @@ pub struct FlatRow {
 /// A menu without submenus. A pick by the pointer, Enter or a letter gives the focus back, then
 /// calls `on_pick` with the row's index, which may move the focus elsewhere. `class` adds to the
 /// frame's classes, and `heading` is a line above the rows that names what the menu acts on.
+/// `fits_window` as for [`KeyedMenu`].
 #[component]
 pub fn FlatMenu(
     x: i32,
@@ -132,6 +144,7 @@ pub fn FlatMenu(
     on_pick: EventHandler<usize>,
     class: Option<&'static str>,
     heading: Option<String>,
+    #[props(default)] fits_window: bool,
 ) -> Element {
     let mut highlighted = use_signal(|| None::<usize>);
     let keyed: Vec<KeyedRow> = rows
@@ -152,6 +165,7 @@ pub fn FlatMenu(
             y,
             focus_back,
             class,
+            fits_window,
             on_key: move |key: MenuKey| {
                 let step = menu_keys::step(&keyed, *highlighted.peek(), &key);
                 if step.highlighted != *highlighted.peek() {
