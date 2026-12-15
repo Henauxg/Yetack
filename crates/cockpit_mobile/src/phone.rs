@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::machine::MachineId;
-use cockpit_app::state::machine_load::LoadView;
-use cockpit_app::state::{self, AppState, ConnectionState, Drafts, MachineState};
+use cockpit_app::state::{self, AppState, ConnectionState, Drafts, Outgoing};
 use cockpit_client::ssh_key::{HashAlg, PublicKey};
-use cockpit_client::{Backoff, RequestError, SessionUpdate, Transport};
-use cockpit_protocol::{ResponseBody, Timestamp};
+use cockpit_client::{Backoff, Transport};
+use cockpit_link::{Link, Router};
+use cockpit_protocol::Timestamp;
 use dioxus::prelude::*;
 use tokio::sync::mpsc;
 
@@ -17,13 +17,13 @@ use crate::needs_user::NeedsUser;
 use crate::phone_state::{KeyState, PhoneState, Screen};
 use crate::platform::Platform;
 use crate::server::{ConfirmedKey, Server};
-use crate::server_feed;
 use crate::server_link::{Command, Listener, ServerLink};
+use crate::server_shell::ServerShell;
 use crate::startup::{Run, Startup};
 use crate::storage::Storage;
 
 /// What the screens ask of the connections' task.
-enum ToLink {
+enum ToLinks {
     /// Connects to a server just added.
     Connect(MachineId),
     Server(MachineId, Command),
@@ -40,7 +40,7 @@ pub struct Phone {
     pub phone: Signal<PhoneState>,
     /// `None` while nothing may be saved.
     storage: CopyValue<Option<Storage>>,
-    link: Coroutine<ToLink>,
+    link: Coroutine<ToLinks>,
 }
 
 impl Phone {
@@ -71,13 +71,13 @@ impl Phone {
             added = phone.add_server(state, |servers| save(storage.as_ref(), servers));
         });
         if let Some(machine) = added {
-            self.link.send(ToLink::Connect(machine));
+            self.link.send(ToLinks::Connect(machine));
         }
     }
 
     /// Tries a server again now.
     pub fn retry(&self, machine: MachineId) {
-        self.link.send(ToLink::Server(machine, Command::Retry));
+        self.link.send(ToLinks::Server(machine, Command::Retry));
     }
 
     /// The user confirmed `key`, which `machine`'s host presented.
@@ -87,7 +87,7 @@ impl Phone {
             phone.confirm_error = None;
         });
         self.link
-            .send(ToLink::Server(machine, Command::Confirm(key)));
+            .send(ToLinks::Server(machine, Command::Confirm(key)));
     }
 
     /// The user forgets every host key, from the screen of `machine`'s stop: the servers that
@@ -97,11 +97,11 @@ impl Phone {
             phone.confirming = Some(machine);
             phone.confirm_error = None;
         });
-        self.link.send(ToLink::ForgetAllHostKeys(machine));
+        self.link.send(ToLinks::ForgetAllHostKeys(machine));
     }
 
     pub fn in_front(&self) {
-        self.link.send(ToLink::InFront);
+        self.link.send(ToLinks::InFront);
     }
 }
 
@@ -128,15 +128,16 @@ pub fn use_phone(startup: Startup) -> Phone {
     };
     let state = use_signal(move || initial);
     let phone = use_signal(move || initial_phone);
+    let drafts = use_signal(Drafts::default);
     let stored = storage.clone();
     let stored = use_hook(move || CopyValue::new(stored));
     use_context_provider(|| platform.clone());
-    let link = use_coroutine(move |requests: UnboundedReceiver<ToLink>| {
+    let link = use_coroutine(move |requests: UnboundedReceiver<ToLinks>| {
         let storage = storage.clone();
         let platform = platform.clone();
         async move {
             if let Some(storage) = storage {
-                let links = Links::new(state, phone, storage, platform);
+                let links = Links::new(state, phone, drafts, storage, platform);
                 links.run(requests).await;
             }
         }
@@ -153,7 +154,10 @@ pub fn use_phone(startup: Startup) -> Phone {
 struct Links {
     state: Signal<AppState>,
     phone: Signal<PhoneState>,
-    drafts: CopyValue<Drafts>,
+    drafts: Signal<Drafts>,
+    /// Takes the requests a server's task finds for another server.
+    router: Router,
+    routed: mpsc::UnboundedReceiver<Outgoing>,
     storage: Storage,
     platform: Platform,
     /// `None` until the key opens.
@@ -165,13 +169,17 @@ impl Links {
     fn new(
         state: Signal<AppState>,
         phone: Signal<PhoneState>,
+        drafts: Signal<Drafts>,
         storage: Storage,
         platform: Platform,
     ) -> Self {
+        let (router, routed) = mpsc::unbounded_channel();
         Self {
             state,
             phone,
-            drafts: CopyValue::new(Drafts::default()),
+            drafts,
+            router,
+            routed,
             storage,
             platform,
             key: None,
@@ -179,22 +187,32 @@ impl Links {
         }
     }
 
-    async fn run(mut self, mut requests: UnboundedReceiver<ToLink>) {
+    async fn run(mut self, mut requests: UnboundedReceiver<ToLinks>) {
         use futures_util::StreamExt;
 
         self.open_key().await;
-        while let Some(request) = requests.next().await {
+        loop {
+            let request = tokio::select! {
+                request = requests.next() => match request {
+                    Some(request) => request,
+                    None => return,
+                },
+                Some(outgoing) = self.routed.recv() => {
+                    self.route(outgoing);
+                    continue;
+                }
+            };
             match request {
-                ToLink::Connect(machine) => match self.key.clone() {
+                ToLinks::Connect(machine) => match self.key.clone() {
                     // A server added while the key opened is connected already.
                     Some(_) if self.servers.contains_key(&machine) => {}
                     Some(key) => self.connect(machine, &key),
                     None => self.stop_without_key(),
                 },
-                ToLink::ForgetAllHostKeys(machine) => self.forget_all_host_keys(machine).await,
-                ToLink::Server(_, _) if self.key.is_none() => self.open_key().await,
-                ToLink::Server(machine, command) => self.send(machine, command),
-                ToLink::InFront => self.retry_lost(),
+                ToLinks::ForgetAllHostKeys(machine) => self.forget_all_host_keys(machine).await,
+                ToLinks::Server(_, _) if self.key.is_none() => self.open_key().await,
+                ToLinks::Server(machine, command) => self.send(machine, command),
+                ToLinks::InFront => self.retry_lost(),
             }
         }
     }
@@ -268,12 +286,28 @@ impl Links {
         self.servers.insert(machine, commands);
         let listener = ServerListener {
             machine,
-            state: self.state,
             phone: self.phone,
-            drafts: self.drafts,
             storage: self.storage.clone(),
         };
-        spawn(link.run(received, listener));
+        let shared = Link {
+            machine,
+            state: self.state,
+            drafts: self.drafts,
+            router: self.router.clone(),
+        };
+        let shell = ServerShell::new(machine, self.state, self.phone);
+        spawn(link.run(shared, received, listener, shell));
+    }
+
+    /// Sends a request a task found for another server to that server's task, or answers it with a
+    /// failure when the phone has no task for it.
+    fn route(&self, mut outgoing: Outgoing) {
+        let machine = outgoing.machine();
+        match self.servers.get(&machine) {
+            // The task ends with the app.
+            Some(commands) => drop(commands.send(Command::Send(Box::new(outgoing)))),
+            None => cockpit_link::refuse(self.state, self.drafts, machine, outgoing),
+        }
     }
 
     fn send(&self, machine: MachineId, command: Command) {
@@ -329,46 +363,11 @@ impl Links {
 /// Puts what a server's connection says in the state.
 struct ServerListener {
     machine: MachineId,
-    state: Signal<AppState>,
     phone: Signal<PhoneState>,
-    drafts: CopyValue<Drafts>,
     storage: Storage,
 }
 
 impl Listener for ServerListener {
-    fn update(&self, update: SessionUpdate) {
-        let (mut state, mut phone, mut drafts) = (self.state, self.phone, self.drafts);
-        match &update {
-            SessionUpdate::Connected(_) => phone.write().connected(self.machine),
-            SessionUpdate::Disconnected { .. } => {
-                let was_connected = state
-                    .peek()
-                    .machines
-                    .get(self.machine)
-                    .is_some_and(MachineState::is_connected);
-                if was_connected {
-                    phone
-                        .write()
-                        .last_seen
-                        .insert(self.machine, SystemTime::now());
-                }
-            }
-            SessionUpdate::Connecting { .. }
-            | SessionUpdate::Event(_)
-            | SessionUpdate::Terminal(_)
-            | SessionUpdate::MoveProgress(_)
-            | SessionUpdate::TasksChanged(_)
-            | SessionUpdate::SessionSearch(_) => {}
-        }
-        server_feed::apply(
-            &mut state.write(),
-            &mut drafts.write(),
-            update,
-            Instant::now(),
-            self.machine,
-        );
-    }
-
     fn stopped(&self, needs: NeedsUser) {
         let mut phone = self.phone;
         phone.write().stopped(self.machine, needs);
@@ -399,25 +398,6 @@ impl Listener for ServerListener {
     fn not_confirmed(&self, error: String) {
         let mut phone = self.phone;
         phone.write().not_confirmed(self.machine, error);
-    }
-
-    fn wants_load(&self) -> bool {
-        self.phone.peek().screens.last() == Some(&Screen::Machines)
-    }
-
-    fn load(&self, load: Result<ResponseBody, RequestError>) {
-        let mut phone = self.phone;
-        let view = LoadView::from_result(load);
-        phone.write().loads.insert(self.machine, view);
-    }
-
-    fn next_finish(&self) -> Option<Instant> {
-        state::next_finish_due(&self.state.peek(), self.machine)
-    }
-
-    fn finish(&self) {
-        let mut state = self.state;
-        server_feed::release_finishes(&mut state.write(), self.machine, Instant::now());
     }
 }
 

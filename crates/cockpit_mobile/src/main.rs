@@ -19,6 +19,7 @@ mod private_file;
 mod server;
 mod server_feed;
 mod server_link;
+mod server_shell;
 mod startup;
 mod storage;
 mod ui;

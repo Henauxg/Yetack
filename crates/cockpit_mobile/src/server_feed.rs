@@ -1,63 +1,89 @@
-//! A server's updates, applied to the shared state as a phone needs.
+//! What the phone adds to the updates a server's session applies to the shared state.
 
-use std::time::Instant;
+use std::collections::BTreeSet;
 
 use cockpit_app::machine::MachineId;
-use cockpit_app::state::update_offer::OlderDaemon;
-use cockpit_app::state::{self, AppState, Drafts, daemon_update, update_offer};
-use cockpit_client::{SessionError, SessionUpdate};
+use cockpit_app::state::update_offer::{OlderDaemon, VersionGap};
+use cockpit_app::state::{self, AppState, daemon_update, update_offer};
+use cockpit_client::SessionError;
+use cockpit_protocol::AgentId;
 
-/// Applies an update from `machine`'s daemon, whose agent ids are still the daemon's.
-pub fn apply(
-    state: &mut AppState,
-    drafts: &mut Drafts,
-    mut update: SessionUpdate,
-    now: Instant,
-    machine: MachineId,
-) {
-    machine.update_to_app(&mut update);
-    let failed_attempt = match &update {
-        SessionUpdate::Disconnected {
-            error: error @ SessionError::Connect(_),
-            ..
-        } => Some(update_offer::protocol_gap(error, OlderDaemon::Updatable)),
-        _ => None,
-    };
-    let unread = state.ui.unread.clone();
-    // The phone raises no notification.
-    state::apply_update(state, drafts, update, now, machine);
-    if let Some(gap) = failed_attempt {
-        daemon_update::attempt_failed(state, machine, gap);
+/// A failed attempt to connect, which the state keeps once it took the failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedAttempt {
+    /// The daemon's protocol, when it differs from the app's.
+    pub gap: Option<VersionGap>,
+}
+
+/// The failed attempt `error` says, if it says one.
+pub fn failed_attempt(error: &SessionError) -> Option<FailedAttempt> {
+    matches!(error, SessionError::Connect(_)).then(|| FailedAttempt {
+        gap: update_offer::protocol_gap(error, OlderDaemon::Updatable),
+    })
+}
+
+/// `machine`'s connection stopped on `error` until the user acts. What the attempt says of the
+/// daemon's protocol counts, as for any failed attempt: an error before the daemon answers says
+/// none.
+pub fn stopped(state: &mut AppState, machine: MachineId, error: &SessionError) {
+    state::stop_for_user(state, machine, error);
+    if let Some(failed) = failed_attempt(error) {
+        daemon_update::attempt_failed(state, machine, failed.gap);
     }
-    // The shared state always selects an agent and marks it read, for the desktop's view beside its
-    // list. The phone has no such view, so a finished agent stays unread.
+}
+
+/// What the phone does once the state took an update of `machine`: it keeps what a failed
+/// attempt said, and, having no selected agent, leaves the one the shared state selects unread as
+/// it was in `unread_before`.
+pub fn after_update(
+    state: &mut AppState,
+    machine: MachineId,
+    failed_attempt: Option<FailedAttempt>,
+    unread_before: &BTreeSet<AgentId>,
+) {
+    if let Some(failed) = failed_attempt {
+        daemon_update::attempt_failed(state, machine, failed.gap);
+    }
     if let Some(selected) = state.ui.selected.take()
-        && unread.contains(&selected)
+        && unread_before.contains(&selected)
         && state.agents.contains_key(&selected)
     {
         state.ui.unread.insert(selected);
     }
 }
 
-/// Marks the agents of `machine` whose held finish is due as unread.
-pub fn release_finishes(state: &mut AppState, machine: MachineId, now: Instant) {
-    state::release_finishes(state, machine, now);
-}
-
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use cockpit_app::daemon_label::DaemonLabel;
     use cockpit_app::state::update_offer::GapKind;
-    use cockpit_app::state::{ConnectionState, MachineState, connected_update, summary};
-    use cockpit_client::ConnectError;
+    use cockpit_app::state::{ConnectionState, Drafts, MachineState, connected_update, summary};
+    use cockpit_client::{ConnectError, SessionUpdate};
     use cockpit_protocol::{
         AgentId, AgentStatus, AgentSummary, Catchup, Event, EventRecord, PROTOCOL_VERSION,
         PlanUsage, Seq, Settings, Snapshot,
     };
 
     use super::*;
+
+    /// Applies an update as a server's session does on the phone.
+    fn apply(
+        state: &mut AppState,
+        drafts: &mut Drafts,
+        mut update: SessionUpdate,
+        now: Instant,
+        machine: MachineId,
+    ) {
+        machine.update_to_app(&mut update);
+        let failed = match &update {
+            SessionUpdate::Disconnected { error, .. } => failed_attempt(error),
+            _ => None,
+        };
+        let unread = state.ui.unread.clone();
+        state::apply_update(state, drafts, update, now, machine);
+        after_update(state, machine, failed, &unread);
+    }
 
     const ATLAS: MachineId = MachineId::new(1);
 
@@ -191,5 +217,36 @@ mod tests {
                 .as_ref()
                 .is_none_or(|gap| gap.kind != GapKind::OlderProtocol)
         );
+    }
+
+    #[test]
+    fn a_stop_for_the_user_forgets_an_older_daemon_it_no_longer_reaches() {
+        let mut feed = Feed::new();
+        feed.apply(SessionUpdate::Disconnected {
+            error: SessionError::Connect(ConnectError::VersionMismatch {
+                daemon: PROTOCOL_VERSION - 1,
+            }),
+            retry_in: Duration::from_secs(1),
+        });
+        assert!(
+            feed.state
+                .machines
+                .get(ATLAS)
+                .unwrap()
+                .version_gap
+                .is_some()
+        );
+
+        let changed_key = SessionError::Connect(ConnectError::Ssh {
+            stderr: "Host key verification failed.".to_owned(),
+        });
+        stopped(&mut feed.state, ATLAS, &changed_key);
+
+        let known = feed.state.machines.get(ATLAS).unwrap();
+        assert_eq!(known.version_gap, None);
+        assert!(matches!(
+            known.connection,
+            ConnectionState::Disconnected { retry_at: None, .. }
+        ));
     }
 }

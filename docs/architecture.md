@@ -64,7 +64,7 @@ claude_protocol ◄── cockpit_daemon ──► cockpit_protocol ◄── co
                                       cockpit_voice
 ```
 
-`cockpit_mobile` depends on `cockpit_app`, `cockpit_client` and `cockpit_protocol` only, and nothing depends on it.
+`cockpit_mobile` depends on `cockpit_app`, `cockpit_link`, `cockpit_client` and `cockpit_protocol` only, and nothing depends on it.
 
 The app hands its in-app daemon the receiving end of the client's in-memory link, so `cockpit_daemon` and `cockpit_client` do not depend on each other outside tests.
 `cockpit_mcp` takes from `cockpit_daemon` the names the daemon gives the MCP server in `claude`'s command line, and reaches the daemon with `cockpit_client`. `yetack mcp` runs it, and `yetack-desktop` can run it later with no code of `yetack`.
@@ -933,9 +933,9 @@ An Android app (`cockpit_mobile`), in Dioxus like the desktop app, that reuses `
 The paths are in `crates/cockpit_mobile/src/`.
 
 - `AppState` is the shared state. `PhoneState` (`phone_state.rs`) is the phone's own beside it: its servers, the screens over the agents list, the list's project and machine filters, the key, and the servers that wait for the user. `Phone` (`phone.rs`) holds both signals and the coroutine that keeps the connections, as `Cockpit` does in the desktop app.
-- `server_link` keeps one server's connection, one task per server: a `Session` over `Transport::InProcessSsh`, which reconnects by itself. An error that needs the user drops the session, so nothing tries again: the task then waits for `Command::Retry`, or for `Command::Confirm` with the host key the user saw. It knows no Dioxus, so its tests run it against a made-up daemon and a throwaway `sshd`.
+- `server_link` keeps one server's connection, one task per server: the shared session (`cockpit_link::serve`) over `Transport::InProcessSsh`, which reconnects by itself. The phone's `ServerShell` (`server_shell.rs`) ends it on an error that needs the user, so nothing tries again (`state::stop_for_user`): the task then waits for `Command::Retry`, or for `Command::Confirm` with the host key the user saw, and refuses requests meanwhile. Requests a server's task finds for another server go through the phone's router. Its tests run it in a Dioxus runtime against a made-up daemon and a throwaway `sshd`.
 - `cockpit_client`'s `ConnectError::needs_user` says which errors need the user: an unknown or changed host key, a refused key, and a key that did not sign. `needs_user` turns each into what the phone shows. Every other error keeps the session's backoff.
-- `server_feed` applies a daemon's updates to the shared state. It undoes the shared state's selection, which picks an agent by itself and marks it read: the phone's list shows none.
+- `server_feed` holds what the phone adds to each update the state takes: a failed attempt's protocol gap, and the undoing of the shared state's selection, which picks an agent by itself and marks it read: the phone's list shows none.
 - `agents_view` and `machines_view` make what the screens draw from the two states, with the shared grouping, filters, statuses and formats. `ui/` draws it.
 - `key` holds the `KeyStore` trait. On Android the key is ECDSA P-256, made in the Keystore (`android_key_store.rs`): in StrongBox when the phone has it, else where the Keystore puts it, and the key's screen says where. The app reaches the Keystore through JNI, without Java code of its own: the process holds the public key and the signatures, and `der.rs` turns both from DER into SSH's forms. In the window the key is an Ed25519 file of the app's folder, with mode 600.
 - `storage` keeps `servers.json` in the app's own folder, with mode 600 in a folder of mode 700, beside the `known_hosts` file that `cockpit_client` writes. The folder is the app's files folder on Android, and `$XDG_DATA_HOME/yetack-mobile` (`%LOCALAPPDATA%\yetack-mobile` on Windows) for the window, unless `--data` names another. A servers file that does not read is an error the app shows, and it saves nothing over it.

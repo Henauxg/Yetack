@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::time::{Duration, Instant};
 
-use cockpit_client::{SessionUpdate, Welcome};
+use cockpit_client::{SessionError, SessionUpdate, Welcome};
 use cockpit_protocol::{
     AgentId, AgentStatus, AgentSummary, AnswerState, Catchup, Event, EventRecord, ItemBody,
     PendingId, SignInWait, Snapshot, TranscriptItem,
@@ -701,6 +701,17 @@ pub fn next_finish_due(state: &AppState, machine: MachineId) -> Option<Instant> 
         .min()
 }
 
+/// `machine`'s connection stopped on `error` until the user acts: nothing tries again by itself.
+pub fn stop_for_user(state: &mut AppState, machine: MachineId, error: &SessionError) {
+    if let Some(known) = state.machines.get_mut(machine) {
+        known.caught_up = false;
+        known.connection = ConnectionState::Disconnected {
+            error: error_chain(error),
+            retry_at: None,
+        };
+    }
+}
+
 /// Announces the held finishes of `machine`'s agents that are due at `now`. A finish held by a
 /// replayed event marks its agent unread, without an alert.
 pub fn release_finishes(state: &mut AppState, machine: MachineId, now: Instant) -> Vec<Alert> {
@@ -774,7 +785,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use cockpit_client::{ConnectError, SessionError};
+    use cockpit_client::ConnectError;
     use cockpit_protocol::{
         AgentDetails, Approval, ApprovalAnswer, ApprovalDecision, Base64, BuildCommit, CostUsd,
         Image, ImageMediaType, ItemId, NoticeKind, PendingId, PlanUsage, Question, ReleaseVersion,
@@ -2350,6 +2361,34 @@ mod tests {
         apply_catchup(&mut state, &mut Drafts::default(), Catchup::Replay, MACHINE);
 
         assert_eq!(state, before);
+    }
+
+    #[test]
+    fn a_stop_for_the_user_plans_no_retry() {
+        let mut state = state_with(Vec::new());
+        let connected = connected_update(Catchup::Replay);
+        apply_update(
+            &mut state,
+            &mut Drafts::default(),
+            connected,
+            Instant::now(),
+            MACHINE,
+        );
+        let refused = SessionError::Connect(ConnectError::Ssh {
+            stderr: "Host key verification failed.".to_owned(),
+        });
+
+        stop_for_user(&mut state, MACHINE, &refused);
+
+        let known = the_machine(&state);
+        assert!(!known.caught_up);
+        assert_eq!(
+            known.connection,
+            ConnectionState::Disconnected {
+                error: "ssh failed: Host key verification failed.".to_owned(),
+                retry_at: None,
+            }
+        );
     }
 
     /// The row under a machine's line keeps the last attempt's error while the next one runs,

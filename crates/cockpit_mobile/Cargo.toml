@@ -18,6 +18,7 @@ required-features = ["app"]
 app = [
     "cockpit_client/russh",
     "dep:anyhow",
+    "dep:cockpit_link",
     "dep:dioxus",
     "dep:futures-util",
     "dep:getrandom",
@@ -31,6 +32,7 @@ app = [
 anyhow = { workspace = true, optional = true }
 cockpit_app.workspace = true
 cockpit_client.workspace = true
+cockpit_link = { workspace = true, optional = true }
 cockpit_protocol.workspace = true
 futures-util = { version = "0.3.31", optional = true }
 # Makes the window's key file.

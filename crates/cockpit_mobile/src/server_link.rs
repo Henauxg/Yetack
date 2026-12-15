@@ -2,22 +2,20 @@
 //! itself, until an error needs the user. The server then waits for them.
 
 use std::path::PathBuf;
-use std::time::Instant;
 
-use cockpit_app::state;
-use cockpit_app::state::machine_load::LOAD_POLL;
+use cockpit_app::state::{self, Outgoing};
 use cockpit_client::ssh_key::PublicKey;
-use cockpit_client::{
-    Backoff, HostKey, InProcessSshError, RequestError, Session, SessionUpdate, Transport,
-};
-use cockpit_protocol::{Request, ResponseBody};
+use cockpit_client::{Backoff, HostKey, InProcessSshError, Transport};
+use cockpit_link::{Ended, Link, LinkMessage, Shell, ToLink};
 use tokio::sync::mpsc;
 
-use crate::needs_user::{self, NeedsUser, Stop};
+use crate::needs_user::{NeedsUser, Stop};
 
-/// What the user asks of a server's connection.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What the app asks of a server's connection.
+#[derive(Debug)]
 pub enum Command {
+    /// A request for the server's daemon.
+    Send(Box<Outgoing>),
     /// Tries now, when the server does not answer.
     Retry,
     /// Records this key of the host, which the user saw, then tries again. After a changed key,
@@ -25,9 +23,19 @@ pub enum Command {
     Confirm(PublicKey),
 }
 
-/// Who hears of the connection.
+impl LinkMessage for Command {
+    fn into_link(self) -> Option<ToLink> {
+        match self {
+            Self::Send(outgoing) => Some(ToLink::Send(outgoing)),
+            Self::Retry => Some(ToLink::Retry),
+            // A key waits for a stop, which ends the session.
+            Self::Confirm(_) => None,
+        }
+    }
+}
+
+/// Who hears of the stops.
 pub trait Listener {
-    fn update(&self, update: SessionUpdate);
     /// The connection stopped until the user acts.
     fn stopped(&self, needs: NeedsUser);
     /// The connection tries again, after a stop.
@@ -35,12 +43,6 @@ pub trait Listener {
     /// The key the user confirmed is recorded.
     fn confirmed(&self, key: &PublicKey);
     fn not_confirmed(&self, error: String);
-    /// Whether someone looks at the server's load.
-    fn wants_load(&self) -> bool;
-    fn load(&self, load: Result<ResponseBody, RequestError>);
-    /// When `finish` is due next.
-    fn next_finish(&self) -> Option<Instant>;
-    fn finish(&self);
 }
 
 /// Where a server is.
@@ -51,28 +53,26 @@ pub struct ServerLink {
     pub backoff: Backoff,
 }
 
-/// Why a session ended.
-enum Ended {
-    Stopped(Stop),
-    /// The app no longer has the server.
-    Closed,
-}
-
 impl ServerLink {
-    /// Stays connected until `commands` ends.
+    /// Stays connected through `link` until `commands` ends.
     pub async fn run(
         self,
+        link: Link,
         mut commands: mpsc::UnboundedReceiver<Command>,
         listener: impl Listener,
+        mut shell: impl Shell<End = Stop>,
     ) {
         loop {
-            let stop = match self.serve(&mut commands, &listener).await {
+            let transport = self.transport.clone();
+            let served =
+                cockpit_link::serve(&link, transport, self.backoff, &mut commands, &mut shell);
+            let stop = match served.await {
                 Ended::Stopped(stop) => stop,
                 Ended::Closed => return,
             };
             listener.stopped(stop.needs.clone());
             if self
-                .wait_for_user(stop, &mut commands, &listener)
+                .wait_for_user(&link, stop, &mut commands, &listener)
                 .await
                 .is_none()
             {
@@ -82,80 +82,10 @@ impl ServerLink {
         }
     }
 
-    /// Runs sessions until an error needs the user.
-    async fn serve(
-        &self,
-        commands: &mut mpsc::UnboundedReceiver<Command>,
-        listener: &impl Listener,
-    ) -> Ended {
-        let mut session = Session::start(self.transport.clone(), self.backoff);
-        let mut connected = false;
-        let mut load_ticks = tokio::time::interval(LOAD_POLL);
-        let (loads, mut load_answers) = mpsc::unbounded_channel();
-        // One question at a time: a slow daemon does not pile them up.
-        let mut load_asked = false;
-        loop {
-            tokio::select! {
-                update = session.next_update() => {
-                    let Some(update) = update else {
-                        return Ended::Closed;
-                    };
-                    let stop = match &update {
-                        SessionUpdate::Connected(_) => {
-                            connected = true;
-                            // The load does not wait for the next tick.
-                            load_ticks.reset_immediately();
-                            None
-                        }
-                        SessionUpdate::Disconnected { error, .. } => {
-                            connected = false;
-                            needs_user::needs_user(error)
-                        }
-                        SessionUpdate::Connecting { .. }
-                        | SessionUpdate::Event(_)
-                        | SessionUpdate::Terminal(_)
-                        | SessionUpdate::MoveProgress(_)
-                        | SessionUpdate::TasksChanged(_)
-                        | SessionUpdate::SessionSearch(_) => None,
-                    };
-                    listener.update(update);
-                    if let Some(stop) = stop {
-                        // Dropping the session ends its retries.
-                        return Ended::Stopped(stop);
-                    }
-                }
-                _ = load_ticks.tick() => {
-                    if connected && !load_asked && listener.wants_load() {
-                        load_asked = true;
-                        let requester = session.requester().clone();
-                        let loads = loads.clone();
-                        tokio::spawn(async move {
-                            let answer = requester.request(Request::MachineLoad).await;
-                            // The connection's end drops the receiver.
-                            let _ = loads.send(answer);
-                        });
-                    }
-                }
-                Some(answer) = load_answers.recv() => {
-                    load_asked = false;
-                    listener.load(answer);
-                }
-                () = sleep_until(listener.next_finish()) => listener.finish(),
-                command = commands.recv() => match command {
-                    // The session waits between its own attempts.
-                    Some(Command::Retry) if !connected => {
-                        session = Session::start(self.transport.clone(), self.backoff);
-                    }
-                    Some(Command::Retry | Command::Confirm(_)) => {}
-                    None => return Ended::Closed,
-                },
-            }
-        }
-    }
-
     /// Returns `None` when the app no longer has the server.
     async fn wait_for_user(
         &self,
+        link: &Link,
         mut stop: Stop,
         commands: &mut mpsc::UnboundedReceiver<Command>,
         listener: &impl Listener,
@@ -163,6 +93,7 @@ impl ServerLink {
         loop {
             match commands.recv().await? {
                 Command::Retry => return Some(()),
+                Command::Send(outgoing) => link.refuse(*outgoing),
                 Command::Confirm(seen) => {
                     // A key other than the one the user saw is not confirmed.
                     let Some(host_key) = stop.host_key.take_if(|key| *key.key() == seen) else {
@@ -201,29 +132,31 @@ impl ServerLink {
     }
 }
 
-/// Waits until `due`, or forever without one.
-async fn sleep_until(due: Option<Instant>) {
-    match due {
-        Some(due) => tokio::time::sleep_until(due.into()).await,
-        None => std::future::pending().await,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
     use std::rc::Rc;
     use std::time::Duration;
 
-    use cockpit_client::InAppLink;
+    use cockpit_app::daemon_label::DaemonLabel;
+    use cockpit_app::machine::MachineId;
+    use cockpit_app::state::machine_load::{LOAD_POLL, LoadView};
+    use cockpit_app::state::{AppState, ConnectionState, Drafts, MachineState};
+    use cockpit_client::{InAppLink, SessionError};
     use cockpit_protocol::{
-        Catchup, ClientMessage, DaemonId, Frame, FrameReader, PROTOCOL_VERSION, PlanUsage,
-        ReleaseVersion, RequestId, Seq, ServerMessage, Settings, Snapshot,
+        Catchup, ClientMessage, DaemonId, ErrorBody, ErrorCode, Frame, FrameReader,
+        PROTOCOL_VERSION, PlanUsage, ReleaseVersion, Request, RequestId, ResponseResult, Seq,
+        ServerMessage, Settings, Snapshot,
     };
+    use dioxus::dioxus_core::NoOpMutations;
+    use dioxus::prelude::*;
     use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf};
     use tokio::sync::mpsc::UnboundedReceiver;
+    use tokio::sync::oneshot;
 
     use super::*;
+    use crate::phone_state::PhoneState;
+    use crate::server_shell::ServerShell;
 
     const FAST: Backoff = Backoff {
         initial: Duration::from_millis(10),
@@ -248,8 +181,6 @@ mod tests {
     pub(super) struct Recorder {
         heard: mpsc::UnboundedSender<Heard>,
         wants_load: Rc<Cell<bool>>,
-        finishes: Rc<RefCell<Vec<Instant>>>,
-        next_finish: Rc<Cell<Option<Instant>>>,
     }
 
     impl Recorder {
@@ -258,8 +189,6 @@ mod tests {
             let recorder = Self {
                 heard,
                 wants_load: Rc::default(),
-                finishes: Rc::default(),
-                next_finish: Rc::default(),
             };
             (recorder, received)
         }
@@ -270,15 +199,6 @@ mod tests {
     }
 
     impl Listener for Recorder {
-        fn update(&self, update: SessionUpdate) {
-            match update {
-                SessionUpdate::Connecting { attempt } => self.note(Heard::Connecting(attempt)),
-                SessionUpdate::Connected(_) => self.note(Heard::Connected),
-                SessionUpdate::Disconnected { .. } => self.note(Heard::Disconnected),
-                _ => {}
-            }
-        }
-
         fn stopped(&self, needs: NeedsUser) {
             self.note(Heard::Stopped(needs));
         }
@@ -294,23 +214,145 @@ mod tests {
         fn not_confirmed(&self, error: String) {
             self.note(Heard::NotConfirmed(error));
         }
+    }
 
-        fn wants_load(&self) -> bool {
-            self.wants_load.get()
+    /// The machine of the tests.
+    const MACHINE: MachineId = MachineId::new(1);
+
+    /// The phone's shell, which also notes each change of the machine's connection and each load
+    /// shown, in the order of the stops the recorder notes.
+    struct Recording {
+        shell: ServerShell,
+        recorder: Recorder,
+        last: Option<ConnectionState>,
+    }
+
+    impl Shell for Recording {
+        type End = Stop;
+
+        /// A stop leaves the state without an update: the next session's first attempt is
+        /// noted afresh.
+        fn ends(&mut self, error: &SessionError, connected_before: bool) -> Option<Stop> {
+            let stop = self.shell.ends(error, connected_before);
+            if stop.is_some() {
+                self.last = None;
+            }
+            stop
         }
 
-        fn load(&self, _load: Result<ResponseBody, RequestError>) {
-            self.note(Heard::Load);
+        fn disconnected(&mut self, error: &SessionError) {
+            self.shell.disconnected(error);
         }
 
-        fn next_finish(&self) -> Option<Instant> {
-            self.next_finish.get()
+        fn applying(&mut self, state: &AppState) {
+            self.shell.applying(state);
         }
 
-        fn finish(&self) {
-            self.next_finish.set(None);
-            let now = tokio::time::Instant::now().into_std();
-            self.finishes.borrow_mut().push(now);
+        fn applied(&mut self, state: &mut AppState, new_connection: bool) {
+            self.shell.applied(state, new_connection);
+            let Some(known) = state.machines.get(MACHINE) else {
+                return;
+            };
+            if self.last.as_ref() == Some(&known.connection) {
+                return;
+            }
+            self.last = Some(known.connection.clone());
+            self.recorder.note(match known.connection {
+                ConnectionState::Connecting { attempt } => Heard::Connecting(attempt),
+                ConnectionState::Connected => Heard::Connected,
+                ConnectionState::Disconnected { .. } => Heard::Disconnected,
+            });
+        }
+
+        fn wants_load(&self, _state: &AppState) -> bool {
+            self.recorder.wants_load.get()
+        }
+
+        fn show_load(&mut self, view: LoadView) {
+            if view != LoadView::Waiting {
+                self.recorder.note(Heard::Load);
+            }
+            self.shell.show_load(view);
+        }
+    }
+
+    /// A runtime that owns the state of one machine, lark, the link to it and the phone's state.
+    struct Runtime {
+        dom: VirtualDom,
+        link: Link,
+        phone: Signal<PhoneState>,
+    }
+
+    fn runtime() -> Runtime {
+        fn root() -> Element {
+            rsx! {}
+        }
+        let mut dom = VirtualDom::new(root);
+        dom.rebuild_in_place();
+        let (router, _routed) = mpsc::unbounded_channel();
+        let (link, phone) = dom.in_scope(ScopeId::ROOT, || {
+            let mut state = AppState::new();
+            let known = MachineState::new(DaemonLabel::ssh("lark".to_owned()));
+            state.machines.insert(MACHINE, known);
+            let link = Link {
+                machine: MACHINE,
+                state: Signal::new_in_scope(state, ScopeId::ROOT),
+                drafts: Signal::new_in_scope(Drafts::default(), ScopeId::ROOT),
+                router,
+            };
+            (
+                link,
+                Signal::new_in_scope(PhoneState::default(), ScopeId::ROOT),
+            )
+        });
+        Runtime { dom, link, phone }
+    }
+
+    /// Whether a test lets the link end before it does.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum LinkEnd {
+        /// The link ending first fails the test.
+        Fails,
+        /// The link may end first, which `run_until` then says with `None`.
+        Allowed,
+    }
+
+    /// Runs the link in a runtime until `ended` resolves, with its output, or until the link
+    /// ends first, which `end` says what to do with.
+    async fn run_until<F: Future>(
+        server: ServerLink,
+        commands: UnboundedReceiver<Command>,
+        recorder: Recorder,
+        ended: F,
+        end: LinkEnd,
+    ) -> Option<F::Output> {
+        let Runtime {
+            mut dom,
+            link,
+            phone,
+        } = runtime();
+        let (link_ended, mut over) = oneshot::channel();
+        dom.in_scope(ScopeId::ROOT, || {
+            let shell = Recording {
+                shell: ServerShell::new(MACHINE, link.state, phone),
+                recorder: recorder.clone(),
+                last: None,
+            };
+            spawn(async move {
+                server.run(link, commands, recorder, shell).await;
+                let _ = link_ended.send(());
+            });
+        });
+        tokio::pin!(ended);
+        loop {
+            tokio::select! {
+                output = &mut ended => return Some(output),
+                _ = &mut over => {
+                    assert_eq!(end, LinkEnd::Allowed, "the link ended");
+                    return None;
+                }
+                () = dom.wait_for_work() => dom.render_immediate(&mut NoOpMutations),
+            }
         }
     }
 
@@ -394,10 +436,9 @@ mod tests {
         recorder: Recorder,
         test: F,
     ) -> F::Output {
-        tokio::select! {
-            () = link.run(commands, recorder) => panic!("the link ended"),
-            output = test => output,
-        }
+        run_until(link, commands, recorder, test, LinkEnd::Fails)
+            .await
+            .expect("the test ends first")
     }
 
     #[tokio::test(start_paused = true)]
@@ -486,45 +527,43 @@ mod tests {
         beside(link, received, recorder, async {
             let (mut peer, _) = Peer::accept(&mut streams).await;
             peer.welcome().await;
-            let (_, request) = peer.request().await;
-            assert_eq!(request, Request::MachineLoad);
-            drop(peer);
+            // Other requests may come before the load's.
+            let load = loop {
+                let (id, request) = peer.request().await;
+                if request == Request::MachineLoad {
+                    break id;
+                }
+            };
+            let refused = ErrorBody {
+                code: ErrorCode::Unsupported,
+                message: "no /proc".to_owned(),
+            };
+            peer.send(&ServerMessage::Response {
+                id: load,
+                result: ResponseResult::Error(refused),
+            })
+            .await;
 
             let mut notes = Vec::new();
             while !notes.contains(&Heard::Load) {
                 notes.push(in_time(heard.recv()).await.unwrap());
             }
+            drop(peer);
             wants_load.set(false);
             let (mut peer, _) = Peer::accept(&mut streams).await;
             peer.welcome().await;
             tokio::time::sleep(LOAD_POLL * 3).await;
-            let asked =
+            let mut asked = Vec::new();
+            while let Ok(Ok(Some(ClientMessage::Request { request, .. }))) =
                 tokio::time::timeout(Duration::ZERO, peer.reader.next_message::<ClientMessage>())
-                    .await;
-            assert!(asked.is_err(), "nobody looks");
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_held_finish_is_released_when_due() {
-        let (link, mut streams) = in_app();
-        let (_commands, received) = mpsc::unbounded_channel();
-        let (recorder, _heard) = Recorder::new();
-        let due = tokio::time::Instant::now().into_std() + Duration::from_millis(30);
-        recorder.next_finish.set(Some(due));
-        let finishes = Rc::clone(&recorder.finishes);
-
-        beside(link, received, recorder, async {
-            let (mut peer, _) = Peer::accept(&mut streams).await;
-            peer.welcome().await;
-            in_time(async {
-                while finishes.borrow().is_empty() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await;
-            assert!(finishes.borrow().iter().all(|finish| *finish >= due));
+                    .await
+            {
+                asked.push(*request);
+            }
+            assert!(
+                !asked.contains(&Request::MachineLoad),
+                "nobody looks: {asked:?}"
+            );
         })
         .await;
     }
@@ -539,10 +578,19 @@ mod tests {
             let (mut peer, _) = Peer::accept(&mut streams).await;
             peer.welcome().await;
             drop(commands);
+            // The link ends before this does.
+            std::future::pending::<()>().await;
             peer
         };
-        let (_peer, ()) =
-            in_time(async { tokio::join!(stopped, link.run(received, recorder)) }).await;
+        let ended = in_time(run_until(
+            link,
+            received,
+            recorder,
+            stopped,
+            LinkEnd::Allowed,
+        ))
+        .await;
+        assert!(ended.is_none(), "the link ends with its commands");
     }
 
     /// A key no one has the private half of.
@@ -580,13 +628,18 @@ mod tests {
         let known_hosts = temp.path().join("known_hosts");
         let (seen, other) = (made_up_key(1), made_up_key(2));
         let needs = NeedsUser::UnknownHostKey(seen.clone());
+        let Runtime {
+            dom: _dom,
+            link: shared,
+            ..
+        } = runtime();
         let (link, stop) = stopped_at(known_hosts.clone(), needs, &seen);
         let (commands, mut received) = mpsc::unbounded_channel();
         let (recorder, mut heard) = Recorder::new();
         commands.send(Command::Confirm(other)).unwrap();
         commands.send(Command::Confirm(seen.clone())).unwrap();
 
-        let waited = in_time(link.wait_for_user(stop, &mut received, &recorder)).await;
+        let waited = in_time(link.wait_for_user(&shared, stop, &mut received, &recorder)).await;
 
         assert_eq!(waited, Some(()));
         assert_eq!(heard.try_recv().unwrap(), Heard::Confirmed(seen.clone()));
@@ -604,13 +657,18 @@ mod tests {
         let (old, new) = (made_up_key(1), made_up_key(2));
         std::fs::write(&known_hosts, holding(&old)).unwrap();
         let needs = NeedsUser::HostKeyChanged(new.clone());
+        let Runtime {
+            dom: _dom,
+            link: shared,
+            ..
+        } = runtime();
         let (link, stop) = stopped_at(known_hosts.clone(), needs, &new);
         let (commands, mut received) = mpsc::unbounded_channel();
         let (recorder, mut heard) = Recorder::new();
         commands.send(Command::Confirm(old.clone())).unwrap();
         commands.send(Command::Confirm(new.clone())).unwrap();
 
-        let waited = in_time(link.wait_for_user(stop, &mut received, &recorder)).await;
+        let waited = in_time(link.wait_for_user(&shared, stop, &mut received, &recorder)).await;
 
         assert_eq!(waited, Some(()));
         assert_eq!(heard.try_recv().unwrap(), Heard::Confirmed(new.clone()));
@@ -628,6 +686,11 @@ mod tests {
         let known_hosts = folder.join("known_hosts");
         let seen = made_up_key(1);
         let needs = NeedsUser::UnknownHostKey(seen.clone());
+        let Runtime {
+            dom: _dom,
+            link: shared,
+            ..
+        } = runtime();
         let (link, stop) = stopped_at(known_hosts.clone(), needs, &seen);
         let (commands, mut received) = mpsc::unbounded_channel();
         let (recorder, mut heard) = Recorder::new();
@@ -646,7 +709,7 @@ mod tests {
                 Some(Heard::Confirmed(seen.clone()))
             );
         };
-        let waiting = link.wait_for_user(stop, &mut received, &recorder);
+        let waiting = link.wait_for_user(&shared, stop, &mut received, &recorder);
         let ((), waited) = in_time(async { tokio::join!(user, waiting) }).await;
 
         assert_eq!(waited, Some(()));

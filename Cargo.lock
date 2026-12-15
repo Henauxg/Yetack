@@ -834,6 +834,7 @@ dependencies = [
  "anyhow",
  "cockpit_app",
  "cockpit_client",
+ "cockpit_link",
  "cockpit_protocol",
  "dioxus",
  "futures-util",
