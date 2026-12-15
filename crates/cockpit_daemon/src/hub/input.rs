@@ -7,7 +7,7 @@ use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
     AccountId, AccountState, AgentId, CostUsd, DaemonId, ErrorBody, Frame, MoveProgress,
     PermissionMode, Repository, Request, ResponseBody, ResponseResult, Seq, ShellChoice, SignIn,
-    SlashCommand, Snapshot, TerminalId, Timestamp, TransferAction, TransferId,
+    SlashCommand, Snapshot, TaskId, TerminalId, Timestamp, TransferAction, TransferId,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -130,6 +130,13 @@ pub(crate) enum HubInput {
         transfer: TransferId,
         landed: Result<Landed, ErrorBody>,
         reply: Reply,
+    },
+    /// A scheduled task's run started its new agent, or could not. `reply` is `tasks.run_now`'s.
+    TaskRunStarted {
+        task: TaskId,
+        at: Timestamp,
+        result: ResponseResult,
+        reply: Option<Reply>,
     },
     /// The periodic check read the accounts' folders. `None` when it could not run.
     SignInsChecked(Option<SignInCheck>),

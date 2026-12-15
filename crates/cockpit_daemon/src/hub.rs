@@ -18,6 +18,7 @@ mod scheduled;
 mod shells;
 mod start;
 mod state;
+mod tasks;
 mod terminal_text;
 mod terminals;
 mod transfers;

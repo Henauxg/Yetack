@@ -2,7 +2,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::{env, io};
 
-use cockpit_protocol::{AgentId, TransferId};
+use cockpit_protocol::{AgentId, TaskId, TransferId};
 
 use crate::daemon_config::HOME_ENV;
 #[cfg(windows)]
@@ -28,6 +28,7 @@ const DAEMON_ID_FILE: &str = "daemon-id";
 const AGENTS_FILE: &str = "agents.json";
 const SETTINGS_FILE: &str = "settings.json";
 const CLOSED_SESSIONS_FILE: &str = "closed-sessions.json";
+const TASKS_FILE: &str = "tasks.json";
 const NO_HOOKS_SETTINGS_FILE: &str = "no-hooks-settings.json";
 const EVENTS_FOLDER: &str = "events";
 const RAW_FOLDER: &str = "raw";
@@ -35,7 +36,8 @@ const DETAILS_FOLDER: &str = "details";
 const SET_ASIDE_FOLDER: &str = "set-aside";
 const INCOMING_FOLDER: &str = "incoming";
 const SCHEDULED_FOLDER: &str = "scheduled";
-const SCHEDULED_EXTENSION: &str = "json";
+const JSON_EXTENSION: &str = "json";
+const TASK_IMAGES_FOLDER: &str = "task-images";
 const RAW_LOG_EXTENSION: &str = "jsonl";
 
 /// Only the owner may enter the folders.
@@ -110,6 +112,7 @@ impl StateDir {
             state.raw(),
             state.details(),
             state.scheduled(),
+            state.task_images(),
         ] {
             create_private_folder(&folder)?;
         }
@@ -164,6 +167,11 @@ impl StateDir {
         self.root.join(SETTINGS_FILE)
     }
 
+    /// The scheduled tasks.
+    pub(crate) fn tasks_file(&self) -> PathBuf {
+        self.root.join(TASKS_FILE)
+    }
+
     /// Claude Code settings that turn every hook off, for the `claude` of `claude.defaults`.
     pub(crate) fn no_hooks_settings_file(&self) -> PathBuf {
         self.root.join(NO_HOOKS_SETTINGS_FILE)
@@ -212,7 +220,18 @@ impl StateDir {
     /// `scheduled/<agent-id>.json`.
     pub(crate) fn scheduled_file(&self, agent: AgentId) -> PathBuf {
         self.scheduled()
-            .join(format!("{}.{SCHEDULED_EXTENSION}", agent.get()))
+            .join(format!("{}.{JSON_EXTENSION}", agent.get()))
+    }
+
+    /// `task-images/`: the images of each task's prompt, which `tasks.json` leaves out.
+    pub(crate) fn task_images(&self) -> PathBuf {
+        self.root.join(TASK_IMAGES_FOLDER)
+    }
+
+    /// `task-images/<task-id>.json`.
+    pub(crate) fn task_images_file(&self, task: TaskId) -> PathBuf {
+        self.task_images()
+            .join(format!("{}.{JSON_EXTENSION}", task.get()))
     }
 
     /// `raw/<agent-id>.jsonl`.

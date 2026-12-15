@@ -244,6 +244,7 @@ mod tests {
             account: AccountId::DEFAULT,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
+            task: None,
         };
         AgentsFile {
             next_agent: AgentId::new(4),

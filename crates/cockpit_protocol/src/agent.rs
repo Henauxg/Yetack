@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
-use crate::ids::{AccountId, AgentId, ClaudeSessionId};
+use crate::ids::{AccountId, AgentId, ClaudeSessionId, TaskId};
 use crate::position::Position;
 use crate::repository::Repository;
 use crate::stored_bool::{FromStoredBool, enum_or_stored_bool};
@@ -152,6 +152,10 @@ pub struct AgentSummary {
     /// them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_scheduled_at: Option<Timestamp>,
+    /// The scheduled task whose run started the agent. `None` for another agent, and from a
+    /// daemon that predates tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskId>,
 }
 
 /// A Claude Code version as `claude` reports it, such as "2.1.319".

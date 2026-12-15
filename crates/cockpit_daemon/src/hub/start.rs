@@ -24,6 +24,7 @@ use crate::hub::agents::{STOPPED_WHILE_STARTING, respond};
 use crate::hub::folders::{PlacedCopy, Target};
 use crate::hub::input::{ControlPurpose, HubInput, Reply};
 use crate::hub::state::{Agent, Hub};
+use crate::hub::tasks::{TaskSave, TaskStart};
 use crate::hub::transfers::{self, Arrival};
 use crate::hub::{errors, state};
 use crate::process::{ClaudeCommand, InterruptedTurn, Spawned, UserSetup};
@@ -47,6 +48,10 @@ pub(crate) enum FolderRequest {
     Move(Target),
     /// `sessions.import_start`.
     Import(Box<ImportStartParams>),
+    /// `tasks.save` of a task that starts new agents in this folder.
+    SaveTask(Box<TaskSave>),
+    /// A scheduled task's run starts a new agent.
+    TaskRun(Box<TaskStart>),
 }
 
 /// A start of an agent's `claude`, from the hub to the task that starts it, and back.
@@ -149,10 +154,15 @@ impl Hub {
             Err(error) => return respond(reply, Err(error)),
         };
         match request {
-            FolderRequest::Start(params) => self.start_agent_in(params, folder, reply),
+            FolderRequest::Start(params) => self.start_agent_in(params, folder, None, reply),
             FolderRequest::Fork(target) => self.fork_to(target, folder, reply),
             FolderRequest::Move(target) => self.move_to(target, folder, reply),
             FolderRequest::Import(params) => self.import_to(*params, folder, reply),
+            FolderRequest::SaveTask(save) => self.task_folder_resolved(*save, folder, reply),
+            FolderRequest::TaskRun(run) => {
+                let TaskStart { task, params } = *run;
+                self.start_agent_in(params, folder, Some(task), reply);
+            }
         }
     }
 

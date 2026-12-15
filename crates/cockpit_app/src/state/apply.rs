@@ -21,7 +21,7 @@ use super::transcript::Transcript;
 use super::{
     actions, claude_command, daemon_start, daemon_update, details_updates, file_reread, file_tree,
     git, grouping, machine_sources, move_progress, notification_levels, project_menu, projects,
-    resume, saved_files, sending, terminal_menu, terminals,
+    resume, saved_files, sending, tasks, terminal_menu, terminals,
 };
 use crate::machine::MachineId;
 
@@ -109,6 +109,7 @@ fn apply_session_update(
             apply_catchup(state, drafts, catchup, machine);
             terminals::connected(state, machine);
             git::connected(state, machine);
+            tasks::connected(state, machine);
             machine_sources::connected(state, machine);
             Vec::new()
         }
@@ -150,6 +151,10 @@ fn apply_session_update(
         }
         SessionUpdate::MoveProgress(progress) => {
             move_progress::arrived(state, progress);
+            Vec::new()
+        }
+        SessionUpdate::TasksChanged(listed) => {
+            tasks::changed(state, machine, listed);
             Vec::new()
         }
     }

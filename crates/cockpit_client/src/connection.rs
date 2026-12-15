@@ -6,7 +6,7 @@ use std::time::Duration;
 use cockpit_protocol::{
     AgentId, BuildCommit, Catchup, ClientMessage, DaemonId, EventRecord, Frame, FrameError,
     FrameReader, FrameWriter, MoveProgress, PROTOCOL_VERSION, ReleaseVersion, Request, RequestId,
-    ResponseBody, Seq, ServerMessage, TerminalUpdate,
+    ResponseBody, Seq, ServerMessage, Task, TerminalUpdate,
 };
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -27,8 +27,8 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const EVENT_QUEUE: usize = 4096;
 
 /// The unnumbered messages that wait for `next_unnumbered`. One that finds the queue full is
-/// dropped: a client asks `terminal.attach` for the output it missed, and the next progress of a
-/// move replaces the one lost.
+/// dropped: a client asks `terminal.attach` for the output it missed, the next progress of a move
+/// replaces the one lost, and the next change of the tasks brings them all.
 const UNNUMBERED_QUEUE: usize = 4096;
 
 /// What the daemon sends outside its numbered events.
@@ -36,6 +36,7 @@ const UNNUMBERED_QUEUE: usize = 4096;
 pub(crate) enum Unnumbered {
     Terminal(TerminalUpdate),
     MoveProgress(MoveProgress),
+    TasksChanged(Vec<Task>),
 }
 
 /// A connection that passed the handshake.
@@ -259,6 +260,7 @@ where
             | ServerMessage::Event(_)
             | ServerMessage::Terminal(_)
             | ServerMessage::MoveProgress(_)
+            | ServerMessage::TasksChanged { .. }
             | ServerMessage::Ping,
         ) => Err(ConnectError::Unexpected),
         None => Err(ConnectError::Closed),
@@ -394,6 +396,11 @@ fn dispatch(
         ServerMessage::MoveProgress(progress) => {
             let progress = Unnumbered::MoveProgress(progress);
             ends.unnumbered.send_or_drop(progress) != Sent::Closed
+        }
+        ServerMessage::TasksChanged { tasks } => {
+            ends.unnumbered
+                .send_or_drop(Unnumbered::TasksChanged(tasks))
+                != Sent::Closed
         }
         ServerMessage::Welcome { .. } | ServerMessage::Refused { .. } => {
             tracing::warn!("the daemon sent a second handshake message");

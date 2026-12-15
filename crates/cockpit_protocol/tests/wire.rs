@@ -16,39 +16,42 @@ use std::time::Duration;
 use cockpit_protocol::{
     Account, AccountAddParams, AccountChangeParams, AccountId, AccountParams, AccountPlanUsage,
     AccountState, AgentDetails, AgentHistory, AgentId, AgentLoad, AgentParams, AgentStatus,
-    AgentSummary, Answer, AnswerParams, AnswerState, Approval, ApprovalAnswer, ApprovalDecision,
-    AskedQuestion, BackgroundTask, BackgroundTaskId, BackgroundTaskKind, BackgroundTaskStatus,
-    Base64, BlameRun, BranchState, BuildCommit, ByteCount, Catchup, ChangedFile, CheckoutKind,
-    CheckoutState, ClaudeCodeVersion, ClaudeCommandParams, ClaudeDefaults, ClaudeDefaultsParams,
-    ClaudeLoad, ClaudeRoute, ClaudeSessionId, ClientMessage, CommandChanges, CommandKind,
-    CommandLoad, Commit, CommitHash, CommitTexts, Completeness, ContextCategory, ContextUsage,
-    Conversation, ConversationParams, ConversationPlace, ConversationSize, Cores, CostUsd,
-    CredentialSource, DEFAULT_TITLE_MAX_CHARS, DaemonId, DetailsChange, DirEntry, DirListing,
-    EditTexts, Effort, EffortSource, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody,
-    ErrorCode, Event, EventRecord, ExportEndParams, ExportOutcome, ExportReadParams,
-    ExportStartParams, FileChange, FileEdit, FileStatus, FindFilesParams, FoldersListParams,
-    FoundFile, GitBlame, GitCommitFile, GitFile, GitFileParams, GitIgnore, GitShowParams,
-    GitStatus, HistoryPage, HistoryParams, IgnoredSearch, IgnoredSearched, Image, ImageMediaType,
-    ImportStartParams, ImportWriteParams, ItemBody, ItemId, LineCounts, ListDirParams, LoadAverage,
-    LoadHistory, LogEntry, MachineLoad, MachineTerminalInfo, MachineTerminalOpenParams, Mark,
-    MarkParams, McpCallbackParams, McpRemoveParams, McpScope, McpServer, McpServerParams,
-    McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpTransport,
-    MemoryCopy, Method, MoveParams, MoveProgress, MoveStep, Notes, NoticeKind, OlderItems,
-    OnRemote, PROTOCOL_VERSION, PastSession, PendingId, PermissionMode, PlaceParams, Plan,
-    PlanAnswer, PlanDecision, PlanUsage, Position, ProcessId, Prompt, PromptDelivery, PromptId,
-    PromptParams, Question, QuestionAnswer, QuestionOption, QueuedPromptParams, RateLimitStatus,
-    ReadFileParams, ReleaseVersion, Remote, RenameParams, Repository, Request, RequestId,
-    ResourceUse, ResponseBody, ResponseResult, ScheduleParams, ScheduledPrompt, ScheduledPromptId,
-    ScheduledPromptParams, Selection, SendTrigger, Seq, ServerLoad, ServerMessage, ServerPoint,
-    SessionResumeParams, SessionUse, SetEffortParams, SetModeParams, SetModelParams, Settings,
-    ShellChoice, SignIn, SignInWait, SlashCommand, Snapshot, StartParams, StopProcessParams,
-    StopTaskParams, Subagent, SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem,
-    TaskProgress, TaskStatus, TerminalChange, TerminalExit, TerminalId, TerminalInfo,
-    TerminalInputParams, TerminalOpenParams, TerminalOwner, TerminalParams, TerminalReadParams,
-    TerminalRenameParams, TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt,
-    TerminalUpdate, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TranscriptItem,
-    TransferAction, TransferFile, TransferId, TransferParams, TransferPart, TurnEnd, TurnOutcome,
-    Upstream, UsageWindow, UserMessage, WaitingPrompt, WaitingState, WindowUsage,
+    AgentSummary, AgentWorks, Answer, AnswerParams, AnswerState, Approval, ApprovalAnswer,
+    ApprovalDecision, AskedQuestion, BackgroundTask, BackgroundTaskId, BackgroundTaskKind,
+    BackgroundTaskStatus, Base64, BlameRun, BranchState, BuildCommit, ByteCount, Catchup,
+    ChangedFile, CheckoutKind, CheckoutState, ClaudeCodeVersion, ClaudeCommandParams,
+    ClaudeDefaults, ClaudeDefaultsParams, ClaudeLoad, ClaudeRoute, ClaudeSessionId, ClientMessage,
+    CommandChanges, CommandKind, CommandLoad, Commit, CommitHash, CommitTexts, Completeness,
+    ContextCategory, ContextUsage, Conversation, ConversationParams, ConversationPlace,
+    ConversationSize, Cores, CostUsd, CredentialSource, DEFAULT_TITLE_MAX_CHARS, DaemonId,
+    DetailsChange, DirEntry, DirListing, EditTexts, Effort, EffortSource, EntryKind, EntryLink,
+    EnvironmentCredentials, ErrorBody, ErrorCode, Event, EventRecord, ExportEndParams,
+    ExportOutcome, ExportReadParams, ExportStartParams, FileChange, FileEdit, FileStatus,
+    FindFilesParams, FoldersListParams, FoundFile, GitBlame, GitCommitFile, GitFile, GitFileParams,
+    GitIgnore, GitShowParams, GitStatus, HistoryPage, HistoryParams, IgnoredSearch,
+    IgnoredSearched, Image, ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody, ItemId,
+    KeepRuns, LastRunWorks, LineCounts, ListDirParams, LoadAverage, LoadHistory, LogEntry,
+    MachineLoad, MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams,
+    McpCallbackParams, McpRemoveParams, McpScope, McpServer, McpServerParams, McpServerStatus,
+    McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpTransport, MemoryCopy, Method,
+    MissedRun, MoveParams, MoveProgress, MoveStep, Notes, NoticeKind, OlderItems, OnRemote,
+    PROTOCOL_VERSION, PastSession, PendingId, PermissionMode, PlaceParams, Plan, PlanAnswer,
+    PlanDecision, PlanUsage, Position, ProcessId, Prompt, PromptDelivery, PromptId, PromptParams,
+    Question, QuestionAnswer, QuestionOption, QueuedPromptParams, RateLimitStatus, ReadFileParams,
+    ReleaseVersion, Remote, RenameParams, Repository, Request, RequestId, ResourceUse,
+    ResponseBody, ResponseResult, RunOutcome, RunsIn, Schedule, ScheduleParams, ScheduledPrompt,
+    ScheduledPromptId, ScheduledPromptParams, Selection, SendTrigger, Seq, ServerLoad,
+    ServerMessage, ServerPoint, SessionResumeParams, SessionUse, SetEffortParams, SetModeParams,
+    SetModelParams, Settings, ShellChoice, SignIn, SignInWait, SlashCommand, Snapshot, StartParams,
+    StopProcessParams, StopTaskParams, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
+    Task, TaskDate, TaskId, TaskListItem, TaskParams, TaskPauseParams, TaskProgress, TaskRun,
+    TaskSaveParams, TaskSpec, TaskStatus, TaskTime, TaskZone, TerminalChange, TerminalExit,
+    TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalOwner,
+    TerminalParams, TerminalReadParams, TerminalRenameParams, TerminalResizeParams,
+    TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate, Timestamp, TokenUsage,
+    ToolCall, ToolCallStatus, TranscriptItem, TransferAction, TransferFile, TransferId,
+    TransferParams, TransferPart, TurnEnd, TurnOutcome, Upstream, UsageWindow, UserMessage,
+    WaitingPrompt, WaitingState, Weekday, WindowUsage,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -146,6 +149,7 @@ fn summary() -> AgentSummary {
         repository: None,
         claude_code_version: Some(ClaudeCodeVersion::new("9.9.9".to_owned())),
         next_scheduled_at: Some(at(1_700_010_060_000)),
+        task: Some(TaskId::new(2)),
     }
 }
 
@@ -180,6 +184,7 @@ fn idle_summary() -> AgentSummary {
         repository: None,
         claude_code_version: None,
         next_scheduled_at: None,
+        task: None,
     }
 }
 
@@ -937,6 +942,129 @@ fn requests() -> Vec<Request> {
         Request::AccountsRemove(AccountParams {
             account: work_account().id,
         }),
+        Request::TasksList,
+        Request::TasksSave(TaskSaveParams {
+            task: Some(TaskId::new(2)),
+            spec: task_spec(),
+            images: Some(vec![image()]),
+        }),
+        Request::TasksRemove(TaskParams {
+            task: TaskId::new(2),
+        }),
+        Request::TasksRunNow(TaskParams {
+            task: TaskId::new(2),
+        }),
+        Request::TasksSetPaused(TaskPauseParams {
+            task: TaskId::new(2),
+            paused: true,
+        }),
+        Request::TasksImages(TaskParams {
+            task: TaskId::new(2),
+        }),
+    ]
+}
+
+fn task_spec() -> TaskSpec {
+    TaskSpec {
+        name: "Deps update".to_owned(),
+        prompt: "Update the dependencies, run the tests, and commit.".to_owned(),
+        model: Some("sonnet".to_owned()),
+        effort: Some(Effort::High),
+        mode: Some(PermissionMode::AcceptEdits),
+        runs_in: RunsIn::NewAgent {
+            account: work_account().id,
+            folder: PathBuf::from("/srv/projects/shop"),
+            if_last_run_works: LastRunWorks::Skip,
+            keep: KeepRuns::LastFive,
+        },
+        when: Schedule::Weekly {
+            days: vec![Weekday::Monday, Weekday::Friday],
+            time: TaskTime::new(2, 0),
+        },
+        zone: TaskZone {
+            name: Some("Europe/Paris".to_owned()),
+            offset_seconds: 3600,
+        },
+        if_missed: MissedRun::RunOnce,
+    }
+}
+
+/// One task per kind of schedule, of place and of outcome.
+fn tasks() -> Vec<Task> {
+    let picked = TaskSpec {
+        runs_in: RunsIn::Agent {
+            agent: agent(),
+            if_agent_works: AgentWorks::SendAfterTurn,
+        },
+        when: Schedule::Hourly {
+            every: 3,
+            from: TaskTime::new(8, 30),
+        },
+        ..task_spec()
+    };
+    let once = TaskSpec {
+        when: Schedule::Once {
+            date: TaskDate::new(2026, 12, 15),
+            time: TaskTime::new(9, 0),
+        },
+        ..task_spec()
+    };
+    let daily = TaskSpec {
+        when: Schedule::Daily {
+            time: TaskTime::new(7, 0),
+        },
+        ..task_spec()
+    };
+    vec![
+        Task {
+            id: TaskId::new(2),
+            spec: task_spec(),
+            paused: false,
+            paused_because: None,
+            next_run: Some(at(1_700_010_060_000)),
+            last_run: Some(TaskRun {
+                at: at(1_700_000_000_000),
+                outcome: RunOutcome::Started { agent: agent() },
+            }),
+            image_count: 0,
+        },
+        Task {
+            id: TaskId::new(3),
+            spec: picked,
+            paused: true,
+            paused_because: Some("its agent was closed".to_owned()),
+            next_run: None,
+            last_run: Some(TaskRun {
+                at: at(1_700_000_000_000),
+                outcome: RunOutcome::Skipped {
+                    reason: "the agent was working".to_owned(),
+                },
+            }),
+            image_count: 2,
+        },
+        Task {
+            id: TaskId::new(4),
+            spec: once,
+            paused: false,
+            paused_because: None,
+            next_run: None,
+            last_run: Some(TaskRun {
+                at: at(1_700_000_000_000),
+                outcome: RunOutcome::Failed {
+                    reason: "the folder /srv/projects/shop no longer exists".to_owned(),
+                },
+            }),
+            image_count: 0,
+        },
+        Task {
+            id: TaskId::new(5),
+            spec: daily,
+            paused: false,
+            paused_because: None,
+            next_run: Some(at(1_700_010_060_000)),
+            last_run: None,
+            image_count: 0,
+        },
     ]
 }
 
@@ -1325,6 +1453,11 @@ fn response_bodies() -> Vec<ResponseBody> {
             environment_credentials: EnvironmentCredentials::Set,
         },
         ResponseBody::Account(work_account_state()),
+        ResponseBody::Tasks { tasks: tasks() },
+        ResponseBody::Task(Box::new(tasks().remove(0))),
+        ResponseBody::TaskImages {
+            images: vec![image()],
+        },
     ]
 }
 
@@ -1493,6 +1626,7 @@ fn server_messages() -> Vec<ServerMessage> {
             bytes,
         }));
     }
+    messages.push(ServerMessage::TasksChanged { tasks: tasks() });
     messages.push(ServerMessage::Ping);
     messages
 }
@@ -1664,6 +1798,12 @@ fn method_names_are_pinned() {
             "accounts.add",
             "accounts.change",
             "accounts.remove",
+            "tasks.list",
+            "tasks.save",
+            "tasks.remove",
+            "tasks.run_now",
+            "tasks.set_paused",
+            "tasks.images",
         ]
     );
 }
@@ -1691,6 +1831,7 @@ fn message_and_body_tags_are_pinned() {
             "event",
             "terminal",
             "move_progress",
+            "tasks_changed",
             "ping"
         ]
     );
@@ -1752,6 +1893,9 @@ fn message_and_body_tags_are_pinned() {
             "claude_defaults",
             "accounts",
             "account",
+            "tasks",
+            "task",
+            "task_images",
         ]
     );
     assert_eq!(
@@ -1984,6 +2128,22 @@ fn words_are_pinned() {
     assert_eq!(words::<Notes>(), ["none", "shared", "apart"]);
     assert_eq!(words::<ExportOutcome>(), ["arrived", "cancelled"]);
     assert_eq!(words::<MoveStep>(), ["stop", "copy", "start", "set_aside"]);
+    assert_eq!(
+        words::<Weekday>(),
+        [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday"
+        ]
+    );
+    assert_eq!(words::<LastRunWorks>(), ["skip", "run_anyway"]);
+    assert_eq!(words::<AgentWorks>(), ["send_after_turn", "skip"]);
+    assert_eq!(words::<MissedRun>(), ["run_once", "skip"]);
+    assert_eq!(words::<KeepRuns>(), ["all", "last_five"]);
 }
 
 #[test]
@@ -3422,6 +3582,7 @@ fn an_agent_update_on_the_wire() {
                 "mark": "to_handle",
                 "claude_code_version": "9.9.9",
                 "next_scheduled_at": 1_700_010_060_000_u64,
+                "task": 2,
             },
         }),
     );
@@ -4449,8 +4610,16 @@ fn every_agent_id_of_every_message_can_be_mapped() {
     }
     assert_maps_every_agent(&snapshot(), |snapshot| snapshot.map_agents(shift));
     for message in server_messages() {
-        if let ServerMessage::MoveProgress(progress) = message {
-            assert_maps_every_agent(&progress, |progress| progress.map_agents(shift));
+        match message {
+            ServerMessage::MoveProgress(progress) => {
+                assert_maps_every_agent(&progress, |progress| progress.map_agents(shift));
+            }
+            ServerMessage::TasksChanged { tasks } => {
+                for task in tasks {
+                    assert_maps_every_agent(&task, |task| task.map_agents(shift));
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -4913,4 +5082,152 @@ fn the_claude_defaults_request_and_its_answer_on_the_wire() {
         &without_levels,
         json!({"type": "claude_defaults", "model": "claude-haiku-4-5", "effort": null}),
     );
+}
+
+#[test]
+fn a_task_and_its_requests_on_the_wire() {
+    let task = tasks().remove(0);
+    let save = Request::TasksSave(TaskSaveParams {
+        task: None,
+        spec: task_spec(),
+        images: None,
+    });
+    let pause = Request::TasksSetPaused(TaskPauseParams {
+        task: TaskId::new(2),
+        paused: true,
+    });
+
+    assert_wire(
+        &task,
+        json!({
+            "id": 2,
+            "spec": {
+                "name": "Deps update",
+                "prompt": "Update the dependencies, run the tests, and commit.",
+                "model": "sonnet",
+                "effort": "high",
+                "mode": "acceptEdits",
+                "runs_in": {
+                    "kind": "new_agent",
+                    "account": 2,
+                    "folder": "/srv/projects/shop",
+                    "if_last_run_works": "skip",
+                    "keep": "last_five",
+                },
+                "when": {
+                    "kind": "weekly",
+                    "days": ["monday", "friday"],
+                    "time": {"hour": 2, "minute": 0},
+                },
+                "zone": {"name": "Europe/Paris", "offset_seconds": 3600},
+                "if_missed": "run_once",
+            },
+            "next_run": 1_700_010_060_000_u64,
+            "last_run": {
+                "at": 1_700_000_000_000_u64,
+                "outcome": {"kind": "started", "agent": 3},
+            },
+        }),
+    );
+    assert_wire(
+        &save,
+        json!({
+            "method": "tasks.save",
+            "params": {"task": null, "spec": serde_json::to_value(task_spec()).unwrap()},
+        }),
+    );
+    assert_wire(
+        &pause,
+        json!({"method": "tasks.set_paused", "params": {"task": 2, "paused": true}}),
+    );
+    assert_wire(&Request::TasksList, json!({"method": "tasks.list"}));
+    let kinds: Vec<Value> = tasks()
+        .iter()
+        .map(|task| serde_json::to_value(task).unwrap())
+        .collect();
+    let field = |path: &[&str]| -> Vec<String> {
+        let mut found = Vec::new();
+        for task in &kinds {
+            let mut value = task;
+            for key in path {
+                value = &value[key];
+            }
+            let Value::String(word) = value else {
+                panic!("no {path:?} in {task}");
+            };
+            if !found.contains(word) {
+                found.push(word.clone());
+            }
+        }
+        found
+    };
+    assert_eq!(
+        field(&["spec", "when", "kind"]),
+        ["weekly", "hourly", "once", "daily"]
+    );
+    assert_eq!(field(&["spec", "runs_in", "kind"]), ["new_agent", "agent"]);
+    assert_eq!(
+        kinds
+            .iter()
+            .filter_map(|task| task["last_run"]["outcome"]["kind"].as_str())
+            .collect::<Vec<_>>(),
+        ["started", "skipped", "failed"]
+    );
+    assert_eq!(kinds[1]["paused"], json!(true));
+    assert_eq!(
+        kinds[0].get("paused"),
+        None,
+        "a task that runs leaves it out"
+    );
+}
+
+/// A daemon or an app that predates tasks reads a summary without the field.
+#[test]
+fn a_summary_without_a_task_leaves_the_field_out() {
+    let summary = idle_summary();
+
+    let json = serde_json::to_value(&summary).unwrap();
+
+    assert_eq!(json.get("task"), None);
+    assert_eq!(
+        serde_json::from_value::<AgentSummary>(json).unwrap(),
+        summary
+    );
+}
+
+#[test]
+fn a_tasks_images_travel_apart_from_the_task_list() {
+    let save = Request::TasksSave(TaskSaveParams {
+        task: Some(TaskId::new(3)),
+        spec: task_spec(),
+        images: Some(vec![image()]),
+    });
+    let ask = Request::TasksImages(TaskParams {
+        task: TaskId::new(3),
+    });
+    let answer = ResponseBody::TaskImages {
+        images: vec![image()],
+    };
+    let with_images = serde_json::to_value(&tasks()[1]).unwrap();
+    let without = serde_json::to_value(&tasks()[0]).unwrap();
+
+    assert_eq!(
+        serde_json::to_value(&save).unwrap()["params"]["images"],
+        json!([{"media_type": "image/png", "data": "iVBORw0KGgo="}])
+    );
+    assert_wire(
+        &ask,
+        json!({"method": "tasks.images", "params": {"task": 3}}),
+    );
+    assert_wire(
+        &answer,
+        json!({
+            "type": "task_images",
+            "images": [{"media_type": "image/png", "data": "iVBORw0KGgo="}],
+        }),
+    );
+    assert_eq!(with_images["image_count"], json!(2));
+    assert_eq!(without.get("image_count"), None, "no image leaves it out");
+    let older: Task = serde_json::from_value(without).unwrap();
+    assert_eq!(older.image_count, 0);
 }

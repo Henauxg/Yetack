@@ -7,7 +7,7 @@ use cockpit_protocol::{
     AgentStatus, AgentSummary, ClaudeRoute, Cores, CostUsd, Effort, McpScope, McpServerStatus,
     PermissionMode, SubagentStatus, Timestamp, UsageWindow,
 };
-use jiff::civil::{Date, DateTime};
+use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
 
 /// A model Claude Code accepts by its alias, for the model menu.
@@ -69,6 +69,9 @@ const SHORT_WEEKDAY: &str = "%a";
 
 /// jiff's `strftime` format for a time to the minute, as in "09:05".
 const TIME_TO_MINUTE: &str = "%H:%M";
+
+/// What a time field says when its text is not a time.
+pub const CLOCK_REFUSAL: &str = "Write the time as HH:MM, such as 16:30.";
 
 /// jiff's `strftime` format for a time to the second, as in "09:05:42".
 const TIME_TO_SECOND: &str = "%H:%M:%S";
@@ -653,6 +656,43 @@ fn scheduled_time_on(moment: DateTime, now: DateTime) -> String {
         1..=6 => format!("{} {time}", moment.strftime(SHORT_WEEKDAY)),
         _ => format!("{} {} {time}", moment.day(), moment.strftime(SHORT_MONTH)),
     }
+}
+
+/// A time typed in a time field, on the 24-hour clock: "16:30" or "9:05", whole minutes.
+pub fn parse_clock(text: &str) -> Option<Time> {
+    let (hours, minutes) = text.trim().split_once(':')?;
+    if minutes.len() != 2 || hours.is_empty() || hours.len() > 2 {
+        return None;
+    }
+    let hours: i8 = hours.parse().ok()?;
+    let minutes: i8 = minutes.parse().ok()?;
+    Time::new(hours, minutes, 0, 0).ok()
+}
+
+/// A moment among a task's next runs: "Tue 15 Dec 02:00".
+pub fn day_and_time(moment: Timestamp) -> Option<String> {
+    let moment = local(moment)?;
+    Some(format!(
+        "{} {} {} {}",
+        moment.strftime(SHORT_WEEKDAY),
+        moment.day(),
+        moment.strftime(SHORT_MONTH),
+        moment.strftime(TIME_TO_MINUTE)
+    ))
+}
+
+/// When a task last ran: "11:00" today, "Mon 7 Dec" before.
+pub fn run_day(moment: Timestamp, now: SystemTime) -> Option<String> {
+    let moment = local(moment)?;
+    if moment.date() == local_now(now).date() {
+        return Some(moment.strftime(TIME_TO_MINUTE).to_string());
+    }
+    Some(format!(
+        "{} {} {}",
+        moment.strftime(SHORT_WEEKDAY),
+        moment.day(),
+        moment.strftime(SHORT_MONTH)
+    ))
 }
 
 /// How long until `moment`: "in 12 min", "in 3 h 8 min", "in 2 days". A moment that passed reads

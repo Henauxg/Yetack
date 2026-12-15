@@ -34,9 +34,11 @@ mod program;
 mod repository;
 mod request;
 mod response;
+mod schedule;
 mod session;
 mod settings;
 mod stored_bool;
+mod task;
 mod terminal;
 mod terminal_ids;
 mod time;
@@ -72,7 +74,7 @@ pub use git::{
 };
 pub use ids::{
     AccountId, AgentId, BackgroundTaskId, ClaudeSessionId, ItemId, PendingId, ProcessId, PromptId,
-    RequestId, ScheduledPromptId, Seq,
+    RequestId, ScheduledPromptId, Seq, TaskId,
 };
 pub use machine_load::{
     AgentHistory, AgentLoad, ClaudeLoad, CommandLoad, Cores, LoadAverage, LoadHistory, MachineLoad,
@@ -98,11 +100,20 @@ pub use response::{
     ErrorBody, ErrorCode, FoundFile, GitIgnore, HistoryPage, IgnoredSearched, McpSignIn,
     OlderItems, PastSession, ResponseBody, ResponseResult, is_pdf_name,
 };
+pub use schedule::{
+    MAX_EVERY_HOURS, Schedule, ScheduleError, TaskDate, TaskTime, TaskZone, Weekday,
+};
 pub use session::{
     BuildCommit, Catchup, ClientMessage, PROTOCOL_VERSION, ReleaseVersion, ServerMessage, Snapshot,
 };
 pub use settings::Settings;
 pub use stored_bool::{FromStoredBool, enum_or_stored_bool};
+pub use task::{
+    AgentWorks, KEPT_RUNS, KeepRuns, LastRunWorks, MAX_TASK_IMAGES, MAX_TASK_IMAGES_BYTES,
+    MAX_TASK_NAME_CHARS, MAX_TASK_PROMPT_BYTES, MAX_TASKS, MAX_ZONE_NAME_CHARS, MissedRun,
+    RunOutcome, RunsIn, Task, TaskError, TaskParams, TaskPauseParams, TaskRun, TaskSaveParams,
+    TaskSpec, check_task_images,
+};
 pub use terminal::{
     DaemonId, MAX_TEXT_LINES, MachineTerminalInfo, MachineTerminalOpenParams, SHARE_LABEL,
     ShellChoice, TERMINAL_WORD, TerminalChange, TerminalExit, TerminalId, TerminalInfo,
@@ -113,9 +124,9 @@ pub use terminal::{
 pub use time::Timestamp;
 pub use transcript::{
     AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, EditTexts, FileEdit,
-    Image, ImageMediaType, ItemBody, NoticeKind, Plan, PlanAnswer, PlanDecision, Question,
-    QuestionAnswer, QuestionOption, Selection, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd,
-    TurnOutcome, UserMessage, skill_instructions_title,
+    Image, ImageMediaType, ItemBody, MAX_PROMPT_IMAGE_BYTES, NoticeKind, Plan, PlanAnswer,
+    PlanDecision, Question, QuestionAnswer, QuestionOption, Selection, ToolCall, ToolCallStatus,
+    TranscriptItem, TurnEnd, TurnOutcome, UserMessage, skill_instructions_title,
 };
 pub use transfer::{
     Conversation, ConversationParams, ConversationPlace, ConversationSize, ExportEndParams,

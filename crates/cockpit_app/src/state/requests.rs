@@ -32,7 +32,7 @@ use super::ui_state::{Dialog, OpenFileView, RelocateAction};
 use super::{
     account_copy, accounts, actions, chat_images, chat_reveal, claude_command, claude_defaults,
     details_updates, file_edits, file_tree, git, machine_terminals, mcp_auth_check, mcp_reconnect,
-    mcp_sign_in, page_copy, saved_files, send_later, terminals, transfer,
+    mcp_sign_in, page_copy, saved_files, send_later, tasks, terminals, transfer,
 };
 use crate::machine::MachineId;
 use crate::path_style;
@@ -283,6 +283,21 @@ pub enum Purpose {
         agent: AgentId,
         prompt: ScheduledPromptId,
     },
+    /// `tasks.list`.
+    Tasks,
+    /// `tasks.save` from the task dialog, which closes once the daemon kept the task.
+    TaskSaved {
+        then: tasks::AfterSave,
+    },
+    /// Run now, Pause, Resume or Delete in the "Scheduled" list: its buttons take clicks again
+    /// once it answers, and only a failure shows.
+    TaskAction {
+        task: tasks::TaskKey,
+    },
+    /// `tasks.images` for the task the dialog opened.
+    TaskImages {
+        task: tasks::TaskKey,
+    },
     /// Another request about a message to send later, or a waiting message: its button takes
     /// clicks again once it answers, and only a failure shows.
     Pending {
@@ -348,6 +363,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     requests.extend(machine_terminals::needed_requests(state));
     requests.extend(claude_command::needed_requests(state));
     requests.extend(claude_defaults::needed_requests(state));
+    requests.extend(tasks::needed_requests(state));
     if let Some(reopening) = &state.ui.reopening {
         let back = state
             .agents
@@ -1073,13 +1089,46 @@ pub fn apply_response(
             if let Err(failure) = result {
                 let what = format!("{method} failed");
                 let message = match pending {
-                    send_later::Pending::Queued { .. } => format!("{what}: {}", failure.message),
+                    send_later::Pending::Queued { .. } | send_later::Pending::Task(_) => {
+                        format!("{what}: {}", failure.message)
+                    }
                     send_later::Pending::Schedule(_) | send_later::Pending::Scheduled { .. } => {
                         send_later_failure(&failure, &what)
                     }
                 };
                 state.ui.report(message);
             }
+        }
+        Purpose::Tasks => {
+            let answer = match result {
+                Ok(ResponseBody::Tasks { tasks: listed }) => tasks::ListAnswer::Tasks(listed),
+                Err(failure) if failure.unknown_method => tasks::ListAnswer::OlderDaemon,
+                Err(failure) if failure.transient => tasks::ListAnswer::Lost,
+                other => tasks::ListAnswer::Failed(Failure::from_result(other).message),
+            };
+            tasks::listed(state, machine, answer);
+        }
+        Purpose::TaskSaved { then } => {
+            let answer = match result {
+                Ok(ResponseBody::Task(task)) => tasks::SaveAnswer::Saved(task.id),
+                Err(failure) if failure.unknown_method => tasks::SaveAnswer::OlderDaemon,
+                other => tasks::SaveAnswer::Refused(Failure::from_result(other).message),
+            };
+            tasks::saved(state, machine, then, answer);
+        }
+        Purpose::TaskImages { task } => {
+            let answer = match result {
+                Ok(ResponseBody::TaskImages { images }) => tasks::ImagesAnswer::Images(images),
+                Err(failure) if failure.transient => tasks::ImagesAnswer::Lost,
+                other => tasks::ImagesAnswer::Failed(Failure::from_result(other).message),
+            };
+            tasks::images_answered(state, drafts, task, answer);
+        }
+        Purpose::TaskAction { task } => {
+            let failure = result
+                .err()
+                .map(|failure| format!("{method} failed: {}", failure.message));
+            tasks::action_answered(state, task, failure);
         }
         Purpose::ClaudeDefaults { key, ask } => {
             let answer = match result {
@@ -1499,6 +1548,8 @@ mod tests {
         assert_eq!(
             methods(&first),
             [
+                // Once per connection, for the machine.
+                Method::TasksList,
                 Method::AgentHistory,
                 Method::AgentDetails,
                 Method::AgentGitStatus
@@ -1726,10 +1777,14 @@ mod tests {
             Instant::now(),
             MACHINE,
         );
-        // The new connection also asks Claude Code's defaults again.
+        // The new connection also asks Claude Code's defaults and the tasks again.
         assert_eq!(
             methods(&type_folder(&mut state, "/srv/")),
-            [Method::ClaudeDefaults, Method::FoldersList]
+            [
+                Method::ClaudeDefaults,
+                Method::TasksList,
+                Method::FoldersList
+            ]
         );
     }
 

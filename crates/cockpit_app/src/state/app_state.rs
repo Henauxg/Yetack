@@ -34,6 +34,7 @@ use super::relocate::FormId;
 use super::resume::Resume;
 use super::sending::Sending;
 use super::server_setup::{InstallReport, ServerSetup};
+use super::tasks::TaskListing;
 use super::terminals::AgentTerminals;
 use super::transcript::Transcript;
 use super::transfer::{RunId, TransferRun};
@@ -599,6 +600,8 @@ pub struct MachineState {
     /// After a start without systemd, the server's report while it has a start at boot to offer,
     /// which the Machines dialog shows under the server.
     pub boot_offer: Option<InstallReport>,
+    /// The daemon's scheduled tasks, from `tasks.list` and `TasksChanged` messages.
+    pub tasks: TaskListing,
 }
 
 impl MachineState {
@@ -638,6 +641,7 @@ impl MachineState {
             source: None,
             start: DaemonStart::default(),
             boot_offer: None,
+            tasks: TaskListing::NotAsked,
         }
     }
 

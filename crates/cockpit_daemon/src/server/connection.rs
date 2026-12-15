@@ -774,8 +774,8 @@ mod tests {
     #[test]
     fn an_agents_session_takes_only_its_own_reads() {
         use cockpit_protocol::{
-            AgentParams, DaemonId, MachineTerminalOpenParams, TerminalId, TerminalOwner,
-            TerminalParams, TerminalReadParams, TerminalSize,
+            AgentParams, DaemonId, MachineTerminalOpenParams, TaskId, TaskParams, TaskPauseParams,
+            TerminalId, TerminalOwner, TerminalParams, TerminalReadParams, TerminalSize,
         };
 
         let agent = AgentId::new(4);
@@ -824,6 +824,16 @@ mod tests {
             }),
             agent,
         );
+        // A task runs prompts unattended.
+        let task = TaskId::new(1);
+        let run_task = check_agent_request(&Request::TasksRunNow(TaskParams { task }), agent);
+        let resume_task = check_agent_request(
+            &Request::TasksSetPaused(TaskPauseParams {
+                task,
+                paused: false,
+            }),
+            agent,
+        );
 
         assert_eq!(list, Ok(()));
         assert_eq!(own, Ok(()));
@@ -841,6 +851,8 @@ mod tests {
                 .unwrap_err()
                 .contains("`daemon.set_claude_command`")
         );
+        assert!(run_task.unwrap_err().contains("`tasks.run_now`"));
+        assert!(resume_task.unwrap_err().contains("`tasks.set_paused`"));
     }
 
     /// A second app follows the first one's change, and an app that joins later reads it in the

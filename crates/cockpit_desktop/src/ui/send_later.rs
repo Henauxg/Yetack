@@ -74,23 +74,13 @@ pub fn SendLaterMenu(agent: AgentId) -> Element {
                         }
                     }
                 }
-                input {
-                    class: "text-field later-time",
-                    r#type: "text",
-                    inputmode: "numeric",
-                    aria_label: "Time",
+                ClockField {
+                    class: "later-time",
                     title: "The time it goes, as HH:MM, on this computer's clock",
-                    placeholder: "HH:MM",
-                    maxlength: 5,
                     disabled: empty,
-                    value: "{form.time}",
-                    oninput: move |event| cockpit.update(|state| send_later::type_time(state, event.value())),
-                    onkeydown: move |event| {
-                        if event.key() == Key::Enter {
-                            event.prevent_default();
-                            send_custom();
-                        }
-                    },
+                    value: form.time.clone(),
+                    on_input: move |time| cockpit.update(|state| send_later::type_time(state, time)),
+                    on_enter: move |()| send_custom(),
                 }
                 span { class: "spacer" }
                 button {
@@ -107,6 +97,44 @@ pub fn SendLaterMenu(agent: AgentId) -> Element {
             if empty {
                 p { class: "later-note", "Write a message first: the menu sends the composer's text and images." }
             }
+        }
+    }
+}
+
+/// A time of day typed as HH:MM, on the 24-hour clock whatever the system's locale: a native
+/// time field shows "02:00 AM" in a 12-hour locale. `format::parse_clock` reads it.
+///
+/// Its text starts from `value`, then follows the keyboard alone: a field that takes its value at
+/// each render loses a key typed before the render of the one before.
+#[component]
+pub(super) fn ClockField(
+    class: &'static str,
+    title: &'static str,
+    #[props(default)] disabled: bool,
+    value: String,
+    on_input: EventHandler<String>,
+    on_enter: Option<EventHandler<()>>,
+) -> Element {
+    rsx! {
+        input {
+            class: "text-field clock-field {class}",
+            r#type: "text",
+            inputmode: "numeric",
+            aria_label: "Time",
+            title,
+            placeholder: "HH:MM",
+            maxlength: 5,
+            disabled,
+            initial_value: "{value}",
+            oninput: move |event| on_input.call(event.value()),
+            onkeydown: move |event| {
+                if let Some(on_enter) = on_enter
+                    && event.key() == Key::Enter
+                {
+                    event.prevent_default();
+                    on_enter.call(());
+                }
+            },
         }
     }
 }

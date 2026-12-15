@@ -7,6 +7,7 @@ use cockpit_app::state::sidebar_keys::{self, SidebarItem};
 use cockpit_app::state::{
     ANSWER_KEYS, AppState, Dialog, KeyPress, PAGE_RELOAD_KEY, PaletteOrigin, Popover, Travel,
     Utf16Offset, WaitingKind, accounts, actions, agent_map, escape_under_cover, find, handle_key,
+    tasks,
 };
 use cockpit_protocol::{AgentId, Base64, Image, ImageMediaType, ItemBody};
 use dioxus::dioxus_core::{queue_effect, spawn_forever};
@@ -16,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::connection::Cockpit;
 use crate::desktop_state::DesktopState;
 use crate::ui::{
-    COMMENT_FIELD_ID, FILE_VIEW_ATTRIBUTE, FILES_PANE_ID, FIND_FIELD_IDS, focus_after_find,
-    sidebar_item_id,
+    COMMENT_FIELD_ID, FILE_VIEW_ATTRIBUTE, FILES_PANE_ID, FIND_FIELD_IDS, ImageTarget,
+    add_prompt_image, focus_after_find, sidebar_item_id,
 };
 use crate::voice_desk::{VoiceCommand, VoiceDesk};
 use crate::voice_state::{self, Destination, Field, VoicePhase, VoiceState, dictation_target};
@@ -1107,10 +1108,16 @@ fn receive(cockpit: Cockpit, voice: VoiceDesk, message: BridgeMessage) {
                 media_type,
                 data: Base64::new(data),
             };
-            let added = cockpit.with_drafts(|state, drafts| {
-                let agent = state.ui.selected?;
-                Some(actions::add_image(drafts, agent, image))
-            });
+            // The task dialog covers the composer: a paste there goes to its prompt.
+            let target = {
+                let state = cockpit.state.peek();
+                if tasks::form(&state).is_some() {
+                    Some(ImageTarget::Task)
+                } else {
+                    state.ui.selected.map(ImageTarget::Composer)
+                }
+            };
+            let added = target.map(|target| add_prompt_image(cockpit, target, image));
             if let Some(Err(too_large)) = added {
                 cockpit.update(|state| state.ui.report(too_large.note(PASTED_IMAGE)));
             }

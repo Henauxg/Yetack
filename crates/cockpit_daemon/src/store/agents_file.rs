@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use cockpit_protocol::{
     AccountId, AgentId, ClaudeSessionId, Effort, Mark, PermissionMode, Position, ProcessId, Seq,
-    SessionUse, Timestamp,
+    SessionUse, TaskId, Timestamp,
 };
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +57,10 @@ pub(crate) struct AgentRecord {
     /// session of its own. `Same` in a file saved before forks existed.
     #[serde(default)]
     pub(crate) resume_as: ResumeAs,
+    /// The scheduled task whose run started the agent. `None` for another agent, and in a file
+    /// saved before tasks existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) task: Option<TaskId>,
 }
 
 /// What the next start of an agent with a session does with it.
@@ -204,6 +208,7 @@ mod tests {
                 account: AccountId::new(5),
                 mark: Mark::ToHandle,
                 resume_as: ResumeAs::Fork,
+                task: None,
             }],
         }
     }

@@ -7,21 +7,19 @@ use std::time::{Duration, SystemTime};
 
 use cockpit_app::format::{self, MODE_CHOICES, MODEL_CHOICES};
 use cockpit_app::keymap::Command;
-use cockpit_app::state::actions::ImageTooLarge;
 use cockpit_app::state::send_later::{self, SEND_LATER};
 use cockpit_app::state::sending::{SendingPlace, SendingPrompt};
 use cockpit_app::state::{
     Draft, PaletteOrigin, Popover, accounts, actions, agent_map, chat_images,
 };
 use cockpit_protocol::{
-    AgentId, AgentStatus, Base64, Effort, Image, ImageMediaType, PermissionMode, PromptDelivery,
-    PromptId, SubagentStatus,
+    AgentId, AgentStatus, Effort, Image, PermissionMode, PromptDelivery, PromptId, SubagentStatus,
 };
-use dioxus::html::FileData;
 use dioxus::prelude::*;
 
 use crate::bridge::{self, ATTACH_INPUT_ID, COMPOSER_ID};
 use crate::connection::{Clock, Cockpit};
+use crate::ui::attachments::{AttachButton, Attachments, ImageTarget};
 use crate::ui::exited_bar::ExitedBar;
 use crate::ui::header::cache_left;
 use crate::ui::icons::{Icon, IconKind};
@@ -173,7 +171,6 @@ pub fn Composer() -> Element {
     let mode = summary.mode;
     let mode_label = format::mode_label(mode);
     let can_send = !exited && !draft.is_empty();
-    let accept = accepted_images();
     let title = summary.title.clone();
     let map_status = entry.details.loaded().and_then(agent_map::live_status);
     let map_keys = state.prefs.keys.shown(Command::AgentMap);
@@ -222,34 +219,16 @@ pub fn Composer() -> Element {
                     if !draft.quotes.is_empty() {
                         QuoteRows { agent, quotes: draft.quotes.clone(), wide: chat_is_wide(&state, agent) }
                     }
-                    if !draft.images.is_empty() {
-                        div { class: "attachments",
-                            for (index, image) in draft.images.iter().enumerate() {
-                                span { key: "{index}", class: "attachment",
-                                    button {
-                                        class: "attachment-open",
-                                        title: "Show the image",
-                                        aria_label: "Show image {index + 1}",
-                                        // The image is copied at the click alone: the composer
-                                        // renders each second.
-                                        onclick: move |_| cockpit.update_with_drafts(|state, drafts| {
-                                            let image = drafts.draft(agent).and_then(|draft| draft.images.get(index)).cloned();
-                                            if let Some(image) = image {
-                                                chat_images::open_attached_image(state, agent, Arc::new(image));
-                                            }
-                                        }),
-                                        img { class: "attachment-thumb", src: bridge::image_url(image), alt: "" }
-                                    }
-                                    span { class: "mono", "Image {index + 1}" }
-                                    button {
-                                        class: "icon-button tiny",
-                                        aria_label: "Remove the image",
-                                        onclick: move |_| cockpit.with_drafts(|_, drafts| actions::remove_image(drafts, agent, index)),
-                                        Icon { kind: IconKind::Close, size: 12 }
-                                    }
-                                }
+                    Attachments {
+                        images: draft.images.clone(),
+                        target: ImageTarget::Composer(agent),
+                        // The image is copied at the click alone: the composer renders each second.
+                        on_open: move |index| cockpit.update_with_drafts(|state, drafts| {
+                            let image = drafts.draft(agent).and_then(|draft| draft.images.get(index)).cloned();
+                            if let Some(image) = image {
+                                chat_images::open_attached_image(state, agent, Arc::new(image));
                             }
-                        }
+                        }),
                     }
                     VoiceStrip { agent }
                     AwayStrip { agent }
@@ -265,22 +244,7 @@ pub fn Composer() -> Element {
                         disabled: exited,
                     }
                     div { class: "composer-tools",
-                        label {
-                            class: "icon-button small",
-                            r#for: ATTACH_INPUT_ID,
-                            title: "Attach an image, or paste a screenshot",
-                            Icon { kind: IconKind::Plus, size: 16 }
-                        }
-                        input {
-                            id: ATTACH_INPUT_ID,
-                            class: "hidden-input",
-                            r#type: "file",
-                            accept,
-                            multiple: true,
-                            onchange: move |event: FormEvent| async move {
-                                attach(cockpit, agent, event.files()).await;
-                            },
-                        }
+                        AttachButton { input_id: ATTACH_INPUT_ID, target: ImageTarget::Composer(agent) }
                         button {
                             class: if popover == Some(Popover::Palette(PaletteOrigin::Button)) { "icon-button small active" } else { "icon-button small" },
                             aria_label: "Actions, commands and skills",
@@ -378,58 +342,6 @@ pub fn Composer() -> Element {
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-/// The `accept` list of the file input: the image types Claude reads.
-fn accepted_images() -> String {
-    use strum::VariantArray;
-
-    let types: Vec<String> = ImageMediaType::VARIANTS
-        .iter()
-        .map(|media_type| bridge::mime_type(*media_type))
-        .collect();
-    types.join(",")
-}
-
-async fn attach(cockpit: Cockpit, agent: AgentId, files: Vec<FileData>) {
-    for file in files {
-        let name = file.name();
-        let media_type = file
-            .content_type()
-            .as_deref()
-            .and_then(bridge::image_media_type)
-            .or_else(|| ImageMediaType::from_file_name(&name));
-        let Some(media_type) = media_type else {
-            cockpit.update(|state| {
-                state.ui.report(format!(
-                    "{name} is not an image Claude reads: PNG, JPEG, GIF or WebP."
-                ));
-            });
-            continue;
-        };
-        // Refused before it is read: a file far over the limit would only fill memory.
-        let size = usize::try_from(file.size()).unwrap_or(usize::MAX);
-        if let Err(too_large) = ImageTooLarge::check(size) {
-            cockpit.update(|state| state.ui.report(too_large.note(&name)));
-            continue;
-        }
-        match file.read_bytes().await {
-            Ok(bytes) => {
-                let image = Image {
-                    media_type,
-                    data: Base64::encode(&bytes),
-                };
-                let added =
-                    cockpit.with_drafts(|_, drafts| actions::add_image(drafts, agent, image));
-                if let Err(too_large) = added {
-                    cockpit.update(|state| state.ui.report(too_large.note(&name)));
-                }
-            }
-            Err(error) => {
-                cockpit.update(|state| state.ui.report(format!("Cannot read {name}: {error}")));
             }
         }
     }
@@ -533,13 +445,5 @@ mod tests {
         assert_eq!(end(AgentStatus::Idle, &empty), EndButton::Send);
         assert_eq!(end(AgentStatus::Idle, &written), EndButton::Send);
         assert_eq!(end(AgentStatus::Exited, &written), EndButton::Send);
-    }
-
-    #[test]
-    fn the_file_input_accepts_the_protocol_image_types() {
-        assert_eq!(
-            accepted_images(),
-            "image/png,image/jpeg,image/gif,image/webp"
-        );
     }
 }

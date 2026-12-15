@@ -485,7 +485,8 @@ pub fn toggle(state: &mut AppState) {
             | Dialog::ConfirmStop(_)
             | Dialog::Relocate(_)
             | Dialog::StopIdle(_)
-            | Dialog::TerminalFolder(_),
+            | Dialog::TerminalFolder(_)
+            | Dialog::Task(_),
         ) => return,
         Some(
             Dialog::Switcher

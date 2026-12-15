@@ -10,6 +10,7 @@ use cockpit_protocol::{AgentId, Image, PendingId};
 use super::find::Finds;
 use super::new_agent_palette::OpenPalette;
 use super::quotes::{Quote, QuoteEditor};
+use super::tasks::TaskDraft;
 use super::utf16_offset::Utf16Offset;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -144,6 +145,8 @@ pub struct Drafts {
     pub switcher: SwitcherDraft,
     pub open_file: OpenFileDraft,
     pub file_list: FileListDraft,
+    /// The task dialog's name and prompt.
+    pub task: TaskDraft,
     /// The field where a comment on a quote is written, while it is open.
     pub quote_editor: Option<QuoteEditor>,
     /// The last quote id or opening of the comment field given out.

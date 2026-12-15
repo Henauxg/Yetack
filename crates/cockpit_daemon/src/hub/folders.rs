@@ -601,6 +601,7 @@ impl Hub {
             account: fork.to.account,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Fork,
+            task: None,
         };
         self.start_new_agent(record, Some(past.items), Opening::Fork(copy), reply);
     }

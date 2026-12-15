@@ -240,6 +240,7 @@ mod tests {
             account,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
+            task: None,
         }
     }
 

@@ -245,6 +245,14 @@ impl Hub {
             Request::AccountsRemove(params) => {
                 agents::respond(reply, self.accounts_remove(params.account));
             }
+            Request::TasksList => agents::respond(reply, Ok(self.list_tasks())),
+            Request::TasksSave(params) => self.save_task(params, reply),
+            Request::TasksRemove(params) => agents::respond(reply, self.remove_task(params)),
+            Request::TasksRunNow(params) => self.run_task_now(params, reply),
+            Request::TasksSetPaused(params) => {
+                agents::respond(reply, self.set_task_paused(params));
+            }
+            Request::TasksImages(params) => agents::respond(reply, self.images_of_task(params)),
         }
     }
 

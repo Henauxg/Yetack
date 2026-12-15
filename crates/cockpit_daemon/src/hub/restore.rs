@@ -98,6 +98,7 @@ pub(crate) fn restore(state: &StateDir, default_folder: &Path) -> Result<Restore
             summary.folder = record.folder.clone();
             summary.position = record.position;
             summary.account = record.account;
+            summary.task = record.task;
             summary.mark = record.mark;
             let items: Vec<TranscriptItem> = logged.items.into_values().collect();
             let saved = details.get(&record.id);
@@ -182,6 +183,7 @@ mod tests {
             account: AccountId::DEFAULT,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
+            task: None,
         }
     }
 
@@ -411,6 +413,7 @@ mod tests {
             )),
             running: false,
             resume_as: ResumeAs::Fork,
+            task: None,
             ..record(1)
         };
         AgentsFile {

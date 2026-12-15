@@ -16,7 +16,7 @@ use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::sidebar_keys::SidebarItem;
 use cockpit_app::state::{
     AgentEntry, AppState, Dialog, TitleEdit, TitlePlace, actions, grouping, machines,
-    move_progress, notification_levels, project_menu, projects, settings, to_handle,
+    move_progress, notification_levels, project_menu, projects, settings, tasks, to_handle,
 };
 use cockpit_protocol::{AgentId, AgentStatus, AgentSummary, MAX_TITLE_CHARS, Mark, Timestamp};
 use dioxus::prelude::*;
@@ -38,6 +38,7 @@ use crate::ui::reorder::{
     self, GROUP_END_CLASS, GROUP_HEAD_CLASS, KEPT_GROUP_ID_PREFIX, LIST_ID, PROJECT_DRAG_CLASS,
     ROW_CLASS,
 };
+use crate::ui::scheduled::ScheduledButton;
 use crate::ui::splitter::SIDEBAR_ID;
 use crate::voice_desk::VoiceDesk;
 
@@ -53,6 +54,8 @@ struct AgentRow {
     /// "3/5".
     tasks: Option<String>,
     time: Option<RowTime>,
+    /// "Run of Deps update", for an agent a scheduled task started.
+    run_of: Option<String>,
     /// The title edit, while the agent is renamed in this row.
     edit: Option<TitleEdit>,
     /// The account, with two accounts or more.
@@ -89,7 +92,11 @@ impl AgentRow {
             tasks: summary
                 .task_progress
                 .map(|progress| format!("{}/{}", progress.done, progress.total)),
-            time: row_time(summary),
+            time: row_time(
+                summary,
+                tasks::next_run_to(state, entry.id()).map(|next| next.at),
+            ),
+            run_of: tasks::run_mark(state, entry.id()),
             mark: summary.mark,
             machine: grouping::machine_shown_on_row(state, entry.id())
                 .and_then(|machine| RowMachine::new(state, machine)),
@@ -127,17 +134,24 @@ enum RowTime {
     LastActive(Timestamp),
     /// When the agent's next scheduled message goes.
     Scheduled(Timestamp),
+    /// When a scheduled task next sends its prompt to the agent.
+    TaskRun(Timestamp),
 }
 
-/// `None` from a daemon that does not send the times.
-fn row_time(summary: &AgentSummary) -> Option<RowTime> {
+/// `None` from a daemon that does not send the times. `task_run` is the next run of a task that
+/// sends its prompt to the agent.
+fn row_time(summary: &AgentSummary, task_run: Option<Timestamp>) -> Option<RowTime> {
     match summary.status {
         AgentStatus::Working => summary.turn_started_at.map(RowTime::Turn),
         AgentStatus::NeedsYou => summary.last_activity_at.map(RowTime::Waiting),
-        AgentStatus::Idle | AgentStatus::Exited => summary
-            .next_scheduled_at
-            .map(RowTime::Scheduled)
-            .or_else(|| summary.last_activity_at.map(RowTime::LastActive)),
+        AgentStatus::Idle | AgentStatus::Exited => {
+            let soonest = match (summary.next_scheduled_at, task_run) {
+                (Some(message), Some(run)) if run < message => Some(RowTime::TaskRun(run)),
+                (Some(message), _) => Some(RowTime::Scheduled(message)),
+                (None, run) => run.map(RowTime::TaskRun),
+            };
+            soonest.or_else(|| summary.last_activity_at.map(RowTime::LastActive))
+        }
     }
 }
 
@@ -186,6 +200,12 @@ fn row_time_text(time: RowTime, now: SystemTime) -> RowTimeText {
             let text = format::scheduled_time(moment, now).unwrap_or_default();
             let until = format::time_until(moment, now);
             let tooltip = format!("Sends a message at {text}, {until}");
+            return RowTimeText { text, tooltip };
+        }
+        RowTime::TaskRun(moment) => {
+            let text = format::scheduled_time(moment, now).unwrap_or_default();
+            let until = format::time_until(moment, now);
+            let tooltip = format!("A scheduled task sends its prompt at {text}, {until}");
             return RowTimeText { text, tooltip };
         }
     };
@@ -347,6 +367,7 @@ pub fn Sidebar() -> Element {
                     onclick: move |_| cockpit.update_with_drafts(actions::toggle_switcher),
                     Icon { kind: IconKind::Search, size: 16 }
                 }
+                ScheduledButton {}
                 button {
                     class: "icon-button raised",
                     title: "{new_title}",
@@ -1146,6 +1167,12 @@ fn AgentRowButton(row: AgentRow, class: String) -> Element {
                 } else {
                     span { class: "status-dot", aria_hidden: true }
                 }
+                if let Some(run_of) = &row.run_of {
+                    span { class: "row-run", title: "{run_of}",
+                        Icon { kind: IconKind::CalendarClock, size: 12 }
+                        span { class: "visually-hidden", "{run_of}" }
+                    }
+                }
                 if let Some(machine) = &row.machine {
                     // The account and the machine share one chip.
                     span { class: "row-chip",
@@ -1273,7 +1300,7 @@ fn RowActivity(activity: String, warns: bool, back: bool) -> Element {
 fn RowTimeView(time: RowTime, back: bool) -> Element {
     let Clock(now) = use_context::<Clock>();
     let RowTimeText { text, tooltip } = row_time_text(time, now());
-    let scheduled = matches!(time, RowTime::Scheduled(_));
+    let scheduled = matches!(time, RowTime::Scheduled(_) | RowTime::TaskRun(_));
     let class = match (scheduled, back) {
         (true, true) => "row-time scheduled back",
         (true, false) => "row-time scheduled",
@@ -1376,19 +1403,19 @@ mod tests {
     #[test]
     fn a_working_row_counts_its_turn_and_the_others_their_last_activity() {
         assert_eq!(
-            row_time(&timed(AgentStatus::Working)),
+            row_time(&timed(AgentStatus::Working), None),
             Some(RowTime::Turn(at(700)))
         );
         assert_eq!(
-            row_time(&timed(AgentStatus::NeedsYou)),
+            row_time(&timed(AgentStatus::NeedsYou), None),
             Some(RowTime::Waiting(at(1_000)))
         );
         assert_eq!(
-            row_time(&timed(AgentStatus::Idle)),
+            row_time(&timed(AgentStatus::Idle), None),
             Some(RowTime::LastActive(at(1_000)))
         );
         assert_eq!(
-            row_time(&timed(AgentStatus::Exited)),
+            row_time(&timed(AgentStatus::Exited), None),
             Some(RowTime::LastActive(at(1_000)))
         );
     }
@@ -1401,20 +1428,46 @@ mod tests {
         };
 
         assert_eq!(
-            row_time(&scheduled(AgentStatus::Idle)),
+            row_time(&scheduled(AgentStatus::Idle), None),
             Some(RowTime::Scheduled(at(5_000)))
         );
         assert_eq!(
-            row_time(&scheduled(AgentStatus::Exited)),
+            row_time(&scheduled(AgentStatus::Exited), None),
             Some(RowTime::Scheduled(at(5_000)))
         );
         assert_eq!(
-            row_time(&scheduled(AgentStatus::Working)),
+            row_time(&scheduled(AgentStatus::Working), None),
             Some(RowTime::Turn(at(700)))
         );
         assert_eq!(
-            row_time(&scheduled(AgentStatus::NeedsYou)),
+            row_time(&scheduled(AgentStatus::NeedsYou), None),
             Some(RowTime::Waiting(at(1_000)))
+        );
+    }
+
+    #[test]
+    fn an_existing_agent_of_a_task_shows_its_next_run_when_it_is_sooner_than_its_message() {
+        let scheduled = |status| AgentSummary {
+            next_scheduled_at: Some(at(5_000)),
+            ..timed(status)
+        };
+
+        assert_eq!(
+            row_time(&timed(AgentStatus::Idle), Some(at(9_000))),
+            Some(RowTime::TaskRun(at(9_000)))
+        );
+        assert_eq!(
+            row_time(&scheduled(AgentStatus::Idle), Some(at(4_000))),
+            Some(RowTime::TaskRun(at(4_000)))
+        );
+        assert_eq!(
+            row_time(&scheduled(AgentStatus::Exited), Some(at(6_000))),
+            Some(RowTime::Scheduled(at(5_000)))
+        );
+        assert_eq!(
+            row_time(&timed(AgentStatus::NeedsYou), Some(at(9_000))),
+            Some(RowTime::Waiting(at(1_000))),
+            "an agent that needs you shows how long it waits"
         );
     }
 
@@ -1434,8 +1487,8 @@ mod tests {
 
     #[test]
     fn a_daemon_without_the_times_shows_none() {
-        assert_eq!(row_time(&summary(1, AgentStatus::Working)), None);
-        assert_eq!(row_time(&summary(1, AgentStatus::Idle)), None);
+        assert_eq!(row_time(&summary(1, AgentStatus::Working), None), None);
+        assert_eq!(row_time(&summary(1, AgentStatus::Idle), None), None);
     }
 
     #[test]

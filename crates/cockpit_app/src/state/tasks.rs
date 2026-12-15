@@ -1,0 +1,2012 @@
+//! Scheduled tasks: each machine's list, the "Scheduled" list's rows, the task dialog's form, and
+//! what the sidebar shows of a task's agents. The daemon keeps the tasks and computes their next
+//! run, so the app only shows them, and asks it to change them.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use cockpit_protocol::{
+    AccountId, AgentId, AgentStatus, AgentWorks, Effort, Image, KeepRuns, LastRunWorks, MissedRun,
+    PermissionMode, Request, RunOutcome, RunsIn, Schedule, Task, TaskDate, TaskId, TaskParams,
+    TaskPauseParams, TaskSaveParams, TaskSpec, TaskTime, TaskZone, Timestamp, Weekday,
+    check_task_images,
+};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use strum::VariantArray;
+
+use super::accounts;
+use super::actions::ImageTooLarge;
+use super::app_state::{AppState, MachineState};
+use super::drafts::Drafts;
+use super::machine_picker::{self, MachineOption};
+use super::machines::MachineName;
+use super::requests::{Outgoing, Purpose};
+use super::send_later::Pending;
+use super::ui_state::{Dialog, FolderList, Popover};
+use crate::format;
+use crate::machine::MachineId;
+
+/// What a machine without tasks says in the list, for a daemon that predates them.
+pub const OLDER_DAEMON: &str = "Update this machine's daemon to schedule tasks";
+/// The help under the task dialog's prompt.
+pub const PROMPT_HELP: &str = "Nobody answers during a run: say what to do when it is unsure. An approval or a question waits for you, and notifies you.";
+/// How many next runs the dialog shows.
+const PREVIEW_RUNS: usize = 2;
+/// The time a new task runs at.
+const DEFAULT_TIME: &str = "09:00";
+/// The days "Some days" starts with.
+const WORKDAYS: [Weekday; 5] = [
+    Weekday::Monday,
+    Weekday::Tuesday,
+    Weekday::Wednesday,
+    Weekday::Thursday,
+    Weekday::Friday,
+];
+const WEEKEND: [Weekday; 2] = [Weekday::Saturday, Weekday::Sunday];
+
+/// What the app holds of one machine's tasks.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum TaskListing {
+    /// Since the last connection, nobody asked.
+    #[default]
+    NotAsked,
+    Asking,
+    Listed(Vec<Task>),
+    /// The daemon answered `unknown method`: it predates tasks.
+    OlderDaemon,
+    Failed(String),
+}
+
+impl TaskListing {
+    pub fn tasks(&self) -> &[Task] {
+        match self {
+            Self::Listed(tasks) => tasks,
+            Self::NotAsked | Self::Asking | Self::OlderDaemon | Self::Failed(_) => &[],
+        }
+    }
+}
+
+/// A task of one machine: each daemon numbers its own tasks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TaskKey {
+    pub machine: MachineId,
+    pub task: TaskId,
+}
+
+/// What the task requests leave in the window's state between clicks.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TasksUi {
+    /// The task whose row asks "Delete?", in the list.
+    pub confirm_delete: Option<TaskKey>,
+    /// The tasks the dialog's "Run now" saved, whose run goes with the next requests.
+    pub runs_to_send: Vec<TaskKey>,
+}
+
+/// What `tasks.list` gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListAnswer {
+    Tasks(Vec<Task>),
+    OlderDaemon,
+    /// The connection dropped: the next one asks again.
+    Lost,
+    Failed(String),
+}
+
+/// The machine connected: its tasks may have changed while the app was away.
+pub fn connected(state: &mut AppState, machine: MachineId) {
+    if let Some(known) = state.machines.get_mut(machine) {
+        known.tasks = TaskListing::NotAsked;
+    }
+}
+
+/// `TasksChanged` from the machine's daemon.
+pub fn changed(state: &mut AppState, machine: MachineId, tasks: Vec<Task>) {
+    if let Some(known) = state.machines.get_mut(machine) {
+        known.tasks = TaskListing::Listed(tasks);
+    }
+}
+
+pub fn listed(state: &mut AppState, machine: MachineId, answer: ListAnswer) {
+    let Some(known) = state.machines.get_mut(machine) else {
+        return;
+    };
+    known.tasks = match answer {
+        ListAnswer::Tasks(tasks) => TaskListing::Listed(tasks),
+        ListAnswer::OlderDaemon => TaskListing::OlderDaemon,
+        ListAnswer::Lost => TaskListing::NotAsked,
+        ListAnswer::Failed(message) => TaskListing::Failed(message),
+    };
+}
+
+/// `tasks.list` to each connected machine that was not asked since it connected, and the runs the
+/// dialog's "Run now" saved.
+pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
+    let mut requests = Vec::new();
+    for (machine, known) in state.machines.all_mut() {
+        if known.is_connected() && known.tasks == TaskListing::NotAsked {
+            known.tasks = TaskListing::Asking;
+            requests.push(Outgoing {
+                request: Request::TasksList,
+                purpose: Purpose::Tasks,
+                to: machine,
+            });
+        }
+    }
+    requests.extend(images_request(state));
+    let runs = std::mem::take(&mut state.ui.tasks.runs_to_send);
+    for key in runs {
+        requests.extend(run_now(state, key));
+    }
+    requests
+}
+
+/// The task `key`, when its machine listed it.
+pub fn task(state: &AppState, key: TaskKey) -> Option<&Task> {
+    state
+        .machines
+        .get(key.machine)?
+        .tasks
+        .tasks()
+        .iter()
+        .find(|task| task.id == key.task)
+}
+
+/// Opens or closes the "Scheduled" list.
+pub fn toggle_list(state: &mut AppState) {
+    state.ui.tasks.confirm_delete = None;
+    state.ui.toggle_popover(Popover::Scheduled);
+}
+
+/// The "Scheduled" list: every task of every machine that listed its tasks, the messages to send
+/// later, and the machines whose daemon predates tasks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListView {
+    pub tasks: Vec<TaskRow>,
+    pub messages: Vec<MessageRow>,
+    /// The names of the machines whose daemon predates tasks.
+    pub older: Vec<String>,
+    /// "3 tasks, 1 message".
+    pub count: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskRow {
+    pub key: TaskKey,
+    pub name: String,
+    /// When it runs next, `None` while paused or with no run left.
+    pub next: Option<String>,
+    pub paused: bool,
+    /// Why the daemon paused it, as its tooltip.
+    pub paused_because: Option<String>,
+    /// "Weekdays at 02:00 · devbox · shop · new agent".
+    pub how: String,
+    pub last: LastRun,
+    /// A request about it is on its way.
+    pub busy: bool,
+    /// Its row asks "Delete?".
+    pub confirming: bool,
+}
+
+/// How a task's last run went, as its row says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LastRun {
+    Never,
+    /// The run's agent waits for you.
+    NeedsYou,
+    Ran {
+        day: String,
+    },
+    Skipped {
+        day: String,
+        reason: String,
+    },
+    Failed {
+        day: String,
+        reason: String,
+    },
+}
+
+/// An agent with a message to send later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageRow {
+    pub agent: AgentId,
+    pub title: String,
+    pub at: String,
+}
+
+pub fn list_view(state: &AppState, now: SystemTime) -> ListView {
+    let mut tasks = Vec::new();
+    let mut older = Vec::new();
+    for (machine, known) in state.machines.all() {
+        if known.tasks == TaskListing::OlderDaemon {
+            older.push(MachineName::of(state, machine).name);
+        }
+        for task in known.tasks.tasks() {
+            tasks.push(task_row(state, machine, task, now));
+        }
+    }
+    let mut scheduled: Vec<(Timestamp, &str, AgentId)> = state
+        .agents
+        .values()
+        .filter_map(|entry| {
+            let at = entry.summary.next_scheduled_at?;
+            Some((at, entry.summary.title.as_str(), entry.id()))
+        })
+        .collect();
+    scheduled.sort();
+    let messages: Vec<MessageRow> = scheduled
+        .into_iter()
+        .map(|(at, title, agent)| MessageRow {
+            agent,
+            title: title.to_owned(),
+            at: format::scheduled_time(at, now).unwrap_or_default(),
+        })
+        .collect();
+    let count = format!(
+        "{}, {}",
+        format::count(tasks.len(), "task", "tasks"),
+        format::count(messages.len(), "message", "messages")
+    );
+    ListView {
+        tasks,
+        messages,
+        older,
+        count,
+    }
+}
+
+fn task_row(state: &AppState, machine: MachineId, task: &Task, now: SystemTime) -> TaskRow {
+    let key = TaskKey {
+        machine,
+        task: task.id,
+    };
+    TaskRow {
+        key,
+        name: task.spec.name.clone(),
+        next: task
+            .next_run
+            .filter(|_| !task.paused)
+            .and_then(|at| format::scheduled_time(at, now)),
+        paused: task.paused,
+        paused_because: task.paused_because.clone(),
+        how: how_line(state, machine, &task.spec),
+        last: last_run(state, task, now),
+        busy: state.ui.pending.contains(&Pending::Task(key)),
+        confirming: state.ui.tasks.confirm_delete == Some(key),
+    }
+}
+
+/// "Weekdays at 02:00 · devbox · shop · new agent". The machine shows when the app reaches
+/// several.
+pub fn how_line(state: &AppState, machine: MachineId, spec: &TaskSpec) -> String {
+    let mut parts = vec![describe_when(&spec.when)];
+    if state.machines.len() > 1 {
+        parts.push(MachineName::of(state, machine).name);
+    }
+    match &spec.runs_in {
+        RunsIn::NewAgent { folder, .. } => {
+            parts.push(folder_name(state, machine, folder));
+            parts.push("new agent".to_owned());
+        }
+        RunsIn::Agent { agent, .. } => {
+            let title = state.agents.get(agent).map_or_else(
+                || "an agent that is gone".to_owned(),
+                |entry| format!("\"{}\"", entry.summary.title),
+            );
+            parts.push(format!("in {title}"));
+        }
+    }
+    parts.join(" · ")
+}
+
+/// The folder's own name, by the path rules of its machine.
+fn folder_name(state: &AppState, machine: MachineId, folder: &Path) -> String {
+    let text = folder.to_string_lossy();
+    let style = state
+        .machines
+        .get(machine)
+        .map(|known| known.daemon.path_style());
+    style
+        .and_then(|style| style.file_name(&text).map(str::to_owned))
+        .unwrap_or_else(|| text.into_owned())
+}
+
+fn last_run(state: &AppState, task: &Task, now: SystemTime) -> LastRun {
+    let Some(run) = &task.last_run else {
+        return LastRun::Never;
+    };
+    let day = format::run_day(run.at, now).unwrap_or_default();
+    match &run.outcome {
+        RunOutcome::Started { agent } => {
+            let needs_you = state
+                .agents
+                .get(agent)
+                .is_some_and(|entry| entry.summary.status == AgentStatus::NeedsYou);
+            if needs_you {
+                LastRun::NeedsYou
+            } else {
+                LastRun::Ran { day }
+            }
+        }
+        RunOutcome::Skipped { reason } => LastRun::Skipped {
+            day,
+            reason: reason.clone(),
+        },
+        RunOutcome::Failed { reason } => LastRun::Failed {
+            day,
+            reason: reason.clone(),
+        },
+    }
+}
+
+/// A schedule in words: "Weekdays at 02:00", "Every 3 hours from 08:00", "Once, Tue 15 Dec at
+/// 09:00".
+pub fn describe_when(when: &Schedule) -> String {
+    match when {
+        Schedule::Once { date, time } => {
+            let day = Date::new(
+                date.year,
+                i8::try_from(date.month).unwrap_or(0),
+                i8::try_from(date.day).unwrap_or(0),
+            );
+            let day = day.map_or_else(
+                |_| format!("{}-{:02}-{:02}", date.year, date.month, date.day),
+                |day| day.strftime("%a %-d %b").to_string(),
+            );
+            format!("Once, {day} at {}", clock(*time))
+        }
+        Schedule::Daily { time } => format!("Every day at {}", clock(*time)),
+        Schedule::Weekly { days, time } => {
+            format!("{} at {}", describe_days(days), clock(*time))
+        }
+        Schedule::Hourly { every: 24, from } => format!("Every day at {}", clock(*from)),
+        Schedule::Hourly { every: 1, from } if *from == TaskTime::new(0, 0) => {
+            "Every hour".to_owned()
+        }
+        Schedule::Hourly { every: 1, from } => format!("Every hour from {}", clock(*from)),
+        Schedule::Hourly { every, from } => {
+            format!("Every {every} hours from {}", clock(*from))
+        }
+    }
+}
+
+/// "Weekdays", "Weekends", "Every day", "Mondays", or "Mon, Wed and Fri".
+fn describe_days(days: &[Weekday]) -> String {
+    let set: BTreeSet<Weekday> = days.iter().copied().collect();
+    if set.len() == Weekday::VARIANTS.len() {
+        return "Every day".to_owned();
+    }
+    if set == WORKDAYS.into_iter().collect() {
+        return "Weekdays".to_owned();
+    }
+    if set == WEEKEND.into_iter().collect() {
+        return "Weekends".to_owned();
+    }
+    let days: Vec<Weekday> = set.into_iter().collect();
+    if let [day] = days.as_slice() {
+        return plural_day(*day).to_owned();
+    }
+    let names: Vec<&str> = days.iter().map(|day| weekday_label(*day)).collect();
+    match names.split_last() {
+        Some((last, first)) if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+        Some((last, _)) => (*last).to_owned(),
+        None => "No day".to_owned(),
+    }
+}
+
+/// A day's short name on its chip: "Mon".
+pub fn weekday_label(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Monday => "Mon",
+        Weekday::Tuesday => "Tue",
+        Weekday::Wednesday => "Wed",
+        Weekday::Thursday => "Thu",
+        Weekday::Friday => "Fri",
+        Weekday::Saturday => "Sat",
+        Weekday::Sunday => "Sun",
+    }
+}
+
+fn plural_day(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Monday => "Mondays",
+        Weekday::Tuesday => "Tuesdays",
+        Weekday::Wednesday => "Wednesdays",
+        Weekday::Thursday => "Thursdays",
+        Weekday::Friday => "Fridays",
+        Weekday::Saturday => "Saturdays",
+        Weekday::Sunday => "Sundays",
+    }
+}
+
+/// "02:00".
+pub fn clock(time: TaskTime) -> String {
+    format!("{:02}:{:02}", time.hour, time.minute)
+}
+
+/// Asks before the task leaves.
+pub fn ask_delete(state: &mut AppState, key: TaskKey) {
+    state.ui.tasks.confirm_delete = Some(key);
+}
+
+/// "Keep" on the row that asked.
+pub fn keep(state: &mut AppState) {
+    state.ui.tasks.confirm_delete = None;
+}
+
+/// `tasks.run_now`, unless a request about the task is on its way.
+pub fn run_now(state: &mut AppState, key: TaskKey) -> Option<Outgoing> {
+    let request = Request::TasksRunNow(TaskParams { task: key.task });
+    action(state, key, request)
+}
+
+pub fn set_paused(state: &mut AppState, key: TaskKey, paused: bool) -> Option<Outgoing> {
+    let request = Request::TasksSetPaused(TaskPauseParams {
+        task: key.task,
+        paused,
+    });
+    action(state, key, request)
+}
+
+pub fn remove(state: &mut AppState, key: TaskKey) -> Option<Outgoing> {
+    state.ui.tasks.confirm_delete = None;
+    action(
+        state,
+        key,
+        Request::TasksRemove(TaskParams { task: key.task }),
+    )
+}
+
+fn action(state: &mut AppState, key: TaskKey, request: Request) -> Option<Outgoing> {
+    if !state.ui.pending.insert(Pending::Task(key)) {
+        return None;
+    }
+    Some(Outgoing {
+        request,
+        purpose: Purpose::TaskAction { task: key },
+        to: key.machine,
+    })
+}
+
+/// The answer to a request of the list: its buttons take clicks again, and a failure shows.
+pub fn action_answered(state: &mut AppState, key: TaskKey, failure: Option<String>) {
+    state.ui.pending.remove(&Pending::Task(key));
+    if let Some(message) = failure {
+        state.ui.report(message);
+    }
+}
+
+/// Where the task dialog's runs go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Place {
+    #[default]
+    NewAgent,
+    Agent,
+}
+
+/// The task dialog's "When".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, VariantArray)]
+pub enum WhenKind {
+    Once,
+    #[default]
+    EveryDay,
+    SomeDays,
+    EveryFewHours,
+}
+
+impl WhenKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Once => "Once",
+            Self::EveryDay => "Every day",
+            Self::SomeDays => "Some days",
+            Self::EveryFewHours => "Every few hours",
+        }
+    }
+}
+
+/// A menu of the task dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskMenu {
+    Machine,
+    Account,
+    Agent,
+    Model,
+    Mode,
+}
+
+/// What the dialog does once the daemon saved the task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterSave {
+    Close,
+    /// "Run now": the task runs once saved.
+    RunNow,
+}
+
+/// The task dialog. The name and the prompt are in the drafts, and the folder in the new agent
+/// draft's folder, which the folder field follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskForm {
+    pub machine: MachineId,
+    /// The task it edits, `None` for a new one.
+    pub task: Option<TaskId>,
+    pub model: Option<String>,
+    pub effort: Option<Effort>,
+    pub mode: Option<PermissionMode>,
+    pub place: Place,
+    pub account: AccountId,
+    /// The app's id of the existing agent the runs go to.
+    pub agent: Option<AgentId>,
+    pub when: WhenKind,
+    pub days: BTreeSet<Weekday>,
+    /// As typed, such as "02:00".
+    pub time: String,
+    pub date: TaskDate,
+    /// Every how many hours, for "Every few hours".
+    pub every: u8,
+    pub if_last_run_works: LastRunWorks,
+    pub keep: KeepRuns,
+    pub if_agent_works: AgentWorks,
+    pub if_missed: MissedRun,
+    pub menu: Option<TaskMenu>,
+    pub folders: Option<FolderList>,
+    /// A `tasks.save` is on its way.
+    pub saving: Option<AfterSave>,
+    pub images: FormImages,
+    /// Why the form or the daemon refused the task.
+    pub error: Option<String>,
+}
+
+/// Where the dialog's images stand against the task's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormImages {
+    /// The draft holds every image. A save sends them for a new task, or once they `changed`.
+    InDraft { changed: bool },
+    /// The task's `count` images stay with the daemon until `tasks.images` answers, which is
+    /// `asked`. A save meanwhile keeps them.
+    Fetching { count: u32, asked: bool },
+    /// `tasks.images` failed for `why`. The task's `count` images stay with the daemon, and a save
+    /// keeps them, until a retry loads them.
+    NotLoaded { count: u32, why: String },
+}
+
+/// What the task dialog's text fields hold.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TaskDraft {
+    pub name: String,
+    pub prompt: String,
+    pub images: Vec<Image>,
+}
+
+/// Opens the task dialog for a new task, on the selected agent's machine, account and folder.
+pub fn open_new(state: &mut AppState, drafts: &mut Drafts, now: SystemTime) {
+    let selected = state
+        .ui
+        .selected
+        .and_then(|agent| state.agents.get(&agent))
+        .map(|entry| {
+            (
+                entry.id(),
+                entry.summary.account,
+                entry.summary.folder.clone(),
+            )
+        });
+    let machine = selected.as_ref().map_or_else(
+        || state.machines.first(),
+        |(agent, ..)| MachineId::of(*agent),
+    );
+    let (account, folder) = selected.map_or(
+        (AccountId::DEFAULT, PathBuf::new()),
+        |(_, account, folder)| (account, folder),
+    );
+    let form = TaskForm {
+        machine,
+        task: None,
+        model: None,
+        effort: None,
+        mode: None,
+        place: Place::NewAgent,
+        account,
+        agent: None,
+        when: WhenKind::default(),
+        days: WORKDAYS.into_iter().collect(),
+        time: DEFAULT_TIME.to_owned(),
+        date: tomorrow(now),
+        every: 1,
+        if_last_run_works: LastRunWorks::default(),
+        keep: KeepRuns::default(),
+        if_agent_works: AgentWorks::default(),
+        if_missed: MissedRun::default(),
+        menu: None,
+        folders: None,
+        saving: None,
+        error: None,
+        images: FormImages::InDraft { changed: false },
+    };
+    drafts.task = TaskDraft::default();
+    drafts.new_agent.folder = shown_folder(&folder);
+    drafts.new_agent.folder_highlighted = None;
+    state.ui.popover = None;
+    state.ui.dialog = Some(Dialog::Task(Box::new(form)));
+}
+
+/// Opens the task dialog on a task of the list.
+pub fn open_task(state: &mut AppState, drafts: &mut Drafts, key: TaskKey, now: SystemTime) {
+    let Some(task) = task(state, key).cloned() else {
+        return;
+    };
+    let spec = task.spec;
+    let mut form = TaskForm {
+        machine: key.machine,
+        task: Some(task.id),
+        model: spec.model,
+        effort: spec.effort,
+        mode: spec.mode,
+        place: Place::NewAgent,
+        account: AccountId::DEFAULT,
+        agent: None,
+        when: WhenKind::default(),
+        days: WORKDAYS.into_iter().collect(),
+        time: DEFAULT_TIME.to_owned(),
+        date: tomorrow(now),
+        every: 1,
+        if_last_run_works: LastRunWorks::default(),
+        keep: KeepRuns::default(),
+        if_agent_works: AgentWorks::default(),
+        if_missed: spec.if_missed,
+        menu: None,
+        folders: None,
+        saving: None,
+        error: None,
+        images: if task.image_count == 0 {
+            FormImages::InDraft { changed: false }
+        } else {
+            FormImages::Fetching {
+                count: task.image_count,
+                asked: false,
+            }
+        },
+    };
+    let mut folder = PathBuf::new();
+    match spec.runs_in {
+        RunsIn::NewAgent {
+            account,
+            folder: task_folder,
+            if_last_run_works,
+            keep,
+        } => {
+            form.account = account;
+            folder = task_folder;
+            form.if_last_run_works = if_last_run_works;
+            form.keep = keep;
+        }
+        RunsIn::Agent {
+            agent,
+            if_agent_works,
+        } => {
+            form.place = Place::Agent;
+            form.agent = Some(agent);
+            form.if_agent_works = if_agent_works;
+        }
+    }
+    match spec.when {
+        Schedule::Once { date, time } => {
+            form.when = WhenKind::Once;
+            form.date = date;
+            form.time = clock(time);
+        }
+        Schedule::Daily { time } => {
+            form.when = WhenKind::EveryDay;
+            form.time = clock(time);
+        }
+        Schedule::Weekly { days, time } => {
+            form.when = WhenKind::SomeDays;
+            form.days = days.into_iter().collect();
+            form.time = clock(time);
+        }
+        Schedule::Hourly { every, from } => {
+            form.when = WhenKind::EveryFewHours;
+            form.every = every;
+            form.time = clock(from);
+        }
+    }
+    drafts.task = TaskDraft {
+        name: spec.name,
+        prompt: spec.prompt,
+        images: Vec::new(),
+    };
+    drafts.new_agent.folder = shown_folder(&folder);
+    drafts.new_agent.folder_highlighted = None;
+    state.ui.popover = None;
+    state.ui.dialog = Some(Dialog::Task(Box::new(form)));
+}
+
+fn shown_folder(folder: &Path) -> String {
+    if folder.as_os_str().is_empty() {
+        String::new()
+    } else {
+        crate::path_style::shown(folder)
+    }
+}
+
+/// The day after `now`'s, for a new single run.
+fn tomorrow(now: SystemTime) -> TaskDate {
+    let day = format::local_day(now)
+        .tomorrow()
+        .unwrap_or(format::local_day(now));
+    TaskDate::new(
+        day.year(),
+        u8::try_from(day.month()).unwrap_or(1),
+        u8::try_from(day.day()).unwrap_or(1),
+    )
+}
+
+/// Changes the open task dialog's form. A change clears the refusal it showed.
+pub fn with_form(state: &mut AppState, change: impl FnOnce(&mut TaskForm)) {
+    if let Some(Dialog::Task(form)) = &mut state.ui.dialog {
+        change(form);
+        form.error = None;
+    }
+}
+
+/// The task dialog's form, while it is open.
+pub fn form(state: &AppState) -> Option<&TaskForm> {
+    match &state.ui.dialog {
+        Some(Dialog::Task(form)) => Some(form),
+        _ => None,
+    }
+}
+
+/// Opens `menu`, or closes it when it is open.
+pub fn toggle_menu(state: &mut AppState, menu: TaskMenu) {
+    with_form(state, |form| {
+        form.menu = (form.menu != Some(menu)).then_some(menu);
+    });
+}
+
+/// Picks the machine the task runs on. Its account and its agent are that machine's own. A saved
+/// task stays on its machine, since another daemon gives its id to a task of its own.
+pub fn pick_machine(state: &mut AppState, machine: MachineId) {
+    with_form(state, |form| {
+        if form.task.is_some() {
+            form.menu = None;
+            return;
+        }
+        if form.machine != machine {
+            form.account = AccountId::DEFAULT;
+            form.agent = None;
+            form.folders = None;
+        }
+        form.machine = machine;
+        form.menu = None;
+    });
+}
+
+pub fn pick_account(state: &mut AppState, account: AccountId) {
+    with_form(state, |form| {
+        form.account = account;
+        form.menu = None;
+    });
+}
+
+pub fn pick_agent(state: &mut AppState, agent: AgentId) {
+    with_form(state, |form| {
+        form.machine = MachineId::of(agent);
+        form.agent = Some(agent);
+        form.menu = None;
+    });
+}
+
+pub fn toggle_day(state: &mut AppState, day: Weekday) {
+    with_form(state, |form| {
+        if !form.days.remove(&day) {
+            form.days.insert(day);
+        }
+    });
+}
+
+pub fn type_time(state: &mut AppState, text: String) {
+    with_form(state, |form| form.time = text);
+}
+
+/// The hours between two runs, as typed. A text that is no number gives 0, which the form
+/// refuses as a step.
+pub fn type_every(state: &mut AppState, text: &str) {
+    let every: u8 = text.trim().parse().unwrap_or(0);
+    with_form(state, |form| form.every = every);
+}
+
+/// "2026-12-15" as a date field gives it.
+pub fn parse_date(text: &str) -> Option<TaskDate> {
+    let mut parts = text.trim().splitn(3, '-');
+    let year: i16 = parts.next()?.parse().ok()?;
+    let month: u8 = parts.next()?.parse().ok()?;
+    let day: u8 = parts.next()?.parse().ok()?;
+    Some(TaskDate::new(year, month, day))
+}
+
+/// A date as a date field takes it: "2026-12-15".
+pub fn date_text(date: TaskDate) -> String {
+    format!("{:04}-{:02}-{:02}", date.year, date.month, date.day)
+}
+
+/// The form's schedule, or why its time is no time.
+pub fn schedule(form: &TaskForm) -> Result<Schedule, String> {
+    let typed = format::parse_clock(&form.time).ok_or(format::CLOCK_REFUSAL)?;
+    let time = TaskTime::new(
+        u8::try_from(typed.hour()).unwrap_or(u8::MAX),
+        u8::try_from(typed.minute()).unwrap_or(u8::MAX),
+    );
+    Ok(match form.when {
+        WhenKind::Once => Schedule::Once {
+            date: form.date,
+            time,
+        },
+        WhenKind::EveryDay => Schedule::Daily { time },
+        WhenKind::SomeDays => Schedule::Weekly {
+            days: form.days.iter().copied().collect(),
+            time,
+        },
+        WhenKind::EveryFewHours => Schedule::Hourly {
+            every: form.every,
+            from: time,
+        },
+    })
+}
+
+/// This computer's time zone, with its offset at `now`.
+pub fn user_zone(now: SystemTime) -> TaskZone {
+    let now = Timestamp::from_system_time(now).unwrap_or(Timestamp::from_unix_millis(0));
+    TaskZone::of(&TimeZone::system(), now)
+}
+
+/// The form's next runs in `zone`, or why it has none.
+pub fn next_runs(
+    form: &TaskForm,
+    zone: &TimeZone,
+    now: Timestamp,
+) -> Result<Vec<Timestamp>, String> {
+    let schedule = schedule(form)?;
+    schedule
+        .check()
+        .map_err(|error| format::sentence(&error.to_string()))?;
+    let runs = schedule.runs_after(zone, now, PREVIEW_RUNS);
+    if runs.is_empty() {
+        return Err("That time has passed.".to_owned());
+    }
+    Ok(runs)
+}
+
+/// The line under "When": the next runs, and whose times they are.
+pub fn preview(state: &AppState, form: &TaskForm, now: SystemTime) -> String {
+    let Some(now_stamp) = Timestamp::from_system_time(now) else {
+        return String::new();
+    };
+    let runs = match next_runs(form, &TimeZone::system(), now_stamp) {
+        Ok(runs) => runs,
+        Err(why) => return why,
+    };
+    let shown: Vec<String> = runs.into_iter().filter_map(format::day_and_time).collect();
+    let runs = if form.when == WhenKind::Once {
+        format!("Runs {}.", shown.join(", "))
+    } else {
+        format!("Next runs: {}.", shown.join(", "))
+    };
+    let MachineName { name, local } = MachineName::of(state, form.machine);
+    if local {
+        format!("{runs} Times are yours.")
+    } else {
+        format!("{runs} Times are yours, and {name} runs them at the same moment.")
+    }
+}
+
+/// The task the form describes, or why it cannot be saved.
+pub fn spec(
+    state: &AppState,
+    drafts: &Drafts,
+    form: &TaskForm,
+    now: SystemTime,
+) -> Result<TaskSpec, String> {
+    let runs_in = match form.place {
+        Place::NewAgent => {
+            let text = drafts.new_agent.folder.trim();
+            let style = state
+                .machines
+                .get(form.machine)
+                .map(|known| known.daemon.path_style());
+            if !style.is_some_and(|style| style.is_absolute(text)) {
+                return Err("Type the folder's full path.".to_owned());
+            }
+            RunsIn::NewAgent {
+                account: form.account,
+                folder: PathBuf::from(text),
+                if_last_run_works: form.if_last_run_works,
+                keep: form.keep,
+            }
+        }
+        Place::Agent => {
+            let Some(agent) = form.agent else {
+                return Err("Pick the agent the task sends its prompt to.".to_owned());
+            };
+            RunsIn::Agent {
+                agent,
+                if_agent_works: form.if_agent_works,
+            }
+        }
+    };
+    let spec = TaskSpec {
+        name: drafts.task.name.trim().to_owned(),
+        prompt: drafts.task.prompt.clone(),
+        model: form.model.clone(),
+        effort: form.effort,
+        mode: form.mode,
+        runs_in,
+        when: schedule(form)?,
+        zone: user_zone(now),
+        if_missed: form.if_missed,
+    };
+    let now = Timestamp::from_system_time(now).unwrap_or(Timestamp::from_unix_millis(0));
+    spec.check(now)
+        .map_err(|error| format::sentence(&error.to_string()))?;
+    Ok(spec)
+}
+
+/// "Save the task" or "Run now": sends the task, unless the form refuses it.
+pub fn save(
+    state: &mut AppState,
+    drafts: &Drafts,
+    then: AfterSave,
+    now: SystemTime,
+) -> Option<Outgoing> {
+    let form = form(state)?;
+    if form.saving.is_some() {
+        return None;
+    }
+    let task = form.task;
+    let machine = form.machine;
+    let images = match images_to_send(form, drafts) {
+        Ok(images) => images,
+        Err(why) => {
+            if let Some(Dialog::Task(form)) = &mut state.ui.dialog {
+                form.error = Some(why);
+            }
+            return None;
+        }
+    };
+    let spec = match spec(state, drafts, form, now) {
+        Ok(spec) => spec,
+        Err(why) => {
+            if let Some(Dialog::Task(form)) = &mut state.ui.dialog {
+                form.error = Some(why);
+            }
+            return None;
+        }
+    };
+    if let Some(Dialog::Task(open)) = &mut state.ui.dialog {
+        open.saving = Some(then);
+        open.error = None;
+        open.menu = None;
+    }
+    Some(Outgoing {
+        request: Request::TasksSave(TaskSaveParams { task, spec, images }),
+        purpose: Purpose::TaskSaved { then },
+        to: machine,
+    })
+}
+
+/// The images a save sends: `None` keeps the task's own.
+fn images_to_send(form: &TaskForm, drafts: &Drafts) -> Result<Option<Vec<Image>>, String> {
+    let images = &drafts.task.images;
+    // A save sends a task's whole list: the images added meanwhile cannot go without its own.
+    let send = match form.images {
+        FormImages::Fetching { .. } if !images.is_empty() => {
+            return Err("Wait for the task's images to load, then save.".to_owned());
+        }
+        FormImages::NotLoaded { .. } if !images.is_empty() => {
+            return Err(
+                "Load the task's images again with Retry, or remove the images added, then save."
+                    .to_owned(),
+            );
+        }
+        FormImages::Fetching { .. } | FormImages::NotLoaded { .. } => false,
+        FormImages::InDraft { changed } => changed || (form.task.is_none() && !images.is_empty()),
+    };
+    if !send {
+        return Ok(None);
+    }
+    check_task_images(images).map_err(|error| format::sentence(&error.to_string()))?;
+    Ok(Some(images.clone()))
+}
+
+/// Adds an image to the dialog's prompt, unless it is over a prompt's limit. While a save is on its
+/// way the image is ignored: the save already left without it, and its answer closes the dialog.
+pub fn add_image(
+    state: &mut AppState,
+    drafts: &mut Drafts,
+    image: Image,
+) -> Result<(), ImageTooLarge> {
+    ImageTooLarge::check(image.data.decoded_len())?;
+    if form(state).is_none_or(|form| form.saving.is_some()) {
+        return Ok(());
+    }
+    drafts.task.images.push(image);
+    with_form(state, |form| {
+        if let FormImages::InDraft { changed } = &mut form.images {
+            *changed = true;
+        }
+    });
+    Ok(())
+}
+
+/// Takes the image at `index` out of the dialog's prompt. While the task's own images load, the
+/// draft holds only the images added meanwhile.
+pub fn remove_image(state: &mut AppState, drafts: &mut Drafts, index: usize) {
+    if form(state).is_none() || index >= drafts.task.images.len() {
+        return;
+    }
+    drafts.task.images.remove(index);
+    with_form(state, |form| {
+        if let FormImages::InDraft { changed } = &mut form.images {
+            *changed = true;
+        }
+    });
+}
+
+/// `tasks.images` for the task the dialog opened, once.
+fn images_request(state: &mut AppState) -> Option<Outgoing> {
+    let Some(Dialog::Task(form)) = &mut state.ui.dialog else {
+        return None;
+    };
+    let (FormImages::Fetching { asked, .. }, Some(task)) = (&mut form.images, form.task) else {
+        return None;
+    };
+    let machine = form.machine;
+    let connected = state
+        .machines
+        .get(machine)
+        .is_some_and(MachineState::is_connected);
+    if *asked || !connected {
+        return None;
+    }
+    *asked = true;
+    Some(Outgoing {
+        request: Request::TasksImages(TaskParams { task }),
+        purpose: Purpose::TaskImages {
+            task: TaskKey { machine, task },
+        },
+        to: machine,
+    })
+}
+
+/// What `tasks.images` gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImagesAnswer {
+    Images(Vec<Image>),
+    /// The connection dropped: the next one asks again.
+    Lost,
+    Failed(String),
+}
+
+/// The task's images arrived: they come before any image added meanwhile. An answer for a task
+/// the dialog no longer shows changes nothing.
+pub fn images_answered(
+    state: &mut AppState,
+    drafts: &mut Drafts,
+    key: TaskKey,
+    answer: ImagesAnswer,
+) {
+    let Some(Dialog::Task(form)) = &mut state.ui.dialog else {
+        return;
+    };
+    let waits = form.machine == key.machine
+        && form.task == Some(key.task)
+        && matches!(form.images, FormImages::Fetching { .. });
+    if !waits {
+        return;
+    }
+    match answer {
+        ImagesAnswer::Images(mut images) => {
+            let added = std::mem::take(&mut drafts.task.images);
+            let changed = !added.is_empty();
+            images.extend(added);
+            drafts.task.images = images;
+            form.images = FormImages::InDraft { changed };
+        }
+        ImagesAnswer::Lost => {
+            if let FormImages::Fetching { asked, .. } = &mut form.images {
+                *asked = false;
+            }
+        }
+        ImagesAnswer::Failed(why) => {
+            if let FormImages::Fetching { count, .. } = form.images {
+                form.images = FormImages::NotLoaded {
+                    count,
+                    why: format::sentence(&why),
+                };
+            }
+        }
+    }
+}
+
+/// Asks `tasks.images` again after it failed.
+pub fn retry_images(state: &mut AppState) {
+    with_form(state, |form| {
+        if let FormImages::NotLoaded { count, .. } = form.images {
+            form.images = FormImages::Fetching {
+                count,
+                asked: false,
+            };
+        }
+    });
+}
+
+/// What `tasks.save` gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveAnswer {
+    Saved(TaskId),
+    OlderDaemon,
+    Refused(String),
+}
+
+/// The daemon kept the task, and the dialog closes, or it refused it, and the dialog says why. A
+/// dialog closed and opened again since the save takes no part in it.
+pub fn saved(state: &mut AppState, machine: MachineId, then: AfterSave, answer: SaveAnswer) {
+    let waits = matches!(
+        &state.ui.dialog,
+        Some(Dialog::Task(form)) if form.machine == machine && form.saving == Some(then)
+    );
+    let error = match answer {
+        SaveAnswer::Saved(task) => {
+            if waits {
+                state.ui.dialog = None;
+            }
+            if then == AfterSave::RunNow {
+                state.ui.tasks.runs_to_send.push(TaskKey { machine, task });
+            }
+            return;
+        }
+        SaveAnswer::OlderDaemon => {
+            let name = MachineName::of(state, machine).name;
+            format!("{name}'s daemon is older than this app: update it to schedule tasks.")
+        }
+        SaveAnswer::Refused(why) => format::sentence(&why),
+    };
+    if !waits {
+        state.ui.report(error);
+        return;
+    }
+    if let Some(Dialog::Task(form)) = &mut state.ui.dialog {
+        form.saving = None;
+        form.error = Some(error);
+    }
+}
+
+/// An agent the task dialog can pick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentChoice {
+    pub agent: AgentId,
+    pub title: String,
+    pub status: AgentStatus,
+}
+
+/// The agents of `machine`, by title.
+pub fn agent_choices(state: &AppState, machine: MachineId) -> Vec<AgentChoice> {
+    let mut choices: Vec<AgentChoice> = state
+        .agents
+        .values()
+        .filter(|entry| MachineId::of(entry.id()) == machine)
+        .map(|entry| AgentChoice {
+            agent: entry.id(),
+            title: entry.summary.title.clone(),
+            status: entry.summary.status,
+        })
+        .collect();
+    choices.sort_by(|left, right| left.title.cmp(&right.title));
+    choices
+}
+
+/// The machines the dialog can pick, those whose daemon predates tasks greyed. A saved task
+/// offers only its own machine.
+pub fn machine_options(state: &AppState, form: &TaskForm) -> Vec<MachineOption> {
+    machine_picker::all_options(state)
+        .into_iter()
+        .map(|mut option| {
+            if form.task.is_some() && option.machine != form.machine {
+                option.blocked = Some("the task stays on its machine");
+                return option;
+            }
+            let older = state
+                .machines
+                .get(option.machine)
+                .is_some_and(|known| known.tasks == TaskListing::OlderDaemon);
+            option.or_blocked(older.then_some("older than tasks"))
+        })
+        .collect()
+}
+
+/// The account the form names, or the default one when its machine lost it.
+pub fn form_account(state: &AppState, form: &TaskForm) -> AccountId {
+    let known = accounts::label_of(state, form.machine, form.account).is_some();
+    if known {
+        form.account
+    } else {
+        AccountId::DEFAULT
+    }
+}
+
+/// The task whose run started `agent`, for the calendar mark's tooltip.
+pub fn run_mark(state: &AppState, agent: AgentId) -> Option<String> {
+    let entry = state.agents.get(&agent)?;
+    let key = TaskKey {
+        machine: MachineId::of(agent),
+        task: entry.summary.task?,
+    };
+    Some(task(state, key).map_or_else(
+        || "Run of a scheduled task".to_owned(),
+        |task| format!("Run of {}", task.spec.name),
+    ))
+}
+
+/// The next run of a task that sends its prompt to an agent.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NextRun {
+    pub at: Timestamp,
+    pub task_name: String,
+}
+
+/// The soonest next run of the tasks that send their prompt to `agent`.
+pub fn next_run_to(state: &AppState, agent: AgentId) -> Option<NextRun> {
+    let known = state.machines.get(MachineId::of(agent))?;
+    known
+        .tasks
+        .tasks()
+        .iter()
+        .filter(|task| !task.paused)
+        .filter(|task| {
+            matches!(task.spec.runs_in, RunsIn::Agent { agent: picked, .. } if picked == agent)
+        })
+        .filter_map(|task| {
+            Some(NextRun {
+                at: task.next_run?,
+                task_name: task.spec.name.clone(),
+            })
+        })
+        .min()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use cockpit_protocol::{Base64, ImageMediaType, MAX_PROMPT_IMAGE_BYTES, TaskRun};
+
+    use super::*;
+    use crate::state::ConnectionState;
+    use crate::state::fixtures::{MACHINE, state_with, summary};
+
+    fn paris() -> TimeZone {
+        TimeZone::get("Europe/Paris").unwrap()
+    }
+
+    fn at(millis: u64) -> Timestamp {
+        Timestamp::from_unix_millis(millis)
+    }
+
+    /// Monday 14 December 2026, 09:00 UTC.
+    const MONDAY: u64 = 1_797_238_800_000;
+
+    fn a_task(id: u32, runs_in: RunsIn, when: Schedule) -> Task {
+        Task {
+            id: TaskId::new(id),
+            spec: TaskSpec {
+                name: format!("Task {id}"),
+                prompt: "Update the dependencies.".to_owned(),
+                model: None,
+                effort: None,
+                mode: None,
+                runs_in,
+                when,
+                zone: TaskZone {
+                    name: Some("Europe/Paris".to_owned()),
+                    offset_seconds: 3600,
+                },
+                if_missed: MissedRun::RunOnce,
+            },
+            paused: false,
+            paused_because: None,
+            next_run: Some(at(MONDAY + 3_600_000)),
+            last_run: None,
+            image_count: 0,
+        }
+    }
+
+    fn new_agent(folder: &str) -> RunsIn {
+        RunsIn::NewAgent {
+            account: AccountId::DEFAULT,
+            folder: PathBuf::from(folder),
+            if_last_run_works: LastRunWorks::Skip,
+            keep: KeepRuns::All,
+        }
+    }
+
+    fn daily() -> Schedule {
+        Schedule::Daily {
+            time: TaskTime::new(2, 0),
+        }
+    }
+
+    fn now() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_millis(MONDAY)
+    }
+
+    #[test]
+    fn schedules_read_as_words() {
+        let weekly = |days: &[Weekday]| Schedule::Weekly {
+            days: days.to_vec(),
+            time: TaskTime::new(2, 0),
+        };
+        let hourly = |every, from| Schedule::Hourly { every, from };
+
+        assert_eq!(describe_when(&weekly(&WORKDAYS)), "Weekdays at 02:00");
+        assert_eq!(describe_when(&weekly(&WEEKEND)), "Weekends at 02:00");
+        assert_eq!(
+            describe_when(&weekly(&[Weekday::Monday])),
+            "Mondays at 02:00"
+        );
+        assert_eq!(
+            describe_when(&weekly(&[
+                Weekday::Friday,
+                Weekday::Monday,
+                Weekday::Wednesday
+            ])),
+            "Mon, Wed and Fri at 02:00"
+        );
+        assert_eq!(
+            describe_when(&weekly(Weekday::VARIANTS)),
+            "Every day at 02:00"
+        );
+        assert_eq!(describe_when(&daily()), "Every day at 02:00");
+        assert_eq!(describe_when(&hourly(1, TaskTime::new(0, 0))), "Every hour");
+        assert_eq!(
+            describe_when(&hourly(3, TaskTime::new(8, 0))),
+            "Every 3 hours from 08:00"
+        );
+        assert_eq!(
+            describe_when(&Schedule::Once {
+                date: TaskDate::new(2026, 12, 15),
+                time: TaskTime::new(9, 0),
+            }),
+            "Once, Tue 15 Dec at 09:00"
+        );
+    }
+
+    #[test]
+    fn a_connection_asks_for_the_tasks_once_and_an_older_daemon_says_so() {
+        let mut state = state_with(Vec::new());
+        crate::state::fixtures::the_machine_mut(&mut state).connection =
+            crate::state::ConnectionState::Connected;
+
+        connected(&mut state, MACHINE);
+        let first = needed_requests(&mut state);
+        let again = needed_requests(&mut state);
+        listed(&mut state, MACHINE, ListAnswer::OlderDaemon);
+
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].request, Request::TasksList);
+        assert!(again.is_empty(), "asked once");
+        assert_eq!(list_view(&state, now()).older, ["build-box"]);
+    }
+
+    #[test]
+    fn a_row_says_where_the_task_runs_and_how_its_last_run_went() {
+        let needs = summary(4, AgentStatus::NeedsYou);
+        let mut state = state_with(vec![needs, summary(5, AgentStatus::Idle)]);
+        let mut ran = a_task(1, new_agent("/srv/shop"), daily());
+        ran.last_run = Some(TaskRun {
+            at: at(MONDAY - 3_600_000),
+            outcome: RunOutcome::Started {
+                agent: AgentId::new(4),
+            },
+        });
+        let mut picked = a_task(
+            2,
+            RunsIn::Agent {
+                agent: AgentId::new(5),
+                if_agent_works: AgentWorks::SendAfterTurn,
+            },
+            daily(),
+        );
+        picked.paused = true;
+        changed(&mut state, MACHINE, vec![ran, picked]);
+
+        let view = list_view(&state, now());
+
+        assert_eq!(view.count, "2 tasks, 0 messages");
+        assert_eq!(view.tasks[0].how, "Every day at 02:00 · shop · new agent");
+        assert_eq!(view.tasks[0].last, LastRun::NeedsYou);
+        assert_eq!(view.tasks[1].how, "Every day at 02:00 · in \"Agent 5\"");
+        assert!(view.tasks[1].paused);
+        assert_eq!(view.tasks[1].next, None, "a paused task shows no next run");
+    }
+
+    #[test]
+    fn a_button_of_a_row_takes_no_second_click_until_the_answer() {
+        let mut state = state_with(Vec::new());
+        let key = TaskKey {
+            machine: MACHINE,
+            task: TaskId::new(1),
+        };
+
+        let first = run_now(&mut state, key);
+        let second = set_paused(&mut state, key, true);
+        action_answered(&mut state, key, None);
+        let after = set_paused(&mut state, key, true);
+
+        assert!(first.is_some());
+        assert!(second.is_none());
+        assert!(after.is_some());
+    }
+
+    fn opened(state: &mut AppState, drafts: &mut Drafts) {
+        open_new(state, drafts, now());
+        drafts.task.name = "Deps update".to_owned();
+        drafts.task.prompt = "Update the dependencies.".to_owned();
+        drafts.new_agent.folder = "/srv/shop".to_owned();
+    }
+
+    #[test]
+    fn the_form_refuses_what_the_daemon_would_and_saves_the_rest() {
+        let mut state = state_with(Vec::new());
+        let mut drafts = Drafts::default();
+        opened(&mut state, &mut drafts);
+
+        drafts.new_agent.folder = "shop".to_owned();
+        let relative = save(&mut state, &drafts, AfterSave::Close, now());
+        let relative_error = form(&state).and_then(|form| form.error.clone());
+        drafts.new_agent.folder = "/srv/shop".to_owned();
+        with_form(&mut state, |form| {
+            form.when = WhenKind::SomeDays;
+            form.days.clear();
+        });
+        let no_day = save(&mut state, &drafts, AfterSave::Close, now());
+        let no_day_error = form(&state).and_then(|form| form.error.clone());
+        with_form(&mut state, |form| {
+            form.days.insert(Weekday::Monday);
+        });
+        let sent = save(&mut state, &drafts, AfterSave::Close, now());
+        let again = save(&mut state, &drafts, AfterSave::Close, now());
+
+        assert!(relative.is_none());
+        assert_eq!(
+            relative_error.as_deref(),
+            Some("Type the folder's full path.")
+        );
+        assert!(no_day.is_none());
+        assert_eq!(
+            no_day_error.as_deref(),
+            Some("Pick at least one day of the week.")
+        );
+        let Some(Outgoing {
+            request: Request::TasksSave(params),
+            ..
+        }) = sent
+        else {
+            panic!("the task went: {sent:?}");
+        };
+        assert_eq!(params.spec.name, "Deps update");
+        assert!(matches!(params.spec.when, Schedule::Weekly { .. }));
+        assert!(again.is_none(), "one save at a time");
+    }
+
+    #[test]
+    fn run_now_saves_then_runs_and_a_refusal_shows_in_the_dialog() {
+        let mut state = state_with(Vec::new());
+        let mut drafts = Drafts::default();
+        opened(&mut state, &mut drafts);
+
+        save(&mut state, &drafts, AfterSave::RunNow, now());
+        saved(
+            &mut state,
+            MACHINE,
+            AfterSave::RunNow,
+            SaveAnswer::Refused("the account 4 does not exist".to_owned()),
+        );
+        let refused = form(&state).and_then(|form| form.error.clone());
+        save(&mut state, &drafts, AfterSave::RunNow, now());
+        saved(
+            &mut state,
+            MACHINE,
+            AfterSave::RunNow,
+            SaveAnswer::Saved(TaskId::new(7)),
+        );
+        let runs = needed_requests(&mut state);
+
+        assert_eq!(refused.as_deref(), Some("The account 4 does not exist."));
+        assert!(state.ui.dialog.is_none(), "the dialog closes once saved");
+        assert!(runs.iter().any(|outgoing| outgoing.request
+            == Request::TasksRunNow(TaskParams {
+                task: TaskId::new(7)
+            })));
+    }
+
+    #[test]
+    fn the_preview_gives_the_next_two_runs_or_why_there_is_none() {
+        let mut state = state_with(Vec::new());
+        let mut drafts = Drafts::default();
+        opened(&mut state, &mut drafts);
+        type_time(&mut state, "02:00".to_owned());
+        let form_now = form(&state).cloned().unwrap();
+        let mut past = form_now.clone();
+        past.when = WhenKind::Once;
+        past.date = TaskDate::new(2026, 12, 1);
+
+        let runs = next_runs(&form_now, &paris(), at(MONDAY));
+
+        // 02:00 in Paris is 01:00 UTC in winter.
+        assert_eq!(
+            runs,
+            Ok(vec![
+                at(MONDAY + 16 * 3_600_000),
+                at(MONDAY + 40 * 3_600_000)
+            ])
+        );
+        assert_eq!(
+            next_runs(&past, &paris(), at(MONDAY)),
+            Err("That time has passed.".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_existing_agent_shows_its_tasks_next_run_and_a_run_agent_its_task() {
+        let mut run = summary(4, AgentStatus::Idle);
+        run.task = Some(TaskId::new(1));
+        let mut state = state_with(vec![run, summary(5, AgentStatus::Idle)]);
+        let picked = a_task(
+            2,
+            RunsIn::Agent {
+                agent: AgentId::new(5),
+                if_agent_works: AgentWorks::SendAfterTurn,
+            },
+            daily(),
+        );
+        changed(
+            &mut state,
+            MACHINE,
+            vec![a_task(1, new_agent("/srv/shop"), daily()), picked],
+        );
+
+        assert_eq!(
+            run_mark(&state, AgentId::new(4)).as_deref(),
+            Some("Run of Task 1")
+        );
+        assert_eq!(run_mark(&state, AgentId::new(5)), None);
+        assert_eq!(
+            next_run_to(&state, AgentId::new(5)),
+            Some(NextRun {
+                at: at(MONDAY + 3_600_000),
+                task_name: "Task 2".to_owned(),
+            })
+        );
+        assert_eq!(next_run_to(&state, AgentId::new(4)), None);
+    }
+
+    #[test]
+    fn dates_read_as_their_field_writes_them() {
+        assert_eq!(parse_date("2026-12-15"), Some(TaskDate::new(2026, 12, 15)));
+        assert_eq!(date_text(TaskDate::new(2026, 1, 5)), "2026-01-05");
+    }
+
+    #[test]
+    fn the_time_reads_as_hh_mm_and_any_other_text_is_refused_under_when_and_on_save() {
+        let mut state = state_with(Vec::new());
+        let mut drafts = Drafts::default();
+        opened(&mut state, &mut drafts);
+
+        type_time(&mut state, " 7:05 ".to_owned());
+        let typed = form(&state).map(schedule);
+        type_time(&mut state, "02:00 AM".to_owned());
+        let preview = next_runs(form(&state).unwrap(), &paris(), at(MONDAY));
+        let sent = save(&mut state, &drafts, AfterSave::Close, now());
+
+        assert_eq!(
+            typed,
+            Some(Ok(Schedule::Daily {
+                time: TaskTime::new(7, 5)
+            }))
+        );
+        assert_eq!(preview, Err(format::CLOCK_REFUSAL.to_owned()));
+        assert!(sent.is_none());
+        assert_eq!(
+            form(&state).and_then(|form| form.error.as_deref()),
+            Some(format::CLOCK_REFUSAL)
+        );
+    }
+
+    #[test]
+    fn hours_that_are_no_number_are_refused_rather_than_kept_from_before() {
+        let mut state = state_with(Vec::new());
+        let mut drafts = Drafts::default();
+        opened(&mut state, &mut drafts);
+        with_form(&mut state, |form| form.when = WhenKind::EveryFewHours);
+        type_every(&mut state, "3");
+
+        type_every(&mut state, "");
+        let sent = save(&mut state, &drafts, AfterSave::Close, now());
+
+        assert!(sent.is_none());
+        assert_eq!(
+            form(&state).and_then(|form| form.error.as_deref()),
+            Some("A task runs every 1 to 24 hours, not every 0.")
+        );
+    }
+
+    fn editing(state: &mut AppState, drafts: &mut Drafts) {
+        changed(
+            state,
+            MACHINE,
+            vec![a_task(3, new_agent("/srv/shop"), daily())],
+        );
+        open_task(
+            state,
+            drafts,
+            TaskKey {
+                machine: MACHINE,
+                task: TaskId::new(3),
+            },
+            now(),
+        );
+    }
+
+    /// Each daemon numbers its own tasks: task 3 of this computer sent to a server would replace
+    /// the server's task 3.
+    #[test]
+    fn a_saved_task_stays_on_its_machine() {
+        use crate::daemon_label::DaemonLabel;
+        use crate::state::MachineState;
+
+        let devbox = MachineId::new(1);
+        let mut state = state_with(Vec::new());
+        state.machines.insert(
+            devbox,
+            MachineState::new(DaemonLabel::ssh("devbox".to_owned())),
+        );
+        for (_, known) in state.machines.all_mut() {
+            known.connection = crate::state::ConnectionState::Connected;
+        }
+        let mut drafts = Drafts::default();
+        editing(&mut state, &mut drafts);
+
+        pick_machine(&mut state, devbox);
+        let options = machine_options(&state, form(&state).unwrap());
+        let sent = save(&mut state, &drafts, AfterSave::Close, now());
+
+        assert_eq!(sent.map(|outgoing| outgoing.to), Some(MACHINE));
+        let blocked: Vec<(MachineId, Option<&str>)> = options
+            .iter()
+            .map(|option| (option.machine, option.blocked))
+            .collect();
+        assert_eq!(
+            blocked,
+            [
+                (MACHINE, None),
+                (devbox, Some("the task stays on its machine"))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_save_answer_leaves_a_dialog_opened_since_alone() {
+        let mut state = state_with(Vec::new());
+        let mut drafts = Drafts::default();
+        editing(&mut state, &mut drafts);
+        save(&mut state, &drafts, AfterSave::RunNow, now());
+        state.ui.dialog = None;
+        opened(&mut state, &mut drafts);
+
+        saved(
+            &mut state,
+            MACHINE,
+            AfterSave::RunNow,
+            SaveAnswer::Refused("no task 3".to_owned()),
+        );
+        let refusal = form(&state).and_then(|form| form.error.clone());
+        saved(
+            &mut state,
+            MACHINE,
+            AfterSave::RunNow,
+            SaveAnswer::Saved(TaskId::new(3)),
+        );
+
+        assert_eq!(refusal, None, "the new task's dialog shows no refusal");
+        assert_eq!(
+            state
+                .ui
+                .errors
+                .iter()
+                .map(|note| note.text.as_str())
+                .collect::<Vec<_>>(),
+            ["No task 3."],
+            "the refusal shows as a note"
+        );
+        assert!(form(&state).is_some(), "the new task's dialog stays open");
+        assert_eq!(
+            state.ui.tasks.runs_to_send,
+            [TaskKey {
+                machine: MACHINE,
+                task: TaskId::new(3)
+            }],
+            "the saved task still runs"
+        );
+    }
+
+    /// A server's daemon numbers its agents from 1: the app reads its tasks with its own ids.
+    #[test]
+    fn a_servers_task_names_its_agents_by_the_apps_ids() {
+        use cockpit_client::SessionUpdate;
+
+        use crate::daemon_label::DaemonLabel;
+        use crate::state::{Drafts, MachineState, apply_update};
+
+        let devbox = MachineId::new(1);
+        let app_id = devbox.app_agent(AgentId::new(5));
+        let mut picked = summary(5, AgentStatus::Idle);
+        picked.id = app_id;
+        let mut state = state_with(vec![picked]);
+        state.machines.insert(
+            devbox,
+            MachineState::new(DaemonLabel::ssh("devbox".to_owned())),
+        );
+        let task = a_task(
+            2,
+            RunsIn::Agent {
+                agent: AgentId::new(5),
+                if_agent_works: AgentWorks::SendAfterTurn,
+            },
+            daily(),
+        );
+        let mut update = SessionUpdate::TasksChanged(vec![task]);
+
+        devbox.update_to_app(&mut update);
+        apply_update(
+            &mut state,
+            &mut Drafts::default(),
+            update,
+            std::time::Instant::now(),
+            devbox,
+        );
+
+        assert_eq!(
+            next_run_to(&state, app_id)
+                .map(|next| next.task_name)
+                .as_deref(),
+            Some("Task 2")
+        );
+        assert_eq!(
+            list_view(&state, now()).tasks[0].how,
+            "Every day at 02:00 · devbox · in \"Agent 5\""
+        );
+    }
+
+    fn png(text: &str) -> Image {
+        Image {
+            media_type: ImageMediaType::Png,
+            data: Base64::new(text.to_owned()),
+        }
+    }
+
+    /// The images a `tasks.save` carries.
+    fn sent_images(outgoing: Option<Outgoing>) -> Option<Vec<Image>> {
+        match outgoing.map(|outgoing| outgoing.request) {
+            Some(Request::TasksSave(params)) => params.images,
+            other => panic!("expected a save, got {other:?}"),
+        }
+    }
+
+    fn connect(state: &mut AppState) {
+        crate::state::fixtures::the_machine_mut(state).connection = ConnectionState::Connected;
+    }
+
+    #[test]
+    fn a_new_tasks_images_are_attached_removed_and_sent_with_it() {
+        let mut state = state_with(Vec::new());
+        let mut drafts = Drafts::default();
+        opened(&mut state, &mut drafts);
+        let too_large = Image {
+            media_type: ImageMediaType::Png,
+            data: Base64::new("A".repeat(MAX_PROMPT_IMAGE_BYTES / 3 * 4 + 8)),
+        };
+
+        add_image(&mut state, &mut drafts, png("AAAA")).unwrap();
+        add_image(&mut state, &mut drafts, png("BBBB")).unwrap();
+        let refused = add_image(&mut state, &mut drafts, too_large);
+        remove_image(&mut state, &mut drafts, 0);
+        let sent = sent_images(save(&mut state, &drafts, AfterSave::Close, now()));
+
+        assert!(refused.is_err(), "a prompt's limit holds");
+        assert_eq!(sent, Some(vec![png("BBBB")]));
+    }
+
+    #[test]
+    fn an_edited_task_fetches_its_images_once_and_sends_them_only_once_changed() {
+        let mut state = state_with(Vec::new());
+        connect(&mut state);
+        let mut drafts = Drafts::default();
+        let mut with_images = a_task(1, new_agent("/srv/shop"), daily());
+        with_images.image_count = 2;
+        changed(&mut state, MACHINE, vec![with_images]);
+        let key = TaskKey {
+            machine: MACHINE,
+            task: TaskId::new(1),
+        };
+        open_task(&mut state, &mut drafts, key, now());
+
+        let asked = needed_requests(&mut state);
+        let asked_again = needed_requests(&mut state);
+        let before_they_load = sent_images(save(&mut state, &drafts, AfterSave::Close, now()));
+        with_form(&mut state, |form| form.saving = None);
+        images_answered(
+            &mut state,
+            &mut drafts,
+            key,
+            ImagesAnswer::Images(vec![png("AAAA"), png("BBBB")]),
+        );
+        let loaded = drafts.task.images.clone();
+        let unchanged = sent_images(save(&mut state, &drafts, AfterSave::Close, now()));
+        with_form(&mut state, |form| form.saving = None);
+        remove_image(&mut state, &mut drafts, 1);
+        let after_removal = sent_images(save(&mut state, &drafts, AfterSave::Close, now()));
+
+        assert_eq!(
+            asked
+                .iter()
+                .map(|outgoing| outgoing.request.clone())
+                .collect::<Vec<_>>(),
+            [Request::TasksImages(TaskParams {
+                task: TaskId::new(1)
+            })]
+        );
+        assert!(asked_again.is_empty(), "asked once");
+        assert_eq!(before_they_load, None, "a save keeps the task's images");
+        assert_eq!(loaded, [png("AAAA"), png("BBBB")]);
+        assert_eq!(unchanged, None, "unchanged images do not travel again");
+        assert_eq!(after_removal, Some(vec![png("AAAA")]));
+    }
+
+    #[test]
+    fn an_image_added_while_the_tasks_load_comes_after_them() {
+        let mut state = state_with(Vec::new());
+        connect(&mut state);
+        let mut drafts = Drafts::default();
+        let mut with_images = a_task(1, new_agent("/srv/shop"), daily());
+        with_images.image_count = 1;
+        changed(&mut state, MACHINE, vec![with_images]);
+        let key = TaskKey {
+            machine: MACHINE,
+            task: TaskId::new(1),
+        };
+        open_task(&mut state, &mut drafts, key, now());
+        needed_requests(&mut state);
+
+        add_image(&mut state, &mut drafts, png("NEW0")).unwrap();
+        let while_loading = save(&mut state, &drafts, AfterSave::Close, now());
+        let error = form(&state).and_then(|form| form.error.clone());
+        images_answered(
+            &mut state,
+            &mut drafts,
+            key,
+            ImagesAnswer::Images(vec![png("OLD0")]),
+        );
+        let sent = sent_images(save(&mut state, &drafts, AfterSave::Close, now()));
+
+        assert!(while_loading.is_none());
+        assert_eq!(
+            error.as_deref(),
+            Some("Wait for the task's images to load, then save.")
+        );
+        assert_eq!(sent, Some(vec![png("OLD0"), png("NEW0")]));
+    }
+
+    #[test]
+    fn an_image_added_while_the_tasks_fail_to_load_can_go_again_so_that_a_save_keeps_them() {
+        let mut state = state_with(Vec::new());
+        connect(&mut state);
+        let mut drafts = Drafts::default();
+        let mut with_images = a_task(1, new_agent("/srv/shop"), daily());
+        with_images.image_count = 1;
+        changed(&mut state, MACHINE, vec![with_images]);
+        let key = TaskKey {
+            machine: MACHINE,
+            task: TaskId::new(1),
+        };
+        open_task(&mut state, &mut drafts, key, now());
+        needed_requests(&mut state);
+        images_answered(
+            &mut state,
+            &mut drafts,
+            key,
+            ImagesAnswer::Failed("disk error".to_owned()),
+        );
+
+        add_image(&mut state, &mut drafts, png("NEW0")).unwrap();
+        remove_image(&mut state, &mut drafts, 0);
+        let sent = sent_images(save(&mut state, &drafts, AfterSave::Close, now()));
+
+        assert!(drafts.task.images.is_empty());
+        assert_eq!(sent, None, "a save keeps the task's images");
+    }
+
+    #[test]
+    fn a_failed_load_of_the_tasks_images_stays_shown_saves_without_them_and_retries() {
+        let mut state = state_with(Vec::new());
+        connect(&mut state);
+        let mut drafts = Drafts::default();
+        let mut with_images = a_task(1, new_agent("/srv/shop"), daily());
+        with_images.image_count = 2;
+        changed(&mut state, MACHINE, vec![with_images]);
+        let key = TaskKey {
+            machine: MACHINE,
+            task: TaskId::new(1),
+        };
+        open_task(&mut state, &mut drafts, key, now());
+        needed_requests(&mut state);
+
+        images_answered(
+            &mut state,
+            &mut drafts,
+            key,
+            ImagesAnswer::Failed("disk error".to_owned()),
+        );
+        with_form(&mut state, |form| form.menu = None);
+        let shown = form(&state).map(|form| form.images.clone());
+        let asked_before_retry = needed_requests(&mut state);
+        add_image(&mut state, &mut drafts, png("NEW0")).unwrap();
+        let with_added = save(&mut state, &drafts, AfterSave::Close, now());
+        let refusal = form(&state).and_then(|form| form.error.clone());
+        remove_image(&mut state, &mut drafts, 0);
+        let without_added = sent_images(save(&mut state, &drafts, AfterSave::Close, now()));
+        with_form(&mut state, |form| form.saving = None);
+        retry_images(&mut state);
+        let asked_on_retry = needed_requests(&mut state);
+        images_answered(
+            &mut state,
+            &mut drafts,
+            key,
+            ImagesAnswer::Images(vec![png("OLD0"), png("OLD1")]),
+        );
+
+        assert_eq!(
+            shown,
+            Some(FormImages::NotLoaded {
+                count: 2,
+                why: "Disk error.".to_owned()
+            }),
+            "the failure outlasts a change of the form"
+        );
+        assert!(asked_before_retry.is_empty());
+        assert!(with_added.is_none());
+        assert_eq!(
+            refusal.as_deref(),
+            Some("Load the task's images again with Retry, or remove the images added, then save.")
+        );
+        assert_eq!(without_added, None, "a save keeps the task's images");
+        assert_eq!(asked_on_retry.len(), 1);
+        assert_eq!(drafts.task.images, [png("OLD0"), png("OLD1")]);
+    }
+
+    #[test]
+    fn an_image_attached_while_a_save_is_on_its_way_is_ignored() {
+        let mut state = state_with(Vec::new());
+        let mut drafts = Drafts::default();
+        opened(&mut state, &mut drafts);
+        add_image(&mut state, &mut drafts, png("AAAA")).unwrap();
+
+        let sent = sent_images(save(&mut state, &drafts, AfterSave::Close, now()));
+        add_image(&mut state, &mut drafts, png("BBBB")).unwrap();
+
+        assert_eq!(sent, Some(vec![png("AAAA")]));
+        assert_eq!(drafts.task.images, [png("AAAA")]);
+    }
+}

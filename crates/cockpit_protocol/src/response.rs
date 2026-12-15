@@ -13,6 +13,7 @@ use crate::git::{GitBlame, GitCommitFile, GitFile, GitStatus, LogEntry};
 use crate::ids::{AccountId, AgentId, ClaudeSessionId, Seq};
 use crate::machine_load::MachineLoad;
 use crate::request::Prompt;
+use crate::task::Task;
 use crate::terminal::{MachineTerminalInfo, ShellChoice, TerminalId, TerminalInfo, TerminalSizeAt};
 use crate::time::Timestamp;
 use crate::transcript::{FileEdit, Image, TranscriptItem};
@@ -219,6 +220,16 @@ pub enum ResponseBody {
     },
     /// The account added or changed.
     Account(AccountState),
+    /// For `tasks.list`: every task, oldest first.
+    Tasks {
+        tasks: Vec<Task>,
+    },
+    /// For `tasks.save`: the task as the daemon keeps it, with its id and its next run.
+    Task(Box<Task>),
+    /// For `tasks.images`: the images of the task's prompt, in their order.
+    TaskImages {
+        images: Vec<Image>,
+    },
 }
 
 /// What Claude Code applies to an agent started without an effort, and without a model when none

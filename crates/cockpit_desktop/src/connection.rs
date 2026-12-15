@@ -2262,7 +2262,8 @@ async fn serve(
                     SessionUpdate::Connecting { .. }
                     | SessionUpdate::Event(_)
                     | SessionUpdate::Terminal(_)
-                    | SessionUpdate::MoveProgress(_) => {}
+                    | SessionUpdate::MoveProgress(_)
+                    | SessionUpdate::TasksChanged(_) => {}
                 }
                 match &update {
                     SessionUpdate::Connected(_) => connected_once = true,
@@ -2282,7 +2283,8 @@ async fn serve(
                     | SessionUpdate::Disconnected { .. }
                     | SessionUpdate::Event(_)
                     | SessionUpdate::Terminal(_)
-                    | SessionUpdate::MoveProgress(_) => {}
+                    | SessionUpdate::MoveProgress(_)
+                    | SessionUpdate::TasksChanged(_) => {}
                 }
                 let applying = Instant::now();
                 let (alerts, follow_up, idle_update, idle_stop) = {

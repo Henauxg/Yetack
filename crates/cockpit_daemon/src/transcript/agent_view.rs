@@ -336,6 +336,7 @@ impl AgentView {
             repository: None,
             claude_code_version: None,
             next_scheduled_at: None,
+            task: None,
         };
         Self::new(summary, Duration::ZERO)
     }
@@ -2345,6 +2346,7 @@ mod tests {
             background_running: 0,
             claude_code_version: None,
             next_scheduled_at: None,
+            task: None,
         };
         let mut view = AgentView::new(summary, Duration::from_secs(3600));
         view.mark_published();

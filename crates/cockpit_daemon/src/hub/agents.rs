@@ -12,7 +12,7 @@ use cockpit_protocol::{
     CostUsd, EffortSource, ErrorBody, ErrorCode, Event, MAX_TITLE_CHARS, Mark, MarkParams,
     PermissionMode, Position, Prompt, PromptDelivery, PromptId, QueuedPromptParams, RenameParams,
     Repository, ResponseBody, ResponseResult, SessionUse, SetEffortParams, SignInWait, StartParams,
-    Timestamp, TranscriptItem, WaitingState,
+    TaskId, Timestamp, TranscriptItem, WaitingState,
 };
 use tokio::runtime::Handle;
 use tokio::time;
@@ -77,8 +77,14 @@ impl Hub {
         self.resolve_folder(folder, FolderRequest::Start(params), reply);
     }
 
-    /// Starts a new agent in `folder`, resolved from the request's.
-    pub(super) fn start_agent_in(&mut self, params: StartParams, folder: PathBuf, reply: Reply) {
+    /// Starts a new agent in `folder`, resolved from the request's, for the run of `task` if any.
+    pub(super) fn start_agent_in(
+        &mut self,
+        params: StartParams,
+        folder: PathBuf,
+        task: Option<TaskId>,
+        reply: Reply,
+    ) {
         let account = match self.account(params.account) {
             Ok(account) => account,
             Err(error) => return respond(reply, Err(error)),
@@ -108,6 +114,7 @@ impl Hub {
             account: account.id,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
+            task,
         };
         let opening = Opening::Start {
             named,
@@ -692,6 +699,7 @@ impl Hub {
         self.replay_floor = self.last_seq;
         self.save_agents();
         self.emit(LogName::Daemon, Event::AgentRemoved { agent: id });
+        self.task_agent_gone(id);
     }
 
     pub(super) fn remove_raw_log(&self, id: AgentId) {
@@ -823,6 +831,7 @@ impl Hub {
             account: account.id,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
+            task: None,
         };
         self.start_new_agent(record, Some(past.items), Opening::Session, reply);
     }
@@ -1005,6 +1014,7 @@ pub(super) fn initial_summary(record: &AgentRecord) -> AgentSummary {
         repository: None,
         claude_code_version: None,
         next_scheduled_at: None,
+        task: record.task,
     }
 }
 
@@ -1130,6 +1140,7 @@ mod tests {
                 account: AccountId::DEFAULT,
                 mark: Mark::Unmarked,
                 resume_as: ResumeAs::Same,
+                task: None,
             }],
         }
         .save(&state.agents_file())
@@ -1796,6 +1807,7 @@ mod tests {
             account: AccountId::DEFAULT,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Fork,
+            task: None,
         };
         let starting = start::StartingAgent {
             record: fork,
@@ -2268,6 +2280,7 @@ mod tests {
             account: AccountId::DEFAULT,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
+            task: None,
         };
         let mut logged = initial_summary(&record);
         logged.repository = Some(Repository::from_remote("github.com/acme/app"));
@@ -2338,6 +2351,7 @@ mod tests {
             account: AccountId::DEFAULT,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
+            task: None,
         };
         AgentsFile {
             next_agent: AgentId::new(3),

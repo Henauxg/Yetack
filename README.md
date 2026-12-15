@@ -13,6 +13,7 @@ Features:
 - Daemons installed and updated from the app
 - Steering, questions, plans, approvals, MCPs, notifications
 - Send later, or when the usage limit resets
+- Scheduled tasks: a prompt that runs on a schedule, in a new agent or an existing one, with the app closed
 - Terminal, file explorer, find, diffs
 - Projects grouping
 - Intuitive quotes & replies

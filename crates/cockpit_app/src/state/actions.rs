@@ -10,9 +10,9 @@ use cockpit_client::RequestError;
 use cockpit_protocol::{
     AccountId, AgentId, AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState,
     ApprovalAnswer, ApprovalDecision, BackgroundTaskId, COMMAND_PREFIX, ClaudeSessionId, Effort,
-    EffortSource, IgnoredSearch, Image, ItemBody, ItemId, McpRemoveParams, McpScope,
-    McpToggleAction, McpToggleParams, MoveParams, PastSession, PendingId, PermissionMode, Placed,
-    PlanAnswer, PlanDecision, Prompt, PromptDelivery, PromptId, PromptParams, Question,
+    EffortSource, IgnoredSearch, Image, ItemBody, ItemId, MAX_PROMPT_IMAGE_BYTES, McpRemoveParams,
+    McpScope, McpToggleAction, McpToggleParams, MoveParams, PastSession, PendingId, PermissionMode,
+    Placed, PlanAnswer, PlanDecision, Prompt, PromptDelivery, PromptId, PromptParams, Question,
     QuestionAnswer, QueuedPromptParams, ReadFileParams, RenameParams, Request, Selection,
     SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams, SlashCommand, StartParams,
     StopTaskParams, Timestamp, TranscriptItem,
@@ -57,9 +57,8 @@ const SHARE_PRECISION: f64 = 10_000.0;
 /// which Claude Code does not report: the middle of the levels.
 const DEFAULT_EFFORT: Effort = Effort::High;
 
-/// The largest image file the composer takes, in megabytes. Claude counts its own per-image limit
-/// on the base64 text, a third larger than the file.
-const MAX_IMAGE_MEGABYTES: usize = 5;
+/// The largest image file a prompt takes, in megabytes.
+const MAX_IMAGE_MEGABYTES: usize = MAX_PROMPT_IMAGE_BYTES / MEGABYTE;
 
 /// An image Claude refuses for its size, which the draft does not take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -71,7 +70,7 @@ pub struct ImageTooLarge {
 impl ImageTooLarge {
     /// `bytes` is the image file's size.
     pub fn check(bytes: usize) -> Result<(), Self> {
-        if bytes > MAX_IMAGE_MEGABYTES * MEGABYTE {
+        if bytes > MAX_PROMPT_IMAGE_BYTES {
             return Err(Self { bytes });
         }
         Ok(())
@@ -3523,10 +3522,12 @@ mod tests {
     }
 
     fn sent_move(requests: &[Outgoing]) -> Option<MoveParams> {
-        match &requests.first()?.request {
-            Request::AgentMove(params) => Some(*params),
-            _ => None,
-        }
+        requests
+            .iter()
+            .find_map(|outgoing| match &outgoing.request {
+                Request::AgentMove(params) => Some(*params),
+                _ => None,
+            })
     }
 
     fn agent() -> AgentId {

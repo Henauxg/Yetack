@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 use claude_protocol::InputLine;
 use cockpit_protocol::{
     AccountId, AccountPlanUsage, AgentDetails, AgentId, DaemonId, DetailsChange, Event,
-    EventRecord, Frame, PlanUsage, Prompt, PromptId, Seq, ServerMessage, SignIn, Snapshot,
+    EventRecord, Frame, PlanUsage, Prompt, PromptId, Seq, ServerMessage, SignIn, Snapshot, TaskId,
     Timestamp,
 };
 #[cfg(test)]
@@ -22,7 +22,6 @@ use tokio::time::MissedTickBehavior;
 
 use crate::agent_tools::AgentTools;
 use crate::daemon_config::DaemonConfig;
-use crate::hub::claude_defaults;
 use crate::hub::closed_choices::ClosedChoices;
 use crate::hub::folders::{Clearing, ForkCopy, PendingMove};
 #[cfg(unix)]
@@ -32,12 +31,13 @@ use crate::hub::restore::Restored;
 use crate::hub::start::StartingAgent;
 use crate::hub::terminals::{self, Terminals};
 use crate::hub::transfers::Transfers;
+use crate::hub::{claude_defaults, tasks};
 use crate::machine_load::LoadSampler;
 use crate::process::ProcessHandle;
 use crate::session_copy;
 use crate::store::{
     AgentRecord, AgentsFile, DaemonSettings, DetailsFrame, EventLogs, LogName, ScheduledFile,
-    StateDir,
+    StateDir, TasksFile,
 };
 use crate::transcript::AgentView;
 
@@ -100,6 +100,10 @@ pub(crate) struct Hub {
     pub(super) transfers: Transfers,
     /// The `claude` processes of `claude.defaults` that may run at once.
     pub(super) claude_probes: Arc<Semaphore>,
+    /// The scheduled tasks, as `tasks.json` keeps them.
+    pub(super) tasks: TasksFile,
+    /// The tasks whose run starts a new agent now.
+    pub(super) task_runs_starting: BTreeSet<TaskId>,
 }
 
 pub(super) struct Agent {
@@ -272,6 +276,9 @@ impl Hub {
             })
             .collect();
         let closed_choices = ClosedChoices::load(state.closed_sessions_file());
+        let runs = agents.values().filter_map(|agent| agent.record.task);
+        let mut tasks = tasks::load_tasks(&state.tasks_file(), runs);
+        tasks::count_task_images(&state, &mut tasks);
         Self {
             state,
             daemon_id: restored.daemon_id,
@@ -298,6 +305,8 @@ impl Hub {
             clearing: Vec::new(),
             transfers: Transfers::default(),
             claude_probes: Arc::new(Semaphore::new(claude_defaults::MAX_PROBES)),
+            tasks,
+            task_runs_starting: BTreeSet::new(),
         }
     }
 
@@ -309,6 +318,7 @@ impl Hub {
         }
         self.start_restored_agents();
         self.send_due_scheduled(now());
+        self.run_due_tasks(now());
         let mut checks = tokio::time::interval(SIGN_IN_CHECK);
         checks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut quiet = tokio::time::interval(QUIET_CHECK);
@@ -325,6 +335,7 @@ impl Hub {
                 _ = quiet.tick() => {
                     self.check_quiet();
                     self.send_due_scheduled(now());
+                    self.run_due_tasks(now());
                     self.end_idle_transfers(Instant::now());
                 }
                 _ = aside.tick() => self.clean_set_aside(),
@@ -438,6 +449,12 @@ impl Hub {
                 reply,
             } => self.accounts_checked(accounts, &logins, reply),
             HubInput::SignInsChecked(check) => self.sign_ins_checked(check),
+            HubInput::TaskRunStarted {
+                task,
+                at,
+                result,
+                reply,
+            } => self.task_run_started(task, at, result, reply),
             HubInput::RestoredCost {
                 agent,
                 generation,
@@ -852,6 +869,7 @@ mod tests {
                 account: AccountId::DEFAULT,
                 mark: Mark::Unmarked,
                 resume_as: ResumeAs::Same,
+                task: None,
             }],
         }
         .save(&state.agents_file())

@@ -126,7 +126,7 @@ impl Hub {
         }
     }
 
-    fn send_due_of(&mut self, id: AgentId, now: Timestamp) {
+    pub(super) fn send_due_of(&mut self, id: AgentId, now: Timestamp) {
         let Some(agent) = self.agents.get(&id) else {
             return;
         };
@@ -206,7 +206,7 @@ impl Hub {
     }
 
     /// Saves the agent's scheduled prompts, and tells the clients.
-    fn scheduled_changed(&mut self, id: AgentId) {
+    pub(super) fn scheduled_changed(&mut self, id: AgentId) {
         let path = self.state.scheduled_file(id);
         let Some(agent) = self.agents.get_mut(&id) else {
             return;
@@ -358,6 +358,7 @@ mod tests {
                 account,
                 mark: Mark::Unmarked,
                 resume_as: ResumeAs::Same,
+                task: None,
             }],
         }
         .save(&state.agents_file())

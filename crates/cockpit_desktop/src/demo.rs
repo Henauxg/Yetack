@@ -72,6 +72,7 @@ use crate::self_update::CheckFileError;
 use crate::{command_line, local, ui};
 
 mod relocation;
+mod tasks;
 
 pub use relocation::play_move;
 
@@ -2043,6 +2044,7 @@ pub fn state(daemon: DaemonLabel) -> AppState {
     state.ui.selected = Some(AgentId::new(1));
     state.ui.unread.insert(AgentId::new(BENCHMARK_AGENT));
     add_server(&mut state, now);
+    tasks::add(&mut state, now);
     state
 }
 
@@ -2485,6 +2487,7 @@ pub fn latency(request: &Request) -> Duration {
 /// reconnected MCP server connects, and the accounts change.
 pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
     relocation::apply(state, machine, request);
+    tasks::apply(state, machine, request);
     apply_map_request(state, request);
     apply_account_request(state, machine, request);
     match request {
@@ -2730,6 +2733,9 @@ pub fn answer_from(
     request: &Request,
 ) -> Result<ResponseBody, RequestError> {
     if let Some(answer) = relocation::answer(state, machine, request) {
+        return answer;
+    }
+    if let Some(answer) = tasks::answer(state, machine, request) {
         return answer;
     }
     if machine == MachineId::THIS {
@@ -3885,6 +3891,7 @@ fn summary(parts: SummaryParts<'_>, now: SystemTime) -> AgentSummary {
             claude_code_version::TESTED_VERSION.to_owned(),
         )),
         next_scheduled_at: None,
+        task: None,
     }
 }
 
@@ -6567,6 +6574,9 @@ pub struct ParseError {
                 None,
                 None,
                 None,
+                // The nightly task's run of yesterday waits for an approval, and the one before ended.
+                Some(WaitingKind::Approval),
+                None,
             ]
         );
         let sign_in = state.agents.get(&AgentId::new(SIGN_IN_AGENT)).unwrap();
@@ -6757,7 +6767,8 @@ pub struct ParseError {
             .agents_in_order()
             .into_iter()
             .filter(|entry| MachineId::of(entry.id()) == SERVER)
-            .map(|entry| entry.summary.title.as_str())
+            // A run agent's title ends with its day.
+            .map(|entry| entry.summary.title.split(", ").next().unwrap_or_default())
             .collect();
 
         assert!(server.is_connected());
@@ -6768,6 +6779,8 @@ pub struct ParseError {
                 "Migrate the invoices",
                 "Find the slow invoice query",
                 "Renew the staging certificates",
+                "Deps update",
+                "Deps update",
             ]
         );
     }
@@ -7137,7 +7150,7 @@ pub struct ParseError {
             shown,
             [
                 ("Calc parser".to_owned(), 4),
-                ("Billing".to_owned(), 5),
+                ("Billing".to_owned(), 6),
                 ("Ranking".to_owned(), 2)
             ]
         );

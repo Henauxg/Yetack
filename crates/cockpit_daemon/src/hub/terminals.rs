@@ -1116,6 +1116,7 @@ mod tests {
                 account: AccountId::DEFAULT,
                 mark: Mark::Unmarked,
                 resume_as: ResumeAs::Same,
+                task: None,
             }],
         }
         .save(&state.agents_file())

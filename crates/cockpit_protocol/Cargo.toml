@@ -8,6 +8,9 @@ publish = false
 
 [dependencies]
 base64 = "0.22.1"
+# A scheduled task's times, in the user's time zone. A server may lack a time zone database, so
+# the build bundles one, which counts when the system has no file for a zone.
+jiff = { version = "1.0.1", default-features = false, features = ["std", "tzdb-bundle-always", "tzdb-zoneinfo"] }
 serde.workspace = true
 serde_json.workspace = true
 shell-words.workspace = true

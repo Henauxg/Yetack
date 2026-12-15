@@ -90,6 +90,14 @@ pub enum IconKind {
     Repository,
     /// A link that opens in the browser.
     External,
+    /// Scheduled tasks: a calendar with a clock.
+    CalendarClock,
+    /// Resumes a paused task.
+    Play,
+    Pause,
+    Trash,
+    /// Runs a scheduled task now, apart from its schedule: a play sign against a bar.
+    RunNow,
 }
 
 impl IconKind {
@@ -233,6 +241,15 @@ impl IconKind {
             }
             Self::Lock => {
                 r#"<rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path>"#
+            }
+            Self::CalendarClock => {
+                r#"<path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5"></path><path d="M16 2v4"></path><path d="M8 2v4"></path><path d="M3 10h5"></path><path d="M17.5 17.5 16 16.3V14"></path><circle cx="16" cy="16" r="6"></circle>"#
+            }
+            Self::Play => r#"<path d="M7 4l12 8-12 8z"></path>"#,
+            Self::Pause => r#"<path d="M8 5v14"></path><path d="M16 5v14"></path>"#,
+            Self::RunNow => r#"<path d="M5 4l10 8-10 8z"></path><path d="M19 5v14"></path>"#,
+            Self::Trash => {
+                r#"<path d="M4 7h16"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M6 7l1 13h10l1-13"></path><path d="M9 7V4h6v3"></path>"#
             }
         }
     }

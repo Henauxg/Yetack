@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use cockpit_protocol::{
-    Catchup, EventRecord, MoveProgress, Request, ResponseBody, Seq, TerminalUpdate,
+    Catchup, EventRecord, MoveProgress, Request, ResponseBody, Seq, Task, TerminalUpdate,
 };
 use tokio::sync::mpsc;
 
@@ -58,6 +58,8 @@ pub enum SessionUpdate {
     Terminal(TerminalUpdate),
     /// How far a fork or a move on the machine is. Dropped ones are not told.
     MoveProgress(MoveProgress),
+    /// Every scheduled task of the machine, after a change. Dropped ones are not told.
+    TasksChanged(Vec<Task>),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -230,6 +232,7 @@ impl From<Unnumbered> for SessionUpdate {
         match message {
             Unnumbered::Terminal(update) => Self::Terminal(update),
             Unnumbered::MoveProgress(progress) => Self::MoveProgress(progress),
+            Unnumbered::TasksChanged(tasks) => Self::TasksChanged(tasks),
         }
     }
 }
@@ -282,8 +285,9 @@ async fn serve(
 #[cfg(unix)]
 mod tests {
     use cockpit_protocol::{
-        AgentId, AgentParams, ByteCount, Event, MoveStep, ServerMessage, TerminalChange,
-        TerminalId, TransferAction,
+        AgentId, AgentParams, AgentWorks, ByteCount, Event, MissedRun, MoveStep, RunsIn, Schedule,
+        ServerMessage, TaskId, TaskSpec, TaskTime, TaskZone, TerminalChange, TerminalId,
+        TransferAction,
     };
 
     use super::*;
@@ -544,7 +548,9 @@ mod tests {
         while events.len() < 2 {
             match next(&mut session).await {
                 SessionUpdate::Event(record) => events.push(record.seq.get()),
-                SessionUpdate::Terminal(_) | SessionUpdate::MoveProgress(_) => {}
+                SessionUpdate::Terminal(_)
+                | SessionUpdate::MoveProgress(_)
+                | SessionUpdate::TasksChanged(_) => {}
                 other => panic!("expected the events, got {other:?}"),
             }
         }
@@ -579,6 +585,58 @@ mod tests {
         match next(&mut session).await {
             SessionUpdate::MoveProgress(got) => assert_eq!(got, progress),
             other => panic!("expected the progress, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_change_of_the_tasks_reaches_the_session() {
+        let daemon = TestDaemon::new();
+        let mut session = Session::start(daemon.transport(), FAST);
+        let (mut peer, _) = daemon.accept_and_welcome(Catchup::Replay).await;
+        assert!(matches!(
+            next(&mut session).await,
+            SessionUpdate::Connecting { .. }
+        ));
+        assert!(matches!(
+            next(&mut session).await,
+            SessionUpdate::Connected(_)
+        ));
+        let tasks = vec![Task {
+            id: TaskId::new(2),
+            spec: TaskSpec {
+                name: "Deps update".to_owned(),
+                prompt: "Update the dependencies.".to_owned(),
+                model: None,
+                effort: None,
+                mode: None,
+                runs_in: RunsIn::Agent {
+                    agent: AgentId::new(1),
+                    if_agent_works: AgentWorks::SendAfterTurn,
+                },
+                when: Schedule::Daily {
+                    time: TaskTime::new(2, 0),
+                },
+                zone: TaskZone {
+                    name: Some("Europe/Paris".to_owned()),
+                    offset_seconds: 3600,
+                },
+                if_missed: MissedRun::RunOnce,
+            },
+            paused: false,
+            paused_because: None,
+            next_run: None,
+            last_run: None,
+            image_count: 0,
+        }];
+
+        peer.send(&ServerMessage::TasksChanged {
+            tasks: tasks.clone(),
+        })
+        .await;
+
+        match next(&mut session).await {
+            SessionUpdate::TasksChanged(got) => assert_eq!(got, tasks),
+            other => panic!("expected the tasks, got {other:?}"),
         }
     }
 }

@@ -67,6 +67,7 @@ fn machine(state: &AppState) -> Option<MachineId> {
         Some(Dialog::NewAgent(form)) => Some(form.machine),
         Some(Dialog::Relocate(form)) => Some(form.machine),
         Some(Dialog::TerminalFolder(form)) => Some(form.machine),
+        Some(Dialog::Task(form)) => Some(form.machine),
         _ => None,
     }
 }
@@ -77,6 +78,7 @@ pub fn list(state: &AppState) -> Option<&FolderList> {
         Some(Dialog::NewAgent(form)) => form.folders.as_ref(),
         Some(Dialog::Relocate(form)) => form.folders.as_ref(),
         Some(Dialog::TerminalFolder(form)) => form.folders.as_ref(),
+        Some(Dialog::Task(form)) => form.folders.as_ref(),
         _ => None,
     }
 }

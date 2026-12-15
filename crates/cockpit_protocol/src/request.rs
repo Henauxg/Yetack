@@ -19,6 +19,7 @@ use crate::ids::{
     ScheduledPromptId,
 };
 use crate::settings::Settings;
+use crate::task::{TaskParams, TaskPauseParams, TaskSaveParams};
 use crate::terminal::{
     MachineTerminalOpenParams, TerminalInputParams, TerminalOpenParams, TerminalParams,
     TerminalReadParams, TerminalRenameParams, TerminalResizeParams, TerminalShareParams,
@@ -225,6 +226,22 @@ pub enum Request {
     /// Removes an account that no agent uses, and leaves its folder as it is. Answered by
     /// `Done`, and an `AccountsChanged` event, or by `AccountInUse`.
     AccountsRemove(AccountParams),
+    /// Every scheduled task. Answered by `Tasks`.
+    TasksList,
+    /// Adds a task, or replaces one, and computes its next run. Answered by `Task`, and a
+    /// `TasksChanged` message to every client.
+    TasksSave(TaskSaveParams),
+    /// Removes a task. Its run agents stay. Answered by `Done`, and a `TasksChanged` message.
+    TasksRemove(TaskParams),
+    /// Runs a task now, paused or not, whatever its rules on a run that still works. Answered
+    /// by `Done` once the run started, or by the run's error when it could not start. Its
+    /// `last_run` says the same. Its next run stays.
+    TasksRunNow(TaskParams),
+    /// Pauses or resumes a task. A resumed task runs next at its first time from now. Answered
+    /// by `Done`, and a `TasksChanged` message.
+    TasksSetPaused(TaskPauseParams),
+    /// The images of a task's prompt, for its dialog. Answered by `TaskImages`.
+    TasksImages(TaskParams),
 }
 
 /// The method names on the wire.
@@ -380,6 +397,18 @@ pub enum Method {
     AccountsChange,
     #[strum(serialize = "accounts.remove")]
     AccountsRemove,
+    #[strum(serialize = "tasks.list")]
+    TasksList,
+    #[strum(serialize = "tasks.save")]
+    TasksSave,
+    #[strum(serialize = "tasks.remove")]
+    TasksRemove,
+    #[strum(serialize = "tasks.run_now")]
+    TasksRunNow,
+    #[strum(serialize = "tasks.set_paused")]
+    TasksSetPaused,
+    #[strum(serialize = "tasks.images")]
+    TasksImages,
 }
 
 impl Method {
@@ -858,6 +887,12 @@ impl Request {
             Self::AccountsAdd(_) => Method::AccountsAdd,
             Self::AccountsChange(_) => Method::AccountsChange,
             Self::AccountsRemove(_) => Method::AccountsRemove,
+            Self::TasksList => Method::TasksList,
+            Self::TasksSave(_) => Method::TasksSave,
+            Self::TasksRemove(_) => Method::TasksRemove,
+            Self::TasksRunNow(_) => Method::TasksRunNow,
+            Self::TasksSetPaused(_) => Method::TasksSetPaused,
+            Self::TasksImages(_) => Method::TasksImages,
         }
     }
 }
@@ -947,7 +982,8 @@ impl Serialize for Request {
             Self::SessionsList
             | Self::MachineLoad
             | Self::MachineTerminals
-            | Self::AccountsList => Tagged::<()> {
+            | Self::AccountsList
+            | Self::TasksList => Tagged::<()> {
                 method,
                 params: None,
             }
@@ -959,6 +995,11 @@ impl Serialize for Request {
             Self::AccountsAdd(params) => tagged(method, params, serializer),
             Self::AccountsChange(params) => tagged(method, params, serializer),
             Self::AccountsRemove(params) => tagged(method, params, serializer),
+            Self::TasksSave(params) => tagged(method, params, serializer),
+            Self::TasksRemove(params) | Self::TasksRunNow(params) | Self::TasksImages(params) => {
+                tagged(method, params, serializer)
+            }
+            Self::TasksSetPaused(params) => tagged(method, params, serializer),
         }
     }
 }
@@ -1050,6 +1091,12 @@ impl<'de> Deserialize<'de> for Request {
             Method::AccountsAdd => Self::AccountsAdd(params(raw)?),
             Method::AccountsChange => Self::AccountsChange(params(raw)?),
             Method::AccountsRemove => Self::AccountsRemove(params(raw)?),
+            Method::TasksList => Self::TasksList,
+            Method::TasksSave => Self::TasksSave(params(raw)?),
+            Method::TasksRemove => Self::TasksRemove(params(raw)?),
+            Method::TasksRunNow => Self::TasksRunNow(params(raw)?),
+            Method::TasksSetPaused => Self::TasksSetPaused(params(raw)?),
+            Method::TasksImages => Self::TasksImages(params(raw)?),
         };
         Ok(request)
     }

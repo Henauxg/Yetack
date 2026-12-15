@@ -21,6 +21,8 @@ test = false
 
 [dependencies]
 base64 = "0.22.1"
+# A run agent's title names its day in the task's time zone.
+jiff = { version = "1.0.1", default-features = false, features = ["std"] }
 portable-pty = "0.9"
 claude_protocol.workspace = true
 cockpit_protocol.workspace = true

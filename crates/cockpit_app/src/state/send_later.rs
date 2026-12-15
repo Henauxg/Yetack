@@ -10,12 +10,13 @@ use cockpit_protocol::{
     Timestamp, TurnOutcome, UsageWindow, WindowUsage,
 };
 use jiff::Span;
-use jiff::civil::{Date, DateTime, Time};
+use jiff::civil::{Date, DateTime};
 use jiff::tz::{AmbiguousOffset, TimeZone};
 
 use super::app_state::{AgentEntry, AppState};
 use super::drafts::{Draft, Drafts};
 use super::requests::{Outgoing, Purpose};
+use super::tasks::TaskKey;
 use super::ui_state::Popover;
 use super::{accounts, quotes, sending};
 use crate::format;
@@ -114,7 +115,7 @@ enum CustomRefusal {
 impl CustomRefusal {
     fn message(self, typed: &str) -> String {
         match self {
-            Self::NotATime => "Write the time as HH:MM, such as 16:30.".to_owned(),
+            Self::NotATime => format::CLOCK_REFUSAL.to_owned(),
             Self::Passed => format!(
                 "{} has passed today: pick a later time or another day.",
                 typed.trim()
@@ -292,19 +293,8 @@ fn day_labels_on(today: Date) -> Vec<String> {
         .collect()
 }
 
-/// "16:30" or "9:05", whole minutes of one day.
-fn parse_time(text: &str) -> Option<Time> {
-    let (hours, minutes) = text.trim().split_once(':')?;
-    if minutes.len() != 2 || hours.is_empty() || hours.len() > 2 {
-        return None;
-    }
-    let hours: i8 = hours.parse().ok()?;
-    let minutes: i8 = minutes.parse().ok()?;
-    Time::new(hours, minutes, 0, 0).ok()
-}
-
 fn custom_on(now: DateTime, day: u8, typed: &str) -> Result<DateTime, CustomRefusal> {
-    let time = parse_time(typed).ok_or(CustomRefusal::NotATime)?;
+    let time = format::parse_clock(typed).ok_or(CustomRefusal::NotATime)?;
     let date = now
         .date()
         .checked_add(Span::new().days(day))
@@ -481,6 +471,8 @@ pub enum Pending {
     },
     /// Send now or Cancel of a message that waits for the turn's end.
     Queued { agent: AgentId, prompt: PromptId },
+    /// Run now, Pause, Resume or Delete of a scheduled task, in the "Scheduled" list.
+    Task(TaskKey),
 }
 
 pub fn is_pending(state: &AppState, pending: Pending) -> bool {

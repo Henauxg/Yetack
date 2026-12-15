@@ -28,6 +28,7 @@ use super::projects::{ProjectKey, RuleKind};
 use super::relocate::{FormId, SizeFor};
 use super::send_later::{Pending, SendLaterForm};
 use super::stop_session::StopIdleView;
+use super::tasks::{TaskForm, TasksUi};
 use super::terminal_menu::MenuSpot;
 use super::terminals::{DockedTerminal, Screen};
 use super::transcript::{KEPT_ITEMS_AWAY, KEPT_ITEMS_SCROLLED_UP};
@@ -148,6 +149,8 @@ pub enum Popover {
     SendLater {
         agent: AgentId,
     },
+    /// The scheduled tasks and the messages to send later, from the sidebar's head.
+    Scheduled,
 }
 
 /// The side of its button a menu opens on.
@@ -217,6 +220,8 @@ pub enum Dialog {
     Relocate(RelocateForm),
     /// The folder a terminal of another machine starts in, from the shell menu's "Change…".
     TerminalFolder(TerminalFolderForm),
+    /// A scheduled task, new or from the "Scheduled" list.
+    Task(Box<TaskForm>),
     /// The app's settings, from the gear in the sidebar's foot.
     Settings(SettingsView),
 }
@@ -452,6 +457,7 @@ impl Dialog {
             | Self::ConfirmUpdate(_)
             | Self::ConfirmStop(_)
             | Self::StopIdle(_)
+            | Self::Task(_)
             | Self::Settings(_) => None,
         }
     }
@@ -984,6 +990,8 @@ pub struct UiState {
     /// The requests about messages to send later or waiting messages on their way, whose buttons
     /// stay off until their answer.
     pub pending: BTreeSet<Pending>,
+    /// The "Scheduled" list's question, and the runs its dialog asked for.
+    pub tasks: TasksUi,
     /// Counts the sends that take the chat to its bottom: the chat's scroll script jumps at each.
     pub chat_jumps: u64,
     /// The next id of a message on its way, one count for every agent.
@@ -1052,6 +1060,7 @@ impl Default for UiState {
             perf_info: false,
             send_later: SendLaterForm::default(),
             pending: BTreeSet::new(),
+            tasks: TasksUi::default(),
             chat_jumps: 0,
             next_sending: 0,
             chat_reveal: None,
@@ -1308,6 +1317,10 @@ impl UiState {
                 machine: form.machine,
                 folders: &mut form.folders,
             }),
+            Some(Dialog::Task(form)) => Some(FolderField {
+                machine: form.machine,
+                folders: &mut form.folders,
+            }),
             Some(_) | None => None,
         }
     }
@@ -1374,6 +1387,14 @@ impl UiState {
         }
         if let Some(Dialog::NewAgent(form)) = &mut self.dialog
             && form.tab == NewAgentTab::Start
+            && (form.menu.is_some() || form.folders.is_some())
+        {
+            if form.menu.take().is_none() {
+                form.folders = None;
+            }
+            return true;
+        }
+        if let Some(Dialog::Task(form)) = &mut self.dialog
             && (form.menu.is_some() || form.folders.is_some())
         {
             if form.menu.take().is_none() {

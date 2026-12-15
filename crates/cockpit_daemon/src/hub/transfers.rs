@@ -807,6 +807,7 @@ impl Hub {
             account: to.account,
             mark,
             resume_as,
+            task: None,
         };
         if running {
             self.transfers.starting.insert(transfer);

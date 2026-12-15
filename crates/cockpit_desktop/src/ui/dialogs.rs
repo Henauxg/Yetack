@@ -52,6 +52,7 @@ use crate::ui::presence::{Presence, Shown, use_presence};
 use crate::ui::relocate_dialog::RelocateDialog;
 use crate::ui::settings::SettingsDialog;
 use crate::ui::stop_session::{StopIdleDialog, StopSessionDialog};
+use crate::ui::task_dialog::TaskDialog;
 use crate::ui::voice::{FieldMic, FieldWordsRow, stop_dictation_first};
 use crate::ui::zoom::ZoomImage;
 use crate::ui::{dialog_height, projects_tab};
@@ -84,8 +85,8 @@ const NEW_AGENT_MACHINE_ID: &str = "new-agent-machine";
 const SESSION_SEARCH_ID: &str = "new-agent-session-search";
 
 /// What the menu buttons say when the form keeps Claude Code's default.
-const DEFAULT_MODEL: &str = "Default model";
-const DEFAULT_MODE: &str = "Default mode";
+pub(super) const DEFAULT_MODEL: &str = "Default model";
+pub(super) const DEFAULT_MODE: &str = "Default mode";
 
 /// Where the pointer last was, for a list whose highlight both the keys and the pointer move.
 /// WebKit also sends a mousemove when the list scrolls under a pointer that stays still. Only a
@@ -239,6 +240,9 @@ fn shared_dialog(dialog: Dialog) -> Element {
         },
         Dialog::TerminalFolder(form) => rsx! {
             TerminalFolderDialog { form }
+        },
+        Dialog::Task(form) => rsx! {
+            TaskDialog { form: *form }
         },
         Dialog::Settings(view) => rsx! {
             SettingsDialog { view }
@@ -594,12 +598,17 @@ fn NewAgentTarget(form: NewAgentForm) -> Element {
     } else {
         String::new()
     };
-    let (machines, account, projects) = {
+    let (machines, account, account_title, projects) = {
         let state = cockpit.state.read();
         let account = accounts::shows_labels(&state, form.machine)
             .then(|| accounts::new_agent_account(&state, &form));
         let projects = FormProjects::new(&state, &form, typed_folder.trim());
-        (machine_picker::all_options(&state), account, projects)
+        (
+            machine_picker::all_options(&state),
+            account,
+            accounts::picker_title(&state, &form),
+            projects,
+        )
     };
     let has_projects = !projects.targets.is_empty();
     if machines.is_empty() && account.is_none() && !has_projects {
@@ -642,7 +651,19 @@ fn NewAgentTarget(form: NewAgentForm) -> Element {
             if let Some(account) = account {
                 div { class: "field-group",
                     span { class: "field-label", "Account" }
-                    AccountPicker { account, open: account_open }
+                    AccountPicker {
+                        machine: form.machine,
+                        account,
+                        open: account_open,
+                        title: account_title.clone(),
+                        manage: true,
+                        on_toggle: move |()| change_form(cockpit, |form| {
+                            form.menu = (form.menu != Some(FormMenu::Account)).then_some(FormMenu::Account);
+                        }),
+                        on_pick: move |id| cockpit.update_with_drafts(|state, drafts| {
+                            accounts::pick_new_agent_account(state, drafts, id);
+                        }),
+                    }
                 }
             }
             if has_projects {
@@ -1084,7 +1105,15 @@ fn StartForm(form: NewAgentForm) -> Element {
                             Icon { kind: IconKind::ChevronDown, size: 12 }
                         }
                         Presence { open: model_open,
-                            FormModelMenu { model: form.model.clone(), effort: form.effort, defaults }
+                            FormModelMenu {
+                                model: form.model.clone(),
+                                effort: form.effort,
+                                defaults,
+                                on_model: move |model| cockpit.update(|state| {
+                                    actions::pick_new_agent_model(state, &cockpit.drafts.peek(), model);
+                                }),
+                                on_effort: move |effort| change_form(cockpit, |form| form.effort = effort),
+                            }
                         }
                     }
                     span { class: "spacer" }
@@ -1100,7 +1129,13 @@ fn StartForm(form: NewAgentForm) -> Element {
                             Icon { kind: IconKind::ChevronDown, size: 12 }
                         }
                         Presence { open: mode_open,
-                            FormModeMenu { mode: form.mode }
+                            FormModeMenu {
+                                mode: form.mode,
+                                on_mode: move |mode| change_form(cockpit, |form| {
+                                    form.mode = mode;
+                                    form.menu = None;
+                                }),
+                            }
                         }
                     }
                     FieldMic { to: Destination::NewAgent }
@@ -1410,25 +1445,22 @@ fn take_folder(cockpit: Cockpit, index: Option<usize>) -> bool {
 /// The composer's model menu, for the form: with "Default", and without a running agent.
 /// `defaults` names what "Default" gives, once the daemon said it.
 #[component]
-fn FormModelMenu(
+pub(super) fn FormModelMenu(
     model: Option<String>,
     effort: Option<Effort>,
     defaults: DialogDefaults,
+    on_model: EventHandler<Option<String>>,
+    on_effort: EventHandler<Option<Effort>>,
 ) -> Element {
     use strum::VariantArray;
 
-    let cockpit: Cockpit = use_context();
     let default_model = model.is_none();
     let default_effort = effort.is_none();
     let default_source = match &defaults.model {
         Some(name) => format!(" {name}, from your settings"),
         None => " from your Claude Code settings".to_owned(),
     };
-    let pick_model = move |model: Option<String>| {
-        cockpit.update(|state| {
-            actions::pick_new_agent_model(state, &cockpit.drafts.peek(), model);
-        });
-    };
+    let pick_model = move |model: Option<String>| on_model.call(model);
     rsx! {
         // A click in the menu stays in it: the dialog closes its menus on the clicks it gets.
         div {
@@ -1485,7 +1517,7 @@ fn FormModelMenu(
                     class: if default_effort { "effort chosen" } else { "effort" },
                     aria_pressed: default_effort,
                     title: "The effort your Claude Code settings choose",
-                    onclick: move |_| change_form(cockpit, |form| form.effort = None),
+                    onclick: move |_| on_effort.call(None),
                     "Default"
                 }
                 for level in Effort::VARIANTS.iter().copied() {
@@ -1494,7 +1526,7 @@ fn FormModelMenu(
                         class: if effort == Some(level) { "effort chosen" } else { "effort" },
                         aria_pressed: effort == Some(level),
                         title: format::effort_label(level),
-                        onclick: move |_| change_form(cockpit, |form| form.effort = Some(level)),
+                        onclick: move |_| on_effort.call(Some(level)),
                         "{format::effort_short_label(level)}"
                     }
                 }
@@ -1649,8 +1681,10 @@ fn FormProjectMenu(projects: FormProjects) -> Element {
 
 /// The composer's mode menu, for the form, with "Default".
 #[component]
-fn FormModeMenu(mode: Option<PermissionMode>) -> Element {
-    let cockpit: Cockpit = use_context();
+pub(super) fn FormModeMenu(
+    mode: Option<PermissionMode>,
+    on_mode: EventHandler<Option<PermissionMode>>,
+) -> Element {
     let mut modes: Vec<PermissionMode> = MODE_CHOICES.to_vec();
     if let Some(mode) = mode
         && !modes.contains(&mode)
@@ -1664,10 +1698,7 @@ fn FormModeMenu(mode: Option<PermissionMode>) -> Element {
             button {
                 class: if mode.is_none() { "menu-item two-lines chosen" } else { "menu-item two-lines" },
                 aria_pressed: mode.is_none(),
-                onclick: move |_| change_form(cockpit, |form| {
-                    form.mode = None;
-                    form.menu = None;
-                }),
+                onclick: move |_| on_mode.call(None),
                 span { "Default" }
                 span { class: "muted small", "The mode your Claude Code settings choose" }
             }
@@ -1676,10 +1707,7 @@ fn FormModeMenu(mode: Option<PermissionMode>) -> Element {
                     key: "{format::mode_label(choice)}",
                     class: if mode == Some(choice) { "menu-item two-lines chosen" } else { "menu-item two-lines" },
                     aria_pressed: mode == Some(choice),
-                    onclick: move |_| change_form(cockpit, |form| {
-                        form.mode = Some(choice);
-                        form.menu = None;
-                    }),
+                    onclick: move |_| on_mode.call(Some(choice)),
                     span { "{format::mode_label(choice)}" }
                     span { class: "muted small", "{format::mode_description(choice)}" }
                 }

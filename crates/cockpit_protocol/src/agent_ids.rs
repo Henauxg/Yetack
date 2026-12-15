@@ -88,13 +88,23 @@ impl Request {
             | Self::AccountsList
             | Self::AccountsAdd(_)
             | Self::AccountsChange(_)
-            | Self::AccountsRemove(_) => return None,
+            | Self::AccountsRemove(_)
+            // A task names its machine by `to`, and `map_agents` maps its picked agent.
+            | Self::TasksList
+            | Self::TasksSave(_)
+            | Self::TasksRemove(_)
+            | Self::TasksRunNow(_)
+            | Self::TasksSetPaused(_)
+            | Self::TasksImages(_) => return None,
         };
         Some(agent)
     }
 
     /// Replaces each agent id the request carries with `map` of it.
     pub fn map_agents(&mut self, map: impl Fn(AgentId) -> AgentId) {
+        if let Self::TasksSave(params) = self {
+            params.spec.map_agents(&map);
+        }
         if let Self::AgentMove(params) = self {
             params.before = params.before.map(&map);
         }
@@ -110,6 +120,12 @@ impl ResponseBody {
         match self {
             Self::AgentStarted { agent } => *agent = map(*agent),
             Self::MachineLoad(load) => load.map_agents(map),
+            Self::Tasks { tasks } => {
+                for task in tasks {
+                    task.map_agents(&map);
+                }
+            }
+            Self::Task(task) => task.map_agents(map),
             Self::Done
             | Self::CancelledPrompt { .. }
             | Self::Conversation(_)
@@ -145,7 +161,8 @@ impl ResponseBody {
             | Self::Sessions { .. }
             | Self::ClaudeDefaults(_)
             | Self::Accounts { .. }
-            | Self::Account(_) => {}
+            | Self::Account(_)
+            | Self::TaskImages { .. } => {}
         }
     }
 }

@@ -18,6 +18,7 @@ use crate::move_progress::MoveProgress;
 use crate::request::Request;
 use crate::response::ResponseResult;
 use crate::settings::Settings;
+use crate::task::Task;
 use crate::terminal::{DaemonId, TerminalUpdate};
 use crate::usage::{AccountPlanUsage, PlanUsage};
 
@@ -155,6 +156,11 @@ pub enum ServerMessage {
     /// How far a fork or a move on the daemon's machine is: not numbered, not logged, see
     /// [`MoveProgress`].
     MoveProgress(MoveProgress),
+    /// Every scheduled task, after one was saved, removed, paused or resumed, or ran: not
+    /// numbered, not logged, since a client asks `tasks.list` at each connection.
+    TasksChanged {
+        tasks: Vec<Task>,
+    },
     /// Sent only to a client whose hello says `heartbeat`, which answers with a `Pong`.
     Ping,
 }

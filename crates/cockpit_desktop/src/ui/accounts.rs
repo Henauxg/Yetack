@@ -12,9 +12,7 @@ use cockpit_app::state::accounts::{
     self, AccountChoice, AccountLabel, AccountsView, AddAccountForm, Billing, ChoiceDetail,
     RemoveBlock,
 };
-use cockpit_app::state::{
-    AppState, Dialog, FormMenu, NewAgentForm, account_copy, actions, machine_picker,
-};
+use cockpit_app::state::{AppState, Dialog, account_copy, actions, machine_picker};
 use cockpit_daemon::{API_KEY_ENV, AUTH_TOKEN_ENV, CLAUDE_CONFIG_DIR_ENV};
 use cockpit_protocol::{
     AccountId, AgentId, ClaudeRoute, CredentialSource, EnvironmentCredentials, SignIn, SignInWait,
@@ -236,14 +234,20 @@ pub fn AccountsButton() -> Element {
     }
 }
 
-/// The new agent dialog's account button, next to its machine, and its menu.
+/// An account button, next to the machine, and its menu: the new agent dialog's and the task
+/// dialog's. `title` heads the menu, and `manage` adds "Manage accounts" at its foot.
 #[component]
-pub fn AccountPicker(account: AccountId, open: bool) -> Element {
+pub fn AccountPicker(
+    machine: MachineId,
+    account: AccountId,
+    open: bool,
+    title: String,
+    manage: bool,
+    on_toggle: EventHandler<()>,
+    on_pick: EventHandler<AccountId>,
+) -> Element {
     let cockpit: Cockpit = use_context();
-    let label = {
-        let state = cockpit.state.read();
-        accounts::label_of(&state, new_agent_machine(&state), account)
-    };
+    let label = accounts::label_of(&cockpit.state.read(), machine, account);
     let Some(label) = label else {
         return rsx! {};
     };
@@ -256,67 +260,61 @@ pub fn AccountPicker(account: AccountId, open: bool) -> Element {
                 title: "Account: {label.name}",
                 onclick: move |event| {
                     event.stop_propagation();
-                    cockpit.update(|state| actions::with_new_agent_form(state, |form| {
-                        form.menu = (form.menu != Some(FormMenu::Account)).then_some(FormMenu::Account);
-                    }));
+                    on_toggle.call(());
                 },
                 AccountDot { color: label.color }
                 span { class: "menu-button-label", "{label.name}" }
                 Icon { kind: IconKind::ChevronDown, size: 12 }
             }
             Presence { open,
-                AccountMenu { account }
+                AccountMenu { machine, account, title, manage, on_pick }
             }
         }
     }
 }
 
 #[component]
-fn AccountMenu(account: AccountId) -> Element {
+fn AccountMenu(
+    machine: MachineId,
+    account: AccountId,
+    title: String,
+    manage: bool,
+    on_pick: EventHandler<AccountId>,
+) -> Element {
     let cockpit: Cockpit = use_context();
     // The menu is open for a moment: the time as it opens is enough.
     let Clock(clock) = use_context::<Clock>();
     let now = *clock.peek();
-    let (title, choices) = {
-        let state = cockpit.state.read();
-        let closed = NewAgentForm::default();
-        let form = match &state.ui.dialog {
-            Some(Dialog::NewAgent(form)) => form,
-            _ => &closed,
-        };
-        (
-            accounts::picker_title(&state, form),
-            accounts::choices(&state, form.machine, now),
-        )
-    };
+    let choices = accounts::choices(&cockpit.state.read(), machine, now);
     rsx! {
         div {
             class: "popover menu form-menu account-menu",
             onclick: move |event| event.stop_propagation(),
             span { class: "menu-title", "{title}" }
             for choice in choices {
-                AccountItem { key: "{choice.label.id.get()}", chosen: choice.label.id == account, choice }
+                AccountItem { key: "{choice.label.id.get()}", chosen: choice.label.id == account, choice, on_pick }
             }
-            div { class: "menu-divider" }
-            button {
-                class: "menu-item quiet",
-                onclick: move |_| cockpit.update(|state| accounts::open_accounts(state, None)),
-                Icon { kind: IconKind::Person, size: 14 }
-                "Manage accounts"
+            if manage {
+                div { class: "menu-divider" }
+                button {
+                    class: "menu-item quiet",
+                    onclick: move |_| cockpit.update(|state| accounts::open_accounts(state, None)),
+                    Icon { kind: IconKind::Person, size: 14 }
+                    "Manage accounts"
+                }
             }
         }
     }
 }
 
 #[component]
-fn AccountItem(choice: AccountChoice, chosen: bool) -> Element {
-    let cockpit: Cockpit = use_context();
+fn AccountItem(choice: AccountChoice, chosen: bool, on_pick: EventHandler<AccountId>) -> Element {
     let id = choice.label.id;
     rsx! {
         button {
             class: if chosen { "acct-item chosen" } else { "acct-item" },
             aria_pressed: chosen,
-            onclick: move |_| cockpit.update_with_drafts(|state, drafts| accounts::pick_new_agent_account(state, drafts, id)),
+            onclick: move |_| on_pick.call(id),
             AccountDot { color: choice.label.color }
             span { class: "acct-item-text",
                 span { class: "acct-item-name",
@@ -674,14 +672,6 @@ fn card_data(state: &AppState, machine: MachineId, id: AccountId) -> Option<Card
         blocked: accounts::remove_block(state, machine, id),
         machine: known.daemon.machine.clone(),
     })
-}
-
-/// The machine the new agent dialog starts its agent on, this computer without the dialog.
-fn new_agent_machine(state: &AppState) -> MachineId {
-    match &state.ui.dialog {
-        Some(Dialog::NewAgent(form)) => form.machine,
-        _ => MachineId::THIS,
-    }
 }
 
 #[component]
@@ -1163,6 +1153,7 @@ pub fn dialog(dialog: Dialog) -> Element {
         | Dialog::ImageView(_)
         | Dialog::Relocate(_)
         | Dialog::TerminalFolder(_)
+        | Dialog::Task(_)
         | Dialog::Settings(_) => rsx! {},
     }
 }

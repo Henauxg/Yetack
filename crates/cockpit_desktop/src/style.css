@@ -477,12 +477,13 @@ button:disabled {
 .sidebar-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   padding: 0 4px 0 8px;
 }
 
 .app-name {
   flex: 1 1 auto;
+  margin-right: 6px;
   font-weight: 600;
 }
 
@@ -1739,9 +1740,10 @@ button:disabled {
   font: 700 max(0.6em, 10px)/1 var(--sans);
 }
 
-/* Narrower than elsewhere, so that the name and four buttons fit the default sidebar. */
+/* Smaller than elsewhere, so that the name and five buttons fit the default sidebar. */
 .sidebar-head .icon-button {
-  width: 30px;
+  width: 28px;
+  height: 32px;
 }
 
 /* At the narrowest sidebar, the name gives way to the buttons. */
@@ -7193,9 +7195,13 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   font-size: 12.5px;
 }
 
+/* A time typed as HH:MM (`ClockField` in ui/send_later.rs). */
+.clock-field {
+  font-variant-numeric: tabular-nums;
+}
+
 .later-time {
   width: 64px;
-  font-variant-numeric: tabular-nums;
 }
 
 .later-custom .button.small {
@@ -16422,4 +16428,415 @@ html.splitting .sidebar {
 .away-chip:hover {
   background: var(--hover);
   color: var(--text);
+}
+
+/* Scheduled tasks: the sidebar's "Scheduled" list (`ui/scheduled.rs`), the task dialog
+   (`ui/task_dialog.rs`), and the mark of a run's agent. */
+
+.popover.menu.scheduled-menu {
+  --enter-y: -4px;
+  left: 0;
+  top: calc(100% + 6px);
+  bottom: auto;
+  display: flex;
+  flex-direction: column;
+  width: min(480px, calc(100vw - 24px));
+  padding: 4px;
+  transform-origin: top left;
+}
+
+.scheduled-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px 4px;
+}
+
+.scheduled-head .menu-title {
+  padding: 0;
+}
+
+.scheduled-count {
+  color: var(--dim);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.scheduled-body {
+  display: flex;
+  flex-direction: column;
+  max-height: min(60vh, 520px);
+  overflow-y: auto;
+}
+
+.scheduled-section {
+  padding: 8px 10px 3px;
+  font-size: 11px;
+  color: var(--dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.scheduled-empty {
+  margin: 0;
+  padding: 4px 10px 8px;
+  color: var(--dim);
+  font-size: 12.5px;
+}
+
+.scheduled-row {
+  position: relative;
+  display: flex;
+  border-radius: 6px;
+  transition: background var(--motion-hover) var(--ease);
+}
+
+.scheduled-row:hover {
+  background: var(--hover);
+}
+
+.scheduled-open,
+.scheduled-message,
+.scheduled-older,
+.scheduled-row.confirming {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  padding: 7px 10px;
+}
+
+.scheduled-open,
+.scheduled-message {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.scheduled-open:active,
+.scheduled-message:active {
+  background: var(--pressed);
+}
+
+.scheduled-open:focus-visible,
+.scheduled-message:focus-visible {
+  outline-offset: -2px;
+}
+
+.scheduled-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.scheduled-name.off {
+  color: var(--dim);
+}
+
+.scheduled-next,
+.scheduled-last {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.scheduled-next {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.scheduled-how {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.scheduled-last {
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.scheduled-last.needs {
+  color: var(--amber);
+}
+
+.scheduled-last.failed {
+  color: var(--red);
+}
+
+.scheduled-check {
+  color: var(--teal);
+}
+
+.scheduled-pill {
+  padding: 0 7px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--dim);
+  font-size: 11px;
+}
+
+/* Over the row's right side, shown while the pointer or the focus is on the row. */
+.scheduled-actions {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--panel);
+  box-shadow: 0 0 0 1px var(--line-divider);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity var(--motion-hover) var(--ease);
+}
+
+.scheduled-row:hover .scheduled-actions,
+.scheduled-row:focus-within .scheduled-actions {
+  opacity: 1;
+}
+
+.scheduled-row.confirming {
+  width: 100%;
+  background: rgba(244, 112, 103, 0.06);
+}
+
+.scheduled-confirm {
+  grid-row: 1 / span 2;
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.scheduled-message {
+  width: 100%;
+}
+
+.scheduled-older .scheduled-how {
+  color: var(--amber);
+}
+
+.scheduled-new {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.row-run {
+  flex: none;
+  display: inline-flex;
+  color: var(--dim);
+}
+
+.dialog.task-dialog {
+  width: 680px;
+}
+
+.task-body {
+  gap: 16px;
+}
+
+/* The body scrolls, so the menus open downwards, inside it. */
+.task-body .form-menu {
+  --enter-y: -4px;
+  top: calc(100% + 6px);
+  bottom: auto;
+  transform-origin: top left;
+}
+
+.task-body .form-menu.mode-menu {
+  transform-origin: top right;
+}
+
+.task-help {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dim);
+}
+
+/* A refusal takes one line and the next runs two: what is below stays in place. */
+.task-when-help {
+  min-height: 32px;
+}
+
+.task-body .segmented {
+  align-self: flex-start;
+  flex-wrap: wrap;
+}
+
+.task-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.task-line > .folder-field.task-folder {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.task-word {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.task-time {
+  width: 72px;
+}
+
+.task-date {
+  width: 160px;
+}
+
+.task-every {
+  width: 64px;
+}
+
+.day-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.day-chip {
+  width: 40px;
+  min-height: 30px;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  transition:
+    background var(--motion-hover) var(--ease),
+    border-color var(--motion-hover) var(--ease),
+    color var(--motion-hover) var(--ease),
+    transform var(--motion-hover) var(--ease);
+}
+
+.day-chip:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.day-chip.on {
+  border-color: rgba(45, 212, 191, 0.5);
+  background: rgba(45, 212, 191, 0.14);
+  color: var(--teal);
+}
+
+.day-chip:active {
+  transform: scale(var(--press-scale));
+}
+
+.task-divider {
+  flex: none;
+  height: 1px;
+  background: var(--line-divider);
+}
+
+.task-body .setting-text {
+  min-width: 0;
+}
+
+.task-body .setting-label {
+  overflow-wrap: anywhere;
+}
+
+.task-agent {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.task-agent .menu-button {
+  max-width: 100%;
+  border: 1px solid var(--line-control);
+}
+
+.task-agent .menu-button-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-agent-machine {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.form-menu.agent-pick-menu {
+  left: 0;
+  width: 360px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.agent-pick-menu .menu-item {
+  gap: 8px;
+}
+
+.agent-pick-menu .menu-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-foot {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--line-divider);
+}
+
+/* The task dialog's prompt: its images above the text, as in the composer. */
+.prompt-box .attachments {
+  padding: 0 0 4px;
+}
+
+.attachment.placeholder .skeleton {
+  display: block;
+}
+
+.attachment-thumb.unloaded {
+  background: var(--skeleton);
+}
+
+/* A failed tasks.images: why, and Retry beside it. */
+.task-images-failed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 0 0 4px;
+}
+
+.task-images-failed .form-error {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }

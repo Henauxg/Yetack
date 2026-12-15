@@ -65,6 +65,7 @@ pub mod source_stop;
 pub mod stop_session;
 pub mod subagent_menu;
 pub mod tab_menu;
+pub mod tasks;
 pub mod terminal_folder;
 pub mod terminal_menu;
 pub mod terminal_tab_menu;

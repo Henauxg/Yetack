@@ -101,6 +101,10 @@ pub struct UserMessage {
     pub sent_at: Option<Timestamp>,
 }
 
+/// The largest image file a prompt takes. Claude counts its own per-image limit on the base64 text,
+/// a third larger than the file.
+pub const MAX_PROMPT_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Image {
     pub media_type: ImageMediaType,
