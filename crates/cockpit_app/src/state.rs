@@ -42,7 +42,6 @@ pub mod mcp_reconnect;
 pub mod mcp_sign_in;
 pub mod menu_keys;
 pub mod move_progress;
-pub mod no_daemon;
 pub mod notification_ledger;
 pub mod notification_levels;
 pub mod open_file;

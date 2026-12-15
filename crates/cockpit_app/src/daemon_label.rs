@@ -58,7 +58,7 @@ impl DaemonLabel {
         }
     }
 
-    /// The daemon as the "No daemon answers" screen names it.
+    /// The daemon's name, as the app's sentences say it.
     pub fn name(&self) -> String {
         match self.place {
             DaemonPlace::Socket => "the daemon on this machine".to_owned(),

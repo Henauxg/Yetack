@@ -150,9 +150,7 @@ pub fn needs_a_look(state: &AppState, phone: &PhoneState) -> bool {
             .all()
             .any(|(_, known)| match &known.connection {
                 ConnectionState::Connecting { attempt } => *attempt > 1,
-                ConnectionState::Connected
-                | ConnectionState::Disconnected { .. }
-                | ConnectionState::NoDaemon(_) => {
+                ConnectionState::Connected | ConnectionState::Disconnected { .. } => {
                     let tone = machine_status::status(known).tone;
                     matches!(tone, Tone::Down | Tone::Notice)
                 }
@@ -160,7 +158,7 @@ pub fn needs_a_look(state: &AppState, phone: &PhoneState) -> bool {
 }
 
 pub fn cards(state: &AppState, phone: &PhoneState) -> Vec<MachineCard> {
-    machines::rows(state)
+    machines::rows(state, |_, known| machine_status::status(known))
         .into_iter()
         .filter_map(|row| {
             let known = state.machines.get(row.machine)?;
@@ -335,7 +333,7 @@ mod tests {
         let now = Instant::now();
         state.machines.get_mut(ATLAS).unwrap().connection = ConnectionState::Disconnected {
             error: "the daemon closed the connection".to_owned(),
-            retry_at: now + Duration::from_secs(6),
+            retry_at: Some(now + Duration::from_secs(6)),
         };
 
         let cards = cards(&state, &phone);
@@ -353,7 +351,7 @@ mod tests {
         let (mut state, mut phone) = demo::agents();
         state.machines.get_mut(ATLAS).unwrap().connection = ConnectionState::Disconnected {
             error: "the key is not the one".to_owned(),
-            retry_at: Instant::now() + Duration::from_secs(6),
+            retry_at: Some(Instant::now() + Duration::from_secs(6)),
         };
         let key = PublicKey::from_openssh(KEY).unwrap();
         phone.stopped(ATLAS, NeedsUser::HostKeyChanged(key));
@@ -402,7 +400,7 @@ mod tests {
         phone.resumed(ATLAS);
         state.machines.get_mut(ATLAS).unwrap().connection = ConnectionState::Disconnected {
             error: "unreachable".to_owned(),
-            retry_at: Instant::now(),
+            retry_at: Some(Instant::now()),
         };
         assert!(needs_a_look(&state, &phone));
     }

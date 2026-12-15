@@ -2,8 +2,8 @@
 
 use std::time::Instant;
 
-use cockpit_app::daemon_label::DaemonPlace;
 use cockpit_app::machine::MachineId;
+use cockpit_app::state::update_offer::OlderDaemon;
 use cockpit_app::state::{self, AppState, Drafts, daemon_update, update_offer};
 use cockpit_client::{SessionError, SessionUpdate};
 
@@ -20,7 +20,7 @@ pub fn apply(
         SessionUpdate::Disconnected {
             error: error @ SessionError::Connect(_),
             ..
-        } => Some(update_offer::protocol_gap(DaemonPlace::Ssh, error)),
+        } => Some(update_offer::protocol_gap(error, OlderDaemon::Updatable)),
         _ => None,
     };
     let unread = state.ui.unread.clone();

@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::app_update::{AppUpdate, UpdatePrefs};
+use crate::local::LocalDaemon;
 use crate::voice_prefs::VoicePrefs;
 
 /// The desktop's own state, in a signal beside the shared one (`Cockpit::desktop`).
@@ -13,6 +14,8 @@ pub struct DesktopState {
     /// The desktop's own dialog. The window shows one dialog at a time: this one, or the shared
     /// state's (`UiState::dialog`), whichever opened last.
     pub dialog: Option<DesktopDialog>,
+    /// This computer's daemon, beside what the shared state knows of it.
+    pub local: LocalDaemon,
     /// The app's own newer release, and its update.
     pub app_update: AppUpdate,
 }
@@ -22,6 +25,8 @@ pub struct DesktopState {
 pub enum DesktopDialog {
     /// The app's own newer release, and its update.
     AppUpdate,
+    /// "Where should agents run?" for this computer, while servers are in use.
+    NoDaemon,
 }
 
 /// The desktop's own preferences, which `prefs.json` keeps beside the shared ones.

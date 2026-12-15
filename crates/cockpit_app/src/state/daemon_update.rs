@@ -313,12 +313,6 @@ pub fn connected(state: &mut AppState, machine: MachineId) {
         (Some(DaemonUpdate::Reconnecting(progress)), Some(gap)) => after_restart(progress, gap),
         (Some(DaemonUpdate::Failed(_)), Some(_)) => None,
     };
-    if machine == MachineId::THIS {
-        state
-            .ui
-            .dialog
-            .take_if(|dialog| matches!(dialog, Dialog::NoDaemon));
-    }
     close_empty_dialog(state, machine);
 }
 
@@ -1521,11 +1515,12 @@ mod tests {
 
     use super::*;
     use crate::config::{InstallChoice, MachineSourceConfig, UpdateChoice};
-    use crate::daemon_label::{DaemonLabel, DaemonPlace};
+    use crate::daemon_label::DaemonLabel;
     use crate::state::daemon_probe::LinuxCpu;
     use crate::state::fixtures::{MACHINE, state_with, summary, the_machine, the_machine_mut};
     use crate::state::machine_sources::{MachineStop, SourceMachine, SourceState};
     use crate::state::pages::{self, PageKey};
+    use crate::state::update_offer::OlderDaemon;
     use crate::state::update_plan::{CarriedDaemons, DaemonSource, ServicePlan};
     use crate::state::{AgentEntry, ConnectionState, Drafts, MachineState, machines, source_stop};
 
@@ -1571,7 +1566,7 @@ mod tests {
     }
 
     fn gap_over_ssh(reason: &str) -> Option<VersionGap> {
-        update_offer::protocol_gap(DaemonPlace::Ssh, &refused(reason))
+        update_offer::protocol_gap(&refused(reason), OlderDaemon::Updatable)
     }
 
     fn newer_over_ssh() -> Option<VersionGap> {
@@ -1676,7 +1671,7 @@ mod tests {
     fn drop_connection(state: &mut AppState, machine: MachineId) {
         state.machines.get_mut(machine).unwrap().connection = ConnectionState::Disconnected {
             error: "connection reset".to_owned(),
-            retry_at: Instant::now(),
+            retry_at: Some(Instant::now()),
         };
     }
 
@@ -1861,18 +1856,6 @@ mod tests {
 
         assert_eq!(shown(&state), Some(build_box()));
         assert_eq!(known(&state).version_gap, Some(older()));
-    }
-
-    #[test]
-    fn a_connection_to_this_computer_answers_its_question() {
-        let mut state = with_server();
-        state.ui.dialog = Some(Dialog::NoDaemon);
-
-        connected(&mut state, build_box());
-        assert_eq!(state.ui.dialog, Some(Dialog::NoDaemon));
-
-        connected(&mut state, MACHINE);
-        assert_eq!(state.ui.dialog, None);
     }
 
     #[test]
@@ -3236,8 +3219,8 @@ mod tests {
         let mut state = with_local_service(agents);
         drop_connection(&mut state, MACHINE);
         let refusal = update_offer::protocol_gap(
-            DaemonPlace::Service,
             &refused("the daemon speaks protocol 1, the client 4"),
+            OlderDaemon::Updatable,
         );
         attempt_failed(&mut state, MACHINE, refusal.or(Some(older())));
         state

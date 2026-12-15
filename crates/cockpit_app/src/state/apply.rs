@@ -117,7 +117,7 @@ fn apply_session_update(
             known.caught_up = false;
             known.connection = ConnectionState::Disconnected {
                 error: error_chain(&error),
-                retry_at: now.checked_add(retry_in).unwrap_or(now),
+                retry_at: Some(now.checked_add(retry_in).unwrap_or(now)),
             };
             Vec::new()
         }
@@ -2403,7 +2403,7 @@ mod tests {
         let failed = |state: &mut AppState| {
             the_machine_mut(state).connection = ConnectionState::Disconnected {
                 error: timed_out.to_owned(),
-                retry_at: now,
+                retry_at: Some(now),
             };
         };
 
@@ -2456,7 +2456,7 @@ mod tests {
             the_machine(&state).connection,
             ConnectionState::Disconnected {
                 error: "ssh failed: Permission denied (publickey).".to_owned(),
-                retry_at: now + Duration::from_secs(4),
+                retry_at: Some(now + Duration::from_secs(4)),
             }
         );
 

@@ -239,7 +239,7 @@ impl Links {
             if let Some(known) = self.state.write().machines.get_mut(machine) {
                 known.connection = ConnectionState::Disconnected {
                     error: error.clone(),
-                    retry_at: Instant::now(),
+                    retry_at: Some(Instant::now()),
                 };
             }
             self.phone

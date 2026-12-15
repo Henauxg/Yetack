@@ -112,6 +112,9 @@ pub fn Dialogs() -> Element {
                     WindowDialog::Desktop(DesktopDialog::AppUpdate) => rsx! {
                         AppUpdateCard {}
                     },
+                    WindowDialog::Desktop(DesktopDialog::NoDaemon) => rsx! {
+                        NoDaemonCard {}
+                    },
                     WindowDialog::Shared(dialog) => shared_dialog(*dialog),
                 }
             }
@@ -139,9 +142,6 @@ fn shared_dialog(dialog: Dialog) -> Element {
         },
         Dialog::StopIdle(view) => rsx! {
             StopIdleDialog { view }
-        },
-        Dialog::NoDaemon => rsx! {
-            NoDaemonCard {}
         },
         Dialog::ConfirmUpdate(machine) => rsx! {
             ConfirmUpdateDialog { machine }

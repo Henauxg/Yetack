@@ -2,12 +2,12 @@
 
 use std::io;
 
+use cockpit_app::config::DaemonConfig;
+use cockpit_app::daemon_label::{DaemonLabel, DaemonPlace};
+use cockpit_app::state::{AppState, ConnectionState};
 use cockpit_client::{ConnectError, SessionError};
 
-use super::app_state::{AppState, ConnectionState};
-use crate::config::DaemonConfig;
-use crate::daemon_label::{DaemonLabel, DaemonPlace};
-use crate::machine::MachineId;
+use crate::local::{self, LocalDaemon};
 
 /// A button of the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,28 +77,26 @@ pub struct ChoicePlan {
 /// Whether this platform can start the background service, and reach a daemon's socket.
 pub const SERVICE_OFFERED: bool = cfg!(unix);
 
-/// Shows the screen: the app could not reach `tried`. `every_time` is the tick of the last choice
-/// on the screen, which it keeps. Before any choice, the box follows the config ([`every_time`]).
+/// Shows the screen: the app could not reach `tried`, and does not try again by itself.
+/// `every_time` is the tick of the last choice on the screen, which it keeps. Before any choice,
+/// the box follows the config ([`every_time`]).
 pub fn show(
     state: &mut AppState,
+    local: &mut LocalDaemon,
     tried: &DaemonLabel,
     error: String,
     absence: Absence,
     every_time: Option<bool>,
 ) {
-    let Some(this) = state.machines.get_mut(MachineId::THIS) else {
-        return;
+    let failed_tries = match &local.screen {
+        Some(screen) if screen.busy.is_some() => screen.failed_tries.saturating_add(1),
+        Some(_) | None => 0,
     };
-    let failed_tries = match &this.connection {
-        ConnectionState::NoDaemon(screen) if screen.busy.is_some() => {
-            screen.failed_tries.saturating_add(1)
-        }
-        ConnectionState::NoDaemon(_)
-        | ConnectionState::Connecting { .. }
-        | ConnectionState::Connected
-        | ConnectionState::Disconnected { .. } => 0,
+    local::this_mut(state).connection = ConnectionState::Disconnected {
+        error: error.clone(),
+        retry_at: None,
     };
-    this.connection = ConnectionState::NoDaemon(NoDaemon {
+    local.screen = Some(NoDaemon {
         tried: tried.name(),
         subject: tried.subject(),
         error,
@@ -137,54 +135,30 @@ pub fn absence(place: DaemonPlace, error: &SessionError) -> Absence {
 }
 
 /// Whether the screen's "Use this every time" is ticked. Nothing is ticked while no screen shows.
-pub fn every_time(state: &AppState) -> bool {
-    match state
-        .machines
-        .get(MachineId::THIS)
-        .map(|this| &this.connection)
-    {
-        Some(ConnectionState::NoDaemon(screen)) => {
-            screen.every_time(state.machines.configured.as_ref())
-        }
-        Some(
-            ConnectionState::Connecting { .. }
-            | ConnectionState::Connected
-            | ConnectionState::Disconnected { .. },
-        )
-        | None => false,
-    }
+pub fn every_time(local: &LocalDaemon) -> bool {
+    local
+        .screen
+        .as_ref()
+        .is_some_and(|screen| screen.every_time(local.configured.as_ref()))
 }
 
-pub fn toggle_every_time(state: &mut AppState) {
-    let configured = state.machines.configured.clone();
-    let configured = configured.as_ref();
-    if let Some(ConnectionState::NoDaemon(screen)) = state
-        .machines
-        .get_mut(MachineId::THIS)
-        .map(|this| &mut this.connection)
+pub fn toggle_every_time(local: &mut LocalDaemon) {
+    let ticked = every_time(local);
+    if let Some(screen) = &mut local.screen
         && screen.busy.is_none()
     {
-        screen.tick = Some(!screen.every_time(configured));
+        screen.tick = Some(!ticked);
     }
 }
 
 /// A click on one of the screen's buttons. Returns the choice to carry out, unless another one
 /// is under way.
-pub fn choose(state: &mut AppState, choice: DaemonChoice) -> Option<Chosen> {
-    let service_offered = state.machines.service_offered;
-    let configured = state.machines.configured.clone();
-    let configured = configured.as_ref();
-    let Some(ConnectionState::NoDaemon(screen)) = state
-        .machines
-        .get_mut(MachineId::THIS)
-        .map(|this| &mut this.connection)
-    else {
-        return None;
-    };
-    if screen.busy.is_some() || (choice == DaemonChoice::Service && !service_offered) {
+pub fn choose(local: &mut LocalDaemon, choice: DaemonChoice) -> Option<Chosen> {
+    let every_time = every_time(local);
+    let screen = local.screen.as_mut()?;
+    if screen.busy.is_some() || (choice == DaemonChoice::Service && !local.service_offered) {
         return None;
     }
-    let every_time = screen.every_time(configured);
     // The box shows the tick of the choice under way, even when the config changes meanwhile.
     screen.tick = Some(every_time);
     screen.busy = Some(choice);
@@ -209,51 +183,74 @@ pub fn plan(chosen: Chosen, tried: &DaemonConfig, configured: Option<&DaemonConf
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::config::Config;
-    use crate::daemon_label::DaemonLabel;
-    use crate::state::fixtures::{state_on, the_machine, the_machine_mut};
+    use cockpit_app::config::Config;
 
-    fn screen() -> AppState {
-        let mut state = state_on(DaemonLabel::ssh("build-box".to_owned()));
+    use super::*;
+
+    fn screen() -> LocalDaemon {
+        let label = DaemonLabel::ssh("build-box".to_owned());
+        let mut local = LocalDaemon::default();
         show(
-            &mut state,
-            &DaemonLabel::ssh("build-box".to_owned()),
+            &mut local::new_state(label.clone()),
+            &mut local,
+            &label,
             "ssh failed: Connection refused".to_owned(),
             Absence::Failed,
             None,
         );
-        state
+        local
     }
 
-    fn shown(state: &AppState) -> &NoDaemon {
-        match &the_machine(state).connection {
-            ConnectionState::NoDaemon(screen) => screen,
-            other => panic!("expected the screen, got {other:?}"),
-        }
+    fn shown(local: &LocalDaemon) -> &NoDaemon {
+        local.screen.as_ref().expect("the screen shows")
+    }
+
+    #[test]
+    fn while_the_screen_shows_the_app_is_disconnected_and_tries_nothing_by_itself() {
+        let mut state = local::new_state(DaemonLabel::socket());
+        let mut local = LocalDaemon::default();
+
+        show(
+            &mut state,
+            &mut local,
+            &DaemonLabel::socket(),
+            "no daemon listens on its socket".to_owned(),
+            Absence::NothingRuns,
+            None,
+        );
+
+        assert_eq!(
+            local::this(&state).connection,
+            ConnectionState::Disconnected {
+                error: "no daemon listens on its socket".to_owned(),
+                retry_at: None,
+            }
+        );
     }
 
     #[test]
     fn each_failed_choice_changes_what_the_screen_says() {
         let label = DaemonLabel::ssh("build-box".to_owned());
-        let again = |state: &mut AppState| {
-            show(state, &label, "refused".to_owned(), Absence::Failed, None);
+        let mut state = local::new_state(label.clone());
+        let mut again = |local: &mut LocalDaemon| {
+            let error = "refused".to_owned();
+            show(&mut state, local, &label, error, Absence::Failed, None);
         };
-        let mut state = screen();
-        assert_eq!(failure_note(shown(&state).failed_tries), None);
+        let mut local = screen();
+        assert_eq!(failure_note(shown(&local).failed_tries), None);
 
-        choose(&mut state, DaemonChoice::Retry);
-        again(&mut state);
-        let first = failure_note(shown(&state).failed_tries);
-        choose(&mut state, DaemonChoice::Retry);
-        again(&mut state);
-        let second = failure_note(shown(&state).failed_tries);
+        choose(&mut local, DaemonChoice::Retry);
+        again(&mut local);
+        let first = failure_note(shown(&local).failed_tries);
+        choose(&mut local, DaemonChoice::Retry);
+        again(&mut local);
+        let second = failure_note(shown(&local).failed_tries);
 
         assert!(first.is_some());
         assert!(second.is_some());
         assert_ne!(first, second);
-        again(&mut state);
-        assert_eq!(shown(&state).failed_tries, 0, "no choice was under way");
+        again(&mut local);
+        assert_eq!(shown(&local).failed_tries, 0, "no choice was under way");
     }
 
     fn ssh() -> DaemonConfig {
@@ -266,9 +263,9 @@ mod tests {
 
     #[test]
     fn a_choice_is_for_this_run_unless_ticked() {
-        let mut state = screen();
+        let mut local = screen();
 
-        let chosen = choose(&mut state, DaemonChoice::InApp).unwrap();
+        let chosen = choose(&mut local, DaemonChoice::InApp).unwrap();
 
         assert_eq!(
             chosen,
@@ -288,10 +285,10 @@ mod tests {
 
     #[test]
     fn a_ticked_choice_becomes_the_configs_daemon() {
-        let mut state = screen();
-        toggle_every_time(&mut state);
+        let mut local = screen();
+        toggle_every_time(&mut local);
 
-        let in_app = choose(&mut state, DaemonChoice::InApp).unwrap();
+        let in_app = choose(&mut local, DaemonChoice::InApp).unwrap();
         let service = Chosen {
             choice: DaemonChoice::Service,
             every_time: true,
@@ -358,27 +355,28 @@ mod tests {
 
     #[test]
     fn the_screen_takes_one_choice_at_a_time_and_keeps_its_tick() {
-        let mut state = screen();
-        toggle_every_time(&mut state);
-        let chosen = choose(&mut state, DaemonChoice::Retry).unwrap();
+        let mut local = screen();
+        toggle_every_time(&mut local);
+        let chosen = choose(&mut local, DaemonChoice::Retry).unwrap();
 
-        assert_eq!(choose(&mut state, DaemonChoice::InApp), None);
-        toggle_every_time(&mut state);
-        assert!(every_time(&state), "the tick waits with the choice");
+        assert_eq!(choose(&mut local, DaemonChoice::InApp), None);
+        toggle_every_time(&mut local);
+        assert!(every_time(&local), "the tick waits with the choice");
 
         // The daemon answered the choice, then its first connection failed.
-        the_machine_mut(&mut state).connection = ConnectionState::Connecting { attempt: 1 };
+        local.screen = None;
         show(
-            &mut state,
+            &mut local::new_state(DaemonLabel::in_app()),
+            &mut local,
             &DaemonLabel::in_app(),
             "cannot create the folder /state".to_owned(),
             Absence::Failed,
             Some(chosen.every_time),
         );
 
-        let screen = shown(&state);
+        let screen = shown(&local);
         assert_eq!(screen.busy, None);
-        assert!(every_time(&state));
+        assert!(every_time(&local));
         assert_eq!(screen.tried, "the daemon in this app");
     }
 
@@ -418,30 +416,35 @@ mod tests {
 
     #[test]
     fn the_tick_starts_on_at_a_first_start_and_then_keeps_the_users() {
-        let mut state = state_on(DaemonLabel::socket());
-        let tick = |state: &mut AppState, absence, kept| {
-            show(state, &DaemonLabel::socket(), String::new(), absence, kept);
-            every_time(state)
+        let label = DaemonLabel::socket();
+        let mut state = local::new_state(label.clone());
+        let mut local = LocalDaemon::default();
+        let mut tick = |absence, kept| {
+            show(&mut state, &mut local, &label, String::new(), absence, kept);
+            every_time(&local)
         };
 
-        assert!(tick(&mut state, Absence::NothingRuns, None));
-        assert!(!tick(&mut state, Absence::Failed, None));
-        assert!(!tick(&mut state, Absence::NothingRuns, Some(false)));
+        assert!(tick(Absence::NothingRuns, None));
+        assert!(!tick(Absence::Failed, None));
+        assert!(!tick(Absence::NothingRuns, Some(false)));
     }
 
     #[test]
     fn the_box_starts_ticked_only_when_the_config_names_no_daemon() {
         let ticked = |config: &str, absence| {
-            let mut state = state_on(DaemonLabel::socket());
-            state.machines.configured = config.parse::<Config>().unwrap().daemon;
+            let mut local = LocalDaemon {
+                configured: config.parse::<Config>().unwrap().daemon,
+                ..LocalDaemon::default()
+            };
             show(
-                &mut state,
+                &mut local::new_state(DaemonLabel::socket()),
+                &mut local,
                 &DaemonLabel::socket(),
                 String::new(),
                 absence,
                 None,
             );
-            choose(&mut state, DaemonChoice::InApp).map(|chosen| chosen.every_time)
+            choose(&mut local, DaemonChoice::InApp).map(|chosen| chosen.every_time)
         };
 
         assert_eq!(ticked("", Absence::NothingRuns), Some(true));
@@ -463,30 +466,31 @@ mod tests {
 
     #[test]
     fn a_choice_under_way_keeps_its_tick_when_the_config_takes_another() {
-        let mut state = state_on(DaemonLabel::socket());
+        let mut local = LocalDaemon::default();
         show(
-            &mut state,
+            &mut local::new_state(DaemonLabel::socket()),
+            &mut local,
             &DaemonLabel::socket(),
             String::new(),
             Absence::NothingRuns,
             None,
         );
 
-        let chosen = choose(&mut state, DaemonChoice::InApp);
-        state.machines.configured = Some(DaemonConfig::default());
+        let chosen = choose(&mut local, DaemonChoice::InApp);
+        local.configured = Some(DaemonConfig::default());
 
         assert_eq!(chosen.map(|chosen| chosen.every_time), Some(true));
-        assert!(every_time(&state));
+        assert!(every_time(&local));
     }
 
     #[test]
     fn the_service_is_chosen_only_where_it_runs() {
-        let mut state = screen();
-        state.machines.service_offered = false;
+        let mut local = screen();
+        local.service_offered = false;
 
-        let refused = choose(&mut state, DaemonChoice::Service);
-        state.machines.service_offered = true;
-        let chosen = choose(&mut state, DaemonChoice::Service);
+        let refused = choose(&mut local, DaemonChoice::Service);
+        local.service_offered = true;
+        let chosen = choose(&mut local, DaemonChoice::Service);
 
         assert_eq!(refused, None);
         assert_eq!(
@@ -497,9 +501,8 @@ mod tests {
 
     #[test]
     fn a_connected_app_has_no_screen_to_choose_on() {
-        let mut state = state_on(DaemonLabel::in_app());
-        the_machine_mut(&mut state).connection = ConnectionState::Connected;
+        let mut local = LocalDaemon::default();
 
-        assert_eq!(choose(&mut state, DaemonChoice::InApp), None);
+        assert_eq!(choose(&mut local, DaemonChoice::InApp), None);
     }
 }

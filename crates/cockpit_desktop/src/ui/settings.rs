@@ -17,12 +17,14 @@ use cockpit_app::prefs::{
 };
 use cockpit_app::state::machines::THIS_COMPUTER;
 use cockpit_app::state::pages::{self, PageKey};
-use cockpit_app::state::settings::{self, LocalStart, StartDaemon};
-use cockpit_app::state::{RefusedChord, SettingsTab, SettingsView, grouping, notification_levels};
+use cockpit_app::state::{
+    RefusedChord, SettingsTab, SettingsView, grouping, notification_levels, settings,
+};
 use dioxus::prelude::*;
 use strum::VariantArray;
 
 use crate::connection::Cockpit;
+use crate::local_start::{self, LocalStart, StartDaemon};
 use crate::ui::app_update::AboutRelease;
 use crate::ui::grouping::{group_by_label, project_split_label};
 use crate::ui::icons::{Icon, IconKind};
@@ -129,7 +131,10 @@ pub fn SettingsPage(view: SettingsView) -> Element {
                 class: if selected { "section-tab selected" } else { "section-tab" },
                 role: "tab",
                 aria_selected: selected,
-                onclick: move |_| cockpit.update(|state| settings::show_tab(state, tab)),
+                onclick: move |_| {
+                    cockpit.update(|state| settings::show_tab(state, tab));
+                    cockpit.change_desktop(|desktop| desktop.local.start_error = None);
+                },
                 Icon { kind: icon, size: 14 }
                 "{label}"
             }
@@ -157,7 +162,7 @@ pub fn SettingsPage(view: SettingsView) -> Element {
             }
             match view.tab {
                 SettingsTab::General => rsx! {
-                    GeneralTab { start_error: view.start_error.clone() }
+                    GeneralTab {}
                 },
                 SettingsTab::Keyboard => rsx! {
                     KeyboardTab { recording: view.recording, refused: view.refused }
@@ -173,9 +178,8 @@ pub fn SettingsPage(view: SettingsView) -> Element {
     }
 }
 
-/// `start_error` says why the config did not take the last choice of where Local's agents run.
 #[component]
-fn GeneralTab(start_error: Option<String>) -> Element {
+fn GeneralTab() -> Element {
     let cockpit: Cockpit = use_context();
     let (
         group_by,
@@ -406,7 +410,7 @@ fn GeneralTab(start_error: Option<String>) -> Element {
                     }
                 }
             }
-            LocalSection { start_error }
+            LocalSection {}
             h3 { class: "settings-title", "About" }
             AboutRelease {}
         }
@@ -416,9 +420,12 @@ fn GeneralTab(start_error: Option<String>) -> Element {
 /// Where Local's agents run from the next start, and a line under it that says why the config
 /// did not take the last choice.
 #[component]
-fn LocalSection(start_error: Option<String>) -> Element {
+fn LocalSection() -> Element {
     let cockpit: Cockpit = use_context();
-    let start = settings::local_start(&cockpit.state.read());
+    let (start, start_error) = {
+        let local = &cockpit.desktop.read().local;
+        (local_start::section(local), local.start_error.clone())
+    };
     // While it leaves, the line keeps its text and the rows under it move up with it.
     let error_shown = use_presence(start_error);
     let help = match &start {

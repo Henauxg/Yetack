@@ -116,7 +116,7 @@ pub fn scene(scene: Scene) -> (AppState, PhoneState) {
                 if let Some(known) = state.machines.get_mut(machine) {
                     known.connection = ConnectionState::Disconnected {
                         error: String::new(),
-                        retry_at: Instant::now(),
+                        retry_at: Some(Instant::now()),
                     };
                 }
                 phone.stopped(machine, NeedsUser::KnownHostsDamaged { line: 3 });
@@ -160,7 +160,7 @@ fn stop(state: &mut AppState, phone: &mut PhoneState, needs: NeedsUser) {
     if let Some(known) = state.machines.get_mut(ATLAS) {
         known.connection = ConnectionState::Disconnected {
             error: String::new(),
-            retry_at: Instant::now(),
+            retry_at: Some(Instant::now()),
         };
     }
     phone.stopped(ATLAS, needs);
@@ -214,7 +214,7 @@ pub fn agents() -> (AppState, PhoneState) {
     if let Some(known) = state.machines.get_mut(MOTH) {
         known.connection = ConnectionState::Disconnected {
             error: "cannot connect to moth.example.org port 22: connection timed out".to_owned(),
-            retry_at: Instant::now() + Duration::from_secs(20),
+            retry_at: Some(Instant::now() + Duration::from_secs(20)),
         };
         phone
             .last_seen
@@ -223,7 +223,7 @@ pub fn agents() -> (AppState, PhoneState) {
     if let Some(known) = state.machines.get_mut(HERON) {
         known.connection = ConnectionState::Disconnected {
             error: String::new(),
-            retry_at: Instant::now() + Duration::from_secs(20),
+            retry_at: Some(Instant::now() + Duration::from_secs(20)),
         };
         known.version_gap = Some(VersionGap {
             kind: GapKind::OlderProtocol,

@@ -204,8 +204,6 @@ pub enum Dialog {
     StopSession(AgentId),
     /// The idle sessions to stop together, from the load card.
     StopIdle(StopIdleView),
-    /// "Where should agents run?" for this computer, while servers are in use.
-    NoDaemon,
     /// Names the machine's busy agents before its update, whose restart would end their turns.
     ConfirmUpdate(MachineId),
     /// Names a source machine's busy agents before its stop command ends them.
@@ -228,8 +226,6 @@ pub struct SettingsView {
     pub adding_rule: Option<RuleKind>,
     /// The project the tab just created, whose name field takes the focus.
     pub created: Option<ProjectId>,
-    /// Why the config did not take the last choice of where Local's agents run.
-    pub start_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -427,7 +423,6 @@ impl Dialog {
             Self::TerminalFolder(form) => Some(form.agent),
             Self::Switcher
             | Self::OpenFile(_)
-            | Self::NoDaemon
             | Self::ConfirmUpdate(_)
             | Self::ConfirmStop(_)
             | Self::StopIdle(_) => None,

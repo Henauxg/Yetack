@@ -239,7 +239,7 @@ mod tests {
     fn down() -> ConnectionState {
         ConnectionState::Disconnected {
             error: "ssh: connection refused".to_owned(),
-            retry_at: Instant::now(),
+            retry_at: Some(Instant::now()),
         }
     }
 

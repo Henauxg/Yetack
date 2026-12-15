@@ -13,7 +13,7 @@ use super::daemon_update::{self, DaemonUpdate};
 use super::drafts::Drafts;
 use super::folder_field::FieldOwner;
 use super::machine_sources::{MachineStop, SourceMachine};
-use super::machine_status::{self, MachineStatus, StatusAction, Tone};
+use super::machine_status::{LineLink, MachineStatus, StatusAction, Tone};
 use super::pages::{self, Page, PageKey, TaskTab};
 use super::server_setup::{self, InstallReport, SetupRun};
 use super::source_stop::StopRun;
@@ -24,7 +24,7 @@ use super::{
     claude_command, daemon_start, file_tree, machine_terminals, saved_files, terminals,
     update_offer,
 };
-use crate::config::{DaemonConfig, MachineConfig, MachineSourceConfig};
+use crate::config::{MachineConfig, MachineSourceConfig};
 use crate::daemon_label::{DaemonLabel, DaemonPlace};
 use crate::format;
 use crate::machine::MachineId;
@@ -72,14 +72,14 @@ impl MachineName {
 
 /// A machine's row in the Machines page.
 #[derive(Debug, Clone, PartialEq)]
-pub struct MachineRow {
+pub struct MachineRow<A = StatusAction> {
     pub machine: MachineId,
     pub name: MachineName,
     /// Where its daemon runs: "Background service", "SSH dev@devbox".
     pub place: String,
     pub agents: usize,
-    /// A line under the place: when the app tries again, that the agents stop with the app, or
-    /// that the machine stops once they are idle.
+    /// A line under the place: when the app tries again, a line of the app's own, or that the
+    /// machine stops once its agents are idle.
     pub note: Option<RowNote>,
     pub tone: Tone,
     pub chip: &'static str,
@@ -90,7 +90,7 @@ pub struct MachineRow {
     pub detail: Option<String>,
     pub version: Option<RowVersion>,
     /// Its button: the first link of its line in the sidebar.
-    pub action: Option<StatusAction>,
+    pub action: Option<A>,
     /// A server the config names, which its ⋯ menu edits, copies and removes.
     pub server: Option<ServerRow>,
     /// The machine source that lists the machine.
@@ -203,13 +203,18 @@ pub struct ServerRow {
     pub editable: bool,
 }
 
-/// The page's rows, this computer first.
-pub fn rows(state: &AppState) -> Vec<MachineRow> {
+/// The page's rows, in the machines' order. `status` is what the app says of a machine, as the
+/// sidebar shows it.
+pub fn rows<A: LineLink>(
+    state: &AppState,
+    status: impl Fn(MachineId, &MachineState) -> MachineStatus<A>,
+) -> Vec<MachineRow<A>> {
+    let retry = A::from(StatusAction::Retry);
     state
         .machines
         .all()
         .map(|(machine, known)| {
-            let MachineStatus { tone, chip, line } = machine_status::status(known);
+            let MachineStatus { tone, chip, line } = status(machine, known);
             let agents = state
                 .agents
                 .keys()
@@ -218,7 +223,7 @@ pub fn rows(state: &AppState) -> Vec<MachineRow> {
             // A countdown to the next try shows only where the row offers to try again.
             let retries = line
                 .as_ref()
-                .is_some_and(|line| line.actions.contains(&StatusAction::Retry));
+                .is_some_and(|line| line.actions.contains(&retry));
             let (error, detail, action) = match line {
                 Some(line) => (line.error, line.detail, line.actions.first().copied()),
                 None => (None, None, None),
@@ -278,8 +283,8 @@ pub enum RowNote {
     RetryAt(Instant),
     /// The app has tried this many times since the machine last answered.
     Attempt(u32),
-    /// The daemon runs in the app, and its agents with it.
-    StopsWithApp,
+    /// A line whose text the app gives.
+    Text(&'static str),
     /// "Stop when idle": its source's stop command runs once its agents are idle.
     StopsWhenIdle,
 }
@@ -294,14 +299,11 @@ impl RowNote {
             return Some(Self::StopsWhenIdle);
         }
         match &known.connection {
-            ConnectionState::Disconnected { retry_at, .. } => Some(Self::RetryAt(*retry_at)),
+            ConnectionState::Disconnected { retry_at, .. } => retry_at.map(Self::RetryAt),
             ConnectionState::Connecting { attempt } if *attempt > 1 => {
                 Some(Self::Attempt(*attempt))
             }
-            ConnectionState::Connected => {
-                (known.daemon.place == DaemonPlace::InApp).then_some(Self::StopsWithApp)
-            }
-            ConnectionState::Connecting { .. } | ConnectionState::NoDaemon(_) => None,
+            ConnectionState::Connecting { .. } | ConnectionState::Connected => None,
         }
     }
 
@@ -313,7 +315,7 @@ impl RowNote {
                 format::duration(retry_at.saturating_duration_since(now))
             ),
             Self::Attempt(attempt) => format!("Attempt {attempt}."),
-            Self::StopsWithApp => "Its agents stop when the app closes.".to_owned(),
+            Self::Text(text) => text.to_owned(),
             Self::StopsWhenIdle => "Stops once its agents are idle.".to_owned(),
         }
     }
@@ -329,8 +331,6 @@ pub enum MachineChange {
     Remove(MachineId),
     /// Tries a machine that does not answer again now.
     Retry(MachineId),
-    /// Writes the daemon this computer reaches from the next start, as Settings chose it.
-    LocalDaemon(DaemonConfig),
     /// The machine sources as the Machines page left them: the app saves them, lists their
     /// machines again, and drops the machines of a source that went.
     Sources(Vec<MachineSourceConfig>),
@@ -697,7 +697,7 @@ mod tests {
     use crate::state::fixtures::{state_on, state_with, summary, the_machine_mut};
     use crate::state::update_offer::{GapKind, ProgramBuild, VersionGap};
     use crate::state::update_plan::{CarriedDaemons, ServerPlan, UpdatePlan};
-    use crate::state::{AgentEntry, MachineState};
+    use crate::state::{AgentEntry, MachineState, machine_status};
     use cockpit_protocol::{AgentStatus, BuildCommit, PROTOCOL_VERSION, ReleaseVersion};
 
     fn typed(state: &mut AppState, name: &str, host: &str, remote_command: &str) {
@@ -1390,7 +1390,7 @@ mod tests {
         if let Some(known) = state.machines.get_mut(MachineId::new(2)) {
             known.connection = ConnectionState::Disconnected {
                 error: "ssh: connection refused".to_owned(),
-                retry_at: now + Duration::from_secs(8),
+                retry_at: Some(now + Duration::from_secs(8)),
             };
             known.daemon_version = Some(ReleaseVersion::new("0.1.0".to_owned()));
         }
@@ -1400,12 +1400,16 @@ mod tests {
         state
     }
 
+    fn shared_status(_: MachineId, known: &MachineState) -> MachineStatus {
+        machine_status::status(known)
+    }
+
     #[test]
     fn a_row_says_where_the_daemon_runs_and_how_many_agents_it_has() {
         let now = Instant::now();
         let state = page_state(now);
 
-        let shown: Vec<(String, bool, String, usize)> = rows(&state)
+        let shown: Vec<(String, bool, String, usize)> = rows(&state, shared_status)
             .into_iter()
             .map(|row| (row.name.name, row.name.local, row.place, row.agents))
             .collect();
@@ -1425,7 +1429,7 @@ mod tests {
         let now = Instant::now();
         let state = page_state(now);
 
-        let rows = rows(&state);
+        let rows = rows(&state, shared_status);
 
         let chips: Vec<&str> = rows.iter().map(|row| row.chip).collect();
         let versions: Vec<Option<String>> = rows
@@ -1447,14 +1451,7 @@ mod tests {
             ]
         );
         assert_eq!(actions, [None, None, Some(StatusAction::Retry)]);
-        assert_eq!(
-            notes,
-            [
-                Some("Its agents stop when the app closes.".to_owned()),
-                None,
-                Some("Retrying in 8 s.".to_owned()),
-            ]
-        );
+        assert_eq!(notes, [None, None, Some("Retrying in 8 s.".to_owned()),]);
     }
 
     #[test]
@@ -1465,7 +1462,7 @@ mod tests {
         let gpu_box = MachineId::new(2);
         refuses_as_older(&mut state, gpu_box);
         let row = |state: &AppState| {
-            rows(state)
+            rows(state, shared_status)
                 .into_iter()
                 .find(|row| row.machine == gpu_box)
                 .map(|row| (row.version, row.action, row.note))
@@ -1511,7 +1508,7 @@ mod tests {
         let mut state = page_state(now);
         *the_machine_mut(&mut state) = MachineState::new(DaemonLabel::ssh("build-box".to_owned()));
 
-        let menus: Vec<Option<String>> = rows(&state)
+        let menus: Vec<Option<String>> = rows(&state, shared_status)
             .into_iter()
             .map(|row| row.server.map(|server| server.host))
             .collect();

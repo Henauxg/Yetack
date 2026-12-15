@@ -421,7 +421,7 @@ mod tests {
         for (_, known) in state.machines.all_mut() {
             known.connection = ConnectionState::Disconnected {
                 error: "connection timed out".to_owned(),
-                retry_at: Instant::now(),
+                retry_at: Some(Instant::now()),
             };
             known.version_gap = None;
         }

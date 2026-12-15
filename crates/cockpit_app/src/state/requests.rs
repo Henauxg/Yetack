@@ -1947,7 +1947,7 @@ mod tests {
     fn disconnected_requests(state: &mut AppState) -> Vec<Outgoing> {
         the_machine_mut(state).connection = ConnectionState::Disconnected {
             error: "asleep".to_owned(),
-            retry_at: Instant::now(),
+            retry_at: Some(Instant::now()),
         };
         let away = needed_requests(state);
         the_machine_mut(state).connection = ConnectionState::Connected;

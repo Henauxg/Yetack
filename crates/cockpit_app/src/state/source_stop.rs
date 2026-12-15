@@ -427,7 +427,7 @@ mod tests {
 
         assert_eq!(run, None);
         assert!(!offered);
-        let rows = machines::rows(&state);
+        let rows = machines::rows(&state, |_, known| machine_status::status(known));
         assert!(rows.iter().all(|row| !row.offers_stop));
         assert!(state.ui.pages.machines().is_some());
     }

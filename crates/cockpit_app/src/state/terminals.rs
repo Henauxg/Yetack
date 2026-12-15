@@ -1319,7 +1319,7 @@ mod tests {
         crate::state::fixtures::the_machine_mut(&mut state).connection =
             crate::state::app_state::ConnectionState::Disconnected {
                 error: "gone".to_owned(),
-                retry_at: Instant::now(),
+                retry_at: Some(Instant::now()),
             };
 
         let sent = needed_requests(&mut state);
