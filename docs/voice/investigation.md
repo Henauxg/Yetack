@@ -94,12 +94,12 @@ The final WER does not depend on the CPU: it is the same as on the fast CPU.
 Every model misses the same rare words without hints: tokio ("Tokyo"), musl ("muzzle"), Gentoo and Arch ("gain two on arc"), anyhow ("any whole"), alsa-lib ("Alza lib"), JSON ("gison"), Dioxus, pkg-config, and cockpit_daemon ("cockpit diamond").
 Of 14 such terms, the models get 2 or 3 without hints, and Qwen3 or Whisper with hints get 8 to 10.
 
-Only Qwen3 and Whisper take hints in transcribe.cpp, not the Parakeet family. On the CPU, hints make Qwen3 about 70% slower (busy 52% to 90%). On the GPU, they cost almost nothing.
+In transcribe.cpp 0.4, only Qwen3 and Whisper take hints, not the Parakeet family. transcribe.cpp 0.5 gives Parakeet a vocabulary: see "Parakeet with hints" below. On the CPU, hints make Qwen3 about 70% slower (busy 52% to 90%). On the GPU, they cost almost nothing.
 The test passed exactly the prompts' terms, which is the best case. In the app, the hints would be the project's names, a longer and less precise list.
 
 ### Where hints could come from
 
-Hints only pay off where they cost little, so with a GPU. One list per project could serve twice: as hints for Qwen3 or Whisper, and as replacements after any model ("Tokyo" to "tokio").
+With transcribe.cpp 0.4, hints only paid off where they cost little, so with a GPU. Since 0.5, Parakeet takes them too, on the CPU, at no cost in compute ("Parakeet with hints"). One list per project could serve twice: as hints for every model, and as replacements after any model ("Tokyo" to "tokio").
 
 - **From the project's files**: crate and package names, file names, the identifiers in the conversation. Automatic, but long and noisy.
 - **From the user's AI**: a setup step copies a prompt to the clipboard, the user gives it to their AI, and it writes the list in a file the app reads.
@@ -243,6 +243,29 @@ On the CPU, the same live text takes 7.0 s in all, its slowest pass 0.58 to 0.65
 
 The first step tells a cold cache from a warm one: 0.5 s of silence took 1.5 to 2.2 s in five cold runs, and 35 to 39 ms in five warm ones. The app runs the other lengths only after a slow first step, so a load on a warm cache takes 0.66 s, as with 1 s of silence. An app closed during a cold warm-up has the first step's code cached at its next start, which then skips the other lengths: its first dictations may stall once each.
 
+### Parakeet with hints
+
+transcribe.cpp 0.5 lets Parakeet take a vocabulary. As it decodes, each token that continues a term of the list gets 3.0 added to its logit, from the term's second token on. No option changes that bonus.
+
+Measured in December 2026 on the same set, with the app's level control, cut at pauses with the Silero check, and `hints/hints-40.txt`, the 40 names that Whisper took above. The engine is transcribe.cpp 0.5.2 built with Microsoft's compiler for this CPU, where "The GPU for the app's models, hints and languages" used 0.4.2 built with clang-cl. Its CPU times are longer than there: unified EN's final text takes 0.27 s against 0.21 s on fast cores, and 1.8 s against 0.95 s on slow ones. Compare them only within this section.
+
+On four fast cores, and through Vulkan:
+
+| Model | Where | No hints: WER, terms | 40 names: WER, terms | Final (p90), no hints | Final (p90), 40 names |
+| --- | --- | --- | --- | --- | --- |
+| Parakeet unified EN | 4 fast cores | 10.7%, 72% | 9.8%, 76% | 0.27 s (0.56 s) | 0.27 s (0.57 s) |
+| Parakeet unified EN | Vulkan | 10.7%, 72% | 9.8%, 75% | 0.02 s (0.12 s) | 0.03 s (0.12 s) |
+| Parakeet Ultra | 4 fast cores | 11.4%, 71% | 10.2%, 74% | 0.29 s (0.58 s) | 0.29 s (0.58 s) |
+| Parakeet Ultra | Vulkan | 11.2%, 71% | 9.5%, 75% | 0.02 s (0.14 s) | 0.00 s (0.14 s) |
+
+- The list lowers the WER by 0.9 to 1.7 points, against 2.3 for Whisper cut at pauses (10.0% to 7.7%, and 86% of the terms).
+- The list holds 19 of the prompts' terms. Without it, unified EN missed 12 of them, and Ultra 8 or 9, depending on the backend. With it, unified EN missed 8 or 9, and Ultra 6. Four of them stayed missed in every run: tokio, musl, pkg-config and cockpit_daemon.
+- The list costs no compute: the engine is as busy with it as without, on fast and slow cores. The load takes the same time everywhere, and so does the final text on fast cores and on the GPU.
+- On slow cores, the engine on the CPU is busy 100% of the time, and its final text varies from run to run. With the list, Ultra's median rose from 1.35 s to 1.72 s, and the p90 fell by 0.4 s for Ultra and 0.7 s for unified EN.
+- The live text's median delay grows by 7 to 20 ms on fast cores. All of it comes from the 5 or 6 recordings whose text the list changes. In the others, the delay does not grow.
+- Words of the list where nobody said them: unified EN wrote "OpenSSL" for "store.rs" in one recording of 24, on both backends and both kinds of cores. Ultra wrote none in a final text, and "transcribe-cpp" in one live text, on Vulkan only.
+- Slow cores give the same WER.
+
 ## Findings
 
 - **The level matters.** Nemotron returned nothing on the quietest recording. The app must even out the microphone's level before the model.
@@ -252,6 +275,7 @@ The first step tells a cold cache from a warm one: 0.5 s of silence took 1.5 to 
 - **The GPU removes every limit.** The most accurate designs, with hints, give their final text in 0.1 to 0.2 s and leave the CPU almost idle.
 - **On a GPU, Parakeet keeps its accuracy and drops its delay.** Its final text comes in 0.04 s instead of 0.21 s (0.95 s on slow cores), and the CPU stays almost idle.
 - **Hints pay off with a short list.** 40 of the project's names gave Whisper cut at pauses 7.7% against 10.0% without, and 150 did worse. Whisper keeps only the first 223 tokens of its prompt.
+- **Parakeet takes the same list for a smaller gain.** The 40 names bring unified EN from 10.7% to 9.8%, and Ultra on Vulkan from 11.2% to 9.5%. They cost no compute, on the CPU as on the GPU. Whisper with the list stays the most accurate.
 - **On Windows, clang builds faster ggml code than Microsoft's compiler**: 13 to 20% less CPU in the whole model.
 - **One model can serve every CPU** if the live text's step adapts to the machine: 0.5 s on a fast CPU, 1 s on a slow one.
 - **An English-only model avoids the switches to French.** Parakeet unified EN, cut at pauses, is as fast as Ultra, as accurate or a little more, and never left English. Parakeet TDT 0.6B v2 is less accurate.
@@ -287,7 +311,8 @@ candle has no Vulkan backend, so such a port would run on the CPU on most laptop
 - Build on transcribe.cpp, with `dynamic-backends` for releases, and with clang on Windows.
 - Even out the level, cut at pauses by level, and let Silero check each segment.
 - Without a usable GPU: Ultra cut at pauses, with the live text's step set by the machine's speed, or Parakeet unified EN for English alone. The hybrid stays an option for very slow CPUs.
-- With a GPU: the same Parakeet model on the GPU, and Whisper turbo with the agent's speech hints (a short list, one decode per segment) as the most accurate choice.
+- With a GPU: the same Parakeet model on the GPU, and Whisper turbo as the most accurate choice, cut at pauses with one decode per segment.
+- The agent's speech hints, a short list, go to every model that takes them. They gain Whisper 2.3 points and Parakeet 0.9 to 1.7, on the CPU too.
 - Code terms on the CPU: the cleanup pass by an AI model, with the same file of terms as the hints. A list of replacements per user was set aside: too much to maintain.
 
 ## Open questions

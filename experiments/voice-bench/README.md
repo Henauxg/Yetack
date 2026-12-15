@@ -9,7 +9,7 @@ It is its own Cargo workspace, so the app's `just check` never builds its C++ an
 
 | Runtime | Crate | Models | Build | Rust crates |
 | --- | --- | --- | --- | --- |
-| ggml (C++) | `transcribe-cpp` 0.4.2 | Nemotron streaming, Parakeet unified, Parakeet TDT v3, Parakeet Ultra, Whisper turbo, Moonshine, Qwen3-ASR | cmake and a C++ compiler. The C++ source ships in the crate. Nothing downloads. | 19 |
+| ggml (C++) | `transcribe-cpp` 0.5.2 | Nemotron streaming, Parakeet unified, Parakeet TDT v3, Parakeet Ultra, Whisper turbo, Moonshine, Qwen3-ASR | cmake and a C++ compiler. The C++ source ships in the crate. Nothing downloads. | 19 |
 | ONNX Runtime | `parakeet-rs` 0.4.4 | Nemotron streaming, Parakeet unified | Loads Microsoft's `onnxruntime.dll` at run time. Nothing downloads during the build. | 217, with burn |
 | burn (pure Rust) | `parakeet-rs` 0.4.4 | the same ONNX files | Rust only, but it pulls the Oniguruma C library through `tokenizers`. | the same binary |
 

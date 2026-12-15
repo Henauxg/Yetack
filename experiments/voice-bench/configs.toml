@@ -357,3 +357,32 @@ engine = "engine_transcribe_cpp"
 model = "whisper-turbo-q8"
 vad_model = "silero-vad"
 args = ["--strategy", "segmented", "--step-ms", "1000", "--vad-mode", "check", "--backend", "vulkan", "--no-fallback", "--terms", "hints/hints-150.txt"]
+
+# Parakeet with the 40 names as its vocabulary, which transcribe.cpp 0.5 boosts as it decodes.
+[[config]]
+name = "ggml-unified-en-segmented-check-h40"
+engine = "engine_transcribe_cpp"
+model = "unified-en-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "500", "--vad-mode", "check", "--terms", "hints/hints-40.txt"]
+
+[[config]]
+name = "vk-unified-en-segmented-check-h40"
+engine = "engine_transcribe_cpp"
+model = "unified-en-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "500", "--vad-mode", "check", "--backend", "vulkan", "--terms", "hints/hints-40.txt"]
+
+[[config]]
+name = "ggml-ultra-segmented-check-h40"
+engine = "engine_transcribe_cpp"
+model = "ultra-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "500", "--vad-mode", "check", "--terms", "hints/hints-40.txt"]
+
+[[config]]
+name = "vk-ultra-segmented-check-h40"
+engine = "engine_transcribe_cpp"
+model = "ultra-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "500", "--vad-mode", "check", "--backend", "vulkan", "--terms", "hints/hints-40.txt"]
