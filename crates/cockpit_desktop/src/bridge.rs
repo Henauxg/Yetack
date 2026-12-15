@@ -3,6 +3,7 @@
 //! Rust sends it, and passes them on with the window's focus and pasted images.
 
 use cockpit_app::keymap::{Command, Reach};
+use cockpit_app::state::field_palette::Field as PaletteField;
 use cockpit_app::state::sidebar_keys::{self, SidebarItem};
 use cockpit_app::state::{
     ANSWER_KEYS, AppState, Dialog, KeyPress, PAGE_RELOAD_KEY, PaletteOrigin, Popover, Travel,
@@ -438,7 +439,7 @@ document.addEventListener("keyup", (event) => {
   }
 }, true);
 // The composer's text goes to the app with the caret, which tells the "/" word being typed, and
-// so does the new agent dialog's first message.
+// so do the new agent dialog's first message and a quote's comment.
 document.addEventListener("input", (event) => {
   const target = event.target;
   if (target === null) {
@@ -447,6 +448,10 @@ document.addEventListener("input", (event) => {
   const caret = target.selectionStart ?? target.value.length;
   if (target.id === settings.new_agent_prompt_id) {
     send({ type: "new_agent_prompt_input", text: target.value, caret });
+    return;
+  }
+  if (target.id === settings.comment_field_id) {
+    send({ type: "comment_input", text: target.value, caret });
     return;
   }
   if (target.id !== settings.composer_id) {
@@ -954,6 +959,11 @@ enum BridgeMessage {
         text: String,
         caret: Utf16Offset,
     },
+    /// A quote's comment, with the caret.
+    CommentInput {
+        text: String,
+        caret: Utf16Offset,
+    },
     Focus {
         focused: bool,
     },
@@ -1091,7 +1101,10 @@ fn receive(cockpit: Cockpit, voice: VoiceDesk, message: BridgeMessage) {
             cockpit.type_in_composer(agent, text, caret);
         }
         BridgeMessage::NewAgentPromptInput { text, caret } => {
-            cockpit.type_in_new_agent_prompt(&text, caret);
+            cockpit.type_in_field(PaletteField::NewAgent, &text, caret);
+        }
+        BridgeMessage::CommentInput { text, caret } => {
+            cockpit.type_in_field(PaletteField::Comment, &text, caret);
         }
         BridgeMessage::Focus { focused } => {
             cockpit.set_window_focused(focused);

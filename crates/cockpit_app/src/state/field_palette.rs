@@ -1,18 +1,72 @@
-//! The "/" palette over the new agent dialog's first message. The agent has not started yet, so it
-//! has no list of commands: the palette lists those of an agent of the same machine and account.
-//! An agent in the dialog's folder has the very list the new agent will have; one in another folder
-//! may lack this folder's own commands, or have some that do not work here.
+//! The "/" palette of a text field other than the composer: the new agent dialog's first message,
+//! and a quote's comment. A comment's palette lists its agent's commands.
+//!
+//! The agent of the new agent dialog has not started yet, so it has no list of commands: the
+//! palette lists those of an agent of the same machine and account. An agent in the dialog's
+//! folder has the very list the new agent will have; one in another folder may lack this folder's
+//! own commands, or have some that do not work here.
 
 use cockpit_protocol::{AgentId, SlashCommand};
 
 use super::actions::{self, Direction, PaletteEntry};
 use super::app_state::{AgentEntry, AppState};
 use super::drafts::{Drafts, Palette};
+use super::quotes::QuoteEditor;
 use super::requests::Outgoing;
 use super::ui_state::{Dialog, PaletteOrigin};
 use super::utf16_offset::Utf16Offset;
 use super::{accounts, folder_field};
 use crate::machine::MachineId;
+
+/// The field a palette serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    /// The new agent dialog's first message.
+    NewAgent,
+    /// The open quote comment.
+    Comment,
+}
+
+/// A field's text, its open palette, and the start of the "/" word Esc closed the palette on.
+struct Slots<'drafts> {
+    text: &'drafts mut String,
+    palette: &'drafts mut Option<OpenPalette>,
+    dismissed: &'drafts mut Option<usize>,
+}
+
+fn slots(drafts: &mut Drafts, field: Field) -> Option<Slots<'_>> {
+    match field {
+        Field::NewAgent => {
+            let new_agent = &mut drafts.new_agent;
+            Some(Slots {
+                text: &mut new_agent.prompt,
+                palette: &mut new_agent.palette,
+                dismissed: &mut new_agent.palette_dismissed,
+            })
+        }
+        Field::Comment => {
+            let QuoteEditor {
+                text,
+                palette,
+                palette_dismissed,
+                ..
+            } = drafts.quote_editor.as_mut()?;
+            Some(Slots {
+                text,
+                palette,
+                dismissed: palette_dismissed,
+            })
+        }
+    }
+}
+
+/// The field's open palette.
+pub fn open(drafts: &Drafts, field: Field) -> Option<&OpenPalette> {
+    match field {
+        Field::NewAgent => drafts.new_agent.palette.as_ref(),
+        Field::Comment => drafts.quote_editor.as_ref()?.palette.as_ref(),
+    }
+}
 
 /// The agent whose commands the palette lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +132,18 @@ pub fn source(state: &AppState, folder: &str) -> Option<CommandSource> {
     })
 }
 
-/// The first message changed, with the caret at `caret`. The "/" word the caret is in opens the
+/// The agent whose commands `field`'s palette lists as it opens.
+fn source_of(state: &AppState, drafts: &Drafts, field: Field) -> Option<CommandSource> {
+    match field {
+        Field::NewAgent => source(state, &drafts.new_agent.folder),
+        Field::Comment => drafts.quote_editor.as_ref().map(|editor| CommandSource {
+            agent: editor.agent,
+            place: SourcePlace::SameFolder,
+        }),
+    }
+}
+
+/// `field`'s text changed, with the caret at `caret`. The "/" word the caret is in opens the
 /// palette and filters it, unless Esc closed it on that word; anywhere else, the palette closes.
 /// Only the drafts change: returns the source agent as the palette opens, for `ask_commands`.
 ///
@@ -87,20 +152,25 @@ pub fn source(state: &AppState, folder: &str) -> Option<CommandSource> {
 pub fn typed(
     state: &AppState,
     drafts: &mut Drafts,
+    field: Field,
     text: &str,
     caret: Utf16Offset,
 ) -> Option<AgentId> {
-    if !matches!(state.ui.dialog, Some(Dialog::NewAgent(_))) || drafts.new_agent.prompt != text {
+    if field == Field::NewAgent && !matches!(state.ui.dialog, Some(Dialog::NewAgent(_))) {
+        return None;
+    }
+    let source = source_of(state, drafts, field);
+    let slots = slots(drafts, field)?;
+    if *slots.text != text {
         return None;
     }
     let caret = caret.byte_offset(text);
     let word = actions::slash_word_at(text, caret);
-    let new_agent = &mut drafts.new_agent;
-    if new_agent.palette_dismissed != word.map(|word| word.start) {
-        new_agent.palette_dismissed = None;
+    if *slots.dismissed != word.map(|word| word.start) {
+        *slots.dismissed = None;
     }
-    let Some(word) = word.filter(|word| new_agent.palette_dismissed != Some(word.start)) else {
-        new_agent.palette = None;
+    let Some(word) = word.filter(|word| *slots.dismissed != Some(word.start)) else {
+        *slots.palette = None;
         return None;
     };
     let query = text.get(word.start + 1..caret).unwrap_or_default();
@@ -109,7 +179,7 @@ pub fn typed(
         word: Some(word),
         ..Palette::default()
     };
-    match &mut new_agent.palette {
+    match slots.palette {
         // A message the palette already follows keeps the highlight.
         Some(open) if open.filter.word == filter.word && open.filter.query == filter.query => None,
         Some(open) => {
@@ -117,8 +187,7 @@ pub fn typed(
             None
         }
         None => {
-            let source = source(state, &new_agent.folder);
-            new_agent.palette = Some(OpenPalette { filter, source });
+            *slots.palette = Some(OpenPalette { filter, source });
             source.map(|source| source.agent)
         }
     }
@@ -131,9 +200,13 @@ pub fn ask_commands(state: &mut AppState, agent: AgentId) -> Vec<Outgoing> {
         .collect()
 }
 
-/// The commands the open palette lists, filtered by its query.
-pub fn entries<'state>(state: &'state AppState, drafts: &Drafts) -> Vec<&'state SlashCommand> {
-    let Some(open) = &drafts.new_agent.palette else {
+/// The commands `field`'s open palette lists, filtered by its query.
+pub fn entries<'state>(
+    state: &'state AppState,
+    drafts: &Drafts,
+    field: Field,
+) -> Vec<&'state SlashCommand> {
+    let Some(open) = open(drafts, field) else {
         return Vec::new();
     };
     let commands = open
@@ -147,18 +220,15 @@ pub fn entries<'state>(state: &'state AppState, drafts: &Drafts) -> Vec<&'state 
         .into_iter()
         .filter_map(|entry| match entry {
             PaletteEntry::Command(command) => Some(command),
-            // The agent has not started: there is nothing to reload.
+            // The composer's menu runs these: a field only takes text.
             PaletteEntry::Action(_) | PaletteEntry::Reload(_) => None,
         })
         .collect()
 }
 
 /// The source's commands are on their way.
-pub fn loading(state: &AppState, drafts: &Drafts) -> bool {
-    drafts
-        .new_agent
-        .palette
-        .as_ref()
+pub fn loading(state: &AppState, drafts: &Drafts, field: Field) -> bool {
+    open(drafts, field)
         .and_then(|open| open.source)
         .and_then(|source| state.agents.get(&source.agent))
         .is_some_and(AgentEntry::commands_loading)
@@ -167,9 +237,11 @@ pub fn loading(state: &AppState, drafts: &Drafts) -> bool {
 /// The page script's message may come after a key: the palette takes its "/" word from the
 /// draft, which the field's input event keeps current. A word typed further filters anew, and the
 /// highlight goes back to the first entry; a word that is gone closes the palette.
-fn follow_draft(drafts: &mut Drafts) {
-    let new_agent = &mut drafts.new_agent;
-    let Some(start) = new_agent
+fn follow_draft(drafts: &mut Drafts, field: Field) {
+    let Some(slots) = slots(drafts, field) else {
+        return;
+    };
+    let Some(start) = slots
         .palette
         .as_ref()
         .and_then(|open| open.filter.word)
@@ -177,13 +249,13 @@ fn follow_draft(drafts: &mut Drafts) {
     else {
         return;
     };
-    let text = &new_agent.prompt;
+    let text = &*slots.text;
     let word = actions::slash_word_at(text, start + 1).filter(|word| word.start == start);
     let Some(word) = word else {
-        new_agent.palette = None;
+        *slots.palette = None;
         return;
     };
-    if let Some(open) = &mut new_agent.palette
+    if let Some(open) = slots.palette
         && open.filter.word != Some(word)
     {
         open.filter = Palette {
@@ -194,27 +266,27 @@ fn follow_draft(drafts: &mut Drafts) {
     }
 }
 
-pub fn move_highlight(state: &AppState, drafts: &mut Drafts, direction: Direction) {
-    follow_draft(drafts);
-    let count = entries(state, drafts).len();
-    if let Some(open) = &mut drafts.new_agent.palette {
+pub fn move_highlight(state: &AppState, drafts: &mut Drafts, field: Field, direction: Direction) {
+    follow_draft(drafts, field);
+    let count = entries(state, drafts, field).len();
+    if let Some(open) = slots(drafts, field).and_then(|slots| slots.palette.as_mut()) {
         open.filter.highlighted = actions::moved(open.filter.highlighted, count, direction);
         open.filter.moved = true;
     }
 }
 
 /// The pointer moved onto the entry at `index`: it takes the highlight.
-pub fn point(state: &AppState, drafts: &mut Drafts, index: usize) {
-    let count = entries(state, drafts).len();
-    if let Some(open) = &mut drafts.new_agent.palette
+pub fn point(state: &AppState, drafts: &mut Drafts, field: Field, index: usize) {
+    let count = entries(state, drafts, field).len();
+    if let Some(open) = slots(drafts, field).and_then(|slots| slots.palette.as_mut())
         && index < count
     {
         open.filter.highlighted = index;
     }
 }
 
-/// The text of the first message once a command took the place of its "/" word, with the caret
-/// after the command.
+/// The field's text once a command took the place of its "/" word, with the caret after the
+/// command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Written {
     pub text: String,
@@ -224,30 +296,41 @@ pub struct Written {
 /// Puts the command at `index`, or the highlighted one, in place of the "/" word, and closes the
 /// palette. The field follows the keyboard alone, so the caller writes the text into it. `None`
 /// when no command is there.
-pub fn pick(state: &AppState, drafts: &mut Drafts, index: Option<usize>) -> Option<Written> {
-    follow_draft(drafts);
-    let filter = &drafts.new_agent.palette.as_ref()?.filter;
+pub fn pick(
+    state: &AppState,
+    drafts: &mut Drafts,
+    field: Field,
+    index: Option<usize>,
+) -> Option<Written> {
+    follow_draft(drafts, field);
+    let filter = &open(drafts, field)?.filter;
     let index = index.unwrap_or(filter.highlighted);
     let word = filter.word?;
-    let name = entries(state, drafts).get(index)?.name.clone();
-    let (text, caret) = actions::with_command_at(&drafts.new_agent.prompt, word, &name)?;
-    drafts.new_agent.prompt.clone_from(&text);
-    drafts.new_agent.palette = None;
+    let name = entries(state, drafts, field).get(index)?.name.clone();
+    let slots = slots(drafts, field)?;
+    let (text, caret) = actions::with_command_at(slots.text, word, &name)?;
+    slots.text.clone_from(&text);
+    *slots.palette = None;
     Some(Written { text, caret })
 }
 
 /// Esc closes the palette for the rest of its "/" word. False when it was closed.
-pub fn dismiss(drafts: &mut Drafts) -> bool {
-    let Some(open) = drafts.new_agent.palette.take() else {
+pub fn dismiss(drafts: &mut Drafts, field: Field) -> bool {
+    let Some(slots) = slots(drafts, field) else {
         return false;
     };
-    drafts.new_agent.palette_dismissed = open.filter.word.map(|word| word.start);
+    let Some(open) = slots.palette.take() else {
+        return false;
+    };
+    *slots.dismissed = open.filter.word.map(|word| word.start);
     true
 }
 
-/// The first message lost the focus: the palette closes, and opens again as you type in its word.
-pub fn close(drafts: &mut Drafts) {
-    drafts.new_agent.palette = None;
+/// The field lost the focus: the palette closes, and opens again as you type in its word.
+pub fn close(drafts: &mut Drafts, field: Field) {
+    if let Some(slots) = slots(drafts, field) {
+        *slots.palette = None;
+    }
 }
 
 /// A key the palette takes while it is open.
@@ -267,26 +350,27 @@ pub enum KeyResult {
     Taken,
     /// A command took the place of the "/" word: the caller writes it into the field.
     Written(Written),
-    /// Enter with no command to pick: the agent starts with the message as typed.
-    Start,
+    /// Enter with no command to pick: the field does what Enter does there, such as start the
+    /// agent or save the comment.
+    Submit,
 }
 
-/// A key pressed in the first message while the palette is open. With no command to pick, Enter
-/// starts the agent, unless the commands are still on their way.
-pub fn press(state: &AppState, drafts: &mut Drafts, key: PaletteKey) -> KeyResult {
+/// A key pressed in `field` while its palette is open. With no command to pick, Enter submits the
+/// field, unless the commands are still on their way.
+pub fn press(state: &AppState, drafts: &mut Drafts, field: Field, key: PaletteKey) -> KeyResult {
     match key {
-        PaletteKey::Up => move_highlight(state, drafts, Direction::Up),
-        PaletteKey::Down => move_highlight(state, drafts, Direction::Down),
+        PaletteKey::Up => move_highlight(state, drafts, field, Direction::Up),
+        PaletteKey::Down => move_highlight(state, drafts, field, Direction::Down),
         PaletteKey::Escape => {
-            dismiss(drafts);
+            dismiss(drafts, field);
         }
         PaletteKey::Enter | PaletteKey::Tab => {
-            if let Some(written) = pick(state, drafts, None) {
+            if let Some(written) = pick(state, drafts, field, None) {
                 return KeyResult::Written(written);
             }
-            if key == PaletteKey::Enter && !loading(state, drafts) {
-                close(drafts);
-                return KeyResult::Start;
+            if key == PaletteKey::Enter && !loading(state, drafts, field) {
+                close(drafts, field);
+                return KeyResult::Submit;
             }
         }
     }
@@ -352,11 +436,17 @@ mod tests {
     /// message comes with the caret at the end.
     fn type_text(state: &AppState, drafts: &mut Drafts, text: &str) -> Option<AgentId> {
         drafts.new_agent.prompt = text.to_owned();
-        typed(state, drafts, text, Utf16Offset::end_of(text))
+        typed(
+            state,
+            drafts,
+            Field::NewAgent,
+            text,
+            Utf16Offset::end_of(text),
+        )
     }
 
     fn listed(state: &AppState, drafts: &Drafts) -> Vec<String> {
-        entries(state, drafts)
+        entries(state, drafts, Field::NewAgent)
             .iter()
             .map(|command| command.name.clone())
             .collect()
@@ -453,7 +543,7 @@ mod tests {
 
         type_text(&state, &mut drafts, "please /rev");
         let shown = listed(&state, &drafts);
-        let written = pick(&state, &mut drafts, None);
+        let written = pick(&state, &mut drafts, Field::NewAgent, None);
 
         assert_eq!(shown, ["review"]);
         assert_eq!(
@@ -478,8 +568,14 @@ mod tests {
         type_text(&state, &mut drafts, "/re");
 
         drafts.new_agent.prompt = "/rev".to_owned();
-        let written = pick(&state, &mut drafts, None);
-        let late = typed(&state, &mut drafts, "/rev", Utf16Offset::new(4));
+        let written = pick(&state, &mut drafts, Field::NewAgent, None);
+        let late = typed(
+            &state,
+            &mut drafts,
+            Field::NewAgent,
+            "/rev",
+            Utf16Offset::new(4),
+        );
 
         assert_eq!(
             written.map(|written| written.text),
@@ -496,9 +592,15 @@ mod tests {
         let mut drafts = Drafts::default();
         drafts.new_agent.folder = "/work/shop".to_owned();
         type_text(&state, &mut drafts, "/re");
-        move_highlight(&state, &mut drafts, Direction::Down);
+        move_highlight(&state, &mut drafts, Field::NewAgent, Direction::Down);
 
-        typed(&state, &mut drafts, "/re", Utf16Offset::new(3));
+        typed(
+            &state,
+            &mut drafts,
+            Field::NewAgent,
+            "/re",
+            Utf16Offset::new(3),
+        );
         let kept = highlighted(&drafts);
         type_text(&state, &mut drafts, "/reb");
         let filtered_again = highlighted(&drafts);
@@ -533,7 +635,7 @@ mod tests {
         let mut drafts = Drafts::default();
 
         type_text(&state, &mut drafts, "/re");
-        let dismissed = dismiss(&mut drafts);
+        let dismissed = dismiss(&mut drafts, Field::NewAgent);
         type_text(&state, &mut drafts, "/rev");
         let after_escape = drafts.new_agent.palette.is_some();
         type_text(&state, &mut drafts, "/rev and ");
@@ -570,7 +672,7 @@ mod tests {
         ));
         assert_eq!(filtered, None, "only the opening names the source");
         assert!(asked_again.is_empty(), "once");
-        assert!(loading(&state, &drafts));
+        assert!(loading(&state, &drafts, Field::NewAgent));
     }
 
     #[test]
@@ -581,9 +683,9 @@ mod tests {
         drafts.new_agent.folder = "/work/shop".to_owned();
         type_text(&state, &mut drafts, "/re");
 
-        let pressed = press(&state, &mut drafts, PaletteKey::Down);
+        let pressed = press(&state, &mut drafts, Field::NewAgent, PaletteKey::Down);
         let moved = highlighted(&drafts);
-        point(&state, &mut drafts, 5);
+        point(&state, &mut drafts, Field::NewAgent, 5);
         let pointed_out = highlighted(&drafts);
 
         assert_eq!(pressed, KeyResult::Taken);
@@ -602,11 +704,11 @@ mod tests {
         drafts.new_agent.folder = "/work/shop".to_owned();
 
         type_text(&state, &mut drafts, "/re");
-        let entered = press(&state, &mut drafts, PaletteKey::Enter);
+        let entered = press(&state, &mut drafts, Field::NewAgent, PaletteKey::Enter);
         type_text(&state, &mut drafts, "/review and /re");
-        let tabbed = press(&state, &mut drafts, PaletteKey::Tab);
+        let tabbed = press(&state, &mut drafts, Field::NewAgent, PaletteKey::Tab);
         type_text(&state, &mut drafts, "/review and /review /re");
-        let escaped = press(&state, &mut drafts, PaletteKey::Escape);
+        let escaped = press(&state, &mut drafts, Field::NewAgent, PaletteKey::Escape);
 
         assert!(matches!(entered, KeyResult::Written(Written { text, .. }) if text == "/review "));
         assert!(
@@ -625,18 +727,18 @@ mod tests {
         drafts.new_agent.folder = "/work/shop".to_owned();
 
         type_text(&state, &mut drafts, "/zz");
-        let tab = press(&state, &mut drafts, PaletteKey::Tab);
-        let enter = press(&state, &mut drafts, PaletteKey::Enter);
+        let tab = press(&state, &mut drafts, Field::NewAgent, PaletteKey::Tab);
+        let enter = press(&state, &mut drafts, Field::NewAgent, PaletteKey::Enter);
         if let Some(entry) = state.agents.get_mut(&agent(1)) {
             entry.commands.clear();
             entry.commands_requested = true;
         }
         type_text(&state, &mut drafts, "/zz ");
         type_text(&state, &mut drafts, "/zz /re");
-        let while_loading = press(&state, &mut drafts, PaletteKey::Enter);
+        let while_loading = press(&state, &mut drafts, Field::NewAgent, PaletteKey::Enter);
 
         assert_eq!(tab, KeyResult::Taken);
-        assert_eq!(enter, KeyResult::Start);
+        assert_eq!(enter, KeyResult::Submit);
         assert_eq!(while_loading, KeyResult::Taken);
     }
 
@@ -646,11 +748,106 @@ mod tests {
         let mut drafts = Drafts::default();
 
         type_text(&state, &mut drafts, "/re");
-        close(&mut drafts);
+        close(&mut drafts, Field::NewAgent);
         let closed = drafts.new_agent.palette.is_none();
         type_text(&state, &mut drafts, "/rev");
 
         assert!(closed);
         assert!(drafts.new_agent.palette.is_some(), "a blur is no Esc");
+    }
+
+    /// A comment on agent 2's message: its palette lists agent 2's own commands.
+    fn commenting(state: &AppState, drafts: &mut Drafts, text: &str) -> Option<AgentId> {
+        use crate::state::quotes::{self, Passage, QuoteAnchor};
+        use cockpit_protocol::ItemId;
+
+        if drafts.quote_editor.is_none() {
+            let passage = Passage {
+                anchor: QuoteAnchor {
+                    item: ItemId::new(4),
+                    start: Utf16Offset::new(0),
+                    end: Utf16Offset::new(5),
+                },
+                raw: "notes".to_owned(),
+                text: "notes".to_owned(),
+                code: false,
+            };
+            quotes::start(drafts, agent(2), passage);
+        }
+        quotes::type_comment(drafts, text.to_owned());
+        typed(
+            state,
+            drafts,
+            Field::Comment,
+            text,
+            Utf16Offset::end_of(text),
+        )
+    }
+
+    #[test]
+    fn a_comment_lists_its_agents_commands_and_takes_the_pick() {
+        let mut state = state();
+        state.ui.dialog = None;
+        let mut drafts = Drafts::default();
+
+        let asked = commenting(&state, &mut drafts, "also run /rel");
+        let listed: Vec<String> = entries(&state, &drafts, Field::Comment)
+            .iter()
+            .map(|command| command.name.clone())
+            .collect();
+        let written = press(&state, &mut drafts, Field::Comment, PaletteKey::Enter);
+
+        assert_eq!(asked, Some(agent(2)));
+        assert_eq!(listed, ["release-notes"]);
+        assert!(
+            matches!(written, KeyResult::Written(Written { ref text, .. }) if text == "also run /release-notes ")
+        );
+        assert_eq!(
+            drafts
+                .quote_editor
+                .as_ref()
+                .map(|editor| editor.text.as_str()),
+            Some("also run /release-notes ")
+        );
+        assert_eq!(open(&drafts, Field::Comment), None);
+        assert_eq!(
+            drafts.new_agent.palette, None,
+            "the dialog's palette stays apart"
+        );
+    }
+
+    /// Enter with nothing to pick saves the comment, as it does without the palette.
+    #[test]
+    fn enter_in_a_comment_with_no_match_saves_it() {
+        let mut state = state();
+        state.ui.dialog = None;
+        let mut drafts = Drafts::default();
+        commenting(&state, &mut drafts, "see /zzz");
+
+        let pressed = press(&state, &mut drafts, Field::Comment, PaletteKey::Enter);
+
+        assert_eq!(pressed, KeyResult::Submit);
+    }
+
+    /// Esc closes a comment's palette for the rest of its "/" word, and a new word opens it.
+    #[test]
+    fn esc_in_a_comment_keeps_the_palette_closed_for_its_word() {
+        let mut state = state();
+        state.ui.dialog = None;
+        let mut drafts = Drafts::default();
+        commenting(&state, &mut drafts, "run /re");
+
+        let escaped = press(&state, &mut drafts, Field::Comment, PaletteKey::Escape);
+        commenting(&state, &mut drafts, "run /rel");
+        let same_word = open(&drafts, Field::Comment).is_some();
+        commenting(&state, &mut drafts, "run /rel then /re");
+
+        assert_eq!(escaped, KeyResult::Taken);
+        assert!(!same_word);
+        assert!(open(&drafts, Field::Comment).is_some());
+        assert_eq!(
+            drafts.new_agent.palette_dismissed, None,
+            "the dialog's word stays apart"
+        );
     }
 }

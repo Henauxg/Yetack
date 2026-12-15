@@ -12,9 +12,9 @@ use cockpit_app::prefs::{AccountColor, EscStop};
 use cockpit_app::state::accounts::{self, AccountLabel};
 use cockpit_app::state::actions::{self, Direction, StartField};
 use cockpit_app::state::claude_defaults::{self, DialogDefaults, Lookup};
+use cockpit_app::state::field_palette::{self, Field, KeyResult, PaletteKey, Written};
 use cockpit_app::state::folder_field::{self, FolderRow};
 use cockpit_app::state::machines::MachineName;
-use cockpit_app::state::new_agent_palette::{self, KeyResult, PaletteKey, Written};
 use cockpit_app::state::projects::{self, ProjectKey};
 use cockpit_app::state::{
     AppState, Dialog, FolderList, FormMenu, ImageView, Loadable, NewAgentForm, NewAgentTab,
@@ -47,7 +47,7 @@ use crate::ui::machine_sources::ConfirmStopDialog;
 use crate::ui::machines::MachinesDialog;
 use crate::ui::no_daemon::NoDaemonCard;
 use crate::ui::open_file::{self as open_file_view, OpenFileDialog, UP_ROW};
-use crate::ui::palette::NewAgentPalette;
+use crate::ui::palette::{FieldPalette, palette_key_of};
 use crate::ui::presence::{Presence, Shown, use_presence};
 use crate::ui::relocate_dialog::RelocateDialog;
 use crate::ui::settings::SettingsDialog;
@@ -850,15 +850,8 @@ fn StartForm(form: NewAgentForm) -> Element {
     // While the "/" palette is open, the keys move in it, Enter and Tab insert its command, and Esc
     // closes it alone.
     let prompt_key = move |event: KeyboardEvent| {
-        let modifiers = event.modifiers();
-        let plain = !(modifiers.ctrl() || modifiers.alt() || modifiers.meta() || modifiers.shift());
-        let key = match event.key() {
-            Key::ArrowUp if plain => PaletteKey::Up,
-            Key::ArrowDown if plain => PaletteKey::Down,
-            Key::Enter if plain => PaletteKey::Enter,
-            Key::Tab if plain => PaletteKey::Tab,
-            Key::Escape => PaletteKey::Escape,
-            _ => return start_on_enter(event),
+        let Some(key) = palette_key_of(&event) else {
+            return start_on_enter(event);
         };
         if event.is_composing() {
             return;
@@ -870,23 +863,29 @@ fn StartForm(form: NewAgentForm) -> Element {
                 return None;
             }
             let text = drafts.new_agent.prompt.clone();
-            new_agent_palette::typed(state, drafts, &text, Utf16Offset::end_of(&text))
+            field_palette::typed(
+                state,
+                drafts,
+                Field::NewAgent,
+                &text,
+                Utf16Offset::end_of(&text),
+            )
         });
         if let Some(agent) = opened {
-            cockpit.change(|state| new_agent_palette::ask_commands(state, agent));
+            cockpit.change(|state| field_palette::ask_commands(state, agent));
         }
         if cockpit.drafts.peek().new_agent.palette.is_none() {
             return start_on_enter(event);
         }
         event.prevent_default();
-        let result =
-            cockpit.with_drafts(|state, drafts| new_agent_palette::press(state, drafts, key));
+        let result = cockpit
+            .with_drafts(|state, drafts| field_palette::press(state, drafts, Field::NewAgent, key));
         match result {
             KeyResult::Taken => {}
             KeyResult::Written(Written { text, caret }) => {
                 bridge::set_field_text_at(NEW_AGENT_PROMPT_ID, text, Some(caret));
             }
-            KeyResult::Start => start(),
+            KeyResult::Submit => start(),
         }
     };
     let toggle_menu = move |menu: FormMenu| {
@@ -1080,11 +1079,11 @@ fn StartForm(form: NewAgentForm) -> Element {
                     },
                     oninput: move |event: FormEvent| cockpit.with_drafts(|_, drafts| drafts.new_agent.prompt = event.value()),
                     onkeydown: prompt_key,
-                    onblur: move |_| cockpit.with_drafts(|_, drafts| new_agent_palette::close(drafts)),
+                    onblur: move |_| cockpit.with_drafts(|_, drafts| field_palette::close(drafts, Field::NewAgent)),
                 }
                 // After the field, so that Shift+Tab goes back to the name rather than to a row.
                 if palette_open {
-                    NewAgentPalette {}
+                    FieldPalette { field: Field::NewAgent }
                 }
                 FieldWordsRow { to: Destination::NewAgent, clip_id: NEW_AGENT_VOICE_ID.to_owned() }
                 div { class: "prompt-tools",

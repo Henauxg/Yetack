@@ -2,15 +2,15 @@
 //! filtered by the composer's text. The slash button opens it as a menu: actions on the
 //! conversation, the model settings, then the commands, filtered by a field of its own.
 //!
-//! The new agent dialog's first message has one too, on the commands of another agent
-//! ([`new_agent_palette`]).
+//! The new agent dialog's first message has one too, on the commands of another agent, and so does
+//! a quote's comment, on its agent's ([`field_palette`]).
 
 use cockpit_app::path_style::{self, PathStyle};
 use cockpit_app::state::actions::{
     self, CommandMatch, Direction, MenuAction, MenuSection, PaletteEntry, SettingChoice, Step,
     WindowAction,
 };
-use cockpit_app::state::new_agent_palette::{self, SourcePlace, Written};
+use cockpit_app::state::field_palette::{self, Field, PaletteKey, SourcePlace, Written};
 use cockpit_app::state::reload::Reload;
 use cockpit_app::state::{AgentEntry, Drafts, PaletteOrigin};
 use cockpit_protocol::{AgentId, AgentStatus, CommandKind, SlashCommand};
@@ -21,6 +21,7 @@ use crate::bridge::{
     NEW_AGENT_PROMPT_ID, PALETTE_FILTER_ID,
 };
 use crate::connection::Cockpit;
+use crate::ui::COMMENT_FIELD_ID;
 use crate::ui::dialogs::{PointerMoves, use_pointer_moves};
 use crate::ui::icons::{Icon, IconKind};
 
@@ -35,8 +36,8 @@ const LOADING_ROWS: [(&str, &str); 3] = [("34%", "72%"), ("48%", "60%"), ("28%",
 enum PaletteHost {
     /// The agent's composer.
     Agent(AgentId),
-    /// The new agent dialog's first message.
-    NewAgent,
+    /// The new agent dialog's first message, or a quote's comment.
+    Field(Field),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -135,22 +136,44 @@ fn act(cockpit: Cockpit, agent: AgentId, index: Option<usize>) {
 fn pick(cockpit: Cockpit, host: PaletteHost, index: Option<usize>) {
     match host {
         PaletteHost::Agent(agent) => act(cockpit, agent, index),
-        PaletteHost::NewAgent => {
-            pick_in_new_agent(cockpit, index);
+        PaletteHost::Field(field) => {
+            pick_in_field(cockpit, field, index);
         }
     }
 }
 
-/// Puts the command at `index`, or the highlighted one, in the new agent dialog's first message.
-/// False when no command is there.
-pub fn pick_in_new_agent(cockpit: Cockpit, index: Option<usize>) -> bool {
+/// The key a field's open palette takes: Up, Down, Enter and Tab alone, and Esc.
+pub fn palette_key_of(event: &KeyboardEvent) -> Option<PaletteKey> {
+    let modifiers = event.modifiers();
+    let plain = !(modifiers.ctrl() || modifiers.alt() || modifiers.meta() || modifiers.shift());
+    match event.key() {
+        Key::ArrowUp if plain => Some(PaletteKey::Up),
+        Key::ArrowDown if plain => Some(PaletteKey::Down),
+        Key::Enter if plain => Some(PaletteKey::Enter),
+        Key::Tab if plain => Some(PaletteKey::Tab),
+        Key::Escape => Some(PaletteKey::Escape),
+        _ => None,
+    }
+}
+
+/// The text field `field` names.
+fn field_id(field: Field) -> &'static str {
+    match field {
+        Field::NewAgent => NEW_AGENT_PROMPT_ID,
+        Field::Comment => COMMENT_FIELD_ID,
+    }
+}
+
+/// Puts the command at `index`, or the highlighted one, in `field`. False when no command is
+/// there.
+fn pick_in_field(cockpit: Cockpit, field: Field, index: Option<usize>) -> bool {
     let written =
-        cockpit.with_drafts(|state, drafts| new_agent_palette::pick(state, drafts, index));
+        cockpit.with_drafts(|state, drafts| field_palette::pick(state, drafts, field, index));
     let Some(Written { text, caret }) = written else {
         return false;
     };
-    bridge::set_field_text_at(NEW_AGENT_PROMPT_ID, text, Some(caret));
-    bridge::focus_field(NEW_AGENT_PROMPT_ID);
+    bridge::set_field_text_at(field_id(field), text, Some(caret));
+    bridge::focus_field(field_id(field));
     true
 }
 
@@ -158,11 +181,9 @@ pub fn pick_in_new_agent(cockpit: Cockpit, index: Option<usize>) -> bool {
 fn highlighted_entry(drafts: &Drafts, host: PaletteHost) -> Option<usize> {
     match host {
         PaletteHost::Agent(_) => Some(drafts.palette.highlighted),
-        PaletteHost::NewAgent => drafts
-            .new_agent
-            .palette
-            .as_ref()
-            .map(|open| open.filter.highlighted),
+        PaletteHost::Field(field) => {
+            field_palette::open(drafts, field).map(|open| open.filter.highlighted)
+        }
     }
 }
 
@@ -202,7 +223,7 @@ impl PalettePointer {
                     PaletteHost::Agent(agent) => {
                         actions::palette_point(state, drafts, agent, index);
                     }
-                    PaletteHost::NewAgent => new_agent_palette::point(state, drafts, index),
+                    PaletteHost::Field(field) => field_palette::point(state, drafts, field, index),
                 }
                 highlighted_entry(drafts, host) == Some(index)
             });
@@ -504,15 +525,15 @@ fn ReloadRow(
     }
 }
 
-/// The "/" palette over the new agent dialog's first message. Its commands are another agent's:
-/// when that agent runs in another folder, the foot says whose, since the new agent's own list
-/// may differ.
+/// The "/" palette of a text field: over the new agent dialog's first message, whose commands are
+/// another agent's (when that agent runs in another folder, the foot says whose, since the new
+/// agent's own list may differ), or under a quote's comment, inside its card.
 #[component]
-pub fn NewAgentPalette() -> Element {
+pub fn FieldPalette(field: Field) -> Element {
     let cockpit: Cockpit = use_context();
-    let highlighted = use_memo(move || {
-        highlighted_entry(&cockpit.drafts.read(), PaletteHost::NewAgent).unwrap_or_default()
-    });
+    let host = PaletteHost::Field(field);
+    let highlighted =
+        use_memo(move || highlighted_entry(&cockpit.drafts.read(), host).unwrap_or_default());
     let moves = use_pointer_moves();
     let mut pointed = use_hook(|| CopyValue::new(None));
     use_context_provider(|| PalettePointer { moves, pointed });
@@ -524,16 +545,16 @@ pub fn NewAgentPalette() -> Element {
     });
     let state = cockpit.state.read();
     let drafts = cockpit.drafts.read();
-    let Some(open) = &drafts.new_agent.palette else {
+    let Some(open) = field_palette::open(&drafts, field) else {
         return rsx! {};
     };
     let query = open.filter.query.clone();
     let source = open.source;
-    let commands: Vec<SlashCommand> = new_agent_palette::entries(&state, &drafts)
+    let commands: Vec<SlashCommand> = field_palette::entries(&state, &drafts, field)
         .into_iter()
         .cloned()
         .collect();
-    let loading = new_agent_palette::loading(&state, &drafts);
+    let loading = field_palette::loading(&state, &drafts, field);
     let elsewhere = source
         .filter(|source| source.place == SourcePlace::OtherFolder)
         .and_then(|source| state.agents.get(&source.agent))
@@ -541,16 +562,19 @@ pub fn NewAgentPalette() -> Element {
     let highlighted = highlighted();
     rsx! {
         div {
-            class: "popover palette in-dialog",
+            class: match field {
+                Field::NewAgent => "popover palette in-dialog",
+                Field::Comment => "palette in-comment",
+            },
             role: "dialog",
             aria_label: "Commands and skills",
-            // Esc closes the palette alone, and the dialog stays.
+            // Esc closes the palette alone, and the dialog or the comment stays.
             "data-takes-escape": "true",
-            // The focus stays in the first message, whose blur closes the palette.
+            // The focus stays in the field, whose blur closes the palette.
             onmousedown: move |event: MouseEvent| event.prevent_default(),
             div { class: "palette-head",
                 span { class: "mono muted", "/" }
-                TypedFilter { query, field: NEW_AGENT_PROMPT_ID }
+                TypedFilter { query, field: field_id(field) }
             }
             div { class: "palette-list scroll",
                 if source.is_none() {
@@ -561,7 +585,7 @@ pub fn NewAgentPalette() -> Element {
                     span { class: "palette-empty", "No command or skill matches." }
                 }
                 for (index, command) in commands.into_iter().enumerate() {
-                    CommandRow { key: "{index}", host: PaletteHost::NewAgent, index, command, highlighted: index == highlighted }
+                    CommandRow { key: "{index}", host, index, command, highlighted: index == highlighted }
                 }
                 if loading {
                     CommandsLoading { key: "{LOADING_KEY}" }

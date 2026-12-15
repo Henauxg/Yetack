@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cockpit_protocol::{AgentId, Image, PendingId};
 
+use super::field_palette::OpenPalette;
 use super::find::Finds;
-use super::new_agent_palette::OpenPalette;
 use super::quotes::{Quote, QuoteEditor};
 use super::tasks::TaskDraft;
 use super::utf16_offset::Utf16Offset;

@@ -8,10 +8,11 @@
 //! Highlight API, which leaves the chat's own elements as Dioxus rendered them.
 
 use cockpit_app::prefs::CommentPlacement;
+use cockpit_app::state::field_palette::{self, Field, KeyResult, PaletteKey, Written};
 use cockpit_app::state::quotes::{
     self, EditorTarget, Passage, Quote, QuoteAnchor, QuoteEditor, QuoteId,
 };
-use cockpit_app::state::{AppState, Drafts, blocks_view};
+use cockpit_app::state::{AppState, Drafts, Utf16Offset, blocks_view};
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,7 @@ use crate::ui::chat_scroll::{CHAT_SCROLL_ID, ENTRY_CLASS, REVEALED_CLASS};
 use crate::ui::dialog_height;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::markdown::MARKDOWN_CLASS;
+use crate::ui::palette::{FieldPalette, palette_key_of};
 use crate::ui::presence::{LEAVING, Shown, use_presence};
 use crate::ui::transcript::USER_BUBBLE_CLASS;
 use crate::ui::voice::{FieldMic, FieldWords};
@@ -64,6 +66,8 @@ const COMMENT_TEXT_CLASS: &str = "quote-comment";
 const DICTATING_ATTRIBUTE: &str = "data-dictating";
 /// The comment field's last row, the key hints or a dictation's words, whose height follows them.
 const FIELD_FOOT_ID: &str = "quote-field-foot";
+/// The place of the comment's "/" palette, under the field.
+const PALETTE_SLOT_ID: &str = "quote-palette-slot";
 
 /// How the comment field shows: as a note in the strip, or as a card under its passage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
@@ -995,13 +999,10 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     return;
   }
-  if (target instanceof HTMLTextAreaElement && target.id === settings.comment_field_id && event.key === "Enter" && !event.shiftKey) {
+  // That Enter stops the dictation: the page's key script sends it. Out of a dictation, the
+  // field's own key handler saves the comment.
+  if (target instanceof HTMLTextAreaElement && target.id === settings.comment_field_id && event.key === "Enter" && !event.shiftKey && target.hasAttribute(settings.dictating_attribute)) {
     event.preventDefault();
-    // That Enter stops the dictation: the page's key script sends it. Its repeats add nothing,
-    // even once the dictation's text is in.
-    if (!event.repeat && !target.hasAttribute(settings.dictating_attribute)) {
-      send({ type: "commit", text: target.value });
-    }
     return;
   }
   if (target instanceof Element && target.matches("[data-quote-link]") && (event.key === "Enter" || event.key === " ")) {
@@ -1158,8 +1159,6 @@ struct EditorPlace {
 enum QuoteMessage {
     /// Reply on a selection, or Ctrl+R.
     Reply { agent: AgentId, passage: Passage },
-    /// Enter in the comment field.
-    Commit { text: String },
 }
 
 /// The script, for the components that ask it to scroll.
@@ -1214,13 +1213,6 @@ fn receive(cockpit: Cockpit, message: QuoteMessage) {
                     quotes::start(drafts, agent, passage);
                 }
             });
-        }
-        QuoteMessage::Commit { text } => {
-            cockpit.with_drafts(|state, drafts| {
-                quotes::type_comment(drafts, text);
-                quotes::commit(drafts, state.prefs.chat.comments);
-            });
-            bridge::focus_field(COMPOSER_ID);
         }
     }
 }
@@ -1523,6 +1515,64 @@ fn RemoveButton(agent: AgentId, id: QuoteId) -> Element {
     }
 }
 
+/// The comment field's keys. While its "/" palette is open, the keys move in it, Enter and Tab
+/// insert its command, and Esc closes it alone. Otherwise, or with no command to pick, Enter saves
+/// the comment. During a dictation, the page's script takes Enter.
+fn comment_key(cockpit: Cockpit, event: &KeyboardEvent) {
+    let Some(key) = palette_key_of(event) else {
+        return;
+    };
+    if event.is_composing() {
+        return;
+    }
+    if key == PaletteKey::Enter {
+        event.prevent_default();
+        if event.is_auto_repeating() {
+            return;
+        }
+        // A "/" word typed just before Enter opens the palette now: the page script's message
+        // for it may come after the key.
+        let opened = cockpit.with_drafts(|state, drafts| {
+            if field_palette::open(drafts, Field::Comment).is_some() {
+                return None;
+            }
+            let text = drafts.quote_editor.as_ref()?.text.clone();
+            field_palette::typed(
+                state,
+                drafts,
+                Field::Comment,
+                &text,
+                Utf16Offset::end_of(&text),
+            )
+        });
+        if let Some(agent) = opened {
+            cockpit.change(|state| field_palette::ask_commands(state, agent));
+        }
+    }
+    if field_palette::open(&cockpit.drafts.peek(), Field::Comment).is_none() {
+        if key == PaletteKey::Enter {
+            save_comment(cockpit);
+        }
+        return;
+    }
+    event.prevent_default();
+    let result = cockpit
+        .with_drafts(|state, drafts| field_palette::press(state, drafts, Field::Comment, key));
+    match result {
+        KeyResult::Taken => {}
+        KeyResult::Written(Written { text, caret }) => {
+            bridge::set_field_text_at(COMMENT_FIELD_ID, text, Some(caret));
+        }
+        KeyResult::Submit => save_comment(cockpit),
+    }
+}
+
+/// Adds the quote, or saves the comment, and gives the focus back to the composer.
+fn save_comment(cockpit: Cockpit) {
+    cockpit.with_drafts(|state, drafts| quotes::commit(drafts, state.prefs.chat.comments));
+    bridge::focus_field(COMPOSER_ID);
+}
+
 /// The comment field: a note in the strip, or a card under the passage. Enter adds the quote or
 /// saves the comment, and Esc closes it. While a dictation runs into it, its words show under it
 /// in the place of the key hints, and Enter and Esc stop and cancel the dictation first.
@@ -1555,6 +1605,7 @@ fn CommentField(
         format!("popover {FIELD_CLASS}")
     };
     let form: &'static str = form.into();
+    let palette_open = editor.palette.is_some();
     rsx! {
         div {
             class,
@@ -1593,6 +1644,17 @@ fn CommentField(
                 initial_value: "{editor.text}",
                 "data-dictating": dictating.then_some(""),
                 oninput: move |event: FormEvent| cockpit.with_drafts(|_, drafts| quotes::type_comment(drafts, event.value())),
+                onkeydown: move |event: KeyboardEvent| comment_key(cockpit, &event),
+                onblur: move |_| cockpit.with_drafts(|_, drafts| field_palette::close(drafts, Field::Comment)),
+            }
+            // Always there, so that the card's height follows the palette as it opens and closes.
+            div {
+                id: (!leaving).then_some(PALETTE_SLOT_ID),
+                class: "quote-palette-slot",
+                onmounted: move |_| dialog_height::follow_content(PALETTE_SLOT_ID),
+                if palette_open && !leaving {
+                    FieldPalette { field: Field::Comment }
+                }
             }
             div {
                 id: (!leaving).then_some(FIELD_FOOT_ID),

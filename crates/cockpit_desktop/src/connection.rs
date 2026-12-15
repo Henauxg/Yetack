@@ -31,7 +31,7 @@ use cockpit_app::state::update_plan::{
 };
 use cockpit_app::state::{
     self, AgentEntry, AppState, ConnectionState, Dialog, Drafts, LastError, MachineState, Outgoing,
-    Purpose, TitlePlace, Utf16Offset, actions, file_reread, new_agent_palette, notification_levels,
+    Purpose, TitlePlace, Utf16Offset, actions, field_palette, file_reread, notification_levels,
     terminals,
 };
 use cockpit_app::{format, perf};
@@ -460,13 +460,13 @@ impl Cockpit {
         }
     }
 
-    /// Typing in the new agent dialog's first message changes the drafts, and the state only when
-    /// its palette opens on commands the app has not asked for.
-    pub fn type_in_new_agent_prompt(&self, text: &str, caret: Utf16Offset) {
-        let opened =
-            self.with_drafts(|state, drafts| new_agent_palette::typed(state, drafts, text, caret));
+    /// Typing in the new agent dialog's first message or a quote's comment changes the drafts,
+    /// and the state only when its palette opens on commands the app has not asked for.
+    pub fn type_in_field(&self, field: field_palette::Field, text: &str, caret: Utf16Offset) {
+        let opened = self
+            .with_drafts(|state, drafts| field_palette::typed(state, drafts, field, text, caret));
         if let Some(agent) = opened {
-            self.change(|state| new_agent_palette::ask_commands(state, agent));
+            self.change(|state| field_palette::ask_commands(state, agent));
         }
     }
 

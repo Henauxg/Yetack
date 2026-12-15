@@ -9458,6 +9458,29 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   max-height: max(96px, min(236px, calc(100vh - 330px)));
 }
 
+/* A comment's palette, in its card under the field: the layer over the chat would cut a palette
+   that floats. */
+.palette.in-comment {
+  --enter-y: -4px;
+  width: auto;
+  max-width: none;
+  border: 1px solid var(--line-control);
+  border-radius: 10px;
+  background: var(--panel);
+  transform-origin: top left;
+  animation: popover-in var(--motion-in) var(--ease-out) backwards;
+}
+
+/* A short chat view keeps room for the card's head and field above the list. */
+.palette.in-comment .palette-list {
+  max-height: max(72px, min(180px, calc(100vh - 480px)));
+}
+
+/* Its height follows the palette's, so the card grows and shrinks with it rather than jump. */
+.quote-palette-slot {
+  overflow: hidden;
+}
+
 /* Whose commands the dialog's palette lists, when that agent runs in another folder. */
 .palette-source {
   display: block;

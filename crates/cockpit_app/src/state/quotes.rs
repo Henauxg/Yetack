@@ -8,6 +8,7 @@ use cockpit_protocol::{AgentId, ItemId};
 use serde::{Deserialize, Serialize};
 
 use super::drafts::Drafts;
+use super::field_palette::OpenPalette;
 use super::utf16_offset::Utf16Offset;
 use crate::prefs::CommentPlacement;
 
@@ -82,6 +83,10 @@ pub struct QuoteEditor {
     /// What the field holds.
     pub text: String,
     pub opening: Opening,
+    /// The "/" palette under the field, while it is open.
+    pub palette: Option<OpenPalette>,
+    /// The start of the "/" word Esc closed the palette on: it stays closed for that word.
+    pub palette_dismissed: Option<usize>,
 }
 
 /// Opens the comment field on `passage`, in place of the one open.
@@ -92,6 +97,8 @@ pub fn start(drafts: &mut Drafts, agent: AgentId, passage: Passage) {
         target: EditorTarget::New(passage),
         text: String::new(),
         opening,
+        palette: None,
+        palette_dismissed: None,
     });
 }
 
@@ -107,6 +114,8 @@ pub fn edit(drafts: &mut Drafts, agent: AgentId, id: QuoteId) {
         target: EditorTarget::Existing(id),
         text,
         opening,
+        palette: None,
+        palette_dismissed: None,
     });
 }
 
