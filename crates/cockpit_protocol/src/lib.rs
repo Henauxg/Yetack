@@ -115,11 +115,11 @@ pub use task::{
     TaskSpec, check_task_images,
 };
 pub use terminal::{
-    DaemonId, MAX_TEXT_LINES, MachineTerminalInfo, MachineTerminalOpenParams, SHARE_LABEL,
-    ShellChoice, TERMINAL_WORD, TerminalChange, TerminalExit, TerminalId, TerminalInfo,
-    TerminalInputParams, TerminalOpenParams, TerminalOwner, TerminalParams, TerminalReadParams,
-    TerminalRenameParams, TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt,
-    TerminalUpdate,
+    DaemonId, MAX_TEXT_LINES, MAX_WAIT_MS, MachineTerminalInfo, MachineTerminalOpenParams,
+    SHARE_LABEL, ShellChoice, TERMINAL_WORD, TerminalChange, TerminalCursor, TerminalExit,
+    TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalOwner,
+    TerminalParams, TerminalReadParams, TerminalRenameParams, TerminalResizeParams,
+    TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate, TextRead,
 };
 pub use time::Timestamp;
 pub use transcript::{

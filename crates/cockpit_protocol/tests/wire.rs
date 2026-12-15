@@ -45,11 +45,11 @@ use cockpit_protocol::{
     SetModelParams, Settings, ShellChoice, SignIn, SignInWait, SlashCommand, Snapshot, StartParams,
     StopProcessParams, StopTaskParams, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
     Task, TaskDate, TaskId, TaskListItem, TaskParams, TaskPauseParams, TaskProgress, TaskRun,
-    TaskSaveParams, TaskSpec, TaskStatus, TaskTime, TaskZone, TerminalChange, TerminalExit,
-    TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalOwner,
+    TaskSaveParams, TaskSpec, TaskStatus, TaskTime, TaskZone, TerminalChange, TerminalCursor,
+    TerminalExit, TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalOwner,
     TerminalParams, TerminalReadParams, TerminalRenameParams, TerminalResizeParams,
-    TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate, Timestamp, TokenUsage,
-    ToolCall, ToolCallStatus, TranscriptItem, TransferAction, TransferFile, TransferId,
+    TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate, TextRead, Timestamp,
+    TokenUsage, ToolCall, ToolCallStatus, TranscriptItem, TransferAction, TransferFile, TransferId,
     TransferParams, TransferPart, TurnEnd, TurnOutcome, Upstream, UsageWindow, UserMessage,
     WaitingPrompt, WaitingState, Weekday, WindowUsage,
 };
@@ -902,6 +902,11 @@ fn requests() -> Vec<Request> {
             agent,
             terminal: TerminalId::new(2),
             lines: 200,
+            since: Some(TerminalCursor {
+                instance: 0x5eed,
+                offset: 4096,
+            }),
+            wait_ms: Some(30_000),
         }),
         Request::McpRemove(McpRemoveParams {
             agent,
@@ -1327,6 +1332,12 @@ fn response_bodies() -> Vec<ResponseBody> {
         ResponseBody::TerminalText {
             lines: vec!["$ cargo test".to_owned(), "test result: ok".to_owned()],
             total_lines: 120,
+            read: TextRead::SinceLost,
+            cursor: TerminalCursor {
+                instance: 0x5eed,
+                offset: 4200,
+            },
+            exited: None,
         },
         ResponseBody::File {
             path: Some(PathBuf::from("/srv/projects/shop/src/main.rs")),
@@ -2552,6 +2563,19 @@ fn an_agents_reads_of_its_terminals_on_the_wire() {
         agent: agent(),
         terminal: TerminalId::new(2),
         lines: 200,
+        since: None,
+        wait_ms: None,
+    });
+    let cursor = TerminalCursor {
+        instance: 0x5eed,
+        offset: 4096,
+    };
+    let wait = Request::TerminalReadText(TerminalReadParams {
+        agent: agent(),
+        terminal: TerminalId::new(2),
+        lines: 200,
+        since: Some(cursor),
+        wait_ms: Some(30_000),
     });
     let listed = ResponseBody::SharedTerminals {
         terminals: vec![TerminalInfo {
@@ -2565,6 +2589,22 @@ fn an_agents_reads_of_its_terminals_on_the_wire() {
     let text = ResponseBody::TerminalText {
         lines: vec!["$ cargo test".to_owned()],
         total_lines: 40,
+        read: TextRead::Last,
+        cursor,
+        exited: None,
+    };
+    let changes = ResponseBody::TerminalText {
+        lines: vec!["test result: ok".to_owned()],
+        total_lines: 1,
+        read: TextRead::Since {
+            since: cursor,
+            changed: true,
+        },
+        cursor: TerminalCursor {
+            instance: 0x5eed,
+            offset: 4200,
+        },
+        exited: Some(TerminalExit { code: Some(0) }),
     };
 
     assert_wire(
@@ -2576,6 +2616,30 @@ fn an_agents_reads_of_its_terminals_on_the_wire() {
         json!({
             "method": "terminal.read_text",
             "params": { "agent": agent().get(), "terminal": 2, "lines": 200 },
+        }),
+    );
+    assert_wire(
+        &wait,
+        json!({
+            "method": "terminal.read_text",
+            "params": {
+                "agent": agent().get(),
+                "terminal": 2,
+                "lines": 200,
+                "since": { "instance": 0x5eed, "offset": 4096 },
+                "wait_ms": 30_000,
+            },
+        }),
+    );
+    assert_wire(
+        &changes,
+        json!({
+            "type": "terminal_text",
+            "lines": ["test result: ok"],
+            "total_lines": 1,
+            "read": { "type": "since", "since": { "instance": 0x5eed, "offset": 4096 }, "changed": true },
+            "cursor": { "instance": 0x5eed, "offset": 4200 },
+            "exited": { "code": 0 },
         }),
     );
     assert_wire(
@@ -2593,7 +2657,14 @@ fn an_agents_reads_of_its_terminals_on_the_wire() {
     );
     assert_wire(
         &text,
-        json!({ "type": "terminal_text", "lines": ["$ cargo test"], "total_lines": 40 }),
+        json!({
+            "type": "terminal_text",
+            "lines": ["$ cargo test"],
+            "total_lines": 40,
+            "read": { "type": "last" },
+            "cursor": { "instance": 0x5eed, "offset": 4096 },
+            "exited": null,
+        }),
     );
 }
 

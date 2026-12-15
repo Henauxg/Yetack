@@ -21,6 +21,9 @@ use crate::ids::AgentId;
 /// The most lines `terminal.read_text` answers: about 200 KB of text at 100 columns.
 pub const MAX_TEXT_LINES: u32 = 2000;
 
+/// The longest `terminal.read_text` waits for a terminal's output: 10 minutes.
+pub const MAX_WAIT_MS: u32 = 600_000;
+
 /// The item of a terminal tab's menu that shares the terminal with its agent, which the refusals
 /// of an unshared terminal name.
 pub const SHARE_LABEL: &str = "Let the agent read it";
@@ -186,6 +189,43 @@ pub struct TerminalReadParams {
     pub terminal: TerminalId,
     /// How many of the last lines to answer. The daemon answers at most [`MAX_TEXT_LINES`].
     pub lines: u32,
+    /// Answers only the lines that changed after this cursor: from the first one that changed to
+    /// the last one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<TerminalCursor>,
+    /// Waits for the shell's output after `since`, or after the request without it, for at most
+    /// this many milliseconds, then answers the changes. Output that comes during the wait is
+    /// gathered for one more second. The daemon waits at most [`MAX_WAIT_MS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_ms: Option<u32>,
+}
+
+/// A place in a terminal's output, which `terminal.read_text` answers and takes back as `since`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalCursor {
+    /// Drawn at random when the terminal opens, so that a cursor of another terminal, or of a
+    /// terminal with the same id in the daemon's last run, is told apart.
+    pub instance: u32,
+    /// How many bytes the shell had written.
+    pub offset: u64,
+}
+
+/// Which lines a `terminal.read_text` answer holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TextRead {
+    /// The last lines, for a request without `since` or `wait_ms`.
+    Last,
+    /// The lines from the first one that changed after `since` to the last one. `changed` is
+    /// false when the text is the same, and true with no lines when the terminal shows no text
+    /// any more.
+    Since {
+        since: TerminalCursor,
+        changed: bool,
+    },
+    /// The request's `since` is no place in the terminal's kept output: it is another
+    /// terminal's, or older than the oldest byte kept. The lines are the last ones.
+    SinceLost,
 }
 
 /// A terminal as `agent.terminals` and `terminal.list_shared` list it.

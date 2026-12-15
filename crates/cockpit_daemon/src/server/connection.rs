@@ -785,6 +785,8 @@ mod tests {
                 agent,
                 terminal: TerminalId::new(2),
                 lines: 200,
+                since: None,
+                wait_ms: None,
             })
         };
 

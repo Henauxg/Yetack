@@ -1,19 +1,26 @@
 //! The JSON-RPC side: the methods, the two tools, and their words for the model.
 
+use std::collections::VecDeque;
 use std::io;
 
 use cockpit_client::Transport;
 use cockpit_daemon::{LIST_TERMINALS_TOOL, MCP_SERVER_NAME, READ_TERMINAL_TOOL};
 use cockpit_protocol::{
-    AgentId, MAX_TEXT_LINES, SHARE_LABEL, TERMINAL_WORD, TerminalId, TerminalInfo,
+    AgentId, MAX_TEXT_LINES, MAX_WAIT_MS, SHARE_LABEL, TERMINAL_WORD, TerminalCursor, TerminalExit,
+    TerminalId, TerminalInfo, TextRead,
 };
 use serde_json::{Value, json};
 use strum::{EnumString, IntoStaticStr, VariantArray};
+use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
 
-use crate::daemon::{Daemon, Terminals};
+use crate::daemon::{Daemon, TerminalText, Terminals, TextRequest};
 
 /// The lines `read_terminal` answers when the agent names no number.
 const DEFAULT_LINES: u32 = 200;
+/// The longest `read_terminal` waits, in seconds.
+const MAX_WAIT_SECONDS: u32 = MAX_WAIT_MS / 1000;
+/// The notification by which the client gives up a request it sent.
+const CANCELLED_METHOD: &str = "notifications/cancelled";
 /// The version answered to a client that names one the server does not speak.
 const LATEST_MCP_VERSION: &str = "2025-11-25";
 /// The MCP versions the server speaks. Its tools work the same in each.
@@ -22,6 +29,8 @@ const JSON_RPC: &str = "2.0";
 /// The keys of a JSON-RPC message, and of MCP's.
 const JSON_RPC_KEY: &str = "jsonrpc";
 const ID_KEY: &str = "id";
+const METHOD_KEY: &str = "method";
+const PARAMS_KEY: &str = "params";
 const RESULT_KEY: &str = "result";
 const ERROR_KEY: &str = "error";
 const NAME_KEY: &str = "name";
@@ -29,6 +38,10 @@ const PROTOCOL_VERSION_KEY: &str = "protocolVersion";
 /// The arguments of `read_terminal`.
 const TERMINAL_ARGUMENT: &str = "terminal";
 const LINES_ARGUMENT: &str = "lines";
+const SINCE_ARGUMENT: &str = "since";
+const WAIT_ARGUMENT: &str = "wait";
+/// What a cursor's text puts between the terminal's instance and the offset, as in "5eed-4096".
+const CURSOR_SEPARATOR: char = '-';
 
 /// The methods the server answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, IntoStaticStr, VariantArray)]
@@ -71,7 +84,11 @@ struct Failure {
 }
 
 /// What the server tells `claude` the tools are for.
-const INSTRUCTIONS: &str = "Reads the terminals the user opened beside you in Yetack, once the user shares them with you. Use it when the user mentions a terminal, a command they ran, or its output.";
+fn instructions() -> String {
+    format!(
+        "Reads the terminals the user opened beside you in Yetack, once the user shares them with you. Use it when the user mentions a terminal, a command they ran, or its output. To follow a command that runs, read with `{SINCE_ARGUMENT}` and `{WAIT_ARGUMENT}` rather than sleeping between reads."
+    )
+}
 
 /// The text a refusal of an unshared terminal adds, which says how the user shares one.
 fn how_to_share() -> String {
@@ -81,21 +98,72 @@ fn how_to_share() -> String {
 /// Serves `agent` on stdin and stdout, reading the terminals from the daemon behind `transport`,
 /// until stdin ends.
 pub async fn serve(transport: Transport, agent: AgentId) -> io::Result<()> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-
-    let mut server = Server {
+    let server = Server {
         terminals: Daemon::new(transport, agent),
     };
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut stdout = tokio::io::stdout();
-    while let Some(line) = lines.next_line().await? {
-        if let Some(answer) = server.handle(&line).await {
-            stdout.write_all(answer.as_bytes()).await?;
-            stdout.write_all(b"\n").await?;
-            stdout.flush().await?;
+    let stdin = BufReader::new(tokio::io::stdin());
+    serve_lines(server, stdin, tokio::io::stdout()).await
+}
+
+/// Answers the lines of `input` on `output`, one at a time, until `input` ends. A line that comes
+/// while a request runs, as a read that waits, waits for it, unless it cancels that request or
+/// one that waits: the request then ends, or never runs, without an answer, as MCP asks.
+async fn serve_lines<T: Terminals>(
+    mut server: Server<T>,
+    input: impl AsyncBufRead + Unpin,
+    mut output: impl AsyncWrite + Unpin,
+) -> io::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let mut lines = input.lines();
+    let mut waiting: VecDeque<String> = VecDeque::new();
+    loop {
+        let line = match waiting.pop_front() {
+            Some(line) => line,
+            None => match lines.next_line().await? {
+                Some(line) => line,
+                None => return Ok(()),
+            },
+        };
+        let id = request_id(&line);
+        let handling = server.handle(&line);
+        tokio::pin!(handling);
+        let answer = loop {
+            tokio::select! {
+                answer = &mut handling => break answer,
+                next = lines.next_line() => match next? {
+                    Some(next) => match cancelled(&next) {
+                        Some(cancelled) if id.as_ref() == Some(&cancelled) => break None,
+                        Some(cancelled) => waiting
+                            .retain(|queued| request_id(queued).as_ref() != Some(&cancelled)),
+                        None => waiting.push_back(next),
+                    },
+                    None => return Ok(()),
+                },
+            }
+        };
+        if let Some(answer) = answer {
+            output.write_all(answer.as_bytes()).await?;
+            output.write_all(b"\n").await?;
+            output.flush().await?;
         }
     }
-    Ok(())
+}
+
+/// The id of the request `line` holds, or `None` for a notification or another line.
+fn request_id(line: &str) -> Option<Value> {
+    let message: Value = serde_json::from_str(line).ok()?;
+    message.get(METHOD_KEY)?;
+    message.get(ID_KEY).cloned()
+}
+
+/// The id of the request that `line` says the client gave up, when it is that notification.
+fn cancelled(line: &str) -> Option<Value> {
+    let message: Value = serde_json::from_str(line).ok()?;
+    if message.get(METHOD_KEY).and_then(Value::as_str) != Some(CANCELLED_METHOD) {
+        return None;
+    }
+    message.get(PARAMS_KEY)?.get("requestId").cloned()
 }
 
 pub(crate) struct Server<T> {
@@ -118,7 +186,7 @@ impl<T: Terminals> Server<T> {
                 return Some(failure_answer(&Value::Null, failure));
             }
         };
-        let Some(method) = message.get("method").and_then(Value::as_str) else {
+        let Some(method) = message.get(METHOD_KEY).and_then(Value::as_str) else {
             // An answer to a request of ours has a result or an error, but the server sends none.
             if message.get(ID_KEY).is_some()
                 && message.get(RESULT_KEY).is_none()
@@ -135,7 +203,7 @@ impl<T: Terminals> Server<T> {
         };
         // A notification, which needs no answer.
         let id = message.get(ID_KEY)?.clone();
-        let params = message.get("params").cloned().unwrap_or_default();
+        let params = message.get(PARAMS_KEY).cloned().unwrap_or_default();
         let answer = match method.parse::<Method>() {
             Ok(Method::Initialize) => Ok(initialize(&params)),
             Ok(Method::Ping) => Ok(json!({})),
@@ -201,26 +269,119 @@ impl<T: Terminals> Server<T> {
                 .map(|lines| u32::try_from(lines).unwrap_or(u32::MAX).min(MAX_TEXT_LINES))
                 .ok_or_else(|| format!("`{LINES_ARGUMENT}` is a number of lines, at least 1."))?,
         };
+        let since = match arguments.get(SINCE_ARGUMENT) {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.as_str().and_then(parse_cursor).ok_or_else(|| {
+                format!(
+                    "`{SINCE_ARGUMENT}` is a cursor that {READ_TERMINAL_TOOL} answered, such as \"5eed-4096\"."
+                )
+            })?),
+        };
+        let wait = match arguments.get(WAIT_ARGUMENT) {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(
+                value
+                    .as_u64()
+                    .and_then(|seconds| u32::try_from(seconds).ok())
+                    .filter(|seconds| (1..=MAX_WAIT_SECONDS).contains(seconds))
+                    .ok_or_else(|| {
+                        format!(
+                            "`{WAIT_ARGUMENT}` is a number of seconds, from 1 to {MAX_WAIT_SECONDS}."
+                        )
+                    })?,
+            ),
+        };
         let shared = self.terminals.list().await?;
         let terminal = pick(&shared, arguments.get(TERMINAL_ARGUMENT))?;
         // The daemon refuses a terminal that is not shared, or another agent's, in words for the
         // model.
-        let text = self.terminals.read(terminal, lines).await?;
+        let request = TextRequest {
+            terminal,
+            lines,
+            since,
+            wait_ms: wait.map(|seconds| seconds * 1000),
+        };
+        let text = self.terminals.read(request).await?;
         let named = shared
             .iter()
             .find(|info| info.terminal == terminal)
             .map_or_else(|| format!("Terminal {}", terminal.get()), name);
-        let header = if text.lines.is_empty() {
-            format!("{named} shows no text yet.")
-        } else {
-            format!(
-                "{named}: the last {} of {} lines.",
-                text.lines.len(),
-                text.total_lines
-            )
-        };
+        let header = header(&named, &text, since, wait);
+        if text.lines.is_empty() {
+            return Ok(header);
+        }
         Ok(format!("{header}\n\n{}", text.lines.join("\n")))
     }
+}
+
+/// The line above a read's text: which lines follow, whether the shell ended, and the cursor for
+/// the next read. `since` and `wait` are what the agent asked.
+fn header(
+    named: &str,
+    text: &TerminalText,
+    since: Option<TerminalCursor>,
+    wait: Option<u32>,
+) -> String {
+    let count = text.lines.len();
+    let total = text.total_lines;
+    let lines = if u32::try_from(count) == Ok(total) {
+        if count == 1 {
+            "1 line".to_owned()
+        } else {
+            format!("{count} lines")
+        }
+    } else {
+        format!("the last {count} of {total} lines")
+    };
+    let what = match text.read {
+        TextRead::Last if count == 0 => "it shows no text yet.".to_owned(),
+        TextRead::Last => format!("the last {count} of {total} lines."),
+        TextRead::SinceLost => format!(
+            "the cursor is not one of this terminal's, or its output is no longer kept, so here are {lines}."
+        ),
+        TextRead::Since {
+            since: from,
+            changed,
+        } => {
+            let after = match since {
+                Some(_) => format!("since cursor {}", cursor_text(from)),
+                None => "since the call".to_owned(),
+            };
+            let waited = wait.map_or_else(String::new, |seconds| format!(" in {seconds} s"));
+            if !changed && from.offset == text.cursor.offset {
+                format!("no output{waited} {after}.")
+            } else if !changed {
+                format!("its text is the same {after}: the output changed nothing.")
+            } else if count == 0 {
+                format!("it shows no text any more {after}.")
+            } else {
+                format!("{lines} from the first that changed {after}.")
+            }
+        }
+    };
+    let ended = match text.exited {
+        None => String::new(),
+        Some(TerminalExit { code: Some(code) }) => format!(" Its shell ended with code {code}."),
+        Some(TerminalExit { code: None }) => " Its shell ended.".to_owned(),
+    };
+    format!(
+        "{named}: {what}{ended} Cursor: {}.",
+        cursor_text(text.cursor)
+    )
+}
+
+/// A cursor as the agent reads and gives it: the terminal's instance in hex, then the offset, as
+/// "5eed-4096".
+fn cursor_text(cursor: TerminalCursor) -> String {
+    format!("{:x}{CURSOR_SEPARATOR}{}", cursor.instance, cursor.offset)
+}
+
+fn parse_cursor(text: &str) -> Option<TerminalCursor> {
+    let (instance, offset) = text.trim().split_once(CURSOR_SEPARATOR)?;
+    Some(TerminalCursor {
+        instance: u32::from_str_radix(instance, 16).ok()?,
+        offset: offset.parse().ok()?,
+    })
 }
 
 /// The terminal that `read_terminal`'s `terminal` names: an id, as `3` or the menu's `terminal 3`,
@@ -312,7 +473,7 @@ fn initialize(params: &Value) -> Value {
         PROTOCOL_VERSION_KEY: version,
         "capabilities": { "tools": {} },
         "serverInfo": { NAME_KEY: MCP_SERVER_NAME, "version": cockpit_protocol::RELEASE_VERSION },
-        "instructions": INSTRUCTIONS,
+        "instructions": instructions(),
     })
 }
 
@@ -328,7 +489,9 @@ fn tools() -> Value {
         },
         {
             NAME_KEY: READ_TERMINAL_TOOL,
-            "description": "Reads a terminal the user shares with you: the last lines of its history and screen, as plain text. While a full-screen program such as less or vim runs, it reads that program's screen.",
+            "description": format!(
+                "Reads a terminal the user shares with you: the last lines of its history and screen, as plain text. While a full-screen program such as less or vim runs, it reads that program's screen. The first line of each answer ends with a cursor. To follow a command, pass the last cursor as `{SINCE_ARGUMENT}` with a `{WAIT_ARGUMENT}`: the call returns once the terminal prints, with only the lines from the first one that changed, so no sleep is needed between reads."
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -345,6 +508,20 @@ fn tools() -> Value {
                         ),
                         "minimum": 1,
                         "maximum": MAX_TEXT_LINES,
+                    },
+                    SINCE_ARGUMENT: {
+                        "type": "string",
+                        "description": format!(
+                            "A cursor an earlier read answered. Reads only the lines from the first one that changed after it to the last one, at most `{LINES_ARGUMENT}` of them."
+                        ),
+                    },
+                    WAIT_ARGUMENT: {
+                        "type": "integer",
+                        "description": format!(
+                            "Waits up to this many seconds for the terminal to print after `{SINCE_ARGUMENT}`, or after the call without it, then reads the changes. Once output comes, it gathers one more second of it. At most {MAX_WAIT_SECONDS}."
+                        ),
+                        "minimum": 1,
+                        "maximum": MAX_WAIT_SECONDS,
                     },
                 },
                 "required": [TERMINAL_ARGUMENT],
@@ -365,16 +542,76 @@ fn failure_answer(id: &Value, failure: Failure) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use cockpit_protocol::TerminalExit;
+    use tokio::io::{DuplexStream, Lines};
 
     use super::*;
     use crate::daemon::TerminalText;
 
     /// Agent 1's daemon: it lists `shared`, and reads terminals 2 and 3. It refuses terminal 4,
-    /// unshared or another agent's, and knows no terminal 9, in the daemon's words.
+    /// unshared or another agent's, and knows no terminal 9, in the daemon's words. A read of
+    /// terminal 5 never ends, as one that waits for output that does not come.
+    ///
+    /// Terminal 2 wrote 4,096 bytes, its last line among them, and 4,200 since: its cursors are
+    /// [`AT_TEST`] and [`AT_RESULT`].
     struct FakeDaemon {
         shared: Vec<TerminalInfo>,
-        reads: Vec<(TerminalId, u32)>,
+        reads: Vec<TextRequest>,
+    }
+
+    const AT_TEST: TerminalCursor = TerminalCursor {
+        instance: 0x5eed,
+        offset: 4096,
+    };
+    const AT_RESULT: TerminalCursor = TerminalCursor {
+        instance: 0x5eed,
+        offset: 4200,
+    };
+
+    fn lines(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    /// Terminal 2's text, read as the request asks.
+    fn terminal_2(request: TextRequest) -> TerminalText {
+        let text = |lines: Vec<String>, total_lines, read| TerminalText {
+            lines,
+            total_lines,
+            read,
+            cursor: AT_RESULT,
+            exited: None,
+        };
+        let last = lines(&["$ cargo test", "test result: ok"]);
+        match request.since {
+            None if request.wait_ms.is_some() => text(
+                Vec::new(),
+                0,
+                TextRead::Since {
+                    since: AT_RESULT,
+                    changed: false,
+                },
+            ),
+            None => text(last, 120, TextRead::Last),
+            Some(since) if since == AT_TEST => text(
+                lines(&["test result: ok"]),
+                1,
+                TextRead::Since {
+                    since,
+                    changed: true,
+                },
+            ),
+            Some(since) if since == AT_RESULT => text(
+                Vec::new(),
+                0,
+                TextRead::Since {
+                    since,
+                    changed: false,
+                },
+            ),
+            Some(_) => text(last, 120, TextRead::SinceLost),
+        }
     }
 
     fn info(terminal: u32, name: Option<&str>, exited: Option<TerminalExit>) -> TerminalInfo {
@@ -392,17 +629,21 @@ mod tests {
             Ok(self.shared.clone())
         }
 
-        async fn read(&mut self, terminal: TerminalId, lines: u32) -> Result<TerminalText, String> {
-            self.reads.push((terminal, lines));
-            match terminal.get() {
-                2 => Ok(TerminalText {
-                    lines: vec!["$ cargo test".to_owned(), "test result: ok".to_owned()],
-                    total_lines: 120,
-                }),
+        async fn read(&mut self, request: TextRequest) -> Result<TerminalText, String> {
+            self.reads.push(request);
+            match request.terminal.get() {
+                2 => Ok(terminal_2(request)),
                 3 => Ok(TerminalText {
                     lines: Vec::new(),
                     total_lines: 0,
+                    read: TextRead::Last,
+                    cursor: TerminalCursor {
+                        instance: 7,
+                        offset: 0,
+                    },
+                    exited: Some(TerminalExit { code: Some(1) }),
                 }),
+                5 => std::future::pending().await,
                 4 => Err(
                     "Terminal 4 is not shared with you: the user can share it from its tab's \
                      menu, with \"Let the agent read it\"."
@@ -599,7 +840,8 @@ mod tests {
         assert!(!by_id_error);
         assert_eq!(
             by_id,
-            "Terminal 2 \"tests\" (zsh): the last 2 of 120 lines.\n\n$ cargo test\ntest result: ok"
+            "Terminal 2 \"tests\" (zsh): the last 2 of 120 lines. Cursor: 5eed-4200.\n\n\
+             $ cargo test\ntest result: ok"
         );
         assert!(
             by_name.starts_with("Terminal 2 \"tests\" (zsh)"),
@@ -607,12 +849,18 @@ mod tests {
         );
         assert_eq!(by_text_id, by_id);
         assert_eq!(by_copied_id, by_id, "the text the tab's menu copies");
-        assert!(
-            empty.starts_with("Terminal 3 (zsh) shows no text yet."),
-            "{empty}"
-        );
         assert_eq!(
-            server.terminals.reads,
+            empty,
+            "Terminal 3 (zsh): it shows no text yet. Its shell ended with code 1. Cursor: 7-0."
+        );
+        let reads: Vec<(TerminalId, u32)> = server
+            .terminals
+            .reads
+            .iter()
+            .map(|read| (read.terminal, read.lines))
+            .collect();
+        assert_eq!(
+            reads,
             [
                 (TerminalId::new(2), DEFAULT_LINES),
                 (TerminalId::new(2), 1),
@@ -620,6 +868,262 @@ mod tests {
                 (TerminalId::new(2), DEFAULT_LINES),
                 (TerminalId::new(3), MAX_TEXT_LINES),
             ]
+        );
+        assert!(
+            server
+                .terminals
+                .reads
+                .iter()
+                .all(|read| read.since.is_none() && read.wait_ms.is_none())
+        );
+    }
+
+    #[tokio::test]
+    async fn read_terminal_since_a_cursor_names_the_lines_that_follow() {
+        let mut server = server();
+
+        let (changed, changed_error) = call(
+            &mut server,
+            "read_terminal",
+            json!({ "terminal": 2, "since": "5eed-4096", "wait": 30 }),
+        )
+        .await;
+        let (quiet, _) = call(
+            &mut server,
+            "read_terminal",
+            json!({ "terminal": 2, "since": "5eed-4200", "wait": 30 }),
+        )
+        .await;
+        let (from_the_call, _) = call(
+            &mut server,
+            "read_terminal",
+            json!({ "terminal": 2, "wait": 5 }),
+        )
+        .await;
+        let (lost, _) = call(
+            &mut server,
+            "read_terminal",
+            json!({ "terminal": 2, "since": "abc-1" }),
+        )
+        .await;
+
+        assert!(!changed_error);
+        assert_eq!(
+            changed,
+            "Terminal 2 \"tests\" (zsh): 1 line from the first that changed since cursor \
+             5eed-4096. Cursor: 5eed-4200.\n\ntest result: ok"
+        );
+        assert_eq!(
+            quiet,
+            "Terminal 2 \"tests\" (zsh): no output in 30 s since cursor 5eed-4200. Cursor: \
+             5eed-4200."
+        );
+        assert_eq!(
+            from_the_call,
+            "Terminal 2 \"tests\" (zsh): no output in 5 s since the call. Cursor: 5eed-4200."
+        );
+        assert!(
+            lost.starts_with(
+                "Terminal 2 \"tests\" (zsh): the cursor is not one of this terminal's"
+            ),
+            "{lost}"
+        );
+        let asked: Vec<(Option<TerminalCursor>, Option<u32>)> = server
+            .terminals
+            .reads
+            .iter()
+            .map(|read| (read.since, read.wait_ms))
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                (Some(AT_TEST), Some(30_000)),
+                (Some(AT_RESULT), Some(30_000)),
+                (None, Some(5000)),
+                (
+                    Some(TerminalCursor {
+                        instance: 0xabc,
+                        offset: 1
+                    }),
+                    None
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn read_terminal_refuses_a_cursor_or_a_wait_it_cannot_take() {
+        let mut server = server();
+
+        let mut refusals = Vec::new();
+        for arguments in [
+            json!({ "terminal": 2, "since": "4096" }),
+            json!({ "terminal": 2, "since": 4096 }),
+            json!({ "terminal": 2, "wait": 0 }),
+            json!({ "terminal": 2, "wait": MAX_WAIT_SECONDS + 1 }),
+            json!({ "terminal": 2, "wait": "10" }),
+        ] {
+            refusals.push(call(&mut server, "read_terminal", arguments).await);
+        }
+
+        assert!(
+            refusals.iter().all(|(_, is_error)| *is_error),
+            "{refusals:?}"
+        );
+        assert!(refusals[0].0.contains("is a cursor"), "{}", refusals[0].0);
+        assert!(refusals[2].0.contains("from 1 to 600"), "{}", refusals[2].0);
+        assert!(server.terminals.reads.is_empty());
+    }
+
+    #[test]
+    fn a_cursor_reads_back_as_it_was_written() {
+        let cursor = TerminalCursor {
+            instance: u32::MAX,
+            offset: u64::MAX,
+        };
+
+        assert_eq!(parse_cursor(&cursor_text(cursor)), Some(cursor));
+        assert_eq!(parse_cursor(" 5eed-4096 "), Some(AT_TEST));
+        assert_eq!(parse_cursor("5eed-"), None);
+        assert_eq!(parse_cursor("zz-1"), None);
+    }
+
+    /// The stdin and stdout of a server whose daemon is a [`FakeDaemon`] that shares terminal 2.
+    fn served() -> (DuplexStream, Lines<BufReader<DuplexStream>>) {
+        use tokio::io::AsyncBufReadExt;
+
+        let (stdin, input) = tokio::io::duplex(4096);
+        let (output, stdout) = tokio::io::duplex(4096);
+        let server = Server {
+            terminals: FakeDaemon {
+                shared: vec![info(2, Some("tests"), None)],
+                reads: Vec::new(),
+            },
+        };
+        tokio::spawn(serve_lines(server, BufReader::new(input), output));
+        (stdin, BufReader::new(stdout).lines())
+    }
+
+    async fn send(stdin: &mut DuplexStream, message: Value) {
+        use tokio::io::AsyncWriteExt;
+
+        stdin
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+
+    fn wait_on_5(id: u32) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": "read_terminal", "arguments": { "terminal": 5, "wait": 600 } },
+        })
+    }
+
+    async fn next_answer(stdout: &mut Lines<BufReader<DuplexStream>>) -> Value {
+        let line = tokio::time::timeout(Duration::from_secs(10), stdout.next_line())
+            .await
+            .expect("an answer in time")
+            .unwrap()
+            .expect("a line");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    /// The user stopped the turn while a read waited: the read ends without an answer, and the
+    /// next request is answered at once.
+    #[tokio::test]
+    async fn a_cancelled_read_ends_without_an_answer() {
+        let (mut stdin, mut stdout) = served();
+
+        send(&mut stdin, wait_on_5(1)).await;
+        send(
+            &mut stdin,
+            json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": { "requestId": 1, "reason": "The user stopped the turn" },
+            }),
+        )
+        .await;
+        send(
+            &mut stdin,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }),
+        )
+        .await;
+
+        assert_eq!(
+            next_answer(&mut stdout).await,
+            json!({ "jsonrpc": "2.0", "id": 2, "result": {} })
+        );
+    }
+
+    /// A request that comes while a read waits is answered after it, and a cancel of another
+    /// request leaves the read alone.
+    #[tokio::test]
+    async fn a_request_during_a_read_waits_for_it() {
+        let (mut stdin, mut stdout) = served();
+
+        send(&mut stdin, wait_on_5(1)).await;
+        send(
+            &mut stdin,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }),
+        )
+        .await;
+        send(
+            &mut stdin,
+            json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": { "requestId": 9 },
+            }),
+        )
+        .await;
+        let early = tokio::time::timeout(Duration::from_millis(200), stdout.next_line()).await;
+        send(
+            &mut stdin,
+            json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": { "requestId": 1 },
+            }),
+        )
+        .await;
+
+        assert!(early.is_err(), "the ping waits for the read: {early:?}");
+        assert_eq!(
+            next_answer(&mut stdout).await,
+            json!({ "jsonrpc": "2.0", "id": 2, "result": {} })
+        );
+    }
+
+    /// A request cancelled while it waits behind another one never runs, so it holds up no
+    /// request after it.
+    #[tokio::test]
+    async fn a_request_cancelled_while_it_waits_never_runs() {
+        let (mut stdin, mut stdout) = served();
+        let cancel = |id: u32| {
+            json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": { "requestId": id },
+            })
+        };
+
+        send(&mut stdin, wait_on_5(1)).await;
+        send(&mut stdin, wait_on_5(2)).await;
+        send(&mut stdin, cancel(2)).await;
+        send(&mut stdin, cancel(1)).await;
+        send(
+            &mut stdin,
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" }),
+        )
+        .await;
+
+        assert_eq!(
+            next_answer(&mut stdout).await,
+            json!({ "jsonrpc": "2.0", "id": 3, "result": {} })
         );
     }
 

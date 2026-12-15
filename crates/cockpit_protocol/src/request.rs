@@ -182,8 +182,9 @@ pub enum Request {
     TerminalRename(TerminalRenameParams),
     /// The agent's terminals that it may read. Answered by `SharedTerminals`.
     TerminalListShared(AgentParams),
-    /// The last lines of a terminal the agent may read, from its scrollback and its screen.
-    /// Answered by `TerminalText`.
+    /// The last lines of a terminal the agent may read, from its scrollback and its screen, or the
+    /// lines that changed after a cursor, at once or once the shell writes. Answered by
+    /// `TerminalText`.
     TerminalReadText(TerminalReadParams),
     /// Runs `claude mcp remove <server> -s <scope>` in the agent's folder. Answered by `Done`.
     McpRemove(McpRemoveParams),

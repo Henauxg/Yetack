@@ -6,7 +6,8 @@ use std::env::VarError;
 use cockpit_client::{Connection, RequestError, Transport};
 use cockpit_daemon::AGENT_ENV;
 use cockpit_protocol::{
-    AgentId, AgentParams, Request, ResponseBody, TerminalId, TerminalInfo, TerminalReadParams,
+    AgentId, AgentParams, Request, ResponseBody, TerminalCursor, TerminalExit, TerminalId,
+    TerminalInfo, TerminalReadParams, TextRead,
 };
 
 /// Why the server has no agent.
@@ -21,19 +22,31 @@ pub enum AgentEnvError {
     NotAnId { raw: String },
 }
 
+/// What a read of a terminal asks `terminal.read_text`, which says what each field does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TextRequest {
+    pub(crate) terminal: TerminalId,
+    pub(crate) lines: u32,
+    pub(crate) since: Option<TerminalCursor>,
+    pub(crate) wait_ms: Option<u32>,
+}
+
 /// A terminal's text, as `terminal.read_text` answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TerminalText {
     pub(crate) lines: Vec<String>,
     pub(crate) total_lines: u32,
+    pub(crate) read: TextRead,
+    pub(crate) cursor: TerminalCursor,
+    pub(crate) exited: Option<TerminalExit>,
 }
 
 /// Where the server reads the terminals: the daemon, or a fake one in tests.
 pub(crate) trait Terminals {
     /// The terminals the agent may read.
     async fn list(&mut self) -> Result<Vec<TerminalInfo>, String>;
-    /// The last `lines` lines of a terminal.
-    async fn read(&mut self, terminal: TerminalId, lines: u32) -> Result<TerminalText, String>;
+    /// A terminal's last lines, or those that changed after a cursor.
+    async fn read(&mut self, request: TextRequest) -> Result<TerminalText, String>;
 }
 
 /// The daemon, reached through its socket. The connection opens at the first call and opens again
@@ -78,16 +91,34 @@ impl Terminals for Daemon {
         }
     }
 
-    async fn read(&mut self, terminal: TerminalId, lines: u32) -> Result<TerminalText, String> {
+    async fn read(&mut self, request: TextRequest) -> Result<TerminalText, String> {
+        let TextRequest {
+            terminal,
+            lines,
+            since,
+            wait_ms,
+        } = request;
         let request = Request::TerminalReadText(TerminalReadParams {
             agent: self.agent,
             terminal,
             lines,
+            since,
+            wait_ms,
         });
         match self.request(request).await? {
-            ResponseBody::TerminalText { lines, total_lines } => {
-                Ok(TerminalText { lines, total_lines })
-            }
+            ResponseBody::TerminalText {
+                lines,
+                total_lines,
+                read,
+                cursor,
+                exited,
+            } => Ok(TerminalText {
+                lines,
+                total_lines,
+                read,
+                cursor,
+                exited,
+            }),
             other => Err(format!("unexpected answer from the daemon: {other:?}")),
         }
     }

@@ -14,7 +14,10 @@ use crate::ids::{AccountId, AgentId, ClaudeSessionId, Seq};
 use crate::machine_load::MachineLoad;
 use crate::request::Prompt;
 use crate::task::Task;
-use crate::terminal::{MachineTerminalInfo, ShellChoice, TerminalId, TerminalInfo, TerminalSizeAt};
+use crate::terminal::{
+    MachineTerminalInfo, ShellChoice, TerminalCursor, TerminalExit, TerminalId, TerminalInfo,
+    TerminalSizeAt, TextRead,
+};
 use crate::time::Timestamp;
 use crate::transcript::{FileEdit, Image, TranscriptItem};
 use crate::transfer::{Conversation, ConversationSize, TransferId};
@@ -134,13 +137,19 @@ pub enum ResponseBody {
     SharedTerminals {
         terminals: Vec<TerminalInfo>,
     },
-    /// For `terminal.read_text`: the last lines of the terminal's scrollback and screen, oldest
-    /// first, as plain text without trailing blanks. A line the terminal wrapped comes whole.
+    /// For `terminal.read_text`: the last of the lines `read` names, from the terminal's
+    /// scrollback and screen, oldest first, as plain text without trailing blanks. A line the
+    /// terminal wrapped comes whole.
     TerminalText {
         lines: Vec<String>,
-        /// How many lines the daemon could answer, the answered ones included: those of the screen
-        /// and of at most [`MAX_TEXT_LINES`](crate::MAX_TEXT_LINES) rows above it.
+        /// How many lines `read` names, the answered ones included. The text has the screen and at
+        /// most [`MAX_TEXT_LINES`](crate::MAX_TEXT_LINES) rows above it.
         total_lines: u32,
+        read: TextRead,
+        /// Where the text ends, for the next request's `since`.
+        cursor: TerminalCursor,
+        /// `Some` once the shell ended.
+        exited: Option<TerminalExit>,
     },
     /// `path` is where the file was read, absolute: the path asked for, or the file the daemon
     /// found for it. `None` from a daemon that predates it, which reads only the path asked for.

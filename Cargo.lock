@@ -754,6 +754,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "similar",
  "strum",
  "tempfile",
  "thiserror 2.0.21",

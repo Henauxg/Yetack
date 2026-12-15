@@ -17,23 +17,26 @@
 //! (`terminal.read_text`, module `terminal_text`), and may give its tab a name.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::hash::RandomState;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc as std_mpsc};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 #[cfg(unix)]
 use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
-    AgentId, ErrorBody, ErrorCode, MAX_TEXT_LINES, MachineTerminalInfo, MachineTerminalOpenParams,
-    ResponseBody, SHARE_LABEL, ServerMessage, ShellChoice, TerminalChange, TerminalExit,
-    TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalOwner,
-    TerminalParams, TerminalReadParams, TerminalRenameParams, TerminalResizeParams,
-    TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate,
+    AgentId, ErrorBody, ErrorCode, MAX_TEXT_LINES, MAX_WAIT_MS, MachineTerminalInfo,
+    MachineTerminalOpenParams, Request, ResponseBody, SHARE_LABEL, ServerMessage, ShellChoice,
+    TerminalChange, TerminalCursor, TerminalExit, TerminalId, TerminalInfo, TerminalInputParams,
+    TerminalOpenParams, TerminalOwner, TerminalParams, TerminalReadParams, TerminalRenameParams,
+    TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate,
+    TextRead,
 };
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::time;
 
 use crate::blocking::{self, Scope};
@@ -59,6 +62,10 @@ const READ_BYTES: usize = 64 * 1024;
 /// The most `terminal.read_text` renders at once, across the daemon. One takes 40 ms to 1.5 s of a
 /// core for 512 KB, so agents that read in a loop would otherwise take every core.
 const MAX_RENDERS: usize = 4;
+
+/// How long a read that waits gathers output once some comes, so that a busy shell answers with
+/// a second of lines rather than a few bytes.
+const GATHER: Duration = Duration::from_secs(1);
 
 /// The output a terminal keeps, as `terminal.attach` answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +137,18 @@ struct Terminal {
     shared: bool,
     /// The name the user gave its tab.
     name: Option<String>,
+    /// Drawn at random as it opens, for the cursors of `terminal.read_text`.
+    instance: u32,
+    /// What a read that waits for output watches.
+    progress: watch::Sender<Progress>,
+}
+
+/// How far a terminal's shell got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Progress {
+    /// How many bytes the shell wrote in all.
+    written: u64,
+    ended: bool,
 }
 
 /// The kept output of a terminal, with where it starts in all the shell wrote and the sizes the
@@ -277,6 +296,11 @@ impl Terminals {
                 exited: None,
                 shared: false,
                 name: None,
+                instance: random_instance(terminal),
+                progress: watch::Sender::new(Progress {
+                    written: 0,
+                    ended: false,
+                }),
             },
         );
         Ok(title)
@@ -334,10 +358,10 @@ impl Terminals {
         Ok(changed)
     }
 
-    /// The kept output of a terminal the agent may read.
+    /// A terminal the agent may read.
     /// The messages speak to the agent, which reads them as its tool's answer. Another agent's
     /// terminal, or one of the machine's, reads as one not shared.
-    fn shared_output(&self, agent: AgentId, terminal: TerminalId) -> Result<KeptOutput, ErrorBody> {
+    fn shared(&self, agent: AgentId, terminal: TerminalId) -> Result<&Terminal, ErrorBody> {
         let open = self
             .open
             .get(&terminal)
@@ -348,7 +372,7 @@ impl Terminals {
                 terminal.get()
             )));
         }
-        Ok(open.kept())
+        Ok(open)
     }
 
     /// The terminal, when `agent` names it: one of that agent's, or one of the machine's for
@@ -447,6 +471,9 @@ impl Terminals {
         let excess = open.recent.len().saturating_sub(RECENT_BYTES);
         open.recent.drain(..excess);
         open.trim_sizes();
+        let written = open.written;
+        open.progress
+            .send_modify(|progress| progress.written = written);
         Some(TerminalUpdate {
             agent: open.kind.agent(),
             terminal,
@@ -465,6 +492,7 @@ impl Terminals {
     ) -> Option<TerminalUpdate> {
         let open = self.open.get_mut(&terminal)?;
         open.exited = Some(TerminalExit { code });
+        open.progress.send_modify(|progress| progress.ended = true);
         Some(TerminalUpdate {
             agent: open.kind.agent(),
             terminal,
@@ -991,20 +1019,51 @@ impl Hub {
         })
     }
 
-    /// Answers the last lines of a shared terminal. Parsing 512 KB of output takes up to seconds,
-    /// so it runs on a blocking thread and answers from there. At most [`MAX_RENDERS`] run at
-    /// once, and the others wait for one to end.
-    pub(super) fn read_terminal_text(&self, params: TerminalReadParams, reply: Reply) {
-        let TerminalReadParams {
-            agent,
-            terminal,
-            lines: wanted,
-        } = params;
-        let kept = match self.terminals.shared_output(agent, terminal) {
-            Ok(kept) => kept,
+    /// Answers the last lines of a shared terminal, or those that changed after a cursor. Parsing
+    /// 512 KB of output takes up to seconds, so it runs on a blocking thread and answers from
+    /// there. At most [`MAX_RENDERS`] run at once, and the others wait for one to end.
+    ///
+    /// A read that waits for output does so in a task, then comes back to the hub without the
+    /// wait, so that it reads the output, and checks the share, as they are by then.
+    pub(super) fn read_terminal_text(&self, params: TerminalReadParams, mut reply: Reply) {
+        let open = match self.terminals.shared(params.agent, params.terminal) {
+            Ok(open) => open,
             Err(error) => return respond(reply, Err(error)),
         };
-        let wanted = usize::try_from(wanted.min(MAX_TEXT_LINES)).unwrap_or(usize::MAX);
+        let cursor = TerminalCursor {
+            instance: open.instance,
+            offset: open.written,
+        };
+        if let Some(wait_ms) = params.wait_ms.filter(|&wait_ms| wait_ms > 0) {
+            let since = params.since.unwrap_or(cursor);
+            let read = TerminalReadParams {
+                since: Some(since),
+                wait_ms: None,
+                ..params
+            };
+            // Any other cursor is lost, and the read says so at once.
+            let waits = since.instance == cursor.instance && since.offset <= cursor.offset;
+            let limit = Duration::from_millis(u64::from(wait_ms.min(MAX_WAIT_MS)));
+            let progress = open.progress.subscribe();
+            let inputs = self.inputs.clone();
+            tokio::spawn(async move {
+                if waits && !wait_for_output(progress, since.offset, limit, &mut reply).await {
+                    return;
+                }
+                let request = Request::TerminalReadText(read);
+                // The hub is gone only when the daemon stops.
+                let _ = inputs.send(HubInput::Request { request, reply }).await;
+            });
+            return;
+        }
+        let kept = open.kept();
+        let exited = open.exited;
+        let since = params.since.filter(|since| {
+            since.instance == cursor.instance
+                && (kept.start..=cursor.offset).contains(&since.offset)
+        });
+        let lost = params.since.is_some() && since.is_none();
+        let wanted = usize::try_from(params.lines.min(MAX_TEXT_LINES)).unwrap_or(usize::MAX);
         let renders = Arc::clone(&self.terminals.renders);
         tokio::spawn(async move {
             let Ok(permit) = renders.acquire_owned().await else {
@@ -1017,11 +1076,49 @@ impl Hub {
                 return;
             }
             tokio::task::spawn_blocking(move || {
-                let mut lines = terminal_text::lines(&kept.bytes, kept.start, &kept.sizes);
+                let (read, mut lines) = match since {
+                    Some(since) => {
+                        let changed = if since.offset < cursor.offset {
+                            terminal_text::changed_lines(
+                                &kept.bytes,
+                                kept.start,
+                                &kept.sizes,
+                                since.offset,
+                            )
+                        } else {
+                            None
+                        };
+                        let read = TextRead::Since {
+                            since,
+                            changed: changed.is_some(),
+                        };
+                        (read, changed.unwrap_or_default())
+                    }
+                    None => {
+                        let read = if lost {
+                            TextRead::SinceLost
+                        } else {
+                            TextRead::Last
+                        };
+                        (
+                            read,
+                            terminal_text::lines(&kept.bytes, kept.start, &kept.sizes),
+                        )
+                    }
+                };
                 drop(permit);
                 let total_lines = u32::try_from(lines.len()).unwrap_or(u32::MAX);
                 lines.drain(..lines.len().saturating_sub(wanted));
-                respond(reply, Ok(ResponseBody::TerminalText { lines, total_lines }));
+                respond(
+                    reply,
+                    Ok(ResponseBody::TerminalText {
+                        lines,
+                        total_lines,
+                        read,
+                        cursor,
+                        exited,
+                    }),
+                );
             });
         });
     }
@@ -1064,6 +1161,44 @@ impl Hub {
         };
         self.send_unnumbered(&ServerMessage::Terminal(update), spare);
     }
+}
+
+/// Waits until the shell writes past byte `since` or ends, for at most `limit`, then for
+/// [`GATHER`] more when that came during the wait. Returns false when the client left.
+async fn wait_for_output(
+    mut progress: watch::Receiver<Progress>,
+    since: u64,
+    limit: Duration,
+    reply: &mut Reply,
+) -> bool {
+    let moved = move |progress: &Progress| progress.written > since || progress.ended;
+    let wait = async {
+        if moved(&progress.borrow()) {
+            return;
+        }
+        // An error is a closed terminal, which the read then reports. `wait_for` returns a guard
+        // that blocks the hub's writes, so the guard is dropped before the sleep.
+        let came = matches!(
+            time::timeout(limit, progress.wait_for(moved)).await,
+            Ok(Ok(_))
+        );
+        if came {
+            // The shell's last output can reach the hub after its exit.
+            time::sleep(GATHER).await;
+        }
+    };
+    tokio::select! {
+        () = wait => true,
+        () = reply.closed() => false,
+    }
+}
+
+/// A random number for a terminal's cursors. Each `RandomState` has keys of its own, which the
+/// standard library seeds from the system's randomness.
+fn random_instance(terminal: TerminalId) -> u32 {
+    use std::hash::BuildHasher;
+
+    u32::try_from(RandomState::new().hash_one(terminal.get()) >> 32).unwrap_or_default()
 }
 
 fn not_found(message: String) -> ErrorBody {
@@ -1385,8 +1520,16 @@ mod tests {
             exited: Some(TerminalExit { code: Some(0) }),
             shared: false,
             name: None,
+            instance: INSTANCE,
+            progress: watch::Sender::new(Progress {
+                written: 0,
+                ended: true,
+            }),
         }
     }
+
+    /// The instance of the tests' terminals.
+    const INSTANCE: u32 = 0x5eed;
 
     const SMALL: TerminalSize = TerminalSize { cols: 80, rows: 24 };
     const WIDE: TerminalSize = TerminalSize {
@@ -1613,7 +1756,295 @@ mod tests {
             agent,
             terminal: TerminalId::new(terminal),
             lines,
+            since: None,
+            wait_ms: None,
         })
+    }
+
+    /// The bytes terminal 1 of [`hub_with_terminals`] wrote.
+    const TWO_LINES: u64 = 40;
+
+    fn cursor(offset: u64) -> TerminalCursor {
+        TerminalCursor {
+            instance: INSTANCE,
+            offset,
+        }
+    }
+
+    fn read_since(agent: AgentId, since: TerminalCursor, wait_ms: Option<u32>) -> Request {
+        Request::TerminalReadText(TerminalReadParams {
+            agent,
+            terminal: TerminalId::new(1),
+            lines: 200,
+            since: Some(since),
+            wait_ms,
+        })
+    }
+
+    /// [`hub_with_terminals`] with terminal 1 shared and its shell still running, and the inputs
+    /// the hub's tasks send it.
+    async fn hub_with_running_terminal(temp: &Path) -> (Hub, AgentId, mpsc::Receiver<HubInput>) {
+        let (mut hub, inputs, agent) = hub_with_agent(temp);
+        let mut running = ended_terminal_of(TerminalKind::Agent(agent));
+        running.exited = None;
+        running
+            .progress
+            .send_modify(|progress| progress.ended = false);
+        hub.terminals.open.insert(TerminalId::new(1), running);
+        hub.terminals.output(
+            TerminalId::new(1),
+            b"\x1b[32m$ cargo test\x1b[0m\r\ntest result: ok\r\n",
+        );
+        answer(&mut hub, share(agent, 1, true)).await.unwrap();
+        (hub, agent, inputs)
+    }
+
+    /// The read a waiting read sent back to the hub, within `limit`.
+    async fn sent_back(
+        inputs: &mut mpsc::Receiver<HubInput>,
+        limit: Duration,
+    ) -> Option<(Request, Reply)> {
+        match time::timeout(limit, inputs.recv()).await {
+            Ok(Some(HubInput::Request { request, reply })) => Some((request, reply)),
+            Ok(_) => panic!("expected a request"),
+            Err(_) => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_since_a_cursor_answers_the_lines_from_the_first_that_changed() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, agent, _inputs) = hub_with_running_terminal(temp.path()).await;
+        let terminal = TerminalId::new(1);
+
+        hub.terminals.output(terminal, b"Building 10%");
+        let progress_at = TWO_LINES + 12;
+        hub.terminals
+            .output(terminal, b"\rBuilding 99%\r\nrunning 3 tests\r\n");
+        let after = answer(&mut hub, read_since(agent, cursor(TWO_LINES), None)).await;
+        let rewritten = answer(&mut hub, read_since(agent, cursor(progress_at), None)).await;
+        let end = progress_at + 32;
+        let unchanged = answer(&mut hub, read_since(agent, cursor(end), None)).await;
+        hub.terminals.output(terminal, b"\x1b[?25h");
+        let invisible = answer(&mut hub, read_since(agent, cursor(end), None)).await;
+
+        let since = |offset, changed| TextRead::Since {
+            since: cursor(offset),
+            changed,
+        };
+        let text = |lines: &[&str], read, offset| {
+            Ok(ResponseBody::TerminalText {
+                lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+                total_lines: u32::try_from(lines.len()).unwrap(),
+                read,
+                cursor: cursor(offset),
+                exited: None,
+            })
+        };
+        assert_eq!(
+            after,
+            text(
+                &["Building 99%", "running 3 tests"],
+                since(TWO_LINES, true),
+                end
+            )
+        );
+        assert_eq!(
+            rewritten,
+            text(
+                &["Building 99%", "running 3 tests"],
+                since(progress_at, true),
+                end
+            ),
+            "the line the shell rewrote counts as changed"
+        );
+        assert_eq!(unchanged, text(&[], since(end, false), end));
+        assert_eq!(
+            invisible,
+            text(&[], since(end, false), end + 6),
+            "output that leaves the text as it was changes no line"
+        );
+    }
+
+    /// A cursor of another terminal, of a terminal of the daemon's last run, or past the output,
+    /// reads the last lines and says the cursor is lost.
+    #[tokio::test]
+    async fn a_cursor_that_is_no_place_in_the_kept_output_is_lost() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, agent, _inputs) = hub_with_running_terminal(temp.path()).await;
+        let elsewhere = TerminalCursor {
+            instance: INSTANCE + 1,
+            offset: 10,
+        };
+
+        let other = answer(&mut hub, read_since(agent, elsewhere, None)).await;
+        let ahead = answer(&mut hub, read_since(agent, cursor(TWO_LINES + 1), None)).await;
+
+        for lost in [other, ahead] {
+            let Ok(ResponseBody::TerminalText { lines, read, .. }) = lost else {
+                panic!("expected the text, got {lost:?}");
+            };
+            assert_eq!(read, TextRead::SinceLost);
+            assert_eq!(lines, ["$ cargo test", "test result: ok"]);
+        }
+    }
+
+    /// The read waits off the hub, then comes back to it without the wait, once the shell wrote
+    /// and a second more passed.
+    #[tokio::test]
+    async fn a_read_that_waits_comes_back_once_the_shell_writes() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, agent, mut inputs) = hub_with_running_terminal(temp.path()).await;
+        let (reply, answered) = tokio::sync::oneshot::channel();
+
+        hub.request(
+            read_since(agent, cursor(TWO_LINES), Some(MAX_WAIT_MS)),
+            reply,
+        );
+        let early = sent_back(&mut inputs, Duration::from_millis(200)).await;
+        hub.terminals.output(TerminalId::new(1), b"done\r\n");
+        let (request, reply) = sent_back(&mut inputs, Duration::from_secs(10))
+            .await
+            .expect("the read comes back");
+        hub.request(request.clone(), reply);
+        let answer = time::timeout(Duration::from_secs(10), answered)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_result();
+
+        assert!(early.is_none(), "no output yet");
+        assert_eq!(request, read_since(agent, cursor(TWO_LINES), None));
+        let Ok(ResponseBody::TerminalText { lines, read, .. }) = answer else {
+            panic!("expected the text, got {answer:?}");
+        };
+        assert_eq!(lines, ["done"]);
+        assert_eq!(
+            read,
+            TextRead::Since {
+                since: cursor(TWO_LINES),
+                changed: true
+            }
+        );
+    }
+
+    /// Without a cursor, the read waits for output after the request. It comes back when its time
+    /// is up, and at once when the shell ended or the cursor is another terminal's.
+    #[tokio::test]
+    async fn a_read_that_waits_comes_back_when_its_time_is_up_or_nothing_can_come() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, agent, mut inputs) = hub_with_running_terminal(temp.path()).await;
+        let wait = |since| {
+            Request::TerminalReadText(TerminalReadParams {
+                agent,
+                terminal: TerminalId::new(1),
+                lines: 200,
+                since,
+                wait_ms: Some(50),
+            })
+        };
+        let elsewhere = TerminalCursor {
+            instance: INSTANCE + 1,
+            offset: 0,
+        };
+        let mut sent = Vec::new();
+
+        for since in [None, Some(elsewhere)] {
+            let (reply, _answered) = tokio::sync::oneshot::channel();
+            hub.request(wait(since), reply);
+            sent.push(sent_back(&mut inputs, Duration::from_secs(10)).await);
+        }
+        hub.terminal_exited(TerminalId::new(1), Some(0));
+        let (reply, _answered) = tokio::sync::oneshot::channel();
+        hub.request(
+            read_since(agent, cursor(TWO_LINES), Some(MAX_WAIT_MS)),
+            reply,
+        );
+        sent.push(sent_back(&mut inputs, Duration::from_secs(10)).await);
+
+        let sent: Vec<Request> = sent
+            .into_iter()
+            .map(|back| back.expect("the read comes back").0)
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                read_since(agent, cursor(TWO_LINES), None),
+                read_since(agent, elsewhere, None),
+                read_since(agent, cursor(TWO_LINES), None),
+            ]
+        );
+    }
+
+    /// A cursor past what the shell wrote, as one the agent mistyped, is lost: the read answers
+    /// at once rather than wait for the shell to reach it.
+    #[tokio::test]
+    async fn a_read_that_waits_on_a_cursor_past_the_output_comes_back_at_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, agent, mut inputs) = hub_with_running_terminal(temp.path()).await;
+        let (reply, _answered) = tokio::sync::oneshot::channel();
+        let ahead = cursor(TWO_LINES * 10);
+
+        hub.request(read_since(agent, ahead, Some(MAX_WAIT_MS)), reply);
+        let back = sent_back(&mut inputs, Duration::from_secs(10)).await;
+
+        assert_eq!(
+            back.map(|(request, _)| request),
+            Some(read_since(agent, ahead, None))
+        );
+    }
+
+    /// The shell's exit reaches the hub before its last output: the read gathers after the exit
+    /// too, and answers that output.
+    #[tokio::test]
+    async fn a_read_that_waits_gathers_the_output_that_comes_after_the_exit() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, agent, mut inputs) = hub_with_running_terminal(temp.path()).await;
+        let (reply, answered) = tokio::sync::oneshot::channel();
+
+        hub.request(
+            read_since(agent, cursor(TWO_LINES), Some(MAX_WAIT_MS)),
+            reply,
+        );
+        time::sleep(Duration::from_millis(50)).await;
+        hub.terminal_exited(TerminalId::new(1), Some(0));
+        let early = sent_back(&mut inputs, Duration::from_millis(200)).await;
+        hub.terminal_output(TerminalId::new(1), b"bye\r\n");
+        let (request, reply) = sent_back(&mut inputs, Duration::from_secs(10))
+            .await
+            .expect("the read comes back");
+        hub.request(request, reply);
+        let answer = time::timeout(Duration::from_secs(10), answered)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_result();
+
+        assert!(early.is_none(), "the read gathers after the exit");
+        let Ok(ResponseBody::TerminalText { lines, exited, .. }) = answer else {
+            panic!("expected the text, got {answer:?}");
+        };
+        assert_eq!(lines, ["bye"]);
+        assert_eq!(exited, Some(TerminalExit { code: Some(0) }));
+    }
+
+    /// A client that leaves while its read waits, as a cancelled tool call, ends the wait.
+    #[tokio::test]
+    async fn a_read_whose_client_left_stops_waiting() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, agent, mut inputs) = hub_with_running_terminal(temp.path()).await;
+        let (reply, answered) = tokio::sync::oneshot::channel();
+
+        hub.request(
+            read_since(agent, cursor(TWO_LINES), Some(MAX_WAIT_MS)),
+            reply,
+        );
+        drop(answered);
+        time::sleep(Duration::from_millis(50)).await;
+        hub.terminals.output(TerminalId::new(1), b"done\r\n");
+        let back = sent_back(&mut inputs, Duration::from_millis(1500)).await;
+
+        assert!(back.is_none(), "the wait ended without coming back");
     }
 
     #[tokio::test]
@@ -1675,6 +2106,9 @@ mod tests {
             Ok(ResponseBody::TerminalText {
                 lines: vec!["$ cargo test".to_owned(), "test result: ok".to_owned()],
                 total_lines: 2,
+                read: TextRead::Last,
+                cursor: cursor(TWO_LINES),
+                exited: Some(TerminalExit { code: Some(0) }),
             })
         );
         assert_eq!(
@@ -1682,6 +2116,9 @@ mod tests {
             Ok(ResponseBody::TerminalText {
                 lines: vec!["test result: ok".to_owned()],
                 total_lines: 2,
+                read: TextRead::Last,
+                cursor: cursor(TWO_LINES),
+                exited: Some(TerminalExit { code: Some(0) }),
             })
         );
         let others = others.unwrap_err();
