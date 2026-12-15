@@ -82,7 +82,8 @@ mod utf16_offset;
 
 pub use app_state::{
     AgentEntry, AppState, CARD_EXIT, ConnectionState, FileFreshness, FileRead, FileUpdate,
-    IgnoredSearchRun, LastError, Loadable, MachineState, MessageHold, NotFound, Reread, TurnStart,
+    IgnoredSearchRun, LastError, Loadable, MachineState, MessageHold, NotFound, Reread, StatusChip,
+    StatusChips, TurnStart,
 };
 pub use apply::{Alert, AlertKind, apply_update, error_chain, next_finish_due, release_finishes};
 pub use drafts::{Draft, Drafts, QuestionDraft};

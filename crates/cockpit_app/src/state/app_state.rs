@@ -12,7 +12,6 @@ use cockpit_protocol::{
     PlanUsage, ReleaseVersion, ScheduledPrompt, Seq, SessionUse, Settings, SlashCommand, Timestamp,
     ToolCallStatus, TranscriptItem, WaitingPrompt, list_order,
 };
-use strum::VariantArray;
 
 use super::accounts::SignIns;
 use super::chat_images::KeptImage;
@@ -38,7 +37,7 @@ use super::tasks::TaskListing;
 use super::terminals::AgentTerminals;
 use super::transcript::Transcript;
 use super::transfer::{RunId, TransferRun};
-use super::ui_state::UiState;
+use super::ui_state::{Popover, UiState};
 use super::update_offer::{ProgramBuild, VersionGap};
 use super::update_plan::UpdatePlan;
 use super::{file_edits, grouping, machine_status, projects};
@@ -47,7 +46,7 @@ use crate::daemon_label::DaemonLabel;
 use crate::format;
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
-use crate::prefs::{GroupBy, NotificationLevel, Prefs, StatusFilter};
+use crate::prefs::{GroupBy, NotificationLevel, Prefs};
 
 /// Data the app asks the daemon for when it needs it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -73,6 +72,32 @@ impl<T> Loadable<T> {
             Self::NotRequested | Self::Loading | Self::Failed(_) => None,
         }
     }
+}
+
+/// The statuses in the order of the sidebar's chips, the most urgent first.
+const CHIP_ORDER: [AgentStatus; 4] = [
+    AgentStatus::NeedsYou,
+    AgentStatus::Working,
+    AgentStatus::Idle,
+    AgentStatus::Exited,
+];
+
+/// The sidebar's filter, as its chips show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusChips {
+    pub statuses: Vec<StatusChip>,
+    /// How many agents are marked to handle, while some are or the filter keeps only them.
+    pub to_handle: Option<usize>,
+    /// The agents the filter hides.
+    pub hidden_agents: usize,
+}
+
+/// A status's chip: its agents, and whether the filter hides them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusChip {
+    pub status: AgentStatus,
+    pub count: usize,
+    pub hidden: bool,
 }
 
 /// What the daemon answered for the file view's path.
@@ -913,13 +938,13 @@ impl AppState {
             .is_some_and(MachineState::is_connected)
     }
 
-    /// The agents the sidebar shows, from top to bottom: those its status filter keeps. Grouped
+    /// The agents the sidebar shows, from top to bottom: those its filter keeps. Grouped
     /// by project, the rows follow their groups, whatever the app's order puts between them.
     /// Split by machine, they follow their machines inside each group: this computer first.
     pub fn sidebar_agents(&self) -> Vec<&AgentEntry> {
-        let filter = self.prefs.sidebar.filter;
+        let sidebar = self.prefs.sidebar;
         let mut agents = self.sidebar_order();
-        agents.retain(|entry| filter.admits(&entry.summary));
+        agents.retain(|entry| sidebar.admits(&entry.summary));
         if self.prefs.sidebar.group_by == GroupBy::Project {
             let groups = projects::shown_projects(self);
             let split = grouping::splits_by_machine(self);
@@ -932,32 +957,55 @@ impl AppState {
         agents
     }
 
-    /// How many agents `filter` keeps, for its chip.
-    pub fn filter_count(&self, filter: StatusFilter) -> usize {
-        self.agents
-            .values()
-            .filter(|entry| filter.admits(&entry.summary))
-            .count()
-    }
-
-    /// The status filter's chips, with their counts. A status's chip shows while an agent has
-    /// that status or the filter keeps it, and "All" shows beside them. When "All" would show
-    /// alone, no chip shows.
-    pub fn filter_chips(&self) -> Vec<(StatusFilter, usize)> {
-        let chosen = self.prefs.sidebar.filter;
-        let chips: Vec<(StatusFilter, usize)> = StatusFilter::VARIANTS
+    /// The sidebar's filter: a chip per status, the agents to handle, and how many agents it
+    /// hides. Every status keeps its chip, so that the bar does not move as agents change status.
+    /// `None` while there is nothing to filter: agents of one status at most, none to handle, and
+    /// nothing hidden.
+    pub fn status_chips(&self) -> Option<StatusChips> {
+        let sidebar = self.prefs.sidebar;
+        let count = |status: AgentStatus| {
+            self.agents
+                .values()
+                .filter(|entry| entry.summary.status == status)
+                .count()
+        };
+        let statuses: Vec<StatusChip> = CHIP_ORDER
             .iter()
-            .map(|&filter| (filter, self.filter_count(filter)))
-            .filter(|&(filter, count)| filter == StatusFilter::All || filter == chosen || count > 0)
+            .map(|&status| StatusChip {
+                status,
+                count: count(status),
+                hidden: sidebar.hidden.contains(status),
+            })
             .collect();
-        if chips.len() > 1 { chips } else { Vec::new() }
+        let with_agents = statuses.iter().filter(|chip| chip.count > 0).count();
+        let marked = self
+            .agents
+            .values()
+            .filter(|entry| entry.summary.mark.is_to_handle())
+            .count();
+        let to_handle = (marked > 0 || sidebar.to_handle_only).then_some(marked);
+        // While its menu is open, the bar stays: the menu hangs from it.
+        let listing = self.ui.popover == Some(Popover::ShownStatuses);
+        if with_agents < 2 && to_handle.is_none() && !sidebar.hides_any() && !listing {
+            return None;
+        }
+        let shown = self
+            .agents
+            .values()
+            .filter(|entry| sidebar.admits(&entry.summary))
+            .count();
+        Some(StatusChips {
+            statuses,
+            to_handle,
+            hidden_agents: self.agents.len() - shown,
+        })
     }
 
-    /// Whether the status filter hides the selected agent, which the center still shows.
+    /// Whether the sidebar's filter hides the selected agent, which the center still shows.
     pub fn selected_is_hidden(&self) -> bool {
-        let filter = self.prefs.sidebar.filter;
+        let sidebar = self.prefs.sidebar;
         self.selected()
-            .is_some_and(|entry| !filter.admits(&entry.summary))
+            .is_some_and(|entry| !sidebar.admits(&entry.summary))
     }
 
     /// The agent switcher's order: by attention, unread first within a status, then by id.
@@ -1068,7 +1116,7 @@ impl AppState {
 mod tests {
     use cockpit_protocol::{
         AnswerState, Approval, ApprovalAnswer, ApprovalDecision, BackgroundTaskId,
-        BackgroundTaskKind, PendingId,
+        BackgroundTaskKind, Mark, PendingId,
     };
 
     use super::*;
@@ -1266,56 +1314,101 @@ mod tests {
         ]);
         state.ui.selected = Some(AgentId::new(2));
 
-        state.prefs.sidebar.filter = StatusFilter::Idle;
+        state.prefs.sidebar.hidden = [AgentStatus::Working, AgentStatus::NeedsYou]
+            .into_iter()
+            .collect();
 
         assert_eq!(ids(&state.sidebar_agents()), [3, 1]);
-        assert_eq!(state.filter_count(StatusFilter::Idle), 2);
-        assert_eq!(state.filter_count(StatusFilter::All), 4);
-        assert_eq!(state.filter_count(StatusFilter::Exited), 0);
         assert!(state.selected_is_hidden());
         assert_eq!(state.selected().map(AgentEntry::id), Some(AgentId::new(2)));
+        assert_eq!(
+            state.status_chips().map(|chips| chips.hidden_agents),
+            Some(2)
+        );
     }
 
+    /// Hiding the exited agents keeps every other row.
     #[test]
-    fn the_filter_shows_only_the_chips_with_agents_and_the_chosen_one() {
+    fn the_chips_count_their_agents_and_say_which_statuses_are_hidden() {
         let mut state = state_with(vec![
             placed(1, AgentStatus::Idle, 1024),
             placed(2, AgentStatus::Working, 2048),
-            placed(3, AgentStatus::Idle, 3072),
+            placed(3, AgentStatus::Exited, 3072),
+            placed(4, AgentStatus::Exited, 4096),
         ]);
-        let shown = state.filter_chips();
-        state.prefs.sidebar.filter = StatusFilter::Exited;
 
+        state.prefs.sidebar.hidden = [AgentStatus::Exited].into_iter().collect();
+        let chips = state.status_chips().unwrap();
+
+        let shown: Vec<(AgentStatus, usize, bool)> = chips
+            .statuses
+            .iter()
+            .map(|chip| (chip.status, chip.count, chip.hidden))
+            .collect();
         assert_eq!(
             shown,
             [
-                (StatusFilter::All, 3),
-                (StatusFilter::Working, 1),
-                (StatusFilter::Idle, 2),
+                (AgentStatus::NeedsYou, 0, false),
+                (AgentStatus::Working, 1, false),
+                (AgentStatus::Idle, 1, false),
+                (AgentStatus::Exited, 2, true),
             ]
         );
-        assert_eq!(
-            state.filter_chips(),
-            [
-                (StatusFilter::All, 3),
-                (StatusFilter::Working, 1),
-                (StatusFilter::Idle, 2),
-                (StatusFilter::Exited, 0),
-            ]
-        );
+        assert_eq!(chips.to_handle, None);
+        assert_eq!(chips.hidden_agents, 2);
+        assert_eq!(ids(&state.sidebar_agents()), [2, 1]);
     }
 
+    /// The marked agents narrow the statuses shown: an exited agent marked to handle stays hidden.
     #[test]
-    fn the_filter_hides_when_all_would_be_its_only_chip() {
-        let mut state = state_with(Vec::new());
-        let without_agents = state.filter_chips();
-        state.prefs.sidebar.filter = StatusFilter::NeedsYou;
+    fn to_handle_only_keeps_the_marked_agents_of_the_statuses_shown() {
+        let mut state = state_with(vec![
+            placed(1, AgentStatus::Idle, 1024),
+            placed(2, AgentStatus::Idle, 2048),
+            placed(3, AgentStatus::Exited, 3072),
+        ]);
+        for id in [1, 3] {
+            if let Some(entry) = state.agents.get_mut(&AgentId::new(id)) {
+                entry.summary.mark = Mark::ToHandle;
+            }
+        }
 
-        assert_eq!(without_agents, []);
-        assert_eq!(
-            state.filter_chips(),
-            [(StatusFilter::All, 0), (StatusFilter::NeedsYou, 0)]
-        );
+        state.prefs.sidebar.hidden = [AgentStatus::Exited].into_iter().collect();
+        state.prefs.sidebar.to_handle_only = true;
+        let chips = state.status_chips().unwrap();
+
+        assert_eq!(ids(&state.sidebar_agents()), [1]);
+        assert_eq!(chips.to_handle, Some(2));
+        assert_eq!(chips.hidden_agents, 2);
+    }
+
+    /// With one status and nothing marked or hidden, the chips have nothing to filter. Once a
+    /// status is hidden, every status has its chip, those without agents too.
+    #[test]
+    fn the_chips_hide_while_there_is_nothing_to_filter() {
+        let mut state = state_with(vec![placed(1, AgentStatus::Idle, 1024)]);
+        let alone = state.status_chips();
+
+        state.prefs.sidebar.hidden = [AgentStatus::Exited].into_iter().collect();
+        let statuses: Vec<AgentStatus> = state
+            .status_chips()
+            .map(|chips| chips.statuses.iter().map(|chip| chip.status).collect())
+            .unwrap_or_default();
+
+        assert_eq!(alone, None);
+        assert_eq!(statuses, CHIP_ORDER);
+    }
+
+    /// The last hidden status shown again from the eye's menu leaves one status: the bar stays
+    /// while the menu that hangs from it is open.
+    #[test]
+    fn the_chips_stay_while_their_menu_is_open() {
+        let mut state = state_with(vec![placed(1, AgentStatus::Idle, 1024)]);
+        state.ui.popover = Some(Popover::ShownStatuses);
+
+        let shown = state.status_chips();
+
+        assert!(shown.is_some());
     }
 
     #[test]
@@ -1324,11 +1417,11 @@ mod tests {
             placed(1, AgentStatus::Idle, 1024),
             placed(2, AgentStatus::Working, 2048),
         ]);
-        state.prefs.sidebar.filter = StatusFilter::Idle;
+        state.prefs.sidebar.hidden = crate::prefs::HiddenStatuses::all_but(AgentStatus::Idle);
 
         state.fix_selection();
         let shown = state.ui.selected;
-        state.prefs.sidebar.filter = StatusFilter::Exited;
+        state.prefs.sidebar.hidden = crate::prefs::HiddenStatuses::all_but(AgentStatus::Exited);
         state.ui.selected = None;
         state.fix_selection();
 

@@ -171,8 +171,8 @@ mod tests {
 
     use cockpit_app::prefs::{
         FileViewPrefs, FilesPanePrefs, FirstMark, GroupBy, PaneState, ProjectSplit, SidebarPrefs,
-        StatusFilter,
     };
+    use cockpit_protocol::AgentStatus;
 
     use super::*;
 
@@ -243,7 +243,9 @@ mod tests {
                     )]),
                 },
                 sidebar: SidebarPrefs {
-                    filter: StatusFilter::Exited,
+                    hidden: [AgentStatus::Exited].into_iter().collect(),
+                    to_handle_only: false,
+                    old_filter: None,
                     width: Some(220),
                     group_by: GroupBy::None,
                     project_split: ProjectSplit::OneList,
@@ -304,7 +306,9 @@ mod tests {
                     ..FileViewPrefs::default()
                 },
                 sidebar: SidebarPrefs {
-                    filter: StatusFilter::Exited,
+                    hidden: [AgentStatus::Exited].into_iter().collect(),
+                    to_handle_only: false,
+                    old_filter: None,
                     width: Some(220),
                     group_by: GroupBy::None,
                     project_split: ProjectSplit::OneList,

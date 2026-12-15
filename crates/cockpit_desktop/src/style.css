@@ -505,11 +505,200 @@ button:disabled {
   outline: none;
 }
 
-/* The status filter: one chip per status, with its count. */
+/* The sidebar's filter: "All" and the chip of the agents to handle stand apart from the statuses,
+   which make one control. Grey, so that the colors stay with the rows. */
 .status-filters {
+  position: relative;
   display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 2px;
+}
+
+.filter-all,
+.filter-mark,
+.filter-eye {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.filter-all:enabled {
+  color: var(--text-soft);
+}
+
+.filter-all:disabled {
+  color: #4a4a4a;
+}
+
+.filter-all:enabled:hover,
+.filter-mark:hover,
+.filter-eye:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.filter-mark {
+  border: 1px solid #2a2a2a;
+}
+
+.filter-mark.on {
+  background: #1f1f1f;
+  color: var(--text);
+}
+
+.filter-mark.on .icon {
+  color: var(--violet);
+}
+
+.filter-mark.on:hover {
+  background: var(--hover);
+}
+
+.filter-eye {
+  padding: 0 5px;
+  color: #4a4a4a;
+}
+
+/* Room for two digits, kept while none show, so that the bar does not move as agents hide. */
+.filter-eye .filter-count {
+  min-width: 2ch;
+  text-align: left;
+  opacity: 1;
+  transition: opacity var(--motion-in) var(--ease-out);
+}
+
+.filter-eye .filter-count.none {
+  opacity: 0;
+  transition: opacity var(--motion-out) var(--ease-in);
+}
+
+.filter-eye.some {
+  color: var(--muted);
+}
+
+.filter-eye.open {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.filter-sep {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  background: var(--line);
+}
+
+.status-segments {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  height: 26px;
+  border: 1px solid #2a2a2a;
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.status-segment {
+  flex: 1 1 0;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   gap: 4px;
   padding: 0 2px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.status-segment + .status-segment {
+  border-left: 1px solid #2a2a2a;
+}
+
+.status-segment.shown {
+  background: #1f1f1f;
+  color: var(--text);
+}
+
+.status-segment.hidden {
+  color: #4e4e4e;
+}
+
+.status-segment.hidden .filter-count {
+  text-decoration: line-through;
+}
+
+.status-segment .status-dot {
+  width: 7px;
+  height: 7px;
+}
+
+/* A hidden status's dot loses its colour too. */
+.status-segment.hidden .status-dot {
+  border-color: #444;
+  background: #444;
+}
+
+.status-segment:hover {
+  background: var(--hover);
+}
+
+.status-segment:active {
+  background: var(--pressed);
+}
+
+/* The control's clip would cut a ring drawn outside a segment. */
+.status-segment:focus-visible {
+  outline-offset: -2px;
+}
+
+.filter-eye-anchor {
+  flex: none;
+}
+
+/* What the eye opens, under the bar: each status with an eye, crossed out while hidden. */
+.popover.menu.shown-statuses {
+  --enter-y: -4px;
+  top: calc(100% + 6px);
+  left: 0;
+  bottom: auto;
+  width: 220px;
+  transform-origin: top left;
+}
+
+.shown-row {
+  gap: 8px;
+}
+
+.shown-row .shown-eye {
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.shown-row.hidden {
+  color: var(--dim);
+}
+
+.shown-row.hidden .menu-label {
+  text-decoration: line-through;
+}
+
+.shown-row.hidden .shown-eye {
+  color: #555;
 }
 
 .filter-chip {
@@ -527,11 +716,6 @@ button:disabled {
   color: var(--muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-}
-
-.filter-chip .status-dot {
-  width: 8px;
-  height: 8px;
 }
 
 .filter-chip.chosen {
@@ -1870,10 +2054,6 @@ button:disabled {
   font-size: 11px;
   font-weight: 600;
   animation: fade-in var(--motion-in) var(--ease-out) backwards;
-}
-
-.filter-chip.to-handle {
-  color: var(--violet);
 }
 
 /* A row's menu, at the pointer that opened it, kept inside the window by a guess of its height,
@@ -14803,6 +14983,9 @@ label.icon-button,
 .call-fold:active,
 .repeat-count:active,
 .filter-chip:active,
+.filter-all:enabled:active,
+.filter-mark:active,
+.filter-eye:active,
 .question-tab:active,
 .keep-button:active,
 .add-machine:active,

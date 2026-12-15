@@ -8,7 +8,7 @@
 //!     "wrap": true
 //!   },
 //!   "sidebar": {
-//!     "filter": "needs_you",
+//!     "hidden": ["exited"],
 //!     "width": 300
 //!   },
 //!   "files_pane": {
@@ -53,7 +53,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use cockpit_protocol::{AccountId, AgentId, AgentStatus, AgentSummary, ItemId, Mark, Repository};
-use serde::de::IgnoredAny;
+use serde::de::value::StrDeserializer;
+use serde::de::{IgnoredAny, IntoDeserializer};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
@@ -626,8 +627,16 @@ impl<'de> Deserialize<'de> for AccountColor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SidebarPrefs {
-    /// The agents the sidebar shows, by status. It hides rows and never changes their order.
-    pub filter: StatusFilter,
+    /// The statuses whose agents the sidebar hides. It hides rows and never changes their order.
+    #[serde(skip_serializing_if = "HiddenStatuses::is_empty")]
+    pub hidden: HiddenStatuses,
+    /// Only the agents marked to handle show, among those of the statuses not hidden.
+    #[serde(skip_serializing_if = "is_false")]
+    pub to_handle_only: bool,
+    /// The one status, or the marked agents, that the sidebar of an older version showed.
+    /// [`Prefs::checked`] turns it into `hidden` and `to_handle_only`.
+    #[serde(rename = "filter", skip_serializing)]
+    pub old_filter: Option<StatusFilter>,
     /// The sidebar's width in pixels, between `MIN_SIDEBAR_WIDTH` and `MAX_SIDEBAR_WIDTH`.
     /// `None` keeps the default.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -650,6 +659,113 @@ impl SidebarPrefs {
     /// The sidebar's width in pixels.
     pub fn width(&self) -> u16 {
         self.width.unwrap_or(DEFAULT_SIDEBAR_WIDTH)
+    }
+
+    /// Whether the sidebar shows the agent `summary` describes.
+    pub fn admits(&self, summary: &AgentSummary) -> bool {
+        !self.hidden.contains(summary.status)
+            && (!self.to_handle_only || summary.mark.is_to_handle())
+    }
+
+    /// Whether the sidebar hides some agents, whatever their number.
+    pub fn hides_any(&self) -> bool {
+        !self.hidden.is_empty() || self.to_handle_only
+    }
+
+    /// The hidden statuses and the marked agents only, from the filter of an older version.
+    fn take_old_filter(&mut self) {
+        let Some(old) = self.old_filter.take() else {
+            return;
+        };
+        if self.hides_any() {
+            return;
+        }
+        match old.status() {
+            Some(kept) => self.hidden = HiddenStatuses::all_but(kept),
+            None => self.to_handle_only = old == StatusFilter::ToHandle,
+        }
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+/// The statuses whose agents the sidebar hides, written as a list of their words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HiddenStatuses {
+    needs_you: bool,
+    working: bool,
+    idle: bool,
+    exited: bool,
+}
+
+impl HiddenStatuses {
+    /// Every status but `kept`.
+    pub fn all_but(kept: AgentStatus) -> Self {
+        let mut hidden = Self::default();
+        for &status in AgentStatus::VARIANTS {
+            hidden.set(status, status != kept);
+        }
+        hidden
+    }
+
+    pub fn contains(self, status: AgentStatus) -> bool {
+        match status {
+            AgentStatus::NeedsYou => self.needs_you,
+            AgentStatus::Working => self.working,
+            AgentStatus::Idle => self.idle,
+            AgentStatus::Exited => self.exited,
+        }
+    }
+
+    pub fn set(&mut self, status: AgentStatus, hidden: bool) {
+        let slot = match status {
+            AgentStatus::NeedsYou => &mut self.needs_you,
+            AgentStatus::Working => &mut self.working,
+            AgentStatus::Idle => &mut self.idle,
+            AgentStatus::Exited => &mut self.exited,
+        };
+        *slot = hidden;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl FromIterator<AgentStatus> for HiddenStatuses {
+    fn from_iter<I: IntoIterator<Item = AgentStatus>>(statuses: I) -> Self {
+        let mut hidden = Self::default();
+        for status in statuses {
+            hidden.set(status, true);
+        }
+        hidden
+    }
+}
+
+impl Serialize for HiddenStatuses {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let statuses: Vec<AgentStatus> = AgentStatus::VARIANTS
+            .iter()
+            .copied()
+            .filter(|&status| self.contains(status))
+            .collect();
+        statuses.serialize(serializer)
+    }
+}
+
+/// A word this version does not know, from another version of the app, is left out rather than
+/// costing the whole file.
+impl<'de> Deserialize<'de> for HiddenStatuses {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let words = Vec::<String>::deserialize(deserializer)?;
+        let statuses = words.iter().filter_map(|word| {
+            let word: StrDeserializer<'_, serde::de::value::Error> =
+                word.as_str().into_deserializer();
+            AgentStatus::deserialize(word).ok()
+        });
+        Ok(statuses.collect())
     }
 }
 
@@ -1041,10 +1157,8 @@ pub fn is_sidebar_width(width: u16) -> bool {
     (MIN_SIDEBAR_WIDTH..=MAX_SIDEBAR_WIDTH).contains(&width)
 }
 
-/// The sidebar's filter, in the order of its chips.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumString, IntoStaticStr, VariantArray,
-)]
+/// The sidebar's filter in older versions, read only to turn it into hidden statuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, EnumString)]
 #[strum(serialize_all = "snake_case")]
 pub enum StatusFilter {
     #[default]
@@ -1058,8 +1172,8 @@ pub enum StatusFilter {
 }
 
 impl StatusFilter {
-    /// The status the filter keeps, or `None` for all of them and for the marked ones.
-    pub fn status(self) -> Option<AgentStatus> {
+    /// The status the filter kept, or `None` for all of them and for the marked ones.
+    fn status(self) -> Option<AgentStatus> {
         match self {
             Self::All | Self::ToHandle => None,
             Self::NeedsYou => Some(AgentStatus::NeedsYou),
@@ -1067,19 +1181,6 @@ impl StatusFilter {
             Self::Idle => Some(AgentStatus::Idle),
             Self::Exited => Some(AgentStatus::Exited),
         }
-    }
-
-    pub fn admits(self, summary: &AgentSummary) -> bool {
-        match self {
-            Self::ToHandle => summary.mark.is_to_handle(),
-            _ => self.status().is_none_or(|kept| kept == summary.status),
-        }
-    }
-}
-
-impl Serialize for StatusFilter {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.into())
     }
 }
 
@@ -1248,6 +1349,7 @@ impl Prefs {
     pub fn checked(mut self) -> Self {
         self.file_view.width_share = self.file_view.width_share.filter(|&share| is_share(share));
         self.sidebar.width = self.sidebar.width.filter(|&width| is_sidebar_width(width));
+        self.sidebar.take_old_filter();
         self.files_pane.width = self.files_pane.width.filter(|&width| is_files_width(width));
         self
     }
@@ -1310,7 +1412,10 @@ mod tests {
     }
   },
   "sidebar": {
-    "filter": "needs_you",
+    "hidden": [
+      "exited"
+    ],
+    "to_handle_only": true,
     "width": 300,
     "group_by": "project",
     "project_split": "by_machine",
@@ -1459,7 +1564,9 @@ mod tests {
                     )]),
                 },
                 sidebar: SidebarPrefs {
-                    filter: StatusFilter::NeedsYou,
+                    hidden: [AgentStatus::Exited].into_iter().collect(),
+                    to_handle_only: true,
+                    old_filter: None,
                     width: Some(300),
                     group_by: GroupBy::Project,
                     project_split: ProjectSplit::ByMachine,
@@ -1604,7 +1711,8 @@ mod tests {
 
         assert_eq!(prefs.file_view.width_share, None);
         assert!(prefs.file_view.wrap);
-        assert_eq!(prefs.sidebar.filter, StatusFilter::All);
+        assert_eq!(prefs.sidebar.hidden, HiddenStatuses::default());
+        assert!(!prefs.sidebar.to_handle_only);
     }
 
     #[test]
@@ -1629,29 +1737,76 @@ mod tests {
         );
     }
 
+    /// An older version showed one status, or the marked agents: the same agents show.
     #[test]
-    fn the_filter_words_are_pinned_and_an_unknown_one_reads_as_all() {
-        let words: Vec<String> = StatusFilter::VARIANTS
-            .iter()
-            .map(|filter| {
-                serde_json::to_value(filter)
-                    .unwrap()
-                    .as_str()
-                    .unwrap()
-                    .to_owned()
-            })
-            .collect();
-        let unknown: Prefs = serde_json::from_str(
-            r#"{"file_view": {"width_share": 0.3}, "sidebar": {"filter": "paused"}}"#,
-        )
-        .unwrap();
+    fn the_filter_of_an_older_version_turns_into_hidden_statuses() {
+        let read = |filter: &str| {
+            let text = format!(r#"{{"sidebar": {{"filter": "{filter}"}}}}"#);
+            serde_json::from_str::<Prefs>(&text)
+                .unwrap()
+                .checked()
+                .sidebar
+        };
+        let idle = read("idle");
+        let marked = read("to_handle");
+        let unknown = read("paused");
+
+        assert_eq!(idle.hidden, HiddenStatuses::all_but(AgentStatus::Idle));
+        assert!(!idle.to_handle_only);
+        assert_eq!(marked.hidden, HiddenStatuses::default());
+        assert!(marked.to_handle_only);
+        assert!(!unknown.hides_any());
+        assert!(
+            serde_json::to_string(&idle)
+                .unwrap()
+                .contains(r#""hidden":["working","needs_you","exited"]"#)
+        );
+        assert!(!serde_json::to_string(&idle).unwrap().contains("filter"));
+    }
+
+    /// The words an older version wrote, which its files still hold.
+    #[test]
+    fn the_old_filter_words_are_pinned() {
+        let words = ["all", "needs_you", "working", "idle", "exited", "to_handle"];
+
+        let read: Vec<StatusFilter> = words.iter().map(|word| word.parse().unwrap()).collect();
 
         assert_eq!(
-            words,
-            ["all", "needs_you", "working", "idle", "exited", "to_handle"]
+            read,
+            [
+                StatusFilter::All,
+                StatusFilter::NeedsYou,
+                StatusFilter::Working,
+                StatusFilter::Idle,
+                StatusFilter::Exited,
+                StatusFilter::ToHandle,
+            ]
         );
-        assert_eq!(unknown.sidebar.filter, StatusFilter::All);
-        assert_eq!(unknown.file_view.width_share, Some(0.3));
+    }
+
+    /// A file a newer version wrote back keeps its hidden statuses over an old filter beside them.
+    #[test]
+    fn hidden_statuses_win_over_an_old_filter_beside_them() {
+        let prefs: Prefs =
+            serde_json::from_str(r#"{"sidebar": {"filter": "idle", "hidden": ["exited"]}}"#)
+                .unwrap();
+
+        let sidebar = prefs.checked().sidebar;
+
+        assert_eq!(sidebar.hidden, [AgentStatus::Exited].into_iter().collect());
+        assert_eq!(sidebar.old_filter, None);
+    }
+
+    /// A word of a newer version's status is left out, and the others still read.
+    #[test]
+    fn an_unknown_hidden_status_is_left_out() {
+        let prefs: Prefs =
+            serde_json::from_str(r#"{"sidebar": {"hidden": ["exited", "paused"]}}"#).unwrap();
+
+        assert_eq!(
+            prefs.sidebar.hidden,
+            [AgentStatus::Exited].into_iter().collect()
+        );
     }
 
     /// Fills every preference that a server's name keys, for `machine` and its agent `agent`.

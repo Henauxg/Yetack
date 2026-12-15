@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use cockpit_app::format;
 use cockpit_app::keymap::{Command, Keymap};
 use cockpit_app::machine::MachineId;
-use cockpit_app::prefs::{AccountColor, NotificationLevel, StatusFilter};
+use cockpit_app::prefs::{AccountColor, NotificationLevel, SidebarPrefs};
 use cockpit_app::state::accounts::{self, AccountLabel, SignInLine};
 use cockpit_app::state::grouping::GroupKey;
 use cockpit_app::state::machine_status::{self, StatusLine, StripAction, Tone};
@@ -15,8 +15,9 @@ use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::sidebar_keys::SidebarItem;
 use cockpit_app::state::{
-    AgentEntry, AppState, Dialog, TitleEdit, TitlePlace, actions, grouping, machines,
-    move_progress, notification_levels, project_menu, projects, settings, tasks, to_handle,
+    AgentEntry, AppState, Dialog, Popover, StatusChip, StatusChips, TitleEdit, TitlePlace, actions,
+    grouping, machines, move_progress, notification_levels, project_menu, projects, settings,
+    tasks, to_handle,
 };
 use cockpit_protocol::{AgentId, AgentStatus, AgentSummary, MAX_TITLE_CHARS, Mark, Timestamp};
 use dioxus::prelude::*;
@@ -31,7 +32,7 @@ use crate::ui::grouping::GroupButton;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machines::{machine_icon, run_strip_action};
 use crate::ui::notification_levels::{self as levels_ui, AppBell, LevelIcon};
-use crate::ui::presence::use_presence;
+use crate::ui::presence::{Presence, use_presence};
 use crate::ui::project_menu::ProjectNameField;
 use crate::ui::projects_tab;
 use crate::ui::reorder::{
@@ -228,32 +229,6 @@ pub fn activity_line(entry: &AgentEntry) -> String {
     }
 }
 
-/// A chip of the status filter.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct FilterChip {
-    filter: StatusFilter,
-    count: usize,
-    chosen: bool,
-}
-
-fn filter_label(filter: StatusFilter) -> &'static str {
-    match filter {
-        StatusFilter::ToHandle => TO_HANDLE,
-        _ => filter.status().map_or("All", format::status_label),
-    }
-}
-
-/// The class that gives a chip its color.
-fn chip_class(filter: StatusFilter) -> &'static str {
-    match filter {
-        StatusFilter::ToHandle => TO_HANDLE_CLASS,
-        _ => filter.status().map_or("", format::status_class),
-    }
-}
-
-/// The mark's name, in the filter.
-const TO_HANDLE: &str = "To handle";
-
 /// The row's flag, as its tooltip says it.
 fn mark_label(mark: Mark) -> &'static str {
     match mark {
@@ -287,21 +262,20 @@ fn RowBell(level: Option<NotificationLevel>) -> Element {
     }
 }
 
-/// What the list says when the filter leaves no row.
-fn empty_list_text(filter: StatusFilter, keys: &Keymap) -> String {
-    match filter {
-        StatusFilter::All => format!(
+/// What the list says when it shows no row. `hidden` is how many agents the filter hides.
+fn empty_list_text(sidebar: SidebarPrefs, hidden: usize, keys: &Keymap) -> String {
+    if hidden == 0 {
+        format!(
             "No agent yet. {} starts one.",
             keys.shown(Command::NewAgent)
-        ),
-        StatusFilter::NeedsYou => "No agent needs you.".to_owned(),
-        StatusFilter::Working => "No agent is working.".to_owned(),
-        StatusFilter::Idle => "No agent is idle.".to_owned(),
-        StatusFilter::Exited => "No agent has exited.".to_owned(),
-        StatusFilter::ToHandle => format!(
+        )
+    } else if sidebar.to_handle_only && sidebar.hidden.is_empty() {
+        format!(
             "No agent is marked to handle. {} marks the selected one.",
             keys.shown(Command::MarkToHandle)
-        ),
+        )
+    } else {
+        "The filter hides every agent.".to_owned()
     }
 }
 
@@ -309,16 +283,10 @@ fn empty_list_text(filter: StatusFilter, keys: &Keymap) -> String {
 pub fn Sidebar() -> Element {
     let cockpit: Cockpit = use_context();
     let state = cockpit.state.read();
-    let filter = state.prefs.sidebar.filter;
-    let chips: Vec<FilterChip> = state
-        .filter_chips()
-        .into_iter()
-        .map(|(chip, count)| FilterChip {
-            filter: chip,
-            count,
-            chosen: chip == filter,
-        })
-        .collect();
+    let sidebar = state.prefs.sidebar;
+    let chips = state.status_chips();
+    let hidden_agents = chips.as_ref().map_or(0, |chips| chips.hidden_agents);
+    let shown_open = state.ui.popover == Some(Popover::ShownStatuses);
     let selected_hidden = state.selected_is_hidden();
     let find_title = format!(
         "Find an agent ({})",
@@ -376,8 +344,8 @@ pub fn Sidebar() -> Element {
                     Icon { kind: IconKind::Plus, size: 16 }
                 }
             }
-            if !chips.is_empty() {
-                StatusFilters { chips }
+            if let Some(chips) = chips {
+                StatusFilters { chips, to_handle_only: sidebar.to_handle_only, open: shown_open }
             }
             div { id: LIST_ID, class: "agent-list scroll",
                 MachineStrip {}
@@ -386,13 +354,13 @@ pub fn Sidebar() -> Element {
                         "The filter hides the selected agent. "
                         button {
                             class: "link-button",
-                            onclick: move |_| cockpit.update(|state| actions::set_status_filter(state, StatusFilter::All)),
+                            onclick: move |_| cockpit.update(actions::show_all_agents),
                             "Show all"
                         }
                     }
                 }
                 if rows.is_empty() && groups.is_empty() {
-                    p { class: "sidebar-empty", "{empty_list_text(filter, &state.prefs.keys)}" }
+                    p { class: "sidebar-empty", "{empty_list_text(sidebar, hidden_agents, &state.prefs.keys)}" }
                 }
                 for row in rows {
                     AgentRowView { key: "{row.id.get()}", row }
@@ -1021,35 +989,149 @@ fn ProjectGroupView(group: ProjectGroup) -> Element {
     }
 }
 
-/// The chips of the statuses agents have, with their counts: a chip hides the other agents'
-/// rows, and never changes their order.
+/// The sidebar's filter: "All", which shows every agent again, a chip per status, which shows or
+/// hides its agents, the chip that keeps only the agents to handle, and the eye, which counts the
+/// hidden agents and opens what is shown and hidden. A filter hides rows and never changes their
+/// order.
 #[component]
-fn StatusFilters(chips: Vec<FilterChip>) -> Element {
+fn StatusFilters(chips: StatusChips, to_handle_only: bool, open: bool) -> Element {
     let cockpit: Cockpit = use_context();
+    let hides_any = to_handle_only || chips.statuses.iter().any(|chip| chip.hidden);
+    let hidden = chips.hidden_agents;
+    let eye_title = match hidden {
+        0 => "Every agent shows".to_owned(),
+        _ => format!("{} hidden", format::count(hidden, "agent", "agents")),
+    };
+    let eye_class = match (open, hidden > 0) {
+        (true, _) => "filter-eye open",
+        (false, true) => "filter-eye some",
+        (false, false) => "filter-eye",
+    };
     rsx! {
-        div { class: "status-filters", role: "group", aria_label: "Show agents by status",
-            for chip in chips {
-                button {
-                    key: "{filter_label(chip.filter)}",
-                    class: format!(
-                        "filter-chip {} {}",
-                        if chip.chosen { "chosen" } else { "" },
-                        chip_class(chip.filter),
-                    ),
-                    aria_pressed: chip.chosen,
-                    title: "{filter_label(chip.filter)}: {chip.count}",
-                    aria_label: "{filter_label(chip.filter)}: {chip.count}",
-                    onclick: move |_| cockpit.update(|state| actions::set_status_filter(state, chip.filter)),
-                    if chip.filter == StatusFilter::ToHandle {
-                        Icon { kind: IconKind::Flag, size: 12 }
-                    } else if chip.filter.status().is_some() {
-                        span { class: "status-dot", aria_hidden: true }
-                    } else {
-                        span { class: "filter-word", "{filter_label(chip.filter)}" }
-                    }
-                    span { class: "filter-count", "{chip.count}" }
+        div { class: "status-filters", role: "group", aria_label: "Filter the agents",
+            button {
+                class: "filter-all",
+                disabled: !hides_any,
+                title: if hides_any { "Show every agent" } else { "Every agent shows" },
+                onclick: move |_| cockpit.update(actions::show_all_agents),
+                "All"
+            }
+            span { class: "filter-sep", aria_hidden: true }
+            div { class: "status-segments",
+                for chip in chips.statuses.iter().copied() {
+                    StatusSegment { key: "{format::status_class(chip.status)}", chip }
                 }
             }
+            if let Some(marked) = chips.to_handle {
+                span { class: "filter-sep", aria_hidden: true }
+                button {
+                    class: if to_handle_only { "filter-mark on" } else { "filter-mark" },
+                    aria_pressed: to_handle_only,
+                    aria_label: "Only the agents to handle: {marked}",
+                    title: "Only the agents to handle: {marked}",
+                    onclick: move |_| cockpit.update(actions::toggle_to_handle_only),
+                    Icon { kind: IconKind::Flag, size: 12 }
+                    span { class: "filter-count", "{marked}" }
+                }
+            }
+            div { class: "filter-eye-anchor",
+                button {
+                    class: eye_class,
+                    aria_haspopup: "menu",
+                    aria_expanded: open,
+                    aria_label: "{eye_title}",
+                    title: if open { String::new() } else { eye_title.clone() },
+                    onclick: move |_| cockpit.update(|state| state.ui.toggle_popover(Popover::ShownStatuses)),
+                    Icon { kind: if hidden > 0 { IconKind::EyeOff } else { IconKind::Eye }, size: 14 }
+                    // Always there, so that the bar keeps its width as agents hide.
+                    span { class: if hidden > 0 { "filter-count" } else { "filter-count none" },
+                        if hidden > 0 { "{hidden}" }
+                    }
+                }
+            }
+            // Under the whole bar, from its left edge: a narrow sidebar has no room left of the eye.
+            Presence { open,
+                ShownStatuses { chips: chips.clone(), to_handle_only }
+            }
+        }
+    }
+}
+
+/// A status's part of the filter: lit while its agents show, dim and struck while hidden.
+#[component]
+fn StatusSegment(chip: StatusChip) -> Element {
+    let cockpit: Cockpit = use_context();
+    let label = format::status_label(chip.status);
+    let state_word = if chip.hidden { "hidden" } else { "shown" };
+    let status = chip.status;
+    rsx! {
+        button {
+            class: format!(
+                "status-segment {} {}",
+                if chip.hidden { "hidden" } else { "shown" },
+                format::status_class(status),
+            ),
+            aria_pressed: !chip.hidden,
+            aria_label: "{label}: {chip.count}, {state_word}",
+            title: "{label}: {chip.count}, {state_word}. A click shows or hides them, a double-click shows only them.",
+            onclick: move |_| cockpit.update(|state| actions::toggle_status(state, status)),
+            ondoubleclick: move |_| cockpit.update(|state| actions::show_only_status(state, status)),
+            span { class: "status-dot", aria_hidden: true }
+            span { class: "filter-count", "{chip.count}" }
+        }
+    }
+}
+
+/// What the eye opens: each status with an eye, crossed out while its agents are hidden, the
+/// agents not marked to handle, and "Show all". A row's click switches it.
+#[component]
+fn ShownStatuses(chips: StatusChips, to_handle_only: bool) -> Element {
+    let cockpit: Cockpit = use_context();
+    let all: usize = chips.statuses.iter().map(|chip| chip.count).sum();
+    rsx! {
+        div { class: "popover menu shown-statuses", role: "menu",
+            span { class: "menu-title", "Shown in the list" }
+            for chip in chips.statuses.iter().copied() {
+                ShownRow {
+                    key: "{format::status_class(chip.status)}",
+                    label: format::status_label(chip.status).to_owned(),
+                    count: chip.count,
+                    shown: !chip.hidden,
+                    on_switch: move |()| cockpit.update(|state| actions::toggle_status(state, chip.status)),
+                }
+            }
+            if let Some(marked) = chips.to_handle {
+                div { class: "menu-divider" }
+                ShownRow {
+                    label: "Not to handle".to_owned(),
+                    count: all.saturating_sub(marked),
+                    shown: !to_handle_only,
+                    on_switch: move |()| cockpit.update(actions::toggle_to_handle_only),
+                }
+            }
+            div { class: "menu-divider" }
+            button {
+                class: "menu-item",
+                role: "menuitem",
+                disabled: !(to_handle_only || chips.statuses.iter().any(|chip| chip.hidden)),
+                onclick: move |_| cockpit.update(actions::show_all_agents),
+                span { class: "menu-label", "Show all" }
+            }
+        }
+    }
+}
+
+#[component]
+fn ShownRow(label: String, count: usize, shown: bool, on_switch: EventHandler<()>) -> Element {
+    rsx! {
+        button {
+            class: if shown { "menu-item shown-row" } else { "menu-item shown-row hidden" },
+            role: "menuitemcheckbox",
+            aria_checked: shown,
+            onclick: move |_| on_switch.call(()),
+            span { class: "shown-eye", Icon { kind: if shown { IconKind::Eye } else { IconKind::EyeOff }, size: 14 } }
+            span { class: "menu-label", "{label}" }
+            span { class: "menu-hint", "{count}" }
         }
     }
 }
@@ -1358,6 +1440,22 @@ mod tests {
 
     fn at(seconds: u64) -> Timestamp {
         Timestamp::from_unix_millis(seconds * 1000)
+    }
+
+    /// A hidden status with no agent of it hides nothing: the empty list says how to start one.
+    #[test]
+    fn an_empty_list_blames_the_filter_only_when_it_hides_agents() {
+        let keys = Keymap::default();
+        let sidebar = SidebarPrefs {
+            hidden: [AgentStatus::Exited].into_iter().collect(),
+            ..SidebarPrefs::default()
+        };
+
+        assert!(empty_list_text(sidebar, 0, &keys).starts_with("No agent yet."));
+        assert_eq!(
+            empty_list_text(sidebar, 2, &keys),
+            "The filter hides every agent."
+        );
     }
 
     #[test]

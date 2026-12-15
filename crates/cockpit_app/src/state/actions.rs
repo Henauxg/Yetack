@@ -42,7 +42,7 @@ use super::{
 use crate::format::{self, MODE_CHOICES, MODEL_CHOICES};
 use crate::machine::MachineId;
 use crate::path_style;
-use crate::prefs::{self, EscStop, GroupBy, StatusFilter};
+use crate::prefs::{self, EscStop, GroupBy, HiddenStatuses};
 
 /// The commands the palette's Clear and Compact entries send to Claude as prompts.
 const CLEAR_COMMAND: &str = "clear";
@@ -2882,9 +2882,32 @@ fn below_in_order(state: &AppState, row: AgentId, moving: AgentId) -> Option<Age
     order.get(index + 1).copied()
 }
 
-/// Shows only the agents of one status in the sidebar, or all of them. The selection stays.
-pub fn set_status_filter(state: &mut AppState, filter: StatusFilter) {
-    state.prefs.sidebar.filter = filter;
+/// Shows or hides the agents of `status` in the sidebar. The selection stays.
+pub fn toggle_status(state: &mut AppState, status: AgentStatus) {
+    let hidden = &mut state.prefs.sidebar.hidden;
+    hidden.set(status, !hidden.contains(status));
+}
+
+/// Shows only the agents of `status`, hiding the other statuses.
+pub fn show_only_status(state: &mut AppState, status: AgentStatus) {
+    state.prefs.sidebar.hidden = HiddenStatuses::all_but(status);
+}
+
+/// Shows only the agents marked to handle, among the statuses shown, or all of them again.
+pub fn toggle_to_handle_only(state: &mut AppState) {
+    let sidebar = &mut state.prefs.sidebar;
+    sidebar.to_handle_only = !sidebar.to_handle_only;
+}
+
+/// Shows every agent in the sidebar again.
+pub fn show_all_agents(state: &mut AppState) {
+    let sidebar = &mut state.prefs.sidebar;
+    sidebar.hidden = HiddenStatuses::default();
+    sidebar.to_handle_only = false;
+    state
+        .ui
+        .popover
+        .take_if(|popover| *popover == Popover::ShownStatuses);
 }
 
 /// What closing the agent would lose, as the confirmation says it, or `None` when nothing would
@@ -5197,10 +5220,42 @@ mod tests {
         assert_eq!(state.ui.title_edit, None);
     }
 
+    /// A status hides and shows again on its own. "Show all" clears the statuses and the marked
+    /// agents only, and closes the list of what shows.
+    #[test]
+    fn a_status_hides_and_show_all_brings_every_agent_back() {
+        let mut state = state(AgentStatus::Idle);
+
+        toggle_status(&mut state, AgentStatus::Exited);
+        toggle_status(&mut state, AgentStatus::Working);
+        toggle_status(&mut state, AgentStatus::Working);
+        let one_hidden = state.prefs.sidebar.hidden;
+        toggle_to_handle_only(&mut state);
+        state.ui.popover = Some(Popover::ShownStatuses);
+        show_all_agents(&mut state);
+
+        assert_eq!(one_hidden, [AgentStatus::Exited].into_iter().collect());
+        assert!(!state.prefs.sidebar.hides_any());
+        assert_eq!(state.ui.popover, None);
+    }
+
+    #[test]
+    fn showing_one_status_hides_the_others() {
+        let mut state = state(AgentStatus::Idle);
+
+        show_only_status(&mut state, AgentStatus::Idle);
+
+        let hidden = state.prefs.sidebar.hidden;
+        assert!(!hidden.contains(AgentStatus::Idle));
+        assert!(hidden.contains(AgentStatus::Working));
+        assert!(hidden.contains(AgentStatus::NeedsYou));
+        assert!(hidden.contains(AgentStatus::Exited));
+    }
+
     #[test]
     fn f2_on_an_agent_the_filter_hides_opens_the_headers_field() {
         let mut state = state(AgentStatus::Idle);
-        set_status_filter(&mut state, StatusFilter::Working);
+        show_only_status(&mut state, AgentStatus::Working);
 
         rename_key(&mut state, &mut Drafts::default());
 
@@ -7330,7 +7385,7 @@ mod tests {
         if let Some(entry) = state.agents.get_mut(&AgentId::new(3)) {
             entry.summary.status = AgentStatus::Idle;
         }
-        set_status_filter(&mut state, StatusFilter::Idle);
+        show_only_status(&mut state, AgentStatus::Idle);
         state.ui.selected = Some(AgentId::new(3));
 
         let down = move_selected(&mut state, Direction::Down);

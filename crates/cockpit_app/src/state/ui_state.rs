@@ -91,8 +91,10 @@ pub enum Popover {
     },
     /// The file view's list of its open files.
     FileList,
-    /// The sidebar's choice of what its panels group, from the line above its list.
+    /// The sidebar's choice of what its panels group, from its top bar's button.
     GroupBy,
+    /// The sidebar's statuses shown and hidden, from the eye after its filter's chips.
+    ShownStatuses,
     /// A row's menu in the files pane, opened by a right-click at `x`, `y` in the window's pixels.
     /// The tree holds the row.
     TreeMenu {

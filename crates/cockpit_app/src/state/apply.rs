@@ -773,7 +773,7 @@ mod tests {
 
     use super::*;
     use crate::daemon_label::DaemonLabel;
-    use crate::prefs::{Dock, GroupBy, NotificationLevel, StatusFilter};
+    use crate::prefs::{Dock, GroupBy, HiddenStatuses, NotificationLevel};
     use crate::state::find::{self, FindPane};
     use crate::state::fixtures::{
         DAEMON_COMMIT, DAEMON_VERSION, MACHINE, connected_update, placed, state_with, summary,
@@ -1139,7 +1139,7 @@ mod tests {
             summary(2, AgentStatus::Working),
         ]);
         state.ui.selected = Some(AgentId::new(1));
-        state.prefs.sidebar.filter = StatusFilter::Idle;
+        state.prefs.sidebar.hidden = HiddenStatuses::all_but(AgentStatus::Idle);
 
         let alert = apply(
             &mut state,
@@ -2112,7 +2112,7 @@ mod tests {
         let mut updated = state_with(vec![working(1), working(2)]);
         let mut drafts = Drafts::default();
         updated.ui.selected = Some(AgentId::new(1));
-        updated.prefs.sidebar.filter = StatusFilter::Working;
+        updated.prefs.sidebar.hidden = HiddenStatuses::all_but(AgentStatus::Working);
         actions::rename_key(&mut updated, &mut drafts);
         actions::rename_text(&updated, &mut drafts, "Cart tot".to_owned());
         let mut dropped = updated.clone();
