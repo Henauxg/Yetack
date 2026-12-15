@@ -20,7 +20,8 @@ use crate::needs_user::{self, NeedsUser, Stop};
 pub enum Command {
     /// Tries now, when the server does not answer.
     Retry,
-    /// Records this key of the host, which the user saw, then tries again.
+    /// Records this key of the host, which the user saw, then tries again. After a changed key,
+    /// it takes the place of the old one.
     Confirm(PublicKey),
 }
 
@@ -164,16 +165,17 @@ impl ServerLink {
                 Command::Retry => return Some(()),
                 Command::Confirm(seen) => {
                     // A key other than the one the user saw is not confirmed.
-                    let Some(host_key) = stop.unknown_key.take_if(|key| *key.key() == seen) else {
+                    let Some(host_key) = stop.host_key.take_if(|key| *key.key() == seen) else {
                         continue;
                     };
-                    match self.record(host_key.clone()).await {
+                    let replacing = matches!(stop.needs, NeedsUser::HostKeyChanged(_));
+                    match self.record(host_key.clone(), replacing).await {
                         Ok(()) => {
                             listener.confirmed(&seen);
                             return Some(());
                         }
                         Err(error) => {
-                            stop.unknown_key = Some(host_key);
+                            stop.host_key = Some(host_key);
                             listener.not_confirmed(error);
                         }
                     }
@@ -182,9 +184,16 @@ impl ServerLink {
         }
     }
 
-    async fn record(&self, host_key: Box<HostKey>) -> Result<(), String> {
+    /// Records the key, in place of the host's old one when `replacing`.
+    async fn record(&self, host_key: Box<HostKey>, replacing: bool) -> Result<(), String> {
         let known_hosts = self.known_hosts.clone();
-        let recording = tokio::task::spawn_blocking(move || host_key.record(&known_hosts));
+        let recording = tokio::task::spawn_blocking(move || {
+            if replacing {
+                host_key.replace(&known_hosts)
+            } else {
+                host_key.record(&known_hosts)
+            }
+        });
         match recording.await {
             Ok(recorded) => recorded.map_err(|error: InProcessSshError| state::error_chain(&error)),
             Err(error) => Err(error.to_string()),

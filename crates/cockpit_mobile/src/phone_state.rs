@@ -114,9 +114,10 @@ pub struct PhoneState {
     pub opened: Option<AgentId>,
     /// The server just added: its question opens by itself.
     pub added: Option<MachineId>,
-    /// The server whose host key is being recorded, after the user confirmed it.
+    /// The server whose stop the app is settling: it records the host key the user confirmed, or
+    /// forgets all the host keys.
     pub confirming: Option<MachineId>,
-    /// Why the last confirmed host key was not recorded.
+    /// Why the last host key was not recorded, or the host keys not forgotten.
     pub confirm_error: Option<String>,
     /// Why the app cannot use its folder or read its servers file. It then saves nothing over them.
     pub problem: Option<String>,
@@ -244,6 +245,17 @@ impl PhoneState {
                 .filter(|other| other.same_host(server))
                 .find_map(|other| other.confirmed.as_ref())
         })
+    }
+
+    /// The servers that wait for the user to forget all the host keys, with the damaged line each
+    /// read.
+    pub fn host_keys_damaged(&self) -> impl Iterator<Item = (MachineId, usize)> {
+        self.stops
+            .iter()
+            .filter_map(|(machine, needs)| match needs {
+                NeedsUser::KnownHostsDamaged { line } => Some((*machine, *line)),
+                _ => None,
+            })
     }
 
     /// Shows every agent again.
@@ -401,6 +413,21 @@ mod tests {
         phone.stopped(atlas, NeedsUser::SignTimeout);
 
         assert_eq!(phone.confirming, None);
+    }
+
+    #[test]
+    fn the_servers_that_wait_for_the_host_keys_are_listed_with_the_line() {
+        let mut state = AppState::new();
+        let servers = vec![server("atlas"), server("moth"), server("heron")];
+        let mut phone = PhoneState::with_servers(&mut state, servers);
+        let (atlas, moth, heron) = (MachineId::new(1), MachineId::new(2), MachineId::new(3));
+        phone.stopped(atlas, NeedsUser::KnownHostsDamaged { line: 3 });
+        phone.stopped(moth, unknown_key());
+        phone.stopped(heron, NeedsUser::KnownHostsDamaged { line: 3 });
+
+        let damaged: Vec<_> = phone.host_keys_damaged().collect();
+
+        assert_eq!(damaged, [(atlas, 3), (heron, 3)]);
     }
 
     #[test]

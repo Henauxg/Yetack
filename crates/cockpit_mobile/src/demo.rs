@@ -53,6 +53,8 @@ pub enum Scene {
     SshKey,
     HostKeyFirst,
     HostKeyChanged,
+    HostKeysDamaged,
+    ForgetHostKeys,
     KeyRefused,
     SignFailed,
     SignTimeout,
@@ -109,6 +111,21 @@ pub fn scene(scene: Scene) -> (AppState, PhoneState) {
             &mut phone,
             NeedsUser::HostKeyChanged(made_up_key(5)),
         ),
+        Scene::HostKeysDamaged | Scene::ForgetHostKeys => {
+            for machine in [KESTREL, ATLAS, MOTH, HERON] {
+                if let Some(known) = state.machines.get_mut(machine) {
+                    known.connection = ConnectionState::Disconnected {
+                        error: String::new(),
+                        retry_at: Instant::now(),
+                    };
+                }
+                phone.stopped(machine, NeedsUser::KnownHostsDamaged { line: 3 });
+            }
+            phone.open(Screen::Machines);
+            if scene == Scene::ForgetHostKeys {
+                phone.open(Screen::Stop(ATLAS));
+            }
+        }
         Scene::KeyRefused => stop(
             &mut state,
             &mut phone,
@@ -530,6 +547,8 @@ mod tests {
                 "ssh-key",
                 "host-key-first",
                 "host-key-changed",
+                "host-keys-damaged",
+                "forget-host-keys",
                 "key-refused",
                 "sign-failed",
                 "sign-timeout",

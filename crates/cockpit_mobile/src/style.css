@@ -30,6 +30,7 @@
   --green: #4ac26b;
   --red: #f47067;
   --red-fill: rgba(244, 112, 103, 0.1);
+  --red-fill-strong: rgba(244, 112, 103, 0.18);
   --red-line: rgba(244, 112, 103, 0.5);
   --red-text: #f0b4b0;
   --violet: #b392f0;
@@ -590,6 +591,8 @@ b { color: var(--text); font-weight: 600; }
 .button.primary:active { background: var(--text-soft); }
 .button.quiet { border-color: transparent; background: transparent; color: var(--text-soft); }
 .button.quiet:active { background: var(--pressed); }
+.button.danger { border-color: var(--red-line); background: var(--red-fill); color: var(--red); }
+.button.danger:active { background: var(--red-fill-strong); }
 .button.grow { flex: 1 1 auto; }
 
 .link-button {
@@ -720,6 +723,10 @@ b { color: var(--text); font-weight: 600; }
 /* Machines. */
 
 .machine-cards { display: flex; flex-direction: column; gap: 10px; padding: 12px 12px 20px; }
+
+/* What holds every server back, over the cards. */
+.banner { display: flex; flex-direction: column; gap: 2px; padding: 12px 12px 0; }
+.banner .button { align-self: flex-end; }
 
 .machine-card {
   border: 1px solid var(--group-line);
@@ -899,6 +906,7 @@ b { color: var(--text); font-weight: 600; }
   .agent-row:hover { background: var(--hover); }
   .button:hover { background: var(--hover); }
   .button.primary:hover { background: var(--text-soft); }
+  .button.danger:hover { background: var(--red-fill-strong); }
   .choice:hover { background: var(--hover); }
   .link-button:hover { color: var(--text-bright); }
 
@@ -906,7 +914,7 @@ b { color: var(--text); font-weight: 600; }
   .project-head:active,
   .agent-row:active,
   .choice:active,
-  .button:not(.primary):active { background: var(--pressed); }
+  .button:not(.primary, .danger):active { background: var(--pressed); }
 }
 
 /* After the rules it turns off. */

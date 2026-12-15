@@ -187,7 +187,7 @@ async fn next_stop(heard: &mut mpsc::UnboundedReceiver<Heard>) -> NeedsUser {
 
 #[tokio::test]
 #[ignore = "needs sshd and ssh-keygen"]
-async fn a_confirmed_key_connects_and_a_changed_one_stops_for_good() {
+async fn a_confirmed_key_connects_and_a_changed_one_stops_until_confirmed() {
     let mut host = Host::start();
     let (commands, received) = mpsc::unbounded_channel();
     let (recorder, mut heard) = Recorder::new();
@@ -215,7 +215,7 @@ async fn a_confirmed_key_connects_and_a_changed_one_stops_for_good() {
         let other: PublicKey = other.parse().unwrap();
         commands.send(Command::Confirm(other)).unwrap();
         commands.send(Command::Confirm(key.clone())).unwrap();
-        assert_eq!(next_strict(&mut heard).await, Heard::Confirmed(key));
+        assert_eq!(next_strict(&mut heard).await, Heard::Confirmed(key.clone()));
         assert_eq!(next_strict(&mut heard).await, Heard::Resumed);
         let deadline = Instant::now() + WAIT;
         while host.logins() < 2 {
@@ -235,15 +235,29 @@ async fn a_confirmed_key_connects_and_a_changed_one_stops_for_good() {
             changed.fingerprint(HashAlg::Sha256).to_string(),
             fingerprint
         );
-        // Nothing confirms a changed key.
-        commands.send(Command::Confirm(changed.clone())).unwrap();
+        // Trying again does not get past a changed key.
         commands.send(Command::Retry).unwrap();
         assert_eq!(next_strict(&mut heard).await, Heard::Resumed);
         assert_eq!(
             next_stop(&mut heard).await,
-            NeedsUser::HostKeyChanged(changed)
+            NeedsUser::HostKeyChanged(changed.clone())
         );
         assert_eq!(host.logins(), 0, "the app never logs in to a changed host");
+
+        // The old key is not the one the user saw: only the new one replaces it.
+        commands.send(Command::Confirm(key)).unwrap();
+        commands.send(Command::Confirm(changed.clone())).unwrap();
+        assert_eq!(next_strict(&mut heard).await, Heard::Confirmed(changed));
+        assert_eq!(next_strict(&mut heard).await, Heard::Resumed);
+        let deadline = Instant::now() + WAIT;
+        while host.logins() < 1 {
+            assert!(
+                Instant::now() < deadline,
+                "it logs in with the new key: {}",
+                host.log()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     })
     .await;
 }
@@ -330,6 +344,41 @@ async fn a_key_that_is_not_recorded_can_be_confirmed_again() {
         assert_eq!(next_strict(&mut heard).await, Heard::Confirmed(key));
         assert_eq!(next_strict(&mut heard).await, Heard::Resumed);
         assert!(folder.join("known_hosts").exists());
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs sshd and ssh-keygen"]
+async fn a_damaged_list_of_host_keys_stops_until_it_is_forgotten() {
+    let host = Host::start();
+    let known_hosts = host.temp.path().join("known_hosts");
+    std::fs::write(&known_hosts, "# a line the app did not write\n").unwrap();
+    let (commands, received) = mpsc::unbounded_channel();
+    let (recorder, mut heard) = Recorder::new();
+    let link = host.link_with(known_hosts.clone());
+
+    beside(link, received, recorder, async {
+        assert_eq!(
+            next_stop(&mut heard).await,
+            NeedsUser::KnownHostsDamaged { line: 1 }
+        );
+        commands.send(Command::Retry).unwrap();
+        assert_eq!(next_strict(&mut heard).await, Heard::Resumed);
+        assert_eq!(
+            next_stop(&mut heard).await,
+            NeedsUser::KnownHostsDamaged { line: 1 },
+            "trying again meets the same line"
+        );
+
+        cockpit_client::forget_all_hosts(&known_hosts).unwrap();
+        commands.send(Command::Retry).unwrap();
+        assert_eq!(next_strict(&mut heard).await, Heard::Resumed);
+        assert!(matches!(
+            next_stop(&mut heard).await,
+            NeedsUser::UnknownHostKey(_)
+        ));
+        assert_eq!(host.logins(), 0);
     })
     .await;
 }

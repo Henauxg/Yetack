@@ -1,4 +1,5 @@
-//! A server's host key: the first connection's question, and the stop at a changed key.
+//! A server's host key: the first connection's question, the stop at a changed key, and the
+//! damaged list of host keys.
 
 use std::time::{Duration, Instant};
 
@@ -120,7 +121,16 @@ pub fn HostKeyChanged(machine: MachineId, host_key: PublicKey) -> Element {
     // `today` changes only at midnight, so the clock's tick does not render the screen each second.
     let today = use_memo(move || format::local_day(now()));
     let title = use_server_title(machine);
-    let confirmed = phone.phone.read().confirmed_key(machine).cloned();
+    let kind = KeyKind::of(&host_key);
+    let (confirmed, confirming, error) = {
+        let phone = phone.phone.read();
+        (
+            phone.confirmed_key(machine).cloned(),
+            phone.confirming == Some(machine),
+            phone.confirm_error.clone(),
+        )
+    };
+    let opened = use_hook(Instant::now);
     rsx! {
         AppBar {
             title: title.name,
@@ -149,11 +159,75 @@ pub fn HostKeyChanged(machine: MachineId, host_key: PublicKey) -> Element {
                     span { class: "l", "It shows now" }
                     code { class: "fp wrong", "{fingerprint(&host_key)}" }
                 }
+                div { class: "fl",
+                    span { class: "l", "If it was replaced on purpose, run this on the server itself" }
+                    CommandBox { command: "ssh-keygen -lf /etc/ssh/{kind.file}" }
+                }
                 p { class: "muted",
-                    "The server may have been reinstalled, or someone may be between the phone and the server. Ask whoever runs it before you go on."
+                    "The server may have been reinstalled, or someone may be between the phone and the server. Use the new key only if the server itself shows the same one."
+                }
+                if let Some(error) = error {
+                    Callout { icon: IconKind::Warning, tone: CalloutTone::Red,
+                        "The key was not saved: {error}"
+                    }
                 }
                 span { class: "spacer" }
                 Button { kind: ButtonKind::Primary, onclick: move |()| phone.back(), "Close" }
+                Button {
+                    kind: ButtonKind::Danger,
+                    busy: confirming,
+                    onclick: move |()| {
+                        if opened.elapsed() >= READING_TIME {
+                            phone.confirm(machine, host_key.clone());
+                        }
+                    },
+                    "It matches: use the new key"
+                }
+            }
+        }
+    }
+}
+
+/// The known hosts file has a line the app did not write. That line could hold any server's key,
+/// so every server waits until the user forgets them all.
+#[component]
+pub fn DamagedHostKeys(machine: MachineId, line: usize) -> Element {
+    let phone: Phone = use_context();
+    let (forgetting, error) = {
+        let phone = phone.phone.read();
+        (
+            phone.confirming == Some(machine),
+            phone.confirm_error.clone(),
+        )
+    };
+    rsx! {
+        AppBar {
+            title: "Host keys",
+            lead: Lead::Back,
+            sub: rsx! { span { class: "conn down", "Damaged" } },
+        }
+        main { class: "page-scroll",
+            div { class: "form whole",
+                Callout { icon: IconKind::Warning, tone: CalloutTone::Red,
+                    "Line {line} of the app's list of host keys is not one the app wrote. It could hold any server's key, so the app trusts none of them."
+                }
+                h2 { class: "question", "Forget all host keys?" }
+                p { class: "muted",
+                    "The list is then empty. Each server asks its first question again at its next connection, as when you added it. Check each key on the server itself."
+                }
+                if let Some(error) = error {
+                    Callout { icon: IconKind::Warning, tone: CalloutTone::Red,
+                        "The keys were not forgotten: {error}"
+                    }
+                }
+                span { class: "spacer" }
+                Button {
+                    kind: ButtonKind::Danger,
+                    busy: forgetting,
+                    onclick: move |()| phone.forget_all_host_keys(machine),
+                    "Forget all host keys"
+                }
+                Button { kind: ButtonKind::Quiet, onclick: move |()| phone.back(), "Not now" }
             }
         }
     }

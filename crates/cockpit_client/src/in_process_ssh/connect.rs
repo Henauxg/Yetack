@@ -144,8 +144,12 @@ pub enum UserStep<'error> {
     /// The first connection: the user checks the fingerprint of the key the host presents, and
     /// `HostKey::record` lets the next connection through.
     UnknownHostKey(&'error HostKey),
-    /// The host presents this key, and not the confirmed one.
+    /// The host presents this key, and not the confirmed one. `HostKey::replace` records it in
+    /// place of the confirmed one, once the user checked it on the server.
     HostKeyChanged(&'error HostKey),
+    /// A line of the known hosts file is not one the app wrote, and no host is trusted until
+    /// `forget_all_hosts` empties the file.
+    KnownHostsLine { line: usize },
     /// The server's `authorized_keys` for `user` does not hold the key.
     KeyRefused { user: &'error str },
     /// The key did not sign in time: it waits for the user.
@@ -162,13 +166,13 @@ impl InProcessSshError {
         match self {
             Self::UnknownHostKey(host_key) => Some(UserStep::UnknownHostKey(host_key)),
             Self::HostKeyChanged { host_key, .. } => Some(UserStep::HostKeyChanged(host_key)),
+            Self::KnownHostsLine { line, .. } => Some(UserStep::KnownHostsLine { line: *line }),
             Self::LoginRefused { user, .. } => Some(UserStep::KeyRefused { user }),
             Self::SignTimeout => Some(UserStep::SignTimeout),
             Self::Sign(source) => Some(UserStep::SignFailed(source)),
             Self::Tcp { .. }
             | Self::HostCertificate
             | Self::KnownHosts { .. }
-            | Self::KnownHostsLine { .. }
             | Self::Protocol(_) => None,
         }
     }
@@ -969,6 +973,19 @@ mod tests {
     }
 
     #[test]
+    fn a_line_the_app_did_not_write_needs_the_user() {
+        let damaged = InProcessSshError::KnownHostsLine {
+            path: PathBuf::from("/app/known_hosts"),
+            line: 2,
+        };
+
+        assert!(matches!(
+            damaged.needs_user(),
+            Some(UserStep::KnownHostsLine { line: 2 })
+        ));
+    }
+
+    #[test]
     fn an_error_the_next_attempt_may_not_meet_needs_no_user() {
         let path = PathBuf::from("/app/known_hosts");
         let errors = [
@@ -984,10 +1001,9 @@ mod tests {
             }),
             ConnectError::from(InProcessSshError::HostCertificate),
             ConnectError::from(InProcessSshError::KnownHosts {
-                path: path.clone(),
+                path,
                 source: io::Error::other("unreadable"),
             }),
-            ConnectError::from(InProcessSshError::KnownHostsLine { path, line: 2 }),
         ];
 
         for error in errors {

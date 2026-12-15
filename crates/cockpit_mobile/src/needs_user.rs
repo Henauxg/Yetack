@@ -11,6 +11,9 @@ pub enum NeedsUser {
     UnknownHostKey(PublicKey),
     /// The host presents this key, and not the confirmed one.
     HostKeyChanged(PublicKey),
+    /// The known hosts file has a line the app did not write, at this line number from 1. Every
+    /// server waits until the user forgets all the host keys.
+    KnownHostsDamaged { line: usize },
     /// The server's `authorized_keys` does not hold the phone's key.
     KeyRefused { user: String },
     /// The phone's key did not sign in time: it waits for the user.
@@ -25,15 +28,16 @@ pub enum NeedsUser {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stop {
     pub needs: NeedsUser,
-    /// With `NeedsUser::UnknownHostKey`, what records the key once the user confirms it.
-    pub unknown_key: Option<Box<HostKey>>,
+    /// With `NeedsUser::UnknownHostKey` or `NeedsUser::HostKeyChanged`, what records the key once
+    /// the user confirms it.
+    pub host_key: Option<Box<HostKey>>,
 }
 
 impl From<NeedsUser> for Stop {
     fn from(needs: NeedsUser) -> Self {
         Self {
             needs,
-            unknown_key: None,
+            host_key: None,
         }
     }
 }
@@ -47,11 +51,13 @@ pub fn needs_user(error: &SessionError) -> Option<Stop> {
     let stop = match error.needs_user()? {
         UserStep::UnknownHostKey(host_key) => Stop {
             needs: NeedsUser::UnknownHostKey(host_key.key().clone()),
-            unknown_key: Some(Box::new(host_key.clone())),
+            host_key: Some(Box::new(host_key.clone())),
         },
-        UserStep::HostKeyChanged(host_key) => {
-            NeedsUser::HostKeyChanged(host_key.key().clone()).into()
-        }
+        UserStep::HostKeyChanged(host_key) => Stop {
+            needs: NeedsUser::HostKeyChanged(host_key.key().clone()),
+            host_key: Some(Box::new(host_key.clone())),
+        },
+        UserStep::KnownHostsLine { line } => NeedsUser::KnownHostsDamaged { line }.into(),
         UserStep::KeyRefused { user } => NeedsUser::KeyRefused {
             user: user.to_owned(),
         }
@@ -107,6 +113,19 @@ mod tests {
         assert_eq!(
             needs_user(&failed),
             Some(NeedsUser::SignFailed("the store is locked".to_owned()).into())
+        );
+    }
+
+    #[test]
+    fn a_damaged_list_of_host_keys_needs_the_user() {
+        let damaged = ssh(InProcessSshError::KnownHostsLine {
+            path: "known_hosts".into(),
+            line: 3,
+        });
+
+        assert_eq!(
+            needs_user(&damaged),
+            Some(NeedsUser::KnownHostsDamaged { line: 3 }.into())
         );
     }
 

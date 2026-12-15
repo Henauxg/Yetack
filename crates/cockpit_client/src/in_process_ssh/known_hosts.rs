@@ -36,9 +36,28 @@ pub(super) fn find(path: &Path, name: &HostName) -> Result<Option<Recorded>, InP
 
 /// What `HostKey::record` does.
 pub(super) fn record(path: &Path, host_key: &HostKey) -> Result<(), InProcessSshError> {
+    add(path, host_key, OtherKey::Refuse)
+}
+
+/// What `HostKey::replace` does.
+pub(super) fn replace_key(path: &Path, host_key: &HostKey) -> Result<(), InProcessSshError> {
+    add(path, host_key, OtherKey::Replace)
+}
+
+/// What becomes of another key the file holds for the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OtherKey {
+    /// It stays, and the new key is refused as a change.
+    Refuse,
+    Replace,
+}
+
+/// Writes the key's line in place of any other line for the host. A damaged file fails it.
+fn add(path: &Path, host_key: &HostKey, other: OtherKey) -> Result<(), InProcessSshError> {
     let _changing = lock(path)?;
     match host_key.check(path) {
         Err(InProcessSshError::UnknownHostKey(_)) => {}
+        Err(InProcessSshError::HostKeyChanged { .. }) if other == OtherKey::Replace => {}
         known_or_failed => return known_or_failed,
     }
     let Some(line) = host_key.line() else {
@@ -48,7 +67,7 @@ pub(super) fn record(path: &Path, host_key: &HostKey) -> Result<(), InProcessSsh
         );
         return Err(failed(path, unwritable));
     };
-    let mut bytes = read_bytes(path)?;
+    let mut bytes = without_host(&read_bytes(path)?, host_key.name());
     if !bytes.is_empty() && !bytes.ends_with(b"\n") {
         bytes.push(b'\n');
     }
@@ -68,12 +87,7 @@ pub fn forget_host(known_hosts: &Path, host: &str, port: u16) -> Result<(), InPr
     let name = HostName::new(host.to_owned(), port);
     let _changing = lock(known_hosts)?;
     let bytes = read_bytes(known_hosts)?;
-    let kept: Vec<u8> = bytes
-        .split_inclusive(|&byte| byte == b'\n')
-        .filter(|line| !names(line, &name))
-        .flatten()
-        .copied()
-        .collect();
+    let kept = without_host(&bytes, &name);
     if kept == bytes {
         return Ok(());
     }
@@ -88,6 +102,16 @@ pub fn forget_all_hosts(known_hosts: &Path) -> Result<(), InProcessSshError> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(failed(known_hosts, error)),
         Ok(()) | Err(_) => Ok(()),
     }
+}
+
+/// The lines that do not name the host and port.
+fn without_host(bytes: &[u8], name: &HostName) -> Vec<u8> {
+    bytes
+        .split_inclusive(|&byte| byte == b'\n')
+        .filter(|line| !names(line, name))
+        .flatten()
+        .copied()
+        .collect()
 }
 
 /// Whether a line, which may be damaged after it, starts with the host and port.

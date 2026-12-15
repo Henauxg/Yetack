@@ -133,6 +133,10 @@ pub fn stop_words(needs: &NeedsUser) -> StopWords {
             "This phone's key did not sign the login.".to_owned(),
         ),
         NeedsUser::NoKey(_) => ("No key", "The app cannot open this phone's key.".to_owned()),
+        NeedsUser::KnownHostsDamaged { .. } => (
+            "Not connected",
+            "It waits for the list of host keys.".to_owned(),
+        ),
     };
     StopWords { chip, note }
 }
@@ -206,7 +210,9 @@ fn card(phone: &PhoneState, known: &MachineState, row: MachineRow) -> MachineCar
             text: words.note,
             retry: None,
         });
-        card.action = Some(CardAction::Settle);
+        // The banner over the cards settles a damaged list for every server at once.
+        card.action =
+            (!matches!(needs, NeedsUser::KnownHostsDamaged { .. })).then_some(CardAction::Settle);
         return card;
     }
     if row.tone == Tone::Fine {
@@ -360,6 +366,23 @@ mod tests {
         assert!(atlas.down);
         assert_eq!(atlas.action, Some(CardAction::Settle));
         assert_eq!(atlas.note.as_ref().unwrap().retry, None);
+    }
+
+    #[test]
+    fn a_damaged_list_of_host_keys_leaves_the_cards_no_button() {
+        let (state, mut phone) = demo::agents();
+        phone.stopped(ATLAS, NeedsUser::KnownHostsDamaged { line: 3 });
+
+        let cards = cards(&state, &phone);
+
+        let atlas = named(&cards, "atlas");
+        assert_eq!(atlas.chip, "Not connected");
+        assert_eq!(atlas.tone, CardTone::Waiting);
+        assert_eq!(atlas.action, None);
+        assert_eq!(
+            atlas.note.as_ref().unwrap().text(Instant::now()),
+            "It waits for the list of host keys."
+        );
     }
 
     #[test]

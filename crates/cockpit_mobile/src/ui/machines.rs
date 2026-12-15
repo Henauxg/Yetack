@@ -7,7 +7,7 @@ use cockpit_app::state::machine_load::LoadLevel;
 use dioxus::prelude::*;
 
 use super::icons::{Icon, IconKind};
-use super::parts::{AppBar, Button, ButtonKind, Empty, Lead, TapButton};
+use super::parts::{AppBar, Button, ButtonKind, Callout, CalloutTone, Empty, Lead, TapButton};
 use super::presence::{Shown, use_presence};
 use crate::machines_view::{self, CardAction, CardLoad, CardNote, LoadLine, MachineCard};
 use crate::phone::{Clock, Phone};
@@ -31,6 +31,7 @@ pub fn Machines() -> Element {
             }
         }
         main { class: "page-scroll",
+            DamagedBanner {}
             if cards.is_empty() {
                 Empty {
                     icon: IconKind::Server,
@@ -46,6 +47,32 @@ pub fn Machines() -> Element {
             div { class: "machine-cards",
                 for card in cards {
                     MachineCardView { key: "{card.machine.get()}", card }
+                }
+            }
+        }
+    }
+}
+
+/// The damaged list of host keys holds every server back, so one banner says it for all.
+#[component]
+fn DamagedBanner() -> Element {
+    let phone: Phone = use_context();
+    let waiting = phone.phone.read().host_keys_damaged().next();
+    let shown = use_presence(waiting.map(|(machine, _)| machine));
+    rsx! {
+        Fold { open: is_open(shown.as_ref()),
+            if let Some(shown) = shown {
+                div { class: "banner",
+                    Callout { icon: IconKind::Warning, tone: CalloutTone::Red,
+                        b { "The list of host keys is damaged." }
+                        " The app logs in to no server until it is fixed."
+                    }
+                    Button {
+                        kind: ButtonKind::Quiet,
+                        onclick: move |()| phone.open(Screen::Stop(shown.value)),
+                        "See what to do"
+                        Icon { kind: IconKind::ChevronRight, size: 16 }
+                    }
                 }
             }
         }

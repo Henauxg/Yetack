@@ -68,6 +68,8 @@ pub enum ButtonKind {
     Primary,
     Plain,
     Quiet,
+    /// An action that gives up a safeguard, such as a host key.
+    Danger,
 }
 
 impl ButtonKind {
@@ -76,6 +78,7 @@ impl ButtonKind {
             Self::Primary => "button primary",
             Self::Plain => "button",
             Self::Quiet => "button quiet",
+            Self::Danger => "button danger",
         }
     }
 }

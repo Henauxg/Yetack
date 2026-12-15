@@ -3,7 +3,7 @@
 use cockpit_app::machine::MachineId;
 use dioxus::prelude::*;
 
-use super::host_key::{FirstHostKey, HostKeyChanged};
+use super::host_key::{DamagedHostKeys, FirstHostKey, HostKeyChanged};
 use super::icons::IconKind;
 use super::parts::{
     AppBar, Button, ButtonKind, Callout, CalloutTone, CommandBox, CopyButton, Empty, Lead,
@@ -32,6 +32,7 @@ pub fn Stopped(machine: MachineId) -> Element {
     match needs {
         NeedsUser::UnknownHostKey(host_key) => rsx! { FirstHostKey { machine, host_key } },
         NeedsUser::HostKeyChanged(host_key) => rsx! { HostKeyChanged { machine, host_key } },
+        NeedsUser::KnownHostsDamaged { line } => rsx! { DamagedHostKeys { machine, line } },
         NeedsUser::KeyRefused { user } => rsx! { KeyRefused { machine, user } },
         NeedsUser::SignTimeout | NeedsUser::SignFailed(_) | NeedsUser::NoKey(_) => {
             rsx! { KeyTrouble { machine, needs } }
@@ -123,6 +124,7 @@ fn KeyTrouble(machine: MachineId, needs: NeedsUser) -> Element {
         ),
         NeedsUser::UnknownHostKey(_)
         | NeedsUser::HostKeyChanged(_)
+        | NeedsUser::KnownHostsDamaged { .. }
         | NeedsUser::KeyRefused { .. } => return rsx! {},
     };
     rsx! {

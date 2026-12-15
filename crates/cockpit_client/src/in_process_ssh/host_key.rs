@@ -89,6 +89,12 @@ impl HostKey {
         known_hosts::record(known_hosts, self)
     }
 
+    /// Records the key in place of the one the file holds for the host and port, once the user
+    /// checked on the server that its key was replaced. Like `record`, it fails on a damaged file.
+    pub fn replace(&self, known_hosts: &Path) -> Result<(), InProcessSshError> {
+        known_hosts::replace_key(known_hosts, self)
+    }
+
     /// Accepts the key when the file holds it for the host and port. Unlike OpenSSH, a key of
     /// another algorithm than the recorded one counts as a change, since the client always asks
     /// for the same algorithms.
@@ -193,6 +199,44 @@ mod tests {
             text,
             format!("[other-box]:22 {SECOND}\n[build-box]:22 {FIRST}\n")
         );
+    }
+
+    #[test]
+    fn a_replaced_key_takes_the_place_of_the_hosts_old_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("known_hosts");
+        host_key("build-box", 22, FIRST).record(&file).unwrap();
+        host_key("other-box", 22, SECOND).record(&file).unwrap();
+        let presented = host_key("Build-Box", 22, P256);
+
+        presented.replace(&file).unwrap();
+        presented.replace(&file).unwrap();
+
+        presented.check(&file).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            text,
+            format!("[other-box]:22 {SECOND}\n[Build-Box]:22 {P256}\n")
+        );
+    }
+
+    #[test]
+    fn a_damaged_file_is_not_replaced_in() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("known_hosts");
+        let damaged = format!("[build-box]:22 {FIRST}\n# a comment\n");
+        std::fs::write(&file, &damaged).unwrap();
+
+        let result = host_key("build-box", 22, SECOND).replace(&file);
+
+        assert!(
+            matches!(
+                &result,
+                Err(InProcessSshError::KnownHostsLine { line: 2, .. })
+            ),
+            "{result:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged);
     }
 
     #[test]

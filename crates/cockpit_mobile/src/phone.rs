@@ -27,6 +27,8 @@ enum ToLink {
     /// Connects to a server just added.
     Connect(MachineId),
     Server(MachineId, Command),
+    /// Empties the known hosts file, from the screen of this server's stop.
+    ForgetAllHostKeys(MachineId),
     /// The app came back in front.
     InFront,
 }
@@ -86,6 +88,16 @@ impl Phone {
         });
         self.link
             .send(ToLink::Server(machine, Command::Confirm(key)));
+    }
+
+    /// The user forgets every host key, from the screen of `machine`'s stop: the servers that
+    /// waited for it then ask about their keys again.
+    pub fn forget_all_host_keys(&self, machine: MachineId) {
+        self.change_phone(|phone| {
+            phone.confirming = Some(machine);
+            phone.confirm_error = None;
+        });
+        self.link.send(ToLink::ForgetAllHostKeys(machine));
     }
 
     pub fn in_front(&self) {
@@ -179,6 +191,7 @@ impl Links {
                     Some(key) => self.connect(machine, &key),
                     None => self.stop_without_key(),
                 },
+                ToLink::ForgetAllHostKeys(machine) => self.forget_all_host_keys(machine).await,
                 ToLink::Server(_, _) if self.key.is_none() => self.open_key().await,
                 ToLink::Server(machine, command) => self.send(machine, command),
                 ToLink::InFront => self.retry_lost(),
@@ -267,6 +280,29 @@ impl Links {
         if let Some(commands) = self.servers.get(&machine) {
             // The task ends with the app.
             let _ = commands.send(command);
+        }
+    }
+
+    async fn forget_all_host_keys(&mut self, machine: MachineId) {
+        let known_hosts = self.storage.known_hosts();
+        let forgetting =
+            tokio::task::spawn_blocking(move || cockpit_client::forget_all_hosts(&known_hosts));
+        let forgotten = match forgetting.await {
+            Ok(forgotten) => forgotten.map_err(|error| state::error_chain(&error)),
+            Err(error) => Err(error.to_string()),
+        };
+        if let Err(error) = forgotten {
+            self.phone.write().not_confirmed(machine, error);
+            return;
+        }
+        let waiting: Vec<MachineId> = self
+            .phone
+            .peek()
+            .host_keys_damaged()
+            .map(|(machine, _)| machine)
+            .collect();
+        for machine in waiting {
+            self.send(machine, Command::Retry);
         }
     }
 
