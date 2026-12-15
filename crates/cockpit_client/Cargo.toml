@@ -9,6 +9,8 @@ publish = false
 [features]
 # An SSH client in this process instead of the `ssh` program, for a platform without one.
 russh = ["dep:russh"]
+# What the apps' tests build in place of a connection, such as the key a host presented.
+test-support = []
 
 [dependencies]
 cockpit_protocol.workspace = true

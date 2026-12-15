@@ -60,6 +60,7 @@ ndk-context = { version = "0.1.1", optional = true }
 
 [dev-dependencies]
 cockpit_app = { workspace = true, features = ["test-support"] }
+cockpit_client = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

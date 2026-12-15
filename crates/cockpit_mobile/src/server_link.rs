@@ -544,6 +544,117 @@ mod tests {
         let (_peer, ()) =
             in_time(async { tokio::join!(stopped, link.run(received, recorder)) }).await;
     }
+
+    /// A key no one has the private half of.
+    fn made_up_key(number: u8) -> PublicKey {
+        use cockpit_client::ssh_key::public::{Ed25519PublicKey, KeyData};
+
+        PublicKey::from(KeyData::Ed25519(Ed25519PublicKey([number; 32])))
+    }
+
+    /// The known hosts file's text once it holds lark's `key` alone.
+    fn holding(key: &PublicKey) -> String {
+        format!("[lark]:22 {}\n", key.to_openssh().unwrap())
+    }
+
+    /// A link that keeps its host keys in `known_hosts`, and its stop at `needs`, after lark
+    /// presented `presented`.
+    fn stopped_at(
+        known_hosts: PathBuf,
+        needs: NeedsUser,
+        presented: &PublicKey,
+    ) -> (ServerLink, Stop) {
+        let (mut link, _streams) = in_app();
+        link.known_hosts = known_hosts;
+        let host_key = HostKey::presented("lark", 22, presented.clone());
+        let stop = Stop {
+            needs,
+            host_key: Some(Box::new(host_key)),
+        };
+        (link, stop)
+    }
+
+    #[tokio::test]
+    async fn only_the_key_the_user_saw_is_recorded() {
+        let temp = tempfile::tempdir().unwrap();
+        let known_hosts = temp.path().join("known_hosts");
+        let (seen, other) = (made_up_key(1), made_up_key(2));
+        let needs = NeedsUser::UnknownHostKey(seen.clone());
+        let (link, stop) = stopped_at(known_hosts.clone(), needs, &seen);
+        let (commands, mut received) = mpsc::unbounded_channel();
+        let (recorder, mut heard) = Recorder::new();
+        commands.send(Command::Confirm(other)).unwrap();
+        commands.send(Command::Confirm(seen.clone())).unwrap();
+
+        let waited = in_time(link.wait_for_user(stop, &mut received, &recorder)).await;
+
+        assert_eq!(waited, Some(()));
+        assert_eq!(heard.try_recv().unwrap(), Heard::Confirmed(seen.clone()));
+        assert!(heard.try_recv().is_err(), "the other key confirms nothing");
+        assert_eq!(
+            std::fs::read_to_string(&known_hosts).unwrap(),
+            holding(&seen)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_changed_key_takes_the_old_ones_place_once_confirmed() {
+        let temp = tempfile::tempdir().unwrap();
+        let known_hosts = temp.path().join("known_hosts");
+        let (old, new) = (made_up_key(1), made_up_key(2));
+        std::fs::write(&known_hosts, holding(&old)).unwrap();
+        let needs = NeedsUser::HostKeyChanged(new.clone());
+        let (link, stop) = stopped_at(known_hosts.clone(), needs, &new);
+        let (commands, mut received) = mpsc::unbounded_channel();
+        let (recorder, mut heard) = Recorder::new();
+        commands.send(Command::Confirm(old.clone())).unwrap();
+        commands.send(Command::Confirm(new.clone())).unwrap();
+
+        let waited = in_time(link.wait_for_user(stop, &mut received, &recorder)).await;
+
+        assert_eq!(waited, Some(()));
+        assert_eq!(heard.try_recv().unwrap(), Heard::Confirmed(new.clone()));
+        assert!(heard.try_recv().is_err(), "the old key confirms nothing");
+        assert_eq!(
+            std::fs::read_to_string(&known_hosts).unwrap(),
+            holding(&new)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_key_that_is_not_recorded_can_be_confirmed_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("missing");
+        let known_hosts = folder.join("known_hosts");
+        let seen = made_up_key(1);
+        let needs = NeedsUser::UnknownHostKey(seen.clone());
+        let (link, stop) = stopped_at(known_hosts.clone(), needs, &seen);
+        let (commands, mut received) = mpsc::unbounded_channel();
+        let (recorder, mut heard) = Recorder::new();
+
+        let user = async {
+            commands.send(Command::Confirm(seen.clone())).unwrap();
+            let refused = in_time(heard.recv()).await;
+            assert!(
+                matches!(refused, Some(Heard::NotConfirmed(_))),
+                "{refused:?}"
+            );
+            std::fs::create_dir(&folder).unwrap();
+            commands.send(Command::Confirm(seen.clone())).unwrap();
+            assert_eq!(
+                in_time(heard.recv()).await,
+                Some(Heard::Confirmed(seen.clone()))
+            );
+        };
+        let waiting = link.wait_for_user(stop, &mut received, &recorder);
+        let ((), waited) = in_time(async { tokio::join!(user, waiting) }).await;
+
+        assert_eq!(waited, Some(()));
+        assert_eq!(
+            std::fs::read_to_string(&known_hosts).unwrap(),
+            holding(&seen)
+        );
+    }
 }
 
 #[cfg(test)]

@@ -61,6 +61,13 @@ impl HostKey {
         }
     }
 
+    /// The key `host` presents on `port`, as a connection would report it.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn presented(host: &str, port: u16, key: PublicKey) -> Self {
+        Self::new(host.to_owned(), port, key)
+    }
+
     #[must_use]
     pub fn host(&self) -> &str {
         &self.name.host
