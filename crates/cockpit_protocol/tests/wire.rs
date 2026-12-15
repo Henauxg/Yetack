@@ -1550,7 +1550,7 @@ fn client_messages() -> Vec<ClientMessage> {
     for (raw, request) in (1..).zip(requests) {
         messages.push(ClientMessage::Request {
             id: RequestId::new(raw),
-            request,
+            request: Box::new(request),
         });
     }
     messages.push(ClientMessage::Pong);
@@ -2203,11 +2203,11 @@ fn a_hello_without_heartbeat_reads_as_a_client_that_does_not_answer_pings() {
 fn a_prompt_request_on_the_wire() {
     let message = ClientMessage::Request {
         id: RequestId::new(7),
-        request: Request::AgentPrompt(PromptParams {
+        request: Box::new(Request::AgentPrompt(PromptParams {
             agent: agent(),
             prompt: prompt(),
             delivery: PromptDelivery::Steer,
-        }),
+        })),
     };
 
     assert_wire(
@@ -2257,10 +2257,10 @@ fn waiting_prompts_and_their_requests_on_the_wire() {
     let [sent, _] = details().waiting_prompts.try_into().unwrap();
     let send = ClientMessage::Request {
         id: RequestId::new(12),
-        request: Request::AgentSendQueued(QueuedPromptParams {
+        request: Box::new(Request::AgentSendQueued(QueuedPromptParams {
             agent: agent(),
             prompt: PromptId::new(5),
-        }),
+        })),
     };
 
     assert_wire(
@@ -2690,10 +2690,10 @@ fn a_pdf_answer_on_the_wire() {
 fn a_rename_request_on_the_wire() {
     let message = ClientMessage::Request {
         id: RequestId::new(9),
-        request: Request::AgentRename(RenameParams {
+        request: Box::new(Request::AgentRename(RenameParams {
             agent: agent(),
             title: "Login form".to_owned(),
-        }),
+        })),
     };
 
     assert_wire(
@@ -2713,10 +2713,10 @@ fn a_rename_request_on_the_wire() {
 fn a_mark_request_on_the_wire() {
     let message = ClientMessage::Request {
         id: RequestId::new(10),
-        request: Request::AgentMark(MarkParams {
+        request: Box::new(Request::AgentMark(MarkParams {
             agent: agent(),
             mark: Mark::ToHandle,
-        }),
+        })),
     };
 
     assert_wire(
@@ -2736,12 +2736,12 @@ fn a_mark_request_on_the_wire() {
 fn a_change_of_working_folder_on_the_wire() {
     let message = ClientMessage::Request {
         id: RequestId::new(11),
-        request: Request::AgentChangeFolder(PlaceParams {
+        request: Box::new(Request::AgentChangeFolder(PlaceParams {
             agent: agent(),
             folder: PathBuf::from("/work/app_moved"),
             account: Some(AccountId::new(2)),
             memory: MemoryCopy::Copy,
-        }),
+        })),
     };
 
     assert_wire(
@@ -2766,17 +2766,17 @@ fn a_change_of_working_folder_on_the_wire() {
 fn a_folder_listing_on_the_wire() {
     let request = ClientMessage::Request {
         id: RequestId::new(11),
-        request: Request::AgentListDir(ListDirParams {
+        request: Box::new(Request::AgentListDir(ListDirParams {
             agent: agent(),
             path: PathBuf::from("src"),
-        }),
+        })),
     };
     let search = ClientMessage::Request {
         id: RequestId::new(12),
-        request: Request::AgentFindFiles(FindFilesParams {
+        request: Box::new(Request::AgentFindFiles(FindFilesParams {
             agent: agent(),
             name: "login".to_owned(),
-        }),
+        })),
     };
     let answer = ServerMessage::Response {
         id: RequestId::new(11),
@@ -2822,9 +2822,9 @@ fn a_folder_listing_on_the_wire() {
 fn a_folders_listing_on_the_wire() {
     let request = ClientMessage::Request {
         id: RequestId::new(13),
-        request: Request::FoldersList(FoldersListParams {
+        request: Box::new(Request::FoldersList(FoldersListParams {
             path: PathBuf::from("/srv/projects"),
-        }),
+        })),
     };
     let answer = ServerMessage::Response {
         id: RequestId::new(13),
@@ -2881,18 +2881,18 @@ fn git_requests_and_answers_on_the_wire() {
     let hash = "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432";
     let file_request = ClientMessage::Request {
         id: RequestId::new(14),
-        request: Request::AgentGitFile(GitFileParams {
+        request: Box::new(Request::AgentGitFile(GitFileParams {
             agent: agent(),
             path: PathBuf::from("/srv/projects/shop/src/login.rs"),
-        }),
+        })),
     };
     let show_request = ClientMessage::Request {
         id: RequestId::new(15),
-        request: Request::AgentGitShow(GitShowParams {
+        request: Box::new(Request::AgentGitShow(GitShowParams {
             agent: agent(),
             path: PathBuf::from("/srv/projects/shop/src/login.rs"),
             commit: CommitHash::new(hash).unwrap(),
-        }),
+        })),
     };
     let file = ResponseBody::GitFile(GitFile::Committed {
         head: git_commit(),
@@ -3052,7 +3052,7 @@ fn git_requests_and_answers_on_the_wire() {
 fn a_close_request_on_the_wire() {
     let message = ClientMessage::Request {
         id: RequestId::new(11),
-        request: Request::AgentClose(AgentParams { agent: agent() }),
+        request: Box::new(Request::AgentClose(AgentParams { agent: agent() })),
     };
 
     assert_wire(
@@ -3113,10 +3113,10 @@ fn reloads_and_their_answers_on_the_wire() {
 fn move_requests_on_the_wire() {
     let request = |before| ClientMessage::Request {
         id: RequestId::new(10),
-        request: Request::AgentMove(MoveParams {
+        request: Box::new(Request::AgentMove(MoveParams {
             agent: agent(),
             before,
-        }),
+        })),
     };
 
     assert_wire(
@@ -3141,13 +3141,13 @@ fn move_requests_on_the_wire() {
 fn a_question_answer_on_the_wire() {
     let message = ClientMessage::Request {
         id: RequestId::new(8),
-        request: Request::AgentAnswer(AnswerParams {
+        request: Box::new(Request::AgentAnswer(AnswerParams {
             agent: agent(),
             pending: pending(),
             answer: Answer::Question {
                 answers: question_answers(),
             },
-        }),
+        })),
     };
 
     assert_wire(
@@ -3176,7 +3176,7 @@ fn a_question_answer_on_the_wire() {
 fn a_request_without_params_has_no_params_field() {
     let message = ClientMessage::Request {
         id: RequestId::new(9),
-        request: Request::SessionsList,
+        request: Box::new(Request::SessionsList),
     };
 
     let json = serde_json::to_string(&message).unwrap();
@@ -3508,14 +3508,14 @@ fn responses_on_the_wire() {
 fn machine_load_requests_on_the_wire() {
     let load = ClientMessage::Request {
         id: RequestId::new(11),
-        request: Request::MachineLoad,
+        request: Box::new(Request::MachineLoad),
     };
     let stop = ClientMessage::Request {
         id: RequestId::new(12),
-        request: Request::AgentStopProcess(StopProcessParams {
+        request: Box::new(Request::AgentStopProcess(StopProcessParams {
             agent: agent(),
             pid: ProcessId::new(4242),
-        }),
+        })),
     };
 
     assert_wire(

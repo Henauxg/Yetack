@@ -676,7 +676,7 @@ fn peer(words: &[&str]) -> io::Result<String> {
     for (id, request) in (1..).zip(requests) {
         let request = ClientMessage::Request {
             id: RequestId::new(id),
-            request,
+            request: Box::new(request),
         };
         answers.push(match exchange(&request)? {
             ServerMessage::Response {

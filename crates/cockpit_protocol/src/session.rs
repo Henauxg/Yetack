@@ -97,7 +97,8 @@ pub enum ClientMessage {
     },
     Request {
         id: RequestId,
-        request: Request,
+        /// Boxed: a request is ten times the size of the other messages.
+        request: Box<Request>,
     },
     /// The answer to a `Ping`.
     Pong,

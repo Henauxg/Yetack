@@ -277,16 +277,21 @@ fn scheduled_not_found(agent: AgentId, prompt: ScheduledPromptId) -> ErrorBody {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    #[cfg(unix)]
     use std::time::Duration;
 
     use cockpit_protocol::{
-        AccountId, Base64, ClaudeSessionId, Image, ImageMediaType, ItemBody, Mark, Position,
-        Request, SendTrigger, StartParams,
+        AccountId, Base64, ClaudeSessionId, Image, ImageMediaType, Mark, Position, SendTrigger,
     };
+    #[cfg(unix)]
+    use cockpit_protocol::{ItemBody, Request, StartParams};
+    #[cfg(unix)]
     use tokio::sync::mpsc;
 
+    #[cfg(unix)]
     use crate::hub::agents::STOPPED_WHILE_STARTING;
     use crate::hub::folders::{MoveStage, PendingMove};
+    #[cfg(unix)]
     use crate::hub::input::HubInput;
     use crate::store::{AgentRecord, AgentsFile, ResumeAs, StateDir};
     #[cfg(unix)]
@@ -411,6 +416,7 @@ mod tests {
         false
     }
 
+    #[cfg(unix)]
     fn user_messages(hub: &Hub, agent: AgentId) -> Vec<String> {
         hub.agents[&agent]
             .view

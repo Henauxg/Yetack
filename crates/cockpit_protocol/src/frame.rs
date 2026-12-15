@@ -357,9 +357,9 @@ mod tests {
         writer.send(&hello(3)).await.unwrap();
         let interrupt = ClientMessage::Request {
             id: RequestId::new(1),
-            request: Request::AgentInterrupt(AgentParams {
+            request: Box::new(Request::AgentInterrupt(AgentParams {
                 agent: AgentId::new(2),
-            }),
+            })),
         };
         writer.send(&interrupt).await.unwrap();
 

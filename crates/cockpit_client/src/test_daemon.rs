@@ -139,7 +139,7 @@ impl Peer {
 
     pub(crate) async fn request(&mut self) -> (RequestId, Request) {
         match self.next().await {
-            Some(ClientMessage::Request { id, request }) => (id, request),
+            Some(ClientMessage::Request { id, request }) => (id, *request),
             other => panic!("expected a request, got {other:?}"),
         }
     }

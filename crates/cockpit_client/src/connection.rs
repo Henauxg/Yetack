@@ -328,7 +328,7 @@ async fn run<R, W>(
                 };
                 let id = next_id;
                 next_id = next_id.next();
-                match Frame::encode(&ClientMessage::Request { id, request }) {
+                match Frame::encode(&ClientMessage::Request { id, request: Box::new(request) }) {
                     Ok(frame) => {
                         pending.insert(id, reply);
                         // When the writer has stopped, `write_failure` ends the loop.

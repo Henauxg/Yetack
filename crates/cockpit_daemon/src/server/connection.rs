@@ -396,7 +396,10 @@ where
                             continue;
                         }
                         let (reply, answer) = oneshot::channel();
-                        hub.send(HubInput::Request { request, reply })
+                        hub.send(HubInput::Request {
+                            request: *request,
+                            reply,
+                        })
                             .await
                             .map_err(|_| End::HubGone)?;
                         in_flight.spawn(async move {
@@ -675,7 +678,7 @@ mod tests {
             };
             let request = ClientMessage::Request {
                 id: RequestId::new(self.requests),
-                request: Request::SettingsSet(settings.clone()),
+                request: Box::new(Request::SettingsSet(settings.clone())),
             };
             self.send(&request).await;
             let record = self.next_event().await;
@@ -874,9 +877,9 @@ mod tests {
 
         let request = ClientMessage::Request {
             id: RequestId::new(1),
-            request: Request::DaemonSetClaudeCommand(ClaudeCommandParams {
+            request: Box::new(Request::DaemonSetClaudeCommand(ClaudeCommandParams {
                 command: Some(command.clone()),
-            }),
+            })),
         };
         setter.send(&request).await;
         let followed = follower.next_event().await;
@@ -1045,7 +1048,7 @@ mod tests {
         };
         let request = ClientMessage::Request {
             id: RequestId::new(1),
-            request: Request::SettingsSet(settings.clone()),
+            request: Box::new(Request::SettingsSet(settings.clone())),
         };
         let frame = Frame::encode(&request).unwrap();
 
@@ -1087,7 +1090,7 @@ mod tests {
         for id in 1..=count {
             let request = ClientMessage::Request {
                 id: RequestId::new(id),
-                request: Request::SettingsSet(settings.clone()),
+                request: Box::new(Request::SettingsSet(settings.clone())),
             };
             client.send(&request).await;
         }

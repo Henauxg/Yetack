@@ -668,13 +668,15 @@ fn task_not_found(id: TaskId) -> ErrorBody {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::time::Duration;
 
     use cockpit_protocol::{
-        AccountId, Base64, ClaudeSessionId, Frame, ImageMediaType, ItemBody, MAX_TASK_IMAGES, Mark,
-        MissedRun, Position, PromptDelivery, Request, Schedule, TaskDate, TaskSpec, TaskTime,
-        TaskZone, Weekday,
+        AccountId, Base64, ClaudeSessionId, Frame, ImageMediaType, MAX_TASK_IMAGES, Mark,
+        MissedRun, Position, Schedule, TaskDate, TaskSpec, TaskTime, TaskZone, Weekday,
     };
+    #[cfg(unix)]
+    use cockpit_protocol::{ItemBody, PromptDelivery, Request};
     use tokio::sync::mpsc;
 
     use crate::hub::folders::{MoveStage, PendingMove};
@@ -682,6 +684,7 @@ mod tests {
     #[cfg(unix)]
     use crate::test_script;
     use crate::transcript::ProcessSession;
+    use crate::windows_path;
 
     use super::*;
 
@@ -740,6 +743,7 @@ mod tests {
     }
 
     /// Adds a task as the file would hold it, due at `next_run`.
+    #[cfg(unix)]
     fn put_task(hub: &mut Hub, spec: TaskSpec, next_run: Timestamp) -> TaskId {
         let id = hub.tasks.take_id().unwrap();
         hub.tasks.tasks.push(Task {
@@ -797,10 +801,12 @@ mod tests {
         hub.tasks.get(id).unwrap()
     }
 
+    #[cfg(unix)]
     fn outcome(hub: &Hub, id: TaskId) -> Option<RunOutcome> {
         task(hub, id).last_run.clone().map(|run| run.outcome)
     }
 
+    #[cfg(unix)]
     fn runs_of(hub: &Hub, id: TaskId) -> Vec<AgentId> {
         hub.agents
             .values()
@@ -809,6 +815,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(unix)]
     fn user_messages(hub: &Hub, agent: AgentId) -> Vec<String> {
         hub.agents[&agent]
             .view
@@ -889,6 +896,7 @@ mod tests {
     }
 
     /// Hands the hub its inputs until `done` holds, within 10 seconds.
+    #[cfg(unix)]
     async fn until(
         hub: &mut Hub,
         inputs: &mut mpsc::Receiver<HubInput>,
@@ -1584,7 +1592,11 @@ mod tests {
         let RunsIn::NewAgent { folder: kept, .. } = saved.spec.runs_in else {
             panic!("the task changed its place");
         };
-        assert_eq!(kept, folder.canonicalize().unwrap());
+        // As an agent's folder: resolved, and on Windows in the form a user writes.
+        assert_eq!(
+            kept,
+            windows_path::shown_path(&folder.canonicalize().unwrap())
+        );
         assert_eq!(hub.tasks.tasks.len(), 1);
     }
 
