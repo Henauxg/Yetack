@@ -140,9 +140,15 @@
             # target folder or replace this repository's clippy config. The app links the speech
             # library in the target folder, and finds it there through its run path: the compiler
             # wrapper's purity check would drop both paths, which are outside the store.
+            # GLib finds the GSettings schemas through XDG_DATA_DIRS, where the package's
+            # wrapper puts them: without GNOME's interface schema, GTK on Wayland reads neither
+            # the desktop's text scaling nor its other settings. They go last, so that the
+            # programs the app starts, which inherit the variable, still find the system's own
+            # schemas first.
             shellHook = ''
               unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR RUSTFLAGS CLIPPY_CONF_DIR
               export NIX_ENFORCE_PURITY=0
+              export XDG_DATA_DIRS="''${XDG_DATA_DIRS:+$XDG_DATA_DIRS:}$GSETTINGS_SCHEMAS_PATH"
             '';
           };
         });
