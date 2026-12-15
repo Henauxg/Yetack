@@ -1,0 +1,67 @@
+[package]
+name = "cockpit_mobile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "The Android app: watch Claude Code agents on servers, over SSH inside the app"
+
+[[bin]]
+name = "yetack-mobile"
+path = "src/main.rs"
+required-features = ["app"]
+
+[features]
+# The app itself. Off by default, so that a build of the whole workspace does not build
+# cockpit_client with its SSH client, which Cargo would then give the desktop app and `yetack` too.
+app = [
+    "cockpit_client/russh",
+    "dep:anyhow",
+    "dep:dioxus",
+    "dep:futures-util",
+    "dep:getrandom",
+    "dep:jiff",
+    "dep:jni",
+    "dep:ndk-context",
+    "dep:p256",
+]
+
+[dependencies]
+anyhow = { workspace = true, optional = true }
+cockpit_app.workspace = true
+cockpit_client.workspace = true
+cockpit_protocol.workspace = true
+futures-util = { version = "0.3.31", optional = true }
+# Makes the window's key file.
+getrandom = { version = "0.4", optional = true }
+# Reads the Android Keystore's signature and public key, which are DER. russh builds it already.
+p256 = { version = "0.14", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+strum.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+# The desktop app's Dioxus, with the renderer each target needs. A workspace build thus never has
+# both.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+dioxus = { git = "https://github.com/Henauxg/dioxus-fork", rev = "32d8a256298e21a7212b46a7d5268f4d224857b4", version = "0.7.10", default-features = false, features = ["desktop", "launch", "lib"], optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+dioxus = { git = "https://github.com/Henauxg/dioxus-fork", rev = "32d8a256298e21a7212b46a7d5268f4d224857b4", version = "0.7.10", default-features = false, features = ["launch", "lib", "mobile"], optional = true }
+# Android keeps its time zones in one file of its own.
+jiff = { version = "1.0.1", default-features = false, features = ["std", "tz-system", "tzdb-concatenated"], optional = true }
+# The Keystore, the clipboard and the app's folder, with the versions wry and tao bring.
+jni = { version = "0.21.1", optional = true }
+ndk-context = { version = "0.1.1", optional = true }
+
+[dev-dependencies]
+cockpit_app = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

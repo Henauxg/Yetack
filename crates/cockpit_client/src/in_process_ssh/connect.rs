@@ -136,6 +136,44 @@ pub enum InProcessSshError {
     Protocol(#[from] russh::Error),
 }
 
+/// What the user must do before a connection can succeed. Trying again without it meets the same
+/// error. A failed login costs more: sshd counts each one against the address and then refuses it
+/// for a while (`PerSourcePenalties`). A key that asks the user asks again.
+#[derive(Debug, Clone, Copy)]
+pub enum UserStep<'error> {
+    /// The first connection: the user checks the fingerprint of the key the host presents, and
+    /// `HostKey::record` lets the next connection through.
+    UnknownHostKey(&'error HostKey),
+    /// The host presents this key, and not the confirmed one.
+    HostKeyChanged(&'error HostKey),
+    /// The server's `authorized_keys` for `user` does not hold the key.
+    KeyRefused { user: &'error str },
+    /// The key did not sign in time: it waits for the user.
+    SignTimeout,
+    /// The key failed to sign.
+    SignFailed(&'error SignError),
+}
+
+impl InProcessSshError {
+    /// The step the user must take before another attempt can succeed, or `None` for an error
+    /// that the next attempt may not meet, such as a network that is away.
+    #[must_use]
+    pub fn needs_user(&self) -> Option<UserStep<'_>> {
+        match self {
+            Self::UnknownHostKey(host_key) => Some(UserStep::UnknownHostKey(host_key)),
+            Self::HostKeyChanged { host_key, .. } => Some(UserStep::HostKeyChanged(host_key)),
+            Self::LoginRefused { user, .. } => Some(UserStep::KeyRefused { user }),
+            Self::SignTimeout => Some(UserStep::SignTimeout),
+            Self::Sign(source) => Some(UserStep::SignFailed(source)),
+            Self::Tcp { .. }
+            | Self::HostCertificate
+            | Self::KnownHosts { .. }
+            | Self::KnownHostsLine { .. }
+            | Self::Protocol(_) => None,
+        }
+    }
+}
+
 /// russh's login reports with it that the connection closed.
 impl From<russh::SendError> for InProcessSshError {
     fn from(_: russh::SendError) -> Self {
@@ -877,6 +915,83 @@ mod tests {
                 "{kind}: {:?}",
                 result.err()
             );
+        }
+    }
+
+    const KEY: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID0o7o/Tsk9iPIMFMw13k/npUcF3TBbplGrfVSYSgQyW";
+
+    fn host_key() -> Box<HostKey> {
+        let key = PublicKey::from_openssh(KEY).unwrap();
+        Box::new(HostKey::new("lark".to_owned(), 22, key))
+    }
+
+    #[test]
+    fn a_host_key_a_refused_key_or_a_signature_needs_the_user() {
+        let unknown = InProcessSshError::UnknownHostKey(host_key());
+        let changed = InProcessSshError::HostKeyChanged {
+            host_key: host_key(),
+            line: 3,
+        };
+        let refused = InProcessSshError::LoginRefused {
+            user: "ops".to_owned(),
+            fingerprint: host_key().key().fingerprint(HashAlg::Sha256),
+        };
+        let failed =
+            InProcessSshError::Sign(SignError::new(io::Error::other("the store is locked")));
+
+        assert!(matches!(
+            unknown.needs_user(),
+            Some(UserStep::UnknownHostKey(key)) if *key == *host_key()
+        ));
+        assert!(matches!(
+            changed.needs_user(),
+            Some(UserStep::HostKeyChanged(key)) if *key == *host_key()
+        ));
+        assert!(matches!(
+            refused.needs_user(),
+            Some(UserStep::KeyRefused { user: "ops" })
+        ));
+        assert!(matches!(
+            InProcessSshError::SignTimeout.needs_user(),
+            Some(UserStep::SignTimeout)
+        ));
+        assert!(matches!(
+            failed.needs_user(),
+            Some(UserStep::SignFailed(error)) if error.to_string() == "the store is locked"
+        ));
+        assert!(
+            ConnectError::from(InProcessSshError::SignTimeout)
+                .needs_user()
+                .is_some(),
+            "the connection's error says it too"
+        );
+    }
+
+    #[test]
+    fn an_error_the_next_attempt_may_not_meet_needs_no_user() {
+        let path = PathBuf::from("/app/known_hosts");
+        let errors = [
+            ConnectError::Timeout,
+            ConnectError::VersionMismatch { daemon: 1 },
+            ConnectError::Ssh {
+                stderr: "yetack: not found".to_owned(),
+            },
+            ConnectError::from(InProcessSshError::Tcp {
+                host: "lark".to_owned(),
+                port: 22,
+                source: io::Error::other("unreachable"),
+            }),
+            ConnectError::from(InProcessSshError::HostCertificate),
+            ConnectError::from(InProcessSshError::KnownHosts {
+                path: path.clone(),
+                source: io::Error::other("unreadable"),
+            }),
+            ConnectError::from(InProcessSshError::KnownHostsLine { path, line: 2 }),
+        ];
+
+        for error in errors {
+            assert!(error.needs_user().is_none(), "{error}");
         }
     }
 }

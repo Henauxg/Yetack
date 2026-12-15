@@ -1,6 +1,6 @@
 # cockpit_desktop
 
-The desktop app: components in `src/ui/`, one style sheet in `src/style.css`. The shared state and logic are in the `cockpit_app` crate, which the planned mobile app shares. It knows of no desktop feature: what only the desktop has (this computer's daemon, the app's own update, dictation, the config file) goes in this crate, in `DesktopState` beside the shared state. Logic any app's screens use, with no Dioxus, goes in `cockpit_app`.
+The desktop app: components in `src/ui/`, one style sheet in `src/style.css`. The shared state and logic are in the `cockpit_app` crate, which the mobile app (`cockpit_mobile`) shares. It knows of no desktop feature: what only the desktop has (this computer's daemon, the app's own update, dictation, the config file) goes in this crate, in `DesktopState` beside the shared state. Logic any app's screens use, with no Dioxus, goes in `cockpit_app`.
 These rules add to the root [AGENTS.md](../../AGENTS.md).
 
 ## Interaction and motion

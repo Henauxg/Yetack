@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- crates/cockpit_desktop/assets/yetack.svg, in the part of the icon every launcher shows. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.16"
+        android:scaleY="0.16"
+        android:translateX="13.04"
+        android:translateY="13.04">
+        <path
+            android:pathData="M108,256a148,148 0 1,0 296,0a148,148 0 1,0 -296,0"
+            android:strokeWidth="16"
+            android:strokeColor="#3a3a3a" />
+        <path
+            android:fillColor="#2dd4bf"
+            android:pathData="M192,256a64,64 0 1,0 128,0a64,64 0 1,0 -128,0" />
+        <path
+            android:fillColor="#f5a524"
+            android:pathData="M220,108a36,36 0 1,0 72,0a36,36 0 1,0 -72,0"
+            android:strokeWidth="14"
+            android:strokeColor="#141414" />
+        <path
+            android:fillColor="#ececec"
+            android:pathData="M91.8,330a36,36 0 1,0 72,0a36,36 0 1,0 -72,0"
+            android:strokeWidth="14"
+            android:strokeColor="#141414" />
+        <path
+            android:fillColor="#2dd4bf"
+            android:pathData="M348.2,330a36,36 0 1,0 72,0a36,36 0 1,0 -72,0"
+            android:strokeWidth="14"
+            android:strokeColor="#141414" />
+    </group>
+</vector>

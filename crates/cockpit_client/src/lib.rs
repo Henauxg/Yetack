@@ -22,7 +22,7 @@ pub use error::{CloseError, ConnectError, RequestError};
 #[cfg(feature = "russh")]
 pub use in_process_ssh::{
     ClientKey, HostKey, InProcessSshError, KeyFile, KeyFileError, SignError, SignFuture, SshSigner,
-    SshTarget, forget_all_hosts, forget_host, ssh_key,
+    SshTarget, UserStep, forget_all_hosts, forget_host, ssh_key,
 };
 pub use requester::Requester;
 pub use session::{Backoff, Session, SessionError, SessionUpdate};

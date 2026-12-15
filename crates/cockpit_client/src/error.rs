@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use cockpit_protocol::{BuildCommit, ErrorBody, FrameError, PROTOCOL_VERSION, ReleaseVersion};
 
 #[cfg(feature = "russh")]
-use crate::in_process_ssh::InProcessSshError;
+use crate::in_process_ssh::{InProcessSshError, UserStep};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
@@ -78,6 +78,27 @@ impl ConnectError {
             | Self::Frame(_) => None,
             #[cfg(feature = "russh")]
             Self::InProcessSsh(_) => None,
+        }
+    }
+
+    /// The step the user must take before another attempt can succeed. An app stops its retries
+    /// on it and asks the user. `None` for an error that the next attempt may not meet.
+    #[cfg(feature = "russh")]
+    #[must_use]
+    pub fn needs_user(&self) -> Option<UserStep<'_>> {
+        match self {
+            Self::InProcessSsh(error) => error.needs_user(),
+            Self::Socket { .. }
+            | Self::InAppStopped
+            | Self::InvalidHost { .. }
+            | Self::Spawn(_)
+            | Self::Ssh { .. }
+            | Self::Refused { .. }
+            | Self::VersionMismatch { .. }
+            | Self::Closed
+            | Self::Unexpected
+            | Self::Timeout
+            | Self::Frame(_) => None,
         }
     }
 }
