@@ -15,10 +15,11 @@ use cockpit_protocol::{
 };
 
 use super::app_state::AppState;
+use super::pages::{self, Page, PageKey};
 use super::requests::Outgoing;
 use super::shortcuts::{KEY_DOWN, KEY_ENTER, KEY_LEFT, KEY_NO, KEY_RIGHT, KEY_UP, KEY_YES};
 use super::transcript::{Transcript, Waiting, WaitingKind};
-use super::ui_state::{Dialog, RevealPlace};
+use super::ui_state::RevealPlace;
 use super::{actions, chat_reveal};
 
 /// Siblings a level shows before its ended ones fold into one row.
@@ -58,7 +59,7 @@ pub enum MapTab {
     ToolCalls,
 }
 
-/// The map dialog's view of one agent.
+/// The map page's view of one agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MapView {
     pub agent: AgentId,
@@ -465,45 +466,21 @@ fn with_running_descendants(subagents: &[Subagent], item: ItemId) -> Vec<&Subage
     found
 }
 
-/// Ctrl+M: opens the map of the selected agent, or closes it. The new agent and "Add an account"
-/// dialogs stay open, with what their fields hold, and so does an "Accounts" dialog that goes
-/// back to the new agent dialog.
+/// Ctrl+M: opens the map of the selected agent in a tab, shows it when its tab is open behind
+/// another, or closes it when it shows.
 pub fn toggle(state: &mut AppState) {
-    if state.ui.holds_new_agent_form() {
+    let Some(agent) = state.ui.selected else {
         return;
-    }
-    match state.ui.dialog {
-        Some(Dialog::AgentMap(_)) => {
-            state.ui.dialog = None;
-            return;
-        }
-        Some(
-            Dialog::NewAgent(_)
-            | Dialog::AddAccount(_)
-            | Dialog::CopyAccounts(_)
-            | Dialog::Machines(_)
-            | Dialog::ConfirmStop(_)
-            | Dialog::Relocate(_)
-            | Dialog::StopIdle(_)
-            | Dialog::TerminalFolder(_)
-            | Dialog::Task(_),
-        ) => return,
-        Some(
-            Dialog::Switcher
-            | Dialog::OpenFile(_)
-            | Dialog::CloseAgent(_)
-            | Dialog::StopAgent(_)
-            | Dialog::StopSession(_)
-            | Dialog::Accounts(_)
-            | Dialog::NoDaemon
-            | Dialog::DaemonUpdate(_)
-            | Dialog::ConfirmUpdate(_)
-            | Dialog::ImageView(_)
-            | Dialog::Settings(_),
-        )
-        | None => {}
-    }
-    if let Some(agent) = state.ui.selected {
+    };
+    let key = PageKey::AgentMap(agent);
+    let shows = state
+        .ui
+        .pages
+        .dock_of(&key)
+        .is_some_and(|dock| pages::shown_page(state, dock) == Some(key));
+    if shows {
+        pages::close(state, key);
+    } else {
         open_on_agent(state, agent);
     }
 }
@@ -512,25 +489,20 @@ pub fn toggle(state: &mut AppState) {
 pub fn open_on_agent(state: &mut AppState, agent: AgentId) {
     state.ui.popover = None;
     state.ui.badge = None;
-    state.ui.dialog = Some(Dialog::AgentMap(MapView::new(agent)));
+    pages::open(state, Page::AgentMap(MapView::new(agent)));
 }
 
-/// Opens the map on one subagent, unfolding what hides it.
+/// Opens the map on one subagent, unfolding what hides it. A map already open keeps its folds.
 pub fn open_on(state: &mut AppState, agent: AgentId, item: ItemId) {
-    let mut view = MapView::new(agent);
-    if let Some(entry) = state.agents.get(&agent)
-        && let Some(details) = entry.details.loaded()
-    {
-        reveal(
-            &mut view,
-            &details.subagents,
-            current_turn(&entry.summary),
-            item,
-        );
-    }
     state.ui.popover = None;
     state.ui.badge = None;
-    state.ui.dialog = Some(Dialog::AgentMap(view));
+    pages::open(state, Page::AgentMap(MapView::new(agent)));
+    if let Some(view) = state.ui.pages.map_mut(agent)
+        && let Some(entry) = state.agents.get(&agent)
+        && let Some(details) = entry.details.loaded()
+    {
+        reveal(view, &details.subagents, current_turn(&entry.summary), item);
+    }
 }
 
 /// Selects the subagent of `item`, and unfolds the rows above it and the filter that hide it.
@@ -583,8 +555,9 @@ pub struct MapContext<'list> {
 
 /// Changes the open map's view, then moves a selection the change hid.
 fn change_view(state: &mut AppState, change: impl FnOnce(&mut MapView, &MapContext<'_>)) {
+    let shown = map_agent(state);
     let AppState { ui, agents, .. } = state;
-    let Some(Dialog::AgentMap(view)) = &mut ui.dialog else {
+    let Some(view) = shown.and_then(|agent| ui.pages.map_mut(agent)) else {
         return;
     };
     let Some(entry) = agents.get(&view.agent) else {
@@ -613,8 +586,7 @@ pub fn press(state: &mut AppState, key: &str) -> Vec<Outgoing> {
         change_view(state, |view, context| apply_key(view, &context.rows, key));
         return Vec::new();
     }
-    let (Some(Dialog::AgentMap(view)), Some(waiting)) = (&state.ui.dialog, selected_waiting(state))
-    else {
+    let (Some(view), Some(waiting)) = (shown_map(state), selected_waiting(state)) else {
         return Vec::new();
     };
     let agent = view.agent;
@@ -635,19 +607,37 @@ pub fn press(state: &mut AppState, key: &str) -> Vec<Outgoing> {
     }
 }
 
+/// The map the user acts on: the one whose page they pressed in last while it shows, else the
+/// selected agent's. A map in a pop-out window may be another agent's.
+pub fn shown_map(state: &AppState) -> Option<&MapView> {
+    state.ui.pages.map(map_agent(state)?)
+}
+
+/// The agent of the map the user acts on.
+pub fn map_agent(state: &AppState) -> Option<AgentId> {
+    let pages = &state.ui.pages;
+    if let Some(key @ PageKey::AgentMap(agent)) = pages.focused()
+        && pages.is_visible(&key, state.ui.selected)
+    {
+        return Some(agent);
+    }
+    state
+        .ui
+        .selected
+        .filter(|agent| pages.map(*agent).is_some())
+}
+
 /// The approval, question or plan of the selected subagent that waits for you.
 pub fn selected_waiting(state: &AppState) -> Option<Waiting> {
-    let Some(Dialog::AgentMap(view)) = &state.ui.dialog else {
+    waiting_in(state, map_agent(state)?)
+}
+
+/// The approval, question or plan of the subagent selected in `agent`'s map that waits for you.
+pub fn waiting_in(state: &AppState, agent: AgentId) -> Option<Waiting> {
+    let MapRow::Subagent(item) = state.ui.pages.map(agent)?.selected else {
         return None;
     };
-    let MapRow::Subagent(item) = view.selected else {
-        return None;
-    };
-    state
-        .agents
-        .get(&view.agent)?
-        .transcript
-        .waiting_under(item)
+    state.agents.get(&agent)?.transcript.waiting_under(item)
 }
 
 /// Moves the selection, or folds and unfolds, as Up, Down, Left, Right or Enter asks.
@@ -796,16 +786,15 @@ pub fn select_subagent(state: &mut AppState, item: ItemId) {
     });
 }
 
-/// "Show in chat": closes the map, and scrolls the agent's chat to the entry that holds the call
+/// "Show in chat": scrolls the agent's chat to the entry that holds the call
 /// of `item`'s subagent, which it highlights for a moment. A call the app does not hold changes
 /// nothing.
 pub fn show_call(state: &mut AppState, item: ItemId) {
-    let Some(Dialog::AgentMap(view)) = &state.ui.dialog else {
+    let Some(view) = shown_map(state) else {
         return;
     };
     let agent = view.agent;
     if call_entry(state, agent, item).is_some() {
-        state.ui.dialog = None;
         show_call_in_chat(state, agent, item);
     }
 }
@@ -853,6 +842,7 @@ mod tests {
 
     use super::*;
     use crate::state::app_state::{AgentEntry, Loadable};
+    use crate::state::docks::Dock;
     use crate::state::drafts::Drafts;
     use crate::state::fixtures::{state_with, summary};
 
@@ -1083,9 +1073,9 @@ mod tests {
     }
 
     fn selected(state: &AppState) -> MapRow {
-        match &state.ui.dialog {
-            Some(Dialog::AgentMap(view)) => view.selected,
-            other => panic!("the map is not open: {other:?}"),
+        match shown_map(state) {
+            Some(view) => view.selected,
+            None => panic!("the map is not open: {:?}", state.ui.pages),
         }
     }
 
@@ -1179,11 +1169,11 @@ mod tests {
             .collect();
         subagents.push(in_turn(1, subagent(20, Some(1), Done)));
         let mut state = map_state(subagents);
-        state.ui.dialog = None;
+        pages::close(&mut state, PageKey::AgentMap(AgentId::new(1)));
 
         open_on(&mut state, AgentId::new(1), ItemId::new(20));
 
-        let Some(Dialog::AgentMap(view)) = &state.ui.dialog else {
+        let Some(view) = shown_map(&state) else {
             panic!("the map is not open");
         };
         let entry = &state.agents[&AgentId::new(1)];
@@ -1223,7 +1213,7 @@ mod tests {
     }
 
     #[test]
-    fn showing_a_call_closes_the_map_and_reveals_the_entry_that_holds_it() {
+    fn showing_a_call_leaves_the_map_open_and_reveals_the_entry_that_holds_it() {
         let mut state = map_state(vec![
             subagent(1, None, Running),
             subagent(2, Some(1), Running),
@@ -1236,23 +1226,21 @@ mod tests {
 
         show_call(&mut state, ItemId::new(1));
 
-        assert_eq!(state.ui.dialog, None);
+        assert!(shown_map(&state).is_some(), "the chat shows beside the map");
         let first = state.ui.chat_reveal.unwrap();
         assert_eq!((first.agent, first.item), (AgentId::new(1), ItemId::new(1)));
 
         // A call nested in another subagent's shows in that subagent's entry.
-        toggle(&mut state);
         show_call(&mut state, ItemId::new(2));
 
         let second = state.ui.chat_reveal.unwrap();
         assert_eq!(second.item, ItemId::new(1));
         assert_ne!(second.serial, first.serial, "the same entry scrolls again");
 
-        // A call older than the loaded messages: the map stays.
-        toggle(&mut state);
+        // A call older than the loaded messages: nothing scrolls.
         show_call(&mut state, ItemId::new(3));
 
-        assert!(matches!(state.ui.dialog, Some(Dialog::AgentMap(_))));
+        assert!(shown_map(&state).is_some());
         assert_eq!(state.ui.chat_reveal, Some(second));
     }
 
@@ -1273,7 +1261,7 @@ mod tests {
 
         show_call(&mut state, ItemId::new(5));
 
-        assert_eq!(state.ui.dialog, None);
+        assert!(shown_map(&state).is_some());
         assert_eq!(
             state.ui.chat_reveal, None,
             "no scroll to the top of the chat"
@@ -1283,21 +1271,22 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_m_leaves_the_new_agent_dialog_open() {
+    fn ctrl_m_leaves_the_new_agent_page_open_with_its_form() {
         let mut state = map_state(Vec::new());
         let mut drafts = Drafts::default();
-        state.ui.dialog = None;
+        pages::close(&mut state, PageKey::AgentMap(AgentId::new(1)));
         actions::open_new_agent(&mut state, &mut drafts);
-        let form = state.ui.dialog.clone();
+        let form = state.ui.pages.new_agent().cloned();
 
         toggle(&mut state);
 
-        assert!(matches!(form, Some(Dialog::NewAgent(_))));
-        assert_eq!(state.ui.dialog, form);
+        assert!(form.is_some());
+        assert_eq!(state.ui.pages.new_agent().cloned(), form);
+        assert!(shown_map(&state).is_some(), "the map opens beside it");
     }
 
     #[test]
-    fn opening_another_agent_closes_the_map_of_the_last() {
+    fn opening_another_agent_hides_the_map_of_the_last() {
         let mut state = map_state(Vec::new());
         state.agents.insert(
             AgentId::new(2),
@@ -1305,20 +1294,40 @@ mod tests {
         );
 
         actions::select_agent(&mut state, AgentId::new(1));
-        assert!(matches!(state.ui.dialog, Some(Dialog::AgentMap(_))));
+        assert!(shown_map(&state).is_some());
         actions::select_agent(&mut state, AgentId::new(2));
 
-        assert_eq!(state.ui.dialog, None);
+        assert!(shown_map(&state).is_none());
+        let first_map = PageKey::AgentMap(AgentId::new(1));
+        assert!(!state.ui.pages.is_visible(&first_map, state.ui.selected));
+
+        actions::select_agent(&mut state, AgentId::new(1));
+        assert!(shown_map(&state).is_some(), "it shows again with its agent");
     }
 
     #[test]
     fn ctrl_m_closes_the_map_it_opened() {
         let mut state = map_state(Vec::new());
-        assert!(matches!(state.ui.dialog, Some(Dialog::AgentMap(_))));
+        assert!(shown_map(&state).is_some());
 
         toggle(&mut state);
 
-        assert_eq!(state.ui.dialog, None);
+        assert!(shown_map(&state).is_none());
+        assert!(!state.ui.pages.contains(&PageKey::AgentMap(AgentId::new(1))));
+    }
+
+    #[test]
+    fn ctrl_m_shows_the_map_behind_another_tab_and_keeps_its_view() {
+        let mut state = map_state(Vec::new());
+        set_tab(&mut state, MapTab::Prompt);
+        pages::open(&mut state, Page::Settings(Default::default()));
+        let key = PageKey::AgentMap(AgentId::new(1));
+        assert_ne!(pages::shown_page(&state, Dock::Side), Some(key));
+
+        toggle(&mut state);
+
+        assert_eq!(pages::shown_page(&state, Dock::Side), Some(key));
+        assert_eq!(shown_map(&state).map(|view| view.tab), Some(MapTab::Prompt));
     }
 
     fn stopped_tasks(requests: &[Outgoing]) -> Vec<&str> {

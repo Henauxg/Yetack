@@ -18,8 +18,9 @@ use image::metadata::Orientation;
 use image::{ImageFormat, ImageReader};
 
 use super::app_state::{AgentEntry, AppState, Loadable};
+use super::pages::{self, Page};
 use super::requests::{Outgoing, Purpose};
-use super::ui_state::{Dialog, ImageView};
+use super::ui_state::ImageView;
 use crate::machine::MachineId;
 
 /// An image is up to 8 MiB: a few dozen would hold hundreds of megabytes.
@@ -202,19 +203,38 @@ pub(super) fn answered(
     }
 }
 
-/// Shows the image file over the whole window, from a message or the file view.
+/// Shows the image file in a tab of the agent, from a message or the file view.
 pub fn open_full_view(state: &mut AppState, agent: AgentId, path: PathBuf, image: Arc<Image>) {
     open(state, agent, Some(path), image);
 }
 
-/// Shows an image attached to a message over the whole window.
+/// Shows an image attached to a message in a tab of the agent.
 pub fn open_attached_image(state: &mut AppState, agent: AgentId, image: Arc<Image>) {
     open(state, agent, None, image);
 }
 
+/// Shows an image of an app page, such as a task's, in a tab of its own.
+pub fn open_app_image(state: &mut AppState, image: Arc<Image>) {
+    let view = ImageView {
+        agent: None,
+        path: None,
+        image,
+    };
+    pages::open(state, Page::Image(view));
+}
+
+/// The page is the agent's, which shows only while the agent does: a pop-out window may show
+/// another agent's file than the main window.
 fn open(state: &mut AppState, agent: AgentId, path: Option<PathBuf>, image: Arc<Image>) {
-    state.ui.popover = None;
-    state.ui.dialog = Some(Dialog::ImageView(ImageView { agent, path, image }));
+    if state.ui.selected != Some(agent) && state.agents.contains_key(&agent) {
+        super::actions::select_agent(state, agent);
+    }
+    let view = ImageView {
+        agent: Some(agent),
+        path,
+        image,
+    };
+    pages::open(state, Page::Image(view));
 }
 
 #[cfg(test)]
@@ -223,44 +243,82 @@ mod tests {
 
     use super::*;
     use crate::state::Popover;
+    use crate::state::docks::Dock;
     use crate::state::fixtures::{state_with, summary};
 
     #[test]
-    fn an_attached_image_opens_the_full_view_without_a_file() {
+    fn an_attached_image_opens_in_a_tab_of_its_agent_without_a_file() {
         let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
 
         open_attached_image(&mut state, agent(), Arc::new(png()));
 
+        let key = state.ui.pages.focused().unwrap();
+        assert_eq!(key.agent(), Some(agent()));
         assert_eq!(
-            state.ui.dialog,
-            Some(Dialog::ImageView(ImageView {
-                agent: agent(),
+            state.ui.pages.get(&key),
+            Some(&Page::Image(ImageView {
+                agent: Some(agent()),
                 path: None,
                 image: Arc::new(png()),
             }))
         );
     }
 
+    /// A pop-out window shows the file of another agent than the main window.
     #[test]
-    fn the_full_view_opens_over_a_popover_and_esc_closes_it() {
+    fn an_image_of_another_agents_file_shows_with_that_agent() {
+        let mut state = state_with(vec![
+            summary(1, AgentStatus::Idle),
+            summary(2, AgentStatus::Idle),
+        ]);
+        state.ui.selected = Some(agent());
+        let other = AgentId::new(2);
+
+        open_full_view(
+            &mut state,
+            other,
+            PathBuf::from("/tmp/a.png"),
+            Arc::new(png()),
+        );
+
+        let key = state.ui.pages.focused().unwrap();
+        assert_eq!(key.agent(), Some(other));
+        assert_eq!(state.ui.selected, Some(other));
+        assert_eq!(pages::shown_page(&state, Dock::Side), Some(key));
+    }
+
+    #[test]
+    fn a_tasks_image_opens_in_a_tab_of_no_agent() {
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+
+        open_app_image(&mut state, Arc::new(png()));
+
+        let key = state.ui.pages.focused().unwrap();
+        assert_eq!(key.agent(), None);
+        assert_eq!(pages::shown_page(&state, Dock::Side), Some(key));
+    }
+
+    #[test]
+    fn an_image_opens_over_a_popover_and_esc_leaves_its_tab() {
         let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
         state.ui.popover = Some(Popover::Load);
         let path = PathBuf::from("/tmp/shots/mockup.png");
 
         open_full_view(&mut state, agent(), path.clone(), Arc::new(png()));
-        let opened = state.ui.dialog.clone();
+        let key = state.ui.pages.focused().unwrap();
+        let opened = state.ui.pages.get(&key).cloned();
         state.ui.close_overlays();
 
         assert_eq!(state.ui.popover, None);
         assert_eq!(
             opened,
-            Some(Dialog::ImageView(ImageView {
-                agent: agent(),
+            Some(Page::Image(ImageView {
+                agent: Some(agent()),
                 path: Some(path),
                 image: Arc::new(png()),
             }))
         );
-        assert_eq!(state.ui.dialog, None);
+        assert!(state.ui.pages.contains(&key));
     }
 
     fn agent() -> AgentId {

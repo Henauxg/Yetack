@@ -1,4 +1,4 @@
-//! The Settings dialog's Projects tab: a card per project, as the Accounts dialog shows accounts.
+//! The Settings page's Projects tab: a card per project, as the Accounts page shows accounts.
 //! A kept project's card renames it, colors it, edits its rules and deletes it. A temporary
 //! project's card shows its repository and keeps it.
 
@@ -112,7 +112,7 @@ pub fn ProjectsTab(view: SettingsView) -> Element {
         (project_cards(&state), state.prefs.sidebar.group_by)
     };
     rsx! {
-        div { class: "dialog-body",
+        div { class: "page-body",
             p { class: "setting-help projects-intro",
                 "An agent joins the project whose rule holds its folder most precisely: a folder, then its repository, then a folder that ends with *, the longest first. A repository no project claims gets a temporary project, which goes away with its last agent unless you keep it."
             }
@@ -345,7 +345,7 @@ fn RuleField(id: ProjectId, kind: RuleKind) -> Element {
                 placeholder,
                 onmounted: move |_| bridge::focus_field_at_end(RULE_FIELD_ID),
                 oninput: move |event: FormEvent| text.set(event.value()),
-                // Esc reaches the app's keys, which close the field before the dialog.
+                // Esc reaches the app's keys, which close the field before the page.
                 onkeydown: move |event: KeyboardEvent| {
                     if event.key() == Key::Enter {
                         event.prevent_default();

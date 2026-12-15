@@ -5,9 +5,9 @@
 use cockpit_protocol::{AgentId, ItemBody, ItemId, SubagentStatus, ToolCall};
 use serde_json::Value;
 
-use super::agent_map::{self, MapMenu, StopKind};
+use super::agent_map::{self, MapMenu, MapView, StopKind};
 use super::app_state::AppState;
-use super::ui_state::{Dialog, Popover};
+use super::ui_state::Popover;
 
 /// The input field of an `Agent` call that holds its prompt.
 const PROMPT_FIELD: &str = "prompt";
@@ -103,9 +103,14 @@ pub struct SubagentTarget {
     pub rows: Vec<SubagentRow>,
 }
 
+fn selected_map_mut(state: &mut AppState) -> Option<&mut MapView> {
+    let agent = agent_map::map_agent(state)?;
+    state.ui.pages.map_mut(agent)
+}
+
 /// Opens the menu of the subagent of `item` at `x`, `y`, from its row in the map's outline.
 pub fn open_in_map(state: &mut AppState, item: ItemId, x: i32, y: i32) {
-    if let Some(Dialog::AgentMap(view)) = &mut state.ui.dialog {
+    if let Some(view) = selected_map_mut(state) {
         view.menu = Some(MapMenu { item, x, y });
     }
 }
@@ -117,7 +122,7 @@ pub fn open_in_block(state: &mut AppState, agent: AgentId, item: ItemId, x: i32,
 
 /// Closes the menu, wherever it opened.
 pub fn close(state: &mut AppState) {
-    if let Some(Dialog::AgentMap(view)) = &mut state.ui.dialog {
+    if let Some(view) = selected_map_mut(state) {
         view.menu = None;
     }
     if matches!(state.ui.popover, Some(Popover::SubagentMenu { .. })) {
@@ -125,13 +130,10 @@ pub fn close(state: &mut AppState) {
     }
 }
 
-/// The menu open in the map, with its rows.
-pub fn map_target(state: &AppState) -> Option<SubagentTarget> {
-    let Some(Dialog::AgentMap(view)) = &state.ui.dialog else {
-        return None;
-    };
-    let MapMenu { item, x, y } = view.menu?;
-    target(state, view.agent, item, x, y, MenuOrigin::Map)
+/// The menu open in `agent`'s map, with its rows.
+pub fn map_target(state: &AppState, agent: AgentId) -> Option<SubagentTarget> {
+    let MapMenu { item, x, y } = state.ui.pages.map(agent)?.menu?;
+    target(state, agent, item, x, y, MenuOrigin::Map)
 }
 
 /// The menu open in the Running block, with its rows.
@@ -203,6 +205,7 @@ mod tests {
     use super::*;
     use crate::state::app_state::Loadable;
     use crate::state::fixtures::{state_with, summary};
+    use crate::state::pages::{Page, PageKey};
 
     fn subagent(item: u32, status: SubagentStatus, run: SubagentRun) -> Subagent {
         Subagent {
@@ -319,23 +322,24 @@ mod tests {
         agent_map::toggle(&mut state);
 
         open_in_map(&mut state, ItemId::new(1), 5, 6);
-        let in_map = map_target(&state).map(|target| (target.item, target.x, target.y));
+        let in_map =
+            map_target(&state, AgentId::new(1)).map(|target| (target.item, target.x, target.y));
         close(&mut state);
-        let after_close = map_target(&state);
-        state.ui.dialog = None;
+        let after_close = map_target(&state, AgentId::new(1));
+        agent_map::toggle(&mut state);
         open_in_block(&mut state, AgentId::new(1), ItemId::new(1), 7, 8);
         let in_block = block_target(&state).map(|target| (target.origin, target.x));
         close(&mut state);
 
         assert_eq!(in_map, Some((ItemId::new(1), 5, 6)));
         assert_eq!(after_close, None);
-        assert_eq!(state.ui.dialog, None);
+        assert_eq!(state.ui.pages.map(AgentId::new(1)), None);
         assert_eq!(in_block, Some((MenuOrigin::Block, 7)));
         assert_eq!(state.ui.popover, None);
     }
 
     #[test]
-    fn esc_closes_the_map_menu_before_the_map() {
+    fn esc_closes_the_map_menu_and_leaves_the_map() {
         let mut state = state_of(
             vec![subagent(1, SubagentStatus::Done, SubagentRun::Foreground)],
             vec![call(1, None)],
@@ -344,14 +348,33 @@ mod tests {
         agent_map::toggle(&mut state);
         open_in_map(&mut state, ItemId::new(1), 5, 6);
 
-        let first = state.ui.close_overlays();
-        let menu_after_first = map_target(&state);
-        let map_after_first = matches!(state.ui.dialog, Some(Dialog::AgentMap(_)));
-        state.ui.close_overlays();
+        let first = state.ui.close_page_step(PageKey::AgentMap(AgentId::new(1)));
+        let menu_after_first = map_target(&state, AgentId::new(1));
+        let second = state.ui.close_page_step(PageKey::AgentMap(AgentId::new(1)));
 
         assert!(first);
         assert_eq!(menu_after_first, None);
-        assert!(map_after_first, "the map stays open");
-        assert_eq!(state.ui.dialog, None);
+        assert!(!second);
+        assert!(
+            state.ui.pages.map(AgentId::new(1)).is_some(),
+            "Esc never closes the map"
+        );
+    }
+
+    /// Two maps show at once, one in a pop-out window: each draws its own menu alone.
+    #[test]
+    fn a_maps_menu_shows_in_that_map_alone() {
+        let mut state = state_of(
+            vec![subagent(1, SubagentStatus::Done, SubagentRun::Foreground)],
+            vec![call(1, None)],
+        );
+        let other = AgentId::new(2);
+        state.ui.selected = Some(AgentId::new(1));
+        agent_map::toggle(&mut state);
+        state.ui.pages.open(Page::AgentMap(MapView::new(other)));
+        open_in_map(&mut state, ItemId::new(1), 5, 6);
+
+        assert!(map_target(&state, AgentId::new(1)).is_some());
+        assert_eq!(map_target(&state, other), None);
     }
 }

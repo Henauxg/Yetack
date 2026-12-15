@@ -21,7 +21,7 @@ use super::claude_command;
 use super::machines::MachineChange;
 use super::requests::Outgoing;
 use super::server_setup::{ServerSetup, SetupStage};
-use super::ui_state::{Dialog, SourceMenu};
+use super::ui_state::SourceMenu;
 use crate::config::{InstallChoice, MachineSourceConfig, UpdateChoice};
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
@@ -30,7 +30,7 @@ use crate::path_style::PathStyle;
 const ONE_LINE_COMMANDS: bool = cfg!(windows);
 /// What a source's host template replaces with a machine's name.
 pub const NAME_PLACEHOLDER: &str = "{name}";
-/// How much of a failed run's output the Machines dialog shows, from its end.
+/// How much of a failed run's output the Machines page shows, from its end.
 const KEPT_OUTPUT_LINES: usize = 12;
 
 /// A source's runs and what they found.
@@ -79,7 +79,7 @@ pub enum FailReason {
 
 impl FailReason {
     /// Yetack's own sentence for the failure of `command` ("list command", "start command"),
-    /// which the dialog keeps apart from the command's output.
+    /// which the page keeps apart from the command's output.
     pub fn sentence(&self, command: &str) -> String {
         match self {
             Self::NotStarted(error) => format!("The {command} did not start: {error}."),
@@ -236,7 +236,7 @@ fn is_plain_host_character(character: char) -> bool {
     character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_' | '@' | ':')
 }
 
-/// The end of a failed run's output, as the dialog shows it.
+/// The end of a failed run's output, as the page shows it.
 pub fn output_tail(output: &str) -> String {
     let lines: Vec<&str> = output.trim_end().lines().collect();
     let start = lines.len().saturating_sub(KEPT_OUTPUT_LINES);
@@ -396,7 +396,7 @@ fn unique_name(taken: &[String], name: &str, source: &str) -> String {
     candidate
 }
 
-/// The folder the new agent dialog starts on for `machine`, when its source names one.
+/// The folder the new agent page starts on for `machine`, when its source names one.
 pub fn default_folder(state: &AppState, machine: MachineId) -> Option<&str> {
     source_of(state, machine)?.config.default_folder.as_deref()
 }
@@ -455,7 +455,7 @@ pub fn claude_command_changed(state: &mut AppState, source: &str) -> Vec<Outgoin
     claude_command::needed_requests(state)
 }
 
-/// The Machines dialog's form for a machine source: a new one, or the one it edits.
+/// The Machines page's form for a machine source: a new one, or the one it edits.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SourceForm {
     /// The name of the source the form edits, `None` for a new source.
@@ -599,7 +599,7 @@ impl SourceForm {
 }
 
 fn with_form(state: &mut AppState, change: impl FnOnce(&mut SourceForm)) {
-    if let Some(Dialog::Machines(view)) = &mut state.ui.dialog
+    if let Some(view) = state.ui.pages.machines_mut()
         && let Some(form) = view.source_form.as_mut()
     {
         change(form);
@@ -625,7 +625,7 @@ pub fn open_form(state: &mut AppState, editing: Option<&str>) {
             ..SourceForm::default()
         },
     };
-    if let Some(Dialog::Machines(view)) = &mut state.ui.dialog {
+    if let Some(view) = state.ui.pages.machines_mut() {
         view.source_form = Some(Box::new(form));
         view.source_menu = None;
         view.adding = false;
@@ -634,7 +634,7 @@ pub fn open_form(state: &mut AppState, editing: Option<&str>) {
 }
 
 pub fn close_form(state: &mut AppState) {
-    if let Some(Dialog::Machines(view)) = &mut state.ui.dialog {
+    if let Some(view) = state.ui.pages.machines_mut() {
         view.source_form = None;
     }
 }
@@ -647,9 +647,7 @@ pub fn edit_form(state: &mut AppState, change: impl FnOnce(&mut SourceForm)) {
 /// "Save the source": the new list of sources, once the form describes a source whose name no
 /// other source has. Otherwise the form says why.
 pub fn save_form(state: &mut AppState) -> Option<MachineChange> {
-    let Some(Dialog::Machines(view)) = &state.ui.dialog else {
-        return None;
-    };
+    let view = state.ui.pages.machines()?;
     let form = *view.source_form.clone()?;
     let kept = form.editing.as_ref().and_then(|name| {
         state
@@ -706,7 +704,7 @@ pub fn remove(state: &mut AppState, name: &str) -> MachineChange {
     )
 }
 
-/// Folds the source's card in the Machines dialog, or shows its machines again.
+/// Folds the source's card in the Machines page, or shows its machines again.
 pub fn toggle_fold(state: &mut AppState, name: &str) {
     let folded = &mut state.prefs.folded_sources;
     if !folded.remove(name) {
@@ -716,7 +714,7 @@ pub fn toggle_fold(state: &mut AppState, name: &str) {
 
 /// Opens the source's ⋯ menu at `x`, `y`, or closes it when it is open already.
 pub fn toggle_menu(state: &mut AppState, source: &str, x: i32, y: i32) {
-    if let Some(Dialog::Machines(view)) = &mut state.ui.dialog {
+    if let Some(view) = state.ui.pages.machines_mut() {
         view.source_menu = match &view.source_menu {
             Some(open) if open.source == source => None,
             Some(_) | None => Some(SourceMenu {
@@ -730,7 +728,7 @@ pub fn toggle_menu(state: &mut AppState, source: &str, x: i32, y: i32) {
 }
 
 pub fn close_menu(state: &mut AppState) {
-    if let Some(Dialog::Machines(view)) = &mut state.ui.dialog {
+    if let Some(view) = state.ui.pages.machines_mut() {
         view.source_menu = None;
     }
 }
@@ -738,9 +736,7 @@ pub fn close_menu(state: &mut AppState) {
 /// Starts the form's Test: the config to run, or `None` when the form describes no source yet,
 /// which it then says.
 pub fn start_test(state: &mut AppState) -> Option<MachineSourceConfig> {
-    let Some(Dialog::Machines(view)) = &state.ui.dialog else {
-        return None;
-    };
+    let view = state.ui.pages.machines()?;
     let form = view.source_form.as_ref()?;
     match form.config(None) {
         Ok(config) => {
@@ -789,7 +785,7 @@ pub fn tested(
     });
 }
 
-/// A source's card in the Machines dialog.
+/// A source's card in the Machines page.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourceCard {
     pub name: String,
@@ -853,6 +849,8 @@ mod tests {
     use super::*;
     use crate::daemon_label::DaemonLabel;
     use crate::state::fixtures::state_with;
+    use crate::state::folder_field::FieldOwner;
+    use crate::state::pages::{self, PageKey};
 
     fn cloud() -> MachineSourceConfig {
         MachineSourceConfig {
@@ -1053,9 +1051,9 @@ mod tests {
         ));
     }
     fn form(state: &AppState) -> SourceForm {
-        match &state.ui.dialog {
-            Some(Dialog::Machines(view)) => *view.source_form.clone().unwrap(),
-            _ => panic!("the Machines dialog is not open"),
+        match state.ui.pages.machines() {
+            Some(view) => *view.source_form.clone().unwrap(),
+            None => panic!("the Machines page is not open"),
         }
     }
 
@@ -1318,7 +1316,7 @@ mod tests {
         assert_eq!(to_send(3), None);
     }
     #[test]
-    fn the_new_agent_dialog_starts_on_the_sources_folder_until_the_machine_has_one_of_its_own() {
+    fn the_new_agent_page_starts_on_the_sources_folder_until_the_machine_has_one_of_its_own() {
         use cockpit_protocol::AgentStatus;
 
         use crate::state::app_state::ConnectionState;
@@ -1341,15 +1339,15 @@ mod tests {
         agent.id = machine.app_agent(agent.id);
         agent.folder = "/srv/other".into();
         state.agents.insert(agent.id, AgentEntry::new(agent));
-        state.ui.close_dialog();
+        pages::close(&mut state, PageKey::NewAgent);
         actions::open_new_agent(&mut state, &mut drafts);
-        let later = drafts.new_agent.folder.clone();
+        let later = drafts.folder(FieldOwner::NewAgent).to_owned();
 
         assert_eq!(first.as_deref(), Some("/work/app"));
         assert_eq!(later, "/srv/other");
     }
 
-    /// The machine's past sessions arrive after the dialog opened on the source's folder, and
+    /// The machine's past sessions arrive after the page opened on the source's folder, and
     /// make another folder its last used one.
     #[test]
     fn the_sources_folder_leaves_with_its_machine_once_the_sessions_name_another() {
@@ -1384,7 +1382,7 @@ mod tests {
         let back = actions::pick_new_agent_machine(&mut state, &mut drafts, here);
 
         assert_eq!(back.as_deref(), Some(""));
-        assert_eq!(drafts.new_agent.folder, "");
+        assert_eq!(drafts.folder(FieldOwner::NewAgent), "");
     }
 
     #[test]

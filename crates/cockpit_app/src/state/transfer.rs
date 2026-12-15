@@ -33,7 +33,7 @@ pub struct RunId(u32);
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransferRun {
     id: RunId,
-    /// The dialog that sends it.
+    /// The page that sends it.
     pub form: FormId,
     pub agent: AgentId,
     pub action: RelocateAction,
@@ -681,7 +681,7 @@ fn hand_over(state: &mut AppState, drafts: &mut Drafts, to: AgentId) {
             drafts.draft_written(to);
         }
     }
-    // A fork opens when its dialog shows it, and a move takes the place of the agent on screen.
+    // A fork opens when its page shows it, and a move takes the place of the agent on screen.
     let opens = match action {
         RelocateAction::Fork => move_progress::shows(state, form),
         RelocateAction::Move => state.ui.selected == Some(from),
@@ -1383,9 +1383,9 @@ mod tests {
         assert!(!lost(false).contains("too"));
     }
 
-    /// The dialog gave way to another agent's, which the end of the transfer leaves alone.
+    /// Another agent's page opened meanwhile, which the end of the transfer leaves alone.
     #[test]
-    fn the_end_of_a_transfer_leaves_another_dialog_open() {
+    fn the_end_of_a_transfer_leaves_another_page_open() {
         for fails in [false, true] {
             let mut state = state(RelocateAction::Move);
             let mut other = summary(3, AgentStatus::Idle);
@@ -1397,7 +1397,7 @@ mod tests {
             play(&mut state, &mut drafts, Some(Method::SessionsImportFinish));
             let run = state.transfer.as_ref().unwrap().id;
             relocate::open(&mut state, &mut drafts, other_id, RelocateAction::Fork);
-            let open = state.ui.dialog.clone();
+            let open = state.ui.pages.relocate(other_id).cloned();
             assert!(open.is_some());
 
             let result = if fails {
@@ -1408,7 +1408,7 @@ mod tests {
             answered(&mut state, &mut drafts, run, result);
             play(&mut state, &mut drafts, None);
 
-            assert_eq!(state.ui.dialog, open);
+            assert_eq!(state.ui.pages.relocate(other_id).cloned(), open);
             assert_eq!(errors(&state).len(), usize::from(fails));
         }
     }

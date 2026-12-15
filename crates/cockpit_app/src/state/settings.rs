@@ -1,4 +1,4 @@
-//! The Settings dialog: the app's choices that are not made where they act, kept in the
+//! The Settings page: the app's choices that are not made where they act, kept in the
 //! preferences. Where Local's agents run is kept in the config instead, as the "No daemon
 //! answers" screen keeps its choice. Its Keyboard tab records new shortcuts for the commands.
 
@@ -8,8 +8,9 @@ use strum::VariantArray;
 use super::app_state::AppState;
 use super::machines::THIS_COMPUTER;
 use super::no_daemon;
+use super::pages::{self, Page};
 use super::projects::{self, NEW_PROJECT_NAME, ProjectKey, RuleKind};
-use super::ui_state::{Dialog, RefusedChord, SettingsTab, SettingsView};
+use super::ui_state::{RefusedChord, SettingsTab, SettingsView};
 use crate::config::{DAEMON_SECTION, DaemonConfig};
 use crate::keymap::{Chord, Command, Refusal};
 use crate::prefs::{
@@ -19,7 +20,7 @@ use crate::prefs::{
 /// What the Local section says where the background service does not run.
 const IN_APP_ONLY: &str = "On Windows, the agents always run in this app. Windows has no background service. To run agents elsewhere, add a server in Machines.";
 
-/// Where Local's agents run from the next start, as the Settings dialog sets it.
+/// Where Local's agents run from the next start, as the Settings page sets it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray)]
 pub enum StartDaemon {
     /// The agents stop when the app closes.
@@ -113,8 +114,7 @@ pub fn choose_start(state: &mut AppState, choice: StartDaemon) -> Option<DaemonC
 /// earlier may have made it so. A config without a daemon takes every choice, "Ask" included, so
 /// that the question's "Use this every time" starts unticked from then on. A refusal, as a
 /// read-only config gives, keeps the config's choice, and the Local section says why under it. The
-/// window's notes sit under the dialog's backdrop, so they say it only when the section is not on
-/// screen.
+/// window's notes say it only when the section is not on screen.
 pub fn save_start(
     state: &mut AppState,
     next: DaemonConfig,
@@ -140,11 +140,11 @@ pub fn save_start(
     }
 }
 
-/// Opens the dialog, from the gear in the sidebar's foot.
+/// Opens the page, from the gear in the sidebar's foot.
 pub fn open(state: &mut AppState) {
     state.ui.popover = None;
     state.ui.notification_offer = None;
-    state.ui.dialog = Some(Dialog::Settings(SettingsView::default()));
+    pages::open(state, Page::Settings(SettingsView::default()));
 }
 
 /// Where new comments on quotes show. The comments already written keep their place.
@@ -195,7 +195,7 @@ pub fn toggle_recording(state: &mut AppState, command: Command) {
     }
 }
 
-/// The focus left the recording button: the dialog stops waiting for keys, and keeps saying why
+/// The focus left the recording button: the page stops waiting for keys, and keeps saying why
 /// the last chord was refused, so that its swap still works.
 pub fn recording_left(state: &mut AppState) {
     if let Some(view) = view_mut(state) {
@@ -210,7 +210,7 @@ pub fn stop_recording(state: &mut AppState) {
     }
 }
 
-/// A chord pressed while the dialog records: the command takes it, or the dialog says why not and
+/// A chord pressed while the page records: the command takes it, or the page says why not and
 /// keeps recording.
 pub fn press_chord(state: &mut AppState, chord: Chord) {
     let Some(command) = view_mut(state).and_then(|view| view.recording) else {
@@ -231,7 +231,7 @@ pub fn swap_refused(state: &mut AppState) {
     settle(state, command, chord, result);
 }
 
-/// Gives the command its default back. While another command has it, the dialog offers a swap.
+/// Gives the command its default back. While another command has it, the page offers a swap.
 pub fn reset(state: &mut AppState, command: Command) {
     let result = state.prefs.keys.reset(command);
     settle(state, command, command.default_chord(), result);
@@ -261,7 +261,7 @@ fn settle(state: &mut AppState, command: Command, chord: Chord, result: Result<(
     }
 }
 
-/// Opens the dialog on the Projects tab, with the card of `project` open and its name field
+/// Shows the page on the Projects tab, with the card of `project` open and its name field
 /// focused.
 pub fn open_project(state: &mut AppState, project: ProjectId) {
     show_project(state, project);
@@ -270,15 +270,15 @@ pub fn open_project(state: &mut AppState, project: ProjectId) {
     }
 }
 
-/// Opens the dialog on the Projects tab, with the card of `project` open.
+/// Opens the page on the Projects tab, with the card of `project` open.
 pub fn show_project(state: &mut AppState, project: ProjectId) {
     state.ui.popover = None;
     state.ui.notification_offer = None;
-    state.ui.dialog = Some(Dialog::Settings(SettingsView {
-        tab: SettingsTab::Projects,
-        project: Some(ProjectKey::Kept(project)),
-        ..SettingsView::default()
-    }));
+    pages::open(state, Page::Settings(SettingsView::default()));
+    if let Some(view) = state.ui.pages.settings_mut() {
+        view.tab = SettingsTab::Projects;
+        view.project = Some(ProjectKey::Kept(project));
+    }
 }
 
 /// Opens the project's card in the Projects tab, or closes it when it is open.
@@ -329,10 +329,7 @@ pub fn delete_project(state: &mut AppState, project: ProjectId) {
 }
 
 fn view_mut(state: &mut AppState) -> Option<&mut SettingsView> {
-    match &mut state.ui.dialog {
-        Some(Dialog::Settings(view)) => Some(view),
-        _ => None,
-    }
+    state.ui.pages.settings_mut()
 }
 
 #[cfg(test)]
@@ -348,6 +345,7 @@ mod tests {
     use crate::state::Popover;
     use crate::state::no_daemon::{Absence, DaemonChoice};
     use crate::state::notification_levels::OverrideOffer;
+    use crate::state::pages::PageKey;
 
     const READ_ONLY: &str =
         "/nix/store/made-up-home-manager-files/.config/yetack/config.toml is read-only";
@@ -582,9 +580,9 @@ mod tests {
     }
 
     fn view(state: &AppState) -> SettingsView {
-        match &state.ui.dialog {
-            Some(Dialog::Settings(view)) => view.clone(),
-            _ => panic!("the settings are not open"),
+        match state.ui.pages.settings() {
+            Some(view) => view.clone(),
+            None => panic!("the settings are not open"),
         }
     }
 
@@ -610,7 +608,7 @@ mod tests {
         let id = state.prefs.projects.list[0].id;
         let created = view(&state);
         show_rule_field(&mut state, Some(RuleKind::Folder));
-        let first_esc = state.ui.close_overlays();
+        let first_esc = state.ui.close_page_step(PageKey::Settings);
         let after_first = view(&state).adding_rule;
         show_rule_field(&mut state, Some(RuleKind::Repository));
         add_rule(

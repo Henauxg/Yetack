@@ -12,23 +12,22 @@ use cockpit_protocol::{
 use serde::{Deserialize, Serialize};
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
-use super::account_copy::CopyAccountsForm;
-use super::accounts::{AccountsView, AddAccountForm};
-use super::agent_map::MapView;
 use super::app_state::{self, Loadable};
 use super::blocks_view::ChatRoom;
 use super::docks::{AgentLayout, Dock, MAIN_DOCKS, PopoutId, TabKey};
 use super::find::FindFocus;
+use super::folder_field::FieldOwner;
 use super::machine_sources::SourceForm;
 use super::mcp_auth_check::AuthChecks;
 use super::mcp_reconnect::Reconnects;
 use super::mcp_sign_in::SignIns;
 use super::notification_levels::OverrideOffer;
+use super::pages::{Page, PageKey, Pages};
 use super::projects::{ProjectKey, RuleKind};
 use super::relocate::{FormId, SizeFor};
 use super::send_later::{Pending, SendLaterForm};
 use super::stop_session::StopIdleView;
-use super::tasks::{TaskForm, TasksUi};
+use super::tasks::TasksUi;
 use super::terminal_menu::MenuSpot;
 use super::terminals::{DockedTerminal, Screen};
 use super::transcript::{KEPT_ITEMS_AWAY, KEPT_ITEMS_SCROLLED_UP};
@@ -153,6 +152,12 @@ pub enum Popover {
     },
     /// The scheduled tasks and the messages to send later, from the sidebar's head.
     Scheduled,
+    /// A page tab's menu, opened by a right-click at `x`, `y` in the window's pixels.
+    PageTabMenu {
+        page: PageKey,
+        x: i32,
+        y: i32,
+    },
 }
 
 /// The side of its button a menu opens on.
@@ -184,11 +189,11 @@ pub enum PaletteOrigin {
     Button,
 }
 
-/// A dialog. What its fields hold is in the drafts.
+/// A dialog over the window: a quick picker, or a question to answer at once. The pages the user
+/// works in are tabs of the docks (`pages`). What its fields hold is in the drafts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dialog {
     Switcher,
-    NewAgent(NewAgentForm),
     OpenFile(OpenFileView),
     /// Asks before closing an agent that works, waits for you, or holds an unsent draft.
     CloseAgent(AgentId),
@@ -198,37 +203,17 @@ pub enum Dialog {
     StopSession(AgentId),
     /// The idle sessions to stop together, from the load card.
     StopIdle(StopIdleView),
-    /// The agent and every subagent it started (Ctrl+M).
-    AgentMap(MapView),
-    /// Every Claude account, from the sidebar's foot.
-    Accounts(AccountsView),
-    AddAccount(AddAccountForm),
-    /// Copies the accounts the "Accounts" dialog showed to another machine.
-    CopyAccounts(CopyAccountsForm),
-    /// The machines the app reaches, with a form that adds a server.
-    Machines(MachinesView),
     /// "Where should agents run?" for this computer, while servers are in use.
     NoDaemon,
-    /// The update screens of a machine whose daemon does not run this app's build.
-    DaemonUpdate(MachineId),
     /// Names the machine's busy agents before its update, whose restart would end their turns.
     ConfirmUpdate(MachineId),
     /// Names a source machine's busy agents before its stop command ends them.
-    ConfirmStop(Box<StopQuestion>),
-    /// An image over the whole window, from a message or the file view.
-    ImageView(ImageView),
-    /// Forks or moves an agent's conversation to another folder, account or machine, from its row's
-    /// menu.
-    Relocate(RelocateForm),
+    ConfirmStop(MachineId),
     /// The folder a terminal of another machine starts in, from the shell menu's "Change…".
     TerminalFolder(TerminalFolderForm),
-    /// A scheduled task, new or from the "Scheduled" list.
-    Task(Box<TaskForm>),
-    /// The app's settings, from the gear in the sidebar's foot.
-    Settings(SettingsView),
 }
 
-/// The Settings dialog: its tab, and the shortcut it records.
+/// The Settings page: its tab, and the shortcut it records.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SettingsView {
     pub tab: SettingsTab,
@@ -263,10 +248,12 @@ pub struct RefusedChord {
     pub refusal: Refusal,
 }
 
-/// The image the full view shows, with the file it comes from.
+/// The image an image page shows, with the file it comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageView {
-    pub agent: AgentId,
+    /// The agent whose chat or files it comes from, `None` for an image of an app page, such as a
+    /// task's.
+    pub agent: Option<AgentId>,
     /// The file it comes from. `None` for an image attached to a message.
     pub path: Option<PathBuf>,
     pub image: Arc<Image>,
@@ -319,8 +306,7 @@ pub struct RelocateForm {
     pub error: Option<String>,
 }
 
-/// The terminal folder dialog. Its field's text is the new agent dialog's draft: one dialog shows
-/// at a time.
+/// The terminal folder dialog. Its field's text is in the drafts (`FieldOwner::TerminalFolder`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalFolderForm {
     /// The agent whose dock shows the terminal.
@@ -334,10 +320,10 @@ pub struct TerminalFolderForm {
     pub error: Option<String>,
 }
 
-/// The folder field of the open dialog: the machine whose folders it lists, and its list.
-pub struct FolderField<'dialog> {
+/// A folder field: the machine whose folders it lists, and its list.
+pub struct FolderField<'form> {
     pub machine: MachineId,
-    pub folders: &'dialog mut Option<FolderList>,
+    pub folders: &'form mut Option<FolderList>,
 }
 
 /// The "Machines" dialog's form for a new server, and why the last one was refused.
@@ -362,17 +348,11 @@ pub struct MachinesView {
     pub source_form: Option<Box<SourceForm>>,
     /// The machine source whose ⋯ menu is open.
     pub source_menu: Option<SourceMenu>,
+    /// The machine whose daemon's update the page shows, in place of its list.
+    pub update: Option<MachineId>,
 }
 
-/// The question before a source machine's stop, which gives the Machines dialog back once it is
-/// answered or closed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StopQuestion {
-    pub machine: MachineId,
-    pub back: MachinesView,
-}
-
-/// A machine source's ⋯ menu in the Machines dialog, at `x`, `y` in the window's pixels.
+/// A machine source's ⋯ menu in the Machines page, at `x`, `y` in the window's pixels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceMenu {
     pub source: String,
@@ -380,7 +360,7 @@ pub struct SourceMenu {
     pub y: i32,
 }
 
-/// A server's ⋯ menu in the Machines dialog, at `x`, `y` in the window's pixels.
+/// A server's ⋯ menu in the Machines page, at `x`, `y` in the window's pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MachineMenu {
     pub machine: MachineId,
@@ -388,7 +368,7 @@ pub struct MachineMenu {
     pub y: i32,
 }
 
-/// A server's form in the Machines dialog, filled from its config.
+/// A server's form in the Machines page, filled from its config.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachineEdit {
     pub machine: MachineId,
@@ -436,31 +416,20 @@ impl OpenFileView {
 }
 
 impl Dialog {
-    /// The agent whose leaving closes the dialog: the one it asks to close, maps, forks or moves,
-    /// or whose image it shows.
+    /// The agent whose leaving closes the dialog: the one it asks to close or stop, or whose dock
+    /// opens the terminal.
     pub fn agent(&self) -> Option<AgentId> {
         match self {
             Self::CloseAgent(agent) | Self::StopAgent(agent) | Self::StopSession(agent) => {
                 Some(*agent)
             }
-            Self::AgentMap(view) => Some(view.agent),
-            Self::ImageView(view) => Some(view.agent),
-            Self::Relocate(form) => Some(form.agent),
             Self::TerminalFolder(form) => Some(form.agent),
-            Self::NewAgent(_)
-            | Self::Switcher
+            Self::Switcher
             | Self::OpenFile(_)
-            | Self::Accounts(_)
-            | Self::AddAccount(_)
-            | Self::CopyAccounts(_)
-            | Self::Machines(_)
             | Self::NoDaemon
-            | Self::DaemonUpdate(_)
             | Self::ConfirmUpdate(_)
             | Self::ConfirmStop(_)
-            | Self::StopIdle(_)
-            | Self::Task(_)
-            | Self::Settings(_) => None,
+            | Self::StopIdle(_) => None,
         }
     }
 }
@@ -542,7 +511,7 @@ pub enum NewAgentTab {
     Resume,
 }
 
-/// A menu of the new agent dialog, apart from the composer's: the composer's would open behind
+/// A menu of the new agent page, apart from the composer's: the composer's would open behind
 /// the dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormMenu {
@@ -585,7 +554,7 @@ pub struct NewAgentForm {
     pub defaults_folder: PathBuf,
 }
 
-/// The folder the new agent dialog's folder field names, with the folders the daemon listed in it.
+/// The folder the new agent page's folder field names, with the folders the daemon listed in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderList {
     /// Absolute.
@@ -660,8 +629,8 @@ pub struct FileView {
 pub struct Popout {
     /// The agents whose tabs it holds, in the order their groups show.
     pub agents: Vec<AgentId>,
-    /// The agent whose tab shows.
-    pub shown: AgentId,
+    /// The agent whose tab shows, `None` while the window holds app pages alone.
+    pub shown: Option<AgentId>,
     /// The main window's dock each tab goes back to.
     pub back_to: BTreeMap<(AgentId, TabKey), Dock>,
     /// Where its window opens on the screen, as when a tab dropped outside every window made it.
@@ -924,7 +893,7 @@ pub struct UiState {
     pub project_rename: Option<ProjectId>,
     /// The terminal whose tab holds its name in a field.
     pub terminal_rename: Option<DockedTerminal>,
-    /// The project picked in the new agent dialog for a started agent whose summary has not
+    /// The project picked in the new agent page for a started agent whose summary has not
     /// arrived yet.
     pub picked_projects: BTreeMap<AgentId, ProjectKey>,
     pub window_focused: bool,
@@ -948,6 +917,8 @@ pub struct UiState {
     pub notification_offer: Option<OverrideOffer>,
     pub popover: Option<Popover>,
     pub dialog: Option<Dialog>,
+    /// The pages open as tabs of the docks.
+    pub pages: Pages,
     /// The file views: one for each agent's dock that shows files.
     pub file_views: BTreeMap<(AgentId, Dock), FileView>,
     /// The dock whose file view the file actions act on, for each agent: the one the user last
@@ -1042,6 +1013,7 @@ impl Default for UiState {
             load_agent_folded: false,
             popover: None,
             dialog: None,
+            pages: Pages::default(),
             file_views: BTreeMap::new(),
             pressed_dock: BTreeMap::new(),
             bottom_picks_file: BTreeSet::new(),
@@ -1262,114 +1234,89 @@ impl UiState {
         self.mcp_sign_ins.retain(|_, sign_in| sign_in.is_running());
     }
 
-    /// Closes the dialog. The "Accounts", "Add an account" and "Copy accounts" dialogs go back to
-    /// the new agent dialog they were opened from, as it was, and the question before a machine's
-    /// stop to the Machines dialog.
     pub fn close_dialog(&mut self) {
-        self.dialog = match self.dialog.take() {
-            Some(Dialog::ConfirmStop(question)) => Some(Dialog::Machines(question.back)),
-            Some(
-                Dialog::Accounts(AccountsView {
-                    from_new_agent: Some(form),
-                    ..
-                })
-                | Dialog::AddAccount(AddAccountForm {
-                    from_new_agent: Some(form),
-                    ..
-                })
-                | Dialog::CopyAccounts(CopyAccountsForm {
-                    back:
-                        AccountsView {
-                            from_new_agent: Some(form),
-                            ..
-                        },
-                    ..
-                }),
-            ) => Some(Dialog::NewAgent(form)),
-            Some(_) | None => None,
-        };
+        self.dialog = None;
     }
 
-    /// Whether the new agent dialog is open, or an "Accounts" dialog goes back to it.
-    pub fn holds_new_agent_form(&self) -> bool {
-        match &self.dialog {
-            Some(Dialog::NewAgent(_)) => true,
-            Some(Dialog::Accounts(AccountsView { from_new_agent, .. }))
-            | Some(Dialog::AddAccount(AddAccountForm { from_new_agent, .. }))
-            | Some(Dialog::CopyAccounts(CopyAccountsForm {
-                back: AccountsView { from_new_agent, .. },
-                ..
-            })) => from_new_agent.is_some(),
-            Some(_) | None => false,
+    /// The folder field of `owner`: the machine whose folders it lists, and its list.
+    pub fn folder_field(&mut self, owner: FieldOwner) -> Option<FolderField<'_>> {
+        let field = |machine, folders| FolderField { machine, folders };
+        match owner {
+            FieldOwner::NewAgent => self
+                .pages
+                .new_agent_mut()
+                .map(|form| field(form.machine, &mut form.folders)),
+            FieldOwner::Task(tab) => self
+                .pages
+                .task_mut(tab)
+                .map(|form| field(form.machine, &mut form.folders)),
+            FieldOwner::Relocate(agent) => self
+                .pages
+                .relocate_mut(agent)
+                .map(|form| field(form.machine, &mut form.folders)),
+            FieldOwner::TerminalFolder => match &mut self.dialog {
+                Some(Dialog::TerminalFolder(form)) => Some(field(form.machine, &mut form.folders)),
+                _ => None,
+            },
         }
     }
 
-    /// The open dialog's folder field: the new agent dialog's, or the working folder dialog's.
-    pub fn folder_field(&mut self) -> Option<FolderField<'_>> {
-        match &mut self.dialog {
-            Some(Dialog::NewAgent(form)) => Some(FolderField {
-                machine: form.machine,
-                folders: &mut form.folders,
-            }),
-            Some(Dialog::Relocate(form)) => Some(FolderField {
-                machine: form.machine,
-                folders: &mut form.folders,
-            }),
-            Some(Dialog::TerminalFolder(form)) => Some(FolderField {
-                machine: form.machine,
-                folders: &mut form.folders,
-            }),
-            Some(Dialog::Task(form)) => Some(FolderField {
-                machine: form.machine,
-                folders: &mut form.folders,
-            }),
-            Some(_) | None => None,
+    /// Every open folder field, with its owner.
+    pub fn folder_fields(&mut self) -> Vec<(FieldOwner, FolderField<'_>)> {
+        let mut fields = Vec::new();
+        for open in self.pages.iter_mut() {
+            let (owner, machine, folders) = match &mut open.page {
+                Page::NewAgent(form) => (FieldOwner::NewAgent, form.machine, &mut form.folders),
+                Page::Task(form) => (
+                    FieldOwner::Task(form.tab()),
+                    form.machine,
+                    &mut form.folders,
+                ),
+                Page::Relocate(form) => (
+                    FieldOwner::Relocate(form.agent),
+                    form.machine,
+                    &mut form.folders,
+                ),
+                _ => continue,
+            };
+            fields.push((owner, FolderField { machine, folders }));
         }
+        if let Some(Dialog::TerminalFolder(form)) = &mut self.dialog {
+            fields.push((
+                FieldOwner::TerminalFolder,
+                FolderField {
+                    machine: form.machine,
+                    folders: &mut form.folders,
+                },
+            ));
+        }
+        fields
     }
 
-    /// The new agent dialog's form: the open dialog's, or the one an "Accounts" dialog goes back
-    /// to, which a daemon's answer may still change.
-    pub fn new_agent_form_mut(&mut self) -> Option<&mut NewAgentForm> {
-        match &mut self.dialog {
-            Some(Dialog::NewAgent(form)) => Some(form),
-            Some(Dialog::Accounts(AccountsView { from_new_agent, .. }))
-            | Some(Dialog::AddAccount(AddAccountForm { from_new_agent, .. }))
-            | Some(Dialog::CopyAccounts(CopyAccountsForm {
-                back: AccountsView { from_new_agent, .. },
-                ..
-            })) => from_new_agent.as_mut(),
-            Some(_) | None => None,
-        }
-    }
-
-    /// The agent the new agent dialog asked for started: the dialog closes, and an "Accounts"
-    /// dialog no longer goes back to it.
-    pub fn new_agent_started(&mut self) {
-        match &mut self.dialog {
-            Some(Dialog::NewAgent(_)) => self.dialog = None,
-            Some(Dialog::Accounts(AccountsView { from_new_agent, .. }))
-            | Some(Dialog::AddAccount(AddAccountForm { from_new_agent, .. }))
-            | Some(Dialog::CopyAccounts(CopyAccountsForm {
-                back: AccountsView { from_new_agent, .. },
-                ..
-            })) => {
-                *from_new_agent = None;
+    /// Esc in a page closes what is open in it, and never the page: a dropdown or a menu, the new
+    /// agent's, a task's or the move page's folder list, the Projects tab's rule field, a server's
+    /// form or the form for a new one, or the update screens. Returns whether something was open.
+    pub fn close_page_step(&mut self, key: PageKey) -> bool {
+        match self.pages.get_mut(&key) {
+            Some(Page::NewAgent(form)) => {
+                form.menu.take().is_some()
+                    || (form.tab == NewAgentTab::Start && form.folders.take().is_some())
             }
-            Some(_) | None => {}
-        }
-    }
-
-    /// Closes the machine dropdown of the new agent, Accounts or "Copy accounts" dialog. Returns
-    /// whether it was open.
-    pub fn close_machine_menu(&mut self) -> bool {
-        match &mut self.dialog {
-            Some(Dialog::NewAgent(form)) => form
-                .menu
-                .take_if(|menu| *menu == FormMenu::Machine)
-                .is_some(),
-            Some(Dialog::Accounts(view)) => std::mem::take(&mut view.machine_menu),
-            Some(Dialog::CopyAccounts(form)) => std::mem::take(&mut form.menu),
-            _ => false,
+            Some(Page::Task(form)) => form.menu.take().is_some() || form.folders.take().is_some(),
+            Some(Page::Settings(view)) => view.adding_rule.take().is_some(),
+            Some(Page::AgentMap(view)) => view.menu.take().is_some(),
+            Some(Page::Machines(view)) => {
+                view.menu.take().is_some()
+                    || view.source_menu.take().is_some()
+                    || view.editing.take().is_some()
+                    || std::mem::take(&mut view.adding)
+                    || view.update.take().is_some()
+            }
+            Some(Page::Accounts(page)) => page.close_menu(),
+            Some(Page::Relocate(form)) => {
+                form.menu.take().is_some() || form.folders.take().is_some()
+            }
+            Some(Page::Image(_)) | None => false,
         }
     }
 
@@ -1379,48 +1326,9 @@ impl UiState {
         self.close_one_step() || self.close_all()
     }
 
-    /// Closes the overlay that closes alone, when one is open: a machine dropdown, the start tab's
-    /// menu or folder list, the Projects tab's rule field, the agent map's menu, a server's menu or
-    /// form in the Machines dialog, the form for a new server, or a tab menu opened from the list
-    /// of open files. Returns whether one was open.
+    /// Closes the overlay that closes alone, when one is open: a tab menu opened from the list of
+    /// open files. Returns whether one was open.
     pub fn close_one_step(&mut self) -> bool {
-        if self.close_machine_menu() {
-            return true;
-        }
-        if let Some(Dialog::NewAgent(form)) = &mut self.dialog
-            && form.tab == NewAgentTab::Start
-            && (form.menu.is_some() || form.folders.is_some())
-        {
-            if form.menu.take().is_none() {
-                form.folders = None;
-            }
-            return true;
-        }
-        if let Some(Dialog::Task(form)) = &mut self.dialog
-            && (form.menu.is_some() || form.folders.is_some())
-        {
-            if form.menu.take().is_none() {
-                form.folders = None;
-            }
-            return true;
-        }
-        if let Some(Dialog::Settings(view)) = &mut self.dialog
-            && view.adding_rule.take().is_some()
-        {
-            return true;
-        }
-        if let Some(Dialog::AgentMap(view)) = &mut self.dialog
-            && view.menu.take().is_some()
-        {
-            return true;
-        }
-        if let Some(Dialog::Machines(view)) = &mut self.dialog
-            && (view.menu.take().is_some()
-                || view.editing.take().is_some()
-                || std::mem::take(&mut view.adding))
-        {
-            return true;
-        }
         if matches!(
             self.popover,
             Some(Popover::TabMenu {
@@ -1459,11 +1367,17 @@ impl UiState {
             .is_some_and(|popover| popover != Popover::Palette(PaletteOrigin::Typed))
     }
 
-    /// The pop-out window that draws the open popover, or `None` for the main window: a tab menu
-    /// and a file's history draw in the window of the dock they act on.
+    /// The pop-out window that draws the open popover, or `None` for the main window: a tab menu,
+    /// a page tab's menu and a file's history draw in the window of the dock they act on.
     pub fn popover_window(&self) -> Option<PopoutId> {
         let agent = match self.popover? {
             Popover::TabMenu { agent, .. } | Popover::FileHistory { agent, .. } => agent,
+            Popover::PageTabMenu { page, .. } => {
+                return match self.pages.dock_of(&page)? {
+                    Dock::Window(id) => Some(id),
+                    Dock::Side | Dock::Bottom => None,
+                };
+            }
             _ => return None,
         };
         match self.active_files_dock(agent) {
@@ -1496,6 +1410,8 @@ impl UiState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::account_copy::CopyAccountsForm;
+    use crate::state::accounts::{AccountsPage, AccountsView};
 
     #[test]
     fn markdown_files_are_known_by_their_extension() {
@@ -1522,98 +1438,106 @@ mod tests {
         assert_eq!(ui.errors.len(), 3);
     }
 
-    #[test]
-    fn escape_closes_the_new_agent_menu_before_the_dialog() {
-        let mut ui = UiState {
-            dialog: Some(Dialog::NewAgent(NewAgentForm {
-                menu: Some(FormMenu::Mode),
-                ..NewAgentForm::default()
-            })),
-            ..UiState::default()
-        };
-
-        assert!(ui.close_overlays());
-        assert!(matches!(&ui.dialog, Some(Dialog::NewAgent(form)) if form.menu.is_none()));
-
-        assert!(ui.close_overlays());
-        assert_eq!(ui.dialog, None);
+    /// A UI with `page` open, and the page's key.
+    fn escape_in(page: Page) -> (UiState, PageKey) {
+        let mut ui = UiState::default();
+        let key = ui.pages.open(page);
+        (ui, key)
     }
 
     #[test]
-    fn escape_closes_a_servers_form_before_the_machines_dialog() {
-        let mut ui = UiState {
-            dialog: Some(Dialog::Machines(MachinesView {
-                editing: Some(MachineEdit {
-                    machine: MachineId::new(1),
-                    name: "devbox".to_owned(),
-                    host: "dev@devbox".to_owned(),
-                    remote_command: "/opt/yetack".to_owned(),
-                    source_dir: String::new(),
-                    claude_command: String::new(),
-                    claude_command_before: None,
-                    error: None,
-                }),
-                ..MachinesView::default()
-            })),
-            ..UiState::default()
-        };
+    fn escape_closes_the_new_agent_menu_and_leaves_the_page() {
+        let (mut ui, key) = escape_in(Page::NewAgent(NewAgentForm {
+            menu: Some(FormMenu::Mode),
+            ..NewAgentForm::default()
+        }));
 
-        assert!(ui.close_overlays());
-        assert!(matches!(&ui.dialog, Some(Dialog::Machines(view)) if view.editing.is_none()));
+        assert!(ui.close_page_step(key));
+        assert!(ui.pages.new_agent().is_some_and(|form| form.menu.is_none()));
 
-        assert!(ui.close_overlays());
-        assert_eq!(ui.dialog, None);
+        assert!(!ui.close_page_step(key));
+        assert!(!ui.close_overlays());
+        assert!(ui.pages.new_agent().is_some(), "Esc never closes a page");
     }
 
     #[test]
-    fn escape_on_the_resume_tab_closes_the_dialog() {
-        let mut ui = UiState {
-            dialog: Some(Dialog::NewAgent(NewAgentForm {
-                tab: NewAgentTab::Resume,
-                folders: Some(FolderList::new(PathBuf::from("/home/dev"))),
-                ..NewAgentForm::default()
-            })),
-            ..UiState::default()
-        };
+    fn escape_closes_a_servers_form_and_leaves_the_machines_page() {
+        let (mut ui, key) = escape_in(Page::Machines(MachinesView {
+            editing: Some(MachineEdit {
+                machine: MachineId::new(1),
+                name: "devbox".to_owned(),
+                host: "dev@devbox".to_owned(),
+                remote_command: "/opt/yetack".to_owned(),
+                source_dir: String::new(),
+                claude_command: String::new(),
+                claude_command_before: None,
+                error: None,
+            }),
+            update: Some(MachineId::new(1)),
+            ..MachinesView::default()
+        }));
 
-        assert!(ui.close_overlays());
-        assert_eq!(ui.dialog, None);
+        assert!(ui.close_page_step(key));
+        assert!(
+            ui.pages
+                .machines()
+                .is_some_and(|view| view.editing.is_none())
+        );
+        assert!(ui.close_page_step(key), "then the update screens");
+        assert!(
+            ui.pages
+                .machines()
+                .is_some_and(|view| view.update.is_none())
+        );
+
+        assert!(!ui.close_page_step(key));
+        assert!(ui.pages.machines().is_some());
     }
 
     #[test]
-    fn escape_closes_a_machine_dropdown_before_its_dialog() {
+    fn escape_on_the_resume_tab_leaves_the_page_open() {
+        let (mut ui, key) = escape_in(Page::NewAgent(NewAgentForm {
+            tab: NewAgentTab::Resume,
+            folders: Some(FolderList::new(PathBuf::from("/home/dev"))),
+            ..NewAgentForm::default()
+        }));
+
+        assert!(!ui.close_page_step(key));
+        assert!(ui.pages.new_agent().is_some());
+    }
+
+    #[test]
+    fn escape_closes_a_machine_dropdown_and_leaves_its_page() {
         let dropdowns = [
-            Dialog::NewAgent(NewAgentForm {
+            Page::NewAgent(NewAgentForm {
                 tab: NewAgentTab::Resume,
                 menu: Some(FormMenu::Machine),
                 ..NewAgentForm::default()
             }),
-            Dialog::Accounts(AccountsView {
+            Page::Accounts(AccountsPage::List(AccountsView {
                 machine_menu: true,
                 ..AccountsView::default()
-            }),
-            Dialog::CopyAccounts(CopyAccountsForm {
+            })),
+            Page::Accounts(AccountsPage::Copy(CopyAccountsForm {
                 back: AccountsView::default(),
                 to: None,
                 ticked: std::collections::BTreeSet::new(),
                 menu: true,
-            }),
+            })),
         ];
-        let open = |dialog: &Option<Dialog>| match dialog {
-            Some(Dialog::NewAgent(form)) => form.menu.is_some(),
-            Some(Dialog::Accounts(view)) => view.machine_menu,
-            Some(Dialog::CopyAccounts(form)) => form.menu,
+        let open = |page: Option<&Page>| match page {
+            Some(Page::NewAgent(form)) => form.menu.is_some(),
+            Some(Page::Accounts(AccountsPage::List(view))) => view.machine_menu,
+            Some(Page::Accounts(AccountsPage::Copy(form))) => form.menu,
             _ => false,
         };
 
-        for dialog in dropdowns {
-            let mut ui = UiState {
-                dialog: Some(dialog),
-                ..UiState::default()
-            };
+        for page in dropdowns {
+            let (mut ui, key) = escape_in(page);
 
-            assert!(ui.close_overlays());
-            assert!(ui.dialog.is_some() && !open(&ui.dialog), "{:?}", ui.dialog);
+            assert!(ui.close_page_step(key));
+            let left = ui.pages.get(&key);
+            assert!(left.is_some() && !open(left), "{left:?}");
         }
     }
 

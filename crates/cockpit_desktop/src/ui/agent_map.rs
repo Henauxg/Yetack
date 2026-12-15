@@ -1,4 +1,4 @@
-//! The agent map dialog (Ctrl+M): the outline of the agent and its subagents on the left, the
+//! The agent map page (Ctrl+M): the outline of the agent and its subagents on the left, the
 //! selected row's details on the right.
 
 use std::collections::BTreeMap;
@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 use cockpit_app::format;
 use cockpit_app::keymap::Command;
 use cockpit_app::state::agent_map::{self, MapRow, MapTab, MapView, OutlineRow, RowKind, StopKind};
+use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::{self, actions, subagent_menu};
 use cockpit_protocol::{
     AgentId, AgentStatus, ItemBody, ItemId, Subagent, SubagentRun, SubagentStatus, Timestamp,
@@ -64,6 +65,28 @@ struct RowView {
     calls: String,
     time: String,
     tokens: String,
+    /// The calls, time and tokens in one line, which a dock too narrow for their columns shows
+    /// under the name.
+    numbers: String,
+}
+
+/// A row's calls, time and tokens in one line, such as "5 calls · 6 min · 54.1k tokens". A value
+/// the row lacks is left out.
+fn row_numbers(calls: Option<u32>, time: &str, tokens: &str) -> String {
+    let calls = calls.map(|calls| {
+        format::count(
+            usize::try_from(calls).unwrap_or(usize::MAX),
+            "call",
+            "calls",
+        )
+    });
+    let tokens = (!tokens.is_empty()).then(|| format!("{tokens} tokens"));
+    let time = (!time.is_empty()).then(|| time.to_owned());
+    [calls, time, tokens]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// What each subagent waits for you about, by the subagent's item.
@@ -199,23 +222,29 @@ fn row_views(
                 calls: String::new(),
                 time: String::new(),
                 tokens: String::new(),
+                numbers: String::new(),
             };
             match row.kind {
-                RowKind::Agent => RowView {
-                    status: Some(agent.status_class.clone()),
-                    title: agent.title.to_owned(),
-                    tags: vec!["this agent".to_owned()],
-                    second: Some(SecondLine::Plain(agent_line(
-                        agent.status,
-                        agent.turn,
-                        running,
-                    ))),
-                    time: duration(agent.turn_time),
-                    tokens: agent_map::total_tokens(in_turn.iter().copied())
+                RowKind::Agent => {
+                    let time = duration(agent.turn_time);
+                    let tokens = agent_map::total_tokens(in_turn.iter().copied())
                         .map(format::tokens)
-                        .unwrap_or_default(),
-                    ..base
-                },
+                        .unwrap_or_default();
+                    RowView {
+                        status: Some(agent.status_class.clone()),
+                        title: agent.title.to_owned(),
+                        tags: vec!["this agent".to_owned()],
+                        second: Some(SecondLine::Plain(agent_line(
+                            agent.status,
+                            agent.turn,
+                            running,
+                        ))),
+                        numbers: row_numbers(None, &time, &tokens),
+                        time,
+                        tokens,
+                        ..base
+                    }
+                }
                 RowKind::Subagent(subagent) => {
                     let mut tags = Vec::new();
                     if subagent.run == SubagentRun::Background {
@@ -224,6 +253,8 @@ fn row_views(
                     if !agent_map::in_current_turn(subagent, agent.turn) {
                         tags.push(format!("turn {}", subagent.turn));
                     }
+                    let time = duration(subagent_time(subagent, now));
+                    let tokens = subagent.tokens.map(format::tokens).unwrap_or_default();
                     RowView {
                         status: Some(format::subagent_status_class(subagent.status).to_owned()),
                         title: subagent.description.clone(),
@@ -231,8 +262,9 @@ fn row_views(
                         tags,
                         second: second_line(subagent, &by_item, waiting),
                         calls: subagent.tool_calls.to_string(),
-                        time: duration(subagent_time(subagent, now)),
-                        tokens: subagent.tokens.map(format::tokens).unwrap_or_default(),
+                        numbers: row_numbers(Some(subagent.tool_calls), &time, &tokens),
+                        time,
+                        tokens,
                         ..base
                     }
                 }
@@ -290,14 +322,14 @@ fn status_counts(subagents: &[&Subagent]) -> Vec<StatusCount> {
 }
 
 #[component]
-pub fn AgentMapDialog(view: MapView) -> Element {
+pub fn AgentMapPage(view: MapView) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
     let now = now();
     let mut scrolled_to = use_hook(|| CopyValue::new(None::<MapRow>));
     if scrolled_to() != Some(view.selected) {
         scrolled_to.set(Some(view.selected));
-        bridge::scroll_to_highlighted(HighlightedList::Dialog);
+        bridge::scroll_to_highlighted(HighlightedList::DialogOrPage);
     }
     let state = cockpit.state.read();
     let Some(entry) = state.agents.get(&view.agent) else {
@@ -358,8 +390,8 @@ pub fn AgentMapDialog(view: MapView) -> Element {
     let menu_open = view.menu.is_some();
     rsx! {
         div {
-            class: "dialog agent-map",
-            role: "dialog",
+            class: "page-form agent-map",
+            role: "region",
             aria_label: "Agent map",
             onclick: move |event| {
                 event.stop_propagation();
@@ -399,7 +431,7 @@ pub fn AgentMapDialog(view: MapView) -> Element {
                 button {
                     class: "icon-button small",
                     aria_label: "Close",
-                    onclick: move |_| cockpit.update(|state| state.ui.dialog = None),
+                    onclick: move |_| cockpit.update(move |state| pages::close(state, PageKey::AgentMap(agent))),
                     Icon { kind: IconKind::Close, size: 14 }
                 }
             }
@@ -416,10 +448,10 @@ pub fn AgentMapDialog(view: MapView) -> Element {
                         role: "tree",
                         aria_label: "Agent and subagents",
                         tabindex: "0",
-                        // The keys go to the map, not to a button behind the dialog that kept the
+                        // The keys go to the map, not to a button behind the page that kept the
                         // focus: Enter would press it.
                         onmounted: move |event| async move {
-                            // The dialog may have closed already: nothing to focus then.
+                            // The page may have closed already: nothing to focus then.
                             let _ = event.data().set_focus(true).await;
                         },
                         for row in row_views {
@@ -439,11 +471,11 @@ pub fn AgentMapDialog(view: MapView) -> Element {
             div { class: "map-foot",
                 span { "Up and Down to move" }
                 span { "Left and Right to fold" }
-                span { "Esc to close" }
+                span { "Ctrl+W to close" }
                 span { class: "spacer" }
                 span { "{map_keys} opens the map" }
             }
-            MapSubagentMenu {}
+            MapSubagentMenu { agent }
         }
     }
 }
@@ -524,6 +556,9 @@ fn OutlineRowView(row: RowView, selected: bool) -> Element {
                     }
                     if let Some(second) = row.second.clone() {
                         SecondLineView { second }
+                    }
+                    if !row.numbers.is_empty() {
+                        div { class: "map-line map-numbers", "{row.numbers}" }
                     }
                 }
             }
@@ -888,9 +923,9 @@ fn SubagentDetails(
     };
     let tab_class = |shown: MapTab| {
         if tab == shown {
-            "dialog-tab selected"
+            "section-tab selected"
         } else {
-            "dialog-tab"
+            "section-tab"
         }
     };
     rsx! {
@@ -993,7 +1028,7 @@ fn SubagentDetails(
                 }
             }
         }
-        div { class: "dialog-tabs map-tabs", role: "tablist",
+        div { class: "section-tabs map-tabs", role: "tablist",
             button {
                 class: tab_class(MapTab::Transcript),
                 role: "tab",
@@ -1073,6 +1108,19 @@ mod tests {
     use cockpit_protocol::SubagentToolCall;
 
     use super::*;
+
+    /// A narrow dock shows a row's numbers under its name, with their units, as the columns'
+    /// headers would name them.
+    #[test]
+    fn a_rows_numbers_read_as_one_line_without_the_missing_ones() {
+        assert_eq!(
+            row_numbers(Some(5), "6 min", "54.1k"),
+            "5 calls · 6 min · 54.1k tokens"
+        );
+        assert_eq!(row_numbers(Some(1), "", ""), "1 call");
+        assert_eq!(row_numbers(None, "3 min", "180k"), "3 min · 180k tokens");
+        assert_eq!(row_numbers(None, "", ""), "");
+    }
 
     fn subagent(item: u32, status: SubagentStatus) -> Subagent {
         Subagent {

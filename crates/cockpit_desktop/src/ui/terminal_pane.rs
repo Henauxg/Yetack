@@ -18,7 +18,7 @@ use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::terminal_menu::{self, MenuSpot, TerminalLink};
 use cockpit_app::state::terminals::{self, AgentTerminals, DockedTerminal};
 use cockpit_app::state::{
-    AppState, Popover, actions, grouping, machine_terminals, terminal_tab_menu,
+    AppState, Popover, actions, grouping, machine_terminals, pages, terminal_tab_menu,
 };
 use cockpit_protocol::{AgentId, MAX_TITLE_CHARS, TerminalId, TerminalSize, TerminalSizeAt};
 use dioxus::prelude::*;
@@ -27,8 +27,9 @@ use serde::{Deserialize, Serialize};
 use crate::bridge;
 use crate::connection::Cockpit;
 use crate::terminal_feed::FeedReceiver;
-use crate::ui::file_view::{self, DockTabRow, FileShown, close_by_key, focus_files};
+use crate::ui::file_view::{self, DockTabRow, FileShown, close_by_key, close_dock, focus_files};
 use crate::ui::icons::{Icon, IconKind};
+use crate::ui::pages::{self as page_tabs, PageShown, PageTabRow};
 use crate::ui::popout::AwayChip;
 use crate::ui::shell_menu::ShellButton;
 use crate::ui::splitter::BOTTOM_FILE_VIEW_ID;
@@ -1574,9 +1575,15 @@ fn receive(cockpit: Cockpit, script: document::Eval, message: FromPage) {
 pub fn TerminalPane(leaving: bool) -> Element {
     let cockpit: Cockpit = use_context();
     let state = cockpit.state.read();
-    let Some((agent, _)) = terminals::selected(&state) else {
+    let agent = terminals::selected(&state).map(|(agent, _)| agent);
+    let page = pages::shown_page(&state, Dock::Bottom);
+    if agent.is_none() && page.is_none() {
         return rsx! {};
-    };
+    }
+    let agent_tabs = agent.is_some_and(|agent| {
+        !docks::tabs(&state, agent, Dock::Bottom).is_empty()
+            || page_tabs::agent_has_pages(&state, agent, Dock::Bottom)
+    });
     let height = state.prefs.terminal.height;
     let class = if leaving {
         "terminal-pane bottom leaving"
@@ -1584,25 +1591,26 @@ pub fn TerminalPane(leaving: bool) -> Element {
         "terminal-pane bottom"
     };
     let style = format!("height: {}px", height.unwrap_or(DEFAULT_TERMINAL_HEIGHT));
-    let shown = terminals::bottom_terminal(&state, agent);
-    let shows_file = terminals::bottom_shows_file(&state, agent);
+    let shown = agent.and_then(|agent| terminals::bottom_terminal(&state, agent));
+    let shows_file = agent.is_some_and(|agent| terminals::bottom_shows_file(&state, agent));
     // The machine of the terminal on screen, which may be another than the agent's.
-    let machine = match shown {
-        Some(terminal) if machine_terminals::elsewhere(agent, terminal) => {
+    let machine = match (agent, shown) {
+        _ if page.is_some() => String::new(),
+        (Some(agent), Some(terminal)) if machine_terminals::elsewhere(agent, terminal) => {
             MachineName::of(&state, MachineId::of_terminal(terminal)).name
         }
-        _ => state
+        (Some(agent), _) => state
             .machines
             .get(MachineId::of(agent))
             .map(|machine| machine.daemon.machine.clone())
             .unwrap_or_default(),
+        (None, _) => String::new(),
     };
-    let shown_file = state
-        .ui
-        .file_view_in(agent, Dock::Bottom)
+    let shown_file = agent
+        .and_then(|agent| state.ui.file_view_in(agent, Dock::Bottom))
         .filter(|_| shows_file)
         .map(|view| view.path.clone());
-    let active = state.ui.active_files_dock(agent) == Dock::Bottom;
+    let active = agent.is_some_and(|agent| state.ui.active_files_dock(agent) == Dock::Bottom);
     drop(state);
     rsx! {
         section {
@@ -1612,9 +1620,12 @@ pub fn TerminalPane(leaving: bool) -> Element {
             inert: leaving.then_some(true),
             div { class: "terminal-grip", "data-terminal-grip": "bottom", aria_hidden: true }
             div { class: "terminal-bar",
-                DockTabRow { agent, dock: Dock::Bottom }
-                AwayChip { agent, dock: Dock::Bottom }
-                NewTerminal { agent, dock: Dock::Bottom }
+                PageTabRow { dock: Dock::Bottom, agent_tabs }
+                if let Some(agent) = agent {
+                    DockTabRow { agent, dock: Dock::Bottom }
+                    AwayChip { agent, dock: Dock::Bottom }
+                    NewTerminal { agent, dock: Dock::Bottom }
+                }
                 div { class: "terminal-controls",
                     if !machine.is_empty() {
                         span { class: "terminal-machine", title: "The shell runs on {machine}", "{machine}" }
@@ -1622,13 +1633,15 @@ pub fn TerminalPane(leaving: bool) -> Element {
                     button {
                         class: "icon-button",
                         aria_label: "Close the bottom panel",
-                        title: "Close the files here, and hide the terminals: their shells keep running",
-                        onclick: move |_| cockpit.update(|state| actions::close_bottom_dock(state, agent)),
+                        title: "Close the pages and files here, and hide the terminals: their shells keep running",
+                        onclick: move |_| cockpit.update(|state| close_dock(state, Dock::Bottom)),
                         Icon { kind: IconKind::Close, size: 13 }
                     }
                 }
             }
-            if shows_file {
+            if let Some(page) = page {
+                PageShown { page }
+            } else if let Some(agent) = agent.filter(|_| shows_file) {
                 section {
                     id: (!leaving).then_some(BOTTOM_FILE_VIEW_ID),
                     class: "file-view in-bottom",
@@ -1640,7 +1653,7 @@ pub fn TerminalPane(leaving: bool) -> Element {
                     onkeydown: move |event| close_by_key(cockpit, agent, shown_file.clone(), &event),
                     FileShown { agent, dock: Dock::Bottom }
                 }
-            } else {
+            } else if let Some(agent) = agent {
                 TerminalScreen { agent, terminal: shown, dock: Dock::Bottom, leaving }
             }
         }

@@ -1,10 +1,11 @@
-//! The "Copy accounts" dialog: the accounts of one machine, ticked to copy to another, with what
+//! The "Copy accounts" page: the accounts of one machine, ticked to copy to another, with what
 //! the copy does with each.
 
 use cockpit_app::state::account_copy::{self, CopyAccountsForm, CopyRow};
 use cockpit_app::state::accounts::AccountsView;
 use cockpit_app::state::machine_picker;
 use cockpit_app::state::machines::MachineName;
+use cockpit_app::state::pages::{self, PageKey};
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
@@ -15,7 +16,7 @@ use crate::ui::machine_picker::MachinePicker;
 const TARGET_ID: &str = "copy-accounts-to";
 
 #[component]
-pub fn CopyAccountsDialog(form: CopyAccountsForm) -> Element {
+pub fn CopyAccountsPage(form: CopyAccountsForm) -> Element {
     let cockpit: Cockpit = use_context();
     let CopyAccountsForm {
         back: AccountsView { machine: from, .. },
@@ -50,7 +51,7 @@ pub fn CopyAccountsDialog(form: CopyAccountsForm) -> Element {
         1 => "Copy 1 account".to_owned(),
         count => format!("Copy {count} accounts"),
     };
-    let close = move |_| cockpit.update(|state| state.ui.close_dialog());
+    let close = move |_| cockpit.update(|state| pages::close(state, PageKey::Accounts));
     let close_menu = move || {
         if menu {
             cockpit.update(account_copy::close_menu);
@@ -58,29 +59,29 @@ pub fn CopyAccountsDialog(form: CopyAccountsForm) -> Element {
     };
     rsx! {
         div {
-            class: "dialog accounts copy-accounts",
-            role: "dialog",
+            class: "page-form accounts copy-accounts",
+            role: "region",
             aria_label: "Copy accounts",
             tabindex: "-1",
             onmounted: move |event| async move {
-                // The dialog may have closed already: nothing to focus then.
+                // The page may have closed already: nothing to focus then.
                 let _ = event.data().set_focus(true).await;
             },
             onclick: move |event| {
                 event.stop_propagation();
                 close_menu();
             },
-            div { class: "dialog-head",
+            div { class: "page-head",
                 h2 { "Copy accounts" }
                 button { class: "icon-button small", aria_label: "Close", onclick: close,
                     Icon { kind: IconKind::Close, size: 14 }
                 }
             }
             div {
-                class: "dialog-body",
+                class: "page-body",
                 // An open dropdown would stay behind.
                 onscroll: move |_| close_menu(),
-                span { class: "dialog-note",
+                span { class: "page-note",
                     "Copies {from_name}'s accounts to another machine: their names, colors, order and how they sign in. Logins stay on each machine: sign each new account in there, with the command its card shows."
                 }
                 div { class: "field-group",
@@ -97,7 +98,7 @@ pub fn CopyAccountsDialog(form: CopyAccountsForm) -> Element {
                     }
                 }
                 if to.is_none() {
-                    span { class: "dialog-note", "No other machine answers with accounts yet." }
+                    span { class: "page-note", "No other machine answers with accounts yet." }
                 }
                 div { class: "acct-list",
                     for row in rows {
@@ -105,7 +106,7 @@ pub fn CopyAccountsDialog(form: CopyAccountsForm) -> Element {
                     }
                 }
             }
-            div { class: "dialog-footer row",
+            div { class: "page-footer row",
                 button {
                     class: "button",
                     onclick: move |_| cockpit.update(account_copy::back),

@@ -1,4 +1,4 @@
-//! What the app says of each machine's state: a tone, the Machines dialog's chip, and the line
+//! What the app says of each machine's state: a tone, the Machines page's chip, and the line
 //! under the head of its panel in the sidebar while it does not answer or has an update to show.
 //! Without machine panels, the sidebar shows these lines in a strip at the top of its list, where
 //! the machines that say the same share one line.
@@ -42,7 +42,7 @@ impl Tone {
     }
 }
 
-/// What a link of a machine's line does, or the Machines dialog's button.
+/// What a link of a machine's line does, or the Machines page's button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusAction {
     /// Opens the update's screens, under the link's label.
@@ -73,7 +73,7 @@ impl StatusAction {
         }
     }
 
-    /// The button's text in the Machines dialog, where every button has one width.
+    /// The button's text in the Machines page, where every button has one width.
     pub fn button_label(self) -> &'static str {
         match self {
             Self::ChooseDaemon => "Choose",
@@ -103,7 +103,7 @@ pub struct StatusLine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachineStatus {
     pub tone: Tone,
-    /// The Machines dialog's chip.
+    /// The Machines page's chip.
     pub chip: &'static str,
     /// `None` while the machine answers and has nothing to show.
     pub line: Option<StatusLine>,
@@ -376,7 +376,7 @@ pub enum StripAction {
     /// does for one.
     UpdateAll,
     RetryAll,
-    /// Opens the Machines dialog.
+    /// Opens the Machines page.
     Details,
 }
 
@@ -462,7 +462,7 @@ fn merges(line: &StatusLine) -> bool {
 /// The strip's lines, this computer first. None while the sidebar groups by machine: each panel
 /// says it there.
 ///
-/// - A source machine that its list gives as not running has no line. The Machines dialog shows
+/// - A source machine that its list gives as not running has no line. The Machines page shows
 ///   its state.
 /// - The lines of two machines or more with the same text and links make one line, in the place
 ///   of the first. It says "Older version." for "Runs an older version.", to fit beside

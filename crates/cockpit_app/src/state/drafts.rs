@@ -1,7 +1,7 @@
 //! What you type before it is sent: the composer's drafts, the command palette's filter, the
-//! answers being chosen on question cards, and the fields of the dialogs. The window holds them in
-//! a signal of their own, apart from the agents' data, so that typing does not render the
-//! transcript again.
+//! answers being chosen on question cards, and the fields of the pages and dialogs. The window
+//! holds them in a signal of their own, apart from the agents' data, so that typing does not
+//! render the transcript again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,6 +9,8 @@ use cockpit_protocol::{AgentId, Image, PendingId};
 
 use super::field_palette::OpenPalette;
 use super::find::Finds;
+use super::folder_field::FieldOwner;
+use super::pages::TaskTab;
 use super::quotes::{Quote, QuoteEditor};
 use super::tasks::TaskDraft;
 use super::utf16_offset::Utf16Offset;
@@ -69,12 +71,9 @@ pub struct Palette {
     pub moved: bool,
 }
 
-/// The new agent dialog's fields, while it is open.
+/// The new agent page's fields, while it is open.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NewAgentDraft {
-    pub folder: String,
-    /// An index into the rows under the folder field. `None` until a filter or a key picks a row.
-    pub folder_highlighted: Option<usize>,
     /// The first message.
     pub prompt: String,
     /// The agent's name. Empty lets the daemon name it, after the first message or the folder.
@@ -89,7 +88,26 @@ pub struct NewAgentDraft {
     pub palette_dismissed: Option<usize>,
 }
 
-/// The "Add an account" dialog's fields, while it is open.
+static NO_FOLDER: FolderDraft = FolderDraft {
+    text: String::new(),
+    highlighted: None,
+};
+
+static NO_TASK: TaskDraft = TaskDraft {
+    name: String::new(),
+    prompt: String::new(),
+    images: Vec::new(),
+};
+
+/// A folder field's text, with the row of its list the keys or the pointer highlight.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FolderDraft {
+    pub text: String,
+    /// An index into the rows under the field. `None` until a filter or a key picks a row.
+    pub highlighted: Option<usize>,
+}
+
+/// The "Add an account" page's fields, while it is open.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AddAccountDraft {
     pub name: String,
@@ -145,8 +163,10 @@ pub struct Drafts {
     pub switcher: SwitcherDraft,
     pub open_file: OpenFileDraft,
     pub file_list: FileListDraft,
-    /// The task dialog's name and prompt.
-    pub task: TaskDraft,
+    /// Each task page's name, prompt and images.
+    pub tasks: BTreeMap<TaskTab, TaskDraft>,
+    /// Each folder field's text.
+    pub folders: BTreeMap<FieldOwner, FolderDraft>,
     /// The field where a comment on a quote is written, while it is open.
     pub quote_editor: Option<QuoteEditor>,
     /// The last quote id or opening of the comment field given out.
@@ -156,6 +176,30 @@ pub struct Drafts {
 }
 
 impl Drafts {
+    /// The text of `owner`'s folder field.
+    pub fn folder(&self, owner: FieldOwner) -> &str {
+        self.folders
+            .get(&owner)
+            .map_or("", |draft| draft.text.as_str())
+    }
+
+    pub fn folder_draft(&self, owner: FieldOwner) -> &FolderDraft {
+        self.folders.get(&owner).unwrap_or(&NO_FOLDER)
+    }
+
+    pub fn folder_mut(&mut self, owner: FieldOwner) -> &mut FolderDraft {
+        self.folders.entry(owner).or_default()
+    }
+
+    /// The name, prompt and images of the task page `tab`.
+    pub fn task(&self, tab: TaskTab) -> &TaskDraft {
+        self.tasks.get(&tab).unwrap_or(&NO_TASK)
+    }
+
+    pub fn task_mut(&mut self, tab: TaskTab) -> &mut TaskDraft {
+        self.tasks.entry(tab).or_default()
+    }
+
     pub fn draft(&self, agent: AgentId) -> Option<&Draft> {
         self.composer.get(&agent)
     }
@@ -201,6 +245,8 @@ impl Drafts {
         self.composer_writes.retain(|&agent, _| keep(agent));
         self.composer_carets.retain(|&agent, _| keep(agent));
         self.finds.retain(&keep);
+        self.folders
+            .retain(|owner, _| !matches!(owner, FieldOwner::Relocate(agent) if !keep(*agent)));
         if self
             .quote_editor
             .as_ref()

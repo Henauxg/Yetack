@@ -1,5 +1,5 @@
-//! The machine dropdown of the dialogs: its rows under a heading per group, why a machine cannot
-//! be picked, and the filter. Each dialog adds its own reasons to the ones every dialog has.
+//! The machine dropdown of the pages: its rows under a heading per group, why a machine cannot
+//! be picked, and the filter. Each page adds its own reasons to the ones every page has.
 
 use super::app_state::{AppState, MachineState};
 use super::machine_sources::ListedState;
@@ -27,7 +27,7 @@ pub struct MachineOption {
 }
 
 impl MachineOption {
-    /// Adds a dialog's own reason, unless the machine is blocked already.
+    /// Adds a page's own reason, unless the machine is blocked already.
     pub fn or_blocked(mut self, reason: Option<&'static str>) -> Self {
         self.blocked = self.blocked.or(reason);
         self
@@ -72,7 +72,7 @@ pub fn options(state: &AppState, machines: &[MachineId]) -> Vec<MachineOption> {
 }
 
 /// Why `known` cannot be picked: it stops or does not answer, the reasons that
-/// every dialog shares.
+/// every page shares.
 fn blocked(known: &MachineState) -> Option<&'static str> {
     if let Some(from) = &known.source {
         if from.stopping() {
@@ -193,7 +193,7 @@ pub fn enter(groups: &[OptionGroup], machine: MachineId) -> Option<RowEnter> {
     }
 }
 
-/// Every machine of the app, as a dialog that may pick any of them offers them. None while the app
+/// Every machine of the app, as a page that may pick any of them offers them. None while the app
 /// reaches one machine only: there is nothing to pick.
 pub fn all_options(state: &AppState) -> Vec<MachineOption> {
     if !state.machines.several() {
@@ -461,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dialogs_own_reason_shows_only_where_the_machine_is_not_blocked_already() {
+    fn a_pages_own_reason_shows_only_where_the_machine_is_not_blocked_already() {
         let state = machines();
         let options: Vec<Option<&'static str>> =
             options(&state, &[MachineId::new(1), MachineId::new(2)])

@@ -75,7 +75,7 @@ pub struct Prefs {
     pub accounts: AccountPrefs,
     pub notifications: NotificationPrefs,
     pub chat: ChatPrefs,
-    /// The shortcuts changed in the Settings dialog.
+    /// The shortcuts changed in the Settings page.
     pub keys: Keymap,
     /// The sidebar's order when it groups by project or not at all, top first. Grouped by
     /// machine, each daemon keeps its own order instead. An agent missing from it is newer, and
@@ -84,7 +84,7 @@ pub struct Prefs {
     pub agent_order: Vec<AgentKey>,
     #[serde(skip_serializing_if = "ProjectsPrefs::is_empty")]
     pub projects: ProjectsPrefs,
-    /// The machine sources whose cards the Machines dialog folds, by name.
+    /// The machine sources whose cards the Machines page folds, by name.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub folded_sources: BTreeSet<String>,
 }
@@ -406,7 +406,7 @@ impl<'de> Deserialize<'de> for SteerHold {
     }
 }
 
-/// Where a comment on a quote shows in the chat, from the Settings dialog.
+/// Where a comment on a quote shows in the chat, from the Settings page.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumString, IntoStaticStr, VariantArray,
 )]
@@ -504,7 +504,7 @@ impl<'de> Deserialize<'de> for NotificationLevel {
 pub struct AccountPrefs {
     /// The colors chosen, by the daemon's machine as the app names it, then by account id.
     pub colors: BTreeMap<String, BTreeMap<AccountId, AccountColor>>,
-    /// The order the Accounts dialog's drags and Alt+Up and Alt+Down set, by machine.
+    /// The order the Accounts page's drags and Alt+Up and Alt+Down set, by machine.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub order: BTreeMap<String, Vec<AccountId>>,
 }
@@ -840,7 +840,7 @@ impl BlocksPrefs {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FilesPanePrefs {
-    /// The pane of an agent that has none in `agents`, from the Settings dialog.
+    /// The pane of an agent that has none in `agents`, from the Settings page.
     pub new_agents: PaneState,
     /// Each agent's pane once opened or closed, by daemon machine, then by the daemon's agent id.
     pub agents: BTreeMap<String, BTreeMap<AgentId, PaneState>>,
@@ -880,7 +880,7 @@ pub struct TerminalPrefs {
     /// The bottom panel's height in pixels. `None` keeps the default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<u16>,
-    /// The history a terminal keeps, from the Settings dialog. A terminal keeps the one it opened
+    /// The history a terminal keeps, from the Settings page. A terminal keeps the one it opened
     /// with.
     pub scrollback: Scrollback,
 }

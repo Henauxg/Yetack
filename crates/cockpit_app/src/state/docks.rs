@@ -26,7 +26,7 @@ pub enum TabKey {
 
 // The prefixes of the keys the page names tabs by.
 const FILE_KEY_PREFIX: &str = "file:";
-const TERMINAL_KEY_PREFIX: &str = "terminal:";
+pub const TERMINAL_KEY_PREFIX: &str = "terminal:";
 
 impl TabKey {
     /// The key the page's drag script hands back.
@@ -458,7 +458,7 @@ pub fn forget_files(state: &mut AppState, agent: AgentId, dock: Dock) {
 }
 
 /// The pop-out windows that hold tabs of `agent` that go back to the main window's `dock`, each
-/// with how many.
+/// with how many: its files, terminals and pages.
 pub fn away_tabs(state: &AppState, agent: AgentId, dock: Dock) -> Vec<(PopoutId, usize)> {
     state
         .ui
@@ -466,11 +466,19 @@ pub fn away_tabs(state: &AppState, agent: AgentId, dock: Dock) -> Vec<(PopoutId,
         .iter()
         .filter(|(_, popout)| popout.agents.contains(&agent))
         .map(|(&id, popout)| {
-            let tabs = tabs(state, agent, Dock::Window(id))
+            let window = Dock::Window(id);
+            let tabs = tabs(state, agent, window)
                 .iter()
                 .filter(|tab| popout.back_of(agent, tab) == dock)
                 .count();
-            (id, tabs)
+            let pages = state
+                .ui
+                .pages
+                .agent_tabs(window, agent)
+                .iter()
+                .filter(|page| page.home == dock)
+                .count();
+            (id, tabs.saturating_add(pages))
         })
         .filter(|&(_, tabs)| tabs > 0)
         .collect()
@@ -509,6 +517,7 @@ mod tests {
     use super::*;
     use crate::state::actions::TabDrop;
     use crate::state::fixtures::MACHINE;
+    use crate::state::pages::{self, PageKey};
     use crate::state::tab_menu::TabGroup;
     use crate::state::ui_state::Popout;
     use crate::state::{
@@ -696,7 +705,10 @@ mod tests {
             popout.as_ref().map(|popout| popout.agents.clone()),
             Some(vec![agent(), AgentId::new(2)])
         );
-        assert_eq!(popout.map(|popout| popout.shown), Some(AgentId::new(2)));
+        assert_eq!(
+            popout.and_then(|popout| popout.shown),
+            Some(AgentId::new(2))
+        );
         assert!(state.ui.popouts.is_empty());
         assert_eq!(
             files_in(&state, Dock::Side),
@@ -724,7 +736,7 @@ mod tests {
             popout.map(|popout| popout.agents.clone()),
             Some(vec![agent()])
         );
-        assert_eq!(popout.map(|popout| popout.shown), Some(agent()));
+        assert_eq!(popout.and_then(|popout| popout.shown), Some(agent()));
     }
 
     fn second() -> AgentId {
@@ -750,7 +762,7 @@ mod tests {
     }
 
     fn shown_agent(state: &AppState, id: PopoutId) -> Option<AgentId> {
-        state.ui.popouts.get(&id).map(|popout| popout.shown)
+        state.ui.popouts.get(&id).and_then(|popout| popout.shown)
     }
 
     #[test]
@@ -957,6 +969,23 @@ mod tests {
         actions::close_tab(&mut state, agent(), Path::new("b.rs"));
 
         assert_eq!(away_tabs(&state, agent(), Dock::Side), [(id, 1)]);
+    }
+
+    /// The agent's map in a window counts in the chip of the dock it goes back to, alone or beside
+    /// a file.
+    #[test]
+    fn the_main_windows_chip_counts_the_agents_pages_in_windows() {
+        let mut state = with_tabs();
+        state.ui.selected = Some(agent());
+        crate::state::agent_map::toggle(&mut state);
+        let map = PageKey::AgentMap(agent());
+        let id = pages::move_to_window(&mut state, map, None, None).unwrap();
+        let alone = away_tabs(&state, agent(), Dock::Side);
+        actions::move_file_to_window(&mut state, agent(), Path::new("a.rs"), Some(id));
+
+        assert_eq!(state.ui.pages.home_of(&map), Some(Dock::Side));
+        assert_eq!(alone, [(id, 1)]);
+        assert_eq!(away_tabs(&state, agent(), Dock::Side), [(id, 2)]);
     }
 
     #[test]

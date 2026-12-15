@@ -87,6 +87,7 @@ pub fn OpenFileDialog(view: OpenFileView) -> Element {
                     Icon { kind: IconKind::File, size: 16 }
                     input {
                         id: OPEN_FILE_FIELD_ID,
+                        "data-path-field": "",
                         class: "folder-input mono",
                         r#type: "text",
                         spellcheck: false,
@@ -272,14 +273,14 @@ fn field_key(cockpit: Cockpit, event: &KeyboardEvent) {
             cockpit.with_drafts(|state, drafts| {
                 open_file::move_highlight(state, drafts, Direction::Down)
             });
-            bridge::scroll_to_highlighted(HighlightedList::Dialog);
+            bridge::scroll_to_highlighted(HighlightedList::DialogOrPage);
         }
         Key::ArrowUp => {
             event.prevent_default();
             cockpit.with_drafts(|state, drafts| {
                 open_file::move_highlight(state, drafts, Direction::Up)
             });
-            bridge::scroll_to_highlighted(HighlightedList::Dialog);
+            bridge::scroll_to_highlighted(HighlightedList::DialogOrPage);
         }
         Key::Tab => {
             event.prevent_default();

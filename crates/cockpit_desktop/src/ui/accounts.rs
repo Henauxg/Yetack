@@ -1,5 +1,5 @@
-//! The Claude accounts' views: the tag that names an agent's account, the new agent dialog's
-//! account picker, the "Accounts" and "Add an account" dialogs, the plan card's accounts, and the
+//! The Claude accounts' views: the tag that names an agent's account, the new agent page's
+//! account picker, the "Accounts" and "Add an account" pages, the plan card's accounts, and the
 //! card of an agent whose account is not signed in.
 
 use std::time::{Duration, SystemTime};
@@ -9,10 +9,11 @@ use cockpit_app::machine::MachineId;
 use cockpit_app::path_style::{self, PathStyle};
 use cockpit_app::prefs::AccountColor;
 use cockpit_app::state::accounts::{
-    self, AccountChoice, AccountLabel, AccountsView, AddAccountForm, Billing, ChoiceDetail,
-    RemoveBlock,
+    self, AccountChoice, AccountLabel, AccountsPage, AccountsView, AddAccountForm, Billing,
+    ChoiceDetail, RemoveBlock,
 };
-use cockpit_app::state::{AppState, Dialog, account_copy, actions, machine_picker};
+use cockpit_app::state::pages::{self, PageKey};
+use cockpit_app::state::{AppState, account_copy, actions, machine_picker};
 use cockpit_daemon::{API_KEY_ENV, AUTH_TOKEN_ENV, CLAUDE_CONFIG_DIR_ENV};
 use cockpit_protocol::{
     AccountId, AgentId, ClaudeRoute, CredentialSource, EnvironmentCredentials, SignIn, SignInWait,
@@ -21,7 +22,7 @@ use cockpit_protocol::{
 use dioxus::prelude::*;
 
 use crate::connection::{Clock, Cockpit};
-use crate::ui::account_copy::CopyAccountsDialog;
+use crate::ui::account_copy::CopyAccountsPage;
 use crate::ui::code::{CopyButton, CopyLook};
 use crate::ui::field_help::HelpMark;
 use crate::ui::icons::{Icon, IconKind};
@@ -29,11 +30,11 @@ use crate::ui::machine_picker::MachinePicker;
 use crate::ui::presence::Presence;
 use crate::{bridge, local};
 
-/// The add dialog's fields, which the page's script fills.
+/// The add page's fields, which the page's script fills.
 const ADD_NAME_FIELD_ID: &str = "add-account-name";
 const ADD_FOLDER_FIELD_ID: &str = "add-account-folder";
 
-/// The Accounts dialog's list, which the drag script finds the cards in.
+/// The Accounts page's list, which the drag script finds the cards in.
 pub const ACCOUNTS_LIST_ID: &str = "account-list";
 
 const ACCOUNTS_MACHINE_ID: &str = "accounts-machine";
@@ -201,7 +202,7 @@ fn CheckAgain(machine: MachineId, checking: bool) -> Element {
     }
 }
 
-/// The sidebar foot's button: every account's dot, and the "Accounts" dialog.
+/// The sidebar foot's button: every account's dot, and the "Accounts" page.
 #[component]
 pub fn AccountsButton() -> Element {
     let cockpit: Cockpit = use_context();
@@ -234,8 +235,8 @@ pub fn AccountsButton() -> Element {
     }
 }
 
-/// An account button, next to the machine, and its menu: the new agent dialog's and the task
-/// dialog's. `title` heads the menu, and `manage` adds "Manage accounts" at its foot.
+/// An account button, next to the machine, and its menu: the new agent page's and the task
+/// page's. `title` heads the menu, and `manage` adds "Manage accounts" at its foot.
 #[component]
 pub fn AccountPicker(
     machine: MachineId,
@@ -547,7 +548,7 @@ fn EnvironmentChoice(
 /// Every account, each a card that opens to rename it, change its color or its environment choice,
 /// sign in to it again, or remove it.
 #[component]
-pub fn AccountsDialog(view: AccountsView) -> Element {
+pub fn AccountsListPage(view: AccountsView) -> Element {
     let cockpit: Cockpit = use_context();
     let machine = view.machine;
     let (ids, machines) = {
@@ -567,7 +568,7 @@ pub fn AccountsDialog(view: AccountsView) -> Element {
     let older_daemon = ids.is_empty();
     let other_machines = !machines.is_empty();
     let menu_open = view.machine_menu;
-    let close = move |_| cockpit.update(|state| state.ui.close_dialog());
+    let close = move |_| cockpit.update(|state| pages::close(state, PageKey::Accounts));
     let close_menu = move || {
         if menu_open {
             cockpit.update(accounts::close_machine_menu);
@@ -575,26 +576,26 @@ pub fn AccountsDialog(view: AccountsView) -> Element {
     };
     rsx! {
         div {
-            class: "dialog accounts",
-            role: "dialog",
+            class: "page-form accounts",
+            role: "region",
             aria_label: "Accounts",
             tabindex: "-1",
             onmounted: move |event| async move {
-                // The dialog may have closed already: nothing to focus then.
+                // The page may have closed already: nothing to focus then.
                 let _ = event.data().set_focus(true).await;
             },
             onclick: move |event| {
                 event.stop_propagation();
                 close_menu();
             },
-            div { class: "dialog-head",
+            div { class: "page-head",
                 h2 { title: "{intro}", "Accounts" HelpMark {} }
                 button { class: "icon-button small", aria_label: "Close", onclick: close,
                     Icon { kind: IconKind::Close, size: 14 }
                 }
             }
             div {
-                class: "dialog-body",
+                class: "page-body",
                 // An open dropdown would stay behind.
                 onscroll: move |_| close_menu(),
                 if other_machines {
@@ -613,7 +614,7 @@ pub fn AccountsDialog(view: AccountsView) -> Element {
                     }
                 }
                 if older_daemon {
-                    span { class: "dialog-note", "This daemon is older than accounts: it runs every agent with its own login." }
+                    span { class: "page-note", "This daemon is older than accounts: it runs every agent with its own login." }
                 }
                 div { id: ACCOUNTS_LIST_ID, class: "acct-list",
                     for id in ids {
@@ -621,7 +622,7 @@ pub fn AccountsDialog(view: AccountsView) -> Element {
                     }
                 }
             }
-            div { class: "dialog-footer row",
+            div { class: "page-footer row",
                 if !older_daemon {
                     button {
                         class: "button",
@@ -812,7 +813,7 @@ fn AccountCard(machine: MachineId, account: AccountId, open: bool) -> Element {
 /// The two steps of a new account: its name, color, folder and environment choice, then, once the
 /// daemon added it, how to sign in to it.
 #[component]
-pub fn AddAccountDialog(form: AddAccountForm) -> Element {
+pub fn AddAccountPage(form: AddAccountForm) -> Element {
     let cockpit: Cockpit = use_context();
     let (name, folder) = {
         let drafts = cockpit.drafts.read();
@@ -867,17 +868,17 @@ pub fn AddAccountDialog(form: AddAccountForm) -> Element {
     let shell = if windows { "PowerShell" } else { "a terminal" };
     rsx! {
         div {
-            class: "dialog add-account",
-            role: "dialog",
+            class: "page-form add-account",
+            role: "region",
             aria_label: "Add an account",
             onclick: move |event| event.stop_propagation(),
-            div { class: "dialog-head",
+            div { class: "page-head",
                 h2 { "Add an account" }
                 button { class: "icon-button small", aria_label: "Close", onclick: close,
                     Icon { kind: IconKind::Close, size: 14 }
                 }
             }
-            div { class: "dialog-body",
+            div { class: "page-body",
                 div { class: "step-title", span { class: "step-number", "1" } "The account" }
                 if let Some((_, data)) = &added {
                     div { class: "added-account", style: color_style(data.label.color),
@@ -903,7 +904,7 @@ pub fn AddAccountDialog(form: AddAccountForm) -> Element {
                                 placeholder: "Work",
                                 initial_value: "{name_seed}",
                                 onmounted: move |event| async move {
-                                    // The dialog may have closed already: nothing to focus then.
+                                    // The page may have closed already: nothing to focus then.
                                     let _ = event.data().set_focus(true).await;
                                 },
                                 oninput: move |event: FormEvent| {
@@ -977,7 +978,7 @@ pub fn AddAccountDialog(form: AddAccountForm) -> Element {
                 } else {
                     div { class: "step-title", span { class: "step-number", "2" } "Sign in" }
                     if let Some((id, data)) = added {
-                        span { class: "dialog-note",
+                        span { class: "page-note",
                             "Run this in {shell} on "
                             b { "{machine}" }
                             ". Claude Code opens the sign-in page, and exits once you are signed in."
@@ -996,13 +997,13 @@ pub fn AddAccountDialog(form: AddAccountForm) -> Element {
                     }
                 }
             }
-            div { class: "dialog-footer row",
+            div { class: "page-footer row",
                 span { class: "hint",
                     if form.added.is_none() && !uses_environment {
                         "You can add it now and sign in later, from Accounts."
                     }
                 }
-                div { class: "dialog-actions",
+                div { class: "page-actions",
                     if form.added.is_some() {
                         button { class: "button primary", onclick: close, "Done" }
                     } else {
@@ -1125,36 +1126,18 @@ pub fn SignInCard(agent: AgentId) -> Element {
     }
 }
 
-/// The dialogs this module adds, as `Dialogs` shows them.
-pub fn dialog(dialog: Dialog) -> Element {
-    match dialog {
-        Dialog::Accounts(view) => rsx! {
-            AccountsDialog { view }
+/// The Accounts page, on its list or one of its steps.
+pub fn page(page: AccountsPage) -> Element {
+    match page {
+        AccountsPage::List(view) => rsx! {
+            AccountsListPage { view }
         },
-        Dialog::AddAccount(form) => rsx! {
-            AddAccountDialog { form }
+        AccountsPage::Add(form) => rsx! {
+            AddAccountPage { form }
         },
-        Dialog::CopyAccounts(form) => rsx! {
-            CopyAccountsDialog { form }
+        AccountsPage::Copy(form) => rsx! {
+            CopyAccountsPage { form }
         },
-        Dialog::Switcher
-        | Dialog::NewAgent(_)
-        | Dialog::OpenFile(_)
-        | Dialog::CloseAgent(_)
-        | Dialog::StopAgent(_)
-        | Dialog::StopSession(_)
-        | Dialog::StopIdle(_)
-        | Dialog::AgentMap(_)
-        | Dialog::Machines(_)
-        | Dialog::NoDaemon
-        | Dialog::DaemonUpdate(_)
-        | Dialog::ConfirmUpdate(_)
-        | Dialog::ConfirmStop(_)
-        | Dialog::ImageView(_)
-        | Dialog::Relocate(_)
-        | Dialog::TerminalFolder(_)
-        | Dialog::Task(_)
-        | Dialog::Settings(_) => rsx! {},
     }
 }
 

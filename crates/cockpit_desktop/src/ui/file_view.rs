@@ -15,9 +15,9 @@ use cockpit_app::render::{self, Diff, Language, MAX_RENDERED_LINES, diff_lines};
 use cockpit_app::state::docks::{self, Dock, TabKey};
 use cockpit_app::state::git::{self, DiffBase, GitHubLinks};
 use cockpit_app::state::{
-    FileFreshness, FileRead, FileUpdate, Loadable, Popover, Reread, TabMenuOrigin, ViewMode,
-    actions, chat_images, file_edits, file_reread, file_tree, is_markdown, page_copy, tab_menu,
-    terminals,
+    AgentEntry, AppState, FileFreshness, FileRead, FileUpdate, Loadable, Popover, Reread,
+    TabMenuOrigin, ViewMode, actions, chat_images, file_edits, file_reread, file_tree, is_markdown,
+    page_copy, pages, tab_menu, terminals,
 };
 use cockpit_protocol::{AgentId, FileEdit, GitBlame};
 use dioxus::dioxus_core::spawn_forever;
@@ -37,6 +37,7 @@ use crate::ui::file_lookup::{IgnoredChoices, NotFoundCard};
 use crate::ui::find::FileFindBox;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::markdown::MarkdownView;
+use crate::ui::pages::{self as page_tabs, AgentPageTabs, PageShown, PageTabRow};
 use crate::ui::popout::AwayChip;
 use crate::ui::presence::use_agent_presence;
 use crate::ui::splitter::FILE_VIEW_ID;
@@ -85,7 +86,7 @@ pub(super) const FILE_LOADING_CLASS: &str = "file-loading";
 /// The widths of the placeholder lines shown while the file loads, in percent of the text's width.
 const LOADING_LINE_WIDTHS: [u8; 8] = [46, 72, 64, 30, 81, 58, 69, 38];
 
-/// The side dock: the tabs of the files and of the terminals that sit there, and the shown tab's
+/// The side dock: the tabs of the pages, files and terminals that sit there, and the shown tab's
 /// content.
 #[component]
 pub fn FileViewPanel() -> Element {
@@ -102,22 +103,27 @@ pub fn FileViewPanel() -> Element {
     let terminal_instant =
         use_agent_presence(selected, terminal_open).is_some_and(|shown| shown.instant);
     let state = cockpit.state.read();
-    let Some(entry) = state.selected() else {
-        return rsx! {};
-    };
-    let agent = entry.id();
-    if !terminals::side_open(&state, agent) {
+    if !pages::dock_open(&state, Dock::Side) {
         return rsx! {};
     }
-    let view = state.ui.file_view_in(agent, Dock::Side);
-    let side_terminal = terminals::side_terminal(&state, agent);
-    let tab_count = docks::file_tabs_in(&state, agent, Dock::Side).len();
+    let page = pages::shown_page(&state, Dock::Side);
+    let agent = state.selected().map(AgentEntry::id);
+    let view = agent.and_then(|agent| state.ui.file_view_in(agent, Dock::Side));
+    let side_terminal = agent.and_then(|agent| terminals::side_terminal(&state, agent));
+    let tab_count = agent.map_or(0, |agent| {
+        docks::file_tabs_in(&state, agent, Dock::Side).len()
+    });
     let has_files = view.is_some();
-    // The file whose tab is selected, which Ctrl+W closes. In the terminal, Ctrl+W is the shell's.
+    let agent_tabs = agent.is_some_and(|agent| {
+        !docks::tabs(&state, agent, Dock::Side).is_empty()
+            || page_tabs::agent_has_pages(&state, agent, Dock::Side)
+    });
+    // The file whose tab is selected, which Ctrl+W closes. In the terminal, Ctrl+W is the shell's,
+    // and in a page, the page's.
     let shown = view
-        .filter(|_| side_terminal.is_none())
+        .filter(|_| side_terminal.is_none() && page.is_none())
         .map(|view| view.path.clone());
-    let active = state.ui.active_files_dock(agent) == Dock::Side;
+    let active = agent.is_some_and(|agent| state.ui.active_files_dock(agent) == Dock::Side);
     let list_menu = matches!(
         state.ui.popover,
         Some(Popover::TabMenu {
@@ -131,37 +137,62 @@ pub fn FileViewPanel() -> Element {
         section {
             id: FILE_VIEW_ID,
             class: "file-view",
-            aria_label: "File view",
+            aria_label: "Side dock",
             "data-file-view": "",
             "data-active": active.then_some(""),
             // Focusable, so that a click in the view lets Ctrl+W close its tab.
             tabindex: -1,
-            onpointerdown: move |_| focus_files(cockpit, agent, Dock::Side, active),
-            onkeydown: move |event| close_by_key(cockpit, agent, shown.clone(), &event),
+            onpointerdown: move |_| {
+                if let Some(agent) = agent {
+                    focus_files(cockpit, agent, Dock::Side, active);
+                }
+            },
+            onkeydown: move |event| {
+                if let Some(agent) = agent {
+                    close_by_key(cockpit, agent, shown.clone(), &event);
+                }
+            },
             div { class: "file-tabs",
-                DockTabRow { agent, dock: Dock::Side }
-                AwayChip { agent, dock: Dock::Side }
-                NewTerminal { agent, dock: Dock::Side }
-                if has_files {
-                    FileListButton { agent, count: tab_count, open: list_open, covered: list_menu }
+                PageTabRow { dock: Dock::Side, agent_tabs }
+                if let Some(agent) = agent {
+                    DockTabRow { agent, dock: Dock::Side }
+                    AwayChip { agent, dock: Dock::Side }
+                    NewTerminal { agent, dock: Dock::Side }
+                    if has_files {
+                        FileListButton { agent, count: tab_count, open: list_open, covered: list_menu }
+                    }
                 }
                 button {
                     class: "icon-button",
-                    aria_label: "Close the file view",
-                    title: "Close the files, and hide the terminals here",
-                    onclick: move |_| cockpit.update(|state| actions::close_file_panel(state, agent)),
+                    aria_label: "Close the side dock",
+                    title: "Close the pages and files here, and hide the terminals",
+                    onclick: move |_| cockpit.update(|state| close_dock(state, Dock::Side)),
                     Icon { kind: IconKind::Close, size: 16 }
                 }
             }
-            if let Some(terminal) = side_terminal {
+            if let Some(page) = page {
+                PageShown { page }
+            } else if let (Some(agent), Some(terminal)) = (agent, side_terminal) {
                 section {
                     class: if terminal_instant { "terminal-pane in-file-view instant" } else { "terminal-pane in-file-view" },
                     aria_label: "Terminal",
                     TerminalScreen { agent, terminal: Some(terminal), dock: Dock::Side }
                 }
-            } else {
+            } else if let Some(agent) = agent {
                 FileShown { agent, dock: Dock::Side }
             }
+        }
+    }
+}
+
+/// The dock's "×": its pages close, and the shown agent's files there, and its terminals hide.
+pub fn close_dock(state: &mut AppState, dock: Dock) {
+    pages::close_dock(state, dock);
+    if let Some(agent) = state.ui.selected {
+        match dock {
+            Dock::Side => actions::close_file_panel(state, agent),
+            Dock::Bottom => actions::close_bottom_dock(state, agent),
+            Dock::Window(_) => {}
         }
     }
 }
@@ -225,7 +256,7 @@ pub fn DockTabRow(agent: AgentId, dock: Dock) -> Element {
                 .ui
                 .popouts
                 .get(&id)
-                .is_some_and(|popout| popout.shown == agent);
+                .is_some_and(|popout| popout.shown == Some(agent));
             let terminal = state.ui.window_terminal.get(&id).copied().filter(|_| shown);
             let file = state
                 .ui
@@ -234,7 +265,12 @@ pub fn DockTabRow(agent: AgentId, dock: Dock) -> Element {
             (file, terminal)
         }
     };
-    let shown_file = shown_file.map(|view| view.path.clone());
+    // A page that shows in the dock takes the place of its file or terminal.
+    let page_shown = pages::shown_page(&state, dock).is_some();
+    let shown_file = shown_file
+        .filter(|_| !page_shown)
+        .map(|view| view.path.clone());
+    let shown_terminal = shown_terminal.filter(|_| !page_shown);
     let folder = entry.summary.folder.clone();
     let keys = docks::tabs(&state, agent, dock);
     let files: Vec<PathBuf> = keys
@@ -307,6 +343,7 @@ pub fn DockTabRow(agent: AgentId, dock: Dock) -> Element {
                     },
                 }
             }
+            AgentPageTabs { agent, dock }
         }
     }
 }
@@ -761,7 +798,7 @@ fn FileTab(
     let menu_path = path.clone();
     use_effect(use_reactive!(|selected, dock| {
         if selected {
-            bridge::reveal(shown_tab_id(dock));
+            bridge::reveal_tab(shown_tab_id(dock));
         }
     }));
     rsx! {

@@ -8,7 +8,7 @@ Linux on x86_64 or ARM (aarch64), SSH access with a key, and Claude Code install
 
 ## In the config file
 
-The app keeps its servers in its config file: `~/.config/yetack/config.toml` (`$XDG_CONFIG_HOME/yetack/config.toml`), or `%APPDATA%\yetack\config.toml` on Windows. The Machines dialog writes them there, and you can write them yourself, one `[[machines]]` table per server:
+The app keeps its servers in its config file: `~/.config/yetack/config.toml` (`$XDG_CONFIG_HOME/yetack/config.toml`), or `%APPDATA%\yetack\config.toml` on Windows. The Machines page writes them there, and you can write them yourself, one `[[machines]]` table per server:
 
 ```toml
 [[machines]]
@@ -21,12 +21,12 @@ The daemon must already be installed there. The app reads the file when it start
 
 ## How the daemon runs Claude Code
 
-By default, the daemon runs `claude` from its `PATH`, in the agent's folder. When `claude` must run inside the project's environment, give the server a **Claude command**: in the Machines dialog, in the form of **Add a server**, or with **Edit** in the server's **⋯** menu.
+By default, the daemon runs `claude` from its `PATH`, in the agent's folder. When `claude` must run inside the project's environment, give the server a **Claude command**: in the Machines page, in the form of **Add a server**, or with **Edit** in the server's **⋯** menu.
 
 For example, `direnv exec . claude` runs `claude` with the agent's folder's direnv environment, such as a Nix dev shell and a token from a secrets file. The daemon runs the command's first word, here `direnv`, with the other words and then `claude`'s own arguments: `direnv exec . claude --output-format stream-json …`. It runs it in the agent's folder, so `.` is that folder.
 
 - The daemon splits the command into words as a shell does: quotes and backslashes keep a word whole (`"/opt/my tools/wrap" claude`). It runs no shell, so `$VAR`, `~`, `*`, `|` and `&&` stay plain text. On a Windows daemon, quote a path with backslashes in single quotes.
-- A change applies to the next `claude` the daemon starts: running agents keep theirs until they restart. It also applies to `claude mcp remove` and to the sign-in command the Accounts dialog shows.
+- A change applies to the next `claude` the daemon starts: running agents keep theirs until they restart. It also applies to `claude mcp remove` and to the sign-in command the Accounts page shows.
 - The daemon keeps the command in its state folder, not in the app's config file, so every app that connects to it shows the same one. An empty field gives the default back.
 - Keep secrets out of the command, such as `env ANTHROPIC_API_KEY=… claude`: other users of the server can read a program's arguments while it runs. Load the secret from a file instead, as an `.envrc` can.
 - The program runs before `claude`, so Claude Code's sandbox does not cover it. A wrapper that reads the agent's folder runs what the agent wrote there: with `nix develop -c claude`, an agent that edits `flake.nix` chooses what the next start runs. direnv runs a changed `.envrc` only after you allow it again.
@@ -34,7 +34,7 @@ For example, `direnv exec . claude` runs `claude` with the agent's folder's dire
 
 ## Machines from a command
 
-Some machines come and go: a cloud's workspaces, one per task, or a team's list of test machines. A machine source is a command, run on your computer, that prints those machines. The app runs it every minute, adds the machines it lists, and removes the ones it no longer lists, with what the app kept for them. In the Machines dialog, **Add a source** opens its form, whose **Test** runs the command once and shows what it found.
+Some machines come and go: a cloud's workspaces, one per task, or a team's list of test machines. A machine source is a command, run on your computer, that prints those machines. The app runs it every minute, adds the machines it lists, and removes the ones it no longer lists, with what the app kept for them. In the Machines page, **Add a source** opens its form, whose **Test** runs the command once and shows what it found.
 
 The command prints a JSON array of objects. Only `name` is needed:
 
@@ -46,7 +46,7 @@ The command prints a JSON array of objects. Only `name` is needed:
 - `state` says whether the machine runs. The app reaches a machine whose state is `running`, or that has no state. It shows any other state and does not try the machine, which could wake a stopped cloud machine.
 - A machine whose name another machine already has takes the source's name too: `a1b2c (Cloud)`.
 
-When a run fails, the dialog shows why and the command's own output, and the machines of the last list that worked stay. A source's machine with no `yetack` gets one as "Add a server" installs it: at once with **Install yetack: Automatically**, or from the machine's **Install** button.
+When a run fails, the page shows why and the command's own output, and the machines of the last list that worked stay. A source's machine with no `yetack` gets one as "Add a server" installs it: at once with **Install yetack: Automatically**, or from the machine's **Install** button.
 
 For example, with [Coder](https://coder.com) workspaces reached as `coder.<workspace>`, as `coder config-ssh` or a `Host coder.*` entry in your SSH config makes them:
 
@@ -64,7 +64,7 @@ default_folder = "/home/you/work/app"                     # optional: where a ne
 ssh_environment = { CODER_SSH_DISABLE_AUTOSTART = "true" } # optional: added to each ssh's environment
 ```
 
-`ssh_environment` reaches the `ProxyCommand` of your SSH config: there, it keeps `coder ssh` from starting a workspace you stopped when the app tries it again. `stop` gives a running machine a **Stop** beside its state in the Machines dialog. Stopping a machine ends its agents and their scheduled jobs: with an agent busy, or while the app is not connected to see them, the app asks first, and can wait until the agents are idle, as before an update. When the command fails, the app shows its output. `claude_command` is set on each machine's daemon when the app connects, as the Claude command of "Add a server" is. `default_folder` is where the new agent dialog starts on a machine of the source that has had no agent yet: a new workspace's checkout, for example. Once the machine has a recent folder, the dialog starts there, as for any machine.
+`ssh_environment` reaches the `ProxyCommand` of your SSH config: there, it keeps `coder ssh` from starting a workspace you stopped when the app tries it again. `stop` gives a running machine a **Stop** beside its state in the Machines page. Stopping a machine ends its agents and their scheduled jobs: with an agent busy, or while the app is not connected to see them, the app asks first, and can wait until the agents are idle, as before an update. When the command fails, the app shows its output. `claude_command` is set on each machine's daemon when the app connects, as the Claude command of "Add a server" is. `default_folder` is where the new agent page starts on a machine of the source that has had no agent yet: a new workspace's checkout, for example. Once the machine has a recent folder, the page starts there, as for any machine.
 
 ## Servers without systemd
 
@@ -88,7 +88,7 @@ For a server, the app's "Update" button sends the app's own daemon to the server
 
 The button replaces only a daemon in `~/.local/share/yetack/bin` or `~/.local/bin`. A daemon from Nix or from a package is updated by its package manager, and the app gives the steps. The app sends the daemon for the server's CPU, x86_64 or ARM: from its own files, or downloaded from the release when the app is that release's build. Otherwise, such as for an app built from source without that daemon, or a server with another CPU, the daemon is built on the server. That server needs Rust and a checkout of this repository, as [development.md](./development.md) says.
 
-For the background service on this computer, the Machines dialog offers **Update**, which restarts the service with the app's own version.
+For the background service on this computer, the Machines page offers **Update**, which restarts the service with the app's own version.
 
 Before an update, the app names the agents a restart would interrupt, and can wait until they are idle.
 

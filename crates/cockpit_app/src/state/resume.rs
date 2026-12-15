@@ -8,6 +8,7 @@ use cockpit_protocol::{AccountId, AgentId, AgentParams, AgentStatus, ClaudeSessi
 
 use super::actions;
 use super::app_state::{self, AgentEntry, AppState};
+use super::pages::{self, PageKey};
 use super::requests::{Outgoing, Purpose};
 use crate::machine::MachineId;
 
@@ -90,7 +91,7 @@ pub struct Refusal {
 
 /// `sessions.resume` was refused with `NotFound`. When an exited agent of `machine` holds the
 /// session, the daemon could not start it in its folder: that agent opens, with the refusal in its
-/// bar, and the new agent dialog closes. False when no such agent holds the session.
+/// bar, and the new agent page closes. False when no such agent holds the session.
 pub fn session_refused(
     state: &mut AppState,
     machine: MachineId,
@@ -114,7 +115,7 @@ pub fn session_refused(
     };
     refused(state, agent, folder, refusal);
     actions::select_agent(state, agent);
-    state.ui.new_agent_started();
+    pages::close(state, PageKey::NewAgent);
     true
 }
 

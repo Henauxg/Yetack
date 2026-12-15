@@ -90,7 +90,7 @@ pub struct Config {
     pub daemon: Option<DaemonConfig>,
     /// The other machines, each reached over SSH, in the order the sidebar shows them.
     pub machines: Vec<MachineConfig>,
-    /// The commands that list more machines, in the order the Machines dialog shows them.
+    /// The commands that list more machines, in the order the Machines page shows them.
     pub machine_sources: Vec<MachineSourceConfig>,
     pub notifications: NotificationsConfig,
 }
@@ -100,7 +100,7 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MachineSourceConfig {
-    /// What the Machines dialog calls the source, and the tag its machines carry.
+    /// What the Machines page calls the source, and the tag its machines carry.
     pub name: String,
     /// A shell command on this computer that prints the machines as a JSON array of objects
     /// with a `name`, and an optional `host` and `state`.
@@ -125,7 +125,7 @@ pub struct MachineSourceConfig {
     /// How the machines' daemons run `claude`, which the app sets on each when it connects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_command: Option<String>,
-    /// The folder the new agent dialog starts on for a machine of the source that has no recent
+    /// The folder the new agent page starts on for a machine of the source that has no recent
     /// folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_folder: Option<String>,

@@ -41,10 +41,35 @@ const RELEASES_URL: &str = "https://github.com/Henauxg/yetack/releases";
 const AGENTS_RESUME: &str =
     "A working agent stops its current turn, and every agent resumes its conversation after.";
 
+/// The Machines page shows its list again, in place of a machine's update screens.
+fn back_to_machines(state: &mut AppState) {
+    if let Some(view) = state.ui.pages.machines_mut() {
+        view.update = None;
+    }
+}
+
+/// Where the update screens show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreensPlace {
+    /// In the Machines page's tab.
+    Page,
+    /// In the "No daemon answers" screen's place, on the window or in a dialog.
+    NoDaemon,
+}
+
+impl ScreensPlace {
+    fn role(self) -> &'static str {
+        match self {
+            Self::Page => "region",
+            Self::NoDaemon => "dialog",
+        }
+    }
+}
+
 /// The screen `machine`'s state calls for: a card that offers the update, the update waiting or
 /// under way, or how it failed.
 #[component]
-pub fn DaemonUpdateScreens(machine: MachineId) -> Element {
+pub fn DaemonUpdateScreens(machine: MachineId, place: ScreensPlace) -> Element {
     let cockpit: Cockpit = use_context();
     // The failure's "Update again" and a wait need the probe as much as the offer does.
     use_effect(move || {
@@ -90,7 +115,7 @@ pub fn DaemonUpdateScreens(machine: MachineId) -> Element {
     rsx! {
         div {
             class: "no-daemon-card update-card",
-            role: "dialog",
+            role: place.role(),
             aria_labelledby: TITLE_ID,
             onclick: move |event| event.stop_propagation(),
             {body}
@@ -164,7 +189,7 @@ fn UpdateNote(machine: MachineId, name: String, plan: UpdatePlan, app: ProgramBu
         return rsx! {
             Callout {
                 text: format!(
-                    "The app finds no daemon at {} on {name}. Check the path in the Machines dialog, then retry.",
+                    "The app finds no daemon at {} on {name}. Check the path in the Machines page, then retry.",
                     server.remote_command
                 ),
             }
@@ -480,7 +505,7 @@ fn AvailableCard(machine: MachineId, name: String, local: bool, offer: UpdateOff
         CardActions { details: Some(offer.details.clone()),
             button {
                 class: "button",
-                onclick: move |_| cockpit.update(|state| state.ui.close_dialog()),
+                onclick: move |_| cockpit.update(back_to_machines),
                 "Not now"
             }
             if package {
@@ -513,7 +538,7 @@ fn NewerReleaseCard(name: String, local: bool, offer: UpdateOffer) -> Element {
         CardActions { details: Some(offer.details.clone()),
             button {
                 class: "button",
-                onclick: move |_| cockpit.update(|state| state.ui.close_dialog()),
+                onclick: move |_| cockpit.update(back_to_machines),
                 "Close"
             }
         }
@@ -838,7 +863,7 @@ fn ProgressCard(
                 if hides {
                     button {
                         class: "button primary",
-                        onclick: move |_| cockpit.update(|state| state.ui.close_dialog()),
+                        onclick: move |_| cockpit.update(back_to_machines),
                         "Hide"
                     }
                 }

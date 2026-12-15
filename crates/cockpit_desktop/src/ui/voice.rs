@@ -34,7 +34,7 @@ const STRIP_CLIP_ID: &str = "voice-strip-clip";
 
 /// The mic, before Send: a click starts a dictation, which runs until the next click. It is off
 /// for an exited agent, as the message field is. The card shows above it, except while the new
-/// agent dialog shows its first message: the dialog's mic then shows the card.
+/// agent page shows its first message: the page's mic then shows the card.
 #[component]
 pub fn MicButton(agent: AgentId, exited: bool) -> Element {
     let cockpit: Cockpit = use_context();
@@ -438,8 +438,7 @@ fn LiveText(live: LiveWords, finishing: bool) -> Element {
 /// The mic of a field besides the message: a quote's comment, a question's "Other" answer, or the
 /// new agent's first message. A click starts a dictation into the field, which runs until the
 /// next click, and gives the field the focus, so that Enter and Esc reach it. It is off for an
-/// exited agent, as the message's mic is. The new agent dialog's mic has the card above it, since
-/// the dialog covers the message's.
+/// exited agent, as the message's mic is. The new agent page's mic has the card above it.
 #[component]
 pub fn FieldMic(to: Destination) -> Element {
     let cockpit: Cockpit = use_context();

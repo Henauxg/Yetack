@@ -119,7 +119,7 @@ pub enum UpdateCommand {
     Setup(SetupRun),
     /// "Start the daemon" on a server where none runs.
     StartDaemon(MachineId, StartRun),
-    /// "Add it to my crontab" on a server's row in the Machines dialog, for the daemon named.
+    /// "Add it to my crontab" on a server's row in the Machines page, for the daemon named.
     BootStart(MachineId, StartRun),
 }
 
@@ -168,7 +168,7 @@ impl Cockpit {
         self.daemon.send(ToDaemon::Machines(change));
     }
 
-    /// A choice in the Settings dialog of where Local's agents run from the next start, which the
+    /// A choice in the Settings page of where Local's agents run from the next start, which the
     /// connection task writes to the config.
     pub fn choose_start(&self, choice: StartDaemon) {
         let mut signal = self.state;
@@ -305,7 +305,7 @@ impl Cockpit {
         }
     }
 
-    /// Runs a step of a server's setup beside the window: the Machines dialog may close before it
+    /// Runs a step of a server's setup beside the window: the Machines page may close before it
     /// ends.
     fn run_setup(&self, run: SetupRun) {
         self.daemon
@@ -336,7 +336,7 @@ impl Cockpit {
         }
     }
 
-    /// "Add it to my crontab" on a server's row in the Machines dialog.
+    /// "Add it to my crontab" on a server's row in the Machines page.
     pub fn add_boot_start_on_machine(&self, machine: MachineId) {
         let mut signal = self.state;
         let run = daemon_start::add_boot_start(&mut signal.write(), machine);
@@ -460,7 +460,7 @@ impl Cockpit {
         }
     }
 
-    /// Typing in the new agent dialog's first message or a quote's comment changes the drafts,
+    /// Typing in the new agent page's first message or a quote's comment changes the drafts,
     /// and the state only when its palette opens on commands the app has not asked for.
     pub fn type_in_field(&self, field: field_palette::Field, text: &str, caret: Utf16Offset) {
         let opened = self
@@ -812,7 +812,7 @@ impl Servers {
             .collect()
     }
 
-    /// Takes the sources the Machines dialog left. A source that went takes its machines out of
+    /// Takes the sources the Machines page left. A source that went takes its machines out of
     /// the app, which keeps what the preferences hold for them: they still run. A new or changed
     /// source lists its machines again.
     fn set_sources(
@@ -1408,7 +1408,7 @@ async fn start_daemon(
     if !ran {
         return;
     }
-    // A daemon started on its own may need a start at boot, which the dialog then offers.
+    // A daemon started on its own may need a start at boot, which the Machines page then offers.
     let mut lines = Vec::new();
     let code =
         server_daemon::check_needs(&run.host, Some(&run.binary), |batch| lines.extend(batch)).await;
@@ -2054,7 +2054,7 @@ async fn run(
             return;
         };
         every_time = Some(chosen.every_time);
-        // The Settings dialog may have changed it since the start.
+        // The Settings page may have changed it since the start.
         let (next, error) = reach::settle(
             chosen,
             &daemon,
@@ -2455,6 +2455,7 @@ mod tests {
 
     use cockpit_app::config::{InstallChoice, UpdateChoice};
     use cockpit_app::state::actions::Direction;
+    use cockpit_app::state::folder_field::FieldOwner;
     use cockpit_app::state::{Dialog, state_with, summary};
     use cockpit_protocol::{AgentStatus, Method};
     use dioxus::dioxus_core::NoOpMutations;
@@ -3189,7 +3190,9 @@ mod tests {
         let after_opening_the_dialog = renders();
         for text in ["/work/c", "/work/calc"] {
             dom.in_runtime(|| {
-                cockpit.with_drafts(|_, drafts| drafts.new_agent.folder = text.to_owned());
+                cockpit.with_drafts(|_, drafts| {
+                    drafts.folder_mut(FieldOwner::NewAgent).text = text.to_owned();
+                });
                 cockpit.with_drafts(|_, drafts| drafts.new_agent.prompt = text.to_owned());
                 cockpit.with_drafts(|_, drafts| actions::session_query(drafts, text.to_owned()));
                 cockpit.with_drafts(|state, drafts| {
@@ -3215,7 +3218,7 @@ mod tests {
         dom.render_immediate(&mut NoOpMutations);
 
         // The first render, then only the ones the changes of the state call for: opening the
-        // title field, moving it to the row, the new agent dialog and the switcher, then the
+        // title field, moving it to the row, the new agent page and the switcher, then the
         // focus.
         assert_eq!(
             (
@@ -3247,7 +3250,7 @@ mod tests {
         let dialogs = dom.in_runtime(|| {
             let drafts = cockpit.drafts.peek();
             (
-                drafts.new_agent.folder.clone(),
+                drafts.folder(FieldOwner::NewAgent).to_owned(),
                 drafts.new_agent.session_query.clone(),
                 drafts.switcher.query.clone(),
             )

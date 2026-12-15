@@ -9,8 +9,11 @@
 //! Once the pointer leaves the window, [`TabDragRelay`] follows the drag across windows.
 
 use cockpit_app::state::actions::{self, TabDrop};
-use cockpit_app::state::docks::{Dock, PopoutId, TabKey};
+use cockpit_app::state::docks::{Dock, PopoutId, TERMINAL_KEY_PREFIX, TabKey};
+use cockpit_app::state::pages::{self, PAGE_PREFIX, PageKey};
 use cockpit_app::state::terminals;
+
+use crate::ui::pages::PAGES_ROW;
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -188,9 +191,12 @@ const clearSlots = (atOnce) => {
   }
 };
 
-// Where the dragged tab lands in `row`, a row of its agent's tabs, or null where it already is.
+const isPage = (key) => key.startsWith(settings.page_prefix);
+// Where the dragged tab lands in `row`, a row of its agent's tabs, or null where it already is. An
+// agent's pages come after its files and terminals: a tab lands among the tabs of its kind.
 const rowTarget = (row) => {
-  const all = Array.from(row.querySelectorAll(`[${settings.tab_attribute}]`));
+  const tabs = Array.from(row.querySelectorAll(`[${settings.tab_attribute}]`));
+  const all = tabs.filter((tab) => isPage(keyOf(tab)) === isPage(drag.key));
   const others = all.filter((tab) => tab !== drag.tab);
   // A pinned tab lands among the pinned ones, another tab after them.
   const group = others.filter((tab) => pinned(tab) === drag.pinned);
@@ -206,35 +212,48 @@ const rowTarget = (row) => {
   if (before === next) {
     return null;
   }
-  const last = others[others.length - 1];
+  // A file that goes after the other files lands before the first page, and a page with no other
+  // page in the row after the last tab.
+  const firstPage = isPage(drag.key) ? undefined : tabs.find((tab) => isPage(keyOf(tab)));
+  const last = others[others.length - 1] ?? (isPage(drag.key) ? tabs.filter((tab) => tab !== drag.tab).pop() : undefined);
   const place = before !== null ? { element: before, side: "before", group: false }
+    : firstPage !== undefined ? { element: firstPage, side: "before", group: false }
     : last !== undefined ? { element: last, side: "after", group: false }
     : null;
   return { dock: row.getAttribute(settings.dock_attribute), before: before === null ? null : keyOf(before), group_before: null, place };
 };
-// In a pop-out without the tab's agent: a new group, between the groups around the pointer.
+// In a pop-out without the tab's agent: a new group, between the groups around the pointer. The
+// app pages' group comes first and has no chip: their slot opens before the first agent's group.
 const newGroupTarget = () => {
   const groups = Array.from(document.querySelectorAll(settings.group_selector));
-  const next = groups.find((group) => {
+  const agentGroups = groups.filter((group) => !group.matches(settings.app_group_selector));
+  const appPages = drag.agent === settings.pages_row;
+  const next = (appPages ? agentGroups[0] : agentGroups.find((group) => {
     const rect = group.getBoundingClientRect();
     return drag.x < rect.left + rect.width / 2;
-  }) ?? null;
+  })) ?? null;
   const last = groups[groups.length - 1];
-  const nextRow = next?.querySelector(`[${settings.dock_attribute}]`) ?? null;
-  const place = next !== null ? { element: next, side: "before", group: true }
+  const nextRow = appPages ? null : next?.querySelector(`[${settings.dock_attribute}]`) ?? null;
+  const place = next !== null ? { element: next, side: "before", group: !appPages }
     : last !== undefined ? { element: last, side: "after", group: true }
     : null;
   return { dock: settings.window_dock, before: null, group_before: nextRow === null ? null : Number(agentOf(nextRow)), place };
 };
 const homeTarget = () => ({ dock: null, before: null, group_before: null, home: true });
-// The row of the tab's agent the pointer is over, or the closed dock's drop area.
-const rowAt = () => rows().find((row) => {
-  if (!isZone(row) && agentOf(row) !== drag.agent) {
-    return false;
+// The row of the tab's agent the pointer is over, or the closed dock's drop area. Over the row of
+// another group of a dock's strip, as the app pages' row beside an agent's, the tab lands in its
+// own group's row of that strip.
+const rowAt = () => {
+  const over = rows().find((row) => {
+    const box = row.getBoundingClientRect();
+    return box.width > 0 && drag.x >= box.left && drag.x <= box.right && near(box, drag.y);
+  }) ?? null;
+  if (over === null || isZone(over) || agentOf(over) === drag.agent) {
+    return over;
   }
-  const box = row.getBoundingClientRect();
-  return box.width > 0 && drag.x >= box.left && drag.x <= box.right && near(box, drag.y);
-}) ?? null;
+  return Array.from(over.parentElement?.children ?? [])
+    .find((row) => row.hasAttribute(settings.dock_attribute) && !isZone(row) && agentOf(row) === drag.agent) ?? null;
+};
 // Near the left or right edge of the strip that scrolls `row`, the strip scrolls. Says whether it
 // did.
 const edgeScroll = (row) => {
@@ -253,9 +272,13 @@ const edgeScroll = (row) => {
   scroller.scrollLeft += step;
   return scroller.scrollLeft !== scrolled;
 };
-const lifted = () => ({ agent: Number(drag.agent), tab: drag.key, pinned: drag.pinned, ghost: drag.html, grab_x: drag.grabX, grab_y: drag.grabY });
+const lifted = () => ({ agent: drag.agent === settings.pages_row ? null : Number(drag.agent), tab: drag.key, pinned: drag.pinned, ghost: drag.html, grab_x: drag.grabX, grab_y: drag.grabY });
 // A tab lifted here tells the relay when it leaves the window, moves outside it, and comes back.
+// A terminal's tab stays in the main window.
 const tellOutside = () => {
+  if (drag.key.startsWith(settings.terminal_prefix)) {
+    return;
+  }
   const inside = drag.x >= 0 && drag.y >= 0 && drag.x < innerWidth && drag.y < innerHeight;
   if (!inside && !drag.outside) {
     drag.outside = true;
@@ -428,7 +451,7 @@ const stop = (atOnce) => {
   drag = null;
   return outside;
 };
-const landing = (target) => ({ agent: Number(drag.agent), tab: drag.key, dock: target.dock, before: target.before, group_before: target.group_before });
+const landing = (target) => ({ agent: drag.agent === settings.pages_row ? null : Number(drag.agent), tab: drag.key, dock: target.dock, before: target.before, group_before: target.group_before });
 document.addEventListener("pointerdown", (event) => {
   const tab = tabOf(event.target);
   // A press on the tab's close or pin button stays a press on that button, and one in its name
@@ -584,8 +607,10 @@ struct Settings {
     slot_attribute: &'static str,
     slot_class: &'static str,
     slot_group_class: &'static str,
-    /// A pop-out's group of one agent's tabs, after its chip.
+    /// A pop-out's group of tabs: one agent's, after its chip, or the app pages'.
     group_selector: &'static str,
+    /// The group of the app pages, which comes first: no other group opens before it.
+    app_group_selector: &'static str,
     chip_class: &'static str,
     chip_name_class: &'static str,
     status_dot_class: &'static str,
@@ -595,6 +620,12 @@ struct Settings {
     ghost_tag_class: &'static str,
     hint_class: &'static str,
     edge_class: &'static str,
+    /// How a page tab's key starts.
+    page_prefix: &'static str,
+    /// How a terminal tab's key starts: such a tab never leaves its window.
+    terminal_prefix: &'static str,
+    /// The `data-agent` of the rows of the app pages' tabs.
+    pages_row: &'static str,
     /// Whether the page is a pop-out window's, whose rows all carry `window_dock`.
     popout: bool,
     window_dock: &'static str,
@@ -623,6 +654,7 @@ impl Settings {
             slot_class: "tab-slot",
             slot_group_class: "tab-slot-group",
             group_selector: ".tab-group",
+            app_group_selector: ".app-group",
             chip_class: "agent-chip",
             chip_name_class: "agent-chip-name",
             status_dot_class: "status-dot",
@@ -630,6 +662,9 @@ impl Settings {
             ghost_tag_class: "tab-ghost-tag",
             hint_class: "tab-drag-hint",
             edge_class: "tab-drag-edge",
+            page_prefix: PAGE_PREFIX,
+            terminal_prefix: TERMINAL_KEY_PREFIX,
+            pages_row: PAGES_ROW,
             popout: window.is_some(),
             window_dock: PageDock::Window.into(),
             threshold_px: THRESHOLD_PX,
@@ -658,7 +693,8 @@ enum PageDock {
 /// from. Tabs are named by their keys on the page.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Landing {
-    agent: AgentId,
+    /// `None` for a tab of the app pages' row.
+    agent: Option<AgentId>,
     tab: String,
     dock: Option<PageDock>,
     before: Option<String>,
@@ -722,9 +758,6 @@ fn heard(cockpit: Cockpit, relay: &TabDragRelay, window: Option<PopoutId>, messa
 
 /// Puts the tab where `landing` says, on the page of `window`, or of the main window with `None`.
 pub fn drop_tab(cockpit: Cockpit, window: Option<PopoutId>, landing: &Landing) {
-    let Some(tab) = TabKey::from_page(&landing.tab) else {
-        return;
-    };
     let dock = match (landing.dock, window) {
         (None, _) => None,
         (Some(PageDock::Bottom), None) => Some(Dock::Bottom),
@@ -735,8 +768,23 @@ pub fn drop_tab(cockpit: Cockpit, window: Option<PopoutId>, landing: &Landing) {
             return;
         }
     };
+    if let Some(page) = PageKey::from_page(&landing.tab) {
+        let before = landing.before.as_deref().and_then(PageKey::from_page);
+        let drop = match dock {
+            Some(dock) => TabDrop::Dock {
+                dock,
+                before: None,
+                group_before: landing.group_before,
+            },
+            None => TabDrop::Home,
+        };
+        cockpit.update(|state| pages::drop_page(state, page, drop, before));
+        return;
+    }
+    let (Some(tab), Some(agent)) = (TabKey::from_page(&landing.tab), landing.agent) else {
+        return;
+    };
     let before = landing.before.as_deref().and_then(TabKey::from_page);
-    let agent = landing.agent;
     cockpit.update(|state| match &tab {
         // A terminal moves between the main window's docks only, of the agent it shows.
         TabKey::Terminal(terminal) => {
@@ -788,6 +836,7 @@ mod tests {
                 "slot_class": "tab-slot",
                 "slot_group_class": "tab-slot-group",
                 "group_selector": ".tab-group",
+                "app_group_selector": ".app-group",
                 "chip_class": "agent-chip",
                 "chip_name_class": "agent-chip-name",
                 "status_dot_class": "status-dot",
@@ -795,6 +844,9 @@ mod tests {
                 "ghost_tag_class": "tab-ghost-tag",
                 "hint_class": "tab-drag-hint",
                 "edge_class": "tab-drag-edge",
+                "page_prefix": "page:",
+                "terminal_prefix": "terminal:",
+                "pages_row": "pages",
                 "popout": true,
                 "window_dock": "window",
                 "threshold_px": 4,
@@ -817,7 +869,7 @@ mod tests {
         assert_eq!(
             dropped,
             FromPage::Dropped(Landing {
-                agent: AgentId::new(3),
+                agent: Some(AgentId::new(3)),
                 tab: "file:a.rs".to_owned(),
                 dock: Some(PageDock::Window),
                 before: None,

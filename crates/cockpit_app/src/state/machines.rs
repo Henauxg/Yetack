@@ -1,4 +1,4 @@
-//! The machines as the interface names them, and the "Machines" dialog: a row per machine, and
+//! The machines as the interface names them, and the "Machines" page: a row per machine, and
 //! the servers the app reaches beside this computer, which it adds, edits and removes in the
 //! config.
 
@@ -11,11 +11,13 @@ use super::app_state::{AppState, ConnectionState, MachineState};
 use super::apply::forget_agent;
 use super::daemon_update::{self, DaemonUpdate};
 use super::drafts::Drafts;
+use super::folder_field::FieldOwner;
 use super::machine_sources::{MachineStop, SourceMachine};
 use super::machine_status::{self, MachineStatus, StatusAction, Tone};
+use super::pages::{self, Page, PageKey, TaskTab};
 use super::server_setup::{self, InstallReport, SetupRun};
 use super::source_stop::StopRun;
-use super::ui_state::{Dialog, MachineEdit, MachineMenu, MachinesView};
+use super::ui_state::{Dialog, FormMenu, MachineEdit, MachineMenu, MachinesView};
 
 use super::update_offer::ProgramBuild;
 use super::{
@@ -68,7 +70,7 @@ impl MachineName {
     }
 }
 
-/// A machine's row in the Machines dialog.
+/// A machine's row in the Machines page.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MachineRow {
     pub machine: MachineId,
@@ -201,7 +203,7 @@ pub struct ServerRow {
     pub editable: bool,
 }
 
-/// The dialog's rows, this computer first.
+/// The page's rows, this computer first.
 pub fn rows(state: &AppState) -> Vec<MachineRow> {
     state
         .machines
@@ -329,7 +331,7 @@ pub enum MachineChange {
     Retry(MachineId),
     /// Writes the daemon this computer reaches from the next start, as Settings chose it.
     LocalDaemon(DaemonConfig),
-    /// The machine sources as the Machines dialog left them: the app saves them, lists their
+    /// The machine sources as the Machines page left them: the app saves them, lists their
     /// machines again, and drops the machines of a source that went.
     Sources(Vec<MachineSourceConfig>),
     /// Runs a source's list command now.
@@ -360,28 +362,28 @@ pub fn added(state: &mut AppState, machine: MachineId, server: &NewServer) {
     }
 }
 
+/// Shows the Machines page, as it was when its tab is open.
 pub fn open_machines(state: &mut AppState) {
-    state.ui.popover = None;
-    state.ui.dialog = Some(Dialog::Machines(MachinesView::default()));
+    pages::open(state, Page::Machines(MachinesView::default()));
 }
 
-/// Opens the dialog on `machine`, whose row shows its whole error.
+/// Shows the Machines page on `machine`'s list, whose row shows its whole error.
 pub fn open_machines_on(state: &mut AppState, machine: MachineId) {
-    state.ui.popover = None;
-    state.ui.dialog = Some(Dialog::Machines(MachinesView {
-        focus: Some(machine),
-        ..MachinesView::default()
-    }));
+    open_machines(state);
+    if let Some(view) = state.ui.pages.machines_mut() {
+        view.focus = Some(machine);
+        view.update = None;
+    }
 }
 
-/// The dialog scrolled to the machine it opened on: a row that mounts again, as when its form
+/// The page scrolled to the machine it opened on: a row that mounts again, as when its form
 /// closes, leaves the list where it is.
 pub fn focus_shown(state: &mut AppState) {
     with_view(state, |view| view.focus = None);
 }
 
 pub fn with_view(state: &mut AppState, change: impl FnOnce(&mut MachinesView)) {
-    if let Some(Dialog::Machines(view)) = &mut state.ui.dialog {
+    if let Some(view) = state.ui.pages.machines_mut() {
         change(view);
     }
 }
@@ -432,9 +434,7 @@ pub enum Adding {
 /// says why, and nothing is added. An empty name takes the host's. Without a path, the setup
 /// takes the form's place.
 pub fn add(state: &mut AppState) -> Option<Adding> {
-    let Some(Dialog::Machines(view)) = &state.ui.dialog else {
-        return None;
-    };
+    let view = state.ui.pages.machines()?;
     let path = if view.remote_command.trim().is_empty() {
         DaemonPath::MayLook
     } else {
@@ -455,9 +455,7 @@ pub fn add(state: &mut AppState) -> Option<Adding> {
             claude_command,
         })
     });
-    let Some(Dialog::Machines(view)) = &mut state.ui.dialog else {
-        return None;
-    };
+    let view = state.ui.pages.machines_mut()?;
     match (checked, path) {
         (Ok(server), DaemonPath::Required) => {
             *view = MachinesView::default();
@@ -526,9 +524,7 @@ pub fn cancel_edit(state: &mut AppState) {
 /// closes without a change, so the server keeps its connection. A new Claude command goes to the
 /// daemon once it answers, after the reconnection when the config changed.
 pub fn save_edit(state: &mut AppState) -> Option<MachineChange> {
-    let Some(Dialog::Machines(view)) = &state.ui.dialog else {
-        return None;
-    };
+    let view = state.ui.pages.machines()?;
     let edit = view.editing.as_ref()?;
     let machine = edit.machine;
     let source_dir = edit.source_dir.trim();
@@ -570,9 +566,7 @@ pub fn save_edit(state: &mut AppState) -> Option<MachineChange> {
         };
         claude_command::send(state, machine, command, from_connection);
     }
-    let Some(Dialog::Machines(view)) = &mut state.ui.dialog else {
-        return None;
-    };
+    let view = state.ui.pages.machines_mut()?;
     match change {
         Ok(change) => {
             view.editing = None;
@@ -661,19 +655,31 @@ pub fn forget(state: &mut AppState, drafts: &mut Drafts, machine: MachineId) {
     state.ui.closed.take_if(|closed| on_machine(&closed.agent));
     state.ui.folded_machines.remove(&machine);
     state.ui.dialog.take_if(|dialog| {
-        matches!(dialog, Dialog::DaemonUpdate(shown) | Dialog::ConfirmUpdate(shown) if *shown == machine)
+        matches!(dialog, Dialog::ConfirmUpdate(shown) | Dialog::ConfirmStop(shown) if *shown == machine)
     });
-    if matches!(&state.ui.dialog, Some(Dialog::ConfirmStop(question)) if question.machine == machine)
-    {
-        state.ui.close_dialog();
-    }
+    daemon_update::leave_update(state, machine);
+    let of_machine = |tab: &TaskTab| matches!(tab, TaskTab::Saved(key) if key.machine == machine);
+    state
+        .ui
+        .pages
+        .close_where(|open| matches!(&open.key, PageKey::Task(tab) if of_machine(tab)));
+    pages::settle_windows(state);
+    drafts.tasks.retain(|tab, _| !of_machine(tab));
+    drafts
+        .folders
+        .retain(|owner, _| !matches!(owner, FieldOwner::Task(tab) if of_machine(tab)));
     with_view(state, |view| {
         view.menu.take_if(|menu| menu.machine == machine);
         view.editing.take_if(|edit| edit.machine == machine);
     });
-    // The dialogs hide their machine picker while one machine is left.
+    // The pages hide their machine picker while one machine is left.
     if !state.machines.several() {
-        state.ui.close_machine_menu();
+        if let Some(form) = state.ui.pages.new_agent_mut() {
+            form.menu.take_if(|menu| *menu == FormMenu::Machine);
+        }
+        if let Some(page) = state.ui.pages.accounts_mut() {
+            page.close_menu();
+        }
     }
     state.fix_selection();
 }
@@ -684,7 +690,7 @@ mod tests {
 
     use super::*;
     use crate::prefs::Dock;
-    use crate::state::accounts::AccountsView;
+    use crate::state::accounts::{AccountsPage, AccountsView};
     use crate::state::claude_command::ClaudeCommandToSend;
     use crate::state::daemon_probe::DaemonProbe;
     use crate::state::daemon_update::UpdateLink;
@@ -704,10 +710,11 @@ mod tests {
     }
 
     fn error(state: &AppState) -> Option<String> {
-        match &state.ui.dialog {
-            Some(Dialog::Machines(view)) => view.error.clone(),
-            _ => None,
-        }
+        state
+            .ui
+            .pages
+            .machines()
+            .and_then(|view| view.error.clone())
     }
 
     /// The daemon's made-up commit.
@@ -729,36 +736,37 @@ mod tests {
         }
     }
 
-    /// A click on the error under a machine's line opens the dialog on that machine, where its
+    /// A click on the error under a machine's line opens the page on that machine, where its
     /// row shows the whole error.
     #[test]
-    fn the_dialog_opens_on_the_machine_whose_error_was_clicked() {
+    fn the_page_opens_on_the_machine_whose_error_was_clicked() {
         let mut state = state_with(Vec::new());
-        let focus = |state: &AppState| match &state.ui.dialog {
-            Some(Dialog::Machines(view)) => Some(view.focus),
-            _ => None,
-        };
+        let focus = |state: &AppState| state.ui.pages.machines().map(|view| view.focus);
+
+        open_machines(&mut state);
+        assert_eq!(focus(&state), Some(None));
 
         open_machines_on(&mut state, MachineId::new(1));
         assert_eq!(focus(&state), Some(Some(MachineId::new(1))));
 
         open_machines(&mut state);
-        assert_eq!(focus(&state), Some(None));
+        assert_eq!(
+            focus(&state),
+            Some(Some(MachineId::new(1))),
+            "the open page shows as it was"
+        );
     }
 
-    /// The dialog scrolls to the machine it opened on once: its row mounts again as its form
+    /// The page scrolls to the machine it opened on once: its row mounts again as its form
     /// closes, and the list stays where the user left it then.
     #[test]
-    fn the_dialog_scrolls_to_its_machine_once() {
+    fn the_page_scrolls_to_its_machine_once() {
         let mut state = state_with(Vec::new());
         open_machines_on(&mut state, MachineId::new(1));
 
         focus_shown(&mut state);
 
-        assert_eq!(
-            state.ui.dialog,
-            Some(Dialog::Machines(MachinesView::default()))
-        );
+        assert_eq!(state.ui.pages.machines(), Some(&MachinesView::default()));
     }
 
     #[test]
@@ -949,12 +957,11 @@ mod tests {
     }
 
     fn edit_error(state: &AppState) -> Option<String> {
-        match &state.ui.dialog {
-            Some(Dialog::Machines(view)) => {
-                view.editing.as_ref().and_then(|edit| edit.error.clone())
-            }
-            _ => None,
-        }
+        state
+            .ui
+            .pages
+            .machines()
+            .and_then(|view| view.editing.as_ref()?.error.clone())
     }
 
     #[test]
@@ -983,7 +990,13 @@ mod tests {
                 }
             ))
         );
-        assert!(matches!(&state.ui.dialog, Some(Dialog::Machines(view)) if view.editing.is_none()));
+        assert!(
+            state
+                .ui
+                .pages
+                .machines()
+                .is_some_and(|view| view.editing.is_none())
+        );
     }
 
     /// The changes of the Claude command waiting for `machine`'s daemon, which the app sends
@@ -1040,13 +1053,12 @@ mod tests {
         open_machines(&mut state);
 
         start_edit(&mut state, machine);
-        let shown = match &state.ui.dialog {
-            Some(Dialog::Machines(view)) => view
-                .editing
-                .as_ref()
-                .map(|edit| edit.claude_command.clone()),
-            _ => None,
-        };
+        let shown = state
+            .ui
+            .pages
+            .machines()
+            .and_then(|view| view.editing.as_ref())
+            .map(|edit| edit.claude_command.clone());
         let unchanged = save_edit(&mut state);
         let nothing_sent = to_send(&state, 1);
 
@@ -1202,7 +1214,13 @@ mod tests {
         start_edit(&mut state, devbox);
 
         assert!(!can_edit(state.machines.get(devbox).unwrap()));
-        assert!(matches!(&state.ui.dialog, Some(Dialog::Machines(view)) if view.editing.is_none()));
+        assert!(
+            state
+                .ui
+                .pages
+                .machines()
+                .is_some_and(|view| view.editing.is_none())
+        );
         daemon_update::finished(&mut state, devbox, Some(1));
         assert!(
             can_edit(state.machines.get(devbox).unwrap()),
@@ -1353,7 +1371,7 @@ mod tests {
 
     /// Local in the app with agent 1, devbox connected with agent 1 of its own, and gpu-box not
     /// connected, trying again in 8 seconds.
-    fn dialog_state(now: Instant) -> AppState {
+    fn page_state(now: Instant) -> AppState {
         let mut state = state_on(DaemonLabel::in_app());
         the_machine_mut(&mut state).connection = ConnectionState::Connected;
         the_machine_mut(&mut state).daemon_version = Some(ReleaseVersion::new("0.2.0".to_owned()));
@@ -1385,7 +1403,7 @@ mod tests {
     #[test]
     fn a_row_says_where_the_daemon_runs_and_how_many_agents_it_has() {
         let now = Instant::now();
-        let state = dialog_state(now);
+        let state = page_state(now);
 
         let shown: Vec<(String, bool, String, usize)> = rows(&state)
             .into_iter()
@@ -1405,7 +1423,7 @@ mod tests {
     #[test]
     fn a_row_shows_its_status_its_version_while_connected_and_the_action_its_line_offers() {
         let now = Instant::now();
-        let state = dialog_state(now);
+        let state = page_state(now);
 
         let rows = rows(&state);
 
@@ -1442,7 +1460,7 @@ mod tests {
     #[test]
     fn an_older_daemons_row_offers_its_update_from_the_release_it_named_with_no_countdown() {
         let now = Instant::now();
-        let mut state = dialog_state(now);
+        let mut state = page_state(now);
         state.app_build = build("0.2.0", Some(NEW_COMMIT));
         let gpu_box = MachineId::new(2);
         refuses_as_older(&mut state, gpu_box);
@@ -1490,7 +1508,7 @@ mod tests {
     #[test]
     fn only_a_server_has_a_menu_and_it_copies_its_ssh_host() {
         let now = Instant::now();
-        let mut state = dialog_state(now);
+        let mut state = page_state(now);
         *the_machine_mut(&mut state) = MachineState::new(DaemonLabel::ssh("build-box".to_owned()));
 
         let menus: Vec<Option<String>> = rows(&state)
@@ -1510,12 +1528,9 @@ mod tests {
 
     #[test]
     fn a_menu_opens_on_one_server_at_a_time_and_its_edit_closes_it() {
-        let mut state = dialog_state(Instant::now());
+        let mut state = page_state(Instant::now());
         open_machines(&mut state);
-        let menu = |state: &AppState| match &state.ui.dialog {
-            Some(Dialog::Machines(view)) => view.menu.map(|menu| menu.machine),
-            _ => None,
-        };
+        let menu = |state: &AppState| state.ui.pages.machines()?.menu.map(|menu| menu.machine);
 
         toggle_menu(&mut state, MachineId::new(1), 600, 300);
         let first = menu(&state);
@@ -1526,24 +1541,30 @@ mod tests {
         assert_eq!(first, Some(MachineId::new(1)));
         assert_eq!(second, Some(MachineId::new(2)));
         assert_eq!(menu(&state), None);
-        assert!(state.ui.close_overlays(), "Esc closes the form");
-        assert!(matches!(&state.ui.dialog, Some(Dialog::Machines(_))));
+        assert!(
+            state.ui.close_page_step(PageKey::Machines),
+            "Esc closes the form"
+        );
+        assert!(state.ui.pages.machines().is_some());
     }
 
     #[test]
-    fn the_add_form_opens_from_its_button_and_esc_closes_it_before_the_dialog() {
+    fn the_add_form_opens_from_its_button_and_esc_closes_it_and_leaves_the_page() {
         let mut state = state_with(Vec::new());
         typed(&mut state, "lab", "dev@lab", "");
         open_add_form(&mut state);
-        let adding = matches!(&state.ui.dialog, Some(Dialog::Machines(view)) if view.adding);
+        let adding = state.ui.pages.machines().is_some_and(|view| view.adding);
 
-        let first_escape = state.ui.close_overlays();
+        let first_escape = state.ui.close_page_step(PageKey::Machines);
 
         assert!(adding);
         assert!(first_escape);
-        assert!(matches!(&state.ui.dialog, Some(Dialog::Machines(view)) if !view.adding));
-        state.ui.close_overlays();
-        assert_eq!(state.ui.dialog, None);
+        assert!(state.ui.pages.machines().is_some_and(|view| !view.adding));
+        state.ui.close_page_step(PageKey::Machines);
+        assert!(
+            state.ui.pages.machines().is_some(),
+            "Esc never closes a page"
+        );
     }
 
     #[test]
@@ -1558,17 +1579,20 @@ mod tests {
 
     #[test]
     fn a_removed_server_takes_its_menu_and_its_form_with_it() {
-        let mut state = dialog_state(Instant::now());
+        let mut state = page_state(Instant::now());
         open_machines(&mut state);
         start_edit(&mut state, MachineId::new(2));
         toggle_menu(&mut state, MachineId::new(2), 600, 360);
 
         forget(&mut state, &mut Drafts::default(), MachineId::new(2));
 
-        assert!(matches!(
-            &state.ui.dialog,
-            Some(Dialog::Machines(view)) if view.menu.is_none() && view.editing.is_none()
-        ));
+        assert!(
+            state
+                .ui
+                .pages
+                .machines()
+                .is_some_and(|view| view.menu.is_none() && view.editing.is_none())
+        );
     }
 
     #[test]
@@ -1579,17 +1603,20 @@ mod tests {
             devbox,
             MachineState::new(DaemonLabel::ssh("devbox".to_owned())),
         );
-        state.ui.dialog = Some(Dialog::Accounts(AccountsView {
-            machine_menu: true,
-            ..AccountsView::default()
-        }));
+        pages::open(
+            &mut state,
+            Page::Accounts(AccountsPage::List(AccountsView {
+                machine_menu: true,
+                ..AccountsView::default()
+            })),
+        );
 
         forget(&mut state, &mut Drafts::default(), devbox);
 
         assert!(matches!(
-            &state.ui.dialog,
-            Some(Dialog::Accounts(view)) if !view.machine_menu
+            state.ui.pages.accounts(),
+            Some(AccountsPage::List(view)) if !view.machine_menu
         ));
-        assert!(!state.ui.close_one_step(), "Esc closes the dialog at once");
+        assert!(!state.ui.close_one_step(), "Esc has nothing left to close");
     }
 }

@@ -10,6 +10,7 @@ use cockpit_protocol::{AgentId, PROGRAM, ProcessId, SERVE_SUBCOMMAND};
 use super::app_state::{AppState, MachineState};
 use super::daemon_probe::{DaemonProbe, ProbeTarget, ServerInstall};
 use super::machine_sources::{self, MachineStop, SourceMachine};
+use super::machines;
 use super::ui_state::Dialog;
 use super::update_offer::{self, GapKind, ProgramBuild, VersionGap};
 use super::update_plan::{
@@ -808,19 +809,22 @@ pub fn not_run(state: &mut AppState, machine: MachineId) {
     }
 }
 
-/// The confirmation gives way to the machine's update screens, which show the wait.
+/// The confirmation gives way to the machine's update screens in the Machines page, which show
+/// the wait.
 fn show_progress(state: &mut AppState, machine: MachineId) {
     if state.ui.dialog == Some(Dialog::ConfirmUpdate(machine)) {
-        state.ui.dialog = Some(Dialog::DaemonUpdate(machine));
+        state.ui.dialog = None;
+        open(state, machine);
     }
 }
 
-/// An update that starts runs beside the window: its card or the confirmation closes, and the
-/// sidebar's line shows the steps until "Show" opens the card again.
+/// An update that starts runs beside the window: the confirmation closes, and the sidebar's line
+/// shows the steps, as the Machines page does while it shows the machine's update.
 fn hide_progress(state: &mut AppState, machine: MachineId) {
-    state.ui.dialog.take_if(|dialog| {
-        matches!(dialog, Dialog::DaemonUpdate(shown) | Dialog::ConfirmUpdate(shown) if *shown == machine)
-    });
+    state
+        .ui
+        .dialog
+        .take_if(|dialog| *dialog == Dialog::ConfirmUpdate(machine));
 }
 
 /// Adds lines the script wrote, and moves the steps on.
@@ -1093,9 +1097,11 @@ fn close_empty_dialog(state: &mut AppState, machine: MachineId) {
         .get(machine)
         .is_none_or(|known| known.update.is_none() && known.version_gap.is_none());
     if nothing_to_show {
-        state.ui.dialog.take_if(|dialog| {
-            matches!(dialog, Dialog::DaemonUpdate(shown) | Dialog::ConfirmUpdate(shown) if *shown == machine)
-        });
+        state
+            .ui
+            .dialog
+            .take_if(|dialog| *dialog == Dialog::ConfirmUpdate(machine));
+        leave_update(state, machine);
     }
 }
 
@@ -1110,10 +1116,24 @@ pub fn takes_the_window(known: &MachineState) -> bool {
         && !known.is_connected()
 }
 
-/// Opens a machine's update screens, this computer's as any server's.
+/// Shows a machine's update screens in the Machines page, this computer's as any server's.
 pub fn open(state: &mut AppState, machine: MachineId) {
-    state.ui.popover = None;
-    state.ui.dialog = Some(Dialog::DaemonUpdate(machine));
+    machines::open_machines(state);
+    if let Some(view) = state.ui.pages.machines_mut() {
+        view.update = Some(machine);
+    }
+}
+
+/// The Machines page shows its list again in place of `machine`'s update screens.
+pub fn leave_update(state: &mut AppState, machine: MachineId) {
+    if let Some(view) = state.ui.pages.machines_mut() {
+        view.update.take_if(|shown| *shown == machine);
+    }
+}
+
+/// The machine whose update screens the Machines page shows.
+pub fn shown(state: &AppState) -> Option<MachineId> {
+    state.ui.pages.machines()?.update
 }
 
 /// The link of a machine's line that opens its update's screens.
@@ -1505,6 +1525,7 @@ mod tests {
     use crate::state::daemon_probe::LinuxCpu;
     use crate::state::fixtures::{MACHINE, state_with, summary, the_machine, the_machine_mut};
     use crate::state::machine_sources::{MachineStop, SourceMachine, SourceState};
+    use crate::state::pages::{self, PageKey};
     use crate::state::update_plan::{CarriedDaemons, DaemonSource, ServicePlan};
     use crate::state::{AgentEntry, ConnectionState, Drafts, MachineState, machines, source_stop};
 
@@ -1773,7 +1794,7 @@ mod tests {
     #[test]
     fn a_failed_attempt_after_the_script_ended_ends_the_screen() {
         let mut state = with_older_server();
-        state.ui.dialog = Some(Dialog::DaemonUpdate(build_box()));
+        open(&mut state, build_box());
         start(&mut state, build_box()).unwrap();
         stdout(&mut state, "update-daemon: the daemon runs 3f9c2e1");
         assert!(finished(&mut state, build_box(), Some(0)));
@@ -1782,7 +1803,7 @@ mod tests {
         attempt_failed(&mut state, build_box(), None);
 
         assert_eq!(update(&state), None);
-        assert_eq!(state.ui.dialog, None, "nothing is left to show");
+        assert_eq!(shown(&state), None, "nothing is left to show");
     }
 
     #[test]
@@ -1816,7 +1837,7 @@ mod tests {
     #[test]
     fn the_first_connection_closes_the_screen() {
         let mut state = with_older_server();
-        state.ui.dialog = Some(Dialog::DaemonUpdate(build_box()));
+        open(&mut state, build_box());
         start(&mut state, build_box()).unwrap();
         assert!(finished(&mut state, build_box(), Some(0)));
 
@@ -1824,17 +1845,21 @@ mod tests {
 
         assert_eq!(update(&state), None);
         assert_eq!(known(&state).version_gap, None);
-        assert_eq!(state.ui.dialog, None);
+        assert_eq!(shown(&state), None);
+        assert!(
+            state.ui.pages.machines().is_some(),
+            "the page shows its list"
+        );
     }
 
     #[test]
-    fn a_connection_elsewhere_leaves_this_machines_dialog_open() {
+    fn a_connection_elsewhere_leaves_this_machines_screens_shown() {
         let mut state = with_older_server();
-        state.ui.dialog = Some(Dialog::DaemonUpdate(build_box()));
+        open(&mut state, build_box());
 
         connected(&mut state, MACHINE);
 
-        assert_eq!(state.ui.dialog, Some(Dialog::DaemonUpdate(build_box())));
+        assert_eq!(shown(&state), Some(build_box()));
         assert_eq!(known(&state).version_gap, Some(older()));
     }
 
@@ -1929,16 +1954,16 @@ mod tests {
     }
 
     #[test]
-    fn back_with_no_refusal_left_closes_the_dialog() {
+    fn back_with_no_refusal_left_closes_the_screens() {
         let mut state = with_older_server();
-        state.ui.dialog = Some(Dialog::DaemonUpdate(build_box()));
+        open(&mut state, build_box());
         start(&mut state, build_box()).unwrap();
         finished(&mut state, build_box(), Some(4));
         attempt_failed(&mut state, build_box(), None);
 
         back(&mut state, build_box());
 
-        assert_eq!(state.ui.dialog, None);
+        assert_eq!(shown(&state), None);
     }
 
     #[test]
@@ -1996,7 +2021,7 @@ mod tests {
         state.machines.insert(gpu_box, second);
         start(&mut state, build_box()).unwrap();
         start(&mut state, gpu_box).unwrap();
-        state.ui.dialog = Some(Dialog::DaemonUpdate(gpu_box));
+        open(&mut state, gpu_box);
         let untouched = state.machines.get(gpu_box).unwrap().clone();
 
         stdout(&mut state, "update-daemon: building 3f9c2e1");
@@ -2008,7 +2033,7 @@ mod tests {
         connected(&mut state, build_box());
 
         assert_eq!(state.machines.get(gpu_box), Some(&untouched));
-        assert_eq!(state.ui.dialog, Some(Dialog::DaemonUpdate(gpu_box)));
+        assert_eq!(shown(&state), Some(gpu_box));
     }
 
     #[test]
@@ -2028,14 +2053,14 @@ mod tests {
     #[test]
     fn a_machine_removed_during_its_update_leaves_nothing_behind() {
         let mut state = with_older_server();
-        state.ui.dialog = Some(Dialog::DaemonUpdate(build_box()));
+        open(&mut state, build_box());
         start(&mut state, build_box()).unwrap();
 
         machines::forget(&mut state, &mut Drafts::default(), build_box());
         stdout(&mut state, "update-daemon: building 3f9c2e1");
         cancel_failed(&mut state, build_box(), "ssh: connect failed".to_owned());
 
-        assert_eq!(state.ui.dialog, None);
+        assert_eq!(shown(&state), None);
         assert_eq!(ask_cancel(&mut state, build_box()), None);
         assert!(
             !finished(&mut state, build_box(), Some(0)),
@@ -2060,7 +2085,7 @@ mod tests {
     #[test]
     fn a_connection_during_a_run_ends_it_and_its_last_lines_change_nothing() {
         let mut state = with_older_server();
-        state.ui.dialog = Some(Dialog::DaemonUpdate(build_box()));
+        open(&mut state, build_box());
         start(&mut state, build_box()).unwrap();
         stdout(&mut state, "update-daemon: restarting the daemon");
 
@@ -2068,7 +2093,7 @@ mod tests {
         stdout(&mut state, "update-daemon: the daemon runs 3f9c2e1");
 
         assert_eq!(update(&state), None);
-        assert_eq!(state.ui.dialog, None);
+        assert_eq!(shown(&state), None);
         assert!(
             !finished(&mut state, build_box(), Some(0)),
             "the app is connected already"
@@ -2080,21 +2105,21 @@ mod tests {
     fn back_during_a_run_changes_nothing() {
         let mut state = with_older_server();
         start(&mut state, build_box()).unwrap();
-        state.ui.dialog = Some(Dialog::DaemonUpdate(build_box()));
+        open(&mut state, build_box());
 
         back(&mut state, build_box());
 
         assert!(matches!(update(&state), Some(DaemonUpdate::Running(_))));
-        assert_eq!(state.ui.dialog, Some(Dialog::DaemonUpdate(build_box())));
+        assert_eq!(shown(&state), Some(build_box()));
     }
 
     #[test]
-    fn closing_the_dialog_during_a_run_keeps_the_update() {
+    fn closing_the_page_during_a_run_keeps_the_update() {
         let mut state = with_older_server();
-        state.ui.dialog = Some(Dialog::DaemonUpdate(build_box()));
+        open(&mut state, build_box());
         start(&mut state, build_box()).unwrap();
 
-        state.ui.close_dialog();
+        pages::close(&mut state, PageKey::Machines);
         stdout(&mut state, "update-daemon: building 3f9c2e1");
 
         assert_eq!(progress(&state).step, UpdateStep::Build);
@@ -2483,7 +2508,7 @@ mod tests {
     #[test]
     fn busy_agents_of_a_connected_machine_are_asked_about_first() {
         let mut state = with_server_of_another_build(&[AgentStatus::Working, AgentStatus::Idle]);
-        state.ui.dialog = Some(Dialog::DaemonUpdate(build_box()));
+        open(&mut state, build_box());
 
         assert_eq!(start(&mut state, build_box()), None);
 
@@ -2535,19 +2560,19 @@ mod tests {
     }
 
     #[test]
-    fn an_update_that_starts_closes_its_card_and_leaves_another_machines_open() {
+    fn an_update_that_starts_shows_its_steps_and_leaves_another_machines_screens_alone() {
         let mut state = with_older_server();
-        state.ui.dialog = Some(Dialog::DaemonUpdate(build_box()));
+        open(&mut state, build_box());
 
         start(&mut state, build_box()).unwrap();
 
-        assert_eq!(state.ui.dialog, None);
+        assert_eq!(shown(&state), Some(build_box()), "the page shows the steps");
         let line = update_line(state.machines.get(build_box()).unwrap()).unwrap();
         assert_eq!(line.link, UpdateLink::Show, "the sidebar opens it again");
 
-        state.ui.dialog = Some(Dialog::DaemonUpdate(MACHINE));
+        open(&mut state, MACHINE);
         finished(&mut state, build_box(), Some(1));
-        assert_eq!(state.ui.dialog, Some(Dialog::DaemonUpdate(MACHINE)));
+        assert_eq!(shown(&state), Some(MACHINE));
     }
 
     #[test]
@@ -2774,7 +2799,7 @@ mod tests {
             update(&state),
             Some(&DaemonUpdate::Waiting(BusyAgents::Refuse))
         );
-        assert_eq!(state.ui.dialog, Some(Dialog::DaemonUpdate(build_box())));
+        assert_eq!(shown(&state), Some(build_box()));
         let shown = update_line(known(&state)).unwrap();
         assert_eq!(
             (shown.text, shown.link, shown.down),
@@ -2839,6 +2864,7 @@ mod tests {
 
         assert_eq!(update(&state), None);
         assert_eq!(state.ui.dialog, None);
+        assert_eq!(shown(&state), None);
     }
 
     #[test]
@@ -2860,11 +2886,7 @@ mod tests {
 
         cancel_wait(&mut state, build_box());
         assert_eq!(update(&state), None);
-        assert_eq!(
-            state.ui.dialog,
-            Some(Dialog::DaemonUpdate(build_box())),
-            "the offer stays"
-        );
+        assert_eq!(shown(&state), Some(build_box()), "the offer stays");
 
         start(&mut state, build_box());
         wait_for_idle(&mut state, build_box());
@@ -2921,7 +2943,7 @@ mod tests {
     #[test]
     fn a_script_that_ends_once_the_new_daemon_answers_needs_no_retry() {
         let mut state = with_server_of_another_build(&[]);
-        state.ui.dialog = Some(Dialog::DaemonUpdate(build_box()));
+        open(&mut state, build_box());
         start(&mut state, build_box()).unwrap();
         stdout(&mut state, "update-daemon: restarting the daemon");
         drop_connection(&mut state, build_box());
@@ -2967,7 +2989,7 @@ mod tests {
     #[test]
     fn the_restarted_service_of_this_apps_build_ends_the_update() {
         let mut state = with_local_service(&[]);
-        state.ui.dialog = Some(Dialog::DaemonUpdate(MACHINE));
+        open(&mut state, MACHINE);
         start(&mut state, MACHINE).unwrap();
         restart_ended(&mut state, MACHINE, Ok(()));
         drop_connection(&mut state, MACHINE);
@@ -2977,7 +2999,7 @@ mod tests {
 
         assert_eq!(this_update(&state), None);
         assert_eq!(the_machine(&state).version_gap, None);
-        assert_eq!(state.ui.dialog, None);
+        assert_eq!(shown(&state), None);
     }
 
     #[test]
@@ -3045,7 +3067,7 @@ mod tests {
     #[test]
     fn an_old_daemon_restarted_during_the_stop_fails_the_update_once_the_restart_ends() {
         let mut state = with_local_service(&[]);
-        state.ui.dialog = Some(Dialog::DaemonUpdate(MACHINE));
+        open(&mut state, MACHINE);
         start(&mut state, MACHINE).unwrap();
         step_started(&mut state, MACHINE, UpdateStep::Stop);
         drop_connection(&mut state, MACHINE);
@@ -3063,7 +3085,7 @@ mod tests {
             panic!("expected a failure, got {:?}", this_update(&state));
         };
         assert_eq!(failed.failure, UpdateFailure::OtherBuildAnswers);
-        assert_eq!(state.ui.dialog, None, "the update ran beside the window");
+        assert_eq!(shown(&state), Some(MACHINE), "the page shows the failure");
         assert_eq!(
             update_line(the_machine(&state)).map(|line| line.link),
             Some(UpdateLink::Show),
@@ -3079,7 +3101,7 @@ mod tests {
     #[test]
     fn this_apps_build_reached_during_the_stop_ends_the_update() {
         let mut state = with_local_service(&[]);
-        state.ui.dialog = Some(Dialog::DaemonUpdate(MACHINE));
+        open(&mut state, MACHINE);
         start(&mut state, MACHINE).unwrap();
         step_started(&mut state, MACHINE, UpdateStep::Stop);
         drop_connection(&mut state, MACHINE);
@@ -3090,7 +3112,7 @@ mod tests {
 
         assert!(!retry);
         assert_eq!(this_update(&state), None);
-        assert_eq!(state.ui.dialog, None);
+        assert_eq!(shown(&state), None);
     }
 
     #[test]
@@ -3466,7 +3488,7 @@ mod tests {
     #[test]
     fn a_restart_refused_for_an_agent_that_started_to_work_lists_it_without_the_servers_hint() {
         let mut state = with_local_service(&[AgentStatus::Idle, AgentStatus::Idle]);
-        state.ui.dialog = Some(Dialog::DaemonUpdate(MACHINE));
+        open(&mut state, MACHINE);
         start(&mut state, MACHINE).unwrap();
         set_status(&mut state, AgentId::new(2), AgentStatus::Working);
 
@@ -3494,7 +3516,7 @@ mod tests {
     #[test]
     fn a_restart_refused_for_scheduled_jobs_lists_them_and_offers_update_now() {
         let mut state = with_local_service(&[AgentStatus::Idle]);
-        state.ui.dialog = Some(Dialog::DaemonUpdate(MACHINE));
+        open(&mut state, MACHINE);
         start(&mut state, MACHINE).unwrap();
 
         let ended = restart_ended(
@@ -3559,10 +3581,10 @@ mod tests {
         let mut state = with_server();
 
         open(&mut state, MACHINE);
-        assert_eq!(state.ui.dialog, Some(Dialog::DaemonUpdate(MACHINE)));
+        assert_eq!(shown(&state), Some(MACHINE));
 
         open(&mut state, build_box());
-        assert_eq!(state.ui.dialog, Some(Dialog::DaemonUpdate(build_box())));
+        assert_eq!(shown(&state), Some(build_box()));
     }
 
     #[test]
@@ -3818,6 +3840,7 @@ mod tests {
             Some(&DaemonUpdate::Waiting(BusyAgents::Refuse))
         );
         assert_eq!(state.ui.dialog, None);
+        assert_eq!(shown(&state), None);
 
         set_status(
             &mut state,

@@ -1,4 +1,4 @@
-//! The Settings dialog, from the gear in the sidebar's foot. Its General tab holds the app's
+//! The Settings page, from the gear in the sidebar's foot. Its General tab holds the app's
 //! notifications, as the sidebar's bell sets them, where comments on quotes show, how long a
 //! message sent to a working agent can still be cancelled, whether a new agent's files pane shows,
 //! how much scrollback a new terminal keeps, and where Local's agents run from the next start.
@@ -16,6 +16,7 @@ use cockpit_app::prefs::{
     Scrollback, SteerHold, ToolCallDetail,
 };
 use cockpit_app::state::machines::THIS_COMPUTER;
+use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::settings::{self, LocalStart, StartDaemon};
 use cockpit_app::state::{RefusedChord, SettingsTab, SettingsView, grouping, notification_levels};
 use dioxus::prelude::*;
@@ -115,17 +116,17 @@ fn placement_label(placement: CommentPlacement) -> &'static str {
 }
 
 #[component]
-pub fn SettingsDialog(view: SettingsView) -> Element {
+pub fn SettingsPage(view: SettingsView) -> Element {
     let cockpit: Cockpit = use_context();
     let voice: VoiceDesk = use_context();
     // A computer that cannot run dictation still shows the tab, which says why.
     let voice_built = voice.state.read().dictation != Dictation::NotBuilt;
-    let close = move |_| cockpit.update(|state| state.ui.close_dialog());
+    let close = move |_| cockpit.update(|state| pages::close(state, PageKey::Settings));
     let tab = |tab: SettingsTab, icon: IconKind, label: &'static str| {
         let selected = view.tab == tab;
         rsx! {
             button {
-                class: if selected { "dialog-tab selected" } else { "dialog-tab" },
+                class: if selected { "section-tab selected" } else { "section-tab" },
                 role: "tab",
                 aria_selected: selected,
                 onclick: move |_| cockpit.update(|state| settings::show_tab(state, tab)),
@@ -136,17 +137,17 @@ pub fn SettingsDialog(view: SettingsView) -> Element {
     };
     rsx! {
         div {
-            class: "dialog settings",
-            role: "dialog",
+            class: "page-form settings",
+            role: "region",
             aria_label: "Settings",
             onclick: move |event| event.stop_propagation(),
-            div { class: "dialog-head",
+            div { class: "page-head",
                 h2 { "Settings" }
                 button { class: "icon-button small", aria_label: "Close", onclick: close,
                     Icon { kind: IconKind::Close, size: 14 }
                 }
             }
-            div { class: "dialog-tabs", role: "tablist", aria_label: "Settings",
+            div { class: "section-tabs", role: "tablist", aria_label: "Settings",
                 {tab(SettingsTab::General, IconKind::Gear, "General")}
                 {tab(SettingsTab::Keyboard, IconKind::Keyboard, "Keyboard")}
                 {tab(SettingsTab::Projects, IconKind::Folder, "Projects")}
@@ -210,7 +211,7 @@ fn GeneralTab(start_error: Option<String>) -> Element {
         )
     };
     rsx! {
-        div { class: "dialog-body",
+        div { class: "page-body",
             h3 { class: "settings-title", "Sidebar" }
             div { class: "setting-row",
                 div { class: "setting-text",
@@ -513,7 +514,7 @@ fn KeyboardTab(recording: Option<Command>, refused: Option<RefusedChord>) -> Ele
         .filter(|(_, commands, fixed)| !commands.is_empty() || !fixed.is_empty())
         .collect();
     rsx! {
-        div { class: "dialog-body keyboard-tab",
+        div { class: "page-body keyboard-tab",
             input {
                 class: "text-field shortcut-filter",
                 r#type: "search",

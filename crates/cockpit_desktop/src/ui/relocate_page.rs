@@ -1,4 +1,4 @@
-//! The dialog that forks or moves a conversation: from where, to where, and what goes along.
+//! The page that forks or moves a conversation: from where, to where, and what goes along.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -7,17 +7,18 @@ use cockpit_app::machine::MachineId;
 use cockpit_app::path_style;
 use cockpit_app::state::accounts::{self, AccountLabel};
 use cockpit_app::state::actions::Direction;
+use cockpit_app::state::folder_field::FieldOwner;
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::move_progress::{self, Phase, Run, StepLine, StepState};
 use cockpit_app::state::relocate::{self, AccountChoice, Changed, Line, WhatHappens};
-use cockpit_app::state::{Dialog, RelocateAction, RelocateForm, RelocateMenu};
-use cockpit_protocol::AccountId;
+use cockpit_app::state::{RelocateAction, RelocateForm, RelocateMenu};
+use cockpit_protocol::{AccountId, AgentId};
 use dioxus::prelude::*;
 
-use crate::bridge::{self, FOLDER_FIELD_ID, HIGHLIGHTED_CLASS, HighlightedList};
+use crate::bridge::{self, HIGHLIGHTED_CLASS, HighlightedList, MOVE_FOLDER_ID};
 use crate::connection::Cockpit;
 use crate::ui::accounts::AccountDot;
-use crate::ui::dialogs::{self, FolderRows};
+use crate::ui::folder_field::{self, FolderRows};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::{self, MachinePicker, MenuSpot};
 use crate::ui::machines::machine_icon;
@@ -26,7 +27,7 @@ use crate::ui::presence::{Presence, use_presence};
 const MACHINE_PICKER_ID: &str = "relocate-machine";
 const ACCOUNT_LIST_ID: &str = "relocate-accounts";
 
-/// What the dialog shows, read once per render.
+/// What the page shows, read once per render.
 struct Shown {
     title: String,
     from_machine: MachineName,
@@ -75,7 +76,7 @@ fn shown(cockpit: Cockpit, form: &RelocateForm) -> Option<Shown> {
     })
 }
 
-/// What the dialog's buttons do, from what it shows.
+/// What the page's buttons do, from what it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     /// The form, before the fork or the move is sent.
@@ -112,10 +113,12 @@ impl Mode {
 }
 
 #[component]
-pub fn RelocateDialog(form: RelocateForm) -> Element {
+pub fn RelocatePage(form: RelocateForm) -> Element {
     let cockpit: Cockpit = use_context();
+    let agent = form.agent;
+    let owner = FieldOwner::Relocate(agent);
     // The field starts from the draft, then follows the keyboard alone.
-    let seed = use_hook(|| cockpit.drafts.peek().new_agent.folder.clone());
+    let seed = use_hook(|| cockpit.drafts.peek().folder(owner).to_owned());
     let Some(shown) = shown(cockpit, &form) else {
         return rsx! {};
     };
@@ -127,18 +130,18 @@ pub fn RelocateDialog(form: RelocateForm) -> Element {
     let doing = move_progress::doing_word(form.action);
     let heading = heading(form.action, mode);
     let submit = move || {
-        cockpit.change_with_drafts(|state, drafts| relocate::submit(state, drafts));
+        cockpit.change_with_drafts(|state, drafts| relocate::submit(state, drafts, agent));
     };
     let menu_open = form.menu.is_some();
-    let cancel = move |_| cockpit.change(relocate::cancel);
-    let hide = move |_| cockpit.update(relocate::hide);
-    let dismiss = move |_| cockpit.update(relocate::dismiss_failure);
+    let cancel = move |_| cockpit.change(move |state| relocate::cancel(state, agent));
+    let hide = move |_| cockpit.update(move |state| relocate::hide(state, agent));
+    let dismiss = move |_| cockpit.update(move |state| relocate::dismiss_failure(state, agent));
     // A refusal gives the field back, which the request took: Enter tries again.
     let sending = form.sending;
     let mut was_sending = use_hook(|| CopyValue::new(sending));
     use_effect(use_reactive!(|(sending,)| {
         if !sending && *was_sending.peek() {
-            bridge::focus_field_at_end(FOLDER_FIELD_ID);
+            bridge::focus_field_at_end(MOVE_FOLDER_ID);
         }
         was_sending.set(sending);
     }));
@@ -146,7 +149,7 @@ pub fn RelocateDialog(form: RelocateForm) -> Element {
     // A click in the field or its list leaves the list open.
     let keep_list = move |event: MouseEvent| {
         event.stop_propagation();
-        cockpit.update(relocate::close_menu);
+        cockpit.update(move |state| relocate::close_menu(state, agent));
     };
     let folder_tooltip = path_style::shown(&shown.from_folder);
     let folder_short = relocate::short_folder(&shown.from_folder);
@@ -155,15 +158,14 @@ pub fn RelocateDialog(form: RelocateForm) -> Element {
     let facts_open = !steps_open && form.folders.is_none();
     rsx! {
         div {
-            class: "dialog relocate",
-            role: "dialog",
+            class: "page-form relocate",
             aria_label: heading,
             // A click beside a dropdown, or beside the list of folders, closes it.
             onclick: move |event| {
                 event.stop_propagation();
-                cockpit.update(relocate::close_lists);
+                cockpit.update(move |state| relocate::close_lists(state, agent));
             },
-            div { class: "dialog-head",
+            div { class: "page-head",
                 h2 { "{heading}" }
                 button {
                     class: "icon-button small",
@@ -184,11 +186,11 @@ pub fn RelocateDialog(form: RelocateForm) -> Element {
                 }
             }
             div {
-                class: "dialog-body",
+                class: "page-body",
                 // An open dropdown would stay behind.
                 onscroll: move |_| {
                     if menu_open {
-                        cockpit.update(relocate::close_menu);
+                        cockpit.update(move |state| relocate::close_menu(state, agent));
                     }
                 },
                 section { class: "relocate-step",
@@ -221,23 +223,24 @@ pub fn RelocateDialog(form: RelocateForm) -> Element {
                             Arrow { on: shown.changed.account }
                             RelocateAccount { form: form.clone(), label: shown.to_account.clone() }
                         }
-                        label { class: "relocate-row", r#for: FOLDER_FIELD_ID, "Folder" }
+                        label { class: "relocate-row", r#for: MOVE_FOLDER_ID, "Folder" }
                         span { class: "relocate-path mono", title: "{folder_tooltip}", "{folder_short}" }
                         Arrow { on: shown.changed.folder }
                         div { class: "relocate-to",
                             div { class: "folder-field", onclick: keep_list,
                                 Icon { kind: IconKind::Folder, size: 14 }
                                 input {
-                                    id: FOLDER_FIELD_ID,
+                                    id: MOVE_FOLDER_ID,
+                                    "data-path-field": "",
                                     class: "folder-input mono",
                                     r#type: "text",
                                     spellcheck: false,
                                     disabled: form.sending,
                                     initial_value: "{seed}",
-                                    onmounted: move |_| bridge::focus_field_at_end(FOLDER_FIELD_ID),
-                                    oninput: move |event: FormEvent| dialogs::type_folder(cockpit, event.value()),
+                                    onmounted: move |_| bridge::focus_field_at_end(MOVE_FOLDER_ID),
+                                    oninput: move |event: FormEvent| folder_field::type_folder(cockpit, owner, event.value()),
                                     onkeydown: move |event: KeyboardEvent| {
-                                        dialogs::folder_key(cockpit, &event, submit);
+                                        folder_field::folder_key(cockpit, owner, &event, submit);
                                     },
                                 }
                             }
@@ -249,7 +252,7 @@ pub fn RelocateDialog(form: RelocateForm) -> Element {
                 }
                 if let Some(list) = form.folders.clone() {
                     div { onclick: keep_list,
-                        FolderRows { list, escape: "Esc to close the list" }
+                        FolderRows { list, owner, escape: "Esc to close the list" }
                     }
                 }
                 if facts_open {
@@ -265,7 +268,7 @@ pub fn RelocateDialog(form: RelocateForm) -> Element {
                                     r#type: "checkbox",
                                     checked: form.memory,
                                     disabled: form.sending,
-                                    onchange: move |_| cockpit.update(relocate::toggle_memory),
+                                    onchange: move |_| cockpit.update(move |state| relocate::toggle_memory(state, agent)),
                                     onkeydown: move |event: KeyboardEvent| {
                                         if event.key() == Key::Enter {
                                             event.prevent_default();
@@ -279,7 +282,7 @@ pub fn RelocateDialog(form: RelocateForm) -> Element {
                         }
                     }
                 }
-                // The dialog's height follows from one list to the other (`dialog_height`).
+                // The page's height follows from one list to the other (`dialog_height`).
                 if steps_open {
                     section { class: "relocate-step relocate-progress",
                         h3 { class: "relocate-label", "Progress" }
@@ -290,7 +293,7 @@ pub fn RelocateDialog(form: RelocateForm) -> Element {
                     span { class: "form-error", role: "alert", "{error}" }
                 }
             }
-            div { class: "dialog-actions",
+            div { class: "page-actions",
                 match mode {
                     Mode::Form => rsx! {
                         button { class: "button", onclick: cancel, "Cancel" }
@@ -323,7 +326,7 @@ pub fn RelocateDialog(form: RelocateForm) -> Element {
                         button {
                             class: "button primary",
                             onmounted: move |event| async move {
-                                // The dialog may have closed already: nothing to focus then.
+                                // The page may have closed already: nothing to focus then.
                                 let _ = event.data().set_focus(true).await;
                             },
                             onclick: dismiss,
@@ -336,7 +339,7 @@ pub fn RelocateDialog(form: RelocateForm) -> Element {
     }
 }
 
-/// The dialog's title: what it asks, what it does, or how it ended.
+/// The page's title: what it asks, what it does, or how it ended.
 fn heading(action: RelocateAction, mode: Mode) -> &'static str {
     match (mode, action) {
         (Mode::Form, RelocateAction::Fork) => "Fork a conversation",
@@ -462,6 +465,7 @@ fn Arrow(on: bool) -> Element {
 #[component]
 fn RelocateMachine(form: RelocateForm) -> Element {
     let cockpit: Cockpit = use_context();
+    let agent = form.agent;
     let options = relocate::machines(&cockpit.state.read(), form.agent);
     rsx! {
         div { class: "relocate-to",
@@ -471,9 +475,9 @@ fn RelocateMachine(form: RelocateForm) -> Element {
                 picked: Some(form.machine),
                 open: form.menu == Some(RelocateMenu::Machine),
                 disabled: form.sending,
-                focus_after_pick: Some(FOLDER_FIELD_ID),
-                on_toggle: move |()| cockpit.update(|state| relocate::toggle_menu(state, RelocateMenu::Machine)),
-                on_pick: move |machine| choose_machine(cockpit, machine),
+                focus_after_pick: Some(MOVE_FOLDER_ID.to_owned()),
+                on_toggle: move |()| cockpit.update(|state| relocate::toggle_menu(state, RelocateMenu::Machine, agent)),
+                on_pick: move |machine| choose_machine(cockpit, agent, machine),
             }
         }
     }
@@ -482,12 +486,13 @@ fn RelocateMachine(form: RelocateForm) -> Element {
 /// Opens or closes a dropdown under its picker.
 fn toggle_menu(
     cockpit: Cockpit,
+    agent: AgentId,
     menu: RelocateMenu,
     picker: Option<Rc<MountedData>>,
     spot: Signal<MenuSpot>,
 ) {
     machine_picker::open_under(picker, spot, move || {
-        cockpit.update(|state| relocate::toggle_menu(state, menu));
+        cockpit.update(|state| relocate::toggle_menu(state, menu, agent));
     });
 }
 
@@ -507,37 +512,41 @@ fn row_note(own: bool, blocked: Option<&'static str>) -> &'static str {
     }
 }
 
-/// Picks the machine, and shows the folder the dialog then holds. The dropdown gives the field
+/// Picks the machine, and shows the folder the page then holds. The dropdown gives the field
 /// the focus.
-fn choose_machine(cockpit: Cockpit, machine: MachineId) {
+fn choose_machine(cockpit: Cockpit, agent: AgentId, machine: MachineId) {
     let mut text = None;
     cockpit.update_with_drafts(|state, drafts| {
-        text = relocate::pick_machine(state, drafts, machine);
+        text = relocate::pick_machine(state, drafts, machine, agent);
     });
     if let Some(text) = text {
-        bridge::set_field_text(FOLDER_FIELD_ID, text);
+        bridge::set_field_text(MOVE_FOLDER_ID, text);
     }
 }
 
-fn choose_account(cockpit: Cockpit, account: AccountId) {
-    cockpit.update(|state| relocate::pick_account(state, account));
-    focus_after_pick(cockpit);
+fn choose_account(cockpit: Cockpit, agent: AgentId, account: AccountId) {
+    cockpit.update(|state| relocate::pick_account(state, account, agent));
+    focus_after_pick(cockpit, agent);
 }
 
 /// The dropdown closed with the focus in it: the field takes it, whose Enter forks or moves.
-fn focus_after_pick(cockpit: Cockpit) {
-    let closed = matches!(
-        &cockpit.state.peek().ui.dialog,
-        Some(Dialog::Relocate(form)) if form.menu.is_none()
-    );
+fn focus_after_pick(cockpit: Cockpit, agent: AgentId) {
+    let closed = cockpit
+        .state
+        .peek()
+        .ui
+        .pages
+        .relocate(agent)
+        .is_some_and(|form| form.menu.is_none());
     if closed {
-        bridge::focus_field_at_end(FOLDER_FIELD_ID);
+        bridge::focus_field_at_end(MOVE_FOLDER_ID);
     }
 }
 
 #[component]
 fn RelocateAccount(form: RelocateForm, label: Option<AccountLabel>) -> Element {
     let cockpit: Cockpit = use_context();
+    let agent = form.agent;
     let open = form.menu == Some(RelocateMenu::Account);
     let mut picker = use_signal(|| None::<Rc<MountedData>>);
     let spot = use_signal(MenuSpot::default);
@@ -553,7 +562,7 @@ fn RelocateAccount(form: RelocateForm, label: Option<AccountLabel>) -> Element {
                 onmounted: move |event| picker.set(Some(event.data())),
                 onclick: move |event| {
                     event.stop_propagation();
-                    toggle_menu(cockpit, RelocateMenu::Account, picker(), spot);
+                    toggle_menu(cockpit, agent, RelocateMenu::Account, picker(), spot);
                 },
                 if let Some(label) = &label {
                     AccountDot { color: label.color }
@@ -571,6 +580,7 @@ fn RelocateAccount(form: RelocateForm, label: Option<AccountLabel>) -> Element {
 #[component]
 fn AccountList(form: RelocateForm, spot: MenuSpot) -> Element {
     let cockpit: Cockpit = use_context();
+    let agent = form.agent;
     let mut lit = use_signal(|| None::<usize>);
     let choices: Vec<AccountChoice> = relocate::account_choices(&cockpit.state.read(), &form);
     let current = lit().or_else(|| {
@@ -614,18 +624,18 @@ fn AccountList(form: RelocateForm, spot: MenuSpot) -> Element {
                         };
                         if let Some(at) = step(direction) {
                             lit.set(Some(at));
-                            bridge::scroll_to_highlighted(HighlightedList::Dialog);
+                            bridge::scroll_to_highlighted(HighlightedList::DialogOrPage);
                         }
                     }
                     Key::Enter => {
                         event.prevent_default();
                         event.stop_propagation();
                         if let Some(choice) = current.and_then(|at| for_keys.get(at)) {
-                            choose_account(cockpit, choice.label.id);
+                            choose_account(cockpit, agent, choice.label.id);
                         }
                     }
                     Key::Tab => event.prevent_default(),
-                    Key::Escape => bridge::focus_field_at_end(FOLDER_FIELD_ID),
+                    Key::Escape => bridge::focus_field_at_end(MOVE_FOLDER_ID),
                     _ => {}
                 }
             },
@@ -643,7 +653,7 @@ fn AccountList(form: RelocateForm, spot: MenuSpot) -> Element {
                             lit.set(Some(index));
                         }
                     },
-                    onclick: move |_| choose_account(cockpit, choice.label.id),
+                    onclick: move |_| choose_account(cockpit, agent, choice.label.id),
                     AccountDot { color: choice.label.color }
                     span { class: "menu-label", "{choice.label.name}" }
                     span { class: "menu-value", "{row_note(choice.own, choice.blocked)}" }

@@ -4,11 +4,12 @@
 
 use cockpit_app::keymap::{Command, Reach};
 use cockpit_app::state::field_palette::Field as PaletteField;
+use cockpit_app::state::folder_field::FieldOwner;
+use cockpit_app::state::pages::{KEY_SEPARATOR, MAP_PAGE_PREFIX, PageKey};
 use cockpit_app::state::sidebar_keys::{self, SidebarItem};
 use cockpit_app::state::{
-    ANSWER_KEYS, AppState, Dialog, KeyPress, PAGE_RELOAD_KEY, PaletteOrigin, Popover, Travel,
-    Utf16Offset, WaitingKind, accounts, actions, agent_map, escape_under_cover, find, handle_key,
-    tasks,
+    ANSWER_KEYS, AppState, KeyPress, PAGE_RELOAD_KEY, PaletteOrigin, Popover, Travel, Utf16Offset,
+    WaitingKind, accounts, actions, agent_map, escape_under_cover, find, handle_key,
 };
 use cockpit_protocol::{AgentId, Base64, Image, ImageMediaType, ItemBody};
 use dioxus::dioxus_core::{queue_effect, spawn_forever};
@@ -27,8 +28,40 @@ use crate::voice_state::{self, Destination, Field, VoicePhase, VoiceState, dicta
 /// The composer's text area, whose keys the script treats apart.
 pub const COMPOSER_ID: &str = "composer";
 
-/// The new agent dialog's folder field.
+/// The new agent page's folder field.
 pub const FOLDER_FIELD_ID: &str = "new-agent-folder";
+
+/// A task page's folder field, before its page's key ([`page_element_id`]).
+pub const TASK_FOLDER_ID: &str = "task-folder";
+
+/// The folder field of the page that moves or forks a conversation.
+pub const MOVE_FOLDER_ID: &str = "move-folder";
+
+/// The terminal folder dialog's field.
+pub const TERMINAL_FOLDER_ID: &str = "terminal-folder";
+
+/// The id of the folder field of `owner`'s form.
+pub fn folder_field_id(owner: FieldOwner) -> String {
+    match owner {
+        FieldOwner::NewAgent => FOLDER_FIELD_ID.to_owned(),
+        FieldOwner::Task(tab) => page_element_id(TASK_FOLDER_ID, PageKey::Task(tab)),
+        FieldOwner::Relocate(_) => MOVE_FOLDER_ID.to_owned(),
+        FieldOwner::TerminalFolder => TERMINAL_FOLDER_ID.to_owned(),
+    }
+}
+
+/// The id of the element `base` of `page`, for a page that can show twice at once: two task pages
+/// or two images, one in each dock.
+pub fn page_element_id(base: &str, page: PageKey) -> String {
+    let word = page.to_page().replace(KEY_SEPARATOR, "-");
+    format!("{base}-{word}")
+}
+
+/// On a field where Backspace at the end of the text goes up a folder.
+pub const PATH_FIELD_ATTRIBUTE: &str = "data-path-field";
+
+/// On a page of a dock, its key (`PageKey::to_page`): a key or a paste there goes to the page.
+pub const PAGE_ATTRIBUTE: &str = "data-page";
 
 /// The "Open file" dialog's path field.
 pub const OPEN_FILE_FIELD_ID: &str = "open-file-path";
@@ -36,11 +69,14 @@ pub const OPEN_FILE_FIELD_ID: &str = "open-file-path";
 /// Marks the element that records a new shortcut: the script leaves its keys to it.
 pub const RECORDS_KEYS_ATTRIBUTE: &str = "data-records-keys";
 
+/// Marks a menu that takes its own keys: a pop-out window's page script leaves them to it, but Esc.
+pub const OWN_KEYS_ATTRIBUTE: &str = "data-own-keys";
+
 /// Marks an element that Esc closes by itself, such as an opened quote note: while one is on the
 /// page, the script leaves Esc to it, so that Esc closes nothing else and never stops an agent.
 pub const TAKES_ESCAPE_ATTRIBUTE: &str = "data-takes-escape";
 
-/// The new agent dialog's first message.
+/// The new agent page's first message.
 pub const NEW_AGENT_PROMPT_ID: &str = "new-agent-prompt";
 
 /// The hidden file input the composer's attach button opens.
@@ -71,13 +107,13 @@ const UNDO_STEPS: u16 = 200;
 const MAX_SELECTION: usize = 1_000;
 
 /// What a note calls an image pasted into the window.
-const PASTED_IMAGE: &str = "The pasted image";
+pub const PASTED_IMAGE: &str = "The pasted image";
 
 /// Waits for its settings, then passes on events. Message and field names are serde's names for
 /// `BridgeMessage`, `KeyPress`, `KeyTarget` and `KeyMode`.
 const SCRIPT: &str = r#"
 const settings = await dioxus.recv();
-let mode = { answer_letters: false, answer_numbers: false, question_tabs: false, palette: false, dialog: false, bindings: [], talk: null, dictating: false, enter_stops: null };
+let mode = { answer_letters: false, map_answers: [], answer_numbers: false, question_tabs: false, palette: false, dialog: false, bindings: [], talk: null, dictating: false, enter_stops: null };
 const send = (message) => dioxus.send(message);
 // The talk key's binding while it is down: its release, or the window's blur, stops the
 // dictation it holds. Kept from the press, since the mode may drop the talk key meanwhile.
@@ -170,6 +206,11 @@ document.addEventListener("focusin", (event) => {
 // Undo and redo in text fields. WebKitGTK binds no key to its own, which also goes out of step
 // when the app writes a field's text, so the script keeps a history per field.
 const textInputTypes = ["text", "search", "url", "email"];
+// The key of the page of a dock that holds `element`, or null.
+const pageOf = (element) => {
+  const page = element instanceof Element ? element.closest(`[${settings.page_attribute}]`) : null;
+  return page === null ? null : page.getAttribute(settings.page_attribute);
+};
 const isTextField = (element) => (element instanceof HTMLTextAreaElement
   || (element instanceof HTMLInputElement && textInputTypes.includes(element.type)))
   && !element.readOnly && !element.disabled;
@@ -258,9 +299,12 @@ document.addEventListener("keydown", (event) => {
   if (target !== null && target.closest(`[${settings.records_keys_attribute}]`) !== null) {
     return;
   }
+  // A key in a page of a dock is the page's: the chat's keys stay out, as under a dialog.
+  const page = pageOf(target);
+  const covered = mode.dialog || page !== null;
   // Backspace in a path field goes up a folder only from the end of its text, with nothing
   // selected. Anywhere else it deletes, and the app's handler does not see it.
-  if (event.key === "Backspace" && target !== null && settings.path_field_ids.includes(target.id)
+  if (event.key === "Backspace" && target instanceof Element && target.hasAttribute(settings.path_field_attribute)
     && (target.selectionStart !== target.value.length || target.selectionEnd !== target.value.length)) {
     event.stopPropagation();
     return;
@@ -290,12 +334,12 @@ document.addEventListener("keydown", (event) => {
   // answer stops with any Enter on its card, except Shift+Enter in a field, which adds a line. It
   // stops with Enter in the composer or on the page too.
   const stops = mode.enter_stops === "message"
-    ? !mode.dialog && plain && !event.shiftKey && (composer || (where === "page" && !button))
+    ? !covered && plain && !event.shiftKey && (composer || (where === "page" && !button))
     : mode.enter_stops === "comment"
       ? plain && !event.shiftKey && into === "comment"
       : mode.enter_stops === "new_agent"
         ? !event.altKey && !event.shiftKey && into === "new_agent"
-        : answer !== undefined && !mode.dialog && target !== null
+        : answer !== undefined && !covered && target !== null
           && ((target.closest(`[data-question-item="${answer.item}"]`) !== null && !(event.shiftKey && field))
             || (plain && !event.shiftKey && (composer || (where === "page" && !button))));
   // The handlers of a field or a card, which would answer or start the agent, see no Enter that
@@ -334,19 +378,19 @@ document.addEventListener("keydown", (event) => {
     || questionArrow;
   // The arrows on a sidebar row or machine header move the selection and fold the machines.
   const focused = sidebarItem(target);
-  if (focused !== null && plain && !event.shiftKey && !mode.dialog && settings.sidebar_keys.includes(key)) {
+  if (focused !== null && plain && !event.shiftKey && !covered && settings.sidebar_keys.includes(key)) {
     event.preventDefault();
     send({ type: "sidebar_key", key, focused });
     return;
   }
   const text = composer ? target.value : "";
-  // A command's shortcut, as the Settings dialog sets it. A key reads as one character in lower
+  // A command's shortcut, as the Settings page sets it. A key reads as one character in lower
   // case, as the app reads it.
   const pressed = key.length === 1 ? key.toLowerCase() : key;
   // The talk key dictates: its press and its release go to the app, and its repeats nowhere.
   const talk = mode.talk;
   if (talk != null && pressed === talk.key && talk.ctrl === command && talk.alt === event.altKey
-    && talk.shift === event.shiftKey && ((where !== "field" && !mode.dialog) || into !== null)) {
+    && talk.shift === event.shiftKey && ((where !== "field" && !covered) || into !== null)) {
     event.preventDefault();
     if (!event.repeat && talking === null) {
       talking = talk;
@@ -366,9 +410,9 @@ document.addEventListener("keydown", (event) => {
   let take = false;
   if (bound !== undefined) {
     take = bound.reach === "everywhere"
-      || (bound.reach === "page_or_title" && !mode.dialog && (where === "page" || titleField))
-      || (bound.reach === "outside_fields" && where !== "field" && !mode.dialog)
-      || (bound.reach === "page" && where === "page" && !mode.dialog);
+      || (bound.reach === "page_or_title" && !covered && (where === "page" || titleField))
+      || (bound.reach === "outside_fields" && where !== "field" && !covered)
+      || (bound.reach === "page" && where === "page" && !covered);
     // Where its command does not reach, F5 runs nothing, and still never reloads the page.
     if (!take && key === settings.page_reload_key) {
       event.preventDefault();
@@ -379,10 +423,10 @@ document.addEventListener("keydown", (event) => {
   } else if (key === settings.page_reload_key) {
     // Taken everywhere, whatever its shortcut runs: it never reloads the page.
     take = true;
-  } else if (mode.map) {
-    // The map moves and folds with its keys wherever the focus is, but in a text field or in a
-    // row's menu. Enter on one of its buttons still presses the button.
-    const mapKey = settings.map_keys.includes(key) || (mode.answer_letters && settings.answer_keys.includes(letter));
+  } else if (page !== null && page.startsWith(settings.map_page_prefix)) {
+    // The map moves and folds with its keys wherever the focus is in its page, but in a text field
+    // or in a row's menu. Enter on one of its buttons still presses the button.
+    const mapKey = settings.map_keys.includes(key) || (mode.map_answers.includes(page) && settings.answer_keys.includes(letter));
     take = where !== "field" && plain && !event.shiftKey && mapKey
       && !(target !== null && target.closest("[data-own-keys]") !== null)
       && !(key === "Enter" && target !== null && target.matches('button, [role="button"]'));
@@ -393,7 +437,7 @@ document.addEventListener("keydown", (event) => {
     take = (mode.palette && (["ArrowUp", "ArrowDown", "Tab"].includes(key) || (key === "Enter" && !event.shiftKey)))
       || (text === "" && answers)
       || (key === "Enter" && !event.shiftKey);
-  } else if (where === "page" && plain && !mode.dialog
+  } else if (where === "page" && plain && !covered
     // A tree or a menu takes its own keys: Enter or a digit there acts on it, and answers nothing.
     && !(target !== null && target.closest("[data-own-keys]") !== null)
     && (answers || (mode.send_again && key === "Enter" && !event.shiftKey))) {
@@ -419,6 +463,7 @@ document.addEventListener("keydown", (event) => {
     pane: target !== null && target.closest(`[${settings.file_view_attribute}]`) !== null ? "file" : "chat",
     selection,
     in_find: target !== null && settings.find_field_ids.includes(target.id),
+    page,
   });
 }, true);
 // The talk key's release, or the release of one of its modifiers, stops the dictation it holds.
@@ -439,7 +484,7 @@ document.addEventListener("keyup", (event) => {
   }
 }, true);
 // The composer's text goes to the app with the caret, which tells the "/" word being typed, and
-// so do the new agent dialog's first message and a quote's comment.
+// so do the new agent page's first message and a quote's comment.
 document.addEventListener("input", (event) => {
   const target = event.target;
   if (target === null) {
@@ -462,8 +507,14 @@ document.addEventListener("input", (event) => {
     send({ type: "composer_input", agent, text: target.value, caret });
   }
 });
+// A press outside a page of a dock closes that page's dropdown, as a click beside it in the page
+// does.
+document.addEventListener("pointerdown", (event) => {
+  send({ type: "press", page: pageOf(event.target) });
+}, true);
 document.addEventListener("paste", (event) => {
   const items = event.clipboardData ? Array.from(event.clipboardData.items) : [];
+  const page = pageOf(event.target);
   for (const item of items) {
     if (item.kind !== "file" || !item.type.startsWith("image/")) {
       continue;
@@ -475,7 +526,7 @@ document.addEventListener("paste", (event) => {
     const reader = new FileReader();
     reader.onload = () => {
       const url = String(reader.result);
-      send({ type: "image", media_type: file.type, data: url.slice(url.indexOf(",") + 1) });
+      send({ type: "image", media_type: file.type, data: url.slice(url.indexOf(",") + 1), page });
     };
     reader.readAsDataURL(file);
   }
@@ -648,6 +699,27 @@ const element_id = await dioxus.recv();
 document.getElementById(element_id)?.scrollIntoView({ block: "nearest" });
 "#;
 
+/// Brings a tab into view along the row that scrolls it, and moves nothing else: a dock that
+/// opens with the tab can hold it below the window for a frame, where `scrollIntoView` would scroll
+/// the whole window.
+const REVEAL_TAB_SCRIPT: &str = r#"
+const element_id = await dioxus.recv();
+const tab = document.getElementById(element_id);
+let row = tab?.parentElement ?? null;
+while (row !== null && !["auto", "scroll"].includes(getComputedStyle(row).overflowX)) {
+  row = row.parentElement;
+}
+if (tab !== null && row !== null) {
+  const box = tab.getBoundingClientRect();
+  const view = row.getBoundingClientRect();
+  if (box.left < view.left) {
+    row.scrollLeft -= view.left - box.left;
+  } else if (box.right > view.right) {
+    row.scrollLeft += Math.min(box.right - view.right, box.left - view.left);
+  }
+}
+"#;
+
 /// Keeps a menu opened at the pointer and its submenus inside the window, in the window it runs in.
 const MENU_FIT_SCRIPT: &str = r#"
 // Keeps a menu opened at the pointer (`fits-window`) and its submenus inside the window by their
@@ -731,10 +803,26 @@ window.addEventListener("resize", () => document.querySelectorAll(FITTED_MENUS).
 /// window's own loss of focus when that caused the blur.
 const WINDOW_FOCUSED_SCRIPT: &str = "return document.hasFocus();";
 
-/// Brings into view the row the selector it receives finds.
+/// Brings into view the row the selector it receives finds, in the page of the docks that has the
+/// focus first: each dock may show a page with a list. Only the list that scrolls the row moves:
+/// `scrollIntoView` would also scroll the whole window sideways when the row is wider than its dock.
 const SCROLL_TO_HIGHLIGHTED_SCRIPT: &str = r#"
-const selector = await dioxus.recv();
-document.querySelector(selector)?.scrollIntoView({ block: "nearest" });
+const [selector, page_attribute] = await dioxus.recv();
+const page = document.activeElement?.closest(`[${page_attribute}]`) ?? null;
+const row = page?.querySelector(selector) ?? document.querySelector(selector);
+let list = row?.parentElement ?? null;
+while (list !== null && !["auto", "scroll"].includes(getComputedStyle(list).overflowY)) {
+  list = list.parentElement;
+}
+if (row !== null && list !== null) {
+  const box = row.getBoundingClientRect();
+  const view = list.getBoundingClientRect();
+  if (box.top < view.top) {
+    list.scrollTop -= view.top - box.top;
+  } else if (box.bottom > view.bottom) {
+    list.scrollTop += Math.min(box.bottom - view.bottom, box.top - view.top);
+  }
+}
 "#;
 
 /// Gives the focus to the element whose id it receives, or with no id, to the element the last
@@ -759,7 +847,8 @@ struct FocusBack {
 /// A list whose highlighted row the keys keep in view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HighlightedList {
-    Dialog,
+    /// A list in a modal dialog or in a page of a dock.
+    DialogOrPage,
     FilesPane,
 }
 
@@ -767,15 +856,17 @@ impl HighlightedList {
     /// Finds the list's highlighted row on the page.
     fn selector(self) -> String {
         match self {
-            Self::Dialog => format!(".dialog .{HIGHLIGHTED_CLASS}"),
+            Self::DialogOrPage => {
+                format!(".dialog .{HIGHLIGHTED_CLASS}, .page-form .{HIGHLIGHTED_CLASS}")
+            }
             Self::FilesPane => format!("#{FILES_PANE_ID} .{HIGHLIGHTED_CLASS}"),
         }
     }
 }
 
 #[derive(Debug, Serialize)]
-struct FieldText {
-    field_id: &'static str,
+struct FieldText<'id> {
+    field_id: &'id str,
     text: String,
     /// `None` puts the caret at the end.
     caret: Option<Utf16Offset>,
@@ -789,8 +880,12 @@ struct Settings {
     /// Its text goes to the app with the caret, as the composer's does, for its "/" palette. The
     /// talk key dictates there too.
     new_agent_prompt_id: &'static str,
-    /// The fields where Backspace at the end of the text goes up a folder.
-    path_field_ids: [&'static str; 2],
+    /// On the fields where Backspace at the end of the text goes up a folder.
+    path_field_attribute: &'static str,
+    /// On a page of a dock, its key.
+    page_attribute: &'static str,
+    /// How the agent map's page key starts.
+    map_page_prefix: &'static str,
     /// The fields where F2 moves the title edit to the other place.
     title_field_ids: [&'static str; 2],
     /// A pause in typing this long, in milliseconds, ends an undo step.
@@ -844,8 +939,9 @@ struct KeyMode {
     /// slash button opens takes them in its own filter field.
     palette: bool,
     dialog: bool,
-    /// Up, Down, Left, Right and Enter move and fold in the agent map.
-    map: bool,
+    /// The maps' pages, by `data-page`, where Y and N answer the selected subagent's approval or
+    /// plan rather than the agent's card.
+    map_answers: Vec<String>,
     /// Enter, outside text fields, presses the sign-in card's "Send the message again".
     send_again: bool,
     bindings: Vec<Binding>,
@@ -859,19 +955,33 @@ struct KeyMode {
     enter_stops: Option<Field>,
 }
 
+/// The agent maps whose selected subagent waits for an approval or a plan. Each map has its own
+/// selection: a map in a pop-out window may be another agent's.
+fn map_answers(state: &AppState) -> Vec<String> {
+    state
+        .ui
+        .pages
+        .iter()
+        .filter(|open| {
+            let PageKey::AgentMap(agent) = open.key else {
+                return false;
+            };
+            matches!(
+                agent_map::waiting_in(state, agent).map(|waiting| waiting.kind),
+                Some(WaitingKind::Approval | WaitingKind::Plan)
+            )
+        })
+        .map(|open| open.key.to_page())
+        .collect()
+}
+
 impl KeyMode {
     fn new(state: &AppState, desktop: &DesktopState, voice: &VoiceState) -> Self {
-        let map = matches!(state.ui.dialog, Some(Dialog::AgentMap(_)));
-        // In the map, the keys answer the selected subagent's card, not the agent's newest one.
-        let waiting = if map {
-            agent_map::selected_waiting(state)
-        } else {
-            state
-                .selected()
-                .and_then(|entry| entry.transcript.waiting())
-        };
-        let question_tabs = !map
-            && waiting.as_ref().is_some_and(|waiting| {
+        let map_answers = map_answers(state);
+        let waiting = state
+            .selected()
+            .and_then(|entry| entry.transcript.waiting());
+        let question_tabs = waiting.as_ref().is_some_and(|waiting| {
                 state
                     .selected()
                     .and_then(|entry| entry.transcript.get(waiting.item))
@@ -892,11 +1002,11 @@ impl KeyMode {
                 || voice_state::new_agent_prompt_shown(state));
         Self {
             answer_letters: matches!(waiting, Some(WaitingKind::Approval | WaitingKind::Plan)),
-            answer_numbers: !map && waiting == Some(WaitingKind::Question),
+            map_answers,
+            answer_numbers: waiting == Some(WaitingKind::Question),
             question_tabs,
             palette: state.ui.popover == Some(Popover::Palette(PaletteOrigin::Typed)),
             dialog: state.ui.dialog.is_some() || desktop.dialog.is_some(),
-            map,
             send_again: state
                 .ui
                 .selected
@@ -954,7 +1064,7 @@ enum BridgeMessage {
         text: String,
         caret: Utf16Offset,
     },
-    /// The new agent dialog's first message, with the caret.
+    /// The new agent page's first message, with the caret.
     NewAgentPromptInput {
         text: String,
         caret: Utf16Offset,
@@ -974,12 +1084,20 @@ enum BridgeMessage {
     Image {
         media_type: String,
         data: String,
+        /// The page the paste happened in, as its tab names it.
+        #[serde(default)]
+        page: Option<String>,
     },
     Talk {
         action: TalkAction,
         /// Where a press happened. The other actions name no field.
         #[serde(default)]
         field: Field,
+    },
+    /// A press of the pointer, in the page of a dock named, or outside every page.
+    Press {
+        #[serde(default)]
+        page: Option<String>,
     },
 }
 
@@ -1006,7 +1124,9 @@ pub fn use_bridge(cockpit: Cockpit, voice: VoiceDesk) {
             composer_id: COMPOSER_ID,
             comment_field_id: COMMENT_FIELD_ID,
             new_agent_prompt_id: NEW_AGENT_PROMPT_ID,
-            path_field_ids: [OPEN_FILE_FIELD_ID, FOLDER_FIELD_ID],
+            path_field_attribute: PATH_FIELD_ATTRIBUTE,
+            page_attribute: PAGE_ATTRIBUTE,
+            map_page_prefix: MAP_PAGE_PREFIX,
             title_field_ids: [HEADER_TITLE_FIELD_ID, ROW_TITLE_FIELD_ID],
             undo_pause_ms: UNDO_PAUSE_MS,
             undo_steps: UNDO_STEPS,
@@ -1109,10 +1229,20 @@ fn receive(cockpit: Cockpit, voice: VoiceDesk, message: BridgeMessage) {
         BridgeMessage::Focus { focused } => {
             cockpit.set_window_focused(focused);
         }
+        BridgeMessage::Press { page } => {
+            let inside = page.as_deref().and_then(PageKey::from_page);
+            if cockpit.state.peek().ui.pages.menus_open(inside) {
+                cockpit.update(|state| state.ui.pages.close_menus(inside));
+            }
+        }
         BridgeMessage::FileHistory { travel } => {
             cockpit.update(|state| actions::travel_selected(state, travel));
         }
-        BridgeMessage::Image { media_type, data } => {
+        BridgeMessage::Image {
+            media_type,
+            data,
+            page,
+        } => {
             let Some(media_type) = image_media_type(&media_type) else {
                 tracing::warn!("cannot attach an image of type {media_type}");
                 return;
@@ -1121,14 +1251,11 @@ fn receive(cockpit: Cockpit, voice: VoiceDesk, message: BridgeMessage) {
                 media_type,
                 data: Base64::new(data),
             };
-            // The task dialog covers the composer: a paste there goes to its prompt.
-            let target = {
-                let state = cockpit.state.peek();
-                if tasks::form(&state).is_some() {
-                    Some(ImageTarget::Task)
-                } else {
-                    state.ui.selected.map(ImageTarget::Composer)
-                }
+            // A paste in a task's page goes to its prompt, and none in another page goes anywhere.
+            let target = match page.as_deref().map(PageKey::from_page) {
+                Some(Some(PageKey::Task(tab))) => Some(ImageTarget::Task(tab)),
+                Some(_) => None,
+                None => cockpit.state.peek().ui.selected.map(ImageTarget::Composer),
             };
             let added = target.map(|target| add_prompt_image(cockpit, target, image));
             if let Some(Err(too_large)) = added {
@@ -1167,12 +1294,12 @@ pub fn copy_to_clipboard(text: String) {
 }
 
 /// For a field that follows the keyboard alone: a text the app chose reaches it only this way.
-pub fn set_field_text(field_id: &'static str, text: String) {
+pub fn set_field_text(field_id: &str, text: String) {
     set_field_text_at(field_id, text, None);
 }
 
 /// As `set_field_text`, with the caret at `caret`, or at the end with `None`.
-pub fn set_field_text_at(field_id: &'static str, text: String, caret: Option<Utf16Offset>) {
+pub fn set_field_text_at(field_id: &str, text: String, caret: Option<Utf16Offset>) {
     let script = document::eval(FIELD_TEXT_SCRIPT);
     let message = FieldText {
         field_id,
@@ -1184,7 +1311,7 @@ pub fn set_field_text_at(field_id: &'static str, text: String, caret: Option<Utf
     }
 }
 
-pub fn focus_field(field_id: &'static str) {
+pub fn focus_field(field_id: &str) {
     let script = document::eval(FOCUS_SCRIPT);
     if let Err(error) = script.send(field_id) {
         tracing::warn!("cannot focus the field {field_id}: {error}");
@@ -1247,7 +1374,7 @@ pub fn focus_field_from(field_id: &'static str, selector: &'static str) {
     }
 }
 
-pub fn focus_field_at_end(field_id: &'static str) {
+pub fn focus_field_at_end(field_id: &str) {
     let script = document::eval(FOCUS_AT_END_SCRIPT);
     if let Err(error) = script.send(field_id) {
         tracing::warn!("cannot focus the field {field_id}: {error}");
@@ -1324,6 +1451,14 @@ pub fn reveal(element_id: &'static str) {
     }
 }
 
+/// Scrolls the row of tabs that holds `element_id` so that the tab shows.
+pub fn reveal_tab(element_id: &'static str) {
+    let script = document::eval(REVEAL_TAB_SCRIPT);
+    if let Err(error) = script.send(element_id) {
+        tracing::warn!("cannot scroll {element_id} into view: {error}");
+    }
+}
+
 /// For a field whose edit a blur saves, such as a title being renamed: runs `save` when the focus
 /// went elsewhere in the window, and `keep` when the window itself lost it (Alt+Tab), so the field
 /// stays open with its text. Every such field uses this rule.
@@ -1358,7 +1493,7 @@ pub fn scroll_to_highlighted_now(list: HighlightedList) {
 
 fn send_scroll(page: &dyn document::Document, list: HighlightedList) {
     let script = page.eval(SCROLL_TO_HIGHLIGHTED_SCRIPT.to_owned());
-    if let Err(error) = script.send(list.selector()) {
+    if let Err(error) = script.send((list.selector(), PAGE_ATTRIBUTE)) {
         tracing::warn!("cannot scroll the highlighted row into view: {error}");
     }
 }
@@ -1381,12 +1516,14 @@ mod tests {
     use std::time::Instant;
 
     use cockpit_app::machine::MachineId;
+    use cockpit_app::state::agent_map::{MapRow, MapView};
     use cockpit_app::state::find::FindPane;
+    use cockpit_app::state::pages::{self, Page};
     use cockpit_app::state::projects::ProjectKey;
     use cockpit_app::state::quotes::Opening;
     use cockpit_app::state::{NewAgentForm, state_with, summary};
     use cockpit_protocol::{
-        AgentStatus, AnswerState, AskedQuestion, ItemId, PendingId, Question, Selection,
+        AgentStatus, AnswerState, Approval, AskedQuestion, ItemId, PendingId, Question, Selection,
         TranscriptItem,
     };
     use strum::VariantArray;
@@ -1400,7 +1537,38 @@ mod tests {
             HighlightedList::FilesPane.selector(),
             "#files-pane .highlighted"
         );
-        assert_eq!(HighlightedList::Dialog.selector(), ".dialog .highlighted");
+        assert_eq!(
+            HighlightedList::DialogOrPage.selector(),
+            ".dialog .highlighted, .page-form .highlighted"
+        );
+    }
+
+    /// A task page in each dock: a folder picked in one page fills that page's field.
+    #[test]
+    fn two_task_pages_have_folder_fields_of_their_own() {
+        use cockpit_app::state::tasks::{TaskKey, TaskTab};
+        use cockpit_protocol::TaskId;
+
+        let saved = |task: u32| {
+            FieldOwner::Task(TaskTab::Saved(TaskKey {
+                machine: MachineId::THIS,
+                task: TaskId::new(task),
+            }))
+        };
+        let ids = [
+            folder_field_id(FieldOwner::Task(TaskTab::New)),
+            folder_field_id(saved(7)),
+            folder_field_id(saved(8)),
+            folder_field_id(FieldOwner::NewAgent),
+        ];
+
+        assert_eq!(folder_field_id(saved(7)), "task-folder-page-task-0-7");
+        for (at, id) in ids.iter().enumerate() {
+            assert!(
+                !ids.iter().skip(at + 1).any(|other| other == id),
+                "{id} is taken twice"
+            );
+        }
     }
 
     #[test]
@@ -1411,7 +1579,7 @@ mod tests {
     }
 
     #[test]
-    fn the_arrows_switch_questions_only_on_a_card_with_several_outside_the_map() {
+    fn the_arrows_switch_questions_only_on_a_card_with_several() {
         let with_questions = |count: usize| {
             let mut state = state_with(vec![summary(1, AgentStatus::NeedsYou)]);
             state.ui.selected = Some(AgentId::new(1));
@@ -1440,7 +1608,8 @@ mod tests {
         let voice = VoiceState::default();
         assert!(KeyMode::new(&with_questions(2), &DesktopState::default(), &voice).question_tabs);
         assert!(!KeyMode::new(&with_questions(1), &DesktopState::default(), &voice).question_tabs);
-        assert!(!KeyMode::new(&mapped, &DesktopState::default(), &voice).question_tabs);
+        // The map's page takes its own keys: the chat keeps the arrows outside it.
+        assert!(KeyMode::new(&mapped, &DesktopState::default(), &voice).question_tabs);
     }
 
     #[test]
@@ -1471,9 +1640,9 @@ mod tests {
         let exited = KeyMode::new(&state, &DesktopState::default(), &ready);
         // A recording that runs still stops from an exited agent.
         let exited_recording = KeyMode::new(&state, &DesktopState::default(), &recording);
-        // The new agent dialog's first message takes dictation with no agent to write for.
+        // The new agent page's first message takes dictation with no agent to write for.
         state.ui.selected = None;
-        state.ui.dialog = Some(Dialog::NewAgent(NewAgentForm::default()));
+        state.ui.pages.open(Page::NewAgent(NewAgentForm::default()));
         let new_agent = KeyMode::new(&state, &DesktopState::default(), &ready);
         let mut voice_off = DesktopState::default();
         voice_off.prefs.voice.enabled = false;
@@ -1561,7 +1730,7 @@ mod tests {
             enter_stops(&state, &recording(Destination::NewAgent)),
             Some(Field::NewAgent)
         );
-        // Esc cancels a dictation for no agent too, rather than close the dialog.
+        // Esc cancels a dictation for no agent too, rather than close the page.
         assert!(
             KeyMode::new(
                 &state,
@@ -1656,14 +1825,22 @@ mod tests {
     fn focus_and_image_messages_parse_from_the_script() {
         let focus = r#"{"type":"focus","focused":false}"#;
         let image = r#"{"type":"image","media_type":"image/png","data":"iVBORw0KGgo="}"#;
+        let press = r#"{"type":"press","page":"page:settings"}"#;
+        let press_outside = r#"{"type":"press","page":null}"#;
 
         let focus: BridgeMessage = serde_json::from_str(focus).unwrap();
         let image: BridgeMessage = serde_json::from_str(image).unwrap();
+        let press: BridgeMessage = serde_json::from_str(press).unwrap();
+        let press_outside: BridgeMessage = serde_json::from_str(press_outside).unwrap();
 
+        assert!(
+            matches!(press, BridgeMessage::Press { page: Some(page) } if page == "page:settings")
+        );
+        assert!(matches!(press_outside, BridgeMessage::Press { page: None }));
         assert!(matches!(focus, BridgeMessage::Focus { focused: false }));
         assert!(matches!(
             image,
-            BridgeMessage::Image { media_type, data } if media_type == "image/png" && data == "iVBORw0KGgo="
+            BridgeMessage::Image { media_type, data, page: None } if media_type == "image/png" && data == "iVBORw0KGgo="
         ));
     }
 
@@ -1677,7 +1854,9 @@ mod tests {
             composer_id: COMPOSER_ID,
             comment_field_id: COMMENT_FIELD_ID,
             new_agent_prompt_id: NEW_AGENT_PROMPT_ID,
-            path_field_ids: [OPEN_FILE_FIELD_ID, FOLDER_FIELD_ID],
+            path_field_attribute: PATH_FIELD_ATTRIBUTE,
+            page_attribute: PAGE_ATTRIBUTE,
+            map_page_prefix: MAP_PAGE_PREFIX,
             title_field_ids: [HEADER_TITLE_FIELD_ID, ROW_TITLE_FIELD_ID],
             undo_pause_ms: 500,
             undo_steps: 200,
@@ -1699,7 +1878,7 @@ mod tests {
             question_tabs: false,
             palette: true,
             dialog: false,
-            map: false,
+            map_answers: Vec::new(),
             send_again: true,
             bindings: vec![Binding {
                 ctrl: false,
@@ -1732,7 +1911,9 @@ mod tests {
                 "composer_id": "composer",
                 "comment_field_id": "quote-comment",
                 "new_agent_prompt_id": "new-agent-prompt",
-                "path_field_ids": ["open-file-path", "new-agent-folder"],
+                "path_field_attribute": "data-path-field",
+                "page_attribute": "data-page",
+                "map_page_prefix": "page:map:",
                 "title_field_ids": ["agent-title-field", "row-title-field"],
                 "undo_pause_ms": 500,
                 "undo_steps": 200,
@@ -1757,7 +1938,7 @@ mod tests {
                 "question_tabs": false,
                 "palette": true,
                 "dialog": false,
-                "map": false,
+                "map_answers": [],
                 "send_again": true,
                 "bindings": [{
                     "ctrl": false,
@@ -1837,5 +2018,49 @@ mod tests {
             BridgeMessage::NewAgentPromptInput { text, caret }
                 if text == "/re" && caret == Utf16Offset::new(3)
         ));
+    }
+
+    /// Y and N answer in the map whose selected subagent waits, even while another agent's map,
+    /// in a pop-out window, is the one the user pressed in last.
+    #[test]
+    fn y_and_n_answer_in_each_map_whose_selected_subagent_waits() {
+        let mut state = state_with(vec![
+            summary(1, AgentStatus::Working),
+            summary(2, AgentStatus::Working),
+        ]);
+        state.ui.selected = Some(AgentId::new(1));
+        let subagent = ItemId::new(10);
+        if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
+            entry.transcript.append(TranscriptItem {
+                id: ItemId::new(11),
+                parent: Some(subagent),
+                body: ItemBody::Approval(Approval {
+                    pending: PendingId::new("request-1".to_owned()),
+                    tool: "Bash".to_owned(),
+                    summary: "cargo test".to_owned(),
+                    input: serde_json::Value::Null,
+                    edit: None,
+                    reason: None,
+                    answer: AnswerState::Waiting,
+                    tool_call: None,
+                }),
+            });
+        }
+        let waits = MapView {
+            selected: MapRow::Subagent(subagent),
+            ..MapView::new(AgentId::new(1))
+        };
+        state.ui.pages.open(Page::AgentMap(waits));
+        let other = state
+            .ui
+            .pages
+            .open(Page::AgentMap(MapView::new(AgentId::new(2))));
+        pages::move_to_window(&mut state, other, None, None);
+        state.ui.pages.focus(other);
+
+        assert_eq!(
+            map_answers(&state),
+            [PageKey::AgentMap(AgentId::new(1)).to_page()]
+        );
     }
 }

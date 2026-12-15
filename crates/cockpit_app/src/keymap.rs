@@ -1,4 +1,4 @@
-//! The keyboard shortcuts that run a command, which the Settings dialog can change, and the ones
+//! The keyboard shortcuts that run a command, which the Settings page can change, and the ones
 //! whose meaning comes from where they are pressed, which it only lists.
 //!
 //! A chord holds a key as the page's `KeyboardEvent.key` names it: one character in lower case,
@@ -122,7 +122,7 @@ pub enum Reach {
     Page,
 }
 
-/// The groups the Settings dialog lists shortcuts in.
+/// The groups the Settings page lists shortcuts in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray)]
 pub enum Group {
     Anywhere,
@@ -254,7 +254,7 @@ impl Command {
     }
 }
 
-/// A shortcut the Settings dialog lists and no setting changes: its meaning comes from where it is
+/// A shortcut the Settings page lists and no setting changes: its meaning comes from where it is
 /// pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FixedShortcut {
@@ -497,7 +497,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// What the dialog says, for `chord`.
+    /// What the Settings page says, for `chord`.
     pub fn message(&self, chord: &Chord) -> String {
         let shown = chord.shown();
         match self {
@@ -524,7 +524,7 @@ fn reserved(chord: &Chord) -> Option<&'static str> {
         return Some("types a character on some keyboards");
     }
     if key == ENTER && (chord.ctrl || chord.alt) {
-        return Some("starts or sends what the open dialog or the message holds");
+        return Some("starts or sends what the open form or the message holds");
     }
     if chord.ctrl && EDITING_KEYS.contains(&key) {
         return Some("moves or deletes in a text field");
@@ -547,7 +547,7 @@ fn reserved(chord: &Chord) -> Option<&'static str> {
     }
 }
 
-/// The shortcuts of the commands: their defaults, and the ones the Settings dialog changed, which
+/// The shortcuts of the commands: their defaults, and the ones the Settings page changed, which
 /// the preferences keep.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Keymap {

@@ -1,8 +1,8 @@
-//! The "Fork a conversation" and "Move a conversation" dialog, from an agent's row menu: to
-//! another machine, account or folder. How the sidebar sorts agents stays as it is.
+//! The "Fork a conversation" and "Move a conversation" page, an agent's tab opened from its row
+//! menu: to another machine, account or folder. How the sidebar sorts agents stays as it is.
 //!
-//! The dialog's folder field is the new agent dialog's ([`folder_field`]): it lists the folders of
-//! the machine chosen as you type.
+//! The page's folder field works as the new agent page's ([`folder_field`]): it lists the folders
+//! of the machine chosen as you type.
 
 use std::path::{Path, PathBuf};
 
@@ -15,18 +15,20 @@ use cockpit_protocol::{
 use super::accounts::{self, AccountLabel, Billing};
 use super::app_state::{AppState, Loadable};
 use super::drafts::Drafts;
+use super::folder_field::FieldOwner;
 use super::machine_picker::{self, MachineOption};
 use super::machine_terminals::{self, StartFolder};
 use super::move_progress::{self, Destination, FailedRun, LocalRun};
+use super::pages::{self, Page, PageKey};
 use super::requests::{Outgoing, Purpose};
 use super::transfer::{self, TransferRun};
-use super::ui_state::{Dialog, Popover, RelocateAction, RelocateForm, RelocateMenu};
+use super::ui_state::{Popover, RelocateAction, RelocateForm, RelocateMenu};
 use super::{actions, folder_field, git, projects};
 use crate::format;
 use crate::machine::MachineId;
 use crate::path_style::{self, PathStyle};
 
-/// Tells a dialog's answers from those of one opened before or after it.
+/// Tells a page's answers from those of one opened before or after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FormId(u32);
 
@@ -36,7 +38,7 @@ impl FormId {
     }
 }
 
-/// What a size was asked for: the dialog asks again once it is for another place.
+/// What a size was asked for: the page asks again once it is for another place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SizeFor {
     machine: MachineId,
@@ -74,7 +76,7 @@ pub struct WhatHappens {
     pub goes: Vec<Line>,
     pub stays: Vec<Line>,
     pub note: Option<&'static str>,
-    /// The checkbox's explanation, when the dialog offers to copy the memory.
+    /// The checkbox's explanation, when the page offers to copy the memory.
     pub memory: Option<&'static str>,
 }
 
@@ -94,11 +96,15 @@ pub fn blocked(state: &AppState, agent: AgentId, action: RelocateAction) -> Opti
     (summary.session_use == SessionUse::Fork).then_some("Send the fork a message before moving it")
 }
 
-/// Opens the dialog for the agent, on the place it is in. One whose conversation is on its way to
-/// another machine gets the dialog that sends it back.
+/// Opens the page for the agent, on the place it is in. One whose conversation is on its way to
+/// another machine gets the page that sends it back.
 pub fn open(state: &mut AppState, drafts: &mut Drafts, agent: AgentId, action: RelocateAction) {
     if matches!(state.ui.popover, Some(Popover::RowMenu { .. })) {
         state.ui.popover = None;
+    }
+    // Its page is the agent's, which shows only while the agent does.
+    if state.ui.selected != Some(agent) && state.agents.contains_key(&agent) {
+        actions::select_agent(state, agent);
     }
     let Some(entry) = state.agents.get(&agent) else {
         return;
@@ -115,56 +121,75 @@ pub fn open(state: &mut AppState, drafts: &mut Drafts, agent: AgentId, action: R
     let folder = entry.summary.folder.to_string_lossy().into_owned();
     let account = entry.summary.account;
     let machine = MachineId::of(agent);
+    if state
+        .ui
+        .pages
+        .relocate(agent)
+        .is_some_and(|form| form.sending)
+    {
+        pages::show(state, PageKey::Relocate(agent));
+        return;
+    }
     let id = state.next_relocate;
     state.next_relocate = id.after();
-    state.ui.dialog = Some(Dialog::Relocate(RelocateForm {
-        id,
-        agent,
-        action,
-        machine,
-        account: Some(account),
-        menu: None,
-        memory: false,
-        suggested: false,
-        size: Loadable::NotRequested,
-        folder: String::new(),
-        size_for: None,
-        size_asked: false,
-        folders: None,
-        sending: false,
-        error: None,
-    }));
+    state.ui.popover = None;
+    pages::replace(
+        state,
+        Page::Relocate(RelocateForm {
+            id,
+            agent,
+            action,
+            machine,
+            account: Some(account),
+            menu: None,
+            memory: false,
+            suggested: false,
+            size: Loadable::NotRequested,
+            folder: String::new(),
+            size_for: None,
+            size_asked: false,
+            folders: None,
+            sending: false,
+            error: None,
+        }),
+    );
     accounts::check_again(state, machine);
-    put_folder(state, drafts, folder);
+    put_folder(state, drafts, agent, folder);
 }
 
-/// The dialog of a fork or a move under way, or failed, which closed or gave way to another.
+/// The page of a fork or a move under way, or failed, which closed or gave way to another.
 pub(super) fn reopen(state: &mut AppState, drafts: &mut Drafts, to: &Destination) {
     if matches!(state.ui.popover, Some(Popover::RowMenu { .. })) {
         state.ui.popover = None;
     }
+    if state.ui.selected != Some(to.agent) && state.agents.contains_key(&to.agent) {
+        actions::select_agent(state, to.agent);
+    }
     let folder = to.folder.to_string_lossy().into_owned();
-    state.ui.dialog = Some(Dialog::Relocate(RelocateForm {
-        id: to.form,
-        agent: to.agent,
-        action: to.action,
-        machine: to.machine,
-        account: Some(to.account),
-        menu: None,
-        memory: to.memory == MemoryCopy::Copy,
-        suggested: false,
-        size: Loadable::NotRequested,
-        folder: String::new(),
-        size_for: None,
-        size_asked: false,
-        folders: None,
-        sending: true,
-        error: None,
-    }));
-    put_folder(state, drafts, folder);
+    pages::replace(
+        state,
+        Page::Relocate(RelocateForm {
+            id: to.form,
+            agent: to.agent,
+            action: to.action,
+            machine: to.machine,
+            account: Some(to.account),
+            menu: None,
+            memory: to.memory == MemoryCopy::Copy,
+            suggested: false,
+            size: Loadable::NotRequested,
+            folder: String::new(),
+            size_for: None,
+            size_asked: false,
+            folders: None,
+            sending: true,
+            error: None,
+        }),
+    );
+    put_folder(state, drafts, to.agent, folder);
 }
 
-/// Whether the open dialog is the one of the transfer under way.
+/// Whether the form is the one of the transfer under way.
 pub fn sends(state: &AppState, form: &RelocateForm) -> bool {
     form.sending
         && state
@@ -174,8 +199,8 @@ pub fn sends(state: &AppState, form: &RelocateForm) -> bool {
 }
 
 /// Opens or closes one of the dropdowns.
-pub fn toggle_menu(state: &mut AppState, menu: RelocateMenu) {
-    if let Some(Dialog::Relocate(form)) = &mut state.ui.dialog
+pub fn toggle_menu(state: &mut AppState, menu: RelocateMenu, agent: AgentId) {
+    if let Some(form) = state.ui.pages.relocate_mut(agent)
         && !form.sending
     {
         form.menu = if form.menu == Some(menu) {
@@ -231,11 +256,9 @@ pub fn pick_machine(
     state: &mut AppState,
     drafts: &mut Drafts,
     machine: MachineId,
+    agent: AgentId,
 ) -> Option<String> {
-    let Some(Dialog::Relocate(form)) = &state.ui.dialog else {
-        return None;
-    };
-    let agent = form.agent;
+    let form = state.ui.pages.relocate(agent)?;
     let reachable = machines(state, agent)
         .iter()
         .any(|choice| choice.machine == machine && choice.blocked.is_none());
@@ -243,7 +266,7 @@ pub fn pick_machine(
         return None;
     }
     if machine == form.machine {
-        close_menu(state);
+        close_menu(state, agent);
         return None;
     }
     let summary = &state.agents.get(&agent)?.summary;
@@ -262,7 +285,7 @@ pub fn pick_machine(
         }
     };
     let text = folder.map_or_else(String::new, |folder| folder.to_string_lossy().into_owned());
-    if let Some(Dialog::Relocate(form)) = &mut state.ui.dialog {
+    if let Some(form) = state.ui.pages.relocate_mut(agent) {
         form.machine = machine;
         form.account = account;
         form.menu = None;
@@ -274,7 +297,7 @@ pub fn pick_machine(
         form.size_asked = false;
     }
     accounts::check_again(state, machine);
-    put_folder(state, drafts, text.clone());
+    put_folder(state, drafts, agent, text.clone());
     Some(text)
 }
 
@@ -296,18 +319,18 @@ fn matching_account(
     signed_in.then_some(found.id)
 }
 
-pub fn pick_account(state: &mut AppState, account: AccountId) {
-    let Some(Dialog::Relocate(form)) = &state.ui.dialog else {
+pub fn pick_account(state: &mut AppState, account: AccountId, agent: AgentId) {
+    let Some(form) = state.ui.pages.relocate(agent) else {
         return;
     };
     if form.account == Some(account) {
-        close_menu(state);
+        close_menu(state, agent);
         return;
     }
     let allowed = account_choices(state, form)
         .iter()
         .any(|choice| choice.label.id == account && choice.blocked.is_none());
-    if let Some(Dialog::Relocate(form)) = &mut state.ui.dialog
+    if let Some(form) = state.ui.pages.relocate_mut(agent)
         && allowed
         && !form.sending
     {
@@ -317,8 +340,8 @@ pub fn pick_account(state: &mut AppState, account: AccountId) {
     }
 }
 
-pub fn toggle_memory(state: &mut AppState) {
-    if let Some(Dialog::Relocate(form)) = &mut state.ui.dialog
+pub fn toggle_memory(state: &mut AppState, agent: AgentId) {
+    if let Some(form) = state.ui.pages.relocate_mut(agent)
         && !form.sending
     {
         form.memory = !form.memory;
@@ -326,21 +349,23 @@ pub fn toggle_memory(state: &mut AppState) {
 }
 
 /// Puts `text` in the folder field, with no list under it.
-fn put_folder(state: &mut AppState, drafts: &mut Drafts, text: String) {
-    if let Some(Dialog::Relocate(form)) = &mut state.ui.dialog {
+fn put_folder(state: &mut AppState, drafts: &mut Drafts, agent: AgentId, text: String) {
+    if let Some(form) = state.ui.pages.relocate_mut(agent) {
         form.folders = None;
         form.folder.clone_from(&text);
     }
-    drafts.new_agent.folder = text;
-    drafts.new_agent.folder_highlighted = None;
+    let draft = drafts.folder_mut(FieldOwner::Relocate(agent));
+    draft.text = text;
+    draft.highlighted = None;
 }
 
 /// The folder field's text changed: typed, or taken from the list.
-pub fn folder_changed(state: &mut AppState, drafts: &Drafts) {
-    if let Some(Dialog::Relocate(form)) = &mut state.ui.dialog
-        && form.folder != drafts.new_agent.folder
+pub fn folder_changed(state: &mut AppState, drafts: &Drafts, agent: AgentId) {
+    let text = drafts.folder(FieldOwner::Relocate(agent));
+    if let Some(form) = state.ui.pages.relocate_mut(agent)
+        && form.folder != text
     {
-        form.folder.clone_from(&drafts.new_agent.folder);
+        text.clone_into(&mut form.folder);
         form.suggested = false;
         form.error = None;
     }
@@ -367,7 +392,7 @@ pub fn changed(state: &AppState, form: &RelocateForm, folder: &str) -> Changed {
     let summary = &entry.summary;
     let own_machine = MachineId::of(form.agent);
     let machine = form.machine != own_machine;
-    let style = folder_field::style(state);
+    let style = folder_field::style(state, FieldOwner::Relocate(form.agent));
     let same_folder = style.same_path(
         &style.resolve(folder.trim(), ""),
         &summary.folder.to_string_lossy(),
@@ -391,7 +416,7 @@ pub fn changed(state: &AppState, form: &RelocateForm, folder: &str) -> Changed {
     }
 }
 
-/// Why the dialog's button does nothing, for its tooltip.
+/// Why the page's button does nothing, for its tooltip.
 pub fn submit_blocked(state: &AppState, form: &RelocateForm, folder: &str) -> Option<&'static str> {
     let answers = [MachineId::of(form.agent), form.machine]
         .into_iter()
@@ -440,7 +465,7 @@ pub fn suggestion(state: &AppState, form: &RelocateForm) -> Option<String> {
     Some(format!("Suggested: another {project} agent works there"))
 }
 
-/// What the dialog says the fork or the move takes along.
+/// What the page says the fork or the move takes along.
 pub fn what_happens(state: &AppState, form: &RelocateForm, folder: &str) -> WhatHappens {
     let changed = changed(state, form, folder);
     let size = form.size.loaded().copied();
@@ -593,19 +618,20 @@ fn background_line(running: u32) -> Line {
     }
 }
 
-/// Sends the fork or the move. A path that is not absolute stays in the field, and the dialog says
+/// Sends the fork or the move. A path that is not absolute stays in the field, and the page says
 /// why: the daemon would refuse it.
-pub fn submit(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
-    let style = folder_field::style(state);
-    let text = drafts.new_agent.folder.trim().to_owned();
-    let Some(Dialog::Relocate(form)) = &state.ui.dialog else {
+pub fn submit(state: &mut AppState, drafts: &Drafts, agent: AgentId) -> Vec<Outgoing> {
+    let owner = FieldOwner::Relocate(agent);
+    let style = folder_field::style(state, owner);
+    let text = drafts.folder(owner).trim().to_owned();
+    let Some(form) = state.ui.pages.relocate(agent) else {
         return Vec::new();
     };
     if form.sending || submit_blocked(state, form, &text).is_some() {
         return Vec::new();
     }
     let memory = what_happens(state, form, &text).memory.is_some() && form.memory;
-    let Some(Dialog::Relocate(form)) = &mut state.ui.dialog else {
+    let Some(form) = state.ui.pages.relocate_mut(agent) else {
         return Vec::new();
     };
     if !style.is_absolute(&text) {
@@ -646,13 +672,13 @@ pub fn submit(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
             .any(|run| run.to.agent == agent && run.to.action == action)
             .then_some("This conversation is on its way already: wait for it.")
     } else {
-        // One at a time: the other goes on under its own dialog.
+        // One at a time: the other goes on under its own page.
         state
             .transfer
             .is_some()
             .then_some("Another conversation is on its way: wait for it.")
     };
-    let Some(Dialog::Relocate(form)) = &mut state.ui.dialog else {
+    let Some(form) = state.ui.pages.relocate_mut(agent) else {
         return Vec::new();
     };
     if let Some(busy) = busy {
@@ -686,96 +712,59 @@ pub fn submit(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
     }]
 }
 
-/// Cancel or Give up: a transfer under way is given up, and any other dialog closes. A fork or a
-/// move on the agent's own machine cannot be given up: it goes on.
-pub fn cancel(state: &mut AppState) -> Vec<Outgoing> {
-    if let Some(Dialog::Relocate(form)) = &state.ui.dialog {
+/// Cancel or Give up: a transfer under way is given up, and any other form's tab closes. A fork
+/// or a move on the agent's own machine cannot be given up: it goes on.
+pub fn cancel(state: &mut AppState, agent: AgentId) -> Vec<Outgoing> {
+    if let Some(form) = state.ui.pages.relocate(agent) {
         if sends(state, form) {
             transfer::cancel(state);
             return transfer::needed_requests(state);
         }
-        state.ui.dialog = None;
+        pages::close(state, PageKey::Relocate(agent));
     }
     Vec::new()
 }
 
-pub fn close_menu(state: &mut AppState) {
-    if let Some(Dialog::Relocate(form)) = &mut state.ui.dialog
+pub fn close_menu(state: &mut AppState, agent: AgentId) {
+    if let Some(form) = state.ui.pages.relocate_mut(agent)
         && form.menu.is_some()
     {
         form.menu = None;
     }
 }
 
-/// A click elsewhere in the dialog: closes its dropdown, and the list under the folder field, in
+/// A click elsewhere in the page: closes its dropdown, and the list under the folder field, in
 /// whose place "What happens" shows again.
-pub fn close_lists(state: &mut AppState) {
-    if let Some(Dialog::Relocate(form)) = &mut state.ui.dialog {
+pub fn close_lists(state: &mut AppState, agent: AgentId) {
+    if let Some(form) = state.ui.pages.relocate_mut(agent) {
         form.menu = None;
         form.folders = None;
     }
 }
 
-/// Esc: closes the dialog's dropdown or its list of folders, gives up a transfer, or dismisses a
-/// failure as Close does. Returns whether it did one of them: else the dialog closes as any other.
-pub fn step_back(state: &mut AppState) -> bool {
-    let Some(Dialog::Relocate(form)) = &state.ui.dialog else {
-        return false;
-    };
-    if form.menu.is_some() {
-        close_menu(state);
-        return true;
-    }
-    if form.folders.is_some() {
-        close_lists(state);
-        return true;
-    }
-    if sends(state, form) && state.transfer.as_ref().is_some_and(TransferRun::can_cancel) {
-        transfer::cancel(state);
-        return true;
-    }
-    let failed = move_progress::of_form(state, form.id)
-        .is_some_and(|run| matches!(run.phase, move_progress::Phase::Failed { .. }));
-    if failed {
-        dismiss_failure(state);
-        return true;
-    }
-    // One that can no longer be given up goes on, and a note says how it ended.
-    false
-}
-
-/// A click beside the dialog: as Esc, but it never gives a transfer up. Returns whether the dialog
-/// stays open for now.
-pub fn click_beside(state: &mut AppState) -> bool {
-    let runs = matches!(
-        &state.ui.dialog,
-        Some(Dialog::Relocate(form))
-            if form.sending || move_progress::of_form(state, form.id).is_some()
-    );
-    runs || step_back(state)
-}
-
-/// Hide: the dialog closes, and the fork or the move goes on. The agent's row and the bar above
-/// its composer show how far it is.
-pub fn hide(state: &mut AppState) {
-    if let Some(Dialog::Relocate(form)) = &state.ui.dialog
-        && form.sending
+/// Hide: the tab closes, and the fork or the move goes on. The agent's row and the bar above its
+/// composer show how far it is.
+pub fn hide(state: &mut AppState, agent: AgentId) {
+    if state
+        .ui
+        .pages
+        .relocate(agent)
+        .is_some_and(|form| form.sending)
     {
-        state.ui.dialog = None;
+        pages::close(state, PageKey::Relocate(agent));
     }
 }
 
-/// Close, under a failure: the dialog closes, and the agent's bar no longer shows it.
-pub fn dismiss_failure(state: &mut AppState) {
-    if let Some(Dialog::Relocate(form)) = &state.ui.dialog {
-        let agent = form.agent;
+/// Close, under a failure: the tab closes, and the agent's bar no longer shows it.
+pub fn dismiss_failure(state: &mut AppState, agent: AgentId) {
+    if state.ui.pages.relocate(agent).is_some() {
         move_progress::dismiss(state, agent);
     }
 }
 
-/// The daemon answered. Success closes the dialog and opens a fork, or, with the dialog hidden,
+/// The daemon answered. Success closes the page and opens a fork, or, with the page hidden,
 /// says so in a note. A refusal before the first step keeps the form open with the daemon's
-/// reason, and a failure after it shows on its step. With the dialog hidden, a note says why.
+/// reason, and a failure after it shows on its step. With the page hidden, a note says why.
 pub fn answered(
     state: &mut AppState,
     form: FormId,
@@ -812,7 +801,7 @@ pub fn answered(
     show_failure(state, form, action, &failed, failed_run);
 }
 
-/// "Moved to …/shop", for a fork or a move that ended while its dialog was hidden.
+/// "Moved to …/shop", for a fork or a move that ended while its page was hidden.
 fn ended_out_of_sight(state: &mut AppState, run: Option<&LocalRun>, hidden: bool) {
     if let Some(run) = run.filter(|_| hidden) {
         let done = move_progress::done_words(state, &run.to);
@@ -831,7 +820,7 @@ pub fn not_done_words(action: RelocateAction, unsure: bool) -> &'static str {
     }
 }
 
-/// Says why the fork or the move failed: on its step when one had started, else in the dialog
+/// Says why the fork or the move failed: on its step when one had started, else in the page
 /// or, once it closed, in a note.
 pub(super) fn show_failure(
     state: &mut AppState,
@@ -846,32 +835,42 @@ pub(super) fn show_failure(
     if let Some(failed) = failed {
         move_progress::keep_failure(state, failed);
     }
-    match &mut state.ui.dialog {
-        // The dialog of a failure on a step stays as it was sent: Close is all it offers.
-        Some(Dialog::Relocate(form)) if form.id == id => {
-            if !on_step {
-                form.sending = false;
-                form.error = Some(message);
-            }
+    // The form of a failure on a step stays as it was sent: Close is all it offers.
+    if let Some(form) = state.ui.pages.relocates_mut().find(|form| form.id == id) {
+        if !on_step {
+            form.sending = false;
+            form.error = Some(message);
         }
-        _ => state.ui.report(message),
+    } else {
+        state.ui.report(message);
     }
 }
 
-/// Closes the dialog `id`, if it is still open.
+/// Closes the tab of the form `id`, if it is still open.
 pub(super) fn close(state: &mut AppState, id: FormId) {
-    state
+    let agent = state
         .ui
-        .dialog
-        .take_if(|dialog| matches!(dialog, Dialog::Relocate(form) if form.id == id));
+        .pages
+        .relocates()
+        .find(|form| form.id == id)
+        .map(|form| form.agent);
+    if let Some(agent) = agent {
+        pages::close(state, PageKey::Relocate(agent));
+    }
 }
 
-/// Asks for the conversation's size and notes, for the place the dialog names.
-pub fn size_request(state: &mut AppState) -> Option<Outgoing> {
-    let style = folder_field::style(state);
-    let Some(Dialog::Relocate(form)) = &mut state.ui.dialog else {
-        return None;
-    };
+/// Asks for the conversation's size and notes, for the place each form names.
+pub fn size_requests(state: &mut AppState) -> Vec<Outgoing> {
+    let agents: Vec<AgentId> = state.ui.pages.relocates().map(|form| form.agent).collect();
+    agents
+        .into_iter()
+        .filter_map(|agent| size_request(state, agent))
+        .collect()
+}
+
+fn size_request(state: &mut AppState, agent: AgentId) -> Option<Outgoing> {
+    let style = folder_field::style(state, FieldOwner::Relocate(agent));
+    let form = state.ui.pages.relocate_mut(agent)?;
     let folder = form.folder.trim().to_owned();
     let own = MachineId::of(form.agent);
     let here = form.machine == own;
@@ -888,9 +887,7 @@ pub fn size_request(state: &mut AppState) -> Option<Outgoing> {
     if !asks || !state.machines.get(own)?.is_connected() {
         return None;
     }
-    let Some(Dialog::Relocate(form)) = &mut state.ui.dialog else {
-        return None;
-    };
+    let form = state.ui.pages.relocate_mut(agent)?;
     let to = form
         .account
         .filter(|_| here)
@@ -924,8 +921,7 @@ pub fn size_arrived(
     place: &SizeFor,
     result: Result<ResponseBody, Loadable<ConversationSize>>,
 ) {
-    if let Some(Dialog::Relocate(form)) = &mut state.ui.dialog
-        && form.id == id
+    if let Some(form) = state.ui.pages.relocates_mut().find(|form| form.id == id)
         && form.size_for.as_ref() == Some(place)
     {
         form.size_asked = false;
@@ -962,6 +958,7 @@ mod tests {
     use super::*;
     use crate::daemon_label::DaemonLabel;
     use crate::state::app_state::{AgentEntry, MachineState};
+    use crate::state::docks::Dock;
     use crate::state::fixtures::{MACHINE, state_with, summary, the_machine_mut};
     use crate::state::requests::needed_requests;
     use crate::state::{ConnectionState, apply};
@@ -1045,11 +1042,16 @@ mod tests {
         drafts
     }
 
+    /// The form of the page that has the focus.
     fn form(state: &AppState) -> RelocateForm {
-        match &state.ui.dialog {
-            Some(Dialog::Relocate(form)) => form.clone(),
-            other => panic!("the dialog is not open: {other:?}"),
-        }
+        let Some(PageKey::Relocate(agent)) = state.ui.pages.focused() else {
+            panic!("no move page has the focus: {:?}", state.ui.pages.focused());
+        };
+        state.ui.pages.relocate(agent).unwrap().clone()
+    }
+
+    fn folder(drafts: &Drafts) -> &str {
+        drafts.folder(FieldOwner::Relocate(agent()))
     }
 
     /// Answers the size asked for last.
@@ -1063,25 +1065,25 @@ mod tests {
         size_arrived(state, open.id, &place, result);
     }
 
-    /// Answers the fork or the move the open dialog sent.
+    /// Answers the fork or the move the focused page sent.
     fn answer(state: &mut AppState, action: RelocateAction, result: Result<ResponseBody, &str>) {
         let id = form(state).id;
         answered(state, id, action, result.map_err(transfer::Failed::refused));
     }
 
     fn type_text(state: &mut AppState, drafts: &mut Drafts, text: &str) {
-        drafts.new_agent.folder = text.to_owned();
-        folder_changed(state, drafts);
+        drafts.folder_mut(FieldOwner::Relocate(agent())).text = text.to_owned();
+        folder_changed(state, drafts, agent());
     }
 
     #[test]
-    fn the_dialog_opens_on_the_agents_own_place() {
+    fn the_page_opens_on_the_agents_own_place() {
         let mut state = state();
 
         let drafts = opened(&mut state, RelocateAction::Move);
 
         let form = form(&state);
-        assert_eq!(drafts.new_agent.folder, "/work/shop");
+        assert_eq!(folder(&drafts), "/work/shop");
         assert_eq!(form.machine, MACHINE);
         assert_eq!(form.account, Some(AccountId::DEFAULT));
         assert!(!changed(&state, &form, "/work/shop").any());
@@ -1094,7 +1096,7 @@ mod tests {
         let mut drafts = opened(&mut state, RelocateAction::Move);
 
         assert!(submit_blocked(&state, &form(&state), "/work/shop").is_some());
-        assert!(submit(&mut state, &drafts).is_empty());
+        assert!(submit(&mut state, &drafts, agent()).is_empty());
         type_text(&mut state, &mut drafts, "/work/shop_fix");
         assert_eq!(
             submit_blocked(&state, &form(&state), "/work/shop_fix"),
@@ -1102,7 +1104,7 @@ mod tests {
         );
 
         let drafts = opened(&mut state, RelocateAction::Fork);
-        assert_eq!(submit(&mut state, &drafts).len(), 1);
+        assert_eq!(submit(&mut state, &drafts, agent()).len(), 1);
     }
 
     #[test]
@@ -1175,13 +1177,13 @@ mod tests {
         let mut state = state();
         let mut drafts = opened(&mut state, RelocateAction::Fork);
         type_text(&mut state, &mut drafts, "shop_fix");
-        assert!(submit(&mut state, &drafts).is_empty());
+        assert!(submit(&mut state, &drafts, agent()).is_empty());
         assert!(form(&state).error.is_some());
 
         type_text(&mut state, &mut drafts, "/work/shop_fix/");
-        pick_account(&mut state, AccountId::new(2));
-        let sent = submit(&mut state, &drafts);
-        let again = submit(&mut state, &drafts);
+        pick_account(&mut state, AccountId::new(2), agent());
+        let sent = submit(&mut state, &drafts, agent());
+        let again = submit(&mut state, &drafts, agent());
 
         assert!(matches!(
             sent.as_slice(),
@@ -1199,7 +1201,7 @@ mod tests {
         let mut state = state();
         let mut drafts = opened(&mut state, RelocateAction::Fork);
         type_text(&mut state, &mut drafts, "/work/other");
-        let _ = submit(&mut state, &drafts);
+        let _ = submit(&mut state, &drafts, agent());
         let id = form(&state).id;
 
         let lost = transfer::Failed {
@@ -1215,11 +1217,11 @@ mod tests {
     }
 
     #[test]
-    fn a_fork_opens_and_a_refusal_keeps_the_dialog() {
+    fn a_fork_opens_and_a_refusal_keeps_the_page() {
         let mut state = state();
         let mut drafts = opened(&mut state, RelocateAction::Move);
         type_text(&mut state, &mut drafts, "/work/other");
-        let _ = submit(&mut state, &drafts);
+        let _ = submit(&mut state, &drafts, agent());
 
         answer(&mut state, RelocateAction::Move, Err("no such folder"));
         let refused = form(&state);
@@ -1228,14 +1230,14 @@ mod tests {
             refused.error.as_deref(),
             Some("The conversation was not moved. No such folder.")
         );
-        assert!(state.ui.errors.is_empty(), "the dialog says it, not a note");
+        assert!(state.ui.errors.is_empty(), "the page says it, not a note");
 
         answer(
             &mut state,
             RelocateAction::Fork,
             Ok(ResponseBody::AgentStarted { agent: agent() }),
         );
-        assert_eq!(state.ui.dialog, None);
+        assert_eq!(state.ui.pages.relocate(agent()), None);
         assert_eq!(state.ui.selected, Some(agent()));
     }
 
@@ -1245,7 +1247,7 @@ mod tests {
         opened(&mut state, RelocateAction::Move);
 
         let choices = account_choices(&state, &form(&state));
-        pick_account(&mut state, AccountId::new(3));
+        pick_account(&mut state, AccountId::new(3), agent());
 
         let blocked: Vec<_> = choices.iter().map(|choice| choice.blocked).collect();
         assert_eq!(blocked, [None, None, Some("not signed in")]);
@@ -1258,14 +1260,14 @@ mod tests {
         let mut state = with_server();
         let mut drafts = opened(&mut state, RelocateAction::Move);
 
-        let text = pick_machine(&mut state, &mut drafts, SERVER);
+        let text = pick_machine(&mut state, &mut drafts, SERVER, agent());
 
         assert_eq!(form(&state).account, Some(AccountId::new(5)));
         assert_eq!(text.as_deref(), Some("/home/dev"));
         assert!(!form(&state).suggested);
-        pick_machine(&mut state, &mut drafts, MACHINE);
+        pick_machine(&mut state, &mut drafts, MACHINE, agent());
         assert_eq!(form(&state).account, Some(AccountId::DEFAULT));
-        assert_eq!(drafts.new_agent.folder, "/work/shop");
+        assert_eq!(folder(&drafts), "/work/shop");
     }
 
     /// Another machine's account of the same name reads as the same one.
@@ -1273,9 +1275,9 @@ mod tests {
     fn on_another_machine_the_account_changes_with_its_name() {
         let mut state = with_server();
         let mut drafts = opened(&mut state, RelocateAction::Move);
-        pick_machine(&mut state, &mut drafts, SERVER);
+        pick_machine(&mut state, &mut drafts, SERVER, agent());
         let same_name = changed(&state, &form(&state), "/home/dev");
-        pick_account(&mut state, AccountId::DEFAULT);
+        pick_account(&mut state, AccountId::DEFAULT, agent());
         let other_name = changed(&state, &form(&state), "/home/dev");
 
         assert!(!same_name.account);
@@ -1289,13 +1291,13 @@ mod tests {
         set_accounts(known, &[(account(0, "Main"), SignIn::SignedIn)]);
         let mut drafts = opened(&mut state, RelocateAction::Move);
 
-        pick_machine(&mut state, &mut drafts, SERVER);
+        pick_machine(&mut state, &mut drafts, SERVER, agent());
         assert_eq!(form(&state).account, Some(AccountId::DEFAULT));
 
-        pick_machine(&mut state, &mut drafts, MACHINE);
+        pick_machine(&mut state, &mut drafts, MACHINE, agent());
         let known = state.machines.get_mut(SERVER).unwrap();
         set_accounts(known, &[(account(0, "Main"), SignIn::NotSignedIn)]);
-        pick_machine(&mut state, &mut drafts, SERVER);
+        pick_machine(&mut state, &mut drafts, SERVER, agent());
         assert_eq!(form(&state).account, None);
         assert_eq!(
             submit_blocked(&state, &form(&state), "/home/dev"),
@@ -1311,7 +1313,7 @@ mod tests {
         let mut drafts = opened(&mut state, RelocateAction::Move);
 
         let choices = machines(&state, agent());
-        pick_machine(&mut state, &mut drafts, SERVER);
+        pick_machine(&mut state, &mut drafts, SERVER, agent());
 
         assert_eq!(choices[1].blocked, Some("does not answer"));
         assert_eq!(form(&state).machine, MACHINE);
@@ -1328,10 +1330,10 @@ mod tests {
         let unchanged = what_happens(&state, &form(&state), "/work/shop");
         assert_eq!(unchanged.note, None);
 
-        pick_account(&mut state, AccountId::new(2));
+        pick_account(&mut state, AccountId::new(2), agent());
         let moved = what_happens(&state, &form(&state), "/work/shop");
         opened(&mut state, RelocateAction::Fork);
-        pick_account(&mut state, AccountId::new(2));
+        pick_account(&mut state, AccountId::new(2), agent());
         let forked = what_happens(&state, &form(&state), "/work/shop");
 
         assert_eq!(
@@ -1365,7 +1367,7 @@ mod tests {
             entry.summary.mode = PermissionMode::BypassPermissions;
         }
         let mut drafts = opened(&mut state, RelocateAction::Move);
-        pick_machine(&mut state, &mut drafts, SERVER);
+        pick_machine(&mut state, &mut drafts, SERVER, agent());
         size_comes(
             &mut state,
             Ok(ConversationSize {
@@ -1400,8 +1402,8 @@ mod tests {
     fn the_memory_is_offered_only_for_notes_that_would_stay_behind() {
         let mut state = state();
         let mut drafts = opened(&mut state, RelocateAction::Move);
-        pick_account(&mut state, AccountId::new(2));
-        toggle_memory(&mut state);
+        pick_account(&mut state, AccountId::new(2), agent());
+        toggle_memory(&mut state, agent());
         for (notes, copied) in [
             (Notes::None, MemoryCopy::Leave),
             (Notes::Shared, MemoryCopy::Leave),
@@ -1410,14 +1412,14 @@ mod tests {
             let size = ConversationSize { bytes: 1, notes };
             size_comes(&mut state, Ok(size));
             type_text(&mut state, &mut drafts, "/work/shop");
-            let sent = submit(&mut state, &drafts);
+            let sent = submit(&mut state, &drafts, agent());
 
             assert!(matches!(
                 sent.as_slice(),
                 [Outgoing { request: Request::AgentChangeFolder(params), .. }]
                     if params.memory == copied
             ));
-            if let Some(Dialog::Relocate(form)) = &mut state.ui.dialog {
+            if let Some(form) = state.ui.pages.relocate_mut(agent()) {
                 form.sending = false;
             }
             state.local_moves.clear();
@@ -1425,50 +1427,28 @@ mod tests {
     }
 
     #[test]
-    fn escape_closes_a_dropdown_then_the_dialog() {
+    fn escape_closes_a_dropdown_and_leaves_the_page() {
         let mut state = state();
         opened(&mut state, RelocateAction::Move);
-        toggle_menu(&mut state, RelocateMenu::Account);
+        toggle_menu(&mut state, RelocateMenu::Account, agent());
 
-        assert!(step_back(&mut state));
+        assert!(state.ui.close_page_step(PageKey::Relocate(agent())));
         assert_eq!(form(&state).menu, None);
-        assert!(!step_back(&mut state), "the dialog may close");
+        assert!(!state.ui.close_page_step(PageKey::Relocate(agent())));
+        assert!(state.ui.pages.relocate(agent()).is_some());
     }
 
     #[test]
-    fn escape_during_a_transfer_gives_it_up_and_the_dialog_stays() {
+    fn escape_during_a_transfer_leaves_it_going_and_the_page_open() {
         let mut state = with_server();
         let mut drafts = opened(&mut state, RelocateAction::Move);
-        pick_machine(&mut state, &mut drafts, SERVER);
-        let sent = submit(&mut state, &drafts);
+        pick_machine(&mut state, &mut drafts, SERVER, agent());
+        let sent = submit(&mut state, &drafts, agent());
 
         assert_eq!(sent.len(), 1);
-        assert!(step_back(&mut state));
-        assert!(!state.transfer.as_ref().unwrap().can_cancel(), "given up");
-        assert!(form(&state).sending);
-    }
-
-    #[test]
-    fn a_click_beside_a_dialog_that_sends_changes_nothing() {
-        let mut state = with_server();
-        let mut drafts = opened(&mut state, RelocateAction::Move);
-        pick_machine(&mut state, &mut drafts, SERVER);
-        submit(&mut state, &drafts);
-
-        assert!(click_beside(&mut state), "the dialog stays");
-
+        assert!(!state.ui.close_page_step(PageKey::Relocate(agent())));
         assert!(state.transfer.as_ref().unwrap().can_cancel(), "it goes on");
-    }
-
-    #[test]
-    fn escape_closes_a_dialog_whose_transfer_can_no_longer_be_given_up() {
-        let mut state = with_server();
-        let mut drafts = opened(&mut state, RelocateAction::Move);
-        pick_machine(&mut state, &mut drafts, SERVER);
-        submit(&mut state, &drafts);
-        assert!(step_back(&mut state), "the first one gives it up");
-
-        assert!(!step_back(&mut state), "the next one closes the dialog");
+        assert!(form(&state).sending);
     }
 
     #[test]
@@ -1494,14 +1474,14 @@ mod tests {
     fn the_machine_already_chosen_keeps_the_folder_and_the_account() {
         let mut state = with_server();
         let mut drafts = opened(&mut state, RelocateAction::Move);
-        pick_account(&mut state, AccountId::new(2));
+        pick_account(&mut state, AccountId::new(2), agent());
         type_text(&mut state, &mut drafts, "/work/other");
-        toggle_menu(&mut state, RelocateMenu::Machine);
+        toggle_menu(&mut state, RelocateMenu::Machine, agent());
 
-        let text = pick_machine(&mut state, &mut drafts, MACHINE);
+        let text = pick_machine(&mut state, &mut drafts, MACHINE, agent());
 
         assert_eq!(text, None);
-        assert_eq!(drafts.new_agent.folder, "/work/other");
+        assert_eq!(folder(&drafts), "/work/other");
         assert_eq!(form(&state).account, Some(AccountId::new(2)));
         assert_eq!(form(&state).menu, None);
     }
@@ -1512,19 +1492,19 @@ mod tests {
         let known = the_machine_mut(&mut state);
         set_accounts(known, &[(account(0, "Personal"), SignIn::NotSignedIn)]);
         opened(&mut state, RelocateAction::Fork);
-        toggle_menu(&mut state, RelocateMenu::Account);
+        toggle_menu(&mut state, RelocateMenu::Account, agent());
 
-        pick_account(&mut state, AccountId::DEFAULT);
+        pick_account(&mut state, AccountId::DEFAULT, agent());
 
         assert_eq!(form(&state).menu, None);
         assert_eq!(form(&state).account, Some(AccountId::DEFAULT));
     }
 
     #[test]
-    fn an_account_that_signs_out_or_goes_while_the_dialog_is_open_stops_the_move() {
+    fn an_account_that_signs_out_or_goes_while_the_page_is_open_stops_the_move() {
         let mut state = state();
         opened(&mut state, RelocateAction::Move);
-        pick_account(&mut state, AccountId::new(2));
+        pick_account(&mut state, AccountId::new(2), agent());
         let reason = |state: &AppState| submit_blocked(state, &form(state), "/work/shop");
         assert_eq!(reason(&state), None);
 
@@ -1559,11 +1539,11 @@ mod tests {
     fn nothing_is_sent_to_a_machine_that_stopped_answering() {
         let mut state = with_server();
         let mut drafts = opened(&mut state, RelocateAction::Move);
-        pick_machine(&mut state, &mut drafts, SERVER);
+        pick_machine(&mut state, &mut drafts, SERVER, agent());
         state.machines.get_mut(SERVER).unwrap().connection =
             ConnectionState::Connecting { attempt: 1 };
 
-        let sent = submit(&mut state, &drafts);
+        let sent = submit(&mut state, &drafts, agent());
 
         assert!(sent.is_empty() && state.transfer.is_none());
         assert_eq!(
@@ -1573,29 +1553,30 @@ mod tests {
     }
 
     #[test]
-    fn escape_closes_the_list_of_folders_before_the_dialog() {
+    fn escape_closes_the_list_of_folders_and_leaves_the_page() {
         let mut state = state();
         let mut drafts = opened(&mut state, RelocateAction::Move);
         type_text(&mut state, &mut drafts, "/work/");
-        folder_field::follow(&mut state, &drafts);
+        folder_field::follow(&mut state, &drafts, FieldOwner::Relocate(agent()));
         assert!(form(&state).folders.is_some());
 
-        assert!(step_back(&mut state));
+        assert!(state.ui.close_page_step(PageKey::Relocate(agent())));
         assert_eq!(form(&state).folders, None);
-        assert_eq!(drafts.new_agent.folder, "/work/");
-        assert!(!step_back(&mut state), "the dialog may close");
+        assert_eq!(folder(&drafts), "/work/");
+        assert!(!state.ui.close_page_step(PageKey::Relocate(agent())));
+        assert!(state.ui.pages.relocate(agent()).is_some());
     }
 
     #[test]
-    fn an_answer_of_a_closed_dialog_leaves_the_next_one_alone() {
+    fn an_answer_of_a_closed_page_leaves_the_next_one_alone() {
         let mut state = state();
         let mut drafts = opened(&mut state, RelocateAction::Move);
         type_text(&mut state, &mut drafts, "/work/other");
-        let _ = submit(&mut state, &drafts);
+        let _ = submit(&mut state, &drafts, agent());
         let first = form(&state).id;
-        assert!(cancel(&mut state).is_empty());
+        assert!(cancel(&mut state, agent()).is_empty());
         let drafts = opened(&mut state, RelocateAction::Fork);
-        let _ = submit(&mut state, &drafts);
+        let _ = submit(&mut state, &drafts, agent());
 
         answered(
             &mut state,
@@ -1622,32 +1603,35 @@ mod tests {
         second.id = AgentId::new(2);
         state.agents.insert(second.id, AgentEntry::new(second));
         let mut drafts = opened(&mut state, RelocateAction::Move);
-        pick_machine(&mut state, &mut drafts, SERVER);
-        assert_eq!(submit(&mut state, &drafts).len(), 1);
+        pick_machine(&mut state, &mut drafts, SERVER, agent());
+        assert_eq!(submit(&mut state, &drafts, agent()).len(), 1);
         (state, drafts)
     }
 
     #[test]
-    fn cancel_in_another_agents_dialog_leaves_the_transfer_alone() {
+    fn cancel_in_another_agents_page_leaves_the_transfer_alone() {
         let (mut state, mut drafts) = with_transfer();
-        open(
-            &mut state,
-            &mut drafts,
-            AgentId::new(2),
-            RelocateAction::Fork,
-        );
-        assert_eq!(submit(&mut state, &drafts).len(), 1);
+        let second = AgentId::new(2);
+        open(&mut state, &mut drafts, second, RelocateAction::Fork);
+        assert_eq!(submit(&mut state, &drafts, second).len(), 1);
 
-        assert!(!step_back(&mut state), "the dialog may close");
-        let sent = cancel(&mut state);
+        assert!(!state.ui.close_page_step(PageKey::Relocate(second)));
+        let sent = cancel(&mut state, second);
 
         assert!(sent.is_empty());
-        assert_eq!(state.ui.dialog, None);
+        assert_eq!(state.ui.pages.relocate(second), None);
+        assert!(
+            state
+                .ui
+                .pages
+                .relocate(agent())
+                .is_some_and(|form| form.sending)
+        );
         assert!(state.transfer.as_ref().unwrap().can_cancel());
     }
 
     #[test]
-    fn a_transfers_agent_opens_the_dialog_that_sends_it() {
+    fn a_transfers_agent_opens_the_page_that_sends_it() {
         let (mut state, mut drafts) = with_transfer();
         let sending = form(&state);
         actions::toggle_switcher(&mut state, &mut drafts);
@@ -1660,23 +1644,19 @@ mod tests {
             (again.id, again.action, again.machine, again.account),
             (sending.id, sending.action, SERVER, sending.account)
         );
-        assert_eq!(drafts.new_agent.folder, "/home/dev");
-        cancel(&mut state);
+        assert_eq!(folder(&drafts), "/home/dev");
+        cancel(&mut state, agent());
         assert!(!state.transfer.as_ref().unwrap().can_cancel());
     }
 
     #[test]
     fn a_second_transfer_waits_for_the_first() {
         let (mut state, mut drafts) = with_transfer();
-        open(
-            &mut state,
-            &mut drafts,
-            AgentId::new(2),
-            RelocateAction::Move,
-        );
-        pick_machine(&mut state, &mut drafts, SERVER);
+        let second = AgentId::new(2);
+        open(&mut state, &mut drafts, second, RelocateAction::Move);
+        pick_machine(&mut state, &mut drafts, SERVER, second);
 
-        assert!(submit(&mut state, &drafts).is_empty());
+        assert!(submit(&mut state, &drafts, second).is_empty());
         assert!(form(&state).error.is_some() && !form(&state).sending);
     }
 
@@ -1686,7 +1666,7 @@ mod tests {
         let mut drafts = opened(&mut state, RelocateAction::Move);
         let _ = needed_requests(&mut state);
         let earlier = form(&state);
-        pick_machine(&mut state, &mut drafts, SERVER);
+        pick_machine(&mut state, &mut drafts, SERVER, agent());
         let _ = needed_requests(&mut state);
 
         let size = ConversationSize {
@@ -1709,17 +1689,17 @@ mod tests {
     fn a_ticked_memory_goes_along_while_the_next_size_is_on_its_way() {
         let mut state = state();
         let mut drafts = opened(&mut state, RelocateAction::Move);
-        pick_account(&mut state, AccountId::new(2));
+        pick_account(&mut state, AccountId::new(2), agent());
         let size = ConversationSize {
             bytes: 1,
             notes: Notes::Apart,
         };
         size_comes(&mut state, Ok(size));
-        toggle_memory(&mut state);
+        toggle_memory(&mut state, agent());
         type_text(&mut state, &mut drafts, "/work/other");
         let _ = needed_requests(&mut state);
 
-        let sent = submit(&mut state, &drafts);
+        let sent = submit(&mut state, &drafts, agent());
 
         assert!(matches!(
             sent.as_slice(),
@@ -1742,7 +1722,7 @@ mod tests {
             Err(Loadable::NotRequested),
         );
 
-        assert!(size_request(&mut state).is_some());
+        assert!(!size_requests(&mut state).is_empty());
     }
 
     #[test]
@@ -1751,7 +1731,7 @@ mod tests {
         the_machine_mut(&mut state).accounts.clear();
         let mut drafts = opened(&mut state, RelocateAction::Move);
 
-        pick_machine(&mut state, &mut drafts, SERVER);
+        pick_machine(&mut state, &mut drafts, SERVER, agent());
 
         assert_eq!(form(&state).account, Some(AccountId::DEFAULT));
     }
@@ -1768,9 +1748,9 @@ mod tests {
 
     /// "Files" without its counts would hide what a move leaves behind.
     #[test]
-    fn the_dialog_asks_for_the_agents_git() {
+    fn the_page_asks_for_the_agents_git_while_it_shows() {
         let mut state = state();
-        state.ui.selected = None;
+        state.ui.selected = Some(agent());
         opened(&mut state, RelocateAction::Move);
 
         let asked = needed_requests(&mut state)
@@ -1805,7 +1785,7 @@ mod tests {
             completeness: Completeness::Truncated,
         };
         let mut drafts = opened(&mut state, RelocateAction::Move);
-        pick_machine(&mut state, &mut drafts, SERVER);
+        pick_machine(&mut state, &mut drafts, SERVER, agent());
         let mut warning = |checkout: CheckoutState| {
             let status = GitStatus {
                 checkouts: vec![checkout],
@@ -1840,7 +1820,7 @@ mod tests {
     }
 
     #[test]
-    fn the_dialog_counts_the_messages_to_send_later() {
+    fn the_page_counts_the_messages_to_send_later() {
         let agent = AgentId::new(1);
         let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
         let none = scheduled_line(&state, agent);
@@ -1870,6 +1850,22 @@ mod tests {
         assert_eq!(
             scheduled_line(&state, agent).as_deref(),
             Some("2 messages to send later")
+        );
+    }
+
+    #[test]
+    fn opening_the_page_from_its_row_raises_the_window_it_sits_in() {
+        let mut state = state();
+        let mut drafts = opened(&mut state, RelocateAction::Move);
+        let window = pages::move_to_window(&mut state, PageKey::Relocate(agent()), None, None);
+        state.ui.raise = None;
+
+        open(&mut state, &mut drafts, agent(), RelocateAction::Move);
+
+        assert_eq!(state.ui.raise.map(|raise| raise.window), window);
+        assert_eq!(
+            state.ui.pages.dock_of(&PageKey::Relocate(agent())),
+            window.map(Dock::Window)
         );
     }
 }

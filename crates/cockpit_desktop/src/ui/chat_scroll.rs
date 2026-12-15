@@ -25,7 +25,7 @@ use cockpit_protocol::{AgentId, ItemId};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::bridge::RECORDS_KEYS_ATTRIBUTE;
+use crate::bridge::{PAGE_ATTRIBUTE, RECORDS_KEYS_ATTRIBUTE};
 use crate::connection::Cockpit;
 use crate::ui::find::REVEAL_EVENT;
 use crate::ui::icons::{Icon, IconKind};
@@ -528,7 +528,8 @@ document.addEventListener("keydown", (event) => {
   const target = event.target;
   const typing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
     || target instanceof HTMLSelectElement || (target instanceof HTMLElement && target.isContentEditable);
-  const inFileView = target instanceof Element && target.closest(`[${settings.file_view_attribute}]`) !== null;
+  const inFileView = target instanceof Element
+    && target.closest(`[${settings.file_view_attribute}], [${settings.page_attribute}]`) !== null;
   const recording = target instanceof Element && target.closest(`[${settings.records_keys_attribute}]`) !== null;
   if (event.key !== "End" || typing || inFileView || recording || keysBlocked || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
     return;
@@ -547,6 +548,8 @@ struct Settings {
     jump_button_id: &'static str,
     /// End there is the file view's.
     file_view_attribute: &'static str,
+    /// On a page of a dock, whose End is its own.
+    page_attribute: &'static str,
     /// Marks the element that records a shortcut, whose keys the script leaves alone.
     records_keys_attribute: &'static str,
     revealed_class: &'static str,
@@ -675,6 +678,7 @@ pub fn use_chat_scroll(
             fold_button_class: FOLD_BUTTON_CLASS,
             jump_button_id: JUMP_BUTTON_ID,
             file_view_attribute: FILE_VIEW_ATTRIBUTE,
+            page_attribute: PAGE_ATTRIBUTE,
             records_keys_attribute: RECORDS_KEYS_ATTRIBUTE,
             revealed_class: REVEALED_CLASS,
             loads_older_attribute: LOADS_OLDER_ATTRIBUTE,
@@ -778,6 +782,7 @@ mod tests {
             fold_button_class: FOLD_BUTTON_CLASS,
             jump_button_id: JUMP_BUTTON_ID,
             file_view_attribute: FILE_VIEW_ATTRIBUTE,
+            page_attribute: PAGE_ATTRIBUTE,
             records_keys_attribute: RECORDS_KEYS_ATTRIBUTE,
             revealed_class: REVEALED_CLASS,
             loads_older_attribute: LOADS_OLDER_ATTRIBUTE,
@@ -801,6 +806,7 @@ mod tests {
                 "fold_button_class": "fold-lines",
                 "jump_button_id": "jump-to-latest",
                 "file_view_attribute": "data-file-view",
+                "page_attribute": "data-page",
                 "records_keys_attribute": "data-records-keys",
                 "revealed_class": "chat-revealed",
                 "loads_older_attribute": "data-loads-older",

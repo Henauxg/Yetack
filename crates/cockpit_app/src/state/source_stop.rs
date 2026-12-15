@@ -1,4 +1,4 @@
-//! The Stop of a machine whose source has a stop command, from its row in the Machines dialog.
+//! The Stop of a machine whose source has a stop command, from its row in the Machines page.
 //!
 //! - The stop command ends the machine's agents, so the app asks first while one of them is busy,
 //!   as before a daemon's update (`update_offer::busy_agents`), and while it cannot see them.
@@ -12,7 +12,7 @@ use cockpit_protocol::AgentId;
 use super::app_state::{AppState, MachineState};
 use super::daemon_update::DaemonUpdate;
 use super::machine_sources::{self, ListedState, MachineStop, SourceMachine};
-use super::ui_state::{Dialog, MachinesView, StopQuestion};
+use super::ui_state::Dialog;
 use super::update_offer;
 use crate::machine::MachineId;
 
@@ -25,7 +25,7 @@ pub struct StopRun {
 
 /// "Stop" on a running machine's row. Returns the command to run at once, or `None` when the app
 /// asks first: an agent of the machine is busy, the app is not connected to see them, or a stop
-/// waits already. The question takes the Machines dialog's place, and gives it back once answered.
+/// waits already. The question takes the Machines page's place, and gives it back once answered.
 pub fn stop(state: &mut AppState, machine: MachineId) -> Option<StopRun> {
     let known = state.machines.get(machine)?;
     let from = known.source.as_ref()?;
@@ -38,15 +38,8 @@ pub fn stop(state: &mut AppState, machine: MachineId) -> Option<StopRun> {
     if !ask {
         return begin(state, machine);
     }
-    let back = match state.ui.dialog.take() {
-        Some(Dialog::Machines(view)) => view,
-        Some(_) | None => MachinesView::default(),
-    };
     state.ui.popover = None;
-    state.ui.dialog = Some(Dialog::ConfirmStop(Box::new(StopQuestion {
-        machine,
-        back,
-    })));
+    state.ui.dialog = Some(Dialog::ConfirmStop(machine));
     None
 }
 
@@ -141,12 +134,12 @@ fn source_mut(state: &mut AppState, machine: MachineId) -> Option<&mut SourceMac
     state.machines.get_mut(machine)?.source.as_mut()
 }
 
-/// The question about `machine` closes, and the Machines dialog comes back.
+/// The question about `machine` closes.
 fn answered(state: &mut AppState, machine: MachineId) {
-    if matches!(&state.ui.dialog, Some(Dialog::ConfirmStop(question)) if question.machine == machine)
-    {
-        state.ui.close_dialog();
-    }
+    state
+        .ui
+        .dialog
+        .take_if(|dialog| *dialog == Dialog::ConfirmStop(machine));
 }
 
 /// What the question before a stop says.
@@ -303,7 +296,7 @@ mod tests {
 
         assert_eq!(run, cloud_stop());
         assert_eq!(stop_state(&state), Some(MachineStop::Running));
-        assert!(matches!(state.ui.dialog, Some(Dialog::Machines(_))));
+        assert!(state.ui.pages.machines().is_some());
         let shown = machine_status::status(state.machines.get(CLOUD).unwrap());
         assert_eq!(
             (shown.chip, shown.line.map(|line| line.text)),
@@ -333,14 +326,15 @@ mod tests {
         let once_idle = stop_if_idle(&mut state, CLOUD);
 
         assert_eq!(asked, None);
-        assert!(matches!(dialog, Some(Dialog::ConfirmStop(question)) if question.machine == CLOUD));
+        assert_eq!(dialog, Some(Dialog::ConfirmStop(CLOUD)));
         let question = question.unwrap();
         assert_eq!(question.agents, [CLOUD.app_agent(AgentId::new(1))]);
         assert!(question.offers_wait);
         assert_eq!((waited, waiting), (None, Some(MachineStop::Waiting)));
+        assert_eq!(state.ui.dialog, None, "the answer closes the question");
         assert!(
-            matches!(state.ui.dialog, Some(Dialog::Machines(_))),
-            "the answer gives the Machines dialog back"
+            state.ui.pages.machines().is_some(),
+            "the Machines page stays open"
         );
         assert_eq!(while_busy, None);
         assert_eq!(once_idle, cloud_stop());
@@ -435,7 +429,7 @@ mod tests {
         assert!(!offered);
         let rows = machines::rows(&state);
         assert!(rows.iter().all(|row| !row.offers_stop));
-        assert!(matches!(state.ui.dialog, Some(Dialog::Machines(_))));
+        assert!(state.ui.pages.machines().is_some());
     }
 
     #[test]

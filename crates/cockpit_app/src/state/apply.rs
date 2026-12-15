@@ -20,8 +20,8 @@ use super::sending::Sending;
 use super::transcript::Transcript;
 use super::{
     actions, claude_command, daemon_start, daemon_update, details_updates, file_reread, file_tree,
-    git, grouping, machine_sources, move_progress, notification_levels, project_menu, projects,
-    resume, saved_files, sending, tasks, terminal_menu, terminals,
+    git, grouping, machine_sources, move_progress, notification_levels, pages, project_menu,
+    projects, resume, saved_files, sending, tasks, terminal_menu, terminals,
 };
 use crate::machine::MachineId;
 
@@ -252,6 +252,10 @@ pub fn apply_catchup(
             .agent()
             .is_some_and(|agent| !agents.contains_key(&agent))
     });
+    state
+        .ui
+        .pages
+        .retain_agents(|agent| agents.contains_key(&agent));
     state.ui.unread.retain(|agent| agents.contains_key(agent));
     state
         .ui
@@ -615,6 +619,8 @@ pub fn forget_agent(
         .ui
         .dialog
         .take_if(|dialog| dialog.agent() == Some(agent));
+    state.ui.pages.retain_agents(|kept| kept != agent);
+    pages::settle_windows(state);
     entry
 }
 
@@ -779,6 +785,8 @@ mod tests {
         DAEMON_COMMIT, DAEMON_VERSION, MACHINE, connected_update, placed, state_with, summary,
         the_machine, the_machine_mut,
     };
+    use crate::state::folder_field::FieldOwner;
+    use crate::state::pages::PageKey;
     use crate::state::projects::ProjectKey;
     use crate::state::terminals::DockedTerminal;
     use crate::state::transcript::KEPT_ITEMS_AWAY;
@@ -1882,14 +1890,14 @@ mod tests {
             MACHINE,
         );
 
-        assert_eq!(removed.ui.dialog, None);
-        assert_eq!(dropped.ui.dialog, None);
-        let shown = other.ui.dialog.as_ref().and_then(Dialog::agent);
-        assert_eq!(shown, Some(AgentId::new(2)));
+        assert!(removed.ui.pages.is_empty());
+        assert!(dropped.ui.pages.is_empty());
+        let open: Vec<PageKey> = other.ui.pages.iter().map(|open| open.key).collect();
+        assert_eq!(open, [PageKey::AgentMap(AgentId::new(2))]);
     }
 
     #[test]
-    fn a_removed_agent_closes_the_full_view_of_its_image() {
+    fn a_removed_agent_closes_the_page_of_its_image() {
         let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
         let image = Image {
             media_type: ImageMediaType::Png,
@@ -1897,6 +1905,7 @@ mod tests {
         };
         let path = PathBuf::from("/tmp/shots/mockup.png");
         chat_images::open_full_view(&mut state, AgentId::new(1), path, Arc::new(image));
+        assert!(!state.ui.pages.is_empty());
 
         apply(
             &mut state,
@@ -1907,7 +1916,26 @@ mod tests {
             MACHINE,
         );
 
-        assert_eq!(state.ui.dialog, None);
+        assert!(state.ui.pages.is_empty());
+    }
+
+    #[test]
+    fn a_removed_agent_leaves_no_folder_of_its_move_page() {
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let mut drafts = Drafts::default();
+        let field = FieldOwner::Relocate(AgentId::new(1));
+        drafts.folder_mut(field).text = "/work/shop".to_owned();
+
+        apply(
+            &mut state,
+            &mut drafts,
+            record(Event::AgentRemoved {
+                agent: AgentId::new(1),
+            }),
+            MACHINE,
+        );
+
+        assert!(!drafts.folders.contains_key(&field));
     }
 
     #[test]

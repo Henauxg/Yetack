@@ -199,12 +199,12 @@ pub enum Request {
     SessionsList,
     /// Starts an agent from a past Claude session. Answered by `AgentStarted`.
     SessionsResume(SessionResumeParams),
-    /// The folders inside a folder of the daemon's machine, for the new agent dialog. Answered by
+    /// The folders inside a folder of the daemon's machine, for the new agent page. Answered by
     /// `Directory`, which holds folders alone. Any folder the daemon's user can read lists: an
     /// agent can start in any of them.
     FoldersList(FoldersListParams),
     /// The model and the effort Claude Code gives an agent started with these choices, for the
-    /// new agent dialog. The daemon starts a `claude` that loads no MCP server and runs no hook,
+    /// new agent page. The daemon starts a `claude` that loads no MCP server and runs no hook,
     /// asks it `get_settings`, then ends it. Answered by `ClaudeDefaults`.
     ClaudeDefaults(ClaudeDefaultsParams),
     /// The machine's load now and over the last five minutes. Answered by `MachineLoad`, or by

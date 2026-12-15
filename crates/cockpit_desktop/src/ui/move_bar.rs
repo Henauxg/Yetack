@@ -9,7 +9,7 @@ use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
 use crate::ui::presence::use_agent_presence;
-use crate::ui::relocate_dialog::GiveUp;
+use crate::ui::relocate_page::GiveUp;
 
 /// What the bar says, kept while it leaves: the run is gone by then.
 #[derive(Debug, Clone, PartialEq)]

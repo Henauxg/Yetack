@@ -165,7 +165,7 @@ fn agents_in<'state>(
     })
 }
 
-/// A recent folder of the new agent dialog, with the project an agent started there joins.
+/// A recent folder of the new agent page, with the project an agent started there joins.
 #[derive(Debug)]
 pub struct ProjectFolder {
     pub recent: RecentFolder,
@@ -215,7 +215,7 @@ fn lists(
         || agents_in(state, machine, folder).any(|entry| project_of(state, entry) == *picked)
 }
 
-/// The folder that a pick of `project` puts in the new agent dialog's field: the project's latest
+/// The folder that a pick of `project` puts in the new agent page's field: the project's latest
 /// recent folder. `None` leaves the field as it is: it already names one of the project's
 /// folders, the project has no recent folder on the machine, or it is "No project".
 pub fn folder_for_pick(
@@ -498,7 +498,7 @@ pub fn kept_id(state: &mut AppState, key: &ProjectKey) -> Option<ProjectId> {
     }
 }
 
-/// Puts a started agent in the project picked in the new agent dialog. The rules need its
+/// Puts a started agent in the project picked in the new agent page. The rules need its
 /// summary to tell whether the pick is a choice to keep, so a pick for an agent whose summary
 /// has not arrived waits for it (`apply_pick`).
 pub fn pick_for_new_agent(state: &mut AppState, agent: AgentId, project: ProjectKey) {
@@ -509,7 +509,7 @@ pub fn pick_for_new_agent(state: &mut AppState, agent: AgentId, project: Project
     }
 }
 
-/// Applies the dialog's pick for an agent whose summary just arrived.
+/// Applies the page's pick for an agent whose summary just arrived.
 pub fn apply_pick(state: &mut AppState, agent: AgentId) {
     if let Some(project) = state.ui.picked_projects.remove(&agent) {
         move_agent(state, agent, &project);
@@ -650,10 +650,12 @@ mod tests {
 
     use super::*;
     use crate::prefs::GroupBy;
-    use crate::state::drafts::Drafts;
+    use crate::state::drafts::{Drafts, FolderDraft};
     use crate::state::fixtures::{MACHINE, state_with, summary};
+    use crate::state::folder_field::FieldOwner;
+    use crate::state::pages::PageKey;
     use crate::state::requests::{self, Purpose};
-    use crate::state::{Dialog, actions, apply, folder_field};
+    use crate::state::{actions, apply, folder_field};
 
     const BILLING: &str = "github.com/acme/billing";
     const GATEWAY: &str = "github.com/acme/api-gateway";
@@ -802,7 +804,7 @@ mod tests {
 
     /// Agent 2 started after agent 1: its folder comes first.
     #[test]
-    fn the_dialog_s_recent_folders_say_their_project_and_a_pick_keeps_its_own() {
+    fn the_pages_recent_folders_say_their_project_and_a_pick_keeps_its_own() {
         let state = agents();
         let billing = ProjectKey::Repository(repo(BILLING));
         let folders = |picked: Option<&ProjectKey>| -> Vec<(PathBuf, ProjectKey)> {
@@ -855,17 +857,18 @@ mod tests {
 
     /// Agent 4 started last, and was moved by hand to a project its folder would not give.
     #[test]
-    fn the_new_agent_dialog_opens_on_the_last_agent_s_project_picked_by_hand() {
+    fn the_new_agent_page_opens_on_the_last_agent_s_project_picked_by_hand() {
         let mut state = agents();
         let mut drafts = Drafts::default();
         let work = create(&mut state, "Work");
         let automatic = |state: &mut AppState, drafts: &mut Drafts| {
             actions::open_new_agent(state, drafts);
-            let project = match &state.ui.dialog {
-                Some(Dialog::NewAgent(form)) => form.project.clone(),
-                _ => None,
-            };
-            state.ui.close_dialog();
+            let project = state
+                .ui
+                .pages
+                .new_agent()
+                .and_then(|form| form.project.clone());
+            state.ui.pages.close(PageKey::NewAgent);
             project
         };
 
@@ -880,7 +883,7 @@ mod tests {
     /// Agent 4 started last, and each agent was moved by hand to a project its folder would not
     /// give.
     #[test]
-    fn the_new_agent_dialog_opens_on_the_selected_agent_s_project_picked_by_hand() {
+    fn the_new_agent_page_opens_on_the_selected_agent_s_project_picked_by_hand() {
         let mut state = agents();
         let work = create(&mut state, "Work");
         let home = create(&mut state, "Home");
@@ -890,10 +893,13 @@ mod tests {
 
         actions::open_new_agent(&mut state, &mut Drafts::default());
 
-        assert!(matches!(
-            &state.ui.dialog,
-            Some(Dialog::NewAgent(form)) if form.project == Some(ProjectKey::Kept(work))
-        ));
+        assert!(
+            state
+                .ui
+                .pages
+                .new_agent()
+                .is_some_and(|form| form.project == Some(ProjectKey::Kept(work)))
+        );
     }
 
     /// "Work" has no rule: agent 4 is in it because it was moved there by hand.
@@ -941,18 +947,20 @@ mod tests {
         let mut drafts = Drafts::default();
         let billing = ProjectKey::Repository(repo(BILLING));
         actions::open_new_agent(&mut state, &mut drafts);
-        drafts.new_agent.folder = "/work/".to_owned();
-        drafts.new_agent.folder_highlighted = Some(0);
-        folder_field::follow(&mut state, &drafts);
+        *drafts.folder_mut(FieldOwner::NewAgent) = FolderDraft {
+            text: "/work/".to_owned(),
+            highlighted: Some(0),
+        };
+        folder_field::follow(&mut state, &drafts, FieldOwner::NewAgent);
 
         let text = actions::pick_new_agent_project(&mut state, &mut drafts, billing.clone());
 
-        let Some(Dialog::NewAgent(form)) = &state.ui.dialog else {
-            panic!("the dialog closed");
+        let Some(form) = state.ui.pages.new_agent() else {
+            panic!("the page closed");
         };
         assert_eq!(text.as_deref(), Some("/work/project-2"));
-        assert_eq!(drafts.new_agent.folder, "/work/project-2");
-        assert_eq!(drafts.new_agent.folder_highlighted, None);
+        assert_eq!(drafts.folder(FieldOwner::NewAgent), "/work/project-2");
+        assert_eq!(drafts.folder_draft(FieldOwner::NewAgent).highlighted, None);
         assert_eq!(form.folders, None);
         assert_eq!(form.project, Some(billing));
         assert_eq!(form.menu, None);
@@ -965,7 +973,7 @@ mod tests {
         agent
     }
 
-    /// The start's answer for agent 9, with `picked` from the dialog.
+    /// The start's answer for agent 9, with `picked` from the page.
     fn answer_start(state: &mut AppState, picked: ProjectKey) {
         requests::apply_response(
             state,
@@ -989,7 +997,7 @@ mod tests {
         apply::apply(state, &mut Drafts::default(), added, MACHINE);
     }
 
-    /// Starts agent 9 in the billing repository with `picked` from the dialog, its start's
+    /// Starts agent 9 in the billing repository with `picked` from the page, its start's
     /// answer arriving before its summary or after it.
     fn start_with_pick(picked: &str, answer_first: bool) -> AppState {
         let mut state = agents();
@@ -1005,7 +1013,7 @@ mod tests {
     }
 
     #[test]
-    fn a_started_agent_joins_the_project_picked_in_the_dialog() {
+    fn a_started_agent_joins_the_project_picked_on_the_page() {
         for answer_first in [true, false] {
             let mut state = start_with_pick(GATEWAY, answer_first);
 
@@ -1016,7 +1024,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dialog_pick_the_rules_agree_with_is_no_choice_whichever_message_comes_first() {
+    fn a_page_pick_the_rules_agree_with_is_no_choice_whichever_message_comes_first() {
         for answer_first in [true, false] {
             let state = start_with_pick(BILLING, answer_first);
 
@@ -1031,7 +1039,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dialog_pick_applies_when_a_snapshot_brings_the_agent_s_summary() {
+    fn a_page_pick_applies_when_a_snapshot_brings_the_agent_s_summary() {
         let mut state = agents();
         answer_start(&mut state, ProjectKey::Repository(repo(GATEWAY)));
         let mut listed: Vec<AgentSummary> = state
@@ -1061,7 +1069,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dialog_pick_of_a_project_deleted_before_the_summary_keeps_no_choice() {
+    fn a_page_pick_of_a_project_deleted_before_the_summary_keeps_no_choice() {
         let mut state = agents();
         let work = create(&mut state, "Work");
         answer_start(&mut state, ProjectKey::Kept(work));

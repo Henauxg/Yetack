@@ -34,7 +34,7 @@ use cockpit_app::state::update_plan::{
     CarriedDaemons, DaemonSource, SendProgress, ServerPlan, ServicePlan, UpdatePlan, UpdateStep,
 };
 use cockpit_app::state::{
-    AgentEntry, AppState, Block, ConnectionState, Dialog, Drafts, Loadable, MachineState, Popover,
+    AgentEntry, AppState, Block, ConnectionState, Drafts, Loadable, MachineState, Popover,
     Utf16Offset, ViewMode, actions, claude_code_version, file_edits, machines, quotes, resume,
     sending, source_stop, terminals,
 };
@@ -898,7 +898,7 @@ pub fn show_update_screen(state: &mut AppState, screen: UpdateScreen) {
         }
         UpdateScreen::Dialog => {
             let machine = server_refused(state);
-            state.ui.dialog = Some(Dialog::DaemonUpdate(machine));
+            daemon_update::open(state, machine);
         }
         UpdateScreen::Sending => {
             let machine = server_refused(state);
@@ -909,7 +909,7 @@ pub fn show_update_screen(state: &mut AppState, screen: UpdateScreen) {
                 };
                 daemon_update::sending(state, machine, sent);
             }
-            state.ui.dialog = Some(Dialog::DaemonUpdate(machine));
+            daemon_update::open(state, machine);
         }
         UpdateScreen::CheckFailed => {
             let machine = server_refused(state);
@@ -929,7 +929,7 @@ pub fn show_update_screen(state: &mut AppState, screen: UpdateScreen) {
                 );
                 daemon_update::finished(state, machine, Some(1));
             }
-            state.ui.dialog = Some(Dialog::DaemonUpdate(machine));
+            daemon_update::open(state, machine);
         }
         UpdateScreen::Nix => server_owned_by(
             state,
@@ -961,7 +961,7 @@ pub fn show_update_screen(state: &mut AppState, screen: UpdateScreen) {
         }
         UpdateScreen::LocalAvailable => {
             local_service_of_another_build(state);
-            state.ui.dialog = Some(Dialog::DaemonUpdate(MachineId::THIS));
+            daemon_update::open(state, MachineId::THIS);
         }
         UpdateScreen::LocalConfirm => {
             local_service_of_another_build(state);
@@ -974,7 +974,7 @@ pub fn show_update_screen(state: &mut AppState, screen: UpdateScreen) {
         }
         UpdateScreen::LocalRunning => {
             local_service_of_another_build(state);
-            state.ui.dialog = Some(Dialog::DaemonUpdate(MachineId::THIS));
+            daemon_update::open(state, MachineId::THIS);
             daemon_update::start_now(state, MachineId::THIS);
             daemon_update::step_started(state, MachineId::THIS, UpdateStep::Start);
         }
@@ -1008,7 +1008,7 @@ pub fn show_update_screen(state: &mut AppState, screen: UpdateScreen) {
         ),
         UpdateScreen::LocalOtherBuild => {
             local_service_of_another_build(state);
-            state.ui.dialog = Some(Dialog::DaemonUpdate(MachineId::THIS));
+            daemon_update::open(state, MachineId::THIS);
             daemon_update::start_now(state, MachineId::THIS);
             daemon_update::restart_ended(state, MachineId::THIS, Ok(()));
             daemon_update::connected(state, MachineId::THIS);
@@ -1168,7 +1168,7 @@ fn server_owned_by(state: &mut AppState, path: &str, owner: DaemonOwner) {
             }),
         });
     }
-    state.ui.dialog = Some(Dialog::DaemonUpdate(machine));
+    daemon_update::open(state, machine);
 }
 
 /// This computer's agents run in its background service, which runs another build than the app:
@@ -1207,7 +1207,7 @@ fn local_service_refused(state: &mut AppState) {
 /// The restart of this computer's service ended on `failure`.
 fn failed_restart(state: &mut AppState, failure: RestartFailure) {
     local_service_of_another_build(state);
-    state.ui.dialog = Some(Dialog::DaemonUpdate(MachineId::THIS));
+    daemon_update::open(state, MachineId::THIS);
     daemon_update::start_now(state, MachineId::THIS);
     if matches!(failure, RestartFailure::NotStarted { .. }) {
         daemon_update::step_started(state, MachineId::THIS, UpdateStep::Start);
@@ -1313,7 +1313,7 @@ pub async fn play_start(mut state: Signal<AppState>, machine: MachineId, run: St
     if let Some(known) = state.machines.get_mut(machine) {
         known.connection = ConnectionState::Connected;
     }
-    // The demo's server runs no systemd: the dialog offers the start at boot.
+    // The demo's server runs no systemd: the Machines page offers the start at boot.
     let report = InstallReport::read(SETUP_OUTPUT_ALONE.iter().copied());
     daemon_start::offer_boot_start(&mut state, machine, &run, report);
 }
@@ -1410,7 +1410,7 @@ pub fn finish_update(state: &mut AppState, machine: MachineId) {
     daemon_update::connected(state, machine);
 }
 
-/// With the demo, puts its machines in one of the states the sidebar and the Machines dialog
+/// With the demo, puts its machines in one of the states the sidebar and the Machines page
 /// show: `--demo-machines trouble`.
 const MACHINES_FLAG: &str = "--demo-machines";
 
@@ -1618,7 +1618,7 @@ pub fn show_machines(state: &mut AppState, scene: MachinesScene) {
     }
 }
 
-/// The Machines dialog, with the setup of the server "lab" at `stage` in the form's place.
+/// The Machines page, with the setup of the server "lab" at `stage` in the form's place.
 fn setup_at(state: &mut AppState, stage: SetupStage) {
     machines::open_machines(state);
     machines::open_add_form(state);
@@ -1756,7 +1756,7 @@ pub async fn play_source_stop(mut state: Signal<AppState>, machine: MachineId) {
     }
 }
 
-/// With the demo, shows the Settings dialog's choices of where Local's agents run as on Unix:
+/// With the demo, shows the Settings page's choices of where Local's agents run as on Unix:
 /// `--demo-local unix`.
 const LOCAL_FLAG: &str = "--demo-local";
 
@@ -1880,7 +1880,7 @@ pub fn app_release() -> Release {
     ];
     Release {
         notes: format!(
-            "## Yetack {version}\n\n- The app tells you when a new release is out, and the Windows app updates itself.\n- Find in the transcript: Ctrl+F searches the selected agent's conversation.\n- The Machines dialog installs the daemon on a server that has none.\n\nTested with Claude Code 2.1.330.\n\n## Fixes\n\n- A long title no longer pushes the sidebar's buttons out.\n"
+            "## Yetack {version}\n\n- The app tells you when a new release is out, and the Windows app updates itself.\n- Find in the transcript: Ctrl+F searches the selected agent's conversation.\n- The Machines page installs the daemon on a server that has none.\n\nTested with Claude Code 2.1.330.\n\n## Fixes\n\n- A long title no longer pushes the sidebar's buttons out.\n"
         ),
         html_url: format!("{}/tag/v{version}", app_update::RELEASES_URL),
         version,
@@ -2344,7 +2344,7 @@ fn show_update(state: &mut AppState) {
         daemon_update::output(state, machine, lines);
         daemon_update::step_started(state, machine, UpdateStep::Restart);
     }
-    state.ui.dialog = Some(Dialog::DaemonUpdate(machine));
+    daemon_update::open(state, machine);
 }
 
 /// Keeps every project under the showcase's names, so that no header offers to keep it.
@@ -3660,7 +3660,7 @@ const OTHER_FOLDERS: [&str; 5] = [
     "/tmp/scratch",
 ];
 
-/// As the daemon lists the folders in `path` for the new agent dialog: the folders of the sample's
+/// As the daemon lists the folders in `path` for the new agent page: the folders of the sample's
 /// agents, past sessions and files, the folders above them, and a few others.
 /// The folders under `path` on `machine`: its home and its agents' folders, and on this computer
 /// the past sessions' folders and the sample's.
@@ -6004,7 +6004,7 @@ fn work_plan_usage(now: SystemTime) -> PlanUsage {
 }
 
 fn sessions(now: SystemTime) -> Vec<PastSession> {
-    // Long folders used more recently than the agents', so the new agent dialog lists six of them.
+    // Long folders used more recently than the agents', so the new agent page lists six of them.
     let long_folders = [
         (
             "services/billing/reconciliation-worker",
@@ -6069,7 +6069,7 @@ fn sessions(now: SystemTime) -> Vec<PastSession> {
 mod tests {
     use cockpit_app::prefs;
     use cockpit_app::state::daemon_update::{DaemonUpdate, FailedUpdate};
-    use cockpit_app::state::{HistoryState, WaitingKind};
+    use cockpit_app::state::{Dialog, HistoryState, WaitingKind};
     use cockpit_protocol::{
         AgentParams, AnswerParams, ClaudeDefaultsParams, FoldersListParams, HistoryParams,
         MarkParams, PlanAnswer, PlanDecision, PromptDelivery, PromptParams, ReadFileParams,
@@ -6305,17 +6305,20 @@ mod tests {
 
     #[test]
     fn this_computers_accounts_copy_to_the_demo_server() {
-        use cockpit_app::state::accounts::{self, AccountsView};
-        use cockpit_app::state::{Dialog, Drafts, account_copy, apply_response};
+        use cockpit_app::state::accounts::{self, AccountsPage, AccountsView};
+        use cockpit_app::state::pages::Page;
+        use cockpit_app::state::{Drafts, account_copy, apply_response};
 
         let mut state = state(label());
         let mut drafts = Drafts::default();
-        state.ui.dialog = Some(Dialog::Accounts(AccountsView {
-            machine: MachineId::THIS,
-            expanded: None,
-            from_new_agent: None,
-            machine_menu: false,
-        }));
+        state
+            .ui
+            .pages
+            .open(Page::Accounts(AccountsPage::List(AccountsView {
+                machine: MachineId::THIS,
+                expanded: None,
+                machine_menu: false,
+            })));
         account_copy::open(&mut state);
 
         // As the demo's connection runs each request.
@@ -7188,7 +7191,7 @@ pub struct ParseError {
 
         showcase(&mut state, Scene::Update);
 
-        assert_eq!(state.ui.dialog, Some(Dialog::DaemonUpdate(GPU_SERVER)));
+        assert_eq!(daemon_update::shown(&state), Some(GPU_SERVER));
         let Some(DaemonUpdate::Running(progress)) = state
             .machines
             .get(GPU_SERVER)

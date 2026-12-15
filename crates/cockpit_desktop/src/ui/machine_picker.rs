@@ -1,4 +1,4 @@
-//! The machine dropdown of the new agent, Accounts, "Copy accounts" and "Move to…" dialogs: a
+//! The machine dropdown of the new agent, Accounts, "Copy accounts", "Move to…" and task pages: a
 //! button with the picked machine, and a list with a filter field and a heading per group.
 
 use std::rc::Rc;
@@ -16,12 +16,13 @@ use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machines::machine_icon;
 use crate::ui::presence::Presence;
 
-/// The field that finds a machine. One dropdown is open at a time.
-const FIND_ID: &str = "machine-picker-find";
+/// The field that finds a machine has its picker's id with this after it: a page in each dock may
+/// have its dropdown open.
+const FIND_SUFFIX: &str = "find";
 /// The space between a picker and its dropdown.
 const MENU_GAP: f64 = 6.0;
 
-/// Where a dropdown opens, in the window's pixels: a dialog's body that scrolls would clip it
+/// Where a dropdown opens, in the window's pixels: a page's body that scrolls would clip it
 /// otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct MenuSpot {
@@ -29,7 +30,7 @@ pub struct MenuSpot {
     pub y: f64,
 }
 
-/// Measures where the dropdown of `picker` opens, then opens it with `open`. A closed dialog has
+/// Measures where the dropdown of `picker` opens, then opens it with `open`. A closed page has
 /// no picker to measure, and nothing opens.
 pub fn open_under(
     picker: Option<Rc<MountedData>>,
@@ -51,19 +52,20 @@ pub fn open_under(
     });
 }
 
-/// A dialog's machine picker. The dialog keeps whether the list is open, closes it on a click
+/// A page's machine picker. The page keeps whether the list is open, closes it on a click
 /// beside it and on Esc, and decides what a pick does.
 #[component]
 pub fn MachinePicker(
     /// The button's id, which takes the focus back when the list closes.
-    id: &'static str,
+    #[props(into)]
+    id: String,
     options: Vec<MachineOption>,
     picked: Option<MachineId>,
     open: bool,
     #[props(default)] disabled: bool,
     /// The field that takes the focus once a pick closes the list, in place of the button.
     #[props(default)]
-    focus_after_pick: Option<&'static str>,
+    focus_after_pick: Option<String>,
     on_toggle: EventHandler<()>,
     on_pick: EventHandler<MachineId>,
 ) -> Element {
@@ -75,17 +77,18 @@ pub fn MachinePicker(
         .iter()
         .find(|option| Some(option.machine) == picked)
         .map(|option| option.name.clone());
+    let back = id.clone();
     let pick = move |machine: MachineId| {
         on_pick.call(machine);
-        match focus_after_pick {
+        match &focus_after_pick {
             Some(field) => bridge::focus_field_at_end(field),
-            None => bridge::focus_field(id),
+            None => bridge::focus_field(&back),
         }
     };
     rsx! {
         div { class: "menu-anchor",
             button {
-                id,
+                id: "{id}",
                 class: if open { "menu-button machine-picker open" } else { "menu-button machine-picker" },
                 aria_haspopup: "listbox",
                 aria_expanded: open,
@@ -121,7 +124,7 @@ pub fn MachinePicker(
                     options: options.clone(),
                     picked,
                     spot: spot(),
-                    back: id,
+                    back: id.clone(),
                     on_pick: pick,
                 }
             }
@@ -135,7 +138,7 @@ fn MachineList(
     picked: Option<MachineId>,
     spot: MenuSpot,
     /// The button, which takes the focus back on Esc.
-    back: &'static str,
+    back: String,
     on_pick: EventHandler<MachineId>,
 ) -> Element {
     let cockpit: Cockpit = use_context();
@@ -161,17 +164,19 @@ fn MachineList(
         };
         if let Some(machine) = keyed.get(next.min(keyed.len().saturating_sub(1))) {
             lit.set(Some(*machine));
-            bridge::scroll_to_highlighted(HighlightedList::Dialog);
+            bridge::scroll_to_highlighted(HighlightedList::DialogOrPage);
         }
     };
     let empty = groups.is_empty();
+    let find_id = format!("{back}-{FIND_SUFFIX}");
+    let focus_find = find_id.clone();
     rsx! {
         div {
             class: "popover menu picker-menu machine-dropdown",
             style: "--menu-x: {spot.x}px; --menu-y: {spot.y}px",
             onclick: move |event| event.stop_propagation(),
             input {
-                id: FIND_ID,
+                id: "{find_id}",
                 class: "machine-find",
                 r#type: "text",
                 placeholder: "Find a machine",
@@ -180,7 +185,7 @@ fn MachineList(
                 // It follows the keyboard alone: a render that lags behind would put an older text
                 // back.
                 initial_value: "",
-                onmounted: move |_| bridge::focus_field_at_end(FIND_ID),
+                onmounted: move |_| bridge::focus_field_at_end(&focus_find),
                 oninput: move |event: FormEvent| {
                     find.set(event.value());
                     lit.set(None);
@@ -212,7 +217,7 @@ fn MachineList(
                         }
                         Key::Tab => event.prevent_default(),
                         // The app's own Esc closes the list.
-                        Key::Escape => bridge::focus_field(back),
+                        Key::Escape => bridge::focus_field(&back),
                         _ => {}
                     }
                 },
@@ -229,6 +234,7 @@ fn MachineList(
                                 let row = Row {
                                     lit: current == Some(option.machine),
                                     picked: picked == Some(option.machine),
+                                    find: find_id.clone(),
                                     option,
                                 };
                                 machine_row(cockpit, row, pointer, lit, on_pick)
@@ -237,7 +243,7 @@ fn MachineList(
                     }
                 }
                 if empty {
-                    span { class: "dialog-empty", "No machine holds \"{find}\"." }
+                    span { class: "list-empty", "No machine holds \"{find}\"." }
                 }
             }
         }
@@ -249,6 +255,8 @@ struct Row {
     option: MachineOption,
     lit: bool,
     picked: bool,
+    /// The list's find field, which takes the focus back after a Start.
+    find: String,
 }
 
 /// A row, and a stopped machine's Start beside it, which leaves the list open.
@@ -262,6 +270,7 @@ fn machine_row(
     let Row {
         option,
         lit: highlighted,
+        find,
         picked,
     } = row;
     let machine = option.machine;
@@ -314,7 +323,7 @@ fn machine_row(
                     onclick: move |event| {
                         event.stop_propagation();
                         cockpit.change_machines(MachineChange::StartSourceMachine(machine));
-                        bridge::focus_field_at_end(FIND_ID);
+                        bridge::focus_field_at_end(&find);
                     },
                     "Start"
                 }

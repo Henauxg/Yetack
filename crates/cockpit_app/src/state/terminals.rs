@@ -329,6 +329,7 @@ pub fn side_open(state: &AppState, agent: AgentId) -> bool {
 /// Shows `terminal` in its dock, and that dock's terminals.
 pub fn show(state: &mut AppState, agent: AgentId, terminal: TerminalId) {
     let dock = docks::terminal_dock(state, agent, terminal);
+    state.ui.pages.hide_in(dock);
     state.ui.terminal_docks.insert((agent, dock));
     match dock {
         Dock::Bottom => {

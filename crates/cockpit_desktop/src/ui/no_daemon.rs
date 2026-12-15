@@ -7,7 +7,7 @@ use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
 use crate::local;
-use crate::ui::daemon_update::DaemonUpdateScreens;
+use crate::ui::daemon_update::{DaemonUpdateScreens, ScreensPlace};
 use crate::ui::presence::use_presence;
 
 /// What the screen says when nothing runs on this machine, where the background service runs.
@@ -41,7 +41,7 @@ pub fn NoDaemonCard() -> Element {
     };
     if update_screens {
         return rsx! {
-            DaemonUpdateScreens { machine: MachineId::THIS }
+            DaemonUpdateScreens { machine: MachineId::THIS, place: ScreensPlace::NoDaemon }
         };
     }
     let (screen, every_time, service_offered) = {
@@ -175,7 +175,7 @@ pub fn NoDaemonCard() -> Element {
 }
 
 /// "Use this every time", for a choice about this computer's daemon, and while it is ticked,
-/// where to change it later where the Settings dialog offers a choice.
+/// where to change it later where the Settings page offers a choice.
 #[component]
 pub(super) fn EveryTimeTick(every_time: bool, waiting: bool) -> Element {
     let cockpit: Cockpit = use_context();

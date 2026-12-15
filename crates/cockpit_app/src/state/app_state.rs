@@ -206,7 +206,7 @@ pub enum ConnectionState {
     NoDaemon(NoDaemon),
 }
 
-/// A folder where an agent ran, for the new agent dialog.
+/// A folder where an agent ran, for the new agent page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentFolder {
     pub folder: PathBuf,
@@ -578,12 +578,12 @@ pub struct MachineState {
     pub other_plan_usage: BTreeMap<AccountId, PlanUsage>,
     /// What `accounts.list` last answered: whether each account is signed in, and how.
     pub sign_ins: SignIns,
-    /// Past Claude sessions, for the new agent dialog.
+    /// Past Claude sessions, for the new agent page.
     pub sessions: Loadable<Vec<PastSession>>,
     /// The daemon is older than `folders.list`: the folder field lists nothing until the app
     /// connects again.
     pub folders_unknown: bool,
-    /// What Claude Code gives a new agent, for the new agent dialog.
+    /// What Claude Code gives a new agent, for the new agent page.
     pub claude_defaults: KnownDefaults,
     /// How the daemon stands against this app, when it does not run this app's build: from the
     /// protocol of a refusal, or from the build a connection told.
@@ -614,7 +614,7 @@ pub struct MachineState {
     /// service compares it with its count at the stop, to tell a connection to the daemon that
     /// started since from one to the stopped daemon.
     pub connections: u32,
-    /// The server's entry in the config, which the Machines dialog edits. `None` for this
+    /// The server's entry in the config, which the Machines page edits. `None` for this
     /// computer.
     pub server: Option<MachineConfig>,
     /// The source that lists the machine, `None` for a server the config names and for this
@@ -623,7 +623,7 @@ pub struct MachineState {
     /// "Start the daemon" on a server where no daemon runs.
     pub start: DaemonStart,
     /// After a start without systemd, the server's report while it has a start at boot to offer,
-    /// which the Machines dialog shows under the server.
+    /// which the Machines page shows under the server.
     pub boot_offer: Option<InstallReport>,
     /// The daemon's scheduled tasks, from `tasks.list` and `TasksChanged` messages.
     pub tasks: TaskListing,
@@ -708,7 +708,7 @@ pub struct Machines {
     /// This computer runs the background service and reaches a daemon's socket, as
     /// [`SERVICE_OFFERED`] says. The demo shows Unix's choices on any platform.
     pub service_offered: bool,
-    /// The setup of a server from "Add a server", which outlives the Machines dialog.
+    /// The setup of a server from "Add a server", which outlives the Machines page.
     pub setup: Option<ServerSetup>,
     /// The commands that list more machines, in the config's order.
     pub sources: Vec<SourceState>,
@@ -805,7 +805,7 @@ pub struct AppState {
     pub failed_moves: Vec<FailedRun>,
     /// The next transfer's number.
     pub(super) next_transfer: RunId,
-    /// The number of the next dialog that forks or moves a conversation.
+    /// The number of the next page that forks or moves a conversation.
     pub(super) next_relocate: FormId,
 }
 
@@ -1051,7 +1051,7 @@ impl AppState {
         }
     }
 
-    /// The agent the new agent dialog copies: the selected one, else the last one started.
+    /// The agent the new agent page copies: the selected one, else the last one started.
     pub fn copied_agent(&self) -> Option<&AgentSummary> {
         self.selected()
             .or_else(|| {
@@ -1063,7 +1063,7 @@ impl AppState {
     }
 
     /// Folders where agents ran on `machine`, with their last use and the account of that use,
-    /// most recent first, for the new agent dialog. One folder written two ways, as `C:\Work` and
+    /// most recent first, for the new agent page. One folder written two ways, as `C:\Work` and
     /// `c:/work`, shows once.
     pub fn recent_folders(&self, machine: MachineId) -> Vec<RecentFolder> {
         let mut uses: Vec<RecentFolder> = Vec::new();

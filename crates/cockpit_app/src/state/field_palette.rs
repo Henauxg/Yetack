@@ -1,8 +1,8 @@
-//! The "/" palette of a text field other than the composer: the new agent dialog's first message,
+//! The "/" palette of a text field other than the composer: the new agent page's first message,
 //! and a quote's comment. A comment's palette lists its agent's commands.
 //!
-//! The agent of the new agent dialog has not started yet, so it has no list of commands: the
-//! palette lists those of an agent of the same machine and account. An agent in the dialog's
+//! The agent of the new agent page has not started yet, so it has no list of commands: the
+//! palette lists those of an agent of the same machine and account. An agent in the page's
 //! folder has the very list the new agent will have; one in another folder may lack this folder's
 //! own commands, or have some that do not work here.
 
@@ -11,9 +11,10 @@ use cockpit_protocol::{AgentId, SlashCommand};
 use super::actions::{self, Direction, PaletteEntry};
 use super::app_state::{AgentEntry, AppState};
 use super::drafts::{Drafts, Palette};
+use super::folder_field::FieldOwner;
 use super::quotes::QuoteEditor;
 use super::requests::Outgoing;
-use super::ui_state::{Dialog, PaletteOrigin};
+use super::ui_state::PaletteOrigin;
 use super::utf16_offset::Utf16Offset;
 use super::{accounts, folder_field};
 use crate::machine::MachineId;
@@ -21,7 +22,7 @@ use crate::machine::MachineId;
 /// The field a palette serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
-    /// The new agent dialog's first message.
+    /// The new agent page's first message.
     NewAgent,
     /// The open quote comment.
     Comment,
@@ -77,7 +78,7 @@ pub struct CommandSource {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourcePlace {
-    /// The dialog's folder: its list is the new agent's.
+    /// The page's folder: its list is the new agent's.
     SameFolder,
     /// Another folder: the new agent's list may differ.
     OtherFolder,
@@ -92,14 +93,12 @@ pub struct OpenPalette {
     pub source: Option<CommandSource>,
 }
 
-/// The agent of the dialog's machine and account whose commands the palette lists: one in the
-/// dialog's `folder` first, then one whose commands the app has, then the latest one active.
+/// The agent of the page's machine and account whose commands the palette lists: one in the
+/// page's `folder` first, then one whose commands the app has, then the latest one active.
 pub fn source(state: &AppState, folder: &str) -> Option<CommandSource> {
-    let Some(Dialog::NewAgent(form)) = &state.ui.dialog else {
-        return None;
-    };
+    let form = state.ui.pages.new_agent()?;
     let account = accounts::new_agent_account(state, form);
-    let style = folder_field::style(state);
+    let style = folder_field::style(state, FieldOwner::NewAgent);
     let folder = folder.trim();
     let folder = style.is_absolute(folder).then(|| style.resolve(folder, ""));
     let in_folder = |entry: &AgentEntry| {
@@ -135,7 +134,7 @@ pub fn source(state: &AppState, folder: &str) -> Option<CommandSource> {
 /// The agent whose commands `field`'s palette lists as it opens.
 fn source_of(state: &AppState, drafts: &Drafts, field: Field) -> Option<CommandSource> {
     match field {
-        Field::NewAgent => source(state, &drafts.new_agent.folder),
+        Field::NewAgent => source(state, drafts.folder(FieldOwner::NewAgent)),
         Field::Comment => drafts.quote_editor.as_ref().map(|editor| CommandSource {
             agent: editor.agent,
             place: SourcePlace::SameFolder,
@@ -156,7 +155,7 @@ pub fn typed(
     text: &str,
     caret: Utf16Offset,
 ) -> Option<AgentId> {
-    if field == Field::NewAgent && !matches!(state.ui.dialog, Some(Dialog::NewAgent(_))) {
+    if field == Field::NewAgent && state.ui.pages.new_agent().is_none() {
         return None;
     }
     let source = source_of(state, drafts, field);
@@ -386,6 +385,7 @@ mod tests {
     use super::*;
     use crate::state::app_state::Loadable;
     use crate::state::fixtures::{state_with, summary};
+    use crate::state::pages::{Page, PageKey};
     use crate::state::ui_state::NewAgentForm;
 
     fn command(name: &str) -> SlashCommand {
@@ -401,7 +401,7 @@ mod tests {
     }
 
     /// Agent 1 in `/work/shop`, agent 2 in `/work/blog`, active later, and agent 3 of another
-    /// account in `/work/shop`, active latest of all. The new agent dialog is open on this
+    /// account in `/work/shop`, active latest of all. The new agent page is open on this
     /// machine, with the default account.
     fn state() -> AppState {
         let mut shop = summary(1, AgentStatus::Idle);
@@ -415,7 +415,7 @@ mod tests {
         other_account.account = AccountId::new(7);
         other_account.last_activity_at = Some(Timestamp::from_unix_millis(3_000));
         let mut state = state_with(vec![shop, blog, other_account]);
-        state.ui.dialog = Some(Dialog::NewAgent(NewAgentForm {
+        state.ui.pages.open(Page::NewAgent(NewAgentForm {
             account: Some(AccountId::DEFAULT),
             ..NewAgentForm::default()
         }));
@@ -539,7 +539,7 @@ mod tests {
     fn a_slash_word_opens_the_palette_on_the_source_commands_and_a_pick_replaces_it() {
         let state = state();
         let mut drafts = Drafts::default();
-        drafts.new_agent.folder = "/work/shop".to_owned();
+        drafts.folder_mut(FieldOwner::NewAgent).text = "/work/shop".to_owned();
 
         type_text(&state, &mut drafts, "please /rev");
         let shown = listed(&state, &drafts);
@@ -564,7 +564,7 @@ mod tests {
         let mut state = state();
         set_commands(&mut state, 1, &["rebase", "review"]);
         let mut drafts = Drafts::default();
-        drafts.new_agent.folder = "/work/shop".to_owned();
+        drafts.folder_mut(FieldOwner::NewAgent).text = "/work/shop".to_owned();
         type_text(&state, &mut drafts, "/re");
 
         drafts.new_agent.prompt = "/rev".to_owned();
@@ -590,7 +590,7 @@ mod tests {
         let mut state = state();
         set_commands(&mut state, 1, &["rebase", "review"]);
         let mut drafts = Drafts::default();
-        drafts.new_agent.folder = "/work/shop".to_owned();
+        drafts.folder_mut(FieldOwner::NewAgent).text = "/work/shop".to_owned();
         type_text(&state, &mut drafts, "/re");
         move_highlight(&state, &mut drafts, Field::NewAgent, Direction::Down);
 
@@ -614,7 +614,7 @@ mod tests {
     fn the_source_stays_while_the_palette_is_open() {
         let mut state = state();
         let mut drafts = Drafts::default();
-        drafts.new_agent.folder = "/work/new".to_owned();
+        drafts.folder_mut(FieldOwner::NewAgent).text = "/work/new".to_owned();
         if let Some(entry) = state.agents.get_mut(&agent(1)) {
             entry.summary.last_activity_at = Some(Timestamp::from_unix_millis(5_000));
         }
@@ -653,7 +653,7 @@ mod tests {
     fn opening_asks_once_for_commands_the_app_does_not_have() {
         let mut state = state();
         let mut drafts = Drafts::default();
-        drafts.new_agent.folder = "/work/shop".to_owned();
+        drafts.folder_mut(FieldOwner::NewAgent).text = "/work/shop".to_owned();
         if let Some(entry) = state.agents.get_mut(&agent(1)) {
             entry.commands.clear();
         }
@@ -680,7 +680,7 @@ mod tests {
         let mut state = state();
         set_commands(&mut state, 1, &["review", "rebase"]);
         let mut drafts = Drafts::default();
-        drafts.new_agent.folder = "/work/shop".to_owned();
+        drafts.folder_mut(FieldOwner::NewAgent).text = "/work/shop".to_owned();
         type_text(&state, &mut drafts, "/re");
 
         let pressed = press(&state, &mut drafts, Field::NewAgent, PaletteKey::Down);
@@ -701,7 +701,7 @@ mod tests {
     fn enter_and_tab_insert_the_command_and_escape_closes_the_palette() {
         let state = state();
         let mut drafts = Drafts::default();
-        drafts.new_agent.folder = "/work/shop".to_owned();
+        drafts.folder_mut(FieldOwner::NewAgent).text = "/work/shop".to_owned();
 
         type_text(&state, &mut drafts, "/re");
         let entered = press(&state, &mut drafts, Field::NewAgent, PaletteKey::Enter);
@@ -724,7 +724,7 @@ mod tests {
     fn enter_with_no_command_starts_the_agent_unless_commands_load() {
         let mut state = state();
         let mut drafts = Drafts::default();
-        drafts.new_agent.folder = "/work/shop".to_owned();
+        drafts.folder_mut(FieldOwner::NewAgent).text = "/work/shop".to_owned();
 
         type_text(&state, &mut drafts, "/zz");
         let tab = press(&state, &mut drafts, Field::NewAgent, PaletteKey::Tab);
@@ -787,7 +787,7 @@ mod tests {
     #[test]
     fn a_comment_lists_its_agents_commands_and_takes_the_pick() {
         let mut state = state();
-        state.ui.dialog = None;
+        state.ui.pages.close(PageKey::NewAgent);
         let mut drafts = Drafts::default();
 
         let asked = commenting(&state, &mut drafts, "also run /rel");
@@ -812,7 +812,7 @@ mod tests {
         assert_eq!(open(&drafts, Field::Comment), None);
         assert_eq!(
             drafts.new_agent.palette, None,
-            "the dialog's palette stays apart"
+            "the new agent page's palette stays apart"
         );
     }
 
@@ -820,7 +820,7 @@ mod tests {
     #[test]
     fn enter_in_a_comment_with_no_match_saves_it() {
         let mut state = state();
-        state.ui.dialog = None;
+        state.ui.pages.close(PageKey::NewAgent);
         let mut drafts = Drafts::default();
         commenting(&state, &mut drafts, "see /zzz");
 
@@ -833,7 +833,7 @@ mod tests {
     #[test]
     fn esc_in_a_comment_keeps_the_palette_closed_for_its_word() {
         let mut state = state();
-        state.ui.dialog = None;
+        state.ui.pages.close(PageKey::NewAgent);
         let mut drafts = Drafts::default();
         commenting(&state, &mut drafts, "run /re");
 
@@ -847,7 +847,7 @@ mod tests {
         assert!(open(&drafts, Field::Comment).is_some());
         assert_eq!(
             drafts.new_agent.palette_dismissed, None,
-            "the dialog's word stays apart"
+            "the new agent page's word stays apart"
         );
     }
 }

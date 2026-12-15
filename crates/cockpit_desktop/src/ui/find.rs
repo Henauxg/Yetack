@@ -698,7 +698,7 @@ impl FindCommand {
     fn of(state: &AppState, drafts: &Drafts, pane: FindPane, place: FindPlace) -> Self {
         let agent = match place {
             FindPlace::Main => state.ui.selected,
-            FindPlace::Window { id } => state.ui.popouts.get(&id).map(|popout| popout.shown),
+            FindPlace::Window { id } => state.ui.popouts.get(&id).and_then(|popout| popout.shown),
         };
         let open = agent.is_some_and(|agent| {
             find::is_open(state, pane, agent) && place.finds_in(state, pane, agent)

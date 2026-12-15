@@ -1,8 +1,9 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
+use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::quotes::Opening;
-use cockpit_app::state::{AgentEntry, AppState, Dialog, Drafts, NewAgentTab, actions};
+use cockpit_app::state::{AgentEntry, AppState, Drafts, NewAgentTab, actions};
 use cockpit_protocol::{AgentId, AgentStatus, ItemId};
 use serde::{Deserialize, Serialize};
 
@@ -130,7 +131,7 @@ pub enum Field {
     Comment,
     /// The "Other" field of question `asked` on the card of the question `item`.
     Answer { item: ItemId, asked: usize },
-    /// The first message of the new agent dialog.
+    /// The first message of the new agent page.
     NewAgent,
 }
 
@@ -151,7 +152,7 @@ pub enum Destination {
         item: ItemId,
         asked: usize,
     },
-    /// The first message of the new agent dialog, while the dialog stays open.
+    /// The first message of the new agent page, while the page stays open.
     NewAgent,
 }
 
@@ -165,7 +166,7 @@ impl Destination {
         }
     }
 
-    /// The agent the text is for. The new agent dialog's agent does not exist yet.
+    /// The agent the text is for. The new agent page's agent does not exist yet.
     pub fn agent(self) -> Option<AgentId> {
         match self {
             Self::Message { agent } | Self::Comment { agent, .. } | Self::Answer { agent, .. } => {
@@ -183,11 +184,11 @@ pub enum FieldState {
     /// A dialog covers the chat the field is in: the recording stops, and its text still goes in
     /// the field, never sent.
     Covered,
-    /// The comment closed or gave way, the question no longer waits, or the new agent dialog shows
+    /// The comment closed or gave way, the question no longer waits, or the new agent page shows
     /// its other tab or gave way to "Accounts": the recording stops, and its text goes where
     /// [`landing`] says.
     Closed,
-    /// The agent is gone, or the new agent dialog closed: the text has nowhere to go.
+    /// The agent is gone, or the new agent page closed: the text has nowhere to go.
     Gone,
 }
 
@@ -216,9 +217,9 @@ pub enum Landing {
         item: ItemId,
         asked: usize,
     },
-    /// At the caret of the new agent dialog's first message.
+    /// At the caret of the new agent page's first message.
     NewAgentCaret,
-    /// At the end of the first message, which the dialog's other tab hides.
+    /// At the end of the first message, which the page's other tab hides.
     NewAgentEnd,
 }
 
@@ -292,7 +293,7 @@ pub fn dictation_target(state: &AppState) -> Option<AgentId> {
         .map(AgentEntry::id)
 }
 
-/// Where a dictation started in `field` writes: the new agent dialog's first message, or else for
+/// Where a dictation started in `field` writes: the new agent page's first message, or else for
 /// the agent [`dictation_target`] gives, the comment field open for it, the "Other" field of its
 /// waiting question, or its message.
 pub fn target(field: Field, state: &AppState, drafts: &Drafts) -> Option<Destination> {
@@ -315,9 +316,19 @@ pub fn target(field: Field, state: &AppState, drafts: &Drafts) -> Option<Destina
     Some(to)
 }
 
-/// Whether the new agent dialog shows its first message: open on its "Start in a folder" tab.
+/// Whether the new agent page shows its first message: its tab shows, on "Start in a folder".
 pub fn new_agent_prompt_shown(state: &AppState) -> bool {
-    matches!(&state.ui.dialog, Some(Dialog::NewAgent(form)) if form.tab == NewAgentTab::Start)
+    let start = state
+        .ui
+        .pages
+        .new_agent()
+        .is_some_and(|form| form.tab == NewAgentTab::Start);
+    let shows = state
+        .ui
+        .pages
+        .dock_of(&PageKey::NewAgent)
+        .is_some_and(|dock| pages::shown_page(state, dock) == Some(PageKey::NewAgent));
+    start && shows
 }
 
 /// Whether question `asked` of the agent's question `item` waits for its answer.
@@ -342,7 +353,7 @@ pub fn field_state(
         Destination::NewAgent => {
             return if new_agent_prompt_shown(state) {
                 FieldState::Open
-            } else if state.ui.holds_new_agent_form() {
+            } else if state.ui.pages.new_agent().is_some() {
                 FieldState::Closed
             } else {
                 FieldState::Gone
@@ -370,8 +381,8 @@ pub fn field_state(
 /// at the end of its text. A comment or an answer takes the text only while its field is open,
 /// and never sends anything: once closed, it leaves the text at the end of the message. A message
 /// under a dialog, or whose recording a dialog stopped, sends nothing either. The new agent
-/// dialog's first message keeps the text while the dialog shows its other tab or "Accounts". A
-/// field gone with its agent or its dialog takes nothing: the text can come in before the cancel.
+/// page's first message keeps the text while the page shows its other tab or "Accounts". A
+/// field gone with its agent or its page takes nothing: the text can come in before the cancel.
 pub fn landing(
     finished: Finished,
     after: AfterDictation,
@@ -513,7 +524,7 @@ impl VoiceState {
 
     /// The agents, the drafts or the dialog changed. A recording into a field that closed, gave
     /// way to another, or that a dialog covers, stops as Enter stops it. A dictation into an
-    /// agent that is gone, closed or removed by its daemon, or into the new agent dialog once it
+    /// agent that is gone, closed or removed by its daemon, or into the new agent page once it
     /// closed, stops and drops its text, which has nowhere to go.
     pub fn fields_changed(
         &mut self,
@@ -690,7 +701,8 @@ impl VoiceState {
 
 #[cfg(test)]
 mod tests {
-    use cockpit_app::state::{NewAgentForm, state_with, summary};
+    use cockpit_app::state::pages::Page;
+    use cockpit_app::state::{Dialog, NewAgentForm, state_with, summary};
     use cockpit_protocol::{
         AnswerState, AskedQuestion, ItemBody, PendingId, Question, QuestionOption, Selection,
         TranscriptItem,
@@ -762,9 +774,9 @@ mod tests {
         entry.transcript.change(changed);
     }
 
-    /// Opens the new agent dialog on its "Start in a folder" tab.
-    fn new_agent_dialog(state: &mut AppState) {
-        state.ui.dialog = Some(Dialog::NewAgent(NewAgentForm::default()));
+    /// Opens the new agent page on its "Start in a folder" tab.
+    fn new_agent_page(state: &mut AppState) {
+        state.ui.pages.open(Page::NewAgent(NewAgentForm::default()));
     }
 
     /// Opens the comment field for `agent` on a passage, and returns its opening.
@@ -1121,12 +1133,12 @@ mod tests {
     }
 
     #[test]
-    fn a_dictation_into_the_new_agent_dialog_needs_no_agent_and_ends_with_the_dialog() {
+    fn a_dictation_into_the_new_agent_page_needs_no_agent_and_ends_with_the_page() {
         let mut state = state_with(Vec::new());
         let drafts = Drafts::default();
 
         assert_eq!(target(Field::NewAgent, &state, &drafts), None);
-        new_agent_dialog(&mut state);
+        new_agent_page(&mut state);
         assert_eq!(
             target(Field::NewAgent, &state, &drafts),
             Some(Destination::NewAgent)
@@ -1150,7 +1162,7 @@ mod tests {
         );
         // The other tab hides the first message: the recording stops, and the text goes at its
         // end.
-        if let Some(form) = state.ui.new_agent_form_mut() {
+        if let Some(form) = state.ui.pages.new_agent_mut() {
             form.tab = NewAgentTab::Resume;
         }
         assert_eq!(
@@ -1168,8 +1180,8 @@ mod tests {
             Some(Landing::NewAgentEnd)
         );
         assert_eq!(target(Field::NewAgent, &state, &drafts), None);
-        // The dialog closed: the next opening starts from an empty message, so the text goes.
-        state.ui.dialog = None;
+        // The page closed: the next opening starts from an empty message, so the text goes.
+        state.ui.pages.close(PageKey::NewAgent);
         assert_eq!(
             voice.fields_changed(&state, &drafts, false),
             WorkerOrder::Cancel
@@ -1230,7 +1242,7 @@ mod tests {
             let mut voice = ready();
             voice.click(Some(to), Instant::now());
             stops.push(voice.fields_changed(&state, &drafts, false) == WorkerOrder::Nothing);
-            new_agent_dialog(&mut state);
+            state.ui.dialog = Some(Dialog::Switcher);
             stops.push(voice.fields_changed(&state, &drafts, false) == WorkerOrder::Stop);
         }
 
@@ -1263,7 +1275,7 @@ mod tests {
         let drafts = Drafts::default();
         let mut voice = ready();
         voice.click(into_message(), Instant::now());
-        new_agent_dialog(&mut state);
+        state.ui.dialog = Some(Dialog::Switcher);
         voice.fields_changed(&state, &drafts, false);
 
         state.ui.dialog = None;
@@ -1275,12 +1287,12 @@ mod tests {
     }
 
     #[test]
-    fn accounts_opened_from_the_new_agent_dialog_stop_its_dictation_and_keep_the_text() {
+    fn accounts_opened_from_the_new_agent_page_stop_its_dictation_and_keep_the_text() {
         use cockpit_app::state::accounts;
 
         let mut state = state_with(Vec::new());
         let drafts = Drafts::default();
-        new_agent_dialog(&mut state);
+        new_agent_page(&mut state);
         let mut voice = ready();
         voice.click(Some(Destination::NewAgent), Instant::now());
 

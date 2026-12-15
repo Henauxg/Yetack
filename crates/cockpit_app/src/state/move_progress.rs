@@ -1,4 +1,4 @@
-//! How far a fork or a move is: the steps its dialog lists, and, while the dialog is hidden, the
+//! How far a fork or a move is: the steps its page lists, and, while the page is hidden, the
 //! line on the agent's row and the bar above its composer.
 //!
 //! On the agent's own machine, the daemon runs the steps and says where it is ([`MoveProgress`]).
@@ -14,17 +14,18 @@ use cockpit_protocol::{
 use super::app_state::AppState;
 use super::drafts::Drafts;
 use super::machines::MachineName;
+use super::pages::PageKey;
 use super::relocate::{self, FormId};
 use super::requests::Outgoing;
 use super::transfer::{self, TransferRun};
-use super::ui_state::{Dialog, RelocateAction};
+use super::ui_state::RelocateAction;
 use crate::format;
 use crate::machine::MachineId;
 
-/// Where a fork or a move goes, as its dialog chose it.
+/// Where a fork or a move goes, as its page chose it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Destination {
-    /// The dialog that sent it.
+    /// The page that sent it.
     pub form: FormId,
     pub agent: AgentId,
     pub action: RelocateAction,
@@ -42,7 +43,7 @@ pub struct LocalRun {
     pub progress: Option<MoveProgress>,
 }
 
-/// A fork or a move that failed once a step had started. Its dialog shows the step that failed
+/// A fork or a move that failed once a step had started. Its page shows the step that failed
 /// until it closes. One that failed out of sight also shows in the bar above the agent's
 /// composer, until dismissed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +54,7 @@ pub struct FailedRun {
     failed: usize,
     reason: String,
     unsure: bool,
-    /// The dialog was hidden when it failed.
+    /// The page was hidden when it failed.
     pub out_of_sight: bool,
 }
 
@@ -96,7 +97,7 @@ pub enum StepState {
     Failed,
 }
 
-/// A row of the dialog's "Progress".
+/// A row of the page's "Progress".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepLine {
     pub state: StepState,
@@ -136,7 +137,7 @@ pub struct Run {
 }
 
 impl Run {
-    /// The rows of the dialog's "Progress".
+    /// The rows of the page's "Progress".
     pub fn lines(&self, state: &AppState) -> Vec<StepLine> {
         let names = Names::of(state, &self.to);
         let lines = self.steps.iter().enumerate().map(|(index, kind)| {
@@ -454,8 +455,8 @@ fn transfer_run(run: &TransferRun) -> Run {
     }
 }
 
-/// The run of the dialog `form`, under way or failed. `None` before the daemon names its first
-/// step, and for a dialog that sent nothing.
+/// The run of the page `form`, under way or failed. `None` before the daemon names its first
+/// step, and for a page that sent nothing.
 pub fn of_form(state: &AppState, form: FormId) -> Option<Run> {
     if let Some(run) = state.transfer.as_ref().filter(|run| run.form == form) {
         return Some(transfer_run(run));
@@ -470,12 +471,16 @@ pub fn of_form(state: &AppState, form: FormId) -> Option<Run> {
         .map(FailedRun::run)
 }
 
-/// Whether the open dialog is `form`'s.
+/// Whether `form`'s tab is open among the tabs of the agent the main window shows, or in a pop-out
+/// window.
 pub(super) fn shows(state: &AppState, form: FormId) -> bool {
-    matches!(&state.ui.dialog, Some(Dialog::Relocate(open)) if open.id == form)
+    let pages = &state.ui.pages;
+    pages.relocates().any(|open| {
+        open.id == form && pages.is_visible(&PageKey::Relocate(open.agent), state.ui.selected)
+    })
 }
 
-/// The agent's fork or move while its dialog is hidden: under way, or failed out of sight.
+/// The agent's fork or move while its page is hidden: under way, or failed out of sight.
 pub fn out_of_sight(state: &AppState, agent: AgentId) -> Option<Run> {
     let transfer = state
         .transfer
@@ -500,7 +505,7 @@ pub fn out_of_sight(state: &AppState, agent: AgentId) -> Option<Run> {
     (!shows(state, run.to.form)).then_some(run)
 }
 
-/// Whether a move of the agent by this app goes on, its dialog shown or not.
+/// Whether a move of the agent by this app goes on, its page shown or not.
 pub fn moving(state: &AppState, agent: AgentId) -> bool {
     let moves = |action| action == RelocateAction::Move;
     let transfer = state
@@ -514,7 +519,7 @@ pub fn moving(state: &AppState, agent: AgentId) -> bool {
             .any(|run| run.to.agent == agent && moves(run.to.action))
 }
 
-/// Opens the dialog of the agent's fork or move again, as a click on its bar or its row does.
+/// Opens the page of the agent's fork or move again, as a click on its bar or its row does.
 pub fn reopen(state: &mut AppState, drafts: &mut Drafts, agent: AgentId) {
     if let Some(run) = out_of_sight(state, agent) {
         relocate::reopen(state, drafts, &run.to);
@@ -534,7 +539,7 @@ pub fn give_up(state: &mut AppState, agent: AgentId) -> Vec<Outgoing> {
     Vec::new()
 }
 
-/// The bar of a failure goes, and the dialog that shows it closes.
+/// The bar of a failure goes, and the page that shows it closes.
 pub fn dismiss(state: &mut AppState, agent: AgentId) {
     let forms: Vec<FormId> = state
         .failed_moves
@@ -578,9 +583,11 @@ mod tests {
     use crate::state::app_state::MachineState;
     use crate::state::find::FindPane;
     use crate::state::fixtures::{state_with, summary, the_machine_mut};
+    use crate::state::folder_field::FieldOwner;
+    use crate::state::pages::{self, PageKey};
     use crate::state::shortcuts::{self, KeyPress, KeyTarget};
     use crate::state::transfer::{self, RunId};
-    use crate::state::{ConnectionState, NoteKind, Purpose, apply, relocate};
+    use crate::state::{AgentEntry, ConnectionState, NoteKind, Purpose, actions, apply, relocate};
 
     const SERVER: MachineId = MachineId::new(1);
 
@@ -601,27 +608,31 @@ mod tests {
         state
     }
 
-    /// Sends the move to `/work/shop_fix` from its dialog, and returns its request.
+    fn field() -> FieldOwner {
+        FieldOwner::Relocate(agent())
+    }
+
+    /// Sends the move to `/work/shop_fix` from its page, and returns its request.
     fn move_here(state: &mut AppState, action: RelocateAction) -> Vec<Outgoing> {
         let mut drafts = Drafts::default();
         relocate::open(state, &mut drafts, agent(), action);
-        drafts.new_agent.folder = "/work/shop_fix".to_owned();
-        relocate::folder_changed(state, &drafts);
-        relocate::submit(state, &drafts)
+        drafts.folder_mut(field()).text = "/work/shop_fix".to_owned();
+        relocate::folder_changed(state, &drafts, agent());
+        relocate::submit(state, &drafts, agent())
     }
 
-    /// Sends the move to `/srv/shop` on the server from its dialog, and returns its first request.
+    /// Sends the move to `/srv/shop` on the server from its page, and returns its first request.
     fn move_there(state: &mut AppState) -> Vec<Outgoing> {
         let mut drafts = Drafts::default();
         relocate::open(state, &mut drafts, agent(), RelocateAction::Move);
-        relocate::pick_machine(state, &mut drafts, SERVER);
+        relocate::pick_machine(state, &mut drafts, SERVER, agent());
         // The server lists no accounts here: its default one takes the conversation.
-        if let Some(Dialog::Relocate(form)) = &mut state.ui.dialog {
+        if let Some(form) = state.ui.pages.relocate_mut(agent()) {
             form.account = Some(AccountId::DEFAULT);
         }
-        drafts.new_agent.folder = "/srv/shop".to_owned();
-        relocate::folder_changed(state, &drafts);
-        let sent = relocate::submit(state, &drafts);
+        drafts.folder_mut(field()).text = "/srv/shop".to_owned();
+        relocate::folder_changed(state, &drafts, agent());
+        let sent = relocate::submit(state, &drafts, agent());
         assert_eq!(sent.len(), 1);
         sent
     }
@@ -642,10 +653,16 @@ mod tests {
     }
 
     fn form(state: &AppState) -> FormId {
-        match &state.ui.dialog {
-            Some(Dialog::Relocate(form)) => form.id,
-            other => panic!("the dialog is not open: {other:?}"),
-        }
+        state
+            .ui
+            .pages
+            .relocate(agent())
+            .expect("the page is open")
+            .id
+    }
+
+    fn page_open(state: &AppState) -> bool {
+        state.ui.pages.relocate(agent()).is_some()
     }
 
     fn answer(state: &mut AppState, sent: &[Outgoing], result: Result<ResponseBody, &str>) {
@@ -679,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    fn the_dialog_lists_the_steps_the_daemon_reports() {
+    fn the_page_lists_the_steps_the_daemon_reports() {
         let mut state = state();
         move_here(&mut state, RelocateAction::Move);
         assert_eq!(of_form(&state, form(&state)), None, "no step yet");
@@ -732,12 +749,12 @@ mod tests {
         let mut state = state();
         let sent = move_here(&mut state, RelocateAction::Move);
         arrived(&mut state, progress(MoveStep::Stop, None));
-        assert_eq!(out_of_sight(&state, agent()), None, "the dialog shows it");
+        assert_eq!(out_of_sight(&state, agent()), None, "the page shows it");
 
-        relocate::hide(&mut state);
+        relocate::hide(&mut state, agent());
         arrived(&mut state, progress(MoveStep::Start, None));
 
-        assert_eq!(state.ui.dialog, None);
+        assert!(!page_open(&state));
         let run = out_of_sight(&state, agent()).unwrap();
         assert_eq!(run.row_text().as_deref(), Some("3 of 4"));
         assert_eq!(
@@ -757,39 +774,49 @@ mod tests {
     }
 
     #[test]
-    fn a_move_that_ends_in_its_dialog_says_nothing_more() {
+    fn a_move_that_ends_in_its_page_says_nothing_more() {
         let mut state = state();
         let sent = move_here(&mut state, RelocateAction::Move);
         arrived(&mut state, progress(MoveStep::SetAside, None));
 
         answer(&mut state, &sent, Ok(ResponseBody::Done));
 
-        assert_eq!(state.ui.dialog, None);
+        assert!(!page_open(&state));
         assert!(state.ui.errors.is_empty());
     }
 
+    /// A pop-out window shows its pages whatever agent the main window shows.
     #[test]
-    fn a_click_on_the_bar_shows_the_dialog_again() {
+    fn a_move_in_a_window_shows_there() {
+        let mut state = state();
+        let sent = move_here(&mut state, RelocateAction::Move);
+        pages::move_to_window(&mut state, PageKey::Relocate(agent()), None, None);
+        state.ui.selected = None;
+        arrived(&mut state, progress(MoveStep::Copy, None));
+
+        assert_eq!(out_of_sight(&state, agent()), None);
+        answer(&mut state, &sent, Ok(ResponseBody::Done));
+        assert!(state.ui.errors.is_empty(), "the page showed the move end");
+    }
+
+    #[test]
+    fn a_click_on_the_bar_shows_the_page_again() {
         let mut state = state();
         let mut drafts = Drafts::default();
         move_here(&mut state, RelocateAction::Move);
         let id = form(&state);
         arrived(&mut state, progress(MoveStep::Copy, None));
-        relocate::hide(&mut state);
+        relocate::hide(&mut state, agent());
 
         reopen(&mut state, &mut drafts, agent());
 
         assert_eq!(form(&state), id);
         assert!(of_form(&state, id).is_some());
-        assert_eq!(drafts.new_agent.folder, "/work/shop_fix");
-        assert!(
-            relocate::click_beside(&mut state),
-            "a click beside keeps it"
-        );
+        assert_eq!(drafts.folder(field()), "/work/shop_fix");
     }
 
     #[test]
-    fn a_failure_in_the_dialog_shows_on_its_step() {
+    fn a_failure_in_the_page_shows_on_its_step() {
         let mut state = state();
         let sent = move_here(&mut state, RelocateAction::Move);
         arrived(&mut state, progress(MoveStep::Start, None));
@@ -811,11 +838,11 @@ mod tests {
             lines[2].error.as_deref(),
             Some("Claude ended as it started there.")
         );
-        assert!(state.ui.errors.is_empty(), "the dialog says it");
+        assert!(state.ui.errors.is_empty(), "the page says it");
         assert_eq!(out_of_sight(&state, agent()), None, "no bar: it was seen");
 
-        relocate::dismiss_failure(&mut state);
-        assert_eq!(state.ui.dialog, None);
+        relocate::dismiss_failure(&mut state, agent());
+        assert!(!page_open(&state));
         assert!(state.failed_moves.is_empty());
     }
 
@@ -842,6 +869,7 @@ mod tests {
         );
     }
 
+    /// Esc pressed in the agent's move page.
     fn escape(state: &mut AppState) {
         let press = KeyPress {
             key: "Escape".to_owned(),
@@ -855,38 +883,38 @@ mod tests {
             selection: String::new(),
             in_find: false,
             covered: false,
+            page: Some(PageKey::Relocate(agent()).to_page()),
         };
         shortcuts::handle_key(state, &mut Drafts::default(), &press);
     }
 
     #[test]
-    fn escape_hides_a_move_on_one_machine() {
+    fn escape_leaves_the_page_of_a_move_on_one_machine_in_sight() {
         let mut state = state();
         move_here(&mut state, RelocateAction::Move);
         arrived(&mut state, progress(MoveStep::Copy, None));
 
         escape(&mut state);
 
-        assert_eq!(state.ui.dialog, None);
-        assert!(out_of_sight(&state, agent()).is_some());
+        assert!(page_open(&state));
+        assert_eq!(out_of_sight(&state, agent()), None);
     }
 
-    /// Esc closes the dialog of a failure as its Close and its × do: the bar goes too.
     #[test]
-    fn escape_dismisses_a_failure_shown_again() {
+    fn escape_leaves_a_failure_shown_again_and_its_bar() {
         let mut state = state();
         let mut drafts = Drafts::default();
         let sent = move_here(&mut state, RelocateAction::Move);
         arrived(&mut state, progress(MoveStep::Copy, None));
-        relocate::hide(&mut state);
+        relocate::hide(&mut state, agent());
         answer(&mut state, &sent, Err("the disk is full"));
         reopen(&mut state, &mut drafts, agent());
-        assert!(matches!(state.ui.dialog, Some(Dialog::Relocate(_))));
+        assert!(page_open(&state));
 
         escape(&mut state);
 
-        assert_eq!(state.ui.dialog, None);
-        assert_eq!(out_of_sight(&state, agent()), None);
+        assert!(page_open(&state));
+        assert!(!state.failed_moves.is_empty(), "only Close dismisses it");
     }
 
     #[test]
@@ -894,7 +922,7 @@ mod tests {
         let mut state = state();
         state.ui.selected = Some(agent());
         let sent = move_here(&mut state, RelocateAction::Fork);
-        relocate::hide(&mut state);
+        relocate::hide(&mut state, agent());
 
         let fork = AgentId::new(2);
         answer(
@@ -904,6 +932,30 @@ mod tests {
         );
 
         assert_eq!(state.ui.selected, Some(agent()));
+        assert_eq!(notes(&state, NoteKind::Info), ["Forked to …/shop_fix"]);
+    }
+
+    /// Its tab stays open among the agent's, which the window no longer shows.
+    #[test]
+    fn a_fork_that_ends_while_another_agent_shows_says_so_and_keeps_that_agent() {
+        let mut state = state();
+        let other = AgentId::new(3);
+        state
+            .agents
+            .insert(other, AgentEntry::new(summary(3, AgentStatus::Idle)));
+        let sent = move_here(&mut state, RelocateAction::Fork);
+        actions::select_agent(&mut state, other);
+
+        answer(
+            &mut state,
+            &sent,
+            Ok(ResponseBody::AgentStarted {
+                agent: AgentId::new(2),
+            }),
+        );
+
+        assert_eq!(state.ui.selected, Some(other));
+        assert!(!page_open(&state));
         assert_eq!(notes(&state, NoteKind::Info), ["Forked to …/shop_fix"]);
     }
 
@@ -923,7 +975,7 @@ mod tests {
         let mut state = state();
         let sent = move_here(&mut state, RelocateAction::Move);
         arrived(&mut state, progress(MoveStep::Copy, None));
-        relocate::hide(&mut state);
+        relocate::hide(&mut state, agent());
 
         answer(&mut state, &sent, Err("the disk is full"));
 
@@ -941,7 +993,7 @@ mod tests {
         let mut state = state();
         let sent = move_here(&mut state, RelocateAction::Move);
         arrived(&mut state, progress(MoveStep::Copy, None));
-        relocate::hide(&mut state);
+        relocate::hide(&mut state, agent());
 
         let lost = transfer::Failed {
             message: "the connection was lost".to_owned(),
@@ -962,7 +1014,7 @@ mod tests {
         let mut state = state();
         let sent = move_here(&mut state, RelocateAction::Move);
         arrived(&mut state, progress(MoveStep::Copy, None));
-        relocate::hide(&mut state);
+        relocate::hide(&mut state, agent());
         answer(&mut state, &sent, Err("the disk is full"));
         assert_eq!(state.failed_moves.len(), 1);
 
@@ -977,7 +1029,7 @@ mod tests {
         let mut state = state();
         let sent = move_here(&mut state, RelocateAction::Move);
         arrived(&mut state, progress(MoveStep::Copy, None));
-        relocate::hide(&mut state);
+        relocate::hide(&mut state, agent());
         answer(&mut state, &sent, Err("the disk is full"));
 
         let snapshot = Snapshot {
@@ -1000,18 +1052,18 @@ mod tests {
     }
 
     #[test]
-    fn a_dialog_opened_then_cancelled_leaves_the_failure_in_the_bar() {
+    fn a_page_opened_then_cancelled_leaves_the_failure_in_the_bar() {
         let mut state = state();
         let mut drafts = Drafts::default();
         let sent = move_here(&mut state, RelocateAction::Move);
         arrived(&mut state, progress(MoveStep::Copy, None));
-        relocate::hide(&mut state);
+        relocate::hide(&mut state, agent());
         answer(&mut state, &sent, Err("the disk is full"));
 
         relocate::open(&mut state, &mut drafts, agent(), RelocateAction::Fork);
-        relocate::cancel(&mut state);
+        relocate::cancel(&mut state, agent());
 
-        assert_eq!(state.ui.dialog, None);
+        assert!(!page_open(&state));
         let run = out_of_sight(&state, agent()).expect("only Close dismisses it");
         assert_eq!(run.bar_text(&state), "The disk is full.");
     }
@@ -1020,7 +1072,7 @@ mod tests {
     fn a_second_move_of_the_agent_waits_for_the_first() {
         let mut state = state();
         move_here(&mut state, RelocateAction::Move);
-        relocate::hide(&mut state);
+        relocate::hide(&mut state, agent());
         state.local_moves[0].progress = None;
 
         let again = move_here(&mut state, RelocateAction::Move);
@@ -1115,7 +1167,7 @@ mod tests {
     fn give_up_shows_only_until_claude_code_starts_there() {
         let mut state = state();
         let sent = move_there(&mut state);
-        relocate::hide(&mut state);
+        relocate::hide(&mut state, agent());
         assert!(out_of_sight(&state, agent()).unwrap().can_give_up());
 
         play_until(&mut state, sent, Some(Method::SessionsImportFinish));
@@ -1130,7 +1182,7 @@ mod tests {
     fn a_transfer_given_up_from_its_bar_says_so_and_leaves() {
         let mut state = state();
         let sent = move_there(&mut state);
-        relocate::hide(&mut state);
+        relocate::hide(&mut state, agent());
         play_until(&mut state, sent, Some(Method::SessionsExportRead));
 
         give_up(&mut state, agent());
@@ -1161,7 +1213,7 @@ mod tests {
         let mut state = state();
         let mut drafts = Drafts::default();
         let sent = move_there(&mut state);
-        relocate::hide(&mut state);
+        relocate::hide(&mut state, agent());
         let run = play_until(&mut state, sent, Some(Method::SessionsImportWrite)).unwrap();
         let id = transfer_run(state.transfer.as_ref().unwrap()).to.form;
         let refused = transfer::Failed {

@@ -107,7 +107,7 @@ pub fn window_focused(state: &mut AppState, focused: bool) {
 
 /// The pop-out window `id` came back in front: it reads the file it shows again.
 pub fn popout_focused(state: &mut AppState, id: PopoutId) {
-    let Some(agent) = state.ui.popouts.get(&id).map(|popout| popout.shown) else {
+    let Some(agent) = state.ui.popouts.get(&id).and_then(|popout| popout.shown) else {
         return;
     };
     shown_again(state, agent, Dock::Window(id));

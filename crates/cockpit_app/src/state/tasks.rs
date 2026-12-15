@@ -1,4 +1,4 @@
-//! Scheduled tasks: each machine's list, the "Scheduled" list's rows, the task dialog's form, and
+//! Scheduled tasks: each machine's list, the "Scheduled" list's rows, the task page's form, and
 //! what the sidebar shows of a task's agents. The daemon keeps the tasks and computes their next
 //! run, so the app only shows them, and asks it to change them.
 
@@ -18,21 +18,24 @@ use strum::VariantArray;
 
 use super::accounts;
 use super::actions::ImageTooLarge;
-use super::app_state::{AppState, MachineState};
-use super::drafts::Drafts;
+use super::app_state::AppState;
+use super::drafts::{Drafts, FolderDraft};
+use super::folder_field::FieldOwner;
 use super::machine_picker::{self, MachineOption};
 use super::machines::MachineName;
+pub use super::pages::TaskTab;
+use super::pages::{self, Page, PageKey};
 use super::requests::{Outgoing, Purpose};
 use super::send_later::Pending;
-use super::ui_state::{Dialog, FolderList, Popover};
+use super::ui_state::{FolderList, Popover};
 use crate::format;
 use crate::machine::MachineId;
 
 /// What a machine without tasks says in the list, for a daemon that predates them.
 pub const OLDER_DAEMON: &str = "Update this machine's daemon to schedule tasks";
-/// The help under the task dialog's prompt.
+/// The help under the task page's prompt.
 pub const PROMPT_HELP: &str = "Nobody answers during a run: say what to do when it is unsure. An approval or a question waits for you, and notifies you.";
-/// How many next runs the dialog shows.
+/// How many next runs the page shows.
 const PREVIEW_RUNS: usize = 2;
 /// The time a new task runs at.
 const DEFAULT_TIME: &str = "09:00";
@@ -80,7 +83,7 @@ pub struct TaskKey {
 pub struct TasksUi {
     /// The task whose row asks "Delete?", in the list.
     pub confirm_delete: Option<TaskKey>,
-    /// The tasks the dialog's "Run now" saved, whose run goes with the next requests.
+    /// The tasks the page's "Run now" saved, whose run goes with the next requests.
     pub runs_to_send: Vec<TaskKey>,
 }
 
@@ -121,7 +124,7 @@ pub fn listed(state: &mut AppState, machine: MachineId, answer: ListAnswer) {
 }
 
 /// `tasks.list` to each connected machine that was not asked since it connected, and the runs the
-/// dialog's "Run now" saved.
+/// page's "Run now" saved.
 pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     let mut requests = Vec::new();
     for (machine, known) in state.machines.all_mut() {
@@ -134,7 +137,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
             });
         }
     }
-    requests.extend(images_request(state));
+    requests.extend(images_requests(state));
     let runs = std::mem::take(&mut state.ui.tasks.runs_to_send);
     for key in runs {
         requests.extend(run_now(state, key));
@@ -478,7 +481,7 @@ pub fn action_answered(state: &mut AppState, key: TaskKey, failure: Option<Strin
     }
 }
 
-/// Where the task dialog's runs go.
+/// Where the task page's runs go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Place {
     #[default]
@@ -486,7 +489,7 @@ pub enum Place {
     Agent,
 }
 
-/// The task dialog's "When".
+/// The task page's "When".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, VariantArray)]
 pub enum WhenKind {
     Once,
@@ -507,7 +510,7 @@ impl WhenKind {
     }
 }
 
-/// A menu of the task dialog.
+/// A menu of the task page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskMenu {
     Machine,
@@ -517,7 +520,7 @@ pub enum TaskMenu {
     Mode,
 }
 
-/// What the dialog does once the daemon saved the task.
+/// What the page does once the daemon saved the task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterSave {
     Close,
@@ -525,8 +528,7 @@ pub enum AfterSave {
     RunNow,
 }
 
-/// The task dialog. The name and the prompt are in the drafts, and the folder in the new agent
-/// draft's folder, which the folder field follows.
+/// The task page. Its name, prompt and folder are in the drafts, by its tab (`TaskTab`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskForm {
     pub machine: MachineId,
@@ -559,7 +561,20 @@ pub struct TaskForm {
     pub error: Option<String>,
 }
 
-/// Where the dialog's images stand against the task's own.
+impl TaskForm {
+    /// The tab of its page.
+    pub fn tab(&self) -> TaskTab {
+        match self.task {
+            Some(task) => TaskTab::Saved(TaskKey {
+                machine: self.machine,
+                task,
+            }),
+            None => TaskTab::New,
+        }
+    }
+}
+
+/// Where the page's images stand against the task's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormImages {
     /// The draft holds every image. A save sends them for a new task, or once they `changed`.
@@ -572,7 +587,7 @@ pub enum FormImages {
     NotLoaded { count: u32, why: String },
 }
 
-/// What the task dialog's text fields hold.
+/// What the task page's text fields hold.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TaskDraft {
     pub name: String,
@@ -580,8 +595,12 @@ pub struct TaskDraft {
     pub images: Vec<Image>,
 }
 
-/// Opens the task dialog for a new task, on the selected agent's machine, account and folder.
+/// Opens the task page for a new task, on the selected agent's machine, account and folder.
 pub fn open_new(state: &mut AppState, drafts: &mut Drafts, now: SystemTime) {
+    if state.ui.pages.contains(&PageKey::Task(TaskTab::New)) {
+        pages::show(state, PageKey::Task(TaskTab::New));
+        return;
+    }
     let selected = state
         .ui
         .selected
@@ -625,15 +644,21 @@ pub fn open_new(state: &mut AppState, drafts: &mut Drafts, now: SystemTime) {
         error: None,
         images: FormImages::InDraft { changed: false },
     };
-    drafts.task = TaskDraft::default();
-    drafts.new_agent.folder = shown_folder(&folder);
-    drafts.new_agent.folder_highlighted = None;
-    state.ui.popover = None;
-    state.ui.dialog = Some(Dialog::Task(Box::new(form)));
+    *drafts.task_mut(TaskTab::New) = TaskDraft::default();
+    *drafts.folder_mut(FieldOwner::Task(TaskTab::New)) = FolderDraft {
+        text: shown_folder(&folder),
+        highlighted: None,
+    };
+    pages::open(state, Page::Task(Box::new(form)));
 }
 
-/// Opens the task dialog on a task of the list.
+/// Opens the task page on a task of the list.
 pub fn open_task(state: &mut AppState, drafts: &mut Drafts, key: TaskKey, now: SystemTime) {
+    let tab = TaskTab::Saved(key);
+    if state.ui.pages.contains(&PageKey::Task(tab)) {
+        pages::show(state, PageKey::Task(tab));
+        return;
+    }
     let Some(task) = task(state, key).cloned() else {
         return;
     };
@@ -712,15 +737,16 @@ pub fn open_task(state: &mut AppState, drafts: &mut Drafts, key: TaskKey, now: S
             form.time = clock(from);
         }
     }
-    drafts.task = TaskDraft {
+    *drafts.task_mut(tab) = TaskDraft {
         name: spec.name,
         prompt: spec.prompt,
         images: Vec::new(),
     };
-    drafts.new_agent.folder = shown_folder(&folder);
-    drafts.new_agent.folder_highlighted = None;
-    state.ui.popover = None;
-    state.ui.dialog = Some(Dialog::Task(Box::new(form)));
+    *drafts.folder_mut(FieldOwner::Task(tab)) = FolderDraft {
+        text: shown_folder(&folder),
+        highlighted: None,
+    };
+    pages::open(state, Page::Task(Box::new(form)));
 }
 
 fn shown_folder(folder: &Path) -> String {
@@ -743,33 +769,30 @@ fn tomorrow(now: SystemTime) -> TaskDate {
     )
 }
 
-/// Changes the open task dialog's form. A change clears the refusal it showed.
-pub fn with_form(state: &mut AppState, change: impl FnOnce(&mut TaskForm)) {
-    if let Some(Dialog::Task(form)) = &mut state.ui.dialog {
+/// Changes the form of the task page `tab`. A change clears the refusal it showed.
+pub fn with_form(state: &mut AppState, tab: TaskTab, change: impl FnOnce(&mut TaskForm)) {
+    if let Some(form) = state.ui.pages.task_mut(tab) {
         change(form);
         form.error = None;
     }
 }
 
-/// The task dialog's form, while it is open.
-pub fn form(state: &AppState) -> Option<&TaskForm> {
-    match &state.ui.dialog {
-        Some(Dialog::Task(form)) => Some(form),
-        _ => None,
-    }
+/// The form of the task page `tab`, while it is open.
+pub fn form(state: &AppState, tab: TaskTab) -> Option<&TaskForm> {
+    state.ui.pages.task(tab)
 }
 
 /// Opens `menu`, or closes it when it is open.
-pub fn toggle_menu(state: &mut AppState, menu: TaskMenu) {
-    with_form(state, |form| {
+pub fn toggle_menu(state: &mut AppState, tab: TaskTab, menu: TaskMenu) {
+    with_form(state, tab, |form| {
         form.menu = (form.menu != Some(menu)).then_some(menu);
     });
 }
 
 /// Picks the machine the task runs on. Its account and its agent are that machine's own. A saved
 /// task stays on its machine, since another daemon gives its id to a task of its own.
-pub fn pick_machine(state: &mut AppState, machine: MachineId) {
-    with_form(state, |form| {
+pub fn pick_machine(state: &mut AppState, tab: TaskTab, machine: MachineId) {
+    with_form(state, tab, |form| {
         if form.task.is_some() {
             form.menu = None;
             return;
@@ -784,38 +807,43 @@ pub fn pick_machine(state: &mut AppState, machine: MachineId) {
     });
 }
 
-pub fn pick_account(state: &mut AppState, account: AccountId) {
-    with_form(state, |form| {
+pub fn pick_account(state: &mut AppState, tab: TaskTab, account: AccountId) {
+    with_form(state, tab, |form| {
         form.account = account;
         form.menu = None;
     });
 }
 
-pub fn pick_agent(state: &mut AppState, agent: AgentId) {
-    with_form(state, |form| {
+pub fn pick_agent(state: &mut AppState, tab: TaskTab, agent: AgentId) {
+    with_form(state, tab, |form| {
+        // A saved task stays on its machine, as `pick_machine` says.
+        if form.task.is_some() && form.machine != MachineId::of(agent) {
+            form.menu = None;
+            return;
+        }
         form.machine = MachineId::of(agent);
         form.agent = Some(agent);
         form.menu = None;
     });
 }
 
-pub fn toggle_day(state: &mut AppState, day: Weekday) {
-    with_form(state, |form| {
+pub fn toggle_day(state: &mut AppState, tab: TaskTab, day: Weekday) {
+    with_form(state, tab, |form| {
         if !form.days.remove(&day) {
             form.days.insert(day);
         }
     });
 }
 
-pub fn type_time(state: &mut AppState, text: String) {
-    with_form(state, |form| form.time = text);
+pub fn type_time(state: &mut AppState, tab: TaskTab, text: String) {
+    with_form(state, tab, |form| form.time = text);
 }
 
 /// The hours between two runs, as typed. A text that is no number gives 0, which the form
 /// refuses as a step.
-pub fn type_every(state: &mut AppState, text: &str) {
+pub fn type_every(state: &mut AppState, tab: TaskTab, text: &str) {
     let every: u8 = text.trim().parse().unwrap_or(0);
-    with_form(state, |form| form.every = every);
+    with_form(state, tab, |form| form.every = every);
 }
 
 /// "2026-12-15" as a date field gives it.
@@ -911,7 +939,7 @@ pub fn spec(
 ) -> Result<TaskSpec, String> {
     let runs_in = match form.place {
         Place::NewAgent => {
-            let text = drafts.new_agent.folder.trim();
+            let text = drafts.folder(FieldOwner::Task(form.tab())).trim();
             let style = state
                 .machines
                 .get(form.machine)
@@ -937,8 +965,8 @@ pub fn spec(
         }
     };
     let spec = TaskSpec {
-        name: drafts.task.name.trim().to_owned(),
-        prompt: drafts.task.prompt.clone(),
+        name: drafts.task(form.tab()).name.trim().to_owned(),
+        prompt: drafts.task(form.tab()).prompt.clone(),
         model: form.model.clone(),
         effort: form.effort,
         mode: form.mode,
@@ -957,10 +985,11 @@ pub fn spec(
 pub fn save(
     state: &mut AppState,
     drafts: &Drafts,
+    tab: TaskTab,
     then: AfterSave,
     now: SystemTime,
 ) -> Option<Outgoing> {
-    let form = form(state)?;
+    let form = form(state, tab)?;
     if form.saving.is_some() {
         return None;
     }
@@ -969,7 +998,7 @@ pub fn save(
     let images = match images_to_send(form, drafts) {
         Ok(images) => images,
         Err(why) => {
-            if let Some(Dialog::Task(form)) = &mut state.ui.dialog {
+            if let Some(form) = state.ui.pages.task_mut(tab) {
                 form.error = Some(why);
             }
             return None;
@@ -978,27 +1007,27 @@ pub fn save(
     let spec = match spec(state, drafts, form, now) {
         Ok(spec) => spec,
         Err(why) => {
-            if let Some(Dialog::Task(form)) = &mut state.ui.dialog {
+            if let Some(form) = state.ui.pages.task_mut(tab) {
                 form.error = Some(why);
             }
             return None;
         }
     };
-    if let Some(Dialog::Task(open)) = &mut state.ui.dialog {
+    if let Some(open) = state.ui.pages.task_mut(tab) {
         open.saving = Some(then);
         open.error = None;
         open.menu = None;
     }
     Some(Outgoing {
         request: Request::TasksSave(TaskSaveParams { task, spec, images }),
-        purpose: Purpose::TaskSaved { then },
+        purpose: Purpose::TaskSaved { then, tab },
         to: machine,
     })
 }
 
 /// The images a save sends: `None` keeps the task's own.
 fn images_to_send(form: &TaskForm, drafts: &Drafts) -> Result<Option<Vec<Image>>, String> {
-    let images = &drafts.task.images;
+    let images = &drafts.task(form.tab()).images;
     // A save sends a task's whole list: the images added meanwhile cannot go without its own.
     let send = match form.images {
         FormImages::Fetching { .. } if !images.is_empty() => {
@@ -1020,19 +1049,20 @@ fn images_to_send(form: &TaskForm, drafts: &Drafts) -> Result<Option<Vec<Image>>
     Ok(Some(images.clone()))
 }
 
-/// Adds an image to the dialog's prompt, unless it is over a prompt's limit. While a save is on its
-/// way the image is ignored: the save already left without it, and its answer closes the dialog.
+/// Adds an image to the page's prompt, unless it is over a prompt's limit. While a save is on its
+/// way the image is ignored: the save already left without it, and its answer closes the page.
 pub fn add_image(
     state: &mut AppState,
     drafts: &mut Drafts,
+    tab: TaskTab,
     image: Image,
 ) -> Result<(), ImageTooLarge> {
     ImageTooLarge::check(image.data.decoded_len())?;
-    if form(state).is_none_or(|form| form.saving.is_some()) {
+    if form(state, tab).is_none_or(|form| form.saving.is_some()) {
         return Ok(());
     }
-    drafts.task.images.push(image);
-    with_form(state, |form| {
+    drafts.task_mut(tab).images.push(image);
+    with_form(state, tab, |form| {
         if let FormImages::InDraft { changed } = &mut form.images {
             *changed = true;
         }
@@ -1040,44 +1070,47 @@ pub fn add_image(
     Ok(())
 }
 
-/// Takes the image at `index` out of the dialog's prompt. While the task's own images load, the
+/// Takes the image at `index` out of the page's prompt. While the task's own images load, the
 /// draft holds only the images added meanwhile.
-pub fn remove_image(state: &mut AppState, drafts: &mut Drafts, index: usize) {
-    if form(state).is_none() || index >= drafts.task.images.len() {
+pub fn remove_image(state: &mut AppState, drafts: &mut Drafts, tab: TaskTab, index: usize) {
+    if form(state, tab).is_none() || index >= drafts.task(tab).images.len() {
         return;
     }
-    drafts.task.images.remove(index);
-    with_form(state, |form| {
+    drafts.task_mut(tab).images.remove(index);
+    with_form(state, tab, |form| {
         if let FormImages::InDraft { changed } = &mut form.images {
             *changed = true;
         }
     });
 }
 
-/// `tasks.images` for the task the dialog opened, once.
-fn images_request(state: &mut AppState) -> Option<Outgoing> {
-    let Some(Dialog::Task(form)) = &mut state.ui.dialog else {
-        return None;
-    };
-    let (FormImages::Fetching { asked, .. }, Some(task)) = (&mut form.images, form.task) else {
-        return None;
-    };
-    let machine = form.machine;
-    let connected = state
+/// `tasks.images` for each task page that opened a task with images, once.
+fn images_requests(state: &mut AppState) -> Vec<Outgoing> {
+    let connected: Vec<MachineId> = state
         .machines
-        .get(machine)
-        .is_some_and(MachineState::is_connected);
-    if *asked || !connected {
-        return None;
+        .all_mut()
+        .filter(|(_, known)| known.is_connected())
+        .map(|(machine, _)| machine)
+        .collect();
+    let mut requests = Vec::new();
+    for form in state.ui.pages.tasks_mut() {
+        let machine = form.machine;
+        let (FormImages::Fetching { asked, .. }, Some(task)) = (&mut form.images, form.task) else {
+            continue;
+        };
+        if *asked || !connected.contains(&machine) {
+            continue;
+        }
+        *asked = true;
+        requests.push(Outgoing {
+            request: Request::TasksImages(TaskParams { task }),
+            purpose: Purpose::TaskImages {
+                task: TaskKey { machine, task },
+            },
+            to: machine,
+        });
     }
-    *asked = true;
-    Some(Outgoing {
-        request: Request::TasksImages(TaskParams { task }),
-        purpose: Purpose::TaskImages {
-            task: TaskKey { machine, task },
-        },
-        to: machine,
-    })
+    requests
 }
 
 /// What `tasks.images` gave.
@@ -1090,28 +1123,28 @@ pub enum ImagesAnswer {
 }
 
 /// The task's images arrived: they come before any image added meanwhile. An answer for a task
-/// the dialog no longer shows changes nothing.
+/// the page no longer shows changes nothing.
 pub fn images_answered(
     state: &mut AppState,
     drafts: &mut Drafts,
     key: TaskKey,
     answer: ImagesAnswer,
 ) {
-    let Some(Dialog::Task(form)) = &mut state.ui.dialog else {
+    let tab = TaskTab::Saved(key);
+    let Some(form) = state.ui.pages.task_mut(tab) else {
         return;
     };
-    let waits = form.machine == key.machine
-        && form.task == Some(key.task)
-        && matches!(form.images, FormImages::Fetching { .. });
+    let waits = matches!(form.images, FormImages::Fetching { .. });
     if !waits {
         return;
     }
     match answer {
         ImagesAnswer::Images(mut images) => {
-            let added = std::mem::take(&mut drafts.task.images);
+            let draft = drafts.task_mut(tab);
+            let added = std::mem::take(&mut draft.images);
             let changed = !added.is_empty();
             images.extend(added);
-            drafts.task.images = images;
+            draft.images = images;
             form.images = FormImages::InDraft { changed };
         }
         ImagesAnswer::Lost => {
@@ -1131,8 +1164,8 @@ pub fn images_answered(
 }
 
 /// Asks `tasks.images` again after it failed.
-pub fn retry_images(state: &mut AppState) {
-    with_form(state, |form| {
+pub fn retry_images(state: &mut AppState, tab: TaskTab) {
+    with_form(state, tab, |form| {
         if let FormImages::NotLoaded { count, .. } = form.images {
             form.images = FormImages::Fetching {
                 count,
@@ -1150,17 +1183,24 @@ pub enum SaveAnswer {
     Refused(String),
 }
 
-/// The daemon kept the task, and the dialog closes, or it refused it, and the dialog says why. A
-/// dialog closed and opened again since the save takes no part in it.
-pub fn saved(state: &mut AppState, machine: MachineId, then: AfterSave, answer: SaveAnswer) {
-    let waits = matches!(
-        &state.ui.dialog,
-        Some(Dialog::Task(form)) if form.machine == machine && form.saving == Some(then)
-    );
+/// The daemon kept the task, and the page closes, or it refused it, and the page says why. A
+/// page closed and opened again since the save takes no part in it.
+pub fn saved(
+    state: &mut AppState,
+    machine: MachineId,
+    tab: TaskTab,
+    then: AfterSave,
+    answer: SaveAnswer,
+) {
+    let waits = state
+        .ui
+        .pages
+        .task(tab)
+        .is_some_and(|form| form.machine == machine && form.saving == Some(then));
     let error = match answer {
         SaveAnswer::Saved(task) => {
             if waits {
-                state.ui.dialog = None;
+                pages::close(state, PageKey::Task(tab));
             }
             if then == AfterSave::RunNow {
                 state.ui.tasks.runs_to_send.push(TaskKey { machine, task });
@@ -1177,13 +1217,13 @@ pub fn saved(state: &mut AppState, machine: MachineId, then: AfterSave, answer: 
         state.ui.report(error);
         return;
     }
-    if let Some(Dialog::Task(form)) = &mut state.ui.dialog {
+    if let Some(form) = state.ui.pages.task_mut(tab) {
         form.saving = None;
         form.error = Some(error);
     }
 }
 
-/// An agent the task dialog can pick.
+/// An agent the task page can pick.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentChoice {
     pub agent: AgentId,
@@ -1207,7 +1247,7 @@ pub fn agent_choices(state: &AppState, machine: MachineId) -> Vec<AgentChoice> {
     choices
 }
 
-/// The machines the dialog can pick, those whose daemon predates tasks greyed. A saved task
+/// The machines the page can pick, those whose daemon predates tasks greyed. A saved task
 /// offers only its own machine.
 pub fn machine_options(state: &AppState, form: &TaskForm) -> Vec<MachineOption> {
     machine_picker::all_options(state)
@@ -1450,11 +1490,15 @@ mod tests {
         assert!(after.is_some());
     }
 
+    const NEW: TaskTab = TaskTab::New;
+
+    /// The new task's page, filled in.
     fn opened(state: &mut AppState, drafts: &mut Drafts) {
         open_new(state, drafts, now());
-        drafts.task.name = "Deps update".to_owned();
-        drafts.task.prompt = "Update the dependencies.".to_owned();
-        drafts.new_agent.folder = "/srv/shop".to_owned();
+        let draft = drafts.task_mut(NEW);
+        draft.name = "Deps update".to_owned();
+        draft.prompt = "Update the dependencies.".to_owned();
+        drafts.folder_mut(FieldOwner::Task(NEW)).text = "/srv/shop".to_owned();
     }
 
     #[test]
@@ -1462,22 +1506,23 @@ mod tests {
         let mut state = state_with(Vec::new());
         let mut drafts = Drafts::default();
         opened(&mut state, &mut drafts);
+        let tab = NEW;
 
-        drafts.new_agent.folder = "shop".to_owned();
-        let relative = save(&mut state, &drafts, AfterSave::Close, now());
-        let relative_error = form(&state).and_then(|form| form.error.clone());
-        drafts.new_agent.folder = "/srv/shop".to_owned();
-        with_form(&mut state, |form| {
+        drafts.folder_mut(FieldOwner::Task(tab)).text = "shop".to_owned();
+        let relative = save(&mut state, &drafts, tab, AfterSave::Close, now());
+        let relative_error = form(&state, tab).and_then(|form| form.error.clone());
+        drafts.folder_mut(FieldOwner::Task(tab)).text = "/srv/shop".to_owned();
+        with_form(&mut state, tab, |form| {
             form.when = WhenKind::SomeDays;
             form.days.clear();
         });
-        let no_day = save(&mut state, &drafts, AfterSave::Close, now());
-        let no_day_error = form(&state).and_then(|form| form.error.clone());
-        with_form(&mut state, |form| {
+        let no_day = save(&mut state, &drafts, tab, AfterSave::Close, now());
+        let no_day_error = form(&state, tab).and_then(|form| form.error.clone());
+        with_form(&mut state, tab, |form| {
             form.days.insert(Weekday::Monday);
         });
-        let sent = save(&mut state, &drafts, AfterSave::Close, now());
-        let again = save(&mut state, &drafts, AfterSave::Close, now());
+        let sent = save(&mut state, &drafts, tab, AfterSave::Close, now());
+        let again = save(&mut state, &drafts, tab, AfterSave::Close, now());
 
         assert!(relative.is_none());
         assert_eq!(
@@ -1502,30 +1547,33 @@ mod tests {
     }
 
     #[test]
-    fn run_now_saves_then_runs_and_a_refusal_shows_in_the_dialog() {
+    fn run_now_saves_then_runs_and_a_refusal_shows_in_the_page() {
         let mut state = state_with(Vec::new());
         let mut drafts = Drafts::default();
         opened(&mut state, &mut drafts);
+        let tab = NEW;
 
-        save(&mut state, &drafts, AfterSave::RunNow, now());
+        save(&mut state, &drafts, tab, AfterSave::RunNow, now());
         saved(
             &mut state,
             MACHINE,
+            tab,
             AfterSave::RunNow,
             SaveAnswer::Refused("the account 4 does not exist".to_owned()),
         );
-        let refused = form(&state).and_then(|form| form.error.clone());
-        save(&mut state, &drafts, AfterSave::RunNow, now());
+        let refused = form(&state, tab).and_then(|form| form.error.clone());
+        save(&mut state, &drafts, tab, AfterSave::RunNow, now());
         saved(
             &mut state,
             MACHINE,
+            tab,
             AfterSave::RunNow,
             SaveAnswer::Saved(TaskId::new(7)),
         );
         let runs = needed_requests(&mut state);
 
         assert_eq!(refused.as_deref(), Some("The account 4 does not exist."));
-        assert!(state.ui.dialog.is_none(), "the dialog closes once saved");
+        assert_eq!(form(&state, tab), None, "the page closes once saved");
         assert!(runs.iter().any(|outgoing| outgoing.request
             == Request::TasksRunNow(TaskParams {
                 task: TaskId::new(7)
@@ -1537,8 +1585,9 @@ mod tests {
         let mut state = state_with(Vec::new());
         let mut drafts = Drafts::default();
         opened(&mut state, &mut drafts);
-        type_time(&mut state, "02:00".to_owned());
-        let form_now = form(&state).cloned().unwrap();
+        let tab = NEW;
+        type_time(&mut state, tab, "02:00".to_owned());
+        let form_now = form(&state, tab).cloned().unwrap();
         let mut past = form_now.clone();
         past.when = WhenKind::Once;
         past.date = TaskDate::new(2026, 12, 1);
@@ -1604,12 +1653,13 @@ mod tests {
         let mut state = state_with(Vec::new());
         let mut drafts = Drafts::default();
         opened(&mut state, &mut drafts);
+        let tab = NEW;
 
-        type_time(&mut state, " 7:05 ".to_owned());
-        let typed = form(&state).map(schedule);
-        type_time(&mut state, "02:00 AM".to_owned());
-        let preview = next_runs(form(&state).unwrap(), &paris(), at(MONDAY));
-        let sent = save(&mut state, &drafts, AfterSave::Close, now());
+        type_time(&mut state, tab, " 7:05 ".to_owned());
+        let typed = form(&state, tab).map(schedule);
+        type_time(&mut state, tab, "02:00 AM".to_owned());
+        let preview = next_runs(form(&state, tab).unwrap(), &paris(), at(MONDAY));
+        let sent = save(&mut state, &drafts, tab, AfterSave::Close, now());
 
         assert_eq!(
             typed,
@@ -1620,7 +1670,7 @@ mod tests {
         assert_eq!(preview, Err(format::CLOCK_REFUSAL.to_owned()));
         assert!(sent.is_none());
         assert_eq!(
-            form(&state).and_then(|form| form.error.as_deref()),
+            form(&state, tab).and_then(|form| form.error.as_deref()),
             Some(format::CLOCK_REFUSAL)
         );
     }
@@ -1630,34 +1680,64 @@ mod tests {
         let mut state = state_with(Vec::new());
         let mut drafts = Drafts::default();
         opened(&mut state, &mut drafts);
-        with_form(&mut state, |form| form.when = WhenKind::EveryFewHours);
-        type_every(&mut state, "3");
+        let tab = NEW;
+        with_form(&mut state, tab, |form| form.when = WhenKind::EveryFewHours);
+        type_every(&mut state, tab, "3");
 
-        type_every(&mut state, "");
-        let sent = save(&mut state, &drafts, AfterSave::Close, now());
+        type_every(&mut state, tab, "");
+        let sent = save(&mut state, &drafts, tab, AfterSave::Close, now());
 
         assert!(sent.is_none());
         assert_eq!(
-            form(&state).and_then(|form| form.error.as_deref()),
+            form(&state, tab).and_then(|form| form.error.as_deref()),
             Some("A task runs every 1 to 24 hours, not every 0.")
         );
     }
 
-    fn editing(state: &mut AppState, drafts: &mut Drafts) {
+    /// The page of saved task 3, open. Returns its tab.
+    fn editing(state: &mut AppState, drafts: &mut Drafts) -> TaskTab {
+        let key = TaskKey {
+            machine: MACHINE,
+            task: TaskId::new(3),
+        };
         changed(
             state,
             MACHINE,
             vec![a_task(3, new_agent("/srv/shop"), daily())],
         );
-        open_task(
-            state,
-            drafts,
-            TaskKey {
-                machine: MACHINE,
-                task: TaskId::new(3),
-            },
-            now(),
+        open_task(state, drafts, key, now());
+        TaskTab::Saved(key)
+    }
+
+    /// A saved task stays on its machine, so its page has nowhere left to save it.
+    #[test]
+    fn a_removed_machine_closes_the_pages_of_its_tasks() {
+        let mut state = state_with(Vec::new());
+        let mut drafts = Drafts::default();
+        let tab = editing(&mut state, &mut drafts);
+        open_new(&mut state, &mut drafts, now());
+
+        crate::state::machines::forget(&mut state, &mut drafts, MACHINE);
+
+        assert_eq!(form(&state, tab), None);
+        assert!(!drafts.tasks.contains_key(&tab));
+        assert!(!drafts.folders.contains_key(&FieldOwner::Task(tab)));
+        assert!(
+            form(&state, TaskTab::New).is_some(),
+            "a new task picks another machine"
         );
+    }
+
+    #[test]
+    fn a_window_left_without_tabs_by_a_removed_machine_closes() {
+        let mut state = state_with(Vec::new());
+        let mut drafts = Drafts::default();
+        let tab = editing(&mut state, &mut drafts);
+        pages::move_to_window(&mut state, PageKey::Task(tab), None, None);
+
+        crate::state::machines::forget(&mut state, &mut drafts, MACHINE);
+
+        assert!(state.ui.popouts.is_empty());
     }
 
     /// Each daemon numbers its own tasks: task 3 of this computer sent to a server would replace
@@ -1677,11 +1757,11 @@ mod tests {
             known.connection = crate::state::ConnectionState::Connected;
         }
         let mut drafts = Drafts::default();
-        editing(&mut state, &mut drafts);
+        let tab = editing(&mut state, &mut drafts);
 
-        pick_machine(&mut state, devbox);
-        let options = machine_options(&state, form(&state).unwrap());
-        let sent = save(&mut state, &drafts, AfterSave::Close, now());
+        pick_machine(&mut state, tab, devbox);
+        let options = machine_options(&state, form(&state, tab).unwrap());
+        let sent = save(&mut state, &drafts, tab, AfterSave::Close, now());
 
         assert_eq!(sent.map(|outgoing| outgoing.to), Some(MACHINE));
         let blocked: Vec<(MachineId, Option<&str>)> = options
@@ -1698,29 +1778,36 @@ mod tests {
     }
 
     #[test]
-    fn a_save_answer_leaves_a_dialog_opened_since_alone() {
+    fn a_save_answer_leaves_a_page_opened_since_alone() {
         let mut state = state_with(Vec::new());
         let mut drafts = Drafts::default();
+        let tab = editing(&mut state, &mut drafts);
+        save(&mut state, &drafts, tab, AfterSave::RunNow, now());
+        pages::close(&mut state, PageKey::Task(tab));
         editing(&mut state, &mut drafts);
-        save(&mut state, &drafts, AfterSave::RunNow, now());
-        state.ui.dialog = None;
         opened(&mut state, &mut drafts);
 
         saved(
             &mut state,
             MACHINE,
+            tab,
             AfterSave::RunNow,
             SaveAnswer::Refused("no task 3".to_owned()),
         );
-        let refusal = form(&state).and_then(|form| form.error.clone());
+        let refusals = [tab, NEW].map(|tab| form(&state, tab).and_then(|form| form.error.clone()));
         saved(
             &mut state,
             MACHINE,
+            tab,
             AfterSave::RunNow,
             SaveAnswer::Saved(TaskId::new(3)),
         );
 
-        assert_eq!(refusal, None, "the new task's dialog shows no refusal");
+        assert_eq!(
+            refusals,
+            [None, None],
+            "the pages opened since show no refusal"
+        );
         assert_eq!(
             state
                 .ui
@@ -1731,7 +1818,14 @@ mod tests {
             ["No task 3."],
             "the refusal shows as a note"
         );
-        assert!(form(&state).is_some(), "the new task's dialog stays open");
+        assert!(
+            form(&state, tab).is_some(),
+            "the task opened again stays open"
+        );
+        assert!(
+            form(&state, NEW).is_some(),
+            "the new task's page stays open"
+        );
         assert_eq!(
             state.ui.tasks.runs_to_send,
             [TaskKey {
@@ -1814,16 +1908,17 @@ mod tests {
         let mut state = state_with(Vec::new());
         let mut drafts = Drafts::default();
         opened(&mut state, &mut drafts);
+        let tab = NEW;
         let too_large = Image {
             media_type: ImageMediaType::Png,
             data: Base64::new("A".repeat(MAX_PROMPT_IMAGE_BYTES / 3 * 4 + 8)),
         };
 
-        add_image(&mut state, &mut drafts, png("AAAA")).unwrap();
-        add_image(&mut state, &mut drafts, png("BBBB")).unwrap();
-        let refused = add_image(&mut state, &mut drafts, too_large);
-        remove_image(&mut state, &mut drafts, 0);
-        let sent = sent_images(save(&mut state, &drafts, AfterSave::Close, now()));
+        add_image(&mut state, &mut drafts, tab, png("AAAA")).unwrap();
+        add_image(&mut state, &mut drafts, tab, png("BBBB")).unwrap();
+        let refused = add_image(&mut state, &mut drafts, tab, too_large);
+        remove_image(&mut state, &mut drafts, tab, 0);
+        let sent = sent_images(save(&mut state, &drafts, tab, AfterSave::Close, now()));
 
         assert!(refused.is_err(), "a prompt's limit holds");
         assert_eq!(sent, Some(vec![png("BBBB")]));
@@ -1842,22 +1937,23 @@ mod tests {
             task: TaskId::new(1),
         };
         open_task(&mut state, &mut drafts, key, now());
+        let tab = TaskTab::Saved(key);
 
         let asked = needed_requests(&mut state);
         let asked_again = needed_requests(&mut state);
-        let before_they_load = sent_images(save(&mut state, &drafts, AfterSave::Close, now()));
-        with_form(&mut state, |form| form.saving = None);
+        let before_they_load = sent_images(save(&mut state, &drafts, tab, AfterSave::Close, now()));
+        with_form(&mut state, tab, |form| form.saving = None);
         images_answered(
             &mut state,
             &mut drafts,
             key,
             ImagesAnswer::Images(vec![png("AAAA"), png("BBBB")]),
         );
-        let loaded = drafts.task.images.clone();
-        let unchanged = sent_images(save(&mut state, &drafts, AfterSave::Close, now()));
-        with_form(&mut state, |form| form.saving = None);
-        remove_image(&mut state, &mut drafts, 1);
-        let after_removal = sent_images(save(&mut state, &drafts, AfterSave::Close, now()));
+        let loaded = drafts.task(tab).images.clone();
+        let unchanged = sent_images(save(&mut state, &drafts, tab, AfterSave::Close, now()));
+        with_form(&mut state, tab, |form| form.saving = None);
+        remove_image(&mut state, &mut drafts, tab, 1);
+        let after_removal = sent_images(save(&mut state, &drafts, tab, AfterSave::Close, now()));
 
         assert_eq!(
             asked
@@ -1888,18 +1984,19 @@ mod tests {
             task: TaskId::new(1),
         };
         open_task(&mut state, &mut drafts, key, now());
+        let tab = TaskTab::Saved(key);
         needed_requests(&mut state);
 
-        add_image(&mut state, &mut drafts, png("NEW0")).unwrap();
-        let while_loading = save(&mut state, &drafts, AfterSave::Close, now());
-        let error = form(&state).and_then(|form| form.error.clone());
+        add_image(&mut state, &mut drafts, tab, png("NEW0")).unwrap();
+        let while_loading = save(&mut state, &drafts, tab, AfterSave::Close, now());
+        let error = form(&state, tab).and_then(|form| form.error.clone());
         images_answered(
             &mut state,
             &mut drafts,
             key,
             ImagesAnswer::Images(vec![png("OLD0")]),
         );
-        let sent = sent_images(save(&mut state, &drafts, AfterSave::Close, now()));
+        let sent = sent_images(save(&mut state, &drafts, tab, AfterSave::Close, now()));
 
         assert!(while_loading.is_none());
         assert_eq!(
@@ -1922,6 +2019,7 @@ mod tests {
             task: TaskId::new(1),
         };
         open_task(&mut state, &mut drafts, key, now());
+        let tab = TaskTab::Saved(key);
         needed_requests(&mut state);
         images_answered(
             &mut state,
@@ -1930,11 +2028,11 @@ mod tests {
             ImagesAnswer::Failed("disk error".to_owned()),
         );
 
-        add_image(&mut state, &mut drafts, png("NEW0")).unwrap();
-        remove_image(&mut state, &mut drafts, 0);
-        let sent = sent_images(save(&mut state, &drafts, AfterSave::Close, now()));
+        add_image(&mut state, &mut drafts, tab, png("NEW0")).unwrap();
+        remove_image(&mut state, &mut drafts, tab, 0);
+        let sent = sent_images(save(&mut state, &drafts, tab, AfterSave::Close, now()));
 
-        assert!(drafts.task.images.is_empty());
+        assert!(drafts.task(tab).images.is_empty());
         assert_eq!(sent, None, "a save keeps the task's images");
     }
 
@@ -1951,6 +2049,7 @@ mod tests {
             task: TaskId::new(1),
         };
         open_task(&mut state, &mut drafts, key, now());
+        let tab = TaskTab::Saved(key);
         needed_requests(&mut state);
 
         images_answered(
@@ -1959,16 +2058,16 @@ mod tests {
             key,
             ImagesAnswer::Failed("disk error".to_owned()),
         );
-        with_form(&mut state, |form| form.menu = None);
-        let shown = form(&state).map(|form| form.images.clone());
+        with_form(&mut state, tab, |form| form.menu = None);
+        let shown = form(&state, tab).map(|form| form.images.clone());
         let asked_before_retry = needed_requests(&mut state);
-        add_image(&mut state, &mut drafts, png("NEW0")).unwrap();
-        let with_added = save(&mut state, &drafts, AfterSave::Close, now());
-        let refusal = form(&state).and_then(|form| form.error.clone());
-        remove_image(&mut state, &mut drafts, 0);
-        let without_added = sent_images(save(&mut state, &drafts, AfterSave::Close, now()));
-        with_form(&mut state, |form| form.saving = None);
-        retry_images(&mut state);
+        add_image(&mut state, &mut drafts, tab, png("NEW0")).unwrap();
+        let with_added = save(&mut state, &drafts, tab, AfterSave::Close, now());
+        let refusal = form(&state, tab).and_then(|form| form.error.clone());
+        remove_image(&mut state, &mut drafts, tab, 0);
+        let without_added = sent_images(save(&mut state, &drafts, tab, AfterSave::Close, now()));
+        with_form(&mut state, tab, |form| form.saving = None);
+        retry_images(&mut state, tab);
         let asked_on_retry = needed_requests(&mut state);
         images_answered(
             &mut state,
@@ -1993,7 +2092,7 @@ mod tests {
         );
         assert_eq!(without_added, None, "a save keeps the task's images");
         assert_eq!(asked_on_retry.len(), 1);
-        assert_eq!(drafts.task.images, [png("OLD0"), png("OLD1")]);
+        assert_eq!(drafts.task(tab).images, [png("OLD0"), png("OLD1")]);
     }
 
     #[test]
@@ -2001,12 +2100,13 @@ mod tests {
         let mut state = state_with(Vec::new());
         let mut drafts = Drafts::default();
         opened(&mut state, &mut drafts);
-        add_image(&mut state, &mut drafts, png("AAAA")).unwrap();
+        let tab = NEW;
+        add_image(&mut state, &mut drafts, tab, png("AAAA")).unwrap();
 
-        let sent = sent_images(save(&mut state, &drafts, AfterSave::Close, now()));
-        add_image(&mut state, &mut drafts, png("BBBB")).unwrap();
+        let sent = sent_images(save(&mut state, &drafts, tab, AfterSave::Close, now()));
+        add_image(&mut state, &mut drafts, tab, png("BBBB")).unwrap();
 
         assert_eq!(sent, Some(vec![png("AAAA")]));
-        assert_eq!(drafts.task.images, [png("AAAA")]);
+        assert_eq!(drafts.task(tab).images, [png("AAAA")]);
     }
 }

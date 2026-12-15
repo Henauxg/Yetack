@@ -76,7 +76,7 @@ fn run_of(known: &MachineState) -> Option<StartRun> {
 }
 
 /// After a start without systemd, what the server's report said, while it has something to
-/// offer: the Machines dialog then shows that server the start at boot, as the setup does. A
+/// offer: the Machines page then shows that server the start at boot, as the setup does. A
 /// report on a daemon the server's config no longer names is dropped.
 pub fn offer_boot_start(
     state: &mut AppState,

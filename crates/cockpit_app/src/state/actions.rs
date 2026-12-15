@@ -24,7 +24,11 @@ use super::app_state::{
 };
 use super::apply::forget_agent;
 use super::docks::{Dock, PopoutId, TabKey};
-use super::drafts::{Drafts, NewAgentDraft, Palette, QuestionDraft, SlashWord, SwitcherDraft};
+use super::drafts::{
+    Drafts, FolderDraft, NewAgentDraft, Palette, QuestionDraft, SlashWord, SwitcherDraft,
+};
+use super::folder_field::FieldOwner;
+use super::pages::{self, Page, PageKey};
 use super::projects::ProjectKey;
 use super::reload::{self, Reload};
 use super::requests::{Outgoing, Purpose, Shift, history_request};
@@ -104,19 +108,17 @@ pub enum Step {
 }
 
 /// A rename the window left open, which no field shows once another agent is selected, ends
-/// without saving. The map or the stop dialog of another agent closes, as it would cover the one
-/// selected.
+/// without saving. The stop dialog of another agent closes: its keys would type into the
+/// selected agent's message.
 pub fn select_agent(state: &mut AppState, agent: AgentId) {
     state
         .ui
         .title_edit
         .take_if(|edit| edit.kept_open && edit.agent != agent);
-    state.ui.dialog.take_if(|dialog| match dialog {
-        Dialog::AgentMap(view) => view.agent != agent,
-        // Its keys type into the composer, which shows the selected agent's message.
-        Dialog::StopAgent(stopped) => *stopped != agent,
-        _ => false,
-    });
+    state
+        .ui
+        .dialog
+        .take_if(|dialog| matches!(dialog, Dialog::StopAgent(stopped) if *stopped != agent));
     let back = state.ui.selected != Some(agent);
     if back && let Some(entry) = state.agents.get(&agent) {
         crate::perf::switched(&entry.summary.title);
@@ -1674,6 +1676,7 @@ pub fn travel_files(state: &mut AppState, agent: AgentId, travel: Travel) {
 
 /// Shows the file of `dock` over the terminal there.
 fn uncover_file(state: &mut AppState, agent: AgentId, dock: Dock) {
+    state.ui.pages.hide_in(dock);
     match dock {
         Dock::Side => {
             state.ui.side_terminal.remove(&agent);
@@ -1783,11 +1786,6 @@ fn open_place_in(
     }
     state.ui.popover = None;
     state.ui.badge = None;
-    // A link in the agent map opens the file view, which the map would cover.
-    state
-        .ui
-        .dialog
-        .take_if(|dialog| matches!(dialog, Dialog::AgentMap(_)));
 }
 
 /// A file's tab, or its row in the list of open files. The file under the terminal's tab shows
@@ -2091,10 +2089,11 @@ pub fn move_file(
 /// The pop-out window `id` shows `agent`'s tab, and comes to the front. A file that comes back on
 /// screen there reads again.
 fn show_in_window(state: &mut AppState, agent: AgentId, id: PopoutId) {
+    state.ui.pages.hide_in(Dock::Window(id));
     if let Some(popout) = state.ui.popouts.get_mut(&id)
-        && popout.shown != agent
+        && popout.shown != Some(agent)
     {
-        popout.shown = agent;
+        popout.shown = Some(agent);
         file_reread::shown_again(state, agent, Dock::Window(id));
     }
     state.ui.raise_window(id);
@@ -2107,13 +2106,13 @@ pub fn keeping_window_shown(state: &mut AppState, dock: Dock, change: impl FnOnc
         change(state);
         return;
     };
-    let shown = state.ui.popouts.get(&id).map(|popout| popout.shown);
+    let shown = state.ui.popouts.get(&id).and_then(|popout| popout.shown);
     change(state);
     if let Some(shown) = shown
         && let Some(popout) = state.ui.popouts.get_mut(&id)
         && popout.agents.contains(&shown)
     {
-        popout.shown = shown;
+        popout.shown = Some(shown);
     }
 }
 
@@ -2160,7 +2159,7 @@ pub fn move_file_to_window(
     });
     let popout = state.ui.popouts.entry(id).or_insert_with(|| Popout {
         agents: Vec::new(),
-        shown: agent,
+        shown: Some(agent),
         back_to: BTreeMap::new(),
         opens_at: None,
     });
@@ -2168,7 +2167,7 @@ pub fn move_file_to_window(
         popout.agents.push(agent);
     }
     popout.back_to.insert((agent, tab), back_to);
-    popout.shown = agent;
+    popout.shown = Some(agent);
     let pressed = state.ui.pressed_dock.get(&agent).copied();
     move_file(state, agent, path, Dock::Window(id), None);
     match pressed {
@@ -2270,11 +2269,16 @@ pub fn move_file_to_main(state: &mut AppState, agent: AgentId, path: &Path) {
 }
 
 /// Closes the pop-out window `id`: each tab goes back to the main window's dock it came from, in
-/// its order, and each dock shows the file the window showed of its agent.
+/// its order, and each dock shows the file the window showed of its agent. Its app pages close, and
+/// so does the menu it draws.
 pub fn close_popout(state: &mut AppState, id: PopoutId) {
     let Some(popout) = state.ui.popouts.get(&id).cloned() else {
         return;
     };
+    if state.ui.popover_window() == Some(id) {
+        state.ui.popover = None;
+    }
+    pages::leave_closing_window(state, id);
     let dock = Dock::Window(id);
     for agent in popout.agents.iter().copied() {
         let shown = state
@@ -2303,7 +2307,7 @@ pub fn close_popout(state: &mut AppState, id: PopoutId) {
 
 /// The agent's tabs left the pop-out window `id`: the window forgets the agent, and closes once it
 /// holds no tab.
-fn leave_window(state: &mut AppState, agent: AgentId, id: PopoutId) {
+pub(super) fn leave_window(state: &mut AppState, agent: AgentId, id: PopoutId) {
     let Some(popout) = state.ui.popouts.get_mut(&id) else {
         return;
     };
@@ -2313,11 +2317,11 @@ fn leave_window(state: &mut AppState, agent: AgentId, id: PopoutId) {
         .agents
         .first()
         .copied()
-        .filter(|_| popout.shown == agent);
-    if let Some(next) = next {
+        .filter(|_| popout.shown == Some(agent));
+    if popout.shown == Some(agent) {
         popout.shown = next;
     }
-    let empty = popout.agents.is_empty();
+    let empty = popout.agents.is_empty() && state.ui.pages.in_window(id).is_empty();
     state.ui.file_views.remove(&(agent, Dock::Window(id)));
     docks::forget_window(state, agent, id);
     if let Some(next) = next {
@@ -2329,7 +2333,7 @@ fn leave_window(state: &mut AppState, agent: AgentId, id: PopoutId) {
 }
 
 /// Drops the pop-out window `id`, whose tabs left.
-fn forget_popout(state: &mut AppState, id: PopoutId) {
+pub(super) fn forget_popout(state: &mut AppState, id: PopoutId) {
     let Some(popout) = state.ui.popouts.remove(&id) else {
         return;
     };
@@ -2338,6 +2342,7 @@ fn forget_popout(state: &mut AppState, id: PopoutId) {
         state.ui.file_views.remove(&(agent, dock));
         docks::forget_window(state, agent, id);
     }
+    state.ui.pages.hide_in(dock);
     state.ui.window_terminal.remove(&id);
     state.ui.pressed_dock.retain(|_, pressed| *pressed != dock);
 }
@@ -2450,6 +2455,7 @@ pub fn close_file_view(state: &mut AppState, agent: AgentId, dock: Dock) {
     // An agent whose last tab left a pop-out window leaves the window, which closes once empty.
     if let Dock::Window(id) = dock
         && docks::tabs(state, agent, dock).is_empty()
+        && state.ui.pages.agent_tabs(dock, agent).is_empty()
     {
         leave_window(state, agent, id);
     }
@@ -2700,12 +2706,8 @@ pub fn retry_history(state: &mut AppState, agent: AgentId) {
     }
 }
 
-/// Opens or closes the agent switcher. The new agent dialog stays open, with what its fields
-/// hold, and so does an "Accounts" dialog that goes back to it.
+/// Opens or closes the agent switcher.
 pub fn toggle_switcher(state: &mut AppState, drafts: &mut Drafts) {
-    if state.ui.holds_new_agent_form() {
-        return;
-    }
     let open = state.ui.dialog == Some(Dialog::Switcher);
     state.ui.popover = None;
     state.ui.dialog = (!open).then_some(Dialog::Switcher);
@@ -3079,24 +3081,20 @@ pub fn switcher_pick(state: &mut AppState, drafts: &Drafts, index: Option<usize>
 const NEW_AGENT_MODEL: &str = format::OPUS.alias;
 
 /// The permission mode a new agent starts with when there is no agent to copy or its mode is not
-/// one the dialog carries over.
+/// one the page carries over.
 const NEW_AGENT_MODE: PermissionMode = PermissionMode::Auto;
 
-/// Opens the new agent dialog as a copy of the selected agent, else of the last agent started
+/// Opens the new agent page as a copy of the selected agent, else of the last agent started
 /// (`AppState::copied_agent`): on its machine, its project when it was picked by hand, its
 /// model, effort and permission mode. The selected agent's folder and account follow too
 /// (`opening_folder`, `accounts::new_agent_account`). A machine that does not answer gives way
 /// to this computer and its last used folder. Without an agent, the model and mode are Opus and
 /// Auto. A mode the mode menu does not offer, or Plan, which is usually for a while, is not
 /// carried over. The past sessions are listed again, since sessions end and start while the app
-/// runs. An open dialog stays as it is, with what its fields hold, and an "Accounts" dialog that
-/// goes back to it does so.
+/// runs. A new agent page already open shows, with what its fields hold.
 pub fn open_new_agent(state: &mut AppState, drafts: &mut Drafts) {
-    if matches!(state.ui.dialog, Some(Dialog::NewAgent(_))) {
-        return;
-    }
-    if state.ui.holds_new_agent_form() {
-        state.ui.close_dialog();
+    if state.ui.pages.new_agent().is_some() {
+        pages::show(state, PageKey::NewAgent);
         return;
     }
     let selected = state.selected().map(AgentEntry::id);
@@ -3134,24 +3132,27 @@ pub fn open_new_agent(state: &mut AppState, drafts: &mut Drafts) {
         known.sign_ins.refresh();
         claude_defaults::forget_failures(known);
     }
-    state.ui.popover = None;
-    state.ui.dialog = Some(Dialog::NewAgent(NewAgentForm {
-        machine,
-        model: Some(model),
-        effort,
-        mode: Some(mode),
-        selected,
-        project,
-        defaults_folder: PathBuf::from(folder.trim()),
-        ..NewAgentForm::default()
-    }));
-    drafts.new_agent = NewAgentDraft {
-        folder,
-        ..NewAgentDraft::default()
+    pages::open(
+        state,
+        Page::NewAgent(NewAgentForm {
+            machine,
+            model: Some(model),
+            effort,
+            mode: Some(mode),
+            selected,
+            project,
+            defaults_folder: PathBuf::from(folder.trim()),
+            ..NewAgentForm::default()
+        }),
+    );
+    drafts.new_agent = NewAgentDraft::default();
+    *drafts.folder_mut(FieldOwner::NewAgent) = FolderDraft {
+        text: folder,
+        highlighted: None,
     };
 }
 
-/// A field of the new agent dialog's "Start in a folder" tab.
+/// A field of the new agent page's "Start in a folder" tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartField {
     Folder,
@@ -3160,8 +3161,8 @@ pub enum StartField {
 
 /// The field that takes the focus when the "Start in a folder" tab shows: the folder field while
 /// it is empty, else the first message.
-pub fn start_focus(draft: &NewAgentDraft) -> StartField {
-    if draft.folder.trim().is_empty() {
+pub fn start_focus(drafts: &Drafts) -> StartField {
+    if drafts.folder(FieldOwner::NewAgent).trim().is_empty() {
         StartField::Folder
     } else {
         StartField::Message
@@ -3169,16 +3170,16 @@ pub fn start_focus(draft: &NewAgentDraft) -> StartField {
 }
 
 pub fn with_new_agent_form(state: &mut AppState, change: impl FnOnce(&mut NewAgentForm)) {
-    if let Some(Dialog::NewAgent(form)) = &mut state.ui.dialog {
+    if let Some(form) = state.ui.pages.new_agent_mut() {
         change(form);
     }
 }
 
 pub fn start_agent(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
-    let Some(Dialog::NewAgent(form)) = &state.ui.dialog else {
+    let Some(form) = state.ui.pages.new_agent() else {
         return Vec::new();
     };
-    let folder = drafts.new_agent.folder.trim();
+    let folder = drafts.folder(FieldOwner::NewAgent).trim();
     if folder.is_empty() || form.starting || form.tab != NewAgentTab::Start {
         return Vec::new();
     }
@@ -3218,8 +3219,8 @@ fn last_folder(state: &AppState, machine: MachineId) -> String {
         .unwrap_or_default()
 }
 
-/// The folder the new agent dialog shows on `machine` until you type: the folder of the agent
-/// `selected` when the dialog opened, when it runs there, else the machine's last used folder.
+/// The folder the new agent page shows on `machine` until you type: the folder of the agent
+/// `selected` when the page opened, when it runs there, else the machine's last used folder.
 fn opening_folder(state: &AppState, selected: Option<AgentId>, machine: MachineId) -> String {
     selected
         .filter(|agent| MachineId::of(*agent) == machine)
@@ -3230,7 +3231,7 @@ fn opening_folder(state: &AppState, selected: Option<AgentId>, machine: MachineI
         )
 }
 
-/// Starts the new agent on `machine`, whose folders and sessions the dialog then lists. A
+/// Starts the new agent on `machine`, whose folders and sessions the page then lists. A
 /// machine that does not answer cannot be picked.
 ///
 /// The folder field takes `machine`'s opening folder while it holds the previous machine's, or
@@ -3247,9 +3248,7 @@ pub fn pick_new_agent_machine(
     {
         return None;
     }
-    let Some(Dialog::NewAgent(form)) = &state.ui.dialog else {
-        return None;
-    };
+    let form = state.ui.pages.new_agent()?;
     let previous = form.machine;
     if previous == machine {
         with_new_agent_form(state, |form| form.menu = None);
@@ -3263,18 +3262,19 @@ pub fn pick_new_agent_machine(
         let folder = projects::folder_for_pick(state, machine, "", project)?;
         Some(path_style::shown(&folder))
     };
-    let folder = &drafts.new_agent.folder;
+    let folder = drafts.folder(FieldOwner::NewAgent);
     let follows = folder.trim().is_empty()
-        || *folder == opening_folder(state, selected, previous)
+        || folder == opening_folder(state, selected, previous)
         || machine_sources::default_folder(state, previous)
-            .is_some_and(|source_folder| source_folder == *folder)
-        || project_folder(state, previous).is_some_and(|picked| picked == *folder);
+            .is_some_and(|source_folder| source_folder == folder)
+        || project_folder(state, previous).is_some_and(|picked| picked == folder);
     let new_folder = follows.then(|| {
         project_folder(state, machine).unwrap_or_else(|| opening_folder(state, selected, machine))
     });
     if let Some(text) = &new_folder {
-        drafts.new_agent.folder.clone_from(text);
-        drafts.new_agent.folder_highlighted = None;
+        let draft = drafts.folder_mut(FieldOwner::NewAgent);
+        draft.text.clone_from(text);
+        draft.highlighted = None;
     }
     with_new_agent_form(state, |form| {
         form.machine = machine;
@@ -3283,7 +3283,7 @@ pub fn pick_new_agent_machine(
         form.menu = None;
         form.defaults_folder = claude_defaults::field_folder(drafts);
     });
-    // Its sessions and sign-ins are asked again, as when the dialog opens.
+    // Its sessions and sign-ins are asked again, as when the page opens.
     if let Some(known) = state.machines.get_mut(machine) {
         if known.sessions != Loadable::Loading {
             known.sessions = Loadable::NotRequested;
@@ -3301,14 +3301,16 @@ pub fn pick_new_agent_project(
     drafts: &mut Drafts,
     project: ProjectKey,
 ) -> Option<String> {
-    let Some(Dialog::NewAgent(form)) = &state.ui.dialog else {
-        return None;
-    };
-    let new_folder =
-        projects::folder_for_pick(state, form.machine, &drafts.new_agent.folder, &project)
-            .map(|folder| path_style::shown(&folder));
+    let form = state.ui.pages.new_agent()?;
+    let new_folder = projects::folder_for_pick(
+        state,
+        form.machine,
+        drafts.folder(FieldOwner::NewAgent),
+        &project,
+    )
+    .map(|folder| path_style::shown(&folder));
     if let Some(text) = &new_folder {
-        folder_field::pick(state, drafts, text.clone());
+        folder_field::pick(state, drafts, FieldOwner::NewAgent, text.clone());
     }
     with_new_agent_form(state, |form| {
         form.project = Some(project);
@@ -3319,7 +3321,7 @@ pub fn pick_new_agent_project(
 }
 
 /// Picks the new agent's model, `None` for Claude Code's default, and closes the menu. The
-/// dialog asks for its defaults in the folder the field names now.
+/// page asks for its defaults in the folder the field names now.
 pub fn pick_new_agent_model(state: &mut AppState, drafts: &Drafts, model: Option<String>) {
     with_new_agent_form(state, |form| {
         form.model = model;
@@ -3328,7 +3330,7 @@ pub fn pick_new_agent_model(state: &mut AppState, drafts: &Drafts, model: Option
     claude_defaults::take_folder(state, drafts);
 }
 
-/// Opens one of the new agent dialog's menus, or closes it when it is open. The model menu asks
+/// Opens one of the new agent page's menus, or closes it when it is open. The model menu asks
 /// for the defaults of the folder the field names now.
 pub fn toggle_new_agent_menu(state: &mut AppState, drafts: &Drafts, menu: FormMenu) {
     let mut opens = false;
@@ -3349,10 +3351,11 @@ pub fn resumable_sessions<'state>(
     query: &str,
     account: Option<AccountId>,
 ) -> Vec<&'state PastSession> {
-    let machine = match &state.ui.dialog {
-        Some(Dialog::NewAgent(form)) => form.machine,
-        _ => state.machines.first(),
-    };
+    let machine = state
+        .ui
+        .pages
+        .new_agent()
+        .map_or_else(|| state.machines.first(), |form| form.machine);
     let account = account.filter(|&id| accounts::account(state, machine, id).is_some());
     let query = query.to_lowercase();
     let running: BTreeSet<&ClaudeSessionId> = state
@@ -3387,7 +3390,7 @@ pub fn session_query(drafts: &mut Drafts, query: String) {
     drafts.new_agent.session_highlighted = 0;
 }
 
-/// The sessions the "Resume a session" tab lists: those of the dialog's account that its search
+/// The sessions the "Resume a session" tab lists: those of the page's account that its search
 /// finds.
 pub fn listed_sessions<'state>(
     state: &'state AppState,
@@ -3414,7 +3417,7 @@ pub fn session_point(state: &AppState, drafts: &mut Drafts, index: usize) {
 
 /// Resumes the session at `index` of the listed ones, or the highlighted one.
 pub fn session_pick(state: &mut AppState, drafts: &Drafts, index: Option<usize>) -> Vec<Outgoing> {
-    if !matches!(state.ui.dialog, Some(Dialog::NewAgent(_))) {
+    if state.ui.pages.new_agent().is_none() {
         return Vec::new();
     }
     let index = index.unwrap_or(drafts.new_agent.session_highlighted);
@@ -3435,7 +3438,7 @@ pub fn resume_session(
 ) -> Vec<Outgoing> {
     let mut machine = state.machines.first();
     let mut project = None;
-    if let Some(Dialog::NewAgent(form)) = &mut state.ui.dialog {
+    if let Some(form) = state.ui.pages.new_agent_mut() {
         if form.starting {
             return Vec::new();
         }
@@ -6599,14 +6602,17 @@ mod tests {
     }
 
     #[test]
-    fn a_file_opened_from_the_agent_map_closes_the_map() {
+    fn a_file_opened_from_the_agent_map_shows_over_the_map() {
         let mut state = state(AgentStatus::Working);
+        state.ui.selected = Some(agent());
         crate::state::agent_map::open_on_agent(&mut state, agent());
+        let map = PageKey::AgentMap(agent());
 
         open_file(&mut state, agent(), PathBuf::from("src/lexer.rs"), Some(12));
 
-        assert_eq!(state.ui.dialog, None);
         assert!(state.ui.file_view(agent()).is_some());
+        assert!(state.ui.pages.contains(&map), "the map keeps its tab");
+        assert_ne!(pages::shown_page(&state, Dock::Side), Some(map));
     }
 
     #[test]
@@ -7051,7 +7057,7 @@ mod tests {
 
     /// This computer's agent 3 started last.
     #[test]
-    fn the_new_agent_dialog_opens_where_the_selected_agent_runs() {
+    fn the_new_agent_page_opens_where_the_selected_agent_runs() {
         let (mut state, devbox) = two_machines();
         devbox_selected(&mut state, devbox);
         if let Some(entry) = state.agents.get_mut(&AgentId::new(3)) {
@@ -7063,20 +7069,20 @@ mod tests {
         let asked = crate::state::needed_requests(&mut state);
 
         assert!(matches!(
-            &state.ui.dialog,
-            Some(Dialog::NewAgent(form)) if form.machine == devbox
+            state.ui.pages.new_agent(),
+            Some(form) if form.machine == devbox
         ));
-        assert_eq!(drafts.new_agent.folder, "/srv/shop");
+        assert_eq!(drafts.folder(FieldOwner::NewAgent), "/srv/shop");
         assert!(
             asked
                 .iter()
                 .any(|outgoing| outgoing.request == Request::SessionsList && outgoing.to == devbox),
-            "the dialog lists devbox's past sessions: {asked:?}"
+            "the page lists devbox's past sessions: {asked:?}"
         );
     }
 
     #[test]
-    fn without_a_selection_the_new_agent_dialog_opens_where_the_last_agent_started() {
+    fn without_a_selection_the_new_agent_page_opens_where_the_last_agent_started() {
         let (mut state, devbox) = two_machines();
         if let Some(entry) = state.agents.get_mut(&devbox.app_agent(AgentId::new(2))) {
             entry.summary.started_at = Timestamp::from_unix_millis(90_000);
@@ -7088,10 +7094,10 @@ mod tests {
         open_new_agent(&mut state, &mut drafts);
 
         assert!(matches!(
-            &state.ui.dialog,
-            Some(Dialog::NewAgent(form)) if form.machine == devbox
+            state.ui.pages.new_agent(),
+            Some(form) if form.machine == devbox
         ));
-        assert_eq!(drafts.new_agent.folder, "/srv/shop");
+        assert_eq!(drafts.folder(FieldOwner::NewAgent), "/srv/shop");
     }
 
     /// Devbox's agent 1 started after the selected agent 2, so devbox last used its folder.
@@ -7106,16 +7112,16 @@ mod tests {
         open_new_agent(&mut state, &mut drafts);
 
         let to_this = pick_new_agent_machine(&mut state, &mut drafts, MACHINE);
-        let this_folder = drafts.new_agent.folder.clone();
+        let this_folder = drafts.folder(FieldOwner::NewAgent).to_owned();
         let back = pick_new_agent_machine(&mut state, &mut drafts, devbox);
-        drafts.new_agent.folder = "/srv/typed".to_owned();
+        drafts.folder_mut(FieldOwner::NewAgent).text = "/srv/typed".to_owned();
         let typed = pick_new_agent_machine(&mut state, &mut drafts, MACHINE);
 
         assert!(this_folder.starts_with("/work/project-"), "{this_folder}");
         assert_eq!(to_this, Some(this_folder));
         assert_eq!(back.as_deref(), Some("/srv/shop"));
         assert_eq!(typed, None);
-        assert_eq!(drafts.new_agent.folder, "/srv/typed");
+        assert_eq!(drafts.folder(FieldOwner::NewAgent), "/srv/typed");
     }
 
     #[test]
@@ -7126,10 +7132,7 @@ mod tests {
         let open_menu = |state: &mut AppState| {
             with_new_agent_form(state, |form| form.menu = Some(FormMenu::Machine));
         };
-        let menu = |state: &AppState| match &state.ui.dialog {
-            Some(Dialog::NewAgent(form)) => form.menu,
-            _ => None,
-        };
+        let menu = |state: &AppState| state.ui.pages.new_agent().and_then(|form| form.menu);
 
         open_menu(&mut state);
         pick_new_agent_machine(&mut state, &mut drafts, devbox);
@@ -7140,7 +7143,7 @@ mod tests {
         assert_eq!((after_a_change, menu(&state)), (None, None));
     }
 
-    /// A click on a notification selects another agent and leaves the dialog open. Devbox's
+    /// A click on a notification selects another agent and leaves the page open. Devbox's
     /// agent 1 started after the agent selected at opening, so devbox last used its folder.
     #[test]
     fn the_folder_still_follows_the_machine_after_another_agent_is_selected() {
@@ -7201,7 +7204,7 @@ mod tests {
         let picked = pick_new_agent_project(&mut state, &mut drafts, ProjectKey::None);
 
         assert_eq!(picked, None);
-        assert_eq!(drafts.new_agent.folder, "/srv/shop");
+        assert_eq!(drafts.folder(FieldOwner::NewAgent), "/srv/shop");
         assert_eq!(
             projects::recent_folders(&state, devbox, Some(&ProjectKey::None)).len(),
             every
@@ -7209,7 +7212,7 @@ mod tests {
     }
 
     #[test]
-    fn the_new_agent_dialog_opens_on_this_computer_when_the_agent_s_machine_does_not_answer() {
+    fn the_new_agent_page_opens_on_this_computer_when_the_agent_s_machine_does_not_answer() {
         let (mut state, devbox) = two_machines();
         devbox_selected(&mut state, devbox);
         if let Some(known) = state.machines.get_mut(devbox) {
@@ -7220,10 +7223,14 @@ mod tests {
         open_new_agent(&mut state, &mut drafts);
 
         assert!(matches!(
-            &state.ui.dialog,
-            Some(Dialog::NewAgent(form)) if form.machine == MACHINE
+            state.ui.pages.new_agent(),
+            Some(form) if form.machine == MACHINE
         ));
-        assert!(drafts.new_agent.folder.starts_with("/work/project-"));
+        assert!(
+            drafts
+                .folder(FieldOwner::NewAgent)
+                .starts_with("/work/project-")
+        );
     }
 
     #[test]
@@ -7231,7 +7238,7 @@ mod tests {
         let (mut state, devbox) = two_machines();
         let mut drafts = Drafts::default();
         open_new_agent(&mut state, &mut drafts);
-        drafts.new_agent.folder = "/srv/shop".to_owned();
+        drafts.folder_mut(FieldOwner::NewAgent).text = "/srv/shop".to_owned();
 
         pick_new_agent_machine(&mut state, &mut drafts, devbox);
         let asked = crate::state::needed_requests(&mut state);
@@ -7241,7 +7248,7 @@ mod tests {
             asked
                 .iter()
                 .any(|outgoing| outgoing.request == Request::SessionsList && outgoing.to == devbox),
-            "the dialog lists devbox's past sessions"
+            "the page lists devbox's past sessions"
         );
         let [
             Outgoing {
@@ -7295,8 +7302,8 @@ mod tests {
         pick_new_agent_machine(&mut state, &mut drafts, devbox);
 
         assert!(matches!(
-            &state.ui.dialog,
-            Some(Dialog::NewAgent(form)) if form.machine == MACHINE
+            state.ui.pages.new_agent(),
+            Some(form) if form.machine == MACHINE
         ));
     }
 
@@ -7590,11 +7597,11 @@ mod tests {
         let mut state = state_with(vec![last, older]);
         let opened = |state: &mut AppState| {
             open_new_agent(state, &mut Drafts::default());
-            let opened = match &state.ui.dialog {
-                Some(Dialog::NewAgent(form)) => (form.model.clone(), form.effort, form.mode),
-                other => panic!("expected the new agent dialog, got {other:?}"),
+            let opened = match state.ui.pages.new_agent() {
+                Some(form) => (form.model.clone(), form.effort, form.mode),
+                None => panic!("expected the new agent page"),
             };
-            state.ui.dialog = None;
+            pages::close(state, PageKey::NewAgent);
             opened
         };
 
@@ -7624,8 +7631,8 @@ mod tests {
     fn the_new_agent_form_starts_on_opus_and_auto_without_an_agent_or_a_known_model() {
         let mut state = state_with(Vec::new());
         open_new_agent(&mut state, &mut Drafts::default());
-        let Some(Dialog::NewAgent(form)) = &state.ui.dialog else {
-            panic!("expected the new agent dialog, got {:?}", state.ui.dialog);
+        let Some(form) = state.ui.pages.new_agent() else {
+            panic!("expected the new agent page, got {:?}", state.ui.pages);
         };
         assert_eq!(
             (form.model.as_deref(), form.effort, form.mode),
@@ -7636,15 +7643,15 @@ mod tests {
         unknown.model = Some("claude-mythical-1".to_owned());
         let mut state = state_with(vec![unknown]);
         open_new_agent(&mut state, &mut Drafts::default());
-        let Some(Dialog::NewAgent(form)) = &state.ui.dialog else {
-            panic!("expected the new agent dialog, got {:?}", state.ui.dialog);
+        let Some(form) = state.ui.pages.new_agent() else {
+            panic!("expected the new agent page, got {:?}", state.ui.pages);
         };
         assert_eq!(form.model.as_deref(), Some("opus"));
         assert_eq!(form.mode, Some(PermissionMode::Default));
     }
 
     /// Ctrl+N then Enter would otherwise start an agent that runs everything without
-    /// asking, in a mode the dialog never offers.
+    /// asking, in a mode the page never offers.
     #[test]
     fn the_new_agent_form_carries_over_only_a_mode_it_offers_other_than_plan() {
         let carried = |mode| {
@@ -7652,9 +7659,9 @@ mod tests {
             last.mode = mode;
             let mut state = state_with(vec![last]);
             open_new_agent(&mut state, &mut Drafts::default());
-            match &state.ui.dialog {
-                Some(Dialog::NewAgent(form)) => form.mode,
-                other => panic!("expected the new agent dialog, got {other:?}"),
+            match state.ui.pages.new_agent() {
+                Some(form) => form.mode,
+                None => panic!("expected the new agent page"),
             }
         };
 
@@ -7668,7 +7675,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_the_open_new_agent_dialog_keeps_its_form() {
+    fn opening_the_open_new_agent_page_keeps_its_form() {
         let mut state = state(AgentStatus::Idle);
         let mut drafts = Drafts::default();
         open_new_agent(&mut state, &mut drafts);
@@ -7679,8 +7686,8 @@ mod tests {
 
         assert_eq!(drafts.new_agent.prompt, "Fix the flaky test");
         assert!(matches!(
-            &state.ui.dialog,
-            Some(Dialog::NewAgent(form)) if form.effort == Some(Effort::Max)
+            state.ui.pages.new_agent(),
+            Some(form) if form.effort == Some(Effort::Max)
         ));
     }
 
@@ -7693,46 +7700,51 @@ mod tests {
         let mut recent_drafts = Drafts::default();
         open_new_agent(&mut recent, &mut recent_drafts);
         let mut spaces = Drafts::default();
-        spaces.new_agent.folder = "  ".to_owned();
+        spaces.folder_mut(FieldOwner::NewAgent).text = "  ".to_owned();
 
-        assert_eq!(start_focus(&empty_drafts.new_agent), StartField::Folder);
-        assert_eq!(recent_drafts.new_agent.folder, "/work/project-1");
-        assert_eq!(start_focus(&recent_drafts.new_agent), StartField::Message);
-        assert_eq!(start_focus(&spaces.new_agent), StartField::Folder);
+        assert_eq!(start_focus(&empty_drafts), StartField::Folder);
+        assert_eq!(
+            recent_drafts.folder(FieldOwner::NewAgent),
+            "/work/project-1"
+        );
+        assert_eq!(start_focus(&recent_drafts), StartField::Message);
+        assert_eq!(start_focus(&spaces), StartField::Folder);
     }
 
     #[test]
-    fn the_start_tab_back_from_accounts_focuses_the_field_its_folder_calls_for() {
+    fn the_start_tab_beside_accounts_focuses_the_field_its_folder_calls_for() {
         let mut state = state_with(Vec::new());
         let mut drafts = Drafts::default();
         open_new_agent(&mut state, &mut drafts);
-        let before = start_focus(&drafts.new_agent);
-        drafts.new_agent.folder = "/work/calc".to_owned();
+        let before = start_focus(&drafts);
+        drafts.folder_mut(FieldOwner::NewAgent).text = "/work/calc".to_owned();
 
         accounts::open_accounts(&mut state, None);
-        state.ui.close_dialog();
+        let both_open = state.ui.pages.new_agent().is_some() && state.ui.pages.accounts().is_some();
+        pages::close(&mut state, PageKey::Accounts);
 
         assert_eq!(before, StartField::Folder);
-        assert!(matches!(state.ui.dialog, Some(Dialog::NewAgent(_))));
-        assert_eq!(start_focus(&drafts.new_agent), StartField::Message);
+        assert!(both_open, "the new agent page stays open beside Accounts");
+        assert!(state.ui.pages.new_agent().is_some());
+        assert_eq!(start_focus(&drafts), StartField::Message);
     }
 
-    /// Ctrl+K would replace the dialog, and Ctrl+N then open it empty.
+    /// Ctrl+N then opens the page as it was, not empty.
     #[test]
-    fn ctrl_k_leaves_the_new_agent_dialog_open_with_what_it_holds() {
+    fn ctrl_k_leaves_the_new_agent_page_open_with_what_it_holds() {
         let mut state = state(AgentStatus::Idle);
         let mut drafts = Drafts::default();
         open_new_agent(&mut state, &mut drafts);
-        drafts.new_agent.folder = "/work/calc".to_owned();
+        drafts.folder_mut(FieldOwner::NewAgent).text = "/work/calc".to_owned();
         drafts.new_agent.prompt = "Fix the flaky test".to_owned();
 
         toggle_switcher(&mut state, &mut drafts);
         open_new_agent(&mut state, &mut drafts);
 
-        assert!(matches!(state.ui.dialog, Some(Dialog::NewAgent(_))));
+        assert!(state.ui.pages.new_agent().is_some());
         assert_eq!(
             (
-                drafts.new_agent.folder.as_str(),
+                drafts.folder(FieldOwner::NewAgent),
                 drafts.new_agent.prompt.as_str()
             ),
             ("/work/calc", "Fix the flaky test")
@@ -7740,7 +7752,7 @@ mod tests {
     }
 
     #[test]
-    fn each_opening_of_the_new_agent_dialog_lists_the_sessions_again() {
+    fn each_opening_of_the_new_agent_page_lists_the_sessions_again() {
         let mut state = state(AgentStatus::Idle);
         open_new_agent(&mut state, &mut Drafts::default());
         let first = needed_requests(&mut state);
@@ -7754,7 +7766,7 @@ mod tests {
             }),
             MACHINE,
         );
-        state.ui.dialog = None;
+        pages::close(&mut state, PageKey::NewAgent);
 
         open_new_agent(&mut state, &mut Drafts::default());
         let second = needed_requests(&mut state);

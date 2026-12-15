@@ -1,5 +1,5 @@
-//! The "Copy accounts" dialog, from the "Accounts" dialog's footer. It copies the accounts of the
-//! machine that dialog shows to another machine: their names, colors, order and how they sign in.
+//! The "Copy accounts" page, from the Accounts page's footer. It copies the accounts of the
+//! machine that page shows to another machine: their names, colors, order and how they sign in.
 //! Logins stay on each machine: a new account signs in on its own machine.
 
 use std::collections::BTreeSet;
@@ -9,18 +9,18 @@ use cockpit_protocol::{
     EnvironmentCredentials, Request, ResponseBody,
 };
 
-use super::accounts::{self, AccountLabel, AccountsView, Billing};
+use super::accounts::{self, AccountLabel, AccountsPage, AccountsView, Billing};
 use super::app_state::AppState;
 use super::machines::MachineName;
+use super::pages::Page;
 use super::requests::{Outgoing, Purpose};
-use super::ui_state::Dialog;
 use crate::format;
 use crate::machine::MachineId;
 use crate::prefs::AccountColor;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyAccountsForm {
-    /// The "Accounts" dialog it came from: the copy takes its machine's accounts, and Back goes
+    /// The Accounts page it came from: the copy takes its machine's accounts, and Back goes
     /// back to it.
     pub back: AccountsView,
     /// The machine whose daemon gets the accounts.
@@ -80,10 +80,10 @@ pub fn takes_accounts(state: &AppState, machine: MachineId) -> bool {
         .is_some_and(|known| known.is_connected() && !known.accounts.is_empty())
 }
 
-/// Opens the dialog from the "Accounts" dialog, toward the first other machine that takes
+/// Opens the page from the Accounts page, toward the first other machine that takes
 /// accounts, with each new account ticked.
 pub fn open(state: &mut AppState) {
-    let Some(Dialog::Accounts(view)) = &state.ui.dialog else {
+    let Some(AccountsPage::List(view)) = state.ui.pages.accounts() else {
         return;
     };
     let back = AccountsView {
@@ -102,7 +102,10 @@ pub fn open(state: &mut AppState) {
         menu: false,
     };
     form.ticked = new_accounts(state, &form);
-    state.ui.dialog = Some(Dialog::CopyAccounts(form));
+    state
+        .ui
+        .pages
+        .replace(Page::Accounts(AccountsPage::Copy(form)));
     // Whether the target's daemon has a key comes with its accounts' sign-ins.
     if let Some(to) = to {
         accounts::check_again(state, to);
@@ -115,7 +118,7 @@ pub fn pick_target(state: &mut AppState, machine: MachineId) {
         return;
     }
     close_menu(state);
-    let Some(Dialog::CopyAccounts(form)) = &state.ui.dialog else {
+    let Some(AccountsPage::Copy(form)) = state.ui.pages.accounts() else {
         return;
     };
     let mut form = form.clone();
@@ -124,33 +127,36 @@ pub fn pick_target(state: &mut AppState, machine: MachineId) {
     }
     form.to = Some(machine);
     form.ticked = new_accounts(state, &form);
-    state.ui.dialog = Some(Dialog::CopyAccounts(form));
+    state
+        .ui
+        .pages
+        .replace(Page::Accounts(AccountsPage::Copy(form)));
     accounts::check_again(state, machine);
 }
 
 /// Opens or closes the dropdown of the target.
 pub fn toggle_menu(state: &mut AppState) {
-    if let Some(Dialog::CopyAccounts(form)) = &mut state.ui.dialog {
+    if let Some(AccountsPage::Copy(form)) = state.ui.pages.accounts_mut() {
         form.menu = !form.menu;
     }
 }
 
-/// A click elsewhere in the dialog closes the dropdown of the target.
+/// A click elsewhere in the page closes the dropdown of the target.
 pub fn close_menu(state: &mut AppState) {
-    if let Some(Dialog::CopyAccounts(form)) = &mut state.ui.dialog {
+    if let Some(AccountsPage::Copy(form)) = state.ui.pages.accounts_mut() {
         form.menu = false;
     }
 }
 
 /// Ticks or unticks an account the copy can take.
 pub fn toggle(state: &mut AppState, account: AccountId) {
-    let Some(Dialog::CopyAccounts(form)) = &state.ui.dialog else {
+    let Some(AccountsPage::Copy(form)) = state.ui.pages.accounts() else {
         return;
     };
     let can_tick = rows(state, form)
         .iter()
         .any(|row| row.label.id == account && row.what.can_copy());
-    if let Some(Dialog::CopyAccounts(form)) = &mut state.ui.dialog
+    if let Some(AccountsPage::Copy(form)) = state.ui.pages.accounts_mut()
         && can_tick
         && !form.ticked.remove(&account)
     {
@@ -158,10 +164,14 @@ pub fn toggle(state: &mut AppState, account: AccountId) {
     }
 }
 
-/// Goes back to the "Accounts" dialog it came from.
+/// Goes back to the Accounts page it came from.
 pub fn back(state: &mut AppState) {
-    if let Some(Dialog::CopyAccounts(form)) = state.ui.dialog.take() {
-        state.ui.dialog = Some(Dialog::Accounts(form.back));
+    if let Some(AccountsPage::Copy(form)) = state.ui.pages.accounts() {
+        let back = form.back.clone();
+        state
+            .ui
+            .pages
+            .replace(Page::Accounts(AccountsPage::List(back)));
     }
 }
 
@@ -317,7 +327,7 @@ fn lacks_key(state: &AppState, machine: MachineId) -> bool {
         && sign_ins.environment_credentials == EnvironmentCredentials::Unset
 }
 
-/// The accounts the target does not have: the dialog ticks them as it opens. It leaves the
+/// The accounts the target does not have: the page ticks them as it opens. It leaves the
 /// default account, whose copy renames the target's own.
 fn new_accounts(state: &AppState, form: &CopyAccountsForm) -> BTreeSet<AccountId> {
     rows(state, form)
@@ -338,17 +348,16 @@ fn same_name(one: &str, other: &str) -> bool {
 }
 
 /// Asks the target's daemon, while it answers, to add the ticked new accounts, in a folder it
-/// picks, and to rename its default account when that one is ticked. The dialog then shows the
+/// picks, and to rename its default account when that one is ticked. The page then shows the
 /// target's accounts, where each new one says how to sign in.
 pub fn copy(state: &mut AppState) -> Vec<Outgoing> {
-    let Some(Dialog::CopyAccounts(form)) = &state.ui.dialog else {
+    let Some(AccountsPage::Copy(form)) = state.ui.pages.accounts() else {
         return Vec::new();
     };
     let Some(to) = form.to.filter(|&to| takes_accounts(state, to)) else {
         return Vec::new();
     };
     let from = form.back.machine;
-    let from_new_agent = form.back.from_new_agent.clone();
     let mut outgoing = Vec::new();
     for row in rows(state, form).into_iter().filter(|row| row.ticked) {
         let name = row.label.name;
@@ -384,12 +393,14 @@ pub fn copy(state: &mut AppState) -> Vec<Outgoing> {
     if outgoing.is_empty() {
         return outgoing;
     }
-    state.ui.dialog = Some(Dialog::Accounts(AccountsView {
-        machine: to,
-        expanded: None,
-        from_new_agent,
-        machine_menu: false,
-    }));
+    state
+        .ui
+        .pages
+        .replace(Page::Accounts(AccountsPage::List(AccountsView {
+            machine: to,
+            expanded: None,
+            machine_menu: false,
+        })));
     accounts::check_again(state, to);
     outgoing
 }
@@ -466,7 +477,7 @@ mod tests {
         }
     }
 
-    /// The first machine with four accounts, its Accounts dialog open, and devbox, connected, with
+    /// The first machine with four accounts, its Accounts page open, and devbox, connected, with
     /// a default account named Main and a "work" account.
     fn two_machines() -> (AppState, MachineId) {
         let mut state = state_with(Vec::new());
@@ -490,19 +501,21 @@ mod tests {
             account(1, "work", "/home/dev/.claude-work", sign_in),
         ];
         state.machines.insert(devbox, known);
-        state.ui.dialog = Some(Dialog::Accounts(AccountsView {
-            machine: MACHINE,
-            expanded: None,
-            from_new_agent: None,
-            machine_menu: false,
-        }));
+        state
+            .ui
+            .pages
+            .replace(Page::Accounts(AccountsPage::List(AccountsView {
+                machine: MACHINE,
+                expanded: None,
+                machine_menu: false,
+            })));
         (state, devbox)
     }
 
     fn form(state: &AppState) -> CopyAccountsForm {
-        match &state.ui.dialog {
-            Some(Dialog::CopyAccounts(form)) => form.clone(),
-            other => panic!("not the copy dialog: {other:?}"),
+        match state.ui.pages.accounts() {
+            Some(AccountsPage::Copy(form)) => form.clone(),
+            other => panic!("not the copy page: {other:?}"),
         }
     }
 
@@ -693,7 +706,10 @@ mod tests {
         let sent = copy(&mut state);
 
         assert!(sent.is_empty());
-        assert!(matches!(&state.ui.dialog, Some(Dialog::CopyAccounts(_))));
+        assert!(matches!(
+            state.ui.pages.accounts(),
+            Some(AccountsPage::Copy(_))
+        ));
     }
 
     #[test]
@@ -778,8 +794,8 @@ mod tests {
                 if *from == MACHINE && name == "Personal"
         ));
         assert!(matches!(
-            &state.ui.dialog,
-            Some(Dialog::Accounts(view)) if view.machine == devbox
+            state.ui.pages.accounts(),
+            Some(AccountsPage::List(view)) if view.machine == devbox
         ));
     }
 
@@ -839,12 +855,14 @@ mod tests {
     fn a_servers_accounts_copy_to_the_first_machine() {
         let (mut state, devbox) = two_machines();
         the_machine_mut(&mut state).connection = ConnectionState::Connected;
-        state.ui.dialog = Some(Dialog::Accounts(AccountsView {
-            machine: devbox,
-            expanded: None,
-            from_new_agent: None,
-            machine_menu: false,
-        }));
+        state
+            .ui
+            .pages
+            .replace(Page::Accounts(AccountsPage::List(AccountsView {
+                machine: devbox,
+                expanded: None,
+                machine_menu: false,
+            })));
 
         open(&mut state);
         toggle(&mut state, AccountId::DEFAULT);
@@ -885,8 +903,8 @@ mod tests {
             )]
         );
         assert!(matches!(
-            &state.ui.dialog,
-            Some(Dialog::Accounts(view)) if view.machine == MACHINE
+            state.ui.pages.accounts(),
+            Some(AccountsPage::List(view)) if view.machine == MACHINE
         ));
     }
 

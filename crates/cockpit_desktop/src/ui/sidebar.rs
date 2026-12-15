@@ -15,7 +15,7 @@ use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::sidebar_keys::SidebarItem;
 use cockpit_app::state::{
-    AgentEntry, AppState, Dialog, Popover, StatusChip, StatusChips, TitleEdit, TitlePlace, actions,
+    AgentEntry, AppState, Popover, StatusChip, StatusChips, TitleEdit, TitlePlace, actions,
     grouping, machines, move_progress, notification_levels, project_menu, projects, settings,
     tasks, to_handle,
 };
@@ -559,7 +559,7 @@ struct ShownLine {
 /// What a machine's line has on the row under it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Under {
-    /// What failed: a link to the Machines dialog on the machine, which shows the whole error.
+    /// What failed: a link to the Machines page on the machine, which shows the whole error.
     Error(MachineId, String),
     /// Words that are no failure, such as a list's own state: dim, with no link.
     Detail(String),
@@ -567,7 +567,7 @@ enum Under {
 
 /// What is under a machine's line, on a row of its own: one line cut at its start, since the end
 /// of an error such as ssh's says why, with the whole of it as the tooltip. An error is a link
-/// that opens the Machines dialog on the machine, where its row shows the whole error. The row
+/// that opens the Machines page on the machine, where its row shows the whole error. The row
 /// folds open and shut as the words come and go.
 #[component]
 fn TroubleUnder(under: Option<Under>) -> Element {
@@ -1404,7 +1404,7 @@ fn RowTimeView(time: RowTime, back: bool) -> Element {
 #[component]
 fn SidebarFoot() -> Element {
     let cockpit: Cockpit = use_context();
-    let settings_open = matches!(cockpit.state.read().ui.dialog, Some(Dialog::Settings(_)));
+    let settings_open = cockpit.state.read().ui.pages.settings().is_some();
     rsx! {
         div { class: "sidebar-foot",
             ReleaseNotice {}

@@ -2,7 +2,7 @@
 //! filtered by the composer's text. The slash button opens it as a menu: actions on the
 //! conversation, the model settings, then the commands, filtered by a field of its own.
 //!
-//! The new agent dialog's first message has one too, on the commands of another agent, and so does
+//! The new agent page's first message has one too, on the commands of another agent, and so does
 //! a quote's comment, on its agent's ([`field_palette`]).
 
 use cockpit_app::path_style::{self, PathStyle};
@@ -36,7 +36,7 @@ const LOADING_ROWS: [(&str, &str); 3] = [("34%", "72%"), ("48%", "60%"), ("28%",
 enum PaletteHost {
     /// The agent's composer.
     Agent(AgentId),
-    /// The new agent dialog's first message, or a quote's comment.
+    /// The new agent page's first message, or a quote's comment.
     Field(Field),
 }
 
@@ -525,7 +525,7 @@ fn ReloadRow(
     }
 }
 
-/// The "/" palette of a text field: over the new agent dialog's first message, whose commands are
+/// The "/" palette of a text field: over the new agent page's first message, whose commands are
 /// another agent's (when that agent runs in another folder, the foot says whose, since the new
 /// agent's own list may differ), or under a quote's comment, inside its card.
 #[component]
@@ -568,7 +568,7 @@ pub fn FieldPalette(field: Field) -> Element {
             },
             role: "dialog",
             aria_label: "Commands and skills",
-            // Esc closes the palette alone, and the dialog or the comment stays.
+            // Esc closes the palette alone, and the page or the comment stays.
             "data-takes-escape": "true",
             // The focus stays in the field, whose blur closes the palette.
             onmousedown: move |event: MouseEvent| event.prevent_default(),
@@ -608,7 +608,7 @@ pub fn FieldPalette(field: Field) -> Element {
     }
 }
 
-/// The agent in another folder whose commands the new agent dialog's palette lists.
+/// The agent in another folder whose commands the new agent page's palette lists.
 struct BorrowedFrom {
     title: String,
     folder: String,

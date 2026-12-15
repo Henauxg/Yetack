@@ -272,7 +272,10 @@ button:disabled {
   min-height: 480px;
   display: flex;
   align-items: stretch;
+  /* Clipped rather than hidden: a focus or a scroll into view in a page wider than its dock would
+     otherwise scroll the whole layout sideways. */
   overflow: hidden;
+  overflow: clip;
 }
 
 /* Common controls. */
@@ -1095,7 +1098,7 @@ button:disabled {
 }
 
 /* What failed, on a row of its own under the line's text, from under the dot: a link to the
-   Machines dialog, which shows the whole error. The row folds open, and the line's 6 px gap
+   Machines page, which shows the whole error. The row folds open, and the line's 6 px gap
    above it with it. */
 .trouble-error {
   --error-gap: 5px;
@@ -1279,11 +1282,7 @@ button:disabled {
   gap: 6px;
 }
 
-/* The Machines dialog: a row per machine, its parts in columns that line up from row to row. */
-.dialog.accounts.machines {
-  width: 720px;
-}
-
+/* The Machines page: a row per machine, its parts in columns that line up from row to row. */
 .machine-table {
   display: flex;
   flex-direction: column;
@@ -1513,7 +1512,7 @@ button:disabled {
   font-size: 13px;
 }
 
-/* The foot of the Machines dialog: "Add a server" and "Add a source", or the form one opened. */
+/* The foot of the Machines page: "Add a server" and "Add a source", or the form one opened. */
 .machine-foot {
   display: flex;
   flex-wrap: wrap;
@@ -2023,7 +2022,7 @@ button:disabled {
 }
 
 /* In Settings the box lines up with the setting rows. */
-.dialog.settings .override-offer {
+.page-form.settings .override-offer {
   margin: 0;
 }
 
@@ -2423,7 +2422,7 @@ button:disabled {
   opacity: 0.35;
 }
 
-/* An account card's lifted copy, over the Accounts dialog. */
+/* An account card's lifted copy, over the Accounts page. */
 .acct-card.drag-ghost {
   position: fixed;
   z-index: 50;
@@ -3449,7 +3448,7 @@ html.reordering * {
   text-overflow: ellipsis;
 }
 
-/* Cut at its start, as the recent folders of the new agent dialog. */
+/* Cut at its start, as the recent folders of the new agent page. */
 .change-folder {
   flex: 1 1 0;
   min-width: 0;
@@ -3875,12 +3874,7 @@ html.reordering * {
   transition: none;
 }
 
-/* The full view of an image, over the whole window. */
-.dialog.image-view {
-  width: min(1400px, calc(100% - 32px));
-  height: calc(100% - 32px);
-}
-
+/* An image's page. */
 .image-view .zoom-frame {
   width: auto;
   margin: 0 16px 16px;
@@ -7534,7 +7528,7 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   color: var(--text);
 }
 
-/* The effort on the new agent dialog's model button, which can arrive from the daemon after the
+/* The effort on the new agent page's model button, which can arrive from the daemon after the
    dialog opens: the button widens and the level fades in. The negative margin takes back the
    button's gap while the level has no width. The max-width holds "Extra high". */
 .button-level {
@@ -7887,7 +7881,7 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   transform-origin: bottom right;
 }
 
-/* In the new agent dialog, the card ends level with the first message's box. */
+/* In the new agent page, the card ends level with the first message's box. */
 .prompt-tools .voice-card {
   right: -10px;
 }
@@ -8989,10 +8983,6 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
 
 /* Settings. */
 
-.dialog.settings {
-  width: 600px;
-}
-
 .settings-title {
   margin: 0;
   font-size: 12px;
@@ -9443,7 +9433,7 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   color: var(--dim);
 }
 
-/* The new agent dialog's palette opens over the rows above its first message, as wide as it. */
+/* The new agent page's palette opens over the rows above its first message, as wide as it. */
 .palette.in-dialog {
   left: 0;
   right: 0;
@@ -11916,12 +11906,6 @@ html.splitting * {
   width: 560px;
 }
 
-.dialog.new-agent {
-  width: 640px;
-  /* The model and mode menus open over the recent folders, past the footer they hang from. */
-  overflow: visible;
-}
-
 .dialog-search {
   display: flex;
   align-items: center;
@@ -11941,7 +11925,8 @@ html.splitting * {
   padding: 6px;
 }
 
-.dialog-empty {
+.dialog-empty,
+.list-empty {
   display: block;
   padding: 12px;
   font-size: 13px;
@@ -12003,7 +11988,8 @@ html.splitting * {
   color: var(--dim);
 }
 
-.dialog-head {
+.dialog-head,
+.page-head {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -12153,21 +12139,17 @@ html.splitting * {
   outline: none;
 }
 
-/* The dialog that forks or moves a conversation. */
-.dialog.relocate {
-  width: 640px;
-}
-
-.dialog.relocate .dialog-head h2 {
+/* The page that forks or moves a conversation. */
+.page-form.relocate .page-head h2 {
   flex: 1;
 }
 
-.dialog.relocate .dialog-body {
+.page-form.relocate .page-body {
   gap: 16px;
   padding-top: 4px;
 }
 
-.dialog.relocate .dialog-actions {
+.page-form.relocate .page-actions {
   padding: 14px 20px 18px;
 }
 
@@ -12684,7 +12666,8 @@ html.splitting * {
   accent-color: var(--teal);
 }
 
-.dialog-head h2 {
+.dialog-head h2,
+.page-head h2 {
   flex: 1 1 auto;
   margin: 0;
   font-size: 16px;
@@ -12762,14 +12745,16 @@ html.splitting * {
   cursor: default;
 }
 
-.dialog-tabs {
+.dialog-tabs,
+.section-tabs {
   display: flex;
   gap: 4px;
   padding: 0 14px;
   border-bottom: 1px solid var(--line-divider);
 }
 
-.dialog-tab {
+.dialog-tab,
+.section-tab {
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -12782,20 +12767,24 @@ html.splitting * {
   font-size: 13px;
 }
 
-.dialog-tab .icon {
+.dialog-tab .icon,
+.section-tab .icon {
   color: var(--dim);
 }
 
-.dialog-tab.selected {
+.dialog-tab.selected,
+.section-tab.selected {
   border-bottom-color: var(--teal);
   color: var(--text);
 }
 
-.dialog-tab.selected .icon {
+.dialog-tab.selected .icon,
+.section-tab.selected .icon {
   color: var(--teal);
 }
 
-.dialog-body {
+.dialog-body,
+.page-body {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
@@ -12805,7 +12794,7 @@ html.splitting * {
   overflow-y: auto;
 }
 
-.dialog-footer {
+.page-footer {
   flex: none;
   display: flex;
   flex-direction: column;
@@ -12814,7 +12803,9 @@ html.splitting * {
   border-top: 1px solid var(--line-divider);
 }
 
-.dialog-note {
+.dialog-note,
+.page-note,
+.folder-note {
   font-size: 12.5px;
   color: var(--muted);
 }
@@ -12841,11 +12832,6 @@ html.splitting * {
 /* The agent map and an image's full view take most of the window's height. */
 .overlay.tall-overlay {
   padding-top: 40px;
-}
-
-.dialog.agent-map {
-  width: min(1240px, calc(100% - 32px));
-  height: calc(100% - 32px);
 }
 
 .map-head {
@@ -13098,6 +13084,14 @@ button.map-toggle:hover {
   color: var(--muted);
 }
 
+/* A row's numbers in one line, shown in place of the columns in a narrow dock. */
+.map-numbers {
+  display: none;
+  font-size: 12px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
 .map-line.second {
   font-size: 12.5px;
   color: var(--muted);
@@ -13168,6 +13162,7 @@ button.map-toggle:hover {
   flex: 1 1 auto;
   min-width: 0;
   margin: 0;
+  overflow-wrap: anywhere;
   font-size: 16px;
   font-weight: 600;
 }
@@ -13419,7 +13414,7 @@ button.map-toggle:hover {
   color: var(--muted);
 }
 
-/* The new agent dialog's name field: its label inside it, and "optional" at its end. Both
+/* The new agent page's name field: its label inside it, and "optional" at its end. Both
    classes, to win over `.folder-field`, which comes later. */
 .folder-field.name-field {
   min-height: 36px;
@@ -13612,7 +13607,7 @@ button.map-toggle:hover {
 }
 
 /* As tall as six recent folders, whose place it takes, so the Start button stays in view. */
-.dialog-list.folder-browse {
+.folder-browse {
   max-height: 214px;
   padding: 0;
 }
@@ -13787,14 +13782,16 @@ button.map-toggle:hover {
   grid-template-columns: repeat(6, minmax(0, 1fr));
 }
 
-.dialog-actions {
+.dialog-actions,
+.page-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
 }
 
-.dialog-actions .button.primary {
+.dialog-actions .button.primary,
+.page-actions .button.primary {
   padding-right: 8px;
 }
 
@@ -13885,7 +13882,7 @@ button.map-toggle:hover {
 }
 
 /* Claude accounts. Each account has a color, which `--acct` carries: its tag, its dot, the
-   account picker, the "Accounts" and "Add an account" dialogs, the plan card's accounts, and the
+   account picker, the "Accounts" and "Add an account" pages, the plan card's accounts, and the
    card of an agent whose account is not signed in. */
 .acct-tag {
   flex: none;
@@ -14047,16 +14044,8 @@ button.map-toggle:hover {
   color: var(--dim);
 }
 
-.dialog.add-account {
-  width: 600px;
-}
-
-.dialog.accounts {
-  width: 660px;
-}
-
-/* Focused as it opens, so that Tab starts inside it, without a ring around the dialog. */
-.dialog.accounts:focus {
+/* Focused as it opens, so that Tab starts inside it, without a ring around the page. */
+.page-form.accounts:focus {
   outline: none;
 }
 
@@ -14237,21 +14226,22 @@ button.map-toggle:hover {
   margin: 2px 0;
 }
 
-.dialog-footer.row {
+.page-footer.row {
   flex-direction: row;
   align-items: center;
 }
 
-.dialog-footer.row .dialog-actions {
+.page-footer.row .page-actions {
   flex: none;
 }
 
-.dialog-footer.row .hint {
+.page-footer.row .hint {
   flex: 1 1 auto;
   min-width: 0;
 }
 
-.dialog .button {
+.dialog .button,
+.page-form .button {
   white-space: nowrap;
 }
 
@@ -14297,7 +14287,7 @@ button.map-toggle:hover {
   background: var(--hover);
 }
 
-/* A row of the "Copy accounts" dialog: a tick, the account, and what the copy does with it. */
+/* A row of the "Copy accounts" page: a tick, the account, and what the copy does with it. */
 .copy-row {
   padding: 10px 12px;
   transition: background var(--motion-hover) var(--ease);
@@ -14904,7 +14894,8 @@ label.icon-button,
   color: var(--text-bright);
 }
 
-.dialog-tab:not(.selected):hover {
+.dialog-tab:not(.selected):hover,
+.section-tab:not(.selected):hover {
   border-bottom-color: #444444;
   color: var(--text-soft);
 }
@@ -15277,7 +15268,8 @@ html.splitting .sidebar {
   animation: fade-in var(--motion-in) var(--ease-out) backwards;
 }
 
-.dialog {
+.dialog,
+.page-form {
   animation: dialog-in var(--motion-in) var(--ease-out) backwards;
 }
 
@@ -15884,7 +15876,7 @@ html.splitting .sidebar {
   margin: -4px 0 0 26px;
 }
 
-/* Under a server's row in the Machines dialog, after a start without systemd. It folds in by its
+/* Under a server's row in the Machines page, after a start without systemd. It folds in by its
    height, so the rows under it move with it. Its top margin takes back the table's gap, which
    the clip gives again inside. */
 .machine-boot-fold {
@@ -16490,10 +16482,10 @@ html.splitting .sidebar {
   color: var(--amber);
 }
 
-/* On a short window, the new agent dialog's first message gets two lines in place of three, so
+/* On a short window, the new agent page's first message gets two lines in place of three, so
    its folder field and some recent folders stay in view above the name field. */
 @media (max-height: 760px) {
-  .dialog-footer .prompt-input {
+  .page-footer .prompt-input {
     min-height: 0;
     height: calc(2lh + 8px);
   }
@@ -16636,8 +16628,8 @@ html.splitting .sidebar {
   color: var(--text);
 }
 
-/* Scheduled tasks: the sidebar's "Scheduled" list (`ui/scheduled.rs`), the task dialog
-   (`ui/task_dialog.rs`), and the mark of a run's agent. */
+/* Scheduled tasks: the sidebar's "Scheduled" list (`ui/scheduled.rs`), the task page
+   (`ui/task_page.rs`), and the mark of a run's agent. */
 
 .popover.menu.scheduled-menu {
   --enter-y: -4px;
@@ -16849,10 +16841,6 @@ html.splitting .sidebar {
   color: var(--dim);
 }
 
-.dialog.task-dialog {
-  width: 680px;
-}
-
 .task-body {
   gap: 16px;
 }
@@ -17020,7 +17008,7 @@ html.splitting .sidebar {
   border-top: 1px solid var(--line-divider);
 }
 
-/* The task dialog's prompt: its images above the text, as in the composer. */
+/* The task page's prompt: its images above the text, as in the composer. */
 .prompt-box .attachments {
   padding: 0 0 4px;
 }
@@ -17045,4 +17033,269 @@ html.splitting .sidebar {
 .task-images-failed .form-error {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* Pages: the forms the user works in, as tabs of the docks (`ui/pages.rs`). */
+
+/* The app pages' tabs come first in a dock's strip, in a row of their own, which keeps its
+   width up to a part of the strip and then scrolls. */
+.tab-list.page-tabs {
+  flex: 0 0 auto;
+  max-width: 50%;
+}
+
+/* With no agent tab after it, the row may take the whole strip. */
+.tab-list.page-tabs.alone {
+  flex: 0 1 auto;
+  max-width: none;
+}
+
+/* An empty row takes a page tab dragged from the other dock. */
+.tab-list.page-tabs.empty {
+  min-width: 0;
+}
+
+.dragging-tab .tab-list.page-tabs.empty {
+  min-width: 56px;
+}
+
+/* The line between the app pages' tabs and the shown agent's. */
+.page-tabs-divider {
+  flex: none;
+  align-self: center;
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--line-control);
+}
+
+.file-tab.page-tab {
+  font-family: var(--sans);
+  font-size: 13px;
+}
+
+.file-tab.page-tab > .file-tab-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 30ch;
+}
+
+/* A task's name is cut, and the tab's title gives it whole. */
+.page-tab-title {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A page fills its dock under the tabs. */
+.page {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+  background: var(--panel);
+  outline: none;
+}
+
+/* The form a page shows: its head, its body and its footer, in a column. */
+.page-form {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The tab's "×" closes a page, and its title names it. */
+.page-head > .icon-button[aria-label="Close"],
+.page-head > .icon-button[aria-label="Hide"],
+.page .map-head > .icon-button[aria-label="Close"],
+.page-form.settings > .page-head {
+  display: none;
+}
+
+.page .zoom-frame {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* The way back from a machine's update screens to the Machines page's list. */
+.page-steps {
+  flex: none;
+  padding: 12px 20px 0;
+}
+
+.page-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* In a narrow dock, each control goes under its label. */
+@container (max-width: 520px) {
+  .setting-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .setting-row .segmented {
+    align-self: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .new-agent-target {
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .task-line {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .task-line > .folder-field.task-folder {
+    flex: none;
+  }
+
+  .page-footer.row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .page-actions {
+    flex-wrap: wrap;
+  }
+
+  .section-tabs {
+    flex-wrap: wrap;
+  }
+
+  /* The fork's and the move's columns share the width, and their pickers shrink. */
+  .relocate-grid {
+    grid-template-columns: 52px minmax(0, 1fr) 14px minmax(0, 1fr);
+    column-gap: 8px;
+  }
+
+  .relocate-to .machine-picker {
+    min-width: 0;
+  }
+}
+
+/* In a narrow dock, a machine's status, version and action go under its name. */
+@container (max-width: 640px) {
+  .machine-columns {
+    display: none;
+  }
+
+  .machine-grid-row {
+    grid-template-columns: 22px auto minmax(0, 1fr) auto 32px;
+    grid-template-areas:
+      "icon main main main more"
+      ". state version action action";
+    row-gap: 6px;
+  }
+
+  .machine-grid-row > .machine-cell-icon {
+    grid-area: icon;
+  }
+
+  .machine-grid-row > .machine-cell-main {
+    grid-area: main;
+  }
+
+  .machine-grid-row > .machine-cell-state {
+    grid-area: state;
+  }
+
+  .machine-grid-row > .machine-cell-version {
+    grid-area: version;
+  }
+
+  .machine-grid-row > .machine-cell-action {
+    grid-area: action;
+    justify-self: end;
+  }
+
+  .machine-grid-row > .server-more {
+    grid-area: more;
+  }
+}
+
+/* In a narrow dock, the map's details go under its outline. */
+@container (max-width: 860px) {
+  .map-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1.4fr) minmax(0, 1fr);
+  }
+
+  .map-outline {
+    border-right: 0;
+    border-bottom: 1px solid var(--line-divider);
+  }
+
+  .map-head,
+  .map-stats,
+  .map-foot {
+    flex-wrap: wrap;
+  }
+}
+
+/* In a dock too narrow for the outline's columns, a row's numbers go under its name, and the
+   stats take a line of their own. */
+@container (max-width: 520px) {
+  .map-columns,
+  .map-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .map-col {
+    display: none;
+  }
+
+  .map-line {
+    overflow: hidden;
+  }
+
+  /* The name keeps the first line, and the type and the tags wrap under it. */
+  .map-row-text > .map-line:first-child {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .map-line.map-numbers {
+    display: block;
+    text-overflow: ellipsis;
+  }
+
+  /* The buttons go under the subagent's name, which keeps the width. */
+  .map-detail-head {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .map-detail-head h3 {
+    flex-basis: calc(100% - 32px);
+  }
+
+  .map-stats {
+    flex: 1 1 100%;
+    row-gap: 4px;
+  }
+
+  .map-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .map-fact:nth-child(3) {
+    border-left: 0;
+  }
+
+  .map-fact:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
+  }
 }

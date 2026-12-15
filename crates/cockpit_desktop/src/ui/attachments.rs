@@ -1,8 +1,8 @@
-//! The images of a prompt, the composer's and the task dialog's: the attach button and its file
+//! The images of a prompt, the composer's and the task page's: the attach button and its file
 //! input, the row of thumbnails, and where an attached or pasted image goes.
 
 use cockpit_app::state::actions::{self, ImageTooLarge};
-use cockpit_app::state::tasks;
+use cockpit_app::state::tasks::{self, TaskTab};
 use cockpit_protocol::{AgentId, Base64, Image, ImageMediaType};
 use dioxus::html::FileData;
 use dioxus::prelude::*;
@@ -16,8 +16,8 @@ use crate::ui::icons::{Icon, IconKind};
 pub enum ImageTarget {
     /// The agent's draft, in the composer.
     Composer(AgentId),
-    /// The open task dialog's prompt.
-    Task,
+    /// The prompt of the task page of that tab.
+    Task(TaskTab),
 }
 
 /// Adds `image` to the prompt of `target`, unless it is over a prompt's limit.
@@ -26,10 +26,10 @@ pub fn add_image(cockpit: Cockpit, target: ImageTarget, image: Image) -> Result<
         ImageTarget::Composer(agent) => {
             cockpit.with_drafts(|_, drafts| actions::add_image(drafts, agent, image))
         }
-        ImageTarget::Task => {
+        ImageTarget::Task(tab) => {
             let mut added = Ok(());
             cockpit.update_with_drafts(|state, drafts| {
-                added = tasks::add_image(state, drafts, image);
+                added = tasks::add_image(state, drafts, tab, image);
             });
             added
         }
@@ -41,8 +41,10 @@ fn remove_image(cockpit: Cockpit, target: ImageTarget, index: usize) {
         ImageTarget::Composer(agent) => {
             cockpit.with_drafts(|_, drafts| actions::remove_image(drafts, agent, index));
         }
-        ImageTarget::Task => {
-            cockpit.update_with_drafts(|state, drafts| tasks::remove_image(state, drafts, index));
+        ImageTarget::Task(tab) => {
+            cockpit.update_with_drafts(|state, drafts| {
+                tasks::remove_image(state, drafts, tab, index);
+            });
         }
     }
 }
@@ -51,7 +53,7 @@ fn remove_image(cockpit: Cockpit, target: ImageTarget, index: usize) {
 /// `busy`.
 #[component]
 pub fn AttachButton(
-    input_id: &'static str,
+    #[props(into)] input_id: String,
     target: ImageTarget,
     #[props(default)] busy: bool,
 ) -> Element {
@@ -59,13 +61,13 @@ pub fn AttachButton(
     rsx! {
         label {
             class: "icon-button small",
-            r#for: input_id,
+            r#for: "{input_id}",
             title: "Attach an image, or paste a screenshot",
             aria_busy: busy,
             Icon { kind: IconKind::Plus, size: 16 }
         }
         input {
-            id: input_id,
+            id: "{input_id}",
             class: "hidden-input",
             r#type: "file",
             accept: accepted_images(),

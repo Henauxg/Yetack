@@ -6,6 +6,7 @@
 use cockpit_protocol::AgentId;
 
 use super::app_state::AppState;
+use super::docks::Dock;
 use super::terminals;
 use crate::prefs::BlocksForm;
 
@@ -45,7 +46,7 @@ impl BlocksView {
 }
 
 pub fn view(state: &AppState, agent: AgentId) -> BlocksView {
-    if terminals::side_open(state, agent) {
+    if terminals::side_open(state, agent) || state.ui.pages.has_tabs(Dock::Side, Some(agent)) {
         return BlocksView::BesideFileView;
     }
     if state.ui.chat_room == ChatRoom::TooNarrow {

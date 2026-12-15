@@ -1,4 +1,4 @@
-//! The machine sources in the Machines dialog: a card per source, which holds its machines' rows
+//! The machine sources in the Machines page: a card per source, which holds its machines' rows
 //! and folds, its ⋯ menu, the form that adds or edits a source with its Test, and the question
 //! before a machine's stop.
 
@@ -43,7 +43,7 @@ const LIST_HELP: &str = "A command run on this computer that prints the machines
 const HOST_HELP: &str = "The host the app gives ssh for a machine whose entry has no \"host\". {name} becomes the machine's name. Empty, the name itself.";
 const START_HELP: &str = "Starts a stopped machine, from its Start button. {name} becomes the machine's name, quoted for the shell.";
 const STOP_HELP: &str = "Stops a running machine, from the Stop beside its state. {name} becomes the machine's name, quoted for the shell. The app asks first while its agents are busy. A stop also ends the scheduled jobs of the idle agents.";
-const FOLDER_HELP: &str = "The folder the new agent dialog starts on for a machine of the source that has had no agent yet, as an absolute path on the machine.";
+const FOLDER_HELP: &str = "The folder the new agent page starts on for a machine of the source that has had no agent yet, as an absolute path on the machine.";
 const CLAUDE_HELP: &str = "How the daemon runs claude on these machines, in the agent's folder: for example, direnv exec . claude, to load the folder's environment first. The app sets it on each machine when it connects.";
 const ENVIRONMENT_HELP: &str = "Variables the app adds to the ssh it runs for these machines, which a ProxyCommand of your SSH config inherits.";
 const UPDATE_HELP: &str = "What the app does on a machine of the source whose yetack is older than the app: offer an Update button, or update it by itself once its agents are idle.";
@@ -81,7 +81,7 @@ pub fn SourceCardView(card: SourceCard, rows: Vec<MachineRow>, view: MachinesVie
     let toggle_menu = {
         let name = name.clone();
         move |event: MouseEvent| {
-            // The dialog closes an open menu on the clicks it gets.
+            // The page closes an open menu on the clicks it gets.
             event.stop_propagation();
             let Some(button) = more() else {
                 return;
@@ -630,7 +630,7 @@ pub fn SourceMenuView(open: Option<SourceMenu>) -> Element {
 }
 
 /// Names a source machine's busy agents before its stop command ends them, or the stop that waits
-/// for them. Each answer gives the Machines dialog back.
+/// for them. Each answer gives the Machines page back.
 #[component]
 pub fn ConfirmStopDialog(machine: MachineId) -> Element {
     let cockpit: Cockpit = use_context();

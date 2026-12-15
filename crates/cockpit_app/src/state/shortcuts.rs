@@ -6,15 +6,17 @@ use serde::Deserialize;
 
 use super::actions::{self, Direction, Step};
 use super::app_state::{AgentEntry, AppState};
+use super::docks::Dock;
 use super::drafts::Drafts;
 use super::find::{self, FindPane};
+use super::pages::PageKey;
 use super::requests::Outgoing;
 use super::transcript::WaitingKind;
 use super::ui_state::{Dialog, PaletteOrigin, Popover, Travel};
 use super::utf16_offset::Utf16Offset;
 use super::{
-    accounts, agent_map, blocks_view, file_reread, file_tree, open_file, quotes, relocate,
-    terminals, to_handle,
+    accounts, agent_map, blocks_view, file_reread, file_tree, open_file, quotes, terminals,
+    to_handle,
 };
 use crate::keymap::{Chord, Command};
 use crate::prefs::EscStop;
@@ -61,9 +63,18 @@ pub struct KeyPress {
     /// app sets it, not the page. Esc under it goes to [`escape_under_cover`].
     #[serde(skip)]
     pub covered: bool,
+    /// The page the key went to, as its tab names it (`PageKey::to_page`): the focus is in one of
+    /// the docks' pages.
+    #[serde(default)]
+    pub page: Option<String>,
 }
 
 impl KeyPress {
+    /// The page the key went to.
+    pub fn in_page(&self) -> Option<PageKey> {
+        self.page.as_deref().and_then(PageKey::from_page)
+    }
+
     pub fn is_escape(&self) -> bool {
         self.key == KEY_ESCAPE
     }
@@ -96,7 +107,7 @@ fn run(
     press: &KeyPress,
 ) -> Vec<Outgoing> {
     let target = press.target;
-    let no_dialog = state.ui.dialog.is_none() && !press.covered;
+    let no_dialog = state.ui.dialog.is_none() && !press.covered && press.page.is_none();
     match command {
         Command::Switcher => actions::toggle_switcher(state, drafts),
         Command::NewAgent => actions::open_new_agent(state, drafts),
@@ -112,9 +123,7 @@ fn run(
         Command::CloseAgent => {
             return match (&state.ui.dialog, state.ui.selected) {
                 (Some(Dialog::CloseAgent(agent)), _) => actions::close_agent(state, drafts, *agent),
-                (None, Some(agent)) if !press.covered => {
-                    actions::request_close(state, drafts, agent)
-                }
+                (None, Some(agent)) if no_dialog => actions::request_close(state, drafts, agent),
                 (Some(_) | None, _) => Vec::new(),
             };
         }
@@ -181,14 +190,31 @@ pub fn handle_key(state: &mut AppState, drafts: &mut Drafts, press: &KeyPress) -
             escape_under_cover(state, drafts);
             return Vec::new();
         }
+        // In a pop-out window's page, Esc closes the menu that window draws, else what is open
+        // in the page: what the main window shows stays.
+        if let Some(page) = press.in_page()
+            && let Some(Dock::Window(id)) = state.ui.pages.dock_of(&page)
+        {
+            if state.ui.popover_window() == Some(id) {
+                state.ui.close_popover();
+            } else {
+                state.ui.close_page_step(page);
+            }
+            return Vec::new();
+        }
         // The comment field closes first, and alone: a dialog behind it stays.
         if quotes::cancel(drafts, state.ui.selected) {
             return Vec::new();
         }
-        if relocate::step_back(state) {
+        // In a page, Esc closes what is open there, and never the page nor a turn.
+        if let Some(page) = press.in_page() {
+            if !state.ui.close_all() {
+                state.ui.close_page_step(page);
+            }
             return Vec::new();
         }
         keep_palette_dismissed(state, drafts);
+        // What the pages hold stays: Esc there closes it (`KeyPress.page`).
         if state.ui.close_overlays() {
             return Vec::new();
         }
@@ -205,12 +231,17 @@ pub fn handle_key(state: &mut AppState, drafts: &mut Drafts, press: &KeyPress) -
         }
         return stop_on_escape(state);
     }
-    // The map takes its keys from anywhere, the composer behind it included.
-    if matches!(state.ui.dialog, Some(Dialog::AgentMap(_))) {
+    // The map takes its keys from anywhere in its page.
+    if let Some(page @ PageKey::AgentMap(_)) = press.in_page() {
         if command || press.alt {
             return Vec::new();
         }
+        state.ui.pages.focus(page);
         return agent_map::press(state, &press.key);
+    }
+    // The chat's keys stay out of a page.
+    if press.page.is_some() {
+        return Vec::new();
     }
     // Alt+Enter in the composer queues the message until the turn ends.
     let queues = press.alt && !command && !press.shift && press.key == KEY_ENTER;
@@ -414,8 +445,12 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    use crate::state::SettingsView;
+    use crate::state::agent_map::MapMenu;
     use crate::state::app_state::{ConnectionState, Loadable};
     use crate::state::fixtures::{state_with, summary, the_machine_mut};
+    use crate::state::pages::{self, Page};
+    use crate::state::projects::RuleKind;
     use crate::state::ui_state::Dialog;
 
     fn press(key: &str, target: KeyTarget) -> KeyPress {
@@ -431,6 +466,15 @@ mod tests {
             selection: String::new(),
             covered: false,
             in_find: false,
+            page: None,
+        }
+    }
+
+    /// A key that went to the page of `key`.
+    fn in_page(page: PageKey, key: &str, target: KeyTarget) -> KeyPress {
+        KeyPress {
+            page: Some(page.to_page()),
+            ..press(key, target)
         }
     }
 
@@ -555,26 +599,37 @@ mod tests {
             });
         }
 
+        let map = PageKey::AgentMap(AgentId::new(1));
+        let selected = |state: &AppState| agent_map::shown_map(state).map(|view| view.selected);
+
         handle_key(&mut state, &mut drafts, &ctrl("m"));
-        let on_the_agent = handle_key(&mut state, &mut drafts, &press("y", KeyTarget::Page));
+        let on_the_agent = handle_key(&mut state, &mut drafts, &in_page(map, "y", KeyTarget::Page));
         handle_key(
             &mut state,
             &mut drafts,
             &press("ArrowDown", KeyTarget::Composer),
         );
-        let answered = handle_key(&mut state, &mut drafts, &press("y", KeyTarget::Page));
+        let outside_the_map = selected(&state);
+        handle_key(
+            &mut state,
+            &mut drafts,
+            &in_page(map, "ArrowDown", KeyTarget::Field),
+        );
+        let answered = handle_key(&mut state, &mut drafts, &in_page(map, "y", KeyTarget::Page));
 
         assert!(on_the_agent.is_empty(), "the agent's row has no card");
-        assert!(matches!(
-            &state.ui.dialog,
-            Some(Dialog::AgentMap(view)) if view.selected == MapRow::Subagent(subagent)
-        ));
+        assert_eq!(
+            outside_the_map,
+            Some(MapRow::Agent),
+            "a key outside the map's page leaves it alone"
+        );
+        assert_eq!(selected(&state), Some(MapRow::Subagent(subagent)));
         assert!(matches!(
             sent_answer(&answered),
             Some(Answer::Approval(answer)) if answer.decision == ApprovalDecision::Allow
         ));
         handle_key(&mut state, &mut drafts, &ctrl("m"));
-        assert_eq!(state.ui.dialog, None);
+        assert_eq!(agent_map::shown_map(&state), None);
     }
 
     /// Option+Left moves by word in the message on macOS: there, Alt+Left goes nowhere.
@@ -601,7 +656,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_k_and_ctrl_n_open_their_dialogs() {
+    fn ctrl_k_opens_the_switcher_and_ctrl_n_the_new_agent_page() {
         let mut drafts = Drafts::default();
         let mut state = state(AgentStatus::Idle, None);
 
@@ -609,7 +664,13 @@ mod tests {
         assert!(matches!(state.ui.dialog, Some(Dialog::Switcher)));
 
         handle_key(&mut state, &mut drafts, &ctrl("N"));
-        assert!(matches!(state.ui.dialog, Some(Dialog::NewAgent(_))));
+        assert!(state.ui.pages.new_agent().is_some());
+
+        // The new agent page open does not keep the switcher from opening.
+        state.ui.close_dialog();
+        handle_key(&mut state, &mut drafts, &ctrl("k"));
+        assert!(matches!(state.ui.dialog, Some(Dialog::Switcher)));
+        assert!(state.ui.pages.new_agent().is_some());
     }
 
     #[test]
@@ -638,9 +699,10 @@ mod tests {
         assert_eq!(state.ui.dialog, None);
     }
 
-    /// The dialog that moves a conversation: Esc closes its dropdown, then the dialog.
+    /// The page that moves a conversation: Esc closes its dropdown, and then neither the page nor
+    /// the agent's turn.
     #[test]
-    fn escape_closes_the_move_dialogs_dropdown_before_the_dialog() {
+    fn escape_closes_the_move_pages_dropdown_and_leaves_the_page_and_the_turn() {
         use cockpit_protocol::ClaudeSessionId;
 
         use crate::state::{RelocateAction, RelocateMenu};
@@ -651,18 +713,28 @@ mod tests {
         if let Some(entry) = state.agents.get_mut(&agent) {
             entry.summary.session = Some(ClaudeSessionId::new("session-1".to_owned()));
         }
-        relocate::open(&mut state, &mut drafts, agent, RelocateAction::Fork);
-        relocate::toggle_menu(&mut state, RelocateMenu::Account);
+        crate::state::relocate::open(&mut state, &mut drafts, agent, RelocateAction::Fork);
+        crate::state::relocate::toggle_menu(&mut state, RelocateMenu::Account, agent);
+        let page = PageKey::Relocate(agent);
         let mut escape = |state: &mut AppState| {
-            handle_key(state, &mut drafts, &press(KEY_ESCAPE, KeyTarget::Field))
+            handle_key(
+                state,
+                &mut drafts,
+                &in_page(page, KEY_ESCAPE, KeyTarget::Field),
+            )
         };
 
-        escape(&mut state);
-        let first = state.ui.dialog.clone();
-        escape(&mut state);
+        let first = escape(&mut state);
+        let menu_after = state.ui.pages.relocate(agent).map(|form| form.menu);
+        let second = escape(&mut state);
 
-        assert!(matches!(first, Some(Dialog::Relocate(form)) if form.menu.is_none()));
-        assert_eq!(state.ui.dialog, None);
+        assert!(first.is_empty() && second.is_empty());
+        assert_eq!(menu_after, Some(None));
+        assert!(
+            state.ui.pages.relocate(agent).is_some(),
+            "Esc never closes a page"
+        );
+        assert_eq!(state.ui.dialog, None, "nor asks to stop the working agent");
     }
 
     /// A dialog of the app's own covers the views as a shared one does: Esc closes what shows
@@ -1415,6 +1487,163 @@ mod tests {
             sent_answer(&denied),
             Some(Answer::Approval(answer)) if answer.decision == ApprovalDecision::Deny
         ));
+    }
+
+    /// The Settings page, focused, with its field that adds a rule open.
+    fn settings_adding_a_rule(state: &mut AppState) {
+        pages::open(
+            state,
+            Page::Settings(SettingsView {
+                adding_rule: Some(RuleKind::Folder),
+                ..Default::default()
+            }),
+        );
+    }
+
+    fn adding_rule(state: &AppState) -> bool {
+        state
+            .ui
+            .pages
+            .settings()
+            .is_some_and(|view| view.adding_rule.is_some())
+    }
+
+    #[test]
+    fn escape_in_the_chat_leaves_a_page_out_of_sight_alone_and_asks_to_stop() {
+        let mut drafts = Drafts::default();
+        let mut state = state_with(vec![
+            summary(1, AgentStatus::Idle),
+            summary(2, AgentStatus::Working),
+        ]);
+        state.ui.selected = Some(AgentId::new(1));
+        agent_map::open_on_agent(&mut state, AgentId::new(1));
+        if let Some(view) = state.ui.pages.map_mut(AgentId::new(1)) {
+            view.menu = Some(MapMenu {
+                item: ItemId::new(4),
+                x: 10,
+                y: 20,
+            });
+        }
+        actions::select_agent(&mut state, AgentId::new(2));
+
+        handle_key(
+            &mut state,
+            &mut drafts,
+            &press(KEY_ESCAPE, KeyTarget::Composer),
+        );
+
+        assert!(
+            state
+                .ui
+                .pages
+                .map(AgentId::new(1))
+                .is_some_and(|view| view.menu.is_some()),
+            "the other agent's map keeps its menu"
+        );
+        assert_eq!(state.ui.dialog, Some(Dialog::StopAgent(AgentId::new(2))));
+    }
+
+    #[test]
+    fn escape_under_the_apps_own_dialog_closes_it_before_what_a_page_holds() {
+        let mut drafts = Drafts::default();
+        let mut state = state(AgentStatus::Idle, None);
+        settings_adding_a_rule(&mut state);
+
+        let closes = escape_under_cover(&mut state, &mut drafts);
+
+        assert!(closes, "the app's dialog closes");
+        assert!(adding_rule(&state), "the page beside it keeps its field");
+    }
+
+    #[test]
+    fn escape_in_the_chat_closes_a_popover_and_leaves_what_the_page_beside_it_holds() {
+        let mut drafts = Drafts::default();
+        let mut state = state(AgentStatus::Working, None);
+        settings_adding_a_rule(&mut state);
+        state.ui.popover = Some(Popover::Usage);
+        let escape = press(KEY_ESCAPE, KeyTarget::Composer);
+
+        handle_key(&mut state, &mut drafts, &escape);
+        let popover_after_first = state.ui.popover;
+        let dialog_after_first = state.ui.dialog.clone();
+        handle_key(&mut state, &mut drafts, &escape);
+
+        assert_eq!(popover_after_first, None);
+        assert_eq!(dialog_after_first, None, "the popover closes alone");
+        assert_eq!(state.ui.dialog, Some(Dialog::StopAgent(AgentId::new(1))));
+        assert!(adding_rule(&state), "the page keeps its field");
+    }
+
+    #[test]
+    fn escape_in_a_window_closes_its_menu_then_what_its_page_holds() {
+        let mut drafts = Drafts::default();
+        let mut state = state(AgentStatus::Working, None);
+        settings_adding_a_rule(&mut state);
+        pages::move_to_window(&mut state, PageKey::Settings, None, None);
+        state.ui.popover = Some(Popover::PageTabMenu {
+            page: PageKey::Settings,
+            x: 10,
+            y: 10,
+        });
+        let escape = in_page(PageKey::Settings, KEY_ESCAPE, KeyTarget::Page);
+
+        handle_key(&mut state, &mut drafts, &escape);
+        let field_after_first = adding_rule(&state);
+        handle_key(&mut state, &mut drafts, &escape);
+        handle_key(&mut state, &mut drafts, &escape);
+
+        assert!(field_after_first, "the menu closes alone");
+        assert_eq!(state.ui.popover, None);
+        assert!(!adding_rule(&state));
+        assert!(state.ui.pages.contains(&PageKey::Settings));
+        assert_eq!(state.ui.dialog, None, "Esc in a page never stops a turn");
+    }
+
+    #[test]
+    fn escape_in_a_window_leaves_what_the_main_window_shows() {
+        let mut drafts = Drafts::default();
+        let mut state = state(AgentStatus::Working, None);
+        settings_adding_a_rule(&mut state);
+        pages::move_to_window(&mut state, PageKey::Settings, None, None);
+        state.ui.popover = Some(Popover::Usage);
+        let escape = in_page(PageKey::Settings, KEY_ESCAPE, KeyTarget::Page);
+
+        handle_key(&mut state, &mut drafts, &escape);
+
+        assert!(!adding_rule(&state), "the window's page closes its field");
+        assert_eq!(state.ui.popover, Some(Popover::Usage));
+    }
+
+    #[test]
+    fn close_agents_shortcut_in_a_page_closes_nothing() {
+        let mut drafts = Drafts::default();
+        let mut state = state(AgentStatus::Idle, None);
+        pages::open(&mut state, Page::Settings(Default::default()));
+        let shortcut = KeyPress {
+            ctrl: true,
+            shift: true,
+            ..in_page(PageKey::Settings, "w", KeyTarget::Page)
+        };
+
+        let sent = handle_key(&mut state, &mut drafts, &shortcut);
+
+        assert!(sent.is_empty());
+        assert!(state.agents.contains_key(&AgentId::new(1)));
+        assert_eq!(state.ui.dialog, None);
+        assert!(state.ui.closed.is_none());
+    }
+
+    #[test]
+    fn keys_in_a_page_leave_the_chat_alone() {
+        let mut drafts = Drafts::default();
+        let mut state = state(AgentStatus::NeedsYou, Some(approval()));
+        pages::open(&mut state, Page::Settings(Default::default()));
+
+        let in_settings = in_page(PageKey::Settings, "y", KeyTarget::Page);
+        assert!(handle_key(&mut state, &mut drafts, &in_settings).is_empty());
+        // Another agent's map does not take the keys either.
+        let other_map = in_page(PageKey::AgentMap(AgentId::new(2)), "y", KeyTarget::Page);
+        assert!(handle_key(&mut state, &mut drafts, &other_map).is_empty());
     }
 
     #[test]

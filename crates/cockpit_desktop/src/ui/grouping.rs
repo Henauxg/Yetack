@@ -9,7 +9,7 @@ use crate::connection::Cockpit;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::Presence;
 
-/// A choice, as the menu and the Settings dialog name it.
+/// A choice, as the menu and the Settings page name it.
 pub fn group_by_label(group_by: GroupBy) -> &'static str {
     match group_by {
         GroupBy::Machine => "Machine",

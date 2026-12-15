@@ -47,6 +47,7 @@ pub mod notification_ledger;
 pub mod notification_levels;
 pub mod open_file;
 pub mod page_copy;
+pub mod pages;
 pub mod project_menu;
 pub mod projects;
 pub mod quotes;
@@ -94,7 +95,7 @@ pub use ui_state::{
     Block, BranchCard, ChatReveal, Dialog, FileSearch, FolderList, FormMenu, ImageView,
     MachineEdit, MachineMenu, MachinesView, McpTab, McpView, MenuSide, NewAgentForm, NewAgentTab,
     NoteKind, OpenFileView, PaletteOrigin, Popover, RefusedChord, RelocateAction, RelocateForm,
-    RelocateMenu, RevealPlace, SettingsTab, SettingsView, SourceMenu, StopQuestion, TabMenuOrigin,
+    RelocateMenu, RevealPlace, SettingsTab, SettingsView, SourceMenu, TabMenuOrigin,
     TerminalFolderForm, TitleEdit, TitlePlace, ToolFilter, Travel, ViewMode, WindowSpot,
     is_markdown,
 };

@@ -278,8 +278,8 @@ pub fn target(state: &AppState, drafts: &Drafts) -> Option<TabTarget> {
     })
 }
 
-/// A pop-out window as a menu names it: the names of its first two tabs.
-fn window_name(state: &AppState, window: PopoutId) -> String {
+/// A pop-out window as a menu names it: the names of its first two tabs, its pages last.
+pub(crate) fn window_name(state: &AppState, window: PopoutId) -> String {
     let Some(popout) = state.ui.popouts.get(&window) else {
         return String::new();
     };
@@ -307,6 +307,14 @@ fn window_name(state: &AppState, window: PopoutId) -> String {
             });
         }
     }
+    names.extend(
+        state
+            .ui
+            .pages
+            .in_window(window)
+            .iter()
+            .map(|page| page.name().to_owned()),
+    );
     let more = names.len() > 2;
     names.truncate(2);
     let mut name = names.join(", ");

@@ -1,36 +1,40 @@
-//! The task dialog: a scheduled task's prompt, where its runs go, when it runs, and its rules.
-//! The prompt box and the pickers are the new agent dialog's.
+//! A scheduled task's page: its prompt, where its runs go, when it runs, and its rules. The
+//! prompt box and the pickers are the new agent page's.
+
+use std::sync::Arc;
 
 use cockpit_app::format::{self, MODEL_CHOICES};
-use cockpit_app::state::accounts;
-use cockpit_app::state::claude_defaults::{DialogDefaults, Lookup};
+use cockpit_app::state::claude_defaults::{Lookup, PageDefaults};
+use cockpit_app::state::folder_field::FieldOwner;
 use cockpit_app::state::machines::MachineName;
+use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::tasks::{
-    self, AfterSave, AgentChoice, FormImages, Place, TaskForm, TaskMenu, WhenKind,
+    self, AfterSave, AgentChoice, FormImages, Place, TaskForm, TaskMenu, TaskTab, WhenKind,
 };
+use cockpit_app::state::{accounts, chat_images};
 use cockpit_protocol::{
     AgentWorks, KeepRuns, LastRunWorks, MAX_EVERY_HOURS, MAX_TASK_NAME_CHARS, MissedRun, Weekday,
 };
 use dioxus::prelude::*;
 use strum::VariantArray;
 
-use crate::bridge::{self, FOLDER_FIELD_ID};
+use crate::bridge;
 use crate::connection::{Clock, Cockpit};
 use crate::ui::accounts::AccountPicker;
 use crate::ui::attachments::{AttachButton, Attachments, ImageTarget};
 use crate::ui::composer::mode_icon;
-use crate::ui::dialogs::{
-    DEFAULT_MODE, DEFAULT_MODEL, FolderRows, FormModeMenu, FormModelMenu, folder_key, type_folder,
-};
+use crate::ui::folder_field::{FolderRows, folder_key, type_folder};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::MachinePicker;
+use crate::ui::new_agent_page::{DEFAULT_MODE, DEFAULT_MODEL, FormModeMenu, FormModelMenu};
 use crate::ui::presence::Presence;
 use crate::ui::send_later::ClockField;
 
+/// The ids of a task page's elements, before its page's key (`bridge::page_element_id`): two task
+/// pages may show at once.
 const NAME_ID: &str = "task-name";
 const PROMPT_ID: &str = "task-prompt";
 const MACHINE_ID: &str = "task-machine";
-/// Its own id: the composer's file input stays on the page under the dialog.
 const ATTACH_ID: &str = "task-attach-input";
 /// What "An existing agent" says of its runs.
 const EXISTING_AGENT_HELP: &str = "Each run sends the prompt to this agent as a message. It keeps what it learned, but its context grows, and a run waits while you talk to it.";
@@ -38,12 +42,17 @@ const EXISTING_AGENT_HELP: &str = "Each run sends the prompt to this agent as a 
 const WHEN_HELP_CLASS: &str = "task-help task-when-help";
 
 #[component]
-pub fn TaskDialog(form: TaskForm) -> Element {
+pub fn TaskPage(form: TaskForm) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
+    let tab = form.tab();
+    let id = |base: &str| bridge::page_element_id(base, PageKey::Task(tab));
+    let (name_id, prompt_id, machine_id, attach_id) =
+        (id(NAME_ID), id(PROMPT_ID), id(MACHINE_ID), id(ATTACH_ID));
+    let focus_name = name_id.clone();
     // The fields start from the drafts, then follow the keyboard alone.
-    let name_seed = use_hook(|| cockpit.drafts.peek().task.name.clone());
-    let prompt_seed = use_hook(|| cockpit.drafts.peek().task.prompt.clone());
+    let name_seed = use_hook(|| cockpit.drafts.peek().task(tab).name.clone());
+    let prompt_seed = use_hook(|| cockpit.drafts.peek().task(tab).prompt.clone());
     let editing = form.task.is_some();
     let menu_open = form.menu.is_some();
     let heading = if editing {
@@ -73,7 +82,7 @@ pub fn TaskDialog(form: TaskForm) -> Element {
     };
     let save = move |then: AfterSave| {
         cockpit.change_with_drafts(|state, drafts| {
-            tasks::save(state, drafts, then, now())
+            tasks::save(state, drafts, tab, then, now())
                 .into_iter()
                 .collect()
         });
@@ -90,35 +99,25 @@ pub fn TaskDialog(form: TaskForm) -> Element {
     let toggle = move |menu: TaskMenu| {
         move |event: MouseEvent| {
             event.stop_propagation();
-            cockpit.update(|state| tasks::toggle_menu(state, menu));
+            cockpit.update(|state| tasks::toggle_menu(state, tab, menu));
         }
     };
     let saving = form.saving;
     rsx! {
         div {
-            class: "dialog task-dialog",
-            role: "dialog",
+            class: "page-form task-form",
             aria_label: heading,
             onclick: move |event| {
                 event.stop_propagation();
                 if menu_open {
-                    cockpit.update(|state| tasks::with_form(state, |form| form.menu = None));
+                    cockpit.update(|state| tasks::with_form(state, tab, |form| form.menu = None));
                 }
             },
-            div { class: "dialog-head",
-                h2 { "{heading}" }
-                button {
-                    class: "icon-button small",
-                    aria_label: "Close",
-                    onclick: move |_| cockpit.update(|state| state.ui.dialog = None),
-                    Icon { kind: IconKind::Close, size: 14 }
-                }
-            }
-            div { class: "dialog-body task-body",
+            div { class: "page-body task-body",
                 div { class: "field-group",
-                    label { class: "field-label", r#for: NAME_ID, "Name" }
+                    label { class: "field-label", r#for: "{name_id}", "Name" }
                     input {
-                        id: NAME_ID,
+                        id: "{name_id}",
                         class: "text-field",
                         r#type: "text",
                         maxlength: "{MAX_TASK_NAME_CHARS}",
@@ -126,23 +125,23 @@ pub fn TaskDialog(form: TaskForm) -> Element {
                         initial_value: "{name_seed}",
                         onmounted: move |_| {
                             if !editing {
-                                bridge::focus_field_at_end(NAME_ID);
+                                bridge::focus_field_at_end(&focus_name);
                             }
                         },
-                        oninput: move |event: FormEvent| cockpit.with_drafts(|_, drafts| drafts.task.name = event.value()),
+                        oninput: move |event: FormEvent| cockpit.with_drafts(|_, drafts| drafts.task_mut(tab).name = event.value()),
                     }
                 }
                 div { class: "field-group",
-                    label { class: "field-label", r#for: PROMPT_ID, "Prompt" }
+                    label { class: "field-label", r#for: "{prompt_id}", "Prompt" }
                     div { class: "prompt-box",
-                        TaskImages { images: form.images.clone() }
+                        TaskImages { images: form.images.clone(), tab }
                         textarea {
-                            id: PROMPT_ID,
+                            id: "{prompt_id}",
                             class: "prompt-input",
                             rows: "3",
                             placeholder: "What should each run do?",
                             initial_value: "{prompt_seed}",
-                            oninput: move |event: FormEvent| cockpit.with_drafts(|_, drafts| drafts.task.prompt = event.value()),
+                            oninput: move |event: FormEvent| cockpit.with_drafts(|_, drafts| drafts.task_mut(tab).prompt = event.value()),
                             onkeydown: move |event: KeyboardEvent| {
                                 let command = event.modifiers().ctrl() || event.modifiers().meta();
                                 if command && event.key() == Key::Enter && !event.is_auto_repeating() {
@@ -152,7 +151,7 @@ pub fn TaskDialog(form: TaskForm) -> Element {
                             },
                         }
                         div { class: "prompt-tools",
-                            AttachButton { input_id: ATTACH_ID, target: ImageTarget::Task, busy: saving.is_some() }
+                            AttachButton { input_id: attach_id, target: ImageTarget::Task(tab), busy: saving.is_some() }
                             div { class: "menu-anchor",
                                 button {
                                     class: if model_open { "menu-button raised open" } else { "menu-button raised" },
@@ -170,9 +169,9 @@ pub fn TaskDialog(form: TaskForm) -> Element {
                                     FormModelMenu {
                                         model: form.model.clone(),
                                         effort: form.effort,
-                                        defaults: DialogDefaults { effort: Lookup::Nothing, model: None },
-                                        on_model: move |model| cockpit.update(|state| tasks::with_form(state, |form| form.model = model)),
-                                        on_effort: move |effort| cockpit.update(|state| tasks::with_form(state, |form| form.effort = effort)),
+                                        defaults: PageDefaults { effort: Lookup::Nothing, model: None },
+                                        on_model: move |model| cockpit.update(|state| tasks::with_form(state, tab, |form| form.model = model)),
+                                        on_effort: move |effort| cockpit.update(|state| tasks::with_form(state, tab, |form| form.effort = effort)),
                                     }
                                 }
                             }
@@ -191,7 +190,7 @@ pub fn TaskDialog(form: TaskForm) -> Element {
                                 Presence { open: mode_open,
                                     FormModeMenu {
                                         mode: form.mode,
-                                        on_mode: move |mode| cockpit.update(|state| tasks::with_form(state, |form| {
+                                        on_mode: move |mode| cockpit.update(|state| tasks::with_form(state, tab, |form| {
                                             form.mode = mode;
                                             form.menu = None;
                                         })),
@@ -208,7 +207,7 @@ pub fn TaskDialog(form: TaskForm) -> Element {
                         label: "Runs in",
                         options: vec!["A new agent each run", "An existing agent"],
                         chosen: usize::from(form.place == Place::Agent),
-                        on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, |form| {
+                        on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, tab, |form| {
                             form.place = if index == 0 { Place::NewAgent } else { Place::Agent };
                             form.menu = None;
                         })),
@@ -217,12 +216,12 @@ pub fn TaskDialog(form: TaskForm) -> Element {
                         div { class: "task-line",
                             if !machines.is_empty() {
                                 MachinePicker {
-                                    id: MACHINE_ID,
+                                    id: machine_id.clone(),
                                     options: machines.clone(),
                                     picked: Some(form.machine),
                                     open: form.menu == Some(TaskMenu::Machine),
-                                    on_toggle: move |()| cockpit.update(|state| tasks::toggle_menu(state, TaskMenu::Machine)),
-                                    on_pick: move |machine| cockpit.update(|state| tasks::pick_machine(state, machine)),
+                                    on_toggle: move |()| cockpit.update(|state| tasks::toggle_menu(state, tab, TaskMenu::Machine)),
+                                    on_pick: move |machine| cockpit.update(|state| tasks::pick_machine(state, tab, machine)),
                                 }
                             }
                             if let Some(account) = account {
@@ -232,18 +231,19 @@ pub fn TaskDialog(form: TaskForm) -> Element {
                                     open: form.menu == Some(TaskMenu::Account),
                                     title: "Account each run's agent runs with".to_owned(),
                                     manage: false,
-                                    on_toggle: move |()| cockpit.update(|state| tasks::toggle_menu(state, TaskMenu::Account)),
-                                    on_pick: move |id| cockpit.update(|state| tasks::pick_account(state, id)),
+                                    on_toggle: move |()| cockpit.update(|state| tasks::toggle_menu(state, tab, TaskMenu::Account)),
+                                    on_pick: move |id| cockpit.update(|state| tasks::pick_account(state, tab, id)),
                                 }
                             }
-                            TaskFolder { machine: machine_name.name.clone() }
+                            TaskFolder { machine: machine_name.name.clone(), tab }
                         }
                         if let Some(list) = form.folders.clone() {
-                            FolderRows { list, escape: "Esc to close the list" }
+                            FolderRows { list, owner: FieldOwner::Task(tab), escape: "Esc to close the list" }
                         }
                     } else {
                         div { class: "task-line",
                             AgentPicker {
+                                tab,
                                 machine: machine_name.name.clone(),
                                 picked: picked.clone(),
                                 choices: choices.clone(),
@@ -256,7 +256,7 @@ pub fn TaskDialog(form: TaskForm) -> Element {
                             help: None,
                             options: vec!["Send after its turn", "Skip this run"],
                             chosen: usize::from(form.if_agent_works == AgentWorks::Skip),
-                            on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, |form| {
+                            on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, tab, |form| {
                                 form.if_agent_works = if index == 0 { AgentWorks::SendAfterTurn } else { AgentWorks::Skip };
                             })),
                         }
@@ -268,7 +268,7 @@ pub fn TaskDialog(form: TaskForm) -> Element {
                         label: "When",
                         options: WhenKind::VARIANTS.iter().map(|kind| kind.label()).collect::<Vec<_>>(),
                         chosen: WhenKind::VARIANTS.iter().position(|kind| *kind == form.when).unwrap_or(0),
-                        on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, |form| {
+                        on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, tab, |form| {
                             form.when = WhenKind::VARIANTS.get(index).copied().unwrap_or_default();
                         })),
                     }
@@ -282,7 +282,7 @@ pub fn TaskDialog(form: TaskForm) -> Element {
                         help: Some("Its agent may still be busy, or wait for you.".to_owned()),
                         options: vec!["Skip this run", "Run anyway"],
                         chosen: usize::from(form.if_last_run_works == LastRunWorks::RunAnyway),
-                        on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, |form| {
+                        on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, tab, |form| {
                             form.if_last_run_works = if index == 0 { LastRunWorks::Skip } else { LastRunWorks::RunAnyway };
                         })),
                     }
@@ -292,7 +292,7 @@ pub fn TaskDialog(form: TaskForm) -> Element {
                     help: None,
                     options: vec!["Run once when it is back", "Skip"],
                     chosen: usize::from(form.if_missed == MissedRun::Skip),
-                    on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, |form| {
+                    on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, tab, |form| {
                         form.if_missed = if index == 0 { MissedRun::RunOnce } else { MissedRun::Skip };
                     })),
                 }
@@ -302,7 +302,7 @@ pub fn TaskDialog(form: TaskForm) -> Element {
                         help: Some("A run that needs you, works, or that you marked stays.".to_owned()),
                         options: vec!["Keep all", "Keep the last 5"],
                         chosen: usize::from(form.keep == KeepRuns::LastFive),
-                        on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, |form| {
+                        on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, tab, |form| {
                             form.keep = if index == 0 { KeepRuns::All } else { KeepRuns::LastFive };
                         })),
                     }
@@ -312,7 +312,7 @@ pub fn TaskDialog(form: TaskForm) -> Element {
                 if let Some(error) = &form.error {
                     span { class: "form-error", role: "alert", "{error}" }
                 }
-                div { class: "dialog-actions",
+                div { class: "page-actions",
                     button {
                         class: if saving.is_some() { "button disabled" } else { "button" },
                         disabled: saving.is_some(),
@@ -329,7 +329,7 @@ pub fn TaskDialog(form: TaskForm) -> Element {
                     span { class: "spacer" }
                     button {
                         class: "button",
-                        onclick: move |_| cockpit.update(|state| state.ui.dialog = None),
+                        onclick: move |_| cockpit.update(|state| pages::close(state, PageKey::Task(tab))),
                         "Cancel"
                     }
                     button {
@@ -354,12 +354,13 @@ pub fn TaskDialog(form: TaskForm) -> Element {
 #[component]
 fn WhenFields(form: TaskForm) -> Element {
     let cockpit: Cockpit = use_context();
+    let tab = form.tab();
     let time_field = rsx! {
         ClockField {
             class: "task-time",
             title: "The time it runs, as HH:MM, on this computer's clock",
             value: form.time.clone(),
-            on_input: move |time| cockpit.update(|state| tasks::type_time(state, time)),
+            on_input: move |time| cockpit.update(|state| tasks::type_time(state, tab, time)),
         }
     };
     rsx! {
@@ -373,7 +374,7 @@ fn WhenFields(form: TaskForm) -> Element {
                         initial_value: "{tasks::date_text(form.date)}",
                         oninput: move |event: FormEvent| {
                             if let Some(date) = tasks::parse_date(&event.value()) {
-                                cockpit.update(|state| tasks::with_form(state, |form| form.date = date));
+                                cockpit.update(|state| tasks::with_form(state, tab, |form| form.date = date));
                             }
                         },
                     }
@@ -394,7 +395,7 @@ fn WhenFields(form: TaskForm) -> Element {
                                         key: "{tasks::weekday_label(day)}",
                                         class: if on { "day-chip on" } else { "day-chip" },
                                         aria_pressed: on,
-                                        onclick: move |_| cockpit.update(|state| tasks::toggle_day(state, day)),
+                                        onclick: move |_| cockpit.update(|state| tasks::toggle_day(state, tab, day)),
                                         "{tasks::weekday_label(day)}"
                                     }
                                 }
@@ -413,7 +414,7 @@ fn WhenFields(form: TaskForm) -> Element {
                         max: "{MAX_EVERY_HOURS}",
                         aria_label: "Hours between two runs",
                         initial_value: "{form.every}",
-                        oninput: move |event: FormEvent| cockpit.update(|state| tasks::type_every(state, &event.value())),
+                        oninput: move |event: FormEvent| cockpit.update(|state| tasks::type_every(state, tab, &event.value())),
                     }
                     span { class: "task-word", "hours, from" }
                     {time_field}
@@ -426,6 +427,7 @@ fn WhenFields(form: TaskForm) -> Element {
 /// The agent each run sends its prompt to, and the menu of the machine's agents.
 #[component]
 fn AgentPicker(
+    tab: TaskTab,
     machine: String,
     picked: Option<AgentChoice>,
     choices: Vec<AgentChoice>,
@@ -442,7 +444,7 @@ fn AgentPicker(
                 title: picked.as_ref().map_or_else(|| "Pick the agent".to_owned(), |choice| format!("{machine} · {}", choice.title)),
                 onclick: move |event| {
                     event.stop_propagation();
-                    cockpit.update(|state| tasks::toggle_menu(state, TaskMenu::Agent));
+                    cockpit.update(|state| tasks::toggle_menu(state, tab, TaskMenu::Agent));
                 },
                 Icon { kind: IconKind::Server, size: 13 }
                 span { class: "task-agent-machine", "{machine} ·" }
@@ -475,7 +477,7 @@ fn AgentPicker(
                                     class: if on { "menu-item chosen" } else { "menu-item" },
                                     aria_pressed: on,
                                     title: "{choice.title}",
-                                    onclick: move |_| cockpit.update(|state| tasks::pick_agent(state, agent)),
+                                    onclick: move |_| cockpit.update(|state| tasks::pick_agent(state, tab, agent)),
                                     span { class: "status-dot {format::status_class(choice.status)}", aria_hidden: true }
                                     span { class: "menu-label", "{choice.title}" }
                                     if on {
@@ -539,25 +541,27 @@ fn SettingRow(
     }
 }
 
-/// The folder each run's agent starts in, with the folder completion of the other dialogs. Its
+/// The folder each run's agent starts in, with the folder completion of the other pages. Its
 /// text starts from the draft each time it shows, then follows the keyboard alone.
 #[component]
-fn TaskFolder(machine: String) -> Element {
+fn TaskFolder(machine: String, tab: TaskTab) -> Element {
     let cockpit: Cockpit = use_context();
-    let seed = use_hook(|| cockpit.drafts.peek().new_agent.folder.clone());
+    let owner = FieldOwner::Task(tab);
+    let seed = use_hook(|| cockpit.drafts.peek().folder(owner).to_owned());
     rsx! {
         div { class: "folder-field task-folder",
             Icon { kind: IconKind::Folder, size: 14 }
             input {
-                id: FOLDER_FIELD_ID,
+                id: bridge::folder_field_id(owner),
+                "data-path-field": "",
                 class: "folder-input mono",
                 r#type: "text",
                 spellcheck: false,
                 aria_label: "Folder on {machine}",
                 placeholder: "The folder's full path on {machine}",
                 initial_value: "{seed}",
-                oninput: move |event: FormEvent| type_folder(cockpit, event.value()),
-                onkeydown: move |event: KeyboardEvent| folder_key(cockpit, &event, || {}),
+                oninput: move |event: FormEvent| type_folder(cockpit, owner, event.value()),
+                onkeydown: move |event: KeyboardEvent| folder_key(cockpit, owner, &event, || {}),
             }
         }
     }
@@ -566,9 +570,9 @@ fn TaskFolder(machine: String) -> Element {
 /// The prompt's images. The task's own show as placeholders until `tasks.images` answers, and stay
 /// still with a Retry when it failed.
 #[component]
-fn TaskImages(images: FormImages) -> Element {
+fn TaskImages(images: FormImages, tab: TaskTab) -> Element {
     let cockpit: Cockpit = use_context();
-    let drafted = cockpit.drafts.read().task.images.clone();
+    let drafted = cockpit.drafts.read().task(tab).images.clone();
     let (unloaded, failure) = match images {
         FormImages::Fetching { count, .. } => (count, None),
         FormImages::NotLoaded { count, why } => (count, Some(why)),
@@ -598,15 +602,20 @@ fn TaskImages(images: FormImages) -> Element {
                 span { class: "form-error", role: "alert", "The task's images did not load: {why}" }
                 button {
                     class: "button small",
-                    onclick: move |_| cockpit.update(tasks::retry_images),
+                    onclick: move |_| cockpit.update(move |state| tasks::retry_images(state, tab)),
                     "Retry"
                 }
             }
         }
         Attachments {
             images: drafted,
-            target: ImageTarget::Task,
-            on_open: None,
+            target: ImageTarget::Task(tab),
+            on_open: move |index: usize| {
+                let image = cockpit.drafts.peek().task(tab).images.get(index).cloned();
+                if let Some(image) = image {
+                    cockpit.update(|state| chat_images::open_app_image(state, Arc::new(image)));
+                }
+            },
             numbered_after: usize::try_from(unloaded).unwrap_or_default(),
         }
     }
@@ -616,7 +625,7 @@ fn TaskImages(images: FormImages) -> Element {
 mod tests {
     use super::*;
 
-    /// The When line is one line for a refusal and two for the next runs: the dialog below it
+    /// The When line is one line for a refusal and two for the next runs: the page below it
     /// must not move as the user types a time.
     #[test]
     fn the_when_line_keeps_the_height_of_two_lines() {

@@ -21,6 +21,7 @@ use super::drafts::{Draft, Drafts};
 use super::file_tree::Gone;
 use super::git::GitPurpose;
 use super::page_copy::CopyId;
+use super::pages::{self, PageKey};
 use super::projects::{self, ProjectKey};
 use super::reload::{self, Reload};
 use super::relocate::{self, FormId, SizeFor};
@@ -185,11 +186,11 @@ pub enum Purpose {
         agent: AgentId,
         name: String,
     },
-    /// The folders under the new agent dialog's folder field.
+    /// The folders under the new agent page's folder field.
     Folders {
         folder: PathBuf,
     },
-    /// What Claude Code gives a new agent, for the new agent dialog.
+    /// What Claude Code gives a new agent, for the new agent page.
     ClaudeDefaults {
         key: DefaultsKey,
         ask: AskId,
@@ -198,7 +199,7 @@ pub enum Purpose {
     Start {
         project: Option<ProjectKey>,
     },
-    /// `sessions.resume` from the new agent dialog, as `Start`. When the exited agent that holds
+    /// `sessions.resume` from the new agent page, as `Start`. When the exited agent that holds
     /// the session cannot resume because its folder is gone, that agent opens, and its bar offers
     /// to move it.
     ResumeSession {
@@ -206,12 +207,12 @@ pub enum Purpose {
         session: ClaudeSessionId,
         account: AccountId,
     },
-    /// `agent.fork` or `agent.change_folder` from the dialog `form`.
+    /// `agent.fork` or `agent.change_folder` from the page `form`.
     Relocate {
         form: FormId,
         action: RelocateAction,
     },
-    /// `agent.conversation` for the dialog `form`.
+    /// `agent.conversation` for the page `form`.
     ConversationSize {
         form: FormId,
         place: SizeFor,
@@ -247,20 +248,20 @@ pub enum Purpose {
     Reopen,
     /// `accounts.list`: whether each account is signed in.
     Accounts,
-    /// `accounts.add` from the "Add an account" dialog, with the color picked there.
+    /// `accounts.add` from the "Add an account" page, with the color picked there.
     AccountAdded {
         color: AccountColor,
     },
     /// `accounts.change`: a rename or the environment choice.
     AccountChanged,
-    /// `accounts.add` or `accounts.change` from the "Copy accounts" dialog: the account `name`
+    /// `accounts.add` or `accounts.change` from the "Copy accounts" page: the account `name`
     /// of the machine `from`, with its color there.
     AccountCopied {
         from: MachineId,
         name: String,
         color: AccountColor,
     },
-    /// `daemon.set_claude_command` from the Machines dialog. A request that did not reach the
+    /// `daemon.set_claude_command` from the Machines page. A request that did not reach the
     /// daemon goes again at its next connection.
     ClaudeCommand {
         command: Option<String>,
@@ -285,16 +286,17 @@ pub enum Purpose {
     },
     /// `tasks.list`.
     Tasks,
-    /// `tasks.save` from the task dialog, which closes once the daemon kept the task.
+    /// `tasks.save` from the task page, which closes once the daemon kept the task.
     TaskSaved {
         then: tasks::AfterSave,
+        tab: tasks::TaskTab,
     },
     /// Run now, Pause, Resume or Delete in the "Scheduled" list: its buttons take clicks again
     /// once it answers, and only a failure shows.
     TaskAction {
         task: tasks::TaskKey,
     },
-    /// `tasks.images` for the task the dialog opened.
+    /// `tasks.images` for the task the page opened.
     TaskImages {
         task: tasks::TaskKey,
     },
@@ -352,13 +354,13 @@ pub fn keep_first_answers(state: &mut AppState, requests: &mut Vec<Outgoing>) {
 
 /// The requests the open views need and that are not on their way yet: the selected agent's
 /// history, details and open file, the files the pop-out windows show, and the past sessions and
-/// the folder field's list while the new agent dialog is open.
+/// the folder field's list while the new agent page is open.
 pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     let mut requests = Vec::new();
     requests.extend(mcp_reconnect::status_requests(state));
     requests.extend(mcp_auth_check::needed_requests(state));
     requests.extend(transfer::needed_requests(state));
-    requests.extend(relocate::size_request(state));
+    requests.extend(relocate::size_requests(state));
     requests.extend(terminals::needed_requests(state));
     requests.extend(machine_terminals::needed_requests(state));
     requests.extend(claude_command::needed_requests(state));
@@ -393,10 +395,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     for machine in answering {
         requests.extend(accounts::list_request(state, machine));
     }
-    let form_machine = match &state.ui.dialog {
-        Some(Dialog::NewAgent(form)) => Some(form.machine),
-        _ => None,
-    };
+    let form_machine = state.ui.pages.new_agent().map(|form| form.machine);
     if let Some(machine) = form_machine
         && let Some(known) = state.machines.get_mut(machine)
         && known.is_connected()
@@ -415,22 +414,27 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
             .get(machine)
             .is_some_and(MachineState::is_connected)
     };
-    let field_machine = state.ui.folder_field().map(|field| field.machine);
-    let field_answers = field_machine.is_some_and(|machine| connected(state, machine));
-    if field_answers
-        && let Some(field) = state.ui.folder_field()
-        && let Some(list) = field.folders
-        && list.listing == Loadable::NotRequested
-    {
-        list.listing = Loadable::Loading;
-        let folder = list.folder.clone();
-        requests.push(Outgoing {
-            request: Request::FoldersList(FoldersListParams {
-                path: folder.clone(),
-            }),
-            purpose: Purpose::Folders { folder },
-            to: field.machine,
-        });
+    let answering: Vec<MachineId> = state
+        .machines
+        .all()
+        .map(|(machine, _)| machine)
+        .filter(|&machine| connected(state, machine))
+        .collect();
+    for (_, field) in state.ui.folder_fields() {
+        if answering.contains(&field.machine)
+            && let Some(list) = field.folders
+            && list.listing == Loadable::NotRequested
+        {
+            list.listing = Loadable::Loading;
+            let folder = list.folder.clone();
+            requests.push(Outgoing {
+                request: Request::FoldersList(FoldersListParams {
+                    path: folder.clone(),
+                }),
+                purpose: Purpose::Folders { folder },
+                to: field.machine,
+            });
+        }
     }
     let open_file_agent = match &state.ui.dialog {
         Some(Dialog::OpenFile(view)) => Some(view.agent),
@@ -1110,13 +1114,13 @@ pub fn apply_response(
             };
             tasks::listed(state, machine, answer);
         }
-        Purpose::TaskSaved { then } => {
+        Purpose::TaskSaved { then, tab } => {
             let answer = match result {
                 Ok(ResponseBody::Task(task)) => tasks::SaveAnswer::Saved(task.id),
                 Err(failure) if failure.unknown_method => tasks::SaveAnswer::OlderDaemon,
                 other => tasks::SaveAnswer::Refused(Failure::from_result(other).message),
             };
-            tasks::saved(state, machine, then, answer);
+            tasks::saved(state, machine, tab, then, answer);
         }
         Purpose::TaskImages { task } => {
             let answer = match result {
@@ -1222,34 +1226,24 @@ pub fn apply_response(
                 if let Some(known) = state.machines.get_mut(machine) {
                     known.folders_unknown = true;
                 }
-                if let Some(field) = state.ui.folder_field()
-                    && field.machine == machine
-                {
-                    *field.folders = None;
+                for (_, field) in state.ui.folder_fields() {
+                    if field.machine == machine {
+                        *field.folders = None;
+                    }
                 }
                 return;
             }
-            // The new agent dialog's list may wait behind the "Accounts" dialog.
-            let folders = if state.ui.folder_field().is_some() {
-                state
-                    .ui
-                    .folder_field()
-                    .filter(|field| field.machine == machine)
-                    .map(|field| field.folders)
-            } else {
-                state
-                    .ui
-                    .new_agent_form_mut()
-                    .filter(|form| form.machine == machine)
-                    .map(|form| &mut form.folders)
+            let listing = match result {
+                Ok(ResponseBody::Directory(listing)) => Loadable::Loaded(listing),
+                other => Failure::from_result(other).into_loadable(),
             };
-            if let Some(Some(list)) = folders
-                && list.folder == folder
-            {
-                list.listing = match result {
-                    Ok(ResponseBody::Directory(listing)) => Loadable::Loaded(listing),
-                    other => Failure::from_result(other).into_loadable(),
-                };
+            for (_, field) in state.ui.folder_fields() {
+                if field.machine == machine
+                    && let Some(list) = field.folders
+                    && list.folder == folder
+                {
+                    list.listing = listing.clone();
+                }
             }
         }
         Purpose::Relocate { form, action } => {
@@ -1418,10 +1412,10 @@ fn started(
                 projects::pick_for_new_agent(state, agent, project);
             }
             actions::select_agent(state, agent);
-            state.ui.new_agent_started();
+            pages::close(state, PageKey::NewAgent);
         }
         other => {
-            if let Some(form) = state.ui.new_agent_form_mut() {
+            if let Some(form) = state.ui.pages.new_agent_mut() {
                 form.starting = false;
             }
             report(state, method, other);
@@ -1525,7 +1519,8 @@ mod tests {
     use crate::state::app_state::ConnectionState;
     use crate::state::docks::Dock;
     use crate::state::fixtures::{MACHINE, state_with, summary, the_machine_mut};
-    use crate::state::folder_field;
+    use crate::state::folder_field::{self, FieldOwner};
+    use crate::state::pages::Page;
     use crate::state::quotes::{self, Passage, QuoteAnchor};
     use crate::state::ui_state::{Block, FileView};
     use crate::state::utf16_offset::Utf16Offset;
@@ -1623,8 +1618,8 @@ mod tests {
             methods(&needed_requests(&mut state)),
             [Method::ClaudeDefaults, Method::SessionsList]
         );
-        drafts.new_agent.folder = "/home/dev/".to_owned();
-        crate::state::folder_field::follow(&mut state, &drafts);
+        drafts.folder_mut(FieldOwner::NewAgent).text = "/home/dev/".to_owned();
+        crate::state::folder_field::follow(&mut state, &drafts, FieldOwner::NewAgent);
 
         let first = needed_requests(&mut state);
         let second = needed_requests(&mut state);
@@ -1659,9 +1654,9 @@ mod tests {
                 MACHINE,
             );
         };
-        let listing = |state: &AppState| match &state.ui.dialog {
-            Some(Dialog::NewAgent(form)) => form.folders.as_ref().map(|list| list.listing.clone()),
-            _ => None,
+        let listing = |state: &AppState| {
+            let form = state.ui.pages.new_agent()?;
+            form.folders.as_ref().map(|list| list.listing.clone())
         };
         answer(&mut state, "/home");
         assert_eq!(listing(&state), Some(Loadable::Loading));
@@ -1680,12 +1675,12 @@ mod tests {
         known.connection = ConnectionState::Connected;
         state.machines.insert(devbox, known);
         actions::open_new_agent(&mut state, &mut drafts);
-        drafts.new_agent.folder = "/srv/".to_owned();
-        folder_field::follow(&mut state, &drafts);
+        drafts.folder_mut(FieldOwner::NewAgent).text = "/srv/".to_owned();
+        folder_field::follow(&mut state, &drafts, FieldOwner::NewAgent);
         needed_requests(&mut state);
         // The machine changed while this computer listed the same folder.
         actions::pick_new_agent_machine(&mut state, &mut drafts, devbox);
-        folder_field::follow(&mut state, &drafts);
+        folder_field::follow(&mut state, &drafts, FieldOwner::NewAgent);
         let asked = needed_requests(&mut state);
         let listing = DirListing {
             path: PathBuf::from("/srv"),
@@ -1713,7 +1708,8 @@ mod tests {
             folders.clone(),
             ResponseBody::Directory(listing),
         );
-        let after_this_computer = folder_field::list(&state).map(|list| list.listing.clone());
+        let after_this_computer =
+            folder_field::list(&state, FieldOwner::NewAgent).map(|list| list.listing.clone());
         let started = devbox.app_agent(AgentId::new(5));
         answer(
             &mut state,
@@ -1743,8 +1739,8 @@ mod tests {
         let mut drafts = Drafts::default();
         actions::open_new_agent(&mut state, &mut drafts);
         let mut type_folder = |state: &mut AppState, text: &str| {
-            drafts.new_agent.folder = text.to_owned();
-            folder_field::follow(state, &drafts);
+            drafts.folder_mut(FieldOwner::NewAgent).text = text.to_owned();
+            folder_field::follow(state, &drafts, FieldOwner::NewAgent);
             needed_requests(state)
         };
         let refuse = |state: &mut AppState, folder: &str, message: &str| {
@@ -1760,7 +1756,7 @@ mod tests {
                 MACHINE,
             );
         };
-        let list = |state: &AppState| folder_field::list(state).cloned();
+        let list = |state: &AppState| folder_field::list(state, FieldOwner::NewAgent).cloned();
         needed_requests(&mut state);
 
         // A folder the daemon refuses shows why.
@@ -2508,9 +2504,9 @@ mod tests {
     }
 
     #[test]
-    fn a_started_agent_opens_and_closes_the_dialog() {
+    fn a_started_agent_opens_and_closes_the_page() {
         let mut state = connected_with_selection();
-        state.ui.dialog = Some(Dialog::NewAgent(Default::default()));
+        state.ui.pages.open(Page::NewAgent(Default::default()));
         // What the agent shown before had open.
         state.ui.badge = Some(Block::Mcp);
         state.ui.mcp.detail = Some("search".to_owned());
@@ -2527,7 +2523,7 @@ mod tests {
         );
 
         assert_eq!(state.ui.selected, Some(AgentId::new(9)));
-        assert_eq!(state.ui.dialog, None);
+        assert_eq!(state.ui.pages.new_agent(), None);
         assert_eq!(state.ui.badge, None);
         assert_eq!(state.ui.mcp.detail, None);
     }

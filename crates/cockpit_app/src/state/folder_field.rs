@@ -1,22 +1,34 @@
-//! The new agent dialog's folder field, as the "Open file" dialog's path field: the folders of the
-//! folder it names listed under it, filtered by its last segment, Tab to complete, and Backspace
-//! on an empty segment to go up.
+//! The folder field of the new agent page, a task's page, the page that moves a conversation and
+//! the terminal folder dialog, as the "Open file" dialog's path field: the folders of the folder
+//! it names listed under it, filtered by its last segment, Tab to complete, and Backspace on an
+//! empty segment to go up.
 //!
 //! The list opens once the field is typed in, and Esc closes it. The field follows the keyboard
-//! alone: its text lives in the drafts, and a pick that changes it returns the new text for the
-//! window to put in the field.
+//! alone: its text lives in the drafts, one per field (`FieldOwner`), and a pick that changes it
+//! returns the new text for the window to put in the field.
 
 use std::path::PathBuf;
 
-use cockpit_protocol::{DirEntry, EntryKind};
+use cockpit_protocol::{AgentId, DirEntry, EntryKind};
 
 use super::actions::Direction;
 use super::app_state::{AppState, MachineState};
 use super::drafts::Drafts;
+use super::pages::TaskTab;
 use super::ui_state::{Dialog, FolderList};
 use super::{claude_defaults, open_file};
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
+
+/// The form a folder field belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FieldOwner {
+    NewAgent,
+    Task(TaskTab),
+    /// The page that moves or forks the agent's conversation.
+    Relocate(AgentId),
+    TerminalFolder,
+}
 
 /// A row under the folder field, in the order it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,9 +47,9 @@ pub fn listed_folder(style: PathStyle, text: &str) -> Option<PathBuf> {
         .then(|| PathBuf::from(folder_part))
 }
 
-/// The rules of the paths the field names: those of the machine the agent starts on.
-pub fn style(state: &AppState) -> PathStyle {
-    let machine = machine(state).unwrap_or_else(|| state.machines.first());
+/// The rules of the paths the field names: those of the machine its form is about.
+pub fn style(state: &AppState, owner: FieldOwner) -> PathStyle {
+    let machine = machine(state, owner).unwrap_or_else(|| state.machines.first());
     state
         .machines
         .get_or_first(machine)
@@ -61,38 +73,45 @@ pub fn rows<'list>(style: PathStyle, list: &'list FolderList, text: &str) -> Vec
     rows
 }
 
-/// The machine whose folders the open dialog's field lists.
-fn machine(state: &AppState) -> Option<MachineId> {
-    match &state.ui.dialog {
-        Some(Dialog::NewAgent(form)) => Some(form.machine),
-        Some(Dialog::Relocate(form)) => Some(form.machine),
-        Some(Dialog::TerminalFolder(form)) => Some(form.machine),
-        Some(Dialog::Task(form)) => Some(form.machine),
-        _ => None,
+/// The machine whose folders the field lists.
+fn machine(state: &AppState, owner: FieldOwner) -> Option<MachineId> {
+    let pages = &state.ui.pages;
+    match owner {
+        FieldOwner::NewAgent => pages.new_agent().map(|form| form.machine),
+        FieldOwner::Task(tab) => pages.task(tab).map(|form| form.machine),
+        FieldOwner::Relocate(agent) => pages.relocate(agent).map(|form| form.machine),
+        FieldOwner::TerminalFolder => match &state.ui.dialog {
+            Some(Dialog::TerminalFolder(form)) => Some(form.machine),
+            _ => None,
+        },
     }
 }
 
 /// The list under the field, while it is open.
-pub fn list(state: &AppState) -> Option<&FolderList> {
-    match &state.ui.dialog {
-        Some(Dialog::NewAgent(form)) => form.folders.as_ref(),
-        Some(Dialog::Relocate(form)) => form.folders.as_ref(),
-        Some(Dialog::TerminalFolder(form)) => form.folders.as_ref(),
-        Some(Dialog::Task(form)) => form.folders.as_ref(),
-        _ => None,
+pub fn list(state: &AppState, owner: FieldOwner) -> Option<&FolderList> {
+    let pages = &state.ui.pages;
+    match owner {
+        FieldOwner::NewAgent => pages.new_agent()?.folders.as_ref(),
+        FieldOwner::Task(tab) => pages.task(tab)?.folders.as_ref(),
+        FieldOwner::Relocate(agent) => pages.relocate(agent)?.folders.as_ref(),
+        FieldOwner::TerminalFolder => match &state.ui.dialog {
+            Some(Dialog::TerminalFolder(form)) => form.folders.as_ref(),
+            _ => None,
+        },
     }
 }
 
 /// Keeps the typed text. The first row is highlighted while a segment filters the list. Returns
 /// whether the list must follow the text, which names another folder or none.
-pub fn type_folder(state: &AppState, drafts: &mut Drafts, text: String) -> bool {
-    let style = style(state);
+pub fn type_folder(state: &AppState, drafts: &mut Drafts, owner: FieldOwner, text: String) -> bool {
+    let style = style(state, owner);
     let (_, segment) = style.split(&text);
     let filtering = !segment.is_empty();
-    drafts.new_agent.folder_highlighted = filtering.then_some(0);
     let wanted = listed_folder(style, &text);
-    drafts.new_agent.folder = text;
-    let shown = list(state).map(|list| &list.folder);
+    let draft = drafts.folder_mut(owner);
+    draft.highlighted = filtering.then_some(0);
+    draft.text = text;
+    let shown = list(state, owner).map(|list| &list.folder);
     match (shown, wanted) {
         (Some(shown), Some(wanted)) => {
             !style.same_path(&shown.to_string_lossy(), &wanted.to_string_lossy())
@@ -103,15 +122,15 @@ pub fn type_folder(state: &AppState, drafts: &mut Drafts, text: String) -> bool 
 }
 
 /// Makes the list show the folder the typed text names, and closes it when the text names none.
-pub fn follow(state: &mut AppState, drafts: &Drafts) {
-    let style = style(state);
-    let folders_unknown = machine(state)
+pub fn follow(state: &mut AppState, drafts: &Drafts, owner: FieldOwner) {
+    let style = style(state, owner);
+    let folders_unknown = machine(state, owner)
         .and_then(|machine| state.machines.get(machine))
         .is_some_and(|known| known.folders_unknown);
-    let Some(field) = state.ui.folder_field() else {
+    let Some(field) = state.ui.folder_field(owner) else {
         return;
     };
-    let listed = listed_folder(style, &drafts.new_agent.folder).filter(|_| !folders_unknown);
+    let listed = listed_folder(style, drafts.folder(owner)).filter(|_| !folders_unknown);
     let Some(folder) = listed else {
         *field.folders = None;
         return;
@@ -125,15 +144,20 @@ pub fn follow(state: &mut AppState, drafts: &Drafts) {
 }
 
 /// Moves the highlight over the rows.
-pub fn move_highlight(state: &AppState, drafts: &mut Drafts, direction: Direction) {
-    let Some(list) = list(state) else {
+pub fn move_highlight(
+    state: &AppState,
+    drafts: &mut Drafts,
+    owner: FieldOwner,
+    direction: Direction,
+) {
+    let Some(list) = list(state, owner) else {
         return;
     };
-    let count = rows(style(state), list, &drafts.new_agent.folder).len();
+    let count = rows(style(state, owner), list, drafts.folder(owner)).len();
     let Some(last) = count.checked_sub(1) else {
         return;
     };
-    let highlighted = &mut drafts.new_agent.folder_highlighted;
+    let highlighted = &mut drafts.folder_mut(owner).highlighted;
     *highlighted = Some(match (direction, *highlighted) {
         (Direction::Down, None) => 0,
         (Direction::Down, Some(index)) => (index + 1).min(last),
@@ -144,37 +168,42 @@ pub fn move_highlight(state: &AppState, drafts: &mut Drafts, direction: Directio
 
 /// The pointer moved onto the row at `index`: it takes the highlight, as the keys do. A row of a
 /// list the text has since narrowed changes nothing.
-pub fn point(state: &AppState, drafts: &mut Drafts, index: usize) {
-    let Some(list) = list(state) else {
+pub fn point(state: &AppState, drafts: &mut Drafts, owner: FieldOwner, index: usize) {
+    let Some(list) = list(state, owner) else {
         return;
     };
-    if index < rows(style(state), list, &drafts.new_agent.folder).len() {
-        drafts.new_agent.folder_highlighted = Some(index);
+    if index < rows(style(state, owner), list, drafts.folder(owner)).len() {
+        drafts.folder_mut(owner).highlighted = Some(index);
     }
 }
 
 /// Takes the row at `index`, or else the highlighted one: ".." goes up, and a folder completes the
 /// text and lists. Returns the field's new text, or `None` when no row was taken.
-pub fn take(state: &mut AppState, drafts: &mut Drafts, index: Option<usize>) -> Option<String> {
-    let style = style(state);
-    let list = list(state)?;
-    let text = &drafts.new_agent.folder;
-    let index = index.or(drafts.new_agent.folder_highlighted)?;
+pub fn take(
+    state: &mut AppState,
+    drafts: &mut Drafts,
+    owner: FieldOwner,
+    index: Option<usize>,
+) -> Option<String> {
+    let style = style(state, owner);
+    let list = list(state, owner)?;
+    let text = drafts.folder(owner);
+    let index = index.or(drafts.folder_draft(owner).highlighted)?;
     let new_text = match rows(style, list, text).get(index).copied()? {
         FolderRow::Up => up(style, text)?,
         FolderRow::Folder(entry) => {
             open_file::completed(style, text, &entry.name, EntryKind::Folder)
         }
     };
-    set_text(state, drafts, new_text.clone());
+    set_text(state, drafts, owner, new_text.clone());
     Some(new_text)
 }
 
 /// What Backspace makes of the field: on an empty last segment, the folder above's text. `None`
 /// when the key should delete as usual.
-pub fn text_above(state: &AppState, drafts: &Drafts) -> Option<String> {
-    let style = style(state);
-    let text = &drafts.new_agent.folder;
+pub fn text_above(state: &AppState, drafts: &Drafts, owner: FieldOwner) -> Option<String> {
+    let style = style(state, owner);
+    let text = drafts.folder(owner);
     let (_, segment) = style.split(text);
     if !segment.is_empty() {
         return None;
@@ -193,31 +222,35 @@ fn up(style: PathStyle, text: &str) -> Option<String> {
 }
 
 /// Puts a folder picked in the system's folder dialog in the field's draft, as a click on a recent
-/// folder does. The list under the field, of the folder typed before, closes. The new agent dialog
-/// asks for Claude Code's defaults there. Returns whether the dialog was still open to take it.
-pub fn pick(state: &mut AppState, drafts: &mut Drafts, folder: String) -> bool {
-    let Some(field) = state.ui.folder_field() else {
+/// folder does. The list under the field, of the folder typed before, closes. The new agent page
+/// asks for Claude Code's defaults there. Returns whether the form was still open to take it.
+pub fn pick(state: &mut AppState, drafts: &mut Drafts, owner: FieldOwner, folder: String) -> bool {
+    let Some(field) = state.ui.folder_field(owner) else {
         return false;
     };
     *field.folders = None;
-    drafts.new_agent.folder = folder;
-    drafts.new_agent.folder_highlighted = None;
-    claude_defaults::take_folder(state, drafts);
+    let draft = drafts.folder_mut(owner);
+    draft.text = folder;
+    draft.highlighted = None;
+    if owner == FieldOwner::NewAgent {
+        claude_defaults::take_folder(state, drafts);
+    }
     true
 }
 
-/// Puts a recent folder of the new agent dialog in the field's draft. The dialog asks for Claude
+/// Puts a recent folder of the new agent page in the field's draft. The page asks for Claude
 /// Code's defaults there.
 pub fn pick_recent(state: &mut AppState, drafts: &mut Drafts, folder: String) {
-    drafts.new_agent.folder = folder;
+    drafts.folder_mut(FieldOwner::NewAgent).text = folder;
     claude_defaults::take_folder(state, drafts);
 }
 
 /// Puts `text` in the field's draft, and makes the list follow it.
-pub fn set_text(state: &mut AppState, drafts: &mut Drafts, text: String) {
-    drafts.new_agent.folder = text;
-    drafts.new_agent.folder_highlighted = None;
-    follow(state, drafts);
+pub fn set_text(state: &mut AppState, drafts: &mut Drafts, owner: FieldOwner, text: String) {
+    let draft = drafts.folder_mut(owner);
+    draft.text = text;
+    draft.highlighted = None;
+    follow(state, drafts, owner);
 }
 
 #[cfg(test)]
@@ -227,7 +260,10 @@ mod tests {
     use super::*;
     use crate::daemon_label::DaemonLabel;
     use crate::state::fixtures::{state_with, the_machine_mut};
+    use crate::state::pages::PageKey;
     use crate::state::{ConnectionState, Loadable, MachineState};
+
+    const NEW_AGENT: FieldOwner = FieldOwner::NewAgent;
 
     fn folder(name: &str) -> DirEntry {
         DirEntry {
@@ -247,7 +283,7 @@ mod tests {
         })
     }
 
-    /// The dialog open with the field emptied.
+    /// The new agent page open with the field emptied.
     fn opened() -> (AppState, Drafts) {
         let mut state = state_with(Vec::new());
         let mut drafts = Drafts::default();
@@ -257,8 +293,8 @@ mod tests {
 
     /// Types `text` as the window does: the list follows when asked to.
     fn type_text(state: &mut AppState, drafts: &mut Drafts, text: &str) {
-        if type_folder(state, drafts, text.to_owned()) {
-            follow(state, drafts);
+        if type_folder(state, drafts, NEW_AGENT, text.to_owned()) {
+            follow(state, drafts, NEW_AGENT);
         }
     }
 
@@ -266,20 +302,24 @@ mod tests {
     fn answer(state: &mut AppState, names: &[&str]) {
         let list = state
             .ui
-            .folder_field()
+            .folder_field(NEW_AGENT)
             .and_then(|field| field.folders.as_mut())
             .unwrap();
         list.listing = listing(&list.folder.display().to_string(), names);
     }
 
     fn row_names(state: &AppState, drafts: &Drafts) -> Vec<String> {
-        rows(style(state), list(state).unwrap(), &drafts.new_agent.folder)
-            .into_iter()
-            .map(|row| match row {
-                FolderRow::Up => "..".to_owned(),
-                FolderRow::Folder(entry) => entry.name.clone(),
-            })
-            .collect()
+        rows(
+            style(state, NEW_AGENT),
+            list(state, NEW_AGENT).unwrap(),
+            drafts.folder(NEW_AGENT),
+        )
+        .into_iter()
+        .map(|row| match row {
+            FolderRow::Up => "..".to_owned(),
+            FolderRow::Folder(entry) => entry.name.clone(),
+        })
+        .collect()
     }
 
     #[test]
@@ -293,13 +333,13 @@ mod tests {
         crate::state::actions::pick_new_agent_machine(&mut state, &mut drafts, devbox);
 
         type_text(&mut state, &mut drafts, "/srv/");
-        let on_devbox = list(&state).map(|list| list.folder.clone());
+        let on_devbox = list(&state, NEW_AGENT).map(|list| list.folder.clone());
         if let Some(known) = state.machines.get_mut(devbox) {
             known.folders_unknown = true;
         }
         the_machine_mut(&mut state).folders_unknown = false;
         type_text(&mut state, &mut drafts, "/srv/shop/");
-        let older_devbox = list(&state).cloned();
+        let older_devbox = list(&state, NEW_AGENT).cloned();
 
         assert_eq!(on_devbox, Some(PathBuf::from("/srv")));
         assert_eq!(
@@ -360,12 +400,12 @@ mod tests {
     #[test]
     fn typing_opens_the_list_and_the_last_segment_filters_it() {
         let (mut state, mut drafts) = opened();
-        assert_eq!(list(&state), None, "the list waits for typing");
+        assert_eq!(list(&state, NEW_AGENT), None, "the list waits for typing");
 
         type_text(&mut state, &mut drafts, "/home/dev/");
 
         assert_eq!(
-            list(&state),
+            list(&state, NEW_AGENT),
             Some(&FolderList::new(PathBuf::from("/home/dev")))
         );
         answer(&mut state, &[".config", "notes", "projects", "scratch"]);
@@ -373,16 +413,21 @@ mod tests {
             row_names(&state, &drafts),
             ["..", ".config", "notes", "projects", "scratch"]
         );
-        assert_eq!(drafts.new_agent.folder_highlighted, None);
+        assert_eq!(drafts.folder_draft(NEW_AGENT).highlighted, None);
 
         // The same folder: the list stays, filtered.
-        assert!(!type_folder(&state, &mut drafts, "/home/dev/S".to_owned()));
+        assert!(!type_folder(
+            &state,
+            &mut drafts,
+            NEW_AGENT,
+            "/home/dev/S".to_owned()
+        ));
         assert_eq!(row_names(&state, &drafts), ["scratch", "notes", "projects"]);
-        assert_eq!(drafts.new_agent.folder_highlighted, Some(0));
+        assert_eq!(drafts.folder_draft(NEW_AGENT).highlighted, Some(0));
 
         // A text that names no absolute folder closes it.
         type_text(&mut state, &mut drafts, "~/projects/");
-        assert_eq!(list(&state), None);
+        assert_eq!(list(&state, NEW_AGENT), None);
     }
 
     #[test]
@@ -394,21 +439,27 @@ mod tests {
         assert!(pick(
             &mut state,
             &mut drafts,
+            NEW_AGENT,
             "/srv/data/reports".to_owned()
         ));
 
-        assert_eq!(drafts.new_agent.folder, "/srv/data/reports");
-        assert_eq!(list(&state), None);
+        assert_eq!(drafts.folder(NEW_AGENT), "/srv/data/reports");
+        assert_eq!(list(&state, NEW_AGENT), None);
         assert_eq!(
-            take(&mut state, &mut drafts, None),
+            take(&mut state, &mut drafts, NEW_AGENT, None),
             None,
             "Enter keeps the folder picked"
         );
-        assert_eq!(drafts.new_agent.folder, "/srv/data/reports");
+        assert_eq!(drafts.folder(NEW_AGENT), "/srv/data/reports");
 
-        state.ui.close_dialog();
-        assert!(!pick(&mut state, &mut drafts, "/srv/other".to_owned()));
-        assert_eq!(drafts.new_agent.folder, "/srv/data/reports");
+        state.ui.pages.close(PageKey::NewAgent);
+        assert!(!pick(
+            &mut state,
+            &mut drafts,
+            NEW_AGENT,
+            "/srv/other".to_owned()
+        ));
+        assert_eq!(drafts.folder(NEW_AGENT), "/srv/data/reports");
     }
 
     #[test]
@@ -417,20 +468,20 @@ mod tests {
         type_text(&mut state, &mut drafts, "/home/dev/pro");
         answer(&mut state, &["notes", "projects"]);
 
-        let text = take(&mut state, &mut drafts, None);
+        let text = take(&mut state, &mut drafts, NEW_AGENT, None);
 
         assert_eq!(text.as_deref(), Some("/home/dev/projects/"));
-        assert_eq!(drafts.new_agent.folder, "/home/dev/projects/");
-        assert_eq!(drafts.new_agent.folder_highlighted, None);
-        let shown = list(&state).unwrap();
+        assert_eq!(drafts.folder(NEW_AGENT), "/home/dev/projects/");
+        assert_eq!(drafts.folder_draft(NEW_AGENT).highlighted, None);
+        let shown = list(&state, NEW_AGENT).unwrap();
         assert_eq!(shown.folder, PathBuf::from("/home/dev/projects"));
         assert_eq!(shown.listing, Loadable::NotRequested);
 
         // Nothing highlighted: nothing taken, and Tab moves the focus as usual.
         answer(&mut state, &["calc-parser"]);
-        assert_eq!(take(&mut state, &mut drafts, None), None);
+        assert_eq!(take(&mut state, &mut drafts, NEW_AGENT, None), None);
         // A click takes its row.
-        let text = take(&mut state, &mut drafts, Some(1));
+        let text = take(&mut state, &mut drafts, NEW_AGENT, Some(1));
         assert_eq!(text.as_deref(), Some("/home/dev/projects/calc-parser/"));
     }
 
@@ -439,17 +490,23 @@ mod tests {
         let (mut state, mut drafts) = opened();
         type_text(&mut state, &mut drafts, "/home/dev/pro");
         // Backspace in a segment deletes as usual.
-        assert_eq!(text_above(&state, &drafts), None);
+        assert_eq!(text_above(&state, &drafts, NEW_AGENT), None);
 
         type_text(&mut state, &mut drafts, "/home/dev/projects/");
-        assert_eq!(text_above(&state, &drafts).as_deref(), Some("/home/dev/"));
+        assert_eq!(
+            text_above(&state, &drafts, NEW_AGENT).as_deref(),
+            Some("/home/dev/")
+        );
         type_text(&mut state, &mut drafts, "/home/dev/../");
-        assert_eq!(text_above(&state, &drafts).as_deref(), Some("/"));
+        assert_eq!(text_above(&state, &drafts, NEW_AGENT).as_deref(), Some("/"));
         type_text(&mut state, &mut drafts, "/home/dev/projects/");
 
-        let text = take(&mut state, &mut drafts, Some(0));
+        let text = take(&mut state, &mut drafts, NEW_AGENT, Some(0));
         assert_eq!(text.as_deref(), Some("/home/dev/"));
-        assert_eq!(list(&state).unwrap().folder, PathBuf::from("/home/dev"));
+        assert_eq!(
+            list(&state, NEW_AGENT).unwrap().folder,
+            PathBuf::from("/home/dev")
+        );
 
         type_text(&mut state, &mut drafts, "/");
         answer(&mut state, &["home"]);
@@ -458,7 +515,7 @@ mod tests {
             ["home"],
             "the root has no folder above"
         );
-        assert_eq!(text_above(&state, &drafts), None);
+        assert_eq!(text_above(&state, &drafts, NEW_AGENT), None);
     }
 
     #[test]
@@ -466,28 +523,30 @@ mod tests {
         let (mut state, mut drafts) = opened();
         for text in ["~/projects/", "projects/", "projects/../"] {
             type_text(&mut state, &mut drafts, text);
-            assert_eq!(text_above(&state, &drafts), None, "{text}");
+            assert_eq!(text_above(&state, &drafts, NEW_AGENT), None, "{text}");
         }
     }
 
     #[test]
-    fn the_keys_move_the_highlight_and_esc_closes_the_list_first() {
+    fn the_keys_move_the_highlight_and_esc_closes_the_list_and_leaves_the_page() {
         let (mut state, mut drafts) = opened();
         type_text(&mut state, &mut drafts, "/home/dev/");
         answer(&mut state, &["notes", "projects"]);
 
-        move_highlight(&state, &mut drafts, Direction::Up);
-        assert_eq!(drafts.new_agent.folder_highlighted, Some(2));
-        move_highlight(&state, &mut drafts, Direction::Down);
-        assert_eq!(drafts.new_agent.folder_highlighted, Some(2));
-        move_highlight(&state, &mut drafts, Direction::Up);
-        assert_eq!(drafts.new_agent.folder_highlighted, Some(1));
+        move_highlight(&state, &mut drafts, NEW_AGENT, Direction::Up);
+        assert_eq!(drafts.folder_draft(NEW_AGENT).highlighted, Some(2));
+        move_highlight(&state, &mut drafts, NEW_AGENT, Direction::Down);
+        assert_eq!(drafts.folder_draft(NEW_AGENT).highlighted, Some(2));
+        move_highlight(&state, &mut drafts, NEW_AGENT, Direction::Up);
+        assert_eq!(drafts.folder_draft(NEW_AGENT).highlighted, Some(1));
 
-        assert!(state.ui.close_overlays());
-        assert_eq!(list(&state), None);
-        assert!(matches!(state.ui.dialog, Some(Dialog::NewAgent(_))));
-        assert!(state.ui.close_overlays());
-        assert_eq!(state.ui.dialog, None);
+        assert!(state.ui.close_page_step(PageKey::NewAgent));
+        assert_eq!(list(&state, NEW_AGENT), None);
+        assert!(!state.ui.close_page_step(PageKey::NewAgent));
+        assert!(
+            state.ui.pages.new_agent().is_some(),
+            "Esc never closes the page"
+        );
     }
 
     #[test]
@@ -496,18 +555,18 @@ mod tests {
         type_text(&mut state, &mut drafts, "/home/dev/");
         answer(&mut state, &["notes", "projects", "scratch"]);
 
-        point(&state, &mut drafts, 3);
-        assert_eq!(drafts.new_agent.folder_highlighted, Some(3));
-        move_highlight(&state, &mut drafts, Direction::Up);
-        assert_eq!(drafts.new_agent.folder_highlighted, Some(2));
+        point(&state, &mut drafts, NEW_AGENT, 3);
+        assert_eq!(drafts.folder_draft(NEW_AGENT).highlighted, Some(3));
+        move_highlight(&state, &mut drafts, NEW_AGENT, Direction::Up);
+        assert_eq!(drafts.folder_draft(NEW_AGENT).highlighted, Some(2));
 
         // A row the narrowed list no longer has: the pointer was on the old list.
         type_text(&mut state, &mut drafts, "/home/dev/s");
-        point(&state, &mut drafts, 1);
-        point(&state, &mut drafts, 3);
-        assert_eq!(drafts.new_agent.folder_highlighted, Some(1));
+        point(&state, &mut drafts, NEW_AGENT, 1);
+        point(&state, &mut drafts, NEW_AGENT, 3);
+        assert_eq!(drafts.folder_draft(NEW_AGENT).highlighted, Some(1));
         assert_eq!(
-            take(&mut state, &mut drafts, None).as_deref(),
+            take(&mut state, &mut drafts, NEW_AGENT, None).as_deref(),
             Some("/home/dev/notes/")
         );
     }

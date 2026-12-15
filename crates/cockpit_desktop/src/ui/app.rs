@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use cockpit_app::perf;
 use cockpit_app::prefs::Dock;
 use cockpit_app::state::{
-    ConnectionState, NoteKind, actions, blocks_view, daemon_update, file_tree, sending, terminals,
+    ConnectionState, NoteKind, actions, blocks_view, daemon_update, file_tree, pages, sending,
 };
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
@@ -28,6 +28,7 @@ use crate::ui::header::Header;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::kept_folds::use_kept_folds;
 use crate::ui::no_daemon::NoDaemonScreen;
+use crate::ui::pages::PageTabMenu;
 use crate::ui::popout::use_popout_windows;
 use crate::ui::prefs_saver::use_prefs_saver;
 use crate::ui::presence::{Shown, use_presence};
@@ -89,8 +90,10 @@ pub fn App() -> Element {
     let state = cockpit.state.read();
     let selected = state.ui.selected;
     let switching = use_switching(cockpit, selected);
-    let file_view_agent = selected.filter(|agent| terminals::side_open(&state, *agent));
-    let file_view_open = file_view_agent.is_some();
+    // A dock shows while it holds a page tab or the shown agent's files or terminals. It slides
+    // with its agent, or with no agent while it holds pages alone.
+    let file_view_open = pages::dock_open(&state, Dock::Side);
+    let file_view_key = file_view_open.then_some(selected);
     // The chat keeps the cards' column on its right, or only the badges' strip.
     let blocks_folded = selected.is_some_and(|agent| blocks_view::shows_badges(&state, agent));
     let center_class = match (file_view_open, blocks_folded) {
@@ -98,7 +101,7 @@ pub fn App() -> Element {
         (false, true) => "center blocks-folded",
         (false, false) => "center",
     };
-    let file_view = use_presence(file_view_agent);
+    let file_view = use_presence(file_view_key);
     // Each agent keeps its pane open or closed. As the file view, the pane leaves with a slide
     // only for the agent that closed it, and opens at once when a switch shows it.
     let files_agent = selected.filter(|agent| file_tree::pane_open(&state, *agent));
@@ -106,8 +109,8 @@ pub fn App() -> Element {
     let files_pane = use_presence(files_agent);
     // The bottom dock folds away as it closes. As the files pane, it leaves with a fold only for
     // the agent that closed it.
-    let terminal_agent = selected.filter(|agent| terminals::bottom_open(&state, *agent));
-    let terminal_pane = use_presence(terminal_agent);
+    let terminal_open = pages::dock_open(&state, Dock::Bottom);
+    let terminal_pane = use_presence(terminal_open.then_some(selected));
     // The dock's agent and opening tell what the window drew last.
     let mut last_terminal = use_hook(|| CopyValue::new(TerminalShown::default()));
     last_terminal.with_mut(|last| last.follow(terminal_pane.as_ref(), switching));
@@ -128,7 +131,7 @@ pub fn App() -> Element {
     // sees it leave, and a file view that opens with its agent does not slide in.
     let file_view_leaving = file_view
         .as_ref()
-        .is_some_and(|shown| shown.leaving && Some(shown.value) == selected);
+        .is_some_and(|shown| shown.leaving && shown.value == selected);
     let mut last_opening = use_hook(|| CopyValue::new(PaneOpening::default()));
     if let Some(shown) = &file_view
         && !shown.leaving
@@ -149,7 +152,7 @@ pub fn App() -> Element {
     if files_open && last_files_opening().by_switch {
         app_classes.push("files-pane-instant");
     }
-    if terminal_agent.is_some() && last_terminal().by_switch {
+    if terminal_open && last_terminal().by_switch {
         app_classes.push("terminal-instant");
     }
     let app_class = app_classes.join(" ");
@@ -171,7 +174,7 @@ pub fn App() -> Element {
     let files_width = state.prefs.files_pane.width();
     let terminal_bottom = terminal_pane
         .as_ref()
-        .filter(|shown| !shown.leaving || Some(shown.value) == selected)
+        .filter(|shown| !shown.leaving || shown.value == selected)
         .map(|shown| shown.leaving);
     rsx! {
         div { id: APP_ID, class: app_class, style: "{SHARE_PROPERTY}: {share}; {SIDEBAR_WIDTH_PROPERTY}: {sidebar_width}px; {FILES_WIDTH_PROPERTY}: {files_width}px",
@@ -237,6 +240,7 @@ pub fn App() -> Element {
             TreeMenu {}
             TabMenu { window: None }
             TerminalTabMenu {}
+            PageTabMenu { window: None }
             TerminalMenu {}
             ShellMenu {}
             BlockSubagentMenu {}
@@ -268,17 +272,17 @@ fn DockZone(dock: Dock) -> Element {
 pub const SWITCHING_CLASS: &str = "switching";
 
 /// The agent and the opening of the bottom dock the window drew last, and whether an agent switch
-/// showed it.
+/// showed it. A dock of pages alone has no agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct TerminalShown {
-    pane: Option<AgentId>,
+    pane: Option<Option<AgentId>>,
     opening: u32,
     by_switch: bool,
 }
 
 impl TerminalShown {
     /// Follows a render that shows `shown`, in the frame of an agent switch when `switching`.
-    fn follow(&mut self, shown: Option<&Shown<AgentId>>, switching: bool) {
+    fn follow(&mut self, shown: Option<&Shown<Option<AgentId>>>, switching: bool) {
         if let Some(shown) = shown
             && !shown.leaving
             && (self.pane != Some(shown.value) || self.opening != shown.opening)
@@ -392,9 +396,9 @@ fn ClosedNote() -> Element {
 mod tests {
     use super::*;
 
-    fn shown(agent: u32, leaving: bool, opening: u32) -> Shown<AgentId> {
+    fn shown(agent: u32, leaving: bool, opening: u32) -> Shown<Option<AgentId>> {
         Shown {
-            value: AgentId::new(agent),
+            value: Some(AgentId::new(agent)),
             leaving,
             opening,
         }

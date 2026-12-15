@@ -60,6 +60,8 @@ pub enum IconKind {
     File,
     /// The agent map: an agent above the subagents it started.
     Map,
+    /// An image, in its page's tab.
+    Image,
     /// A server, in the sidebar's machine headers.
     Server,
     /// This computer, in the sidebar's machine headers.
@@ -108,6 +110,9 @@ impl IconKind {
                 r#"<circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path>"#
             }
             Self::Plus => r#"<path d="M12 5v14"></path><path d="M5 12h14"></path>"#,
+            Self::Image => {
+                r#"<rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="M21 15l-3.1-3.1a2 2 0 0 0-2.8 0L6 21"></path>"#
+            }
             Self::ChevronDown => r#"<path d="M6 9l6 6 6-6"></path>"#,
             Self::ChevronUp => r#"<path d="M6 15l6-6 6 6"></path>"#,
             Self::ChevronRight => r#"<path d="M9 6l6 6-6 6"></path>"#,

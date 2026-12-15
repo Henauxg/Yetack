@@ -3,6 +3,7 @@
 
 use cockpit_app::state::agent_map;
 use cockpit_app::state::subagent_menu::{self, MenuOrigin, SubagentItem, SubagentTarget};
+use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
 use crate::bridge;
@@ -10,11 +11,11 @@ use crate::connection::Cockpit;
 use crate::ui::menu::{FlatMenu, FlatRow};
 use crate::ui::presence::use_presence;
 
-/// The menu opened from the agent map, which the map draws.
+/// The menu opened from `agent`'s map, which that map draws.
 #[component]
-pub fn MapSubagentMenu() -> Element {
+pub fn MapSubagentMenu(agent: AgentId) -> Element {
     let cockpit: Cockpit = use_context();
-    let open = subagent_menu::map_target(&cockpit.state.read());
+    let open = subagent_menu::map_target(&cockpit.state.read(), agent);
     rsx! {
         SubagentMenu { open }
     }

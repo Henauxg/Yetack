@@ -1,8 +1,8 @@
-//! What Claude Code gives a new agent that the new agent dialog leaves the model or the effort
+//! What Claude Code gives a new agent that the new agent page leaves the model or the effort
 //! to: "Default is High for Opus". The daemon asks a short-lived `claude` (`claude.defaults`), and
 //! the app keeps each answer until it may have changed.
 //!
-//! The answer depends on the account, the folder (its project settings) and the model. The dialog
+//! The answer depends on the account, the folder (its project settings) and the model. The page
 //! asks when it opens, when its machine, account or model changes, when a folder or a project is
 //! picked, and when the model menu opens, each time for the folder its field names then. Typing in
 //! the field asks nothing.
@@ -17,8 +17,9 @@ use cockpit_protocol::{
 use super::accounts;
 use super::app_state::{AppState, MachineState};
 use super::drafts::Drafts;
+use super::folder_field::FieldOwner;
 use super::requests::{Outgoing, Purpose};
-use super::ui_state::{Dialog, FormMenu, NewAgentForm};
+use super::ui_state::{FormMenu, NewAgentForm};
 use crate::format;
 use crate::machine::MachineId;
 
@@ -72,17 +73,17 @@ impl KnownDefaults {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Answer {
     Known(ClaudeDefaults),
-    /// The connection was missing or dropped: the dialog asks again once it is back.
+    /// The connection was missing or dropped: the page asks again once it is back.
     Lost,
     Failed(String),
 }
 
-/// What the dialog shows while it waits for an answer, or once it has one.
+/// What the page shows while it waits for an answer, or once it has one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lookup<T> {
     Asking,
     Known(T),
-    /// No answer, or one without the value: the dialog shows what it shows without the request.
+    /// No answer, or one without the value: the page shows what it shows without the request.
     Nothing,
 }
 
@@ -95,28 +96,28 @@ pub struct DefaultEffort {
     pub model: Option<String>,
 }
 
-/// What the new agent dialog shows of Claude Code's defaults.
+/// What the new agent page shows of Claude Code's defaults.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DialogDefaults {
+pub struct PageDefaults {
     pub effort: Lookup<DefaultEffort>,
     /// Claude Code's default model, as the model menu names it, once known. Asked while the model
     /// menu is open.
     pub model: Option<String>,
 }
 
-/// The dialog asks for the defaults of the folder its field names now.
+/// The page asks for the defaults of the folder its field names now.
 pub(super) fn take_folder(state: &mut AppState, drafts: &Drafts) {
-    if let Some(form) = state.ui.new_agent_form_mut() {
+    if let Some(form) = state.ui.pages.new_agent_mut() {
         form.defaults_folder = field_folder(drafts);
     }
 }
 
-/// The folder the new agent dialog's field names, as `agent.start` would send it.
+/// The folder the new agent page's field names, as `agent.start` would send it.
 pub(super) fn field_folder(drafts: &Drafts) -> PathBuf {
-    PathBuf::from(drafts.new_agent.folder.trim())
+    PathBuf::from(drafts.folder(FieldOwner::NewAgent).trim())
 }
 
-/// A new dialog asks again what failed before.
+/// A new page asks again what failed before.
 pub(super) fn forget_failures(known: &mut MachineState) {
     known
         .claude_defaults
@@ -124,10 +125,10 @@ pub(super) fn forget_failures(known: &mut MachineState) {
         .retain(|_, kept| !matches!(kept, Kept::Failed(_)));
 }
 
-/// The requests the open new agent dialog needs: the defaults of its model, and of the default
+/// The requests the open new agent page needs: the defaults of its model, and of the default
 /// model while the model menu is open. A machine that does not answer gets none.
 pub(super) fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
-    let Some(Dialog::NewAgent(form)) = &state.ui.dialog else {
+    let Some(form) = state.ui.pages.new_agent() else {
         return Vec::new();
     };
     let machine = form.machine;
@@ -191,8 +192,8 @@ pub(super) fn answered(
     }
 }
 
-/// What the dialog shows for `form`.
-pub fn shown(state: &AppState, form: &NewAgentForm) -> DialogDefaults {
+/// What the page shows for `form`.
+pub fn shown(state: &AppState, form: &NewAgentForm) -> PageDefaults {
     let answers = state
         .machines
         .get(form.machine)
@@ -214,7 +215,7 @@ pub fn shown(state: &AppState, form: &NewAgentForm) -> DialogDefaults {
         Some(Kept::Known(defaults)) => defaults.model.as_deref().map(format::model_menu_label),
         Some(Kept::Asking(_) | Kept::Failed(_)) | None => None,
     };
-    DialogDefaults { effort, model }
+    PageDefaults { effort, model }
 }
 
 fn key(state: &AppState, form: &NewAgentForm, model: Option<String>) -> DefaultsKey {
@@ -240,6 +241,7 @@ mod tests {
     use crate::state::fixtures::{
         MACHINE, connected_update, state_with, summary, the_machine, the_machine_mut,
     };
+    use crate::state::pages::{self, PageKey};
     use crate::state::projects::ProjectKey;
     use crate::state::{
         ConnectionState, actions, apply_response, apply_update, claude_command, folder_field,
@@ -257,7 +259,7 @@ mod tests {
         );
     }
 
-    /// The dialog opens on agent 1, which runs in /work/project-1, so on Opus there.
+    /// The page opens on agent 1, which runs in /work/project-1, so on Opus there.
     fn opened() -> (AppState, Drafts) {
         let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
         connect(&mut state);
@@ -309,9 +311,9 @@ mod tests {
         }))
     }
 
-    fn dialog(state: &AppState) -> DialogDefaults {
-        let Some(Dialog::NewAgent(form)) = &state.ui.dialog else {
-            panic!("the new agent dialog, not {:?}", state.ui.dialog);
+    fn page_defaults(state: &AppState) -> PageDefaults {
+        let Some(form) = state.ui.pages.new_agent() else {
+            panic!("no new agent page");
         };
         shown(state, form)
     }
@@ -321,12 +323,12 @@ mod tests {
     }
 
     #[test]
-    fn the_dialog_asks_once_then_shows_the_default_effort_of_its_model() {
+    fn the_page_asks_once_then_shows_the_default_effort_of_its_model() {
         let (mut state, _drafts) = opened();
 
         let mut first = needed(&mut state);
         let again = needed(&mut state);
-        let waiting = dialog(&state);
+        let waiting = page_defaults(&state);
         let sent = first.len();
         answer(
             &mut state,
@@ -341,8 +343,8 @@ mod tests {
         );
         assert_eq!(waiting.effort, Lookup::Asking);
         assert_eq!(
-            dialog(&state),
-            DialogDefaults {
+            page_defaults(&state),
+            PageDefaults {
                 effort: Lookup::Known(DefaultEffort {
                     effort: Effort::High,
                     model: Some("Opus".to_owned()),
@@ -353,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn the_first_request_names_the_dialogs_folder_and_model() {
+    fn the_first_request_names_the_pages_folder_and_model() {
         let (mut state, _drafts) = opened();
 
         let first = needed(&mut state);
@@ -369,7 +371,12 @@ mod tests {
         let (mut state, mut drafts) = opened();
         let first = needed(&mut state);
 
-        folder_field::set_text(&mut state, &mut drafts, "/work/other".to_owned());
+        folder_field::set_text(
+            &mut state,
+            &mut drafts,
+            FieldOwner::NewAgent,
+            "/work/other".to_owned(),
+        );
         let typed = needed(&mut state);
         open_model_menu(&mut state, &drafts);
         let menu = needed(&mut state);
@@ -385,7 +392,7 @@ mod tests {
 
         assert_eq!(asked(&first).len(), 1);
         assert!(typed.is_empty());
-        assert_eq!(dialog(&state).model.as_deref(), Some("Sonnet"));
+        assert_eq!(page_defaults(&state).model.as_deref(), Some("Sonnet"));
     }
 
     #[test]
@@ -393,7 +400,12 @@ mod tests {
         let (mut state, mut drafts) = opened();
         needed(&mut state);
 
-        folder_field::set_text(&mut state, &mut drafts, "/work/other".to_owned());
+        folder_field::set_text(
+            &mut state,
+            &mut drafts,
+            FieldOwner::NewAgent,
+            "/work/other".to_owned(),
+        );
         open_model_menu(&mut state, &drafts);
         let menu = needed(&mut state);
 
@@ -413,9 +425,19 @@ mod tests {
 
         folder_field::pick_recent(&mut state, &mut drafts, "/work/recent".to_owned());
         let recent = needed(&mut state);
-        folder_field::pick(&mut state, &mut drafts, "/work/browsed".to_owned());
+        folder_field::pick(
+            &mut state,
+            &mut drafts,
+            FieldOwner::NewAgent,
+            "/work/browsed".to_owned(),
+        );
         let browsed = needed(&mut state);
-        folder_field::set_text(&mut state, &mut drafts, "/work/typed".to_owned());
+        folder_field::set_text(
+            &mut state,
+            &mut drafts,
+            FieldOwner::NewAgent,
+            "/work/typed".to_owned(),
+        );
         let typed = needed(&mut state);
         actions::pick_new_agent_project(&mut state, &mut drafts, ProjectKey::None);
         let project = needed(&mut state);
@@ -433,7 +455,12 @@ mod tests {
         needed(&mut state);
 
         open_model_menu(&mut state, &drafts);
-        folder_field::set_text(&mut state, &mut drafts, "/work/typed".to_owned());
+        folder_field::set_text(
+            &mut state,
+            &mut drafts,
+            FieldOwner::NewAgent,
+            "/work/typed".to_owned(),
+        );
         actions::toggle_new_agent_menu(&mut state, &drafts, FormMenu::Model);
         let closed = needed(&mut state);
         actions::pick_new_agent_model(&mut state, &drafts, Some("sonnet".to_owned()));
@@ -463,7 +490,12 @@ mod tests {
             known("claude-opus-5-5", Some(Effort::High)),
         );
 
-        folder_field::set_text(&mut state, &mut drafts, "/work/typed".to_owned());
+        folder_field::set_text(
+            &mut state,
+            &mut drafts,
+            FieldOwner::NewAgent,
+            "/work/typed".to_owned(),
+        );
         accounts::pick_new_agent_account(&mut state, &mut drafts, lab);
         let picked = needed(&mut state);
 
@@ -479,7 +511,7 @@ mod tests {
             asked(&picked),
             [("/work/typed".to_owned(), Some("opus".to_owned()))]
         );
-        assert_eq!(dialog(&state).effort, Lookup::Asking);
+        assert_eq!(page_defaults(&state).effort, Lookup::Asking);
     }
 
     #[test]
@@ -501,26 +533,26 @@ mod tests {
 
         let machines: Vec<MachineId> = picked.iter().map(|outgoing| outgoing.to).collect();
         assert_eq!(machines, [devbox]);
-        assert_eq!(dialog(&state).effort, Lookup::Asking);
+        assert_eq!(page_defaults(&state).effort, Lookup::Asking);
     }
 
     #[test]
-    fn an_answer_after_the_dialog_closed_serves_the_next_one() {
+    fn an_answer_after_the_page_closed_serves_the_next_one() {
         let (mut state, mut drafts) = opened();
         let mut first = needed(&mut state);
 
-        state.ui.close_dialog();
+        pages::close(&mut state, PageKey::NewAgent);
         answer(
             &mut state,
             first.remove(0),
             known("claude-opus-5-5", Some(Effort::High)),
         );
         actions::open_new_agent(&mut state, &mut drafts);
-        let next_dialog = needed(&mut state);
+        let next_page = needed(&mut state);
 
-        assert!(next_dialog.is_empty());
+        assert!(next_page.is_empty());
         assert_eq!(
-            dialog(&state).effort,
+            page_defaults(&state).effort,
             Lookup::Known(DefaultEffort {
                 effort: Effort::High,
                 model: Some("Opus".to_owned()),
@@ -528,7 +560,7 @@ mod tests {
         );
     }
 
-    /// The dialog open, and High known for Opus in /work/project-1.
+    /// The page open, and High known for Opus in /work/project-1.
     fn high_shown() -> AppState {
         let (mut state, _drafts) = opened();
         let mut first = needed(&mut state);
@@ -577,7 +609,7 @@ mod tests {
         let reconnected = needed(&mut state);
 
         assert_eq!(asked(&reconnected).len(), 1);
-        assert_eq!(dialog(&state).effort, Lookup::Asking);
+        assert_eq!(page_defaults(&state).effort, Lookup::Asking);
     }
 
     #[test]
@@ -592,7 +624,7 @@ mod tests {
             before.remove(0),
             known("claude-opus-5-5", Some(Effort::Low)),
         );
-        let late = dialog(&state).effort;
+        let late = page_defaults(&state).effort;
         answer(
             &mut state,
             after.remove(0),
@@ -601,7 +633,7 @@ mod tests {
 
         assert_eq!(late, Lookup::Asking);
         assert!(matches!(
-            dialog(&state).effort,
+            page_defaults(&state).effort,
             Lookup::Known(DefaultEffort {
                 effort: Effort::High,
                 ..
@@ -691,11 +723,11 @@ mod tests {
 
         answer(&mut state, first.remove(0), known("claude-haiku-4-5", None));
 
-        assert_eq!(dialog(&state).effort, Lookup::Nothing);
+        assert_eq!(page_defaults(&state).effort, Lookup::Nothing);
     }
 
     #[test]
-    fn a_lost_request_goes_again_and_a_failed_one_in_the_next_dialog() {
+    fn a_lost_request_goes_again_and_a_failed_one_in_the_next_page() {
         let (mut state, mut drafts) = opened();
         let mut first = needed(&mut state);
 
@@ -711,15 +743,15 @@ mod tests {
             ))),
         );
         let after_failure = needed(&mut state);
-        let failed = dialog(&state).effort;
-        state.ui.close_dialog();
+        let failed = page_defaults(&state).effort;
+        pages::close(&mut state, PageKey::NewAgent);
         actions::open_new_agent(&mut state, &mut drafts);
-        let next_dialog = needed(&mut state);
+        let next_page = needed(&mut state);
 
         assert_eq!(sent_again, 1, "the lost request goes again");
         assert!(after_failure.is_empty());
         assert_eq!(failed, Lookup::Nothing);
-        assert_eq!(asked(&next_dialog).len(), 1);
+        assert_eq!(asked(&next_page).len(), 1);
         assert!(state.ui.errors.is_empty(), "{:?}", state.ui.errors);
     }
 
@@ -730,6 +762,6 @@ mod tests {
         actions::open_new_agent(&mut state, &mut drafts);
 
         assert!(needed(&mut state).is_empty());
-        assert_eq!(dialog(&state).effort, Lookup::Nothing);
+        assert_eq!(page_defaults(&state).effort, Lookup::Nothing);
     }
 }

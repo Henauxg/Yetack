@@ -1,7 +1,7 @@
 //! "Add a server" without a path: the app looks for `yetack` on the server. It adds the
 //! server with the daemon it finds, or offers to install the daemon it carries, then says what else
-//! the daemon needs. The setup lives beside the Machines dialog, so closing the dialog does not
-//! stop an install: the dialog shows where it stands when it opens again.
+//! the daemon needs. The setup lives beside the Machines page, so closing the page does not
+//! stop an install: the page shows where it stands when it opens again.
 
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
@@ -438,7 +438,7 @@ pub fn close(state: &mut AppState) {
     }
 }
 
-/// The setup of `host`: the Machines dialog's, else a source machine's. A result of another
+/// The setup of `host`: the Machines page's, else a source machine's. A result of another
 /// host's setup, which the user closed since, finds none.
 fn setup_of<'a>(state: &'a mut AppState, host: &str) -> Option<&'a mut ServerSetup> {
     if state
@@ -468,7 +468,7 @@ fn source_setup_machine(state: &AppState, host: &str) -> Option<MachineId> {
 }
 
 /// The change that ends the setup of `host` once its daemon runs at `server`'s path: the
-/// dialog's server is added, and a source machine is reached.
+/// page's server is added, and a source machine is reached.
 fn setup_done(state: &mut AppState, host: &str, server: NewServer) -> MachineChange {
     match source_setup_machine(state, host) {
         Some(machine) => {
@@ -878,7 +878,7 @@ mod tests {
     }
 
     #[test]
-    fn a_source_machine_found_with_its_daemon_is_reached_without_touching_the_dialogs_setup() {
+    fn a_source_machine_found_with_its_daemon_is_reached_without_touching_the_pages_setup() {
         let mut state = source_machine(false);
         start(
             &mut state,

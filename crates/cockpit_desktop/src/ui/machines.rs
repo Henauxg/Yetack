@@ -1,4 +1,4 @@
-//! The "Machines" dialog: a row per machine, Local first, with its status, its version and what to
+//! The "Machines" page: a row per machine, Local first, with its status, its version and what to
 //! do about it, a ⋯ menu on each server's row that edits, copies or removes it, and the form that
 //! adds a server.
 
@@ -13,6 +13,7 @@ use cockpit_app::state::machine_status::{StatusAction, StripAction};
 use cockpit_app::state::machines::{
     self, MachineChange, MachineRow, RowNote, RowVersion, ServerRow, UpdateLine, VersionCell,
 };
+use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::server_setup::{
     self, BootStart, InstallReport, InstallStep, ServerSetup, SetupStage, Starter,
 };
@@ -115,7 +116,7 @@ pub fn run_strip_action(cockpit: Cockpit, machines: &[MachineId], action: StripA
 }
 
 #[component]
-pub fn MachinesDialog(view: MachinesView) -> Element {
+pub fn MachinesPage(view: MachinesView) -> Element {
     let cockpit: Cockpit = use_context();
     let (rows, cards) = {
         let state = cockpit.state.read();
@@ -123,7 +124,7 @@ pub fn MachinesDialog(view: MachinesView) -> Element {
     };
     let (servers, sourced): (Vec<MachineRow>, Vec<MachineRow>) =
         rows.iter().cloned().partition(|row| row.source.is_none());
-    let close = move |_| cockpit.update(|state| state.ui.close_dialog());
+    let close = move |_| cockpit.update(|state| pages::close(state, PageKey::Machines));
     let menu_open = view.menu.is_some() || view.source_menu.is_some();
     let menu = view.menu.and_then(|menu| {
         let row = rows.iter().find(|row| row.machine == menu.machine)?;
@@ -134,10 +135,10 @@ pub fn MachinesDialog(view: MachinesView) -> Element {
     });
     rsx! {
         div {
-            class: "dialog accounts machines",
-            role: "dialog",
+            class: "page-form accounts machines",
+            role: "region",
             aria_label: "Machines",
-            // A press here is no press beside the dialog: a drag that selects an error to copy may
+            // A press here is no press beside the page: a drag that selects an error to copy may
             // end past its edge, which would close it. The mouse's side buttons go on to the page.
             onmousedown: move |event| {
                 if event.trigger_button() == Some(MouseButton::Primary) {
@@ -153,13 +154,13 @@ pub fn MachinesDialog(view: MachinesView) -> Element {
                     });
                 }
             },
-            div { class: "dialog-head",
+            div { class: "page-head",
                 h2 { "Machines" }
                 button { class: "icon-button small", aria_label: "Close", onclick: close,
                     Icon { kind: IconKind::Close, size: 14 }
                 }
             }
-            div { class: "dialog-body",
+            div { class: "page-body",
                 div { class: "machine-table",
                     div { class: "machine-columns",
                         span {}
@@ -229,7 +230,7 @@ pub fn MachineRowView(row: MachineRow, menu_open: bool, focused: bool) -> Elemen
         version,
         action,
         server,
-        // The dialog shows it under the row.
+        // The page shows it under the row.
         boot_offer: _,
         source: _,
         offers_stop,
@@ -240,7 +241,7 @@ pub fn MachineRowView(row: MachineRow, menu_open: bool, focused: bool) -> Elemen
         .map(UnderRow::Error)
         .or(detail.map(UnderRow::Detail));
     let toggle_menu = move |event: MouseEvent| {
-        // The dialog closes an open menu on the clicks it gets.
+        // The page closes an open menu on the clicks it gets.
         event.stop_propagation();
         let Some(button) = more() else {
             return;
@@ -265,10 +266,10 @@ pub fn MachineRowView(row: MachineRow, menu_open: bool, focused: bool) -> Elemen
     rsx! {
         div {
             class: "machine-grid-row",
-            // The dialog opened on this machine, from the error under its line.
+            // The page opened on this machine, from the error under its line.
             onmounted: move |event| async move {
                 if focused {
-                    // The dialog may have closed before the scroll: nothing to do then.
+                    // The page may have closed before the scroll: nothing to do then.
                     let _ = event.data().scroll_to(ScrollBehavior::Smooth).await;
                     // Once: the row mounts again as its form closes, which leaves the list be.
                     cockpit.update(machines::focus_shown);
@@ -322,7 +323,7 @@ pub fn MachineRowView(row: MachineRow, menu_open: bool, focused: bool) -> Elemen
     }
 }
 
-/// What a machine's row in the dialog has under it.
+/// What a machine's row in the page has under it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum UnderRow {
     /// What failed, in the red box.
@@ -480,7 +481,7 @@ fn ServerMenu(open: Option<OpenMenu>) -> Element {
         div {
             class: if shown.leaving { "presence leaving" } else { "presence" },
             inert: shown.leaving.then_some(true),
-            // A click in the menu stays in it: the dialog closes the menu on the clicks it gets.
+            // A click in the menu stays in it: the page closes the menu on the clicks it gets.
             onclick: move |event| event.stop_propagation(),
             for key in [key] {
                 FlatMenu {
@@ -785,7 +786,7 @@ fn SetupPanel(setup: ServerSetup) -> Element {
             rsx! {
                 SetupHead {
                     title: format!("Installing on {name}"),
-                    lead: "Closing this dialog does not stop the install: the server joins the app once its daemon runs.".to_owned(),
+                    lead: "Closing this page does not stop the install: the server joins the app once its daemon runs.".to_owned(),
                 }
                 ol { class: "update-steps",
                     SetupStepRow { mark: Mark::Done, title: format!("Reach {name}"), detail: None }
@@ -988,7 +989,7 @@ fn BootStartRow(name: String, report: InstallReport) -> Element {
     }
 }
 
-/// Under a server's row in the Machines dialog, after a start without systemd: the start at boot,
+/// Under a server's row in the Machines page, after a start without systemd: the start at boot,
 /// as the setup offers it.
 #[component]
 fn BootOffer(machine: MachineId, name: String, report: InstallReport) -> Element {
@@ -1031,7 +1032,7 @@ fn FailureFold(failure: Option<String>) -> Element {
 }
 
 /// The command `BootStartRow` names, and the button that adds the crontab line. The app adds it
-/// only on that click, which `on_add` runs: the setup's, or a server's row in the dialog.
+/// only on that click, which `on_add` runs: the setup's, or a server's row in the page.
 #[component]
 fn BootStartAction(report: InstallReport, on_add: EventHandler<()>) -> Element {
     match report.boot {

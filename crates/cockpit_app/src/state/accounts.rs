@@ -1,6 +1,6 @@
-//! The Claude accounts in the window: their colors and labels, the new agent dialog's account,
+//! The Claude accounts in the window: their colors and labels, the new agent page's account,
 //! the plan chip and card, the resume list's filter, an agent that waits for a sign-in, and the
-//! "Add an account" and "Accounts" dialogs.
+//! "Add an account" and "Accounts" pages.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -14,12 +14,14 @@ use cockpit_protocol::{
     TranscriptItem, TurnOutcome, UsageWindow, UserMessage, WindowUsage, account_folder_name,
 };
 
+use super::account_copy::CopyAccountsForm;
 use super::actions::Direction;
 use super::app_state::{AgentEntry, AppState, MachineState};
 use super::claude_defaults;
 use super::drafts::Drafts;
+use super::pages::{self, Page, PageKey};
 use super::requests::{Outgoing, Purpose};
-use super::ui_state::{Dialog, NewAgentForm};
+use super::ui_state::NewAgentForm;
 use crate::format;
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
@@ -118,7 +120,7 @@ pub fn label(state: &AppState, machine: MachineId, id: AccountId) -> Option<Acco
         .flatten()
 }
 
-/// Every account's label, in the order chosen in the Accounts dialog.
+/// Every account's label, in the order chosen in the Accounts page.
 pub fn labels(state: &AppState, machine: MachineId) -> Vec<AccountLabel> {
     ordered_ids(state, machine)
         .into_iter()
@@ -126,17 +128,17 @@ pub fn labels(state: &AppState, machine: MachineId) -> Vec<AccountLabel> {
         .collect()
 }
 
-/// The machine's accounts in the order chosen in the Accounts dialog, else the daemon's.
+/// The machine's accounts in the order chosen in the Accounts page, else the daemon's.
 pub fn ordered_ids(state: &AppState, machine: MachineId) -> Vec<AccountId> {
     let known = known(state, machine);
     let ids: Vec<AccountId> = known.accounts.iter().map(|account| account.id).collect();
     state.prefs.accounts.ordered(&known.daemon.machine, &ids)
 }
 
-/// Puts `account` just above `before`, or last, in the order of the machine the Accounts dialog
+/// Puts `account` just above `before`, or last, in the order of the machine the Accounts page
 /// shows, as a drop there does.
 pub fn drop_account(state: &mut AppState, account: AccountId, before: Option<AccountId>) {
-    let Some(Dialog::Accounts(view)) = &state.ui.dialog else {
+    let Some(AccountsPage::List(view)) = state.ui.pages.accounts() else {
         return;
     };
     let machine = view.machine;
@@ -305,8 +307,8 @@ pub fn plan_card_accounts(
     ids
 }
 
-/// The agent whose account the new agent copies: the agent selected when the dialog opened, when
-/// it runs on the dialog's machine, else the last one started there.
+/// The agent whose account the new agent copies: the agent selected when the page opened, when
+/// it runs on the page's machine, else the last one started there.
 fn copied_account_agent<'state>(
     state: &'state AppState,
     form: &NewAgentForm,
@@ -394,10 +396,10 @@ pub fn choices(state: &AppState, machine: MachineId, now: SystemTime) -> Vec<Acc
     choices.collect()
 }
 
-/// The new agent dialog's account menu picks an account for as long as the dialog stays on its
+/// The new agent page's account menu picks an account for as long as the page stays on its
 /// machine. The resume list then shows that account's sessions, with the first one highlighted.
 pub fn pick_new_agent_account(state: &mut AppState, drafts: &mut Drafts, id: AccountId) {
-    if let Some(Dialog::NewAgent(form)) = &mut state.ui.dialog {
+    if let Some(form) = state.ui.pages.new_agent_mut() {
         form.account = Some(id);
         form.menu = None;
         form.defaults_folder = claude_defaults::field_folder(drafts);
@@ -405,12 +407,10 @@ pub fn pick_new_agent_account(state: &mut AppState, drafts: &mut Drafts, id: Acc
     }
 }
 
-/// The account whose sessions the "Resume a session" tab lists: the dialog's account. `None` when
+/// The account whose sessions the "Resume a session" tab lists: the page's account. `None` when
 /// the machine has one account, and the tab then lists every session.
 pub fn resume_account(state: &AppState) -> Option<AccountId> {
-    let Some(Dialog::NewAgent(form)) = &state.ui.dialog else {
-        return None;
-    };
+    let form = state.ui.pages.new_agent()?;
     shows_labels(state, form.machine).then(|| new_agent_account(state, form))
 }
 
@@ -626,43 +626,80 @@ pub fn check_again(state: &mut AppState, machine: MachineId) {
     }
 }
 
-/// The "Accounts" dialog: which machine's accounts it shows, and which card is open.
+/// The Accounts page: a machine's accounts, or one of the page's steps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountsPage {
+    List(AccountsView),
+    /// "Add an account".
+    Add(AddAccountForm),
+    /// "Copy to another machine".
+    Copy(CopyAccountsForm),
+}
+
+impl AccountsPage {
+    /// The machine whose accounts the page is about.
+    pub fn machine(&self) -> MachineId {
+        match self {
+            Self::List(view) => view.machine,
+            Self::Add(form) => form.machine,
+            Self::Copy(form) => form.back.machine,
+        }
+    }
+
+    /// Closes the open machine dropdown. Returns whether one was open.
+    pub fn close_menu(&mut self) -> bool {
+        match self {
+            Self::List(view) => std::mem::take(&mut view.machine_menu),
+            Self::Copy(form) => std::mem::take(&mut form.menu),
+            Self::Add(_) => false,
+        }
+    }
+}
+
+/// The Accounts page's list: which machine's accounts it shows, and which card is open.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AccountsView {
     pub machine: MachineId,
     pub expanded: Option<AccountId>,
-    /// The new agent dialog it was opened from, which closing it goes back to.
-    pub from_new_agent: Option<NewAgentForm>,
     /// The machine dropdown is open.
     pub machine_menu: bool,
 }
 
-/// Opens the "Accounts" dialog. Opened from the new agent dialog, or from "Add an account" that
-/// came from there, it keeps that dialog to go back to.
+/// Shows the Accounts page's list, with the card of `expanded` open. An Accounts page already
+/// open is shown as it is, on its list or one of its steps, unless a card is to open.
 ///
-/// It shows the accounts of the machine the dialog it comes from is about, else the selected
-/// agent's.
+/// It shows the accounts of the machine the page is about, else the new agent page's when it has
+/// the focus, else the selected agent's.
 pub fn open_accounts(state: &mut AppState, expanded: Option<AccountId>) {
-    let selected = state.selected_machine();
-    let (machine, from_new_agent) = match state.ui.dialog.take() {
-        Some(Dialog::NewAgent(form)) => (form.machine, Some(NewAgentForm { menu: None, ..form })),
-        Some(Dialog::Accounts(view)) => (view.machine, view.from_new_agent),
-        Some(Dialog::AddAccount(form)) => (form.machine, form.from_new_agent),
-        Some(_) | None => (selected, None),
-    };
+    if let Some(form) = state.ui.pages.new_agent_mut() {
+        form.menu = None;
+    }
     state.ui.popover = None;
-    state.ui.dialog = Some(Dialog::Accounts(AccountsView {
-        machine,
-        expanded,
-        from_new_agent,
-        machine_menu: false,
-    }));
+    let machine = match state.ui.pages.accounts() {
+        Some(_) if expanded.is_none() => {
+            pages::show(state, PageKey::Accounts);
+            return;
+        }
+        Some(page) => page.machine(),
+        None => match (state.ui.pages.focused(), state.ui.pages.new_agent()) {
+            (Some(PageKey::NewAgent), Some(form)) => form.machine,
+            _ => state.selected_machine(),
+        },
+    };
+    pages::replace(
+        state,
+        Page::Accounts(AccountsPage::List(AccountsView {
+            machine,
+            expanded,
+            machine_menu: false,
+        })),
+    );
     check_again(state, machine);
 }
 
-/// Shows another machine's accounts in the "Accounts" dialog.
+/// Shows another machine's accounts in the "Accounts" page.
 pub fn pick_accounts_machine(state: &mut AppState, machine: MachineId) {
-    let Some(Dialog::Accounts(view)) = &mut state.ui.dialog else {
+    let Some(AccountsPage::List(view)) = state.ui.pages.accounts_mut() else {
         return;
     };
     view.machine_menu = false;
@@ -673,22 +710,22 @@ pub fn pick_accounts_machine(state: &mut AppState, machine: MachineId) {
     }
 }
 
-/// Opens or closes the dialog's machine dropdown.
+/// Opens or closes the page's machine dropdown.
 pub fn toggle_machine_menu(state: &mut AppState) {
-    if let Some(Dialog::Accounts(view)) = &mut state.ui.dialog {
+    if let Some(AccountsPage::List(view)) = state.ui.pages.accounts_mut() {
         view.machine_menu = !view.machine_menu;
     }
 }
 
-/// A click elsewhere in the dialog closes its machine dropdown.
+/// A click elsewhere in the page closes its machine dropdown.
 pub fn close_machine_menu(state: &mut AppState) {
-    if let Some(Dialog::Accounts(view)) = &mut state.ui.dialog {
+    if let Some(AccountsPage::List(view)) = state.ui.pages.accounts_mut() {
         view.machine_menu = false;
     }
 }
 
 pub fn toggle_account(state: &mut AppState, id: AccountId) {
-    if let Some(Dialog::Accounts(view)) = &mut state.ui.dialog {
+    if let Some(AccountsPage::List(view)) = state.ui.pages.accounts_mut() {
         view.expanded = (view.expanded != Some(id)).then_some(id);
     }
 }
@@ -768,7 +805,7 @@ pub fn remove_account(state: &mut AppState, machine: MachineId, id: AccountId) -
     if remove_block(state, machine, id).is_some() {
         return Vec::new();
     }
-    if let Some(Dialog::Accounts(view)) = &mut state.ui.dialog {
+    if let Some(AccountsPage::List(view)) = state.ui.pages.accounts_mut() {
         view.expanded.take_if(|expanded| *expanded == id);
     }
     vec![Outgoing {
@@ -778,7 +815,7 @@ pub fn remove_account(state: &mut AppState, machine: MachineId, id: AccountId) -
     }]
 }
 
-/// The "Add an account" dialog. Its text fields are in the drafts.
+/// The "Add an account" page. Its text fields are in the drafts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddAccountForm {
     /// The machine whose daemon adds the account.
@@ -787,30 +824,30 @@ pub struct AddAccountForm {
     pub use_environment: bool,
     /// The `accounts.add` request is on its way.
     pub adding: bool,
-    /// The account, once the daemon added it: the dialog then shows how to sign in to it.
+    /// The account, once the daemon added it: the page then shows how to sign in to it.
     pub added: Option<AccountId>,
     /// Why the daemon refused the account.
     pub error: Option<String>,
-    /// The new agent dialog that the "Accounts" dialog it came from goes back to.
-    pub from_new_agent: Option<NewAgentForm>,
 }
 
 pub fn open_add_account(state: &mut AppState, drafts: &mut Drafts) {
-    let selected = state.selected_machine();
-    let (machine, from_new_agent) = match state.ui.dialog.take() {
-        Some(Dialog::Accounts(view)) => (view.machine, view.from_new_agent),
-        Some(_) | None => (selected, None),
-    };
+    let machine = state
+        .ui
+        .pages
+        .accounts()
+        .map_or_else(|| state.selected_machine(), AccountsPage::machine);
     state.ui.popover = None;
-    state.ui.dialog = Some(Dialog::AddAccount(AddAccountForm {
-        machine,
-        color: free_color(state, machine),
-        use_environment: false,
-        adding: false,
-        added: None,
-        error: None,
-        from_new_agent,
-    }));
+    state
+        .ui
+        .pages
+        .replace(Page::Accounts(AccountsPage::Add(AddAccountForm {
+            machine,
+            color: free_color(state, machine),
+            use_environment: false,
+            adding: false,
+            added: None,
+            error: None,
+        })));
     drafts.add_account = Default::default();
 }
 
@@ -877,8 +914,8 @@ pub fn type_account_name(state: &AppState, drafts: &mut Drafts, name: String) ->
     if draft.folder_typed {
         return None;
     }
-    let machine = match &state.ui.dialog {
-        Some(Dialog::AddAccount(form)) => form.machine,
+    let machine = match state.ui.pages.accounts() {
+        Some(AccountsPage::Add(form)) => form.machine,
         _ => state.selected_machine(),
     };
     let folder = proposed_folder(state, machine, &draft.name).unwrap_or_default();
@@ -893,7 +930,7 @@ pub fn type_account_folder(drafts: &mut Drafts, folder: String) {
 }
 
 pub fn with_add_form(state: &mut AppState, change: impl FnOnce(&mut AddAccountForm)) {
-    if let Some(Dialog::AddAccount(form)) = &mut state.ui.dialog {
+    if let Some(AccountsPage::Add(form)) = state.ui.pages.accounts_mut() {
         change(form);
     }
 }
@@ -901,7 +938,7 @@ pub fn with_add_form(state: &mut AppState, change: impl FnOnce(&mut AddAccountFo
 /// Asks the daemon to add the account. A folder left as proposed goes as none, so the daemon
 /// picks a free one.
 pub fn add_account(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
-    let Some(Dialog::AddAccount(form)) = &mut state.ui.dialog else {
+    let Some(AccountsPage::Add(form)) = state.ui.pages.accounts_mut() else {
         return Vec::new();
     };
     let draft = &drafts.add_account;
@@ -924,13 +961,20 @@ pub fn add_account(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
     }]
 }
 
-/// Leaves "Add an account" for the "Accounts" dialog, on the account just added.
+/// Leaves "Add an account" for the list of the Accounts page, on the account just added.
 pub fn close_add_account(state: &mut AppState) {
-    let added = match &state.ui.dialog {
-        Some(Dialog::AddAccount(form)) => form.added,
-        _ => None,
+    let Some(AccountsPage::Add(form)) = state.ui.pages.accounts() else {
+        return;
     };
-    open_accounts(state, added);
+    let view = AccountsView {
+        machine: form.machine,
+        expanded: form.added,
+        machine_menu: false,
+    };
+    state
+        .ui
+        .pages
+        .replace(Page::Accounts(AccountsPage::List(view)));
 }
 
 /// Keeps what the daemon says of an account, and the account itself, which the
@@ -984,8 +1028,9 @@ pub fn listed(state: &mut AppState, machine: MachineId, result: Result<ResponseB
     }
 }
 
-/// An answer to `accounts.add`: the dialog shows how to sign in to the account, which keeps the
-/// color picked.
+/// An answer to `accounts.add`: the page shows how to sign in to the account, which keeps the
+/// color picked. A form that did not send this request, on another machine or opened since, stays
+/// as it is.
 pub fn added(
     state: &mut AppState,
     machine: MachineId,
@@ -1003,6 +1048,9 @@ pub fn added(
         Err(error) => Err(error),
     };
     with_add_form(state, |form| {
+        if form.machine != machine || !form.adding {
+            return;
+        }
         form.adding = false;
         match outcome {
             Ok(id) => form.added = Some(id),
@@ -1039,8 +1087,10 @@ mod tests {
     use crate::daemon_label::DaemonLabel;
     use crate::machine::MachineId;
     use crate::state::app_state::Loadable;
+    use crate::state::drafts::NewAgentDraft;
     use crate::state::fixtures::{MACHINE, the_machine, the_machine_mut};
-    use crate::state::ui_state::FormMenu;
+    use crate::state::folder_field::FieldOwner;
+    use crate::state::ui_state::{Dialog, FormMenu};
     use crate::state::{ConnectionState, actions, folder_field, state_with, summary};
 
     fn work() -> AccountId {
@@ -1101,8 +1151,30 @@ mod tests {
         assert!(label_of(&state, devbox, lab()).is_none());
     }
 
+    /// The sidebar's Accounts button, or "Manage accounts", while the page adds an account.
     #[test]
-    fn the_accounts_dialog_shows_the_machine_picked_and_asks_its_sign_ins() {
+    fn the_accounts_button_shows_the_page_on_the_step_it_is_on() {
+        let mut state = state_with(Vec::new());
+        three_accounts(&mut state);
+        let mut drafts = Drafts::default();
+        open_accounts(&mut state, None);
+        open_add_account(&mut state, &mut drafts);
+        drafts.add_account.name = "Client".to_owned();
+        let sent = add_account(&mut state, &drafts);
+        pages::open(&mut state, Page::Settings(Default::default()));
+
+        open_accounts(&mut state, None);
+
+        assert_eq!(sent.len(), 1);
+        assert_eq!(state.ui.pages.focused(), Some(PageKey::Accounts));
+        assert!(matches!(
+            state.ui.pages.accounts(),
+            Some(AccountsPage::Add(form)) if form.adding
+        ));
+    }
+
+    #[test]
+    fn the_accounts_page_shows_the_machine_picked_and_asks_its_sign_ins() {
         let mut state = state_with(Vec::new());
         let devbox = with_devbox(&mut state);
         the_machine_mut(&mut state).connection = ConnectionState::Connected;
@@ -1113,8 +1185,8 @@ mod tests {
         let asked = list_request(&mut state, devbox);
 
         assert!(matches!(
-            &state.ui.dialog,
-            Some(Dialog::Accounts(view))
+            state.ui.pages.accounts(),
+            Some(AccountsPage::List(view))
                 if view.machine == devbox && view.expanded.is_none() && !view.machine_menu
         ));
         assert_eq!(asked.map(|outgoing| outgoing.to), Some(devbox));
@@ -1238,8 +1310,8 @@ mod tests {
         state.agents.insert(remote.id, AgentEntry::new(remote));
         state.ui.selected = Some(AgentId::new(1));
         actions::open_new_agent(&mut state, &mut Drafts::default());
-        let Some(Dialog::NewAgent(on_this)) = state.ui.dialog.clone() else {
-            panic!("the new agent dialog, not {:?}", state.ui.dialog);
+        let Some(on_this) = state.ui.pages.new_agent().cloned() else {
+            panic!("no new agent page");
         };
         let on_devbox = NewAgentForm {
             machine: devbox,
@@ -1258,9 +1330,9 @@ mod tests {
         );
     }
 
-    /// A click on a notification selects another agent and leaves the dialog open.
+    /// A click on a notification selects another agent and leaves the page open.
     #[test]
-    fn the_dialogs_account_stays_the_one_of_the_agent_selected_when_it_opened() {
+    fn the_pages_account_stays_the_one_of_the_agent_selected_when_it_opened() {
         let mut state = state_with(vec![
             in_folder(1, "/work/parser", lab()),
             in_folder(2, "/work/notes", work()),
@@ -1271,8 +1343,8 @@ mod tests {
 
         actions::select_agent(&mut state, AgentId::new(2));
 
-        let Some(Dialog::NewAgent(form)) = &state.ui.dialog else {
-            panic!("the new agent dialog, not {:?}", state.ui.dialog);
+        let Some(form) = state.ui.pages.new_agent() else {
+            panic!("no new agent page");
         };
         assert_eq!(new_agent_account(&state, form), lab());
         assert_eq!(
@@ -1282,7 +1354,7 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_never_changes_the_dialogs_account() {
+    fn the_folder_never_changes_the_pages_account() {
         let mut state = state_with(vec![in_folder(1, "/work/parser", work())]);
         three_accounts(&mut state);
         the_machine_mut(&mut state).sessions = Loadable::Loaded(vec![PastSession {
@@ -1295,16 +1367,26 @@ mod tests {
         }]);
         let mut drafts = Drafts::default();
         actions::open_new_agent(&mut state, &mut drafts);
-        let form = |state: &AppState| match &state.ui.dialog {
-            Some(Dialog::NewAgent(form)) => form.clone(),
-            other => panic!("the new agent dialog, not {other:?}"),
+        let form = |state: &AppState| match state.ui.pages.new_agent() {
+            Some(form) => form.clone(),
+            None => panic!("no new agent page"),
         };
 
         let opened = new_agent_account(&state, &form(&state));
-        folder_field::set_text(&mut state, &mut drafts, "/work/notes".to_owned());
+        folder_field::set_text(
+            &mut state,
+            &mut drafts,
+            FieldOwner::NewAgent,
+            "/work/notes".to_owned(),
+        );
         let typed = new_agent_account(&state, &form(&state));
         pick_new_agent_account(&mut state, &mut drafts, AccountId::DEFAULT);
-        folder_field::pick(&mut state, &mut drafts, "/work/parser".to_owned());
+        folder_field::pick(
+            &mut state,
+            &mut drafts,
+            FieldOwner::NewAgent,
+            "/work/parser".to_owned(),
+        );
         let picked = new_agent_account(&state, &form(&state));
         let start = actions::start_agent(&mut state, &drafts);
 
@@ -1388,15 +1470,17 @@ mod tests {
         let mut state = state_with(Vec::new());
         three_accounts(&mut state);
         let order = |state: &AppState| ordered_ids(state, MACHINE);
-        // Without the dialog, a drop lands nowhere.
+        // Without the page, a drop lands nowhere.
         drop_account(&mut state, lab(), Some(AccountId::DEFAULT));
         let closed = order(&state);
-        state.ui.dialog = Some(Dialog::Accounts(AccountsView {
-            machine: MACHINE,
-            expanded: None,
-            from_new_agent: None,
-            machine_menu: false,
-        }));
+        state
+            .ui
+            .pages
+            .open(Page::Accounts(AccountsPage::List(AccountsView {
+                machine: MACHINE,
+                expanded: None,
+                machine_menu: false,
+            })));
 
         drop_account(&mut state, lab(), Some(AccountId::DEFAULT));
         let dropped = order(&state);
@@ -1534,7 +1618,7 @@ mod tests {
     }
 
     #[test]
-    fn the_resume_list_shows_the_dialogs_account_or_every_session_with_one_account() {
+    fn the_resume_list_shows_the_pages_account_or_every_session_with_one_account() {
         let mut state = state_with(Vec::new());
         three_accounts(&mut state);
         let mut drafts = Drafts::default();
@@ -1581,9 +1665,9 @@ mod tests {
         three_accounts(&mut state);
         let mut drafts = Drafts::default();
         open_add_account(&mut state, &mut drafts);
-        let form = |state: &AppState| match &state.ui.dialog {
-            Some(Dialog::AddAccount(form)) => form.clone(),
-            other => panic!("the add dialog, not {other:?}"),
+        let form = |state: &AppState| match state.ui.pages.accounts() {
+            Some(AccountsPage::Add(form)) => form.clone(),
+            other => panic!("the add step, not {other:?}"),
         };
 
         let color = form(&state).color;
@@ -1633,11 +1717,10 @@ mod tests {
         assert!(the_machine(&state).accounts.contains(&new));
         close_add_account(&mut state);
         assert_eq!(
-            state.ui.dialog,
-            Some(Dialog::Accounts(AccountsView {
+            state.ui.pages.accounts(),
+            Some(&AccountsPage::List(AccountsView {
                 machine: MACHINE,
                 expanded: Some(new.id),
-                from_new_agent: None,
                 machine_menu: false,
             }))
         );
@@ -1677,8 +1760,8 @@ mod tests {
         };
         assert_eq!(params.folder, Some(PathBuf::from("/srv/claude/client")));
         assert_eq!(params.credentials, CredentialSource::Environment);
-        let Some(Dialog::AddAccount(form)) = &state.ui.dialog else {
-            panic!("the add dialog");
+        let Some(AccountsPage::Add(form)) = state.ui.pages.accounts() else {
+            panic!("the add step");
         };
         assert!(!form.adding);
         assert_eq!(form.added, None);
@@ -1686,6 +1769,34 @@ mod tests {
             form.error.as_deref(),
             Some("an account is already named Client")
         );
+    }
+
+    /// The page closed while this computer added an account, and opened again on devbox's.
+    #[test]
+    fn an_answer_for_an_add_that_left_its_page_changes_no_other_add() {
+        let mut state = state_with(Vec::new());
+        let devbox = with_devbox(&mut state);
+        let mut drafts = Drafts::default();
+        open_add_account(&mut state, &mut drafts);
+        drafts.add_account.name = "Client".to_owned();
+        let sent = add_account(&mut state, &drafts);
+        pages::close(&mut state, PageKey::Accounts);
+        state.ui.selected = Some(devbox.app_agent(AgentId::new(1)));
+        open_add_account(&mut state, &mut drafts);
+
+        added(
+            &mut state,
+            MACHINE,
+            AccountColor::Pink,
+            Err("an account is already named Client".to_owned()),
+        );
+
+        assert_eq!(sent.len(), 1);
+        let Some(AccountsPage::Add(form)) = state.ui.pages.accounts() else {
+            panic!("the add step");
+        };
+        assert_eq!(form.machine, devbox);
+        assert_eq!((form.added, form.error.as_deref()), (None, None));
     }
 
     #[test]
@@ -1718,12 +1829,12 @@ mod tests {
         assert_eq!(windows.as_deref(), Some(r"C:\Users\sam\.claude-work-3"));
     }
 
-    /// The new agent dialog with a typed folder, message and name, a picked account, model and
+    /// The new agent page with a typed folder, message and name, a picked account, model and
     /// mode, and its account menu open, as "Manage accounts" finds it.
-    fn new_agent_dialog(state: &mut AppState, drafts: &mut Drafts) -> NewAgentForm {
+    fn new_agent_page(state: &mut AppState, drafts: &mut Drafts) -> NewAgentForm {
         three_accounts(state);
         actions::open_new_agent(state, drafts);
-        drafts.new_agent.folder = "/work/app".to_owned();
+        drafts.folder_mut(FieldOwner::NewAgent).text = "/work/app".to_owned();
         drafts.new_agent.prompt = "Fix the parser".to_owned();
         drafts.new_agent.name = "Parser fix".to_owned();
         pick_new_agent_account(state, drafts, lab());
@@ -1732,62 +1843,62 @@ mod tests {
             form.mode = Some(PermissionMode::AcceptEdits);
             form.menu = Some(FormMenu::Account);
         });
-        let Some(Dialog::NewAgent(form)) = state.ui.dialog.clone() else {
-            panic!("expected the new agent dialog");
+        let Some(form) = state.ui.pages.new_agent().cloned() else {
+            panic!("expected the new agent page");
         };
+        // "Manage accounts" in that menu closes it as Accounts opens.
         NewAgentForm { menu: None, ..form }
     }
 
+    /// What the new agent page's fields hold.
+    fn typed(drafts: &Drafts) -> (NewAgentDraft, String) {
+        (
+            drafts.new_agent.clone(),
+            drafts.folder(FieldOwner::NewAgent).to_owned(),
+        )
+    }
+
     #[test]
-    fn accounts_opened_from_the_new_agent_dialog_go_back_to_it_as_it_was() {
+    fn the_new_agent_page_stays_as_it_was_while_accounts_open_and_close() {
         let mut state = state_with(Vec::new());
         let mut drafts = Drafts::default();
-        let form = new_agent_dialog(&mut state, &mut drafts);
-        let typed = drafts.new_agent.clone();
-        let back = Some(Dialog::NewAgent(form.clone()));
+        let form = new_agent_page(&mut state, &mut drafts);
+        let typed_before = typed(&drafts);
+        let kept = Some(form.clone());
 
         open_accounts(&mut state, None);
-        let held = state.ui.dialog.clone();
-        state.ui.close_dialog();
-        let after_close = state.ui.dialog.clone();
+        let held = state.ui.pages.accounts().cloned();
+        let beside = state.ui.pages.new_agent().cloned();
+        pages::close(&mut state, PageKey::Accounts);
+        let after_close = state.ui.pages.new_agent().cloned();
         open_accounts(&mut state, None);
         let escaped = state.ui.close_overlays();
-        let after_escape = state.ui.dialog.clone();
-        open_accounts(&mut state, None);
+        let after_escape = state.ui.pages.accounts().is_some();
         open_add_account(&mut state, &mut drafts);
         close_add_account(&mut state);
-        let after_done = state.ui.dialog.clone();
-        state.ui.close_dialog();
-        let after_done_and_close = state.ui.dialog.clone();
+        let after_done = state.ui.pages.accounts().cloned();
+        pages::close(&mut state, PageKey::Accounts);
+        let after_done_and_close = state.ui.pages.new_agent().cloned();
         open_accounts(&mut state, None);
         open_add_account(&mut state, &mut drafts);
         state.ui.close_overlays();
-        let after_add_escape = state.ui.dialog.clone();
+        let after_add_escape = state.ui.pages.accounts().cloned();
 
-        assert_eq!(
-            held,
-            Some(Dialog::Accounts(AccountsView {
-                machine: MACHINE,
-                expanded: None,
-                from_new_agent: Some(form.clone()),
-                machine_menu: false,
-            }))
-        );
-        assert_eq!(after_close, back);
-        assert!(escaped);
-        assert_eq!(after_escape, back);
-        assert_eq!(
-            after_done,
-            Some(Dialog::Accounts(AccountsView {
-                machine: MACHINE,
-                expanded: None,
-                from_new_agent: Some(form),
-                machine_menu: false,
-            }))
-        );
-        assert_eq!(after_done_and_close, back);
-        assert_eq!(after_add_escape, back);
-        assert_eq!(drafts.new_agent, typed);
+        let list = Some(AccountsPage::List(AccountsView {
+            machine: MACHINE,
+            expanded: None,
+            machine_menu: false,
+        }));
+        assert_eq!(held, list);
+        assert_eq!(beside, kept);
+        assert_eq!(after_close, kept);
+        assert!(!escaped, "Esc never closes a page");
+        assert!(after_escape);
+        assert_eq!(after_done, list);
+        assert_eq!(after_done_and_close, kept);
+        assert!(matches!(after_add_escape, Some(AccountsPage::Add(_))));
+        assert_eq!(state.ui.pages.new_agent(), kept.as_ref());
+        assert_eq!(typed(&drafts), typed_before);
     }
 
     #[test]
@@ -1797,80 +1908,86 @@ mod tests {
         let mut drafts = Drafts::default();
 
         open_accounts(&mut state, Some(work()));
-        state.ui.close_dialog();
-        let after_close = state.ui.dialog.clone();
+        pages::close(&mut state, PageKey::Accounts);
+        let after_close = state.ui.pages.is_empty();
         open_accounts(&mut state, None);
         let escaped = state.ui.close_overlays();
-        let after_escape = state.ui.dialog.clone();
-        open_accounts(&mut state, None);
+        let after_escape = state.ui.pages.accounts().is_some();
         open_add_account(&mut state, &mut drafts);
         close_add_account(&mut state);
-        state.ui.close_dialog();
-        let after_add = state.ui.dialog.clone();
+        pages::close(&mut state, PageKey::Accounts);
+        let after_add = state.ui.pages.is_empty();
 
-        assert_eq!(after_close, None);
-        assert!(escaped);
-        assert_eq!(after_escape, None);
-        assert_eq!(after_add, None);
-    }
-
-    #[test]
-    fn the_new_agent_dialog_behind_accounts_follows_its_start() {
-        let mut state = state_with(Vec::new());
-        let mut drafts = Drafts::default();
-        let form = new_agent_dialog(&mut state, &mut drafts);
-        actions::with_new_agent_form(&mut state, |form| form.starting = true);
-
-        open_accounts(&mut state, None);
-        if let Some(form) = state.ui.new_agent_form_mut() {
-            form.starting = false;
-        }
-        state.ui.close_dialog();
-        let after_refusal = state.ui.dialog.clone();
-        open_accounts(&mut state, None);
-        state.ui.new_agent_started();
-        state.ui.close_dialog();
-
-        assert_eq!(after_refusal, Some(Dialog::NewAgent(form)));
+        assert!(after_close);
+        assert!(!escaped);
+        assert!(after_escape, "Esc never closes a page");
+        assert!(after_add);
         assert_eq!(state.ui.dialog, None);
     }
 
     #[test]
-    fn shortcuts_keep_the_new_agent_dialog_behind_accounts() {
-        let mut state = state_with(vec![in_folder(1, "/work/app", work())]);
-        state.ui.selected = Some(AgentId::new(1));
+    fn the_new_agent_page_beside_accounts_follows_its_start() {
+        let mut state = state_with(Vec::new());
         let mut drafts = Drafts::default();
-        let form = new_agent_dialog(&mut state, &mut drafts);
-        let typed = drafts.new_agent.clone();
-        let held = Some(Dialog::Accounts(AccountsView {
-            machine: MACHINE,
-            expanded: None,
-            from_new_agent: Some(form.clone()),
-            machine_menu: false,
-        }));
+        let form = new_agent_page(&mut state, &mut drafts);
+        actions::with_new_agent_form(&mut state, |form| form.starting = true);
 
         open_accounts(&mut state, None);
-        actions::toggle_switcher(&mut state, &mut drafts);
-        let after_switcher = state.ui.dialog.clone();
-        crate::state::agent_map::toggle(&mut state);
-        let after_map = state.ui.dialog.clone();
-        actions::open_new_agent(&mut state, &mut drafts);
+        if let Some(form) = state.ui.pages.new_agent_mut() {
+            form.starting = false;
+        }
+        pages::close(&mut state, PageKey::Accounts);
+        let after_refusal = state.ui.pages.new_agent().cloned();
+        open_accounts(&mut state, None);
+        pages::close(&mut state, PageKey::NewAgent);
 
-        assert_eq!(after_switcher, held);
-        assert_eq!(after_map, held);
-        assert_eq!(state.ui.dialog, Some(Dialog::NewAgent(form)));
-        assert_eq!(drafts.new_agent, typed);
+        assert_eq!(after_refusal, Some(form));
+        assert_eq!(state.ui.pages.new_agent(), None);
+        assert!(
+            state.ui.pages.accounts().is_some(),
+            "the start closes the new agent page alone"
+        );
     }
 
     #[test]
-    fn the_accounts_dialog_renames_changes_and_removes_only_a_free_account() {
+    fn shortcuts_keep_the_new_agent_page_beside_accounts() {
+        let mut state = state_with(vec![in_folder(1, "/work/app", work())]);
+        state.ui.selected = Some(AgentId::new(1));
+        let mut drafts = Drafts::default();
+        let form = new_agent_page(&mut state, &mut drafts);
+        let typed_before = typed(&drafts);
+        let both_open = |state: &AppState| {
+            state.ui.pages.accounts().is_some() && state.ui.pages.new_agent() == Some(&form)
+        };
+
+        open_accounts(&mut state, None);
+        actions::toggle_switcher(&mut state, &mut drafts);
+        let switcher = state.ui.dialog.clone();
+        let after_switcher = both_open(&state);
+        actions::toggle_switcher(&mut state, &mut drafts);
+        crate::state::agent_map::toggle(&mut state);
+        let map = state.ui.pages.map(AgentId::new(1)).is_some();
+        let after_map = both_open(&state);
+        actions::open_new_agent(&mut state, &mut drafts);
+
+        assert_eq!(switcher, Some(Dialog::Switcher));
+        assert!(after_switcher);
+        assert!(map);
+        assert!(after_map);
+        assert_eq!(state.ui.pages.focused(), Some(PageKey::NewAgent));
+        assert_eq!(state.ui.pages.new_agent(), Some(&form));
+        assert_eq!(typed(&drafts), typed_before);
+    }
+
+    #[test]
+    fn the_accounts_page_renames_changes_and_removes_only_a_free_account() {
         let mut state = state_with(vec![in_folder(1, "/work/app", work())]);
         three_accounts(&mut state);
         open_accounts(&mut state, None);
         toggle_account(&mut state, work());
-        let opened = state.ui.dialog.clone();
+        let opened = state.ui.pages.accounts().cloned();
         toggle_account(&mut state, work());
-        let closed = state.ui.dialog.clone();
+        let closed = state.ui.pages.accounts().cloned();
 
         let same_name = rename_account(&state, MACHINE, work(), " Work ");
         let empty = rename_account(&state, MACHINE, work(), "  ");
@@ -1880,14 +1997,13 @@ mod tests {
 
         assert_eq!(
             opened,
-            Some(Dialog::Accounts(AccountsView {
+            Some(AccountsPage::List(AccountsView {
                 machine: MACHINE,
                 expanded: Some(work()),
-                from_new_agent: None,
                 machine_menu: false,
             }))
         );
-        assert_eq!(closed, Some(Dialog::Accounts(AccountsView::default())));
+        assert_eq!(closed, Some(AccountsPage::List(AccountsView::default())));
         assert_eq!(same_name, []);
         assert_eq!(empty, []);
         assert!(matches!(

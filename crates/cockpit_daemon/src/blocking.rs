@@ -55,7 +55,7 @@ impl BlockingError {
 pub(crate) enum Scope<'folder> {
     /// The reads of an agent's folder, or of a checkout.
     Folder(&'folder Path),
-    /// The folder lists of the new agent dialog.
+    /// The folder lists of the new agent page.
     FolderList,
     /// The lists of past sessions.
     Sessions,

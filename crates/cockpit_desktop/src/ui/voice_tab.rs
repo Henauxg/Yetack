@@ -266,12 +266,12 @@ pub fn VoiceTab(recording: Option<Command>, refused: Option<RefusedChord>) -> El
         app_update::offers_speech_files(&cockpit.desktop.read().app_update, &dictation);
     match dictation {
         Dictation::Unavailable(why) => rsx! {
-            div { class: "dialog-body voice-tab",
+            div { class: "page-body voice-tab",
                 h3 { class: "settings-title", "Dictation" }
                 if offers_files {
                     SpeechFilesOffer { why: why.to_string() }
                 } else {
-                    p { class: "dialog-note", "Dictation is off on this computer: {why}." }
+                    p { class: "page-note", "Dictation is off on this computer: {why}." }
                 }
             }
         },
@@ -305,7 +305,7 @@ fn VoiceSettings(recording: Option<Command>, refused: Option<RefusedChord>) -> E
     let mut menu = use_signal(|| false);
     rsx! {
         div {
-            class: "dialog-body voice-tab",
+            class: "page-body voice-tab",
             onclick: move |_| {
                 if menu() {
                     menu.set(false);

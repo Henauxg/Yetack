@@ -289,7 +289,7 @@ impl Settings {
         )
     }
 
-    /// The Accounts dialog's cards, dragged by their heads: an open card's body holds fields.
+    /// The Accounts page's cards, dragged by their heads: an open card's body holds fields.
     fn accounts() -> Self {
         Self::of(
             ACCOUNTS_LIST_ID,
@@ -352,7 +352,7 @@ fn block_of(index: u32) -> Option<Block> {
 }
 
 /// Runs the drag's script for the window's life, once for each list. It finds the rows by their
-/// class, so it keeps working as rows come and go, and as the Accounts dialog opens and closes.
+/// class, so it keeps working as rows come and go, and as the Accounts page opens and closes.
 pub fn use_reorder(cockpit: Cockpit) {
     use_hook(|| {
         follow_drops(Settings::sidebar(), "sidebar", move |dropped| {

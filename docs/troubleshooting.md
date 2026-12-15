@@ -7,7 +7,7 @@ The commands below use `devbox` for the server: replace it with your server's na
 The app runs `ssh devbox` without a terminal, so it cannot type a password or answer a question.
 
 1. On your computer, run `ssh devbox true`. It must end at once, with no password prompt and no question about the host key. If it asks something, set up a key (`ssh-copy-id devbox`) and answer the host key question once.
-2. In the app's Machines dialog, the path of `yetack` must be the full path on the server, such as `/home/<you>/.local/bin/yetack`. Check it with `ssh devbox ls -l /home/<you>/.local/bin/yetack`.
+2. In the app's Machines page, the path of `yetack` must be the full path on the server, such as `/home/<you>/.local/bin/yetack`. Check it with `ssh devbox ls -l /home/<you>/.local/bin/yetack`.
 
 ## The service does not start
 
@@ -35,7 +35,7 @@ The app and the machine's daemon come from different releases and do not speak t
 
 ## A machine's row says "Update available." or "Runs another build."
 
-The machine's daemon was built from another version than the app, and the app still uses it. "Runs another build." means the same release from another commit: the Machines dialog names both commits, and the app cannot tell which one is newer. The Update link puts the app's build in its place. When agents of the machine are busy, the app names them first, and the update can wait until they are idle.
+The machine's daemon was built from another version than the app, and the app still uses it. "Runs another build." means the same release from another commit: the Machines page names both commits, and the app cannot tell which one is newer. The Update link puts the app's build in its place. When agents of the machine are busy, the app names them first, and the update can wait until they are idle.
 
 ## The app cannot stop this computer's background service
 

@@ -14,6 +14,7 @@ use std::rc::Rc;
 use cockpit_app::format;
 use cockpit_app::state::actions::{self, TabDrop};
 use cockpit_app::state::docks::{self, Dock, PopoutId, TabKey};
+use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::{AppState, WindowSpot};
 use cockpit_protocol::AgentId;
 use dioxus::desktop::DesktopContext;
@@ -22,7 +23,11 @@ use dioxus::prelude::document::Eval;
 use serde::{Deserialize, Serialize};
 
 use crate::connection::Cockpit;
+use crate::ui::pages::PAGES_ROW;
 use crate::ui::tab_drag::{self, Landing};
+
+/// The name a group of app pages shows as it opens in a window.
+const APP_PAGES: &str = "Pages";
 
 /// Where the pointer sits, from the outer corner, in a window opened by a tab dropped outside
 /// every window: past the title bar, on its row of tabs.
@@ -31,7 +36,8 @@ const NEW_WINDOW_GRAB: LogicalPosition<f64> = LogicalPosition::new(100.0, 56.0);
 /// The tab lifted out of its window, as its page describes it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Lifted {
-    agent: AgentId,
+    /// `None` for an app page's tab.
+    agent: Option<AgentId>,
     /// The tab's key on the page.
     tab: String,
     pinned: bool,
@@ -73,7 +79,8 @@ enum ToPage<'lifted> {
 struct Hover<'lifted> {
     x: f64,
     y: f64,
-    agent: AgentId,
+    /// As the rows of tabs name it: an agent's number, or the app pages' row.
+    agent: String,
     tab: &'lifted str,
     pinned: bool,
     ghost: &'lifted str,
@@ -249,13 +256,17 @@ impl TabDragRelay {
         match under {
             Under::Window(..) => {}
             Under::Screen(spot) => {
-                let Some(TabKey::File(path)) = TabKey::from_page(&away.lifted.tab) else {
+                let drop = TabDrop::NewWindow(spot);
+                if let Some(page) = PageKey::from_page(&away.lifted.tab) {
+                    cockpit.update(|state| pages::drop_page(state, page, drop, None));
+                    return;
+                }
+                let (Some(TabKey::File(path)), Some(agent)) =
+                    (TabKey::from_page(&away.lifted.tab), away.lifted.agent)
+                else {
                     return;
                 };
-                let agent = away.lifted.agent;
-                cockpit.update(|state| {
-                    actions::drop_file(state, agent, &path, TabDrop::NewWindow(spot));
-                });
+                cockpit.update(|state| actions::drop_file(state, agent, &path, drop));
             }
             Under::Nothing => {
                 if let Some(local) = local {
@@ -274,10 +285,15 @@ fn send(pages: &BTreeMap<Option<PopoutId>, Page>, window: Option<PopoutId>, mess
     }
 }
 
-/// Where the pointer is, for the tab `tab` dragged out of the window `from`. Only a file's tab
-/// leaves its window.
+/// Whether the tab of the key `tab` may leave its window: a file's or a page's, not a terminal's.
+pub fn leaves_its_window(tab: &str) -> bool {
+    matches!(TabKey::from_page(tab), Some(TabKey::File(_))) || PageKey::from_page(tab).is_some()
+}
+
+/// Where the pointer is, for the tab `tab` dragged out of the window `from`. Only a file's or a
+/// page's tab leaves its window.
 fn under(pages: &BTreeMap<Option<PopoutId>, Page>, from: Option<PopoutId>, tab: &str) -> Under {
-    let (Some(TabKey::File(_)), Some(page)) = (TabKey::from_page(tab), pages.get(&from)) else {
+    let Some(page) = pages.get(&from).filter(|_| leaves_its_window(tab)) else {
         return Under::Nothing;
     };
     let cursor = match page.window.window.cursor_position() {
@@ -421,22 +437,25 @@ fn hover<'lifted>(
     point: LogicalPosition<f64>,
 ) -> Hover<'lifted> {
     let agent = lifted.agent;
-    let (title, status) = state
-        .agents
-        .get(&agent)
-        .map_or_else(Default::default, |entry| {
-            (
-                entry.summary.title.clone(),
-                format::agent_status_class(&entry.summary),
-            )
-        });
-    let home = TabKey::from_page(&lifted.tab)
-        .map(|tab| home_hint(state, agent, &tab, &title))
-        .unwrap_or_default();
+    let (title, status) = agent
+        .and_then(|agent| state.agents.get(&agent))
+        .map_or_else(
+            || (APP_PAGES.to_owned(), String::new()),
+            |entry| {
+                (
+                    entry.summary.title.clone(),
+                    format::agent_status_class(&entry.summary),
+                )
+            },
+        );
+    let home = match (TabKey::from_page(&lifted.tab), agent) {
+        (Some(tab), Some(agent)) => home_hint(state, agent, &tab, &title),
+        _ => page_home_hint(state, agent, &title),
+    };
     Hover {
         x: point.x,
         y: point.y,
-        agent,
+        agent: agent.map_or_else(|| PAGES_ROW.to_owned(), |agent| agent.get().to_string()),
         tab: &lifted.tab,
         pinned: lifted.pinned,
         ghost: &lifted.ghost,
@@ -444,7 +463,7 @@ fn hover<'lifted>(
         grab_y: lifted.grab_y,
         title,
         status,
-        docks: window.is_some() || state.ui.selected == Some(agent),
+        docks: window.is_some() || agent.is_none_or(|agent| state.ui.selected == Some(agent)),
         home,
     }
 }
@@ -470,11 +489,22 @@ fn home_hint(state: &AppState, agent: AgentId, tab: &TabKey, title: &str) -> Str
     }
 }
 
+/// Says where a page's tab goes back to in the main window: an agent page to its agent's dock,
+/// which then shows, an app page to the side dock.
+fn page_home_hint(state: &AppState, agent: Option<AgentId>, title: &str) -> String {
+    match agent {
+        None => "Back to the side dock".to_owned(),
+        Some(agent) if state.ui.selected == Some(agent) => format!("Back to {title}'s dock"),
+        Some(_) => format!("Shows {title}, with this page back in its dock"),
+    }
+}
+
 /// Says that a release opens the tab `tab` in a window of its own.
 fn new_window_hint(tab: &str) -> String {
-    let name = match TabKey::from_page(tab) {
-        Some(TabKey::File(path)) => file_name(&path),
-        Some(TabKey::Terminal(_)) | None => String::new(),
+    let name = match (TabKey::from_page(tab), PageKey::from_page(tab)) {
+        (Some(TabKey::File(path)), _) => file_name(&path),
+        (_, Some(page)) => page.name().to_owned(),
+        (Some(TabKey::Terminal(_)) | None, None) => String::new(),
     };
     format!("Release outside the window: {name} opens in a window of its own")
 }
@@ -507,7 +537,7 @@ mod tests {
         let hover = ToPage::Hover(Hover {
             x: 1.0,
             y: 2.0,
-            agent: AgentId::new(3),
+            agent: "3".to_owned(),
             tab: "file:a.rs",
             pinned: false,
             ghost: "<div></div>",
@@ -534,7 +564,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&hover).unwrap(),
             json!({
-                "kind": "hover", "x": 1.0, "y": 2.0, "agent": 3, "tab": "file:a.rs",
+                "kind": "hover", "x": 1.0, "y": 2.0, "agent": "3", "tab": "file:a.rs",
                 "pinned": false, "ghost": "<div></div>", "grab_x": 4.0, "grab_y": 5.0,
                 "title": "t", "status": "s", "docks": true, "home": "b",
             })
@@ -547,6 +577,24 @@ mod tests {
             serde_json::to_value(ToPage::Drop { x: 1.0, y: 2.0 }).unwrap(),
             json!({ "kind": "drop", "x": 1.0, "y": 2.0 })
         );
+    }
+
+    /// A file's and a page's tab leave their window. A terminal's stays, since its output goes to
+    /// the main window's page alone.
+    #[test]
+    fn files_and_pages_leave_their_window_and_terminals_stay() {
+        assert!(leaves_its_window("file:src/lib.rs"));
+        assert!(leaves_its_window(&PageKey::Settings.to_page()));
+        assert!(leaves_its_window(
+            &PageKey::AgentMap(AgentId::new(2)).to_page()
+        ));
+        assert!(!leaves_its_window("terminal:4"));
+        let app_page: Lifted = serde_json::from_value(json!({
+            "agent": null, "tab": "page:settings", "pinned": false, "ghost": "<div></div>",
+            "grab_x": 0.0, "grab_y": 0.0,
+        }))
+        .unwrap();
+        assert_eq!(app_page.agent, None);
     }
 
     /// A window that goes sends no release: the window the tab hovers would go on drawing it, and
