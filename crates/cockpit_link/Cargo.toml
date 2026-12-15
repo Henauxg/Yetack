@@ -1,0 +1,23 @@
+[package]
+name = "cockpit_link"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Keeps the apps' shared state in step with the daemons: each machine's session, its requests and their answers"
+
+[dependencies]
+cockpit_app.workspace = true
+cockpit_client.workspace = true
+cockpit_protocol.workspace = true
+# Signals and the executor only: each app brings its own renderer.
+dioxus = { git = "https://github.com/Henauxg/dioxus-fork", rev = "32d8a256298e21a7212b46a7d5268f4d224857b4", version = "0.7.10", default-features = false, features = ["lib"] }
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+cockpit_app = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

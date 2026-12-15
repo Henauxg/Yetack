@@ -41,6 +41,7 @@ All crates live in `crates/` and are application code ([standards/rust/README.md
 | `cockpit_mcp` | lib | The agents' MCP server, which reads the terminals the user shares through the daemon |
 | `yetack` | bin `yetack` | The command line: `serve`, `bridge`, `mcp`, client commands |
 | `cockpit_app` | lib | The app's state and logic, shared by the desktop and mobile apps: no Dioxus, nothing drawn |
+| `cockpit_link` | lib | Keeps the apps' state in step with the daemons: each machine's session, its requests and their answers |
 | `cockpit_desktop` | bin `yetack-desktop` | The Dioxus desktop app |
 | `cockpit_mobile` | bin `yetack-mobile` | The Dioxus Android app, and the same in a window of a phone's size |
 | `cockpit_voice` | lib | Dictation: the microphone, and speech to text on this computer |
@@ -54,6 +55,8 @@ claude_protocol ◄── cockpit_daemon ──► cockpit_protocol ◄── co
                      │   │                   ▲                    │   │  │
                      │   └─────────────── yetack ─────────────────┘   │  │
                      │                                 cockpit_app ───┘  │
+                     │                                      ▲            │
+                     │                                 cockpit_link ─────┤
                      │                                      ▲            │
                      └────────────── cockpit_desktop ───────┴────────────┘
                                             │
@@ -799,7 +802,7 @@ The paths below are in `crates/cockpit_desktop/src/`, except `state/`, `render/`
 - **Reading the shown file again** (`state/file_reread.rs`): the file view reads its file again when it comes back on screen, when the selected agent edits it, and on F5. Off screen, an edit triggers no read. The page script takes F5 everywhere, so the webview never reloads the page.
 - **State**: `AppState` holds the summaries, the open transcripts, the plan usage and the UI state (selected agent, unread agents, open blocks).
   A pure function `apply(&mut AppState, Event)` updates it, so the state logic is tested without a window.
-- **Connection task**: a Dioxus coroutine owns the `Connection`, applies events to the state signal, and sends the requests the components ask for.
+- **Connection task**: a Dioxus coroutine owns the `Connection`, applies events to the state signal, and sends the requests the components ask for. Each machine's session runs in `cockpit_link::serve`, which any app shares: it applies what the daemon sends, sends the requests that follow and the app's own, polls the load, releases finished turns, and refuses requests while the machine is away. The desktop gives what only it does through `cockpit_link::Shell` (`DesktopShell` in `connection.rs`): a first failed connection ends the session (the server's task tries again 10 seconds later, this computer's shows its screen), an update makes a waiting update or an idle machine's stop due, its notifications, its load chip and its terminal feed. The router hands each task its messages; the link takes `Send`, `Retry` and `Notifications` (`LinkMessage`).
 - **Components** follow the mockups: sidebar, header, transcript, composer, floating blocks, file view, palette, switcher, dialogs, pages, agent map.
 - **Untested Claude Code** (`state/claude_code_version.rs`, `UntestedNote` in `ui/header.rs`): each release sets `TESTED_VERSION` to the Claude Code version it was tested with ([releasing.md](releasing.md)). The header shows a note when the selected agent's `claude_code_version` is newer, compared as Cargo versions (`version_order::compare`). The tested version is the app's own: the update screens offer to bring a daemon of another release to the app's build.
 - **Accounts** (`state/accounts.rs`, `ui/accounts.rs`): with two accounts or more, each agent shows its account. Each viewer picks the accounts' colors, and the preferences keep them: the protocol carries none.

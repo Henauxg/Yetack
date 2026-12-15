@@ -17,6 +17,7 @@ base64 = "0.22.1"
 cockpit_app.workspace = true
 cockpit_client.workspace = true
 cockpit_daemon.workspace = true
+cockpit_link.workspace = true
 cockpit_protocol.workspace = true
 # Dictation: the microphone, and speech to text on this computer. Its C++ needs cmake and a C++
 # compiler, so the `voice` feature can leave it out.

@@ -772,6 +772,7 @@ dependencies = [
  "cockpit_app",
  "cockpit_client",
  "cockpit_daemon",
+ "cockpit_link",
  "cockpit_protocol",
  "cockpit_voice",
  "dioxus",
@@ -799,6 +800,18 @@ dependencies = [
  "webbrowser",
  "webkit2gtk",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "cockpit_link"
+version = "0.5.0"
+dependencies = [
+ "cockpit_app",
+ "cockpit_client",
+ "cockpit_protocol",
+ "dioxus",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

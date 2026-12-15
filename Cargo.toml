@@ -14,6 +14,7 @@ cockpit_protocol = { path = "crates/cockpit_protocol" }
 cockpit_client = { path = "crates/cockpit_client" }
 cockpit_daemon = { path = "crates/cockpit_daemon" }
 cockpit_app = { path = "crates/cockpit_app" }
+cockpit_link = { path = "crates/cockpit_link" }
 cockpit_mcp = { path = "crates/cockpit_mcp" }
 cockpit_voice = { path = "crates/cockpit_voice" }
 anyhow = "1"

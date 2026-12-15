@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::daemon_label::DaemonLabel;
+use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::machine_config::{MachineConfig, MachineSourceConfig};
 use cockpit_app::prefs::NotificationLevel;
@@ -25,15 +26,13 @@ use cockpit_app::state::update_plan::{
     UpdateRun, UpdateStep,
 };
 use cockpit_app::state::{
-    self, AgentEntry, AppState, ConnectionState, Drafts, LastError, MachineState, Outgoing,
+    self, AgentEntry, Alert, AppState, ConnectionState, Drafts, LastError, MachineState, Outgoing,
     Purpose, TitlePlace, Utf16Offset, actions, field_palette, file_reread, notification_levels,
     past_sessions, terminals,
 };
-use cockpit_app::{format, perf};
-use cockpit_client::{
-    Backoff, RequestError, Requester, Session, SessionError, SessionUpdate, Transport,
-};
-use cockpit_protocol::{AgentId, Catchup, PROGRAM, Request, TerminalChange, TerminalUpdate};
+use cockpit_client::{Backoff, RequestError, SessionError, Transport};
+use cockpit_link::{Ended, Link, LinkMessage, Router, Shell, TerminalOutput, ToLink};
+use cockpit_protocol::{AgentId, PROGRAM, Request};
 use dioxus::desktop::DesktopContext;
 use dioxus::dioxus_core::spawn_forever;
 use dioxus::prelude::*;
@@ -83,9 +82,6 @@ pub struct Startup {
 /// The requests of one machine's connection task.
 type Requests = mpsc::UnboundedReceiver<ToDaemon>;
 
-/// Takes the requests a machine's task finds for another machine, to the router.
-type Router = mpsc::UnboundedSender<Outgoing>;
-
 /// How long a machine that does not answer waits before the app tries it again.
 const REMOTE_RETRY: Duration = Duration::from_secs(10);
 
@@ -104,6 +100,17 @@ pub enum ToDaemon {
     /// The notification levels changed, or the window got the focus back: each machine's notifier
     /// closes what they no longer let through.
     Notifications,
+}
+
+impl LinkMessage for ToDaemon {
+    fn into_link(self) -> Option<ToLink> {
+        match self {
+            Self::Send(outgoing) => Some(ToLink::Send(Box::new(outgoing))),
+            Self::Machines(MachineChange::Retry(_)) => Some(ToLink::Retry),
+            Self::Notifications => Some(ToLink::Notifications),
+            Self::Choose(_) | Self::SaveStart(_) | Self::Machines(_) | Self::Update(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1432,6 +1439,18 @@ struct Task {
     feed: FeedSender,
 }
 
+impl Task {
+    /// The machine's end of the state, for the link.
+    fn link(&self, state: Signal<AppState>, drafts: Signal<Drafts>) -> Link {
+        Link {
+            machine: self.machine,
+            state,
+            drafts,
+            router: self.router.clone(),
+        }
+    }
+}
+
 /// Runs the update and reports it to the machine's state, which outlives the connection's
 /// attempts. Once it succeeds, the machine's connection task tries again at once. On a server,
 /// the window's closing kills ssh, and the update goes on there.
@@ -1776,13 +1795,8 @@ async fn run_remote(
                     .send(ToDaemon::Update(UpdateCommand::Probe(machine, target)));
             }
         }
-        let waited = refuse_requests(
-            state,
-            drafts,
-            machine,
-            &mut requests,
-            tokio::time::sleep(REMOTE_RETRY),
-        );
+        let link = task.link(state, drafts);
+        let waited = link.refuse_until(&mut requests, tokio::time::sleep(REMOTE_RETRY));
         if !waited.await {
             return;
         }
@@ -1818,59 +1832,10 @@ fn ask_source_list(state: Signal<AppState>, task: &Task) {
     }
 }
 
-/// Answers the requests that come until `wait` ends with a failure, since no daemon answers them.
-/// Returns false when the requests end, with the window.
-async fn refuse_requests(
-    state: Signal<AppState>,
-    drafts: Signal<Drafts>,
-    machine: MachineId,
-    requests: &mut Requests,
-    wait: impl Future<Output = ()>,
-) -> bool {
-    tokio::pin!(wait);
-    loop {
-        tokio::select! {
-            () = &mut wait => return true,
-            message = requests.recv() => match message {
-                Some(ToDaemon::Machines(MachineChange::Retry(_))) => return true,
-                Some(message) => refuse(state, drafts, machine, message),
-                None => return false,
-            },
-        }
-    }
-}
-
 /// Answers a request for `machine` with a failure, since no daemon takes it.
-fn refuse(
-    mut state: Signal<AppState>,
-    mut drafts: Signal<Drafts>,
-    machine: MachineId,
-    message: ToDaemon,
-) {
-    match message {
-        // A key needs no note while the machine is away: the app shows that.
-        ToDaemon::Send(Outgoing {
-            purpose: Purpose::TerminalKeys,
-            ..
-        }) => {}
-        ToDaemon::Send(Outgoing {
-            request, purpose, ..
-        }) => {
-            let mut state = state.write();
-            state::apply_response(
-                &mut state,
-                &mut drafts.write(),
-                request.method(),
-                purpose,
-                Err(RequestError::NotConnected),
-                machine,
-            );
-        }
-        ToDaemon::Machines(_)
-        | ToDaemon::Update(_)
-        | ToDaemon::Notifications
-        | ToDaemon::Choose(_)
-        | ToDaemon::SaveStart(_) => {}
+fn refuse(state: Signal<AppState>, drafts: Signal<Drafts>, machine: MachineId, message: ToDaemon) {
+    if let Some(ToLink::Send(outgoing)) = message.into_link() {
+        cockpit_link::refuse(state, drafts, machine, *outgoing);
     }
 }
 
@@ -2301,10 +2266,11 @@ async fn next_choice(
     }
 }
 
-/// Runs a session with the daemon reached, which reconnects after every drop once it connected.
+/// Runs a session with the daemon reached, which reconnects after every drop once it connected,
+/// until the window closes or a first connection fails.
 async fn serve(
-    mut state: Signal<AppState>,
-    mut drafts: Signal<Drafts>,
+    state: Signal<AppState>,
+    drafts: Signal<Drafts>,
     load: Signal<ShownLoad>,
     reached: Reached,
     task: Task,
@@ -2313,279 +2279,120 @@ async fn serve(
     let Reached {
         transport, label, ..
     } = reached;
-    let machine = task.machine;
-    let mut session = Session::start(transport.clone(), Backoff::default());
-    let mut requester = session.requester().clone();
-    let (opened_sender, mut opened) = mpsc::unbounded_channel::<AgentId>();
-    let mut notifier = task.notify.then(|| Notifier::new(opened_sender));
-    let mut load_ticks = tokio::time::interval(LOAD_POLL);
-    let (load_sender, mut load_answers) = mpsc::unbounded_channel();
-    // One question at a time: a slow daemon does not pile them up.
-    let mut load_asked = false;
-    let mut connected_once = false;
-    loop {
-        let finish_due = state::next_finish_due(&state.peek(), machine);
-        tokio::select! {
-            () = sleep_until(finish_due) => {
-                let alerts = state::release_finishes(&mut state.write(), machine, Instant::now());
-                if let Some(notifier) = &mut notifier {
-                    notifier.update(alerts, &state.peek());
-                }
-            }
-            // The load shows the selected agent's machine.
-            _ = load_ticks.tick() => {
-                let (shown, answers) = {
-                    let state = state.peek();
-                    let answers = state.machines.get(machine).is_some_and(MachineState::is_connected);
-                    (state.selected_machine() == machine, answers)
-                };
-                if !shown {
-                } else if !answers {
-                    show_load(load, machine, LoadView::Waiting);
-                } else if !load_asked {
-                    load_asked = true;
-                    let requester = requester.clone();
-                    let answers = load_sender.clone();
-                    spawn(async move {
-                        let answer = requester.request(Request::MachineLoad).await;
-                        // The connection task ended: nobody shows the load any more.
-                        let _ = answers.send(answer);
-                    });
-                }
-            }
-            Some(answer) = load_answers.recv() => {
-                load_asked = false;
-                let answer = answer.map(|mut body| {
-                    machine.answer_to_app(&mut body);
-                    body
-                });
-                if state.peek().selected_machine() == machine {
-                    show_load(load, machine, LoadView::from_result(answer));
-                }
-            }
-            update = session.next_update() => {
-                let Some(mut update) = update else {
-                    return Served::Closed;
-                };
-                machine.update_to_app(&mut update);
-                if let SessionUpdate::Terminal(TerminalUpdate {
-                    agent,
-                    terminal,
-                    change: TerminalChange::Output { offset, data },
-                }) = update
-                {
-                    // A terminal of the machine shows in its owner's docks, or nowhere yet: the
-                    // page asks for its kept output once it shows it.
-                    let agent =
-                        agent.or_else(|| terminals::docked_in(&state.peek(), terminal));
-                    if let Some(agent) = agent {
-                        task.feed.send(Output { agent, terminal, offset, data });
-                    }
-                    continue;
-                }
-                match &update {
-                    SessionUpdate::Connected(welcome) => {
-                        perf::connection(match welcome.catchup {
-                            Catchup::Snapshot(_) => "connected: snapshot, every transcript reloads",
-                            Catchup::Replay => "connected: replay, transcripts kept",
-                        });
-                    }
-                    SessionUpdate::Disconnected { error, .. } => {
-                        perf::connection(format_args!("disconnected: {error}"));
-                        ask_source_list(state, &task);
-                    }
-                    SessionUpdate::Connecting { .. }
-                    | SessionUpdate::Event(_)
-                    | SessionUpdate::Terminal(_)
-                    | SessionUpdate::MoveProgress(_)
-                    | SessionUpdate::TasksChanged(_)
-                    | SessionUpdate::SessionSearch(_) => {}
-                }
-                match &update {
-                    SessionUpdate::Connected(_) => connected_once = true,
-                    SessionUpdate::Disconnected { error: error @ SessionError::Connect(_), .. }
-                        if !connected_once =>
-                    {
-                        return Served::NoAnswer {
-                            absence: no_daemon::absence(label.place, error),
-                            gap: update_offer::protocol_gap(error, local::older_daemon(label.place)),
-                            unreached: Unreached {
-                                label,
-                                error: state::error_chain(error),
-                            },
-                        };
-                    }
-                    SessionUpdate::Connecting { .. }
-                    | SessionUpdate::Disconnected { .. }
-                    | SessionUpdate::Event(_)
-                    | SessionUpdate::Terminal(_)
-                    | SessionUpdate::MoveProgress(_)
-                    | SessionUpdate::TasksChanged(_)
-                    | SessionUpdate::SessionSearch(_) => {}
-                }
-                let applying = Instant::now();
-                let (alerts, follow_up, idle_update, idle_stop) = {
-                    let mut state = state.write();
-                    let mut drafts = drafts.write();
-                    let connected = matches!(update, SessionUpdate::Connected(_));
-                    let alerts =
-                        state::apply_update(&mut state, &mut drafts, update, Instant::now(), machine);
-                    if connected && machine == local::THIS {
-                        let mut desktop = task.desktop;
-                        local::connected(&mut desktop.write());
-                    }
-                    let idle_update = daemon_update::start_when_idle(&mut state, machine)
-                        .or_else(|| daemon_update::update_by_itself(&mut state, machine));
-                    let wait_probe = daemon_update::probe_for_wait(&mut state, machine);
-                    let idle_stop = source_stop::stop_if_idle(&mut state, machine);
-                    (alerts, state::needed_requests(&mut state), (idle_update, wait_probe), idle_stop)
-                };
-                perf::event(applying.elapsed());
-                let (idle_update, wait_probe) = idle_update;
-                // The window closed: nothing runs the update or the probe.
-                if let Some(run) = idle_update {
-                    let _ = task.updates.send(ToDaemon::Update(UpdateCommand::Start(machine, run)));
-                }
-                if let Some(target) = wait_probe {
-                    let _ = task.updates.send(ToDaemon::Update(UpdateCommand::Probe(machine, target)));
-                }
-                if let Some(run) = idle_stop {
-                    let _ = task.updates.send(ToDaemon::Machines(MachineChange::StopSourceMachine(machine, run)));
-                }
-                send_all(state, drafts, &requester, &task, follow_up);
-                if let Some(notifier) = &mut notifier {
-                    notifier.update(alerts, &state.peek());
-                }
-            }
-            outgoing = requests.recv() => match outgoing {
-                Some(ToDaemon::Send(outgoing)) => {
-                    send(state, drafts, requester.clone(), task.clone(), outgoing);
-                }
-                // The session waits between its own attempts: "Retry now" starts a new one.
-                Some(ToDaemon::Machines(MachineChange::Retry(_))) => {
-                    let answers = state
-                        .peek()
-                        .machines
-                        .get(machine)
-                        .is_some_and(MachineState::is_connected);
-                    if !answers {
-                        session = Session::start(transport.clone(), Backoff::default());
-                        requester = session.requester().clone();
-                    }
-                }
-                Some(ToDaemon::Notifications) => {
-                    if let Some(notifier) = &mut notifier {
-                        notifier.update(Vec::new(), &state.peek());
-                    }
-                }
-                // The screen shows only before a first connection.
-                Some(
-                    ToDaemon::Choose(_)
-                    | ToDaemon::SaveStart(_)
-                    | ToDaemon::Machines(_)
-                    | ToDaemon::Update(_),
-                ) => {}
-                None => return Served::Closed,
-            },
-            Some(agent) = opened.recv() => {
-                focus_window();
-                let follow_up = {
-                    let mut state = state.write();
-                    actions::select_agent(&mut state, agent);
-                    state::needed_requests(&mut state)
-                };
-                send_all(state, drafts, &requester, &task, follow_up);
-            }
-        }
+    let link = task.link(state, drafts);
+    let (opened_sender, opened) = mpsc::unbounded_channel::<AgentId>();
+    let mut shell = DesktopShell {
+        notifier: task.notify.then(|| Notifier::new(opened_sender)),
+        opened: Some(opened),
+        state,
+        load,
+        label,
+        task,
+    };
+    match cockpit_link::serve(&link, transport, Backoff::default(), requests, &mut shell).await {
+        Ended::Closed => Served::Closed,
+        Ended::Stopped(served) => served,
     }
 }
 
-/// Waits until `due`, or forever without one.
-async fn sleep_until(due: Option<Instant>) {
-    match due {
-        Some(due) => tokio::time::sleep_until(due.into()).await,
-        None => std::future::pending().await,
-    }
-}
-
-/// Sends each request to its machine: the task's own at once, another's through the router.
-fn send_all(
-    state: Signal<AppState>,
-    drafts: Signal<Drafts>,
-    requester: &Requester,
-    task: &Task,
-    requests: Vec<Outgoing>,
-) {
-    let (own, others) = split_by_machine(task.machine, requests);
-    for outgoing in own {
-        send(state, drafts, requester.clone(), task.clone(), outgoing);
-    }
-    for outgoing in others {
-        // The router ends with the window.
-        let _ = task.router.send(outgoing);
-    }
-}
-
-/// The requests for `machine`, then those for the other machines.
-fn split_by_machine(machine: MachineId, requests: Vec<Outgoing>) -> (Vec<Outgoing>, Vec<Outgoing>) {
-    let mut own = Vec::new();
-    let mut others = Vec::new();
-    for mut outgoing in requests {
-        if outgoing.machine() == machine {
-            own.push(outgoing);
-        } else {
-            others.push(outgoing);
-        }
-    }
-    (own, others)
-}
-
-/// Sends a request to the task's machine and applies its answer, without holding up the other
-/// requests.
-fn send(
-    mut state: Signal<AppState>,
-    mut drafts: Signal<Drafts>,
-    requester: Requester,
+/// What the desktop does around a machine's session.
+struct DesktopShell {
     task: Task,
-    outgoing: Outgoing,
-) {
-    let machine = task.machine;
-    spawn(async move {
-        let Outgoing {
-            mut request,
-            purpose,
-            ..
-        } = outgoing;
-        let method = request.method();
-        MachineId::request_to_daemon(&mut request);
-        let sent = Instant::now();
-        let result = requester.request(request).await.map(|mut body| {
-            machine.answer_to_app(&mut body);
-            body
-        });
-        if purpose == Purpose::TerminalKeys {
-            if let Err(error) = result {
-                tracing::debug!(%error, "a terminal did not take a key");
-            }
-            return;
+    state: Signal<AppState>,
+    load: Signal<ShownLoad>,
+    label: ReachLabel,
+    notifier: Option<Notifier>,
+    opened: Option<mpsc::UnboundedReceiver<AgentId>>,
+}
+
+impl Shell for DesktopShell {
+    type End = Served;
+
+    /// A first connection that fails ends the session: the server's task waits before the next,
+    /// and this computer's shows the "No daemon answers" screen.
+    fn ends(&mut self, error: &SessionError, connected_before: bool) -> Option<Served> {
+        if connected_before || !matches!(error, SessionError::Connect(_)) {
+            return None;
         }
-        perf::answered(method, sent.elapsed(), &result);
-        let applying = Instant::now();
-        let follow_up = {
-            let mut state = state.write();
-            state::apply_response(
-                &mut state,
-                &mut drafts.write(),
-                method,
-                purpose,
-                result,
-                machine,
-            );
-            state::needed_requests(&mut state)
-        };
-        perf::applied(method, applying.elapsed());
-        send_all(state, drafts, &requester, &task, follow_up);
-    });
+        Some(Served::NoAnswer {
+            absence: no_daemon::absence(self.label.place, error),
+            gap: update_offer::protocol_gap(error, local::older_daemon(self.label.place)),
+            unreached: Unreached {
+                label: self.label.clone(),
+                error: state::error_chain(error),
+            },
+        })
+    }
+
+    fn disconnected(&mut self, _error: &SessionError) {
+        ask_source_list(self.state, &self.task);
+    }
+
+    /// Starts what the update makes due beside the task: a waiting update, a probe before it, or
+    /// the stop of an idle source machine. The window closed when nothing takes them.
+    fn applied(&mut self, state: &mut AppState, new_connection: bool) {
+        let machine = self.task.machine;
+        if new_connection && machine == local::THIS {
+            let mut desktop = self.task.desktop;
+            local::connected(&mut desktop.write());
+        }
+        let updates = &self.task.updates;
+        let idle_update = daemon_update::start_when_idle(state, machine)
+            .or_else(|| daemon_update::update_by_itself(state, machine));
+        if let Some(run) = idle_update {
+            let _ = updates.send(ToDaemon::Update(UpdateCommand::Start(machine, run)));
+        }
+        if let Some(target) = daemon_update::probe_for_wait(state, machine) {
+            let _ = updates.send(ToDaemon::Update(UpdateCommand::Probe(machine, target)));
+        }
+        if let Some(run) = source_stop::stop_if_idle(state, machine) {
+            let _ = updates.send(ToDaemon::Machines(MachineChange::StopSourceMachine(
+                machine, run,
+            )));
+        }
+    }
+
+    fn notify(&mut self, alerts: Vec<Alert>, state: &AppState) {
+        if let Some(notifier) = &mut self.notifier {
+            notifier.update(alerts, state);
+        }
+    }
+
+    fn take_opened(&mut self) -> Option<mpsc::UnboundedReceiver<AgentId>> {
+        self.opened.take()
+    }
+
+    fn bring_to_front(&self) {
+        focus_window();
+    }
+
+    /// The load shows the selected agent's machine.
+    fn wants_load(&self, state: &AppState) -> bool {
+        state.selected_machine() == self.task.machine
+    }
+
+    fn show_load(&mut self, view: LoadView) {
+        show_load(self.load, self.task.machine, view);
+    }
+
+    /// A terminal of the machine shows in its owner's docks, or nowhere yet: the page asks for its
+    /// kept output once it shows it.
+    fn terminal_output(&mut self, state: &AppState, output: TerminalOutput) {
+        let TerminalOutput {
+            agent,
+            terminal,
+            offset,
+            data,
+        } = output;
+        if let Some(agent) = agent.or_else(|| terminals::docked_in(state, terminal)) {
+            self.task.feed.send(Output {
+                agent,
+                terminal,
+                offset,
+                data,
+            });
+        }
+    }
 }
 
 fn focus_window() {
@@ -2605,7 +2412,7 @@ mod tests {
     use cockpit_app::state::folder_field::FieldOwner;
     use cockpit_app::state::pages::{self, PageKey};
     use cockpit_app::state::{Dialog, NewAgentTab, SettingsTab, settings, state_with, summary};
-    use cockpit_protocol::{AgentStatus, Method};
+    use cockpit_protocol::AgentStatus;
     use dioxus::dioxus_core::{NoOpMutations, current_scope_id};
 
     use super::*;
@@ -3322,36 +3129,6 @@ mod tests {
 
         let notes = dom.in_runtime(|| cockpit.state.peek().ui.errors.len());
         assert_eq!(notes, 1);
-    }
-
-    #[test]
-    fn a_task_hands_the_requests_for_another_machine_to_the_router() {
-        let devbox = MachineId::new(1);
-        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
-        local::this_mut(&mut state).connection = ConnectionState::Connected;
-        let mut known = MachineState::new(DaemonLabel::ssh("devbox".to_owned()));
-        known.connection = ConnectionState::Connected;
-        state.machines.insert(devbox, known);
-        let mut remote = summary(1, AgentStatus::Idle);
-        remote.id = devbox.app_agent(AgentId::new(1));
-        state
-            .agents
-            .insert(remote.id, AgentEntry::new(remote.clone()));
-        state.ui.selected = Some(remote.id);
-
-        // This computer's task finds them after one of its own events.
-        let found = state::needed_requests(&mut state);
-        let (own, others) = split_by_machine(local::THIS, found);
-
-        let about_devbox = |outgoing: &Outgoing| outgoing.request.method() == Method::AgentDetails;
-        assert!(!own.iter().any(about_devbox), "{own:?}");
-        assert!(others.iter().any(about_devbox), "{others:?}");
-        assert!(
-            others
-                .into_iter()
-                .all(|mut outgoing| outgoing.machine() == devbox),
-            "only devbox's requests leave this computer's task"
-        );
     }
 
     thread_local! {
