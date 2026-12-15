@@ -11,8 +11,8 @@ use super::daemon_update::{OutputLine, OutputStream};
 use super::machine_sources;
 use super::machines::{self, MachineChange, NewServer};
 use super::update_plan::{CarriedDaemons, SendProgress};
-use crate::config::InstallChoice;
 use crate::machine::MachineId;
+use crate::machine_config::InstallChoice;
 
 /// What `say` in `contrib/install-daemon.sh` puts before each of its lines.
 const SAY_PREFIX: &str = "install-daemon: ";
@@ -554,7 +554,7 @@ fn offered_install(setup: &mut ServerSetup) -> Option<SetupRun> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::MachineConfig;
+    use crate::machine_config::MachineConfig;
     use crate::state::daemon_probe::{DaemonOwner, InstalledDaemon};
     use crate::state::fixtures::state_with;
 
@@ -831,8 +831,8 @@ mod tests {
     fn source_machine(auto: bool) -> AppState {
         use std::collections::BTreeMap;
 
-        use crate::config::{MachineSourceConfig, UpdateChoice};
         use crate::daemon_label::DaemonLabel;
+        use crate::machine_config::{MachineSourceConfig, UpdateChoice};
         use crate::state::MachineState;
         use crate::state::machine_sources::{SourceMachine, SourceState};
 

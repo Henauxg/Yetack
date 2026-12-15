@@ -2,7 +2,7 @@
 
 use std::io;
 
-use cockpit_app::config::DaemonConfig;
+use crate::config::DaemonConfig;
 use cockpit_app::daemon_label::{DaemonLabel, DaemonPlace};
 use cockpit_app::state::{AppState, ConnectionState};
 use cockpit_client::{ConnectError, SessionError};
@@ -183,7 +183,7 @@ pub fn plan(chosen: Chosen, tried: &DaemonConfig, configured: Option<&DaemonConf
 
 #[cfg(test)]
 mod tests {
-    use cockpit_app::config::Config;
+    use crate::config::Config;
 
     use super::*;
 

@@ -1,7 +1,7 @@
 //! Where Local's agents run from the next start, as the Settings page's Local section sets it.
 //! The config keeps it, as it keeps the choice of the "No daemon answers" screen.
 
-use cockpit_app::config::{DAEMON_SECTION, DaemonConfig};
+use crate::config::{DAEMON_SECTION, DaemonConfig};
 use cockpit_app::state::machines::THIS_COMPUTER;
 use cockpit_app::state::{AppState, SettingsTab};
 use strum::VariantArray;
@@ -143,7 +143,7 @@ pub fn save(
 mod tests {
     use std::path::PathBuf;
 
-    use cockpit_app::config::Config;
+    use crate::config::Config;
     use cockpit_app::daemon_label::DaemonLabel;
     use cockpit_app::state::{settings, state_with};
 

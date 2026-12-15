@@ -211,8 +211,8 @@ mod tests {
     use cockpit_protocol::PROTOCOL_VERSION;
 
     use super::*;
-    use crate::config::{InstallChoice, MachineConfig, MachineSourceConfig, UpdateChoice};
     use crate::daemon_label::DaemonLabel;
+    use crate::machine_config::{InstallChoice, MachineConfig, MachineSourceConfig, UpdateChoice};
     use crate::state::ConnectionState;
     use crate::state::fixtures::{state_on, the_machine_mut};
     use crate::state::machine_sources::{MachineStop, SourceMachine, SourceState};

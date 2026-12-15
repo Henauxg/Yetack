@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cockpit_app::config::{ConfigError, DaemonConfig, Environment, save_daemon};
+use crate::config::{ConfigError, DaemonConfig, Environment, save_daemon};
 use cockpit_app::daemon_label::DaemonLabel;
 use cockpit_app::state::error_chain;
 use cockpit_client::Transport;
@@ -246,7 +246,7 @@ pub fn settle(
 
 #[cfg(test)]
 mod tests {
-    use cockpit_app::config::Config;
+    use crate::config::Config;
 
     use super::*;
     use crate::local::{self, LocalDaemon};

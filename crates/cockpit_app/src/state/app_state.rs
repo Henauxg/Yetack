@@ -41,10 +41,10 @@ use super::ui_state::{Popover, UiState};
 use super::update_offer::{ProgramBuild, VersionGap};
 use super::update_plan::UpdatePlan;
 use super::{file_edits, grouping, machine_status, projects};
-use crate::config::MachineConfig;
 use crate::daemon_label::DaemonLabel;
 use crate::format;
 use crate::machine::MachineId;
+use crate::machine_config::MachineConfig;
 use crate::path_style::PathStyle;
 use crate::prefs::{GroupBy, NotificationLevel, Prefs};
 

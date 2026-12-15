@@ -24,10 +24,10 @@ use super::{
     claude_command, daemon_start, file_tree, machine_terminals, saved_files, terminals,
     update_offer,
 };
-use crate::config::{MachineConfig, MachineSourceConfig};
 use crate::daemon_label::{DaemonLabel, DaemonPlace};
 use crate::format;
 use crate::machine::MachineId;
+use crate::machine_config::{MachineConfig, MachineSourceConfig};
 
 /// Whether `agent` runs on this computer, with its files here: its daemon is not over SSH.
 pub fn on_this_computer(state: &AppState, agent: AgentId) -> bool {

@@ -10,7 +10,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use cockpit_app::config::Environment;
+use crate::config::Environment;
 use cockpit_app::prefs::Prefs;
 use serde::Serialize;
 

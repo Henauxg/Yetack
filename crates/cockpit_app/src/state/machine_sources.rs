@@ -22,8 +22,8 @@ use super::machines::MachineChange;
 use super::requests::Outgoing;
 use super::server_setup::{ServerSetup, SetupStage};
 use super::ui_state::SourceMenu;
-use crate::config::{InstallChoice, MachineSourceConfig, UpdateChoice};
 use crate::machine::MachineId;
+use crate::machine_config::{InstallChoice, MachineSourceConfig, UpdateChoice};
 use crate::path_style::PathStyle;
 
 /// `cmd /C`, which runs a source's commands on Windows, runs only their first line.
@@ -1172,7 +1172,7 @@ mod tests {
 
     #[test]
     fn a_machine_ssh_did_not_reach_says_so_and_not_that_an_install_failed() {
-        use crate::config::MachineConfig;
+        use crate::machine_config::MachineConfig;
         use crate::state::machine_status;
         use crate::state::machines::NewServer;
         use crate::state::server_setup::InstallStep;

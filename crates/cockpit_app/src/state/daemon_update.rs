@@ -17,8 +17,8 @@ use super::update_plan::{
     BusyAgents, CarriedDaemons, JobCheck, SendProgress, ServerPlan, UpdatePlan, UpdateRun,
     UpdateStep,
 };
-use crate::config::MachineConfig;
 use crate::machine::MachineId;
+use crate::machine_config::MachineConfig;
 
 /// The most lines of output kept. A build prints a line per crate.
 const OUTPUT_LINES: usize = 500;
@@ -1514,8 +1514,8 @@ mod tests {
     use cockpit_protocol::{AgentId, AgentStatus, BuildCommit, PROTOCOL_VERSION, ReleaseVersion};
 
     use super::*;
-    use crate::config::{InstallChoice, MachineSourceConfig, UpdateChoice};
     use crate::daemon_label::DaemonLabel;
+    use crate::machine_config::{InstallChoice, MachineSourceConfig, UpdateChoice};
     use crate::state::daemon_probe::LinuxCpu;
     use crate::state::fixtures::{MACHINE, state_with, summary, the_machine, the_machine_mut};
     use crate::state::machine_sources::{MachineStop, SourceMachine, SourceState};

@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use cockpit_app::config::Environment;
+use crate::config::Environment;
 use cockpit_voice::{GpuMarker, ModelFile, SILERO, SpeechModel};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::UnboundedSender;

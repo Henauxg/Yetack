@@ -5,9 +5,9 @@
 use std::rc::Rc;
 use std::time::Instant;
 
-use cockpit_app::config::{InstallChoice, UpdateChoice};
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
+use cockpit_app::machine_config::{InstallChoice, UpdateChoice};
 use cockpit_app::state::machine_sources::{
     self, EnvironmentRow, FailReason, ListFailure, SourceCard, SourceForm, SourceTest,
 };

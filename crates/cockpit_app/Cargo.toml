@@ -23,9 +23,6 @@ strum.workspace = true
 # The pure Rust regex engine: no C library to build.
 syntect = { version = "5.3.0", default-features = false, features = ["regex-fancy"] }
 thiserror.workspace = true
-toml = "1.2.0"
-# Writes the daemon the user picks into the config, keeping the file's comments.
-toml_edit = "0.25.18"
 tracing.workspace = true
 # Syntect's syntaxes with the ones it lacks (Protobuf, TypeScript, TOML, ...), for the same
 # regex engine.

@@ -8,7 +8,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use cockpit_app::config::Environment;
+use crate::config::Environment;
 use cockpit_app::state::daemon_probe::LinuxCpu;
 use sha2::{Digest, Sha256};
 

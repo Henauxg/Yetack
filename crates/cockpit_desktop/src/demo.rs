@@ -5,12 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use cockpit_app::config::{
-    DaemonConfig, InstallChoice, MachineConfig, MachineSourceConfig, UpdateChoice,
-};
+use crate::config::DaemonConfig;
 use cockpit_app::daemon_label::DaemonLabel;
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
+use cockpit_app::machine_config::{
+    InstallChoice, MachineConfig, MachineSourceConfig, UpdateChoice,
+};
 use cockpit_app::path_style::PathStyle;
 use cockpit_app::prefs::{CommentPlacement, Dock, GroupBy, ProjectRule, ProjectSplit};
 use cockpit_app::state::daemon_probe::{

@@ -8,6 +8,7 @@ mod app_update;
 mod bridge;
 mod browser;
 mod command_line;
+mod config;
 mod connection;
 mod demo;
 mod desktop_state;
@@ -54,9 +55,10 @@ mod zip_archive;
 
 use std::process::ExitCode;
 
-use cockpit_app::config::{Config, ConfigError, DaemonConfig, Environment, MachineConfig};
+use crate::config::{Config, ConfigError, DaemonConfig, Environment};
 use cockpit_app::daemon_label::DaemonLabel;
 use cockpit_app::machine::MachineId;
+use cockpit_app::machine_config::MachineConfig;
 use cockpit_app::state::machine_sources::SourceState;
 use cockpit_app::state::{self, MachineState, WindowSpot};
 use dioxus::LaunchBuilder;

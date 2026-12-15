@@ -2,7 +2,7 @@
 //! desktop keeps of its daemon beside it. `main` adds the machine before the window opens, and no
 //! change removes it.
 
-use cockpit_app::config::DaemonConfig;
+use crate::config::DaemonConfig;
 use cockpit_app::daemon_label::{DaemonLabel, DaemonPlace};
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::update_offer::OlderDaemon;

@@ -5,12 +5,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use cockpit_app::config::{
-    DaemonConfig, MachineConfig, MachineSourceConfig, save_daemon, save_machine_sources,
-    save_machines,
-};
+use crate::config::{DaemonConfig, save_daemon, save_machine_sources, save_machines};
 use cockpit_app::daemon_label::{DaemonLabel, DaemonPlace};
 use cockpit_app::machine::MachineId;
+use cockpit_app::machine_config::{MachineConfig, MachineSourceConfig};
 use cockpit_app::prefs::NotificationLevel;
 use cockpit_app::state::daemon_probe::{LinuxCpu, ProbeTarget};
 use cockpit_app::state::daemon_start::{self, StartRun};
@@ -2602,7 +2600,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::time::UNIX_EPOCH;
 
-    use cockpit_app::config::{InstallChoice, UpdateChoice};
+    use cockpit_app::machine_config::{InstallChoice, UpdateChoice};
     use cockpit_app::state::actions::Direction;
     use cockpit_app::state::folder_field::FieldOwner;
     use cockpit_app::state::pages::{self, PageKey};

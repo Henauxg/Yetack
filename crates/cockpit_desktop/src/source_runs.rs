@@ -5,7 +5,7 @@
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use cockpit_app::config::MachineSourceConfig;
+use cockpit_app::machine_config::MachineSourceConfig;
 use cockpit_app::state::AppState;
 use cockpit_app::state::machine_sources::{
     self, FailReason, ListFailure, ListedMachine, SourceState,
@@ -271,7 +271,7 @@ async fn run_on_machine(command: &str, what: &str) -> Result<(), String> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use cockpit_app::config::{InstallChoice, UpdateChoice};
+    use cockpit_app::machine_config::{InstallChoice, UpdateChoice};
 
     use super::*;
 

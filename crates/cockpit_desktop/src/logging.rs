@@ -11,7 +11,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use cockpit_app::config::Environment;
+use crate::config::Environment;
 use tracing_subscriber::EnvFilter;
 
 use crate::prefs_file::PREFS_FOLDER;

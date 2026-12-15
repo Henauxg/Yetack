@@ -209,8 +209,8 @@ mod tests {
     use cockpit_protocol::AgentStatus;
 
     use super::*;
-    use crate::config::{InstallChoice, MachineSourceConfig, UpdateChoice};
     use crate::daemon_label::DaemonLabel;
+    use crate::machine_config::{InstallChoice, MachineSourceConfig, UpdateChoice};
     use crate::state::app_state::{AgentEntry, ConnectionState, MachineState};
     use crate::state::fixtures::{state_with, summary};
     use crate::state::machine_sources::SourceState;

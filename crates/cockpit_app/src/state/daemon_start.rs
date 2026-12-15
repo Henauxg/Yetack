@@ -7,8 +7,8 @@ use cockpit_protocol::NOT_SERVING_HINT;
 
 use super::app_state::{AppState, ConnectionState, MachineState};
 use super::server_setup::{BootStart, InstallReport, Starter};
-use crate::config::MachineConfig;
 use crate::machine::MachineId;
+use crate::machine_config::MachineConfig;
 
 /// Where a start the user asked for stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

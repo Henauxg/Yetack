@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use cockpit_app::config::MachineConfig;
 use cockpit_app::daemon_label::DaemonLabel;
+use cockpit_app::machine_config::MachineConfig;
 use cockpit_app::state::MachineState;
 use cockpit_client::{ClientKey, SshTarget};
 use cockpit_protocol::Timestamp;
