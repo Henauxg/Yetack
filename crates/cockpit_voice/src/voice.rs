@@ -1,15 +1,17 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::SAMPLE_RATE;
 use crate::catalog::SpeechModel;
+use crate::gpu_marker::GpuMarker;
 use crate::level_control::LevelControl;
 use crate::live_text::LiveText;
 use crate::microphone::{self, Block, Level, Microphone};
-use crate::models::Models;
+use crate::models::{self, Models, WarmUpSteps};
+use crate::processor::{Processor, Runs};
 use crate::resampler::Resampler;
 use crate::utterance::Utterance;
 use crate::voice_error::VoiceError;
@@ -34,6 +36,7 @@ pub struct RecordingOptions {
     /// default.
     pub microphone: Option<String>,
     pub model: SpeechModel,
+    pub processor: Processor,
 }
 
 /// When the microphone chosen for a recording went missing.
@@ -45,15 +48,28 @@ pub enum Missing {
     MidWay,
 }
 
-/// What a recording reports, in this order: levels and live text while it records, then
-/// `Finishing` once stopped, then `Done`. A microphone that stops ends the recording the same way,
-/// and `Failed` follows its `Done`, unless another microphone takes over. Otherwise `Cancelled` or
-/// `Failed` can come at any point.
+/// What a recording reports, in this order: `Listening` once the microphone opens, levels and
+/// live text while it records, then `Finishing` once stopped, then `Done`. A microphone that
+/// stops ends the recording the same way, and `Failed` follows its `Done`, unless another
+/// microphone takes over. Otherwise `Cancelled` or `Failed` can come at any point.
 #[derive(Debug)]
 pub enum Event {
+    /// The microphone is open, and the words count from now on. A recording asked for while the
+    /// worker loads or warms up a model kept loaded waits for that step to end.
+    Listening,
     /// The microphone's level: the RMS of the last few dozen milliseconds, from 0 to 1.
     Level(f32),
     Live(LiveText),
+    /// Where the speech model runs. It comes once in a recording, once the models have loaded,
+    /// and again if a warm-up step fails on the GPU and the model moves to the CPU.
+    Runs(Runs),
+    /// The model warms up on the GPU, whose driver compiles its code once after an install or a
+    /// driver update: `done` steps of `of`. It comes after `Runs` and before the first live
+    /// text, and `done` reaches `of` once the warm-up is over.
+    Preparing {
+        done: usize,
+        of: usize,
+    },
     /// The microphone chosen is missing, so the recording uses the system default, `using`. It
     /// comes once in a recording.
     Fallback {
@@ -96,7 +112,7 @@ pub fn supported() -> bool {
 }
 
 /// The models stay loaded this long after a recording, so the next one starts at once.
-const KEEP_LOADED: Duration = Duration::from_secs(300);
+const KEEP_LOADED: Duration = Duration::from_secs(600);
 /// The recording goes on this long after the stop, so its last syllable is not cut.
 const TAIL: Duration = Duration::from_millis(200);
 /// How often the worker takes the microphone's audio.
@@ -116,6 +132,20 @@ enum Command {
     /// The user stopped at this instant: the worker may hear of it later.
     Stop(Instant),
     Cancel,
+    /// Loads the models now and keeps them loaded, or with `None`, lets them unload after a while
+    /// unused again.
+    Keep(Option<Kept>),
+    Probe {
+        processor: Processor,
+        reply: Box<dyn FnOnce(Result<Runs, VoiceError>) + Send>,
+    },
+}
+
+/// The models to keep loaded, and where their loading's events go.
+struct Kept {
+    model: SpeechModel,
+    processor: Processor,
+    events: Events,
 }
 
 /// Dictation's worker thread. One recording runs at a time. Dropping this ends the worker once
@@ -125,12 +155,14 @@ pub struct Voice {
 }
 
 impl Voice {
-    /// Starts the worker, which reads the models from `models` at the first recording.
-    pub fn spawn(models: PathBuf) -> Result<Self, VoiceError> {
+    /// Starts the worker, which reads the models from `models` at the first recording, and keeps
+    /// `gpu_marker` in place while the GPU runs code for the first time.
+    pub fn spawn(models: PathBuf, gpu_marker: GpuMarker) -> Result<Self, VoiceError> {
         let (commands, receiver) = mpsc::channel();
+        let files = Files { models, gpu_marker };
         thread::Builder::new()
             .name("voice".to_owned())
-            .spawn(move || work(&models, &receiver))
+            .spawn(move || work(&files, &receiver))
             .map_err(|_| VoiceError::WorkerGone)?;
         Ok(Self { commands })
     }
@@ -158,6 +190,41 @@ impl Voice {
         self.send(Command::Cancel)
     }
 
+    /// Loads `model` on `processor` now, warms it up, and keeps it loaded until
+    /// [`Voice::let_go`], so that a recording starts at once. The loading reports `Runs`,
+    /// `Preparing` and `Failed` to `events`. A recording asked for meanwhile pauses the warm-up,
+    /// and finishes it itself.
+    pub fn keep_loaded(
+        &self,
+        model: SpeechModel,
+        processor: Processor,
+        events: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Result<(), VoiceError> {
+        self.send(Command::Keep(Some(Kept {
+            model,
+            processor,
+            events: Arc::new(events),
+        })))
+    }
+
+    /// Lets the models unload after a while unused again.
+    pub fn let_go(&self) -> Result<(), VoiceError> {
+        self.send(Command::Keep(None))
+    }
+
+    /// Says through `reply` where the speech model would run on `processor`, without loading it.
+    /// It answers during a recording too.
+    pub fn probe(
+        &self,
+        processor: Processor,
+        reply: impl FnOnce(Result<Runs, VoiceError>) + Send + 'static,
+    ) -> Result<(), VoiceError> {
+        self.send(Command::Probe {
+            processor,
+            reply: Box::new(reply),
+        })
+    }
+
     fn send(&self, command: Command) -> Result<(), VoiceError> {
         self.commands
             .send(command)
@@ -165,10 +232,32 @@ impl Voice {
     }
 }
 
-fn work(folder: &Path, commands: &Receiver<Command>) {
+/// Where the worker reads the models, and the file it keeps while the GPU runs code for the first
+/// time.
+struct Files {
+    models: PathBuf,
+    gpu_marker: GpuMarker,
+}
+
+fn work(files: &Files, commands: &Receiver<Command>) {
     let mut models: Option<Models> = None;
+    // Where the warm-up of the models kept loaded reports, while they are kept.
+    let mut kept: Option<Events> = None;
+    // Where a warm-up reports while no model is kept, as after a cancelled recording: no one.
+    let unheard: Events = Arc::new(|_| {});
+    // A command that came during a warm-up and paused it.
+    let mut waiting: Option<Command> = None;
     loop {
-        let command = match commands.recv_timeout(KEEP_LOADED) {
+        if waiting.is_none() {
+            let events = kept.as_ref().unwrap_or(&unheard);
+            waiting = warm_up_between(&mut models, events, commands);
+        }
+        let next = match waiting.take() {
+            Some(command) => Ok(command),
+            None if kept.is_some() => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            None => commands.recv_timeout(KEEP_LOADED),
+        };
+        let command = match next {
             Ok(command) => command,
             Err(RecvTimeoutError::Timeout) => {
                 models = None;
@@ -176,19 +265,124 @@ fn work(folder: &Path, commands: &Receiver<Command>) {
             }
             Err(RecvTimeoutError::Disconnected) => return,
         };
-        let Command::Start { options, events } = command else {
-            continue;
-        };
-        let recording = Recording {
-            refresh: options.refresh,
-            microphone: options.microphone.as_deref(),
-            model: options.model,
-            events: &events,
-        };
-        if let Err(error) = record(folder, &mut models, &recording, commands) {
-            events(Event::Failed(error));
+        match command {
+            Command::Start { options, events } => {
+                let recording = Recording {
+                    refresh: options.refresh,
+                    microphone: options.microphone.as_deref(),
+                    model: options.model,
+                    processor: options.processor,
+                    events: &events,
+                };
+                let mut later = None;
+                let recorded = record(files, &mut models, &recording, commands, &mut later);
+                waiting = later;
+                if let Err(error) = recorded {
+                    // A model that failed, as on a GPU that stopped answering, loads again at the
+                    // next recording.
+                    if matches!(error, VoiceError::Model(_)) {
+                        models = None;
+                    }
+                    events(Event::Failed(error));
+                }
+            }
+            Command::Keep(Some(Kept {
+                model,
+                processor,
+                events,
+            })) => {
+                match loaded(files, &mut models, model, processor) {
+                    Ok(loaded) => events(Event::Runs(loaded.runs.clone())),
+                    Err(error) => events(Event::Failed(error)),
+                }
+                kept = Some(events);
+            }
+            Command::Keep(None) => kept = None,
+            Command::Probe { processor, reply } => {
+                reply(models::expected(processor, &files.gpu_marker));
+            }
+            Command::Stop(_) | Command::Cancel => {}
         }
     }
+}
+
+/// The models of `model` on `processor`, loaded now unless they are. Another model than the one
+/// loaded takes its place, and so does the same model on another processor.
+fn loaded<'m>(
+    files: &Files,
+    models: &'m mut Option<Models>,
+    model: SpeechModel,
+    processor: Processor,
+) -> Result<&'m mut Models, VoiceError> {
+    if models
+        .as_ref()
+        .is_some_and(|loaded| loaded.model != model || loaded.processor != processor)
+    {
+        *models = None;
+    }
+    match models {
+        Some(models) => Ok(models),
+        unloaded @ None => {
+            let threads = thread::available_parallelism().map_or(MAX_THREADS, |n| n.get());
+            Ok(unloaded.insert(Models::load(
+                &files.models,
+                model,
+                processor,
+                threads.min(MAX_THREADS),
+                &files.gpu_marker,
+            )?))
+        }
+    }
+}
+
+/// Warms up the models loaded, between recordings, until a command comes, and returns that
+/// command: the rest of the warm-up waits for it, and a recording finishes it.
+fn warm_up_between(
+    models: &mut Option<Models>,
+    events: &Events,
+    commands: &Receiver<Command>,
+) -> Option<Command> {
+    let loaded = models.as_mut()?;
+    let mut waiting = None;
+    // A `Voice` dropped, as before its model is deleted, stops the warm-up at once, and the next
+    // receive ends the worker.
+    let warmed = warm_up(loaded, events, || match commands.try_recv() {
+        Ok(command) => {
+            waiting = Some(command);
+            true
+        }
+        Err(TryRecvError::Disconnected) => true,
+        Err(TryRecvError::Empty) => false,
+    });
+    if let Err(error) = warmed {
+        *models = None;
+        events(Event::Failed(error));
+    }
+    waiting
+}
+
+/// Runs the warm-up's steps left, unless `stop` asks before a step. It reports each step, and
+/// where the model runs if a step moved it to the CPU.
+fn warm_up(
+    models: &mut Models,
+    events: &Events,
+    mut stop: impl FnMut() -> bool,
+) -> Result<(), VoiceError> {
+    while let Some(WarmUpSteps { done, of }) = models.warming() {
+        if stop() {
+            return Ok(());
+        }
+        events(Event::Preparing { done, of });
+        let before = models.runs.clone();
+        models.warm_up_step()?;
+        if models.runs != before {
+            events(Event::Runs(models.runs.clone()));
+        }
+        if models.warming().is_none() {
+            events(Event::Preparing { done: of, of });
+        }
+    }
+    Ok(())
 }
 
 /// What a recording asked for.
@@ -197,6 +391,7 @@ struct Recording<'a> {
     /// The microphone chosen, by name.
     microphone: Option<&'a str>,
     model: SpeechModel,
+    processor: Processor,
     events: &'a Events,
 }
 
@@ -261,10 +456,11 @@ impl Input {
 /// microphone that stops gives way to the one [`Microphone::open`] finds then, as when the user
 /// plugs in a headset, and the recording goes on with the same text and level control.
 fn record(
-    folder: &Path,
+    files: &Files,
     models: &mut Option<Models>,
     recording: &Recording<'_>,
     commands: &Receiver<Command>,
+    later: &mut Option<Command>,
 ) -> Result<(), VoiceError> {
     let events = recording.events;
     let level: Level = {
@@ -272,36 +468,35 @@ fn record(
         Arc::new(move |level| events(Event::Level(level)))
     };
     let mut input = Input::open(recording.microphone, &level)?;
+    events(Event::Listening);
     let mut told = input.tell_fallback(recording, Missing::AtStart);
-    // Another model than the one loaded takes its place.
-    if models
-        .as_ref()
-        .is_some_and(|loaded| loaded.model != recording.model)
-    {
-        *models = None;
+    let models = loaded(files, models, recording.model, recording.processor)?;
+    events(Event::Runs(models.runs.clone()));
+    // The audio waits in the channel meanwhile.
+    let mut during = DuringWarmUp::default();
+    warm_up(models, events, || {
+        during.receive(commands, later, &files.gpu_marker)
+    })?;
+    if during.cancelled {
+        events(Event::Cancelled);
+        return Ok(());
     }
-    let models = match models {
-        Some(models) => models,
-        unloaded @ None => {
-            let threads = thread::available_parallelism().map_or(MAX_THREADS, |n| n.get());
-            unloaded.insert(Models::load(
-                folder,
-                recording.model,
-                threads.min(MAX_THREADS),
-            )?)
-        }
-    };
     let mut control = LevelControl::new();
     let mut utterance = Utterance::new(&mut models.speech, &mut models.detector, recording.refresh);
     let mut reopens = 0;
     let (end, stopped) = loop {
-        match commands.recv_timeout(TICK) {
+        let command = match during.stop.take() {
+            Some(at) => Ok(Command::Stop(at)),
+            None => commands.recv_timeout(TICK),
+        };
+        match command {
             Ok(Command::Stop(at)) => break (at + TAIL, input.microphone.lost()),
             Ok(Command::Cancel) | Err(RecvTimeoutError::Disconnected) => {
                 events(Event::Cancelled);
                 return Ok(());
             }
-            Ok(Command::Start { .. }) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(other) => set_aside(other, later, &files.gpu_marker),
+            Err(RecvTimeoutError::Timeout) => {}
         }
         let mut pcm = match input.microphone.lost() {
             None => input.take(),
@@ -342,7 +537,8 @@ fn record(
                 events(Event::Cancelled);
                 return Ok(());
             }
-            Ok(Command::Start { .. } | Command::Stop(_)) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(other) => set_aside(other, later, &files.gpu_marker),
+            Err(RecvTimeoutError::Timeout) => {}
         }
     }
     let mut pcm = input.close(Some(end));
@@ -352,6 +548,51 @@ fn record(
         events(Event::Failed(VoiceError::MicrophoneStopped(error)));
     }
     Ok(())
+}
+
+/// The commands that come while a recording's model warms up.
+#[derive(Default)]
+struct DuringWarmUp {
+    /// The first stop: the warm-up goes on, and the recording stops after it.
+    stop: Option<Instant>,
+    /// A cancel, or the [`Voice`] dropped: the recording ends before the next step, which closes
+    /// the microphone.
+    cancelled: bool,
+}
+
+impl DuringWarmUp {
+    /// Receives the commands that wait, and returns whether the warm-up stops.
+    fn receive(
+        &mut self,
+        commands: &Receiver<Command>,
+        later: &mut Option<Command>,
+        marker: &GpuMarker,
+    ) -> bool {
+        loop {
+            match commands.try_recv() {
+                Ok(Command::Stop(at)) => {
+                    self.stop.get_or_insert(at);
+                }
+                Ok(Command::Cancel) | Err(TryRecvError::Disconnected) => {
+                    self.cancelled = true;
+                    return true;
+                }
+                Ok(other) => set_aside(other, later, marker),
+                Err(TryRecvError::Empty) => return false,
+            }
+        }
+    }
+}
+
+/// A command that comes during a recording and is not for it: a probe gets its answer at once,
+/// and the last request to keep the models or let them go waits in `later` for the recording's
+/// end.
+fn set_aside(command: Command, later: &mut Option<Command>, marker: &GpuMarker) {
+    match command {
+        Command::Probe { processor, reply } => reply(models::expected(processor, marker)),
+        keep @ Command::Keep(_) => *later = Some(keep),
+        Command::Start { .. } | Command::Stop(_) | Command::Cancel => {}
+    }
 }
 
 /// Resamples the microphone's blocks so far, except those heard after `end`.
@@ -389,5 +630,52 @@ mod tests {
         alone.process(&vec![0.5; samples(20)], &mut kept);
         alone.flush(&mut kept);
         assert_eq!(pcm, kept);
+    }
+
+    #[test]
+    fn a_cancel_ends_the_warm_up_of_a_recording_and_a_stop_waits_for_its_end() {
+        let (send, commands) = mpsc::channel();
+        let (replies, answered) = mpsc::channel();
+        let stopped_at = Instant::now();
+        let probe = Command::Probe {
+            processor: Processor::Cpu,
+            reply: Box::new(move |runs| {
+                let _ = replies.send(runs.ok());
+            }),
+        };
+        let waiting = [
+            Command::Stop(stopped_at),
+            probe,
+            Command::Keep(None),
+            Command::Stop(stopped_at + Duration::from_secs(1)),
+        ];
+        for command in waiting {
+            let _ = send.send(command);
+        }
+        let mut during = DuringWarmUp::default();
+        let mut later = None;
+        let folder = tempfile::tempdir().unwrap();
+        let marker = GpuMarker::new(folder.path().join("gpu-first-run"));
+
+        assert!(!during.receive(&commands, &mut later, &marker));
+        assert_eq!(during.stop, Some(stopped_at));
+        assert!(matches!(later, Some(Command::Keep(None))));
+        assert_eq!(answered.try_recv().ok().flatten(), Some(Runs::Cpu));
+
+        let _ = send.send(Command::Cancel);
+        assert!(during.receive(&commands, &mut later, &marker));
+        assert!(during.cancelled);
+    }
+
+    #[test]
+    fn a_voice_dropped_during_the_warm_up_of_a_recording_ends_it() {
+        let (send, commands) = mpsc::channel();
+        drop(send);
+        let mut during = DuringWarmUp::default();
+        let folder = tempfile::tempdir().unwrap();
+        let marker = GpuMarker::new(folder.path().join("gpu-first-run"));
+
+        assert!(during.receive(&commands, &mut None, &marker));
+        assert!(during.cancelled);
     }
 }

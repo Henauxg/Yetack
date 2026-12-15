@@ -381,7 +381,9 @@ mod tests {
         use cockpit_protocol::ReleaseVersion;
 
         use crate::app_update::UpdatePrefs;
-        use crate::voice_prefs::{AfterDictation, DictationLanguage, LiveTextRefresh, VoicePrefs};
+        use crate::voice_prefs::{
+            AfterDictation, DictationLanguage, LiveTextRefresh, SpeechProcessor, VoicePrefs,
+        };
 
         let text = r#"{
   "chat": {"esc_stop": "at_once"},
@@ -390,6 +392,8 @@ mod tests {
     "after": "insert_and_send",
     "live": "every_second",
     "language": "multilingual",
+    "processor": "cpu",
+    "keep_ready": true,
     "microphone": "Headset (USB Audio)"
   },
   "updates": {
@@ -410,6 +414,8 @@ mod tests {
                 after: AfterDictation::InsertAndSend,
                 live: LiveTextRefresh::EverySecond,
                 language: DictationLanguage::Multilingual,
+                processor: SpeechProcessor::Cpu,
+                keep_ready: true,
                 microphone: Some("Headset (USB Audio)".to_owned()),
             }
         );
@@ -433,6 +439,8 @@ mod tests {
                 "after": "insert_and_send",
                 "live": "every_second",
                 "language": "multilingual",
+                "processor": "cpu",
+                "keep_ready": true,
                 "microphone": "Headset (USB Audio)"
             })
         );

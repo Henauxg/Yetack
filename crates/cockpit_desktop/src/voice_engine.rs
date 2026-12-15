@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use cockpit_app::state::{AppState, Drafts, actions};
 use cockpit_protocol::{AgentId, ItemId, PromptDelivery};
 use cockpit_voice::{
-    Event, LiveRefresh, Microphones, Missing, RecordingOptions, SpeechModel, Voice, VoiceError,
+    Event, GpuMarker, LiveRefresh, Microphones, Missing, NoGpu, Processor, RecordingOptions, Runs,
+    SpeechModel, Voice, VoiceError,
 };
 use dioxus::prelude::*;
 use tokio::sync::mpsc::{self, UnboundedReceiver as Receiver};
@@ -19,10 +20,11 @@ use crate::connection::Cockpit;
 use crate::ui::{COMMENT_FIELD_ID, answer_field_id};
 use crate::voice_desk::VoiceCommand;
 use crate::voice_models::{self, DownloadNews};
-use crate::voice_prefs::{DictationLanguage, LiveTextRefresh};
+use crate::voice_prefs::{DictationLanguage, LiveTextRefresh, SpeechProcessor};
 use crate::voice_state::{
-    self, Destination, Dictation, DownloadFrom, Field, Finished, Landing, LiveWords, MicMissing,
-    MicrophoneList, ModelStatus, Unavailable, VoiceCard, VoiceState, WorkerOrder,
+    self, CpuBecause, Destination, Dictation, DownloadFrom, Field, Finished, Landing, LiveWords,
+    MicMissing, MicrophoneList, ModelStatus, RunsExpected, RunsKnown, RunsOn, Unavailable,
+    VoiceCard, VoiceState, WorkerOrder,
 };
 
 /// Tries to delete the models this many times, while the worker lets go of them.
@@ -88,10 +90,21 @@ struct Desk {
     state: Signal<VoiceState>,
     level: Signal<f32>,
     folder: Option<PathBuf>,
+    gpu_marker: Option<GpuMarker>,
     voice: Option<Voice>,
     /// The current recording's number: the events of an earlier one are dropped.
     recording: u32,
     events: mpsc::UnboundedSender<(u32, Event)>,
+    /// What the current recording asked for.
+    asked: Option<(DictationLanguage, SpeechProcessor)>,
+    /// The number of the last request to keep the model loaded: the events of an earlier one are
+    /// dropped.
+    keep: u32,
+    /// What the model kept loaded is for, while it is kept.
+    kept_for: Option<(DictationLanguage, SpeechProcessor)>,
+    kept_events: mpsc::UnboundedSender<(u32, Event)>,
+    /// Where the worker's answers go, when asked where the model would run.
+    probed: mpsc::UnboundedSender<(SpeechProcessor, Result<Runs, VoiceError>)>,
     /// The running download's news. Dropping it cancels the download.
     news: Option<Receiver<DownloadNews>>,
     /// Where the microphones go once listed.
@@ -107,18 +120,28 @@ pub async fn run(
     use futures_util::StreamExt;
 
     let (events, mut heard) = mpsc::unbounded_channel();
+    let (kept_events, mut kept_heard) = mpsc::unbounded_channel();
+    let (probed, mut probes) = mpsc::unbounded_channel();
     let (listed, mut lists) = mpsc::unbounded_channel();
     let mut desk = Desk {
         cockpit,
         state,
         level,
         folder: voice_models::folder(),
+        gpu_marker: voice_models::gpu_marker(),
         voice: None,
         recording: 0,
         events,
+        asked: None,
+        keep: 0,
+        kept_for: None,
+        kept_events,
+        probed,
         news: None,
         listed,
     };
+    desk.after_a_gpu_crash();
+    desk.keep_if_wanted();
     loop {
         tokio::select! {
             command = commands.next() => {
@@ -132,6 +155,12 @@ pub async fn run(
                     desk.event(event);
                 }
             }
+            Some((keep, event)) = kept_heard.recv() => {
+                if keep == desk.keep {
+                    desk.kept_event(event);
+                }
+            }
+            Some((processor, expected)) = probes.recv() => desk.probed(processor, expected),
             Some(news) = next_news(&mut desk.news) => desk.download_news(news),
             Some(list) = lists.recv() => desk.listed(list),
         }
@@ -191,6 +220,7 @@ impl Desk {
                 self.news = None;
                 self.state.write().language_changed();
                 self.look_at_disk();
+                self.keep_if_wanted();
                 WorkerOrder::Nothing
             }
             VoiceCommand::CloseCard => {
@@ -206,13 +236,31 @@ impl Desk {
                 if missing {
                     let dictation = dictation(self.folder.is_some());
                     self.state.write().dictation = dictation;
+                    self.keep_if_wanted();
                 }
                 WorkerOrder::Nothing
             }
             VoiceCommand::UpdatePlaced => {
                 if self.state.write().update_placed() {
                     tracing::info!("dictation is off until the app restarts after its update");
+                    self.keep_if_wanted();
                 }
+                WorkerOrder::Nothing
+            }
+            VoiceCommand::LookForGpu => {
+                self.probe();
+                WorkerOrder::Nothing
+            }
+            VoiceCommand::ProcessorChanged => {
+                if self.cockpit.desktop.peek().prefs.voice.processor == SpeechProcessor::Gpu {
+                    self.state.write().gpu_turned_off = false;
+                }
+                self.probe();
+                self.keep_if_wanted();
+                WorkerOrder::Nothing
+            }
+            VoiceCommand::KeepReadyChanged => {
+                self.keep_if_wanted();
                 WorkerOrder::Nothing
             }
             VoiceCommand::ListMicrophones => {
@@ -247,32 +295,29 @@ impl Desk {
             WorkerOrder::Start => {
                 self.recording = self.recording.wrapping_add(1);
                 self.level.set(0.0);
-                let folder = self.folder.clone().ok_or(VoiceError::WorkerGone)?;
-                let voice = match self.voice.take() {
-                    Some(voice) => voice,
-                    None => Voice::spawn(folder)?,
-                };
                 let events = self.events.clone();
                 let recording = self.recording;
-                let options = {
+                let (options, asked) = {
                     let desktop = self.cockpit.desktop.peek();
-                    let refresh = match desktop.prefs.voice.live {
+                    let prefs = &desktop.prefs.voice;
+                    let refresh = match prefs.live {
                         LiveTextRefresh::Auto => LiveRefresh::Auto,
                         LiveTextRefresh::EverySecond => LiveRefresh::EverySecond,
                         LiveTextRefresh::Off => LiveRefresh::Off,
                     };
-                    RecordingOptions {
+                    let options = RecordingOptions {
                         refresh,
-                        microphone: desktop.prefs.voice.microphone.clone(),
-                        model: voice_models::speech_model(desktop.prefs.voice.language),
-                    }
+                        microphone: prefs.microphone.clone(),
+                        model: voice_models::speech_model(prefs.language),
+                        processor: processor(prefs.processor),
+                    };
+                    (options, (prefs.language, prefs.processor))
                 };
-                let started = voice.start(options, move |event| {
+                self.asked = Some(asked);
+                self.worker()?.start(options, move |event| {
                     // The task ends with the window: the last events have no one to go to.
                     let _ = events.send((recording, event));
-                });
-                self.voice = Some(voice);
-                started
+                })
             }
             WorkerOrder::Stop => self.voice.as_ref().map_or(Ok(()), Voice::stop),
             WorkerOrder::Cancel => {
@@ -285,13 +330,23 @@ impl Desk {
 
     fn event(&mut self, event: Event) {
         match event {
+            Event::Listening => self.state.write().listening = true,
             Event::Level(level) => self.level.set(level),
-            Event::Live(text) => {
-                self.state.write().live = LiveWords {
-                    said: text.said,
-                    hearing: text.hearing,
-                };
+            Event::Runs(runs) => {
+                tracing::info!("dictation: the speech model runs {runs}");
+                if let Some((language, processor)) = self.asked {
+                    self.state.write().loaded_on = Some(RunsKnown {
+                        language,
+                        processor,
+                        on: runs_on(runs),
+                    });
+                }
             }
+            Event::Preparing { done, of } => self.state.write().prepared(done, of),
+            Event::Live(text) => self.state.write().heard(LiveWords {
+                said: text.said,
+                hearing: text.hearing,
+            }),
             Event::Fallback {
                 chosen,
                 using,
@@ -316,6 +371,141 @@ impl Desk {
                     state.model = ModelStatus::Missing;
                 }
                 state.failed(sentence(&error));
+            }
+        }
+    }
+
+    /// An event of the model kept loaded: where it runs, or why it did not load. The strip shows
+    /// nothing of it, since no one dictates.
+    fn kept_event(&mut self, event: Event) {
+        match event {
+            Event::Runs(runs) => {
+                tracing::info!("dictation: the speech model kept ready runs {runs}");
+                if let Some((language, processor)) = self.kept_for {
+                    self.state.write().loaded_on = Some(RunsKnown {
+                        language,
+                        processor,
+                        on: runs_on(runs),
+                    });
+                }
+            }
+            Event::Failed(error) => {
+                if matches!(error, VoiceError::MissingModel(_)) {
+                    self.state.write().model = ModelStatus::Missing;
+                }
+                tracing::warn!("dictation: the speech model to keep ready did not load: {error}");
+            }
+            Event::Listening
+            | Event::Level(_)
+            | Event::Preparing { .. }
+            | Event::Live(_)
+            | Event::Fallback { .. }
+            | Event::Finishing
+            | Event::Done(_)
+            | Event::Cancelled => {}
+        }
+    }
+
+    fn probed(&mut self, processor: SpeechProcessor, expected: Result<Runs, VoiceError>) {
+        let on = match expected {
+            Ok(runs) => runs_on(runs),
+            Err(error) => {
+                tracing::warn!("dictation: cannot tell where the speech model would run: {error}");
+                RunsOn::Unknown(sentence(&error))
+            }
+        };
+        self.state.write().expected_on = Some(RunsExpected { processor, on });
+    }
+
+    /// The worker, started now unless it runs.
+    fn worker(&mut self) -> Result<&Voice, VoiceError> {
+        match &mut self.voice {
+            Some(voice) => Ok(voice),
+            unspawned @ None => {
+                let (Some(folder), Some(marker)) = (self.folder.clone(), self.gpu_marker.clone())
+                else {
+                    return Err(VoiceError::WorkerGone);
+                };
+                Ok(unspawned.insert(Voice::spawn(folder, marker)?))
+            }
+        }
+    }
+
+    /// The last run of the app ended while the GPU ran code for the first time, as a broken
+    /// driver ends it: the switch turns the GPU off, and the Voice tab says why.
+    fn after_a_gpu_crash(&mut self) {
+        let Some(marker) = self.gpu_marker.as_ref().filter(|marker| marker.left()) else {
+            return;
+        };
+        tracing::warn!(
+            "dictation: the app stopped while the GPU started last time, so the GPU is off"
+        );
+        marker.remove();
+        self.cockpit
+            .change_desktop(|desktop| desktop.prefs.voice.processor = SpeechProcessor::Cpu);
+        self.state.write().gpu_turned_off = true;
+    }
+
+    /// Asks the worker where the model would run on the processor chosen, for the Voice tab.
+    fn probe(&mut self) {
+        if !self.state.peek().available() {
+            return;
+        }
+        let chosen = self.cockpit.desktop.peek().prefs.voice.processor;
+        let probed = self.probed.clone();
+        let asked = self.worker().and_then(|voice| {
+            voice.probe(processor(chosen), move |expected| {
+                // The task ends with the window: the answer has no one to go to.
+                let _ = probed.send((chosen, expected));
+            })
+        });
+        self.worker_answered(asked);
+    }
+
+    /// Keeps the model of the language chosen loaded while Settings asks for it and the model
+    /// can load, and lets it unload after a while unused otherwise.
+    fn keep_if_wanted(&mut self) {
+        let (wanted, language, chosen) = {
+            let desktop = self.cockpit.desktop.peek();
+            let prefs = &desktop.prefs.voice;
+            (
+                prefs.enabled && prefs.keep_ready,
+                prefs.language,
+                prefs.processor,
+            )
+        };
+        let can = {
+            let state = self.state.peek();
+            state.available() && state.model == ModelStatus::Ready
+        };
+        self.keep = self.keep.wrapping_add(1);
+        let asked = if wanted && can {
+            self.kept_for = Some((language, chosen));
+            let events = self.kept_events.clone();
+            let keep = self.keep;
+            self.worker().and_then(|voice| {
+                voice.keep_loaded(
+                    voice_models::speech_model(language),
+                    processor(chosen),
+                    move |event| {
+                        // The task ends with the window: the events have no one to go to.
+                        let _ = events.send((keep, event));
+                    },
+                )
+            })
+        } else {
+            self.kept_for = None;
+            self.voice.as_ref().map_or(Ok(()), Voice::let_go)
+        };
+        self.worker_answered(asked);
+    }
+
+    /// A worker that is gone gives way to a new one at the next request.
+    fn worker_answered(&mut self, asked: Result<(), VoiceError>) {
+        if let Err(error) = asked {
+            tracing::warn!("dictation: {error}");
+            if matches!(error, VoiceError::WorkerGone) {
+                self.voice = None;
             }
         }
     }
@@ -377,6 +567,7 @@ impl Desk {
                     chosen,
                     result,
                 );
+                self.keep_if_wanted();
             }
         }
     }
@@ -400,6 +591,34 @@ impl Desk {
             }
             Err(error) => state.card = Some(VoiceCard::Failed(error.to_string())),
         }
+        drop(state);
+        self.keep_if_wanted();
+    }
+}
+
+fn processor(chosen: SpeechProcessor) -> Processor {
+    match chosen {
+        SpeechProcessor::Gpu => Processor::Gpu,
+        SpeechProcessor::Cpu => Processor::Cpu,
+    }
+}
+
+/// Where the model runs, as the Voice tab shows it.
+fn runs_on(runs: Runs) -> RunsOn {
+    match runs {
+        Runs::Cpu => RunsOn::Cpu,
+        Runs::Gpu(name) => RunsOn::Gpu(name),
+        Runs::CpuInstead(why) => RunsOn::CpuInstead(match why {
+            NoGpu::NotBuilt => CpuBecause::NotBuilt,
+            NoGpu::NoneFound => CpuBecause::NoneFound,
+            NoGpu::LowMemory { gpu, free } => CpuBecause::LowMemory {
+                gpu,
+                free,
+                needs: cockpit_voice::GPU_MEMORY,
+            },
+            NoGpu::Restart => CpuBecause::Restart,
+            NoGpu::Failed { gpu, error } => CpuBecause::Failed { gpu, error },
+        }),
     }
 }
 
@@ -677,6 +896,23 @@ mod tests {
         );
 
         assert_eq!((state.model, state.other_model), (ModelStatus::Ready, true));
+    }
+
+    #[test]
+    fn a_gpu_short_of_memory_says_what_the_model_needs() {
+        let short = Runs::CpuInstead(NoGpu::LowMemory {
+            gpu: "Example GPU 7000".to_owned(),
+            free: 900_000_000,
+        });
+
+        assert_eq!(
+            runs_on(short),
+            RunsOn::CpuInstead(CpuBecause::LowMemory {
+                gpu: "Example GPU 7000".to_owned(),
+                free: 900_000_000,
+                needs: cockpit_voice::GPU_MEMORY,
+            })
+        );
     }
 
     #[test]

@@ -21,7 +21,7 @@ use crate::voice_desk::{VoiceCommand, VoiceDesk};
 use crate::voice_prefs::{AfterDictation, DictationLanguage};
 use crate::voice_state::{
     self, Destination, DownloadFrom, Field, LiveWords, MicMissing, ModelStatus, VoiceCard,
-    VoicePhase, VoiceState,
+    VoicePhase, VoiceState, WarmUp,
 };
 
 /// How the level meter's bars stand against each other, so that one level reads as a voice.
@@ -266,13 +266,14 @@ pub fn model_size(language: DictationLanguage) -> u64 {
 pub fn VoiceStrip(agent: AgentId) -> Element {
     let cockpit: Cockpit = use_context();
     let voice: VoiceDesk = use_context();
-    let (phase, live, writing) = {
+    let (phase, heard) = {
         let state = voice.state.read();
-        (state.phase, state.live.clone(), state.writing())
+        (
+            state.phase,
+            words_into(&state, Destination::Message { agent }),
+        )
     };
-    let open = writing
-        .filter(|&to| to == Destination::Message { agent })
-        .and_then(Destination::agent);
+    let open = heard.as_ref().map(|_| agent);
     let Some(shown) = use_agent_presence(Some(agent), open) else {
         return rsx! {};
     };
@@ -285,6 +286,7 @@ pub fn VoiceStrip(agent: AgentId) -> Element {
         )
     };
     let finishing = matches!(phase, VoicePhase::Finishing { .. });
+    let listening = heard.as_ref().is_some_and(|heard| heard.listening);
     rsx! {
         div { class: shown.class("voice-strip"), role: "status", aria_label: "Dictation",
             div {
@@ -298,6 +300,8 @@ pub fn VoiceStrip(agent: AgentId) -> Element {
                                 span { class: "spinner", aria_hidden: true }
                                 "Writing the last words"
                             }
+                        } else if !listening {
+                            span { class: "spinner", aria_hidden: true }
                         } else {
                             span { class: "voice-dot", aria_hidden: true }
                             LevelMeter {}
@@ -313,7 +317,9 @@ pub fn VoiceStrip(agent: AgentId) -> Element {
                         }
                     }
                     div { class: "voice-live",
-                        LiveText { live, finishing }
+                        if let Some(heard) = heard {
+                            DictationWords { heard }
+                        }
                     }
                 }
             }
@@ -342,6 +348,7 @@ pub fn AwayStrip(agent: AgentId) -> Element {
         return rsx! {};
     };
     let (to, phase) = kept.value;
+    let listening = voice.state.read().listening;
     let (title, hint) = {
         let state = cockpit.state.read();
         // An agent closed during the dictation has no title, and nothing to go back to.
@@ -366,9 +373,13 @@ pub fn AwayStrip(agent: AgentId) -> Element {
                     div { class: "voice-strip-head",
                         match phase {
                             VoicePhase::Recording { since, .. } => rsx! {
-                                span { class: "voice-dot", aria_hidden: true }
-                                LevelMeter {}
-                                RecordingTime { since }
+                                if listening {
+                                    span { class: "voice-dot", aria_hidden: true }
+                                    LevelMeter {}
+                                    RecordingTime { since }
+                                } else {
+                                    span { class: "spinner", aria_hidden: true }
+                                }
                                 span {
                                     class: "voice-away",
                                     title: title.as_ref().map(|title| format!("Dictating into {title}")),
@@ -414,6 +425,79 @@ pub fn AwayStrip(agent: AgentId) -> Element {
                     }
                 }
             }
+        }
+    }
+}
+
+/// What a dictation shows of itself, in the strip or under a field.
+#[derive(Debug, Clone, PartialEq)]
+struct Heard {
+    live: LiveWords,
+    /// The recording stopped, and the last words are on their way.
+    finishing: bool,
+    /// The microphone is open.
+    listening: bool,
+    preparing: Option<WarmUp>,
+}
+
+/// What shows in place of a dictation's words.
+#[derive(Debug, PartialEq, Eq)]
+enum Shown {
+    /// The words, or "Listening…" before the first.
+    Words,
+    /// The microphone is not open yet, while the model kept ready loads.
+    NotListening,
+    /// The GPU's warm-up, during which the words are kept.
+    Preparing(WarmUp),
+}
+
+impl Heard {
+    fn shown(&self) -> Shown {
+        match (self.finishing, self.listening, self.preparing) {
+            (true, _, _) | (false, true, None) => Shown::Words,
+            (false, false, _) => Shown::NotListening,
+            (false, true, Some(warm_up)) => Shown::Preparing(warm_up),
+        }
+    }
+}
+
+/// The dictation's words, or what it waits for: the microphone, while the model kept ready loads,
+/// then the GPU's warm-up, during which the words are kept.
+#[component]
+fn DictationWords(heard: Heard) -> Element {
+    match heard.shown() {
+        Shown::Words => rsx! {
+            LiveText { live: heard.live, finishing: heard.finishing }
+        },
+        Shown::NotListening => rsx! {
+            span { class: "voice-waiting", "Not listening yet: the speech model is getting ready." }
+        },
+        Shown::Preparing(WarmUp { done, of }) => rsx! {
+            Preparing { done, of }
+        },
+    }
+}
+
+/// In place of the words while the model warms up on the GPU, which its driver needs once after
+/// an install or an update: `done` steps of `of`.
+#[component]
+fn Preparing(done: usize, of: usize) -> Element {
+    let percent = (done * 100 / of.max(1)).min(100);
+    let scale = format!("{}.{:02}", percent / 100, percent % 100);
+    rsx! {
+        span { class: "voice-preparing",
+            span { class: "voice-finishing",
+                span { class: "spinner", aria_hidden: true }
+                "Preparing the GPU for dictation, once after an install or an update"
+            }
+            span {
+                class: "update-bar",
+                role: "progressbar",
+                aria_label: "Preparing the GPU",
+                aria_valuenow: "{percent}",
+                span { style: "transform: scaleX({scale})" }
+            }
+            span { class: "voice-keep-talking", "Keep talking: your words show when it is ready." }
         }
     }
 }
@@ -549,13 +633,21 @@ fn field_id(to: Destination) -> String {
     }
 }
 
-/// The words of the dictation that runs or finishes into `to`, and whether it finishes.
-fn words_into(state: &VoiceState, to: Destination) -> Option<(LiveWords, bool)> {
-    match state.phase {
-        VoicePhase::Recording { to: into, .. } if into == to => Some((state.live.clone(), false)),
-        VoicePhase::Finishing { to: into, .. } if into == to => Some((state.live.clone(), true)),
-        VoicePhase::Idle | VoicePhase::Recording { .. } | VoicePhase::Finishing { .. } => None,
-    }
+/// What the dictation that runs or finishes into `to` shows.
+fn words_into(state: &VoiceState, to: Destination) -> Option<Heard> {
+    let finishing = match state.phase {
+        VoicePhase::Recording { to: into, .. } if into == to => false,
+        VoicePhase::Finishing { to: into, .. } if into == to => true,
+        VoicePhase::Idle | VoicePhase::Recording { .. } | VoicePhase::Finishing { .. } => {
+            return None;
+        }
+    };
+    Some(Heard {
+        live: state.live.clone(),
+        finishing,
+        listening: state.listening,
+        preparing: state.preparing,
+    })
 }
 
 /// Under a field besides the message while a dictation runs into it: the level, the words, and
@@ -567,19 +659,22 @@ pub fn FieldWords(to: Destination) -> Element {
     let Some(shown) = use_presence(shown) else {
         return rsx! {};
     };
-    let (live, finishing) = shown.value;
+    let heard = shown.value;
+    let finishing = heard.finishing;
     rsx! {
         div {
             class: if shown.leaving { "field-voice leaving" } else { "field-voice" },
             role: "status",
             aria_label: "Dictation into {field_name(to)}",
-            if finishing {
+            if finishing || !heard.listening {
                 span { class: "spinner", aria_hidden: true }
             } else {
                 LevelMeter {}
             }
             span { class: "field-voice-words",
-                span { LiveText { live, finishing } }
+                span {
+                    DictationWords { heard }
+                }
             }
             span { class: "field-voice-keys",
                 if !finishing {
@@ -683,6 +778,42 @@ fn RecordingTime(since: Instant) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dictation_shows_no_words_until_its_microphone_opens() {
+        let to = Destination::Message {
+            agent: AgentId::new(1),
+        };
+        let warm_up = WarmUp { done: 2, of: 7 };
+        let mut state = VoiceState {
+            phase: VoicePhase::Recording {
+                to,
+                since: Instant::now(),
+                latched: true,
+            },
+            live: LiveWords {
+                said: "Run the".to_owned(),
+                hearing: String::new(),
+            },
+            preparing: Some(warm_up),
+            ..VoiceState::default()
+        };
+        let shown = |state: &VoiceState| words_into(state, to).map(|heard| heard.shown());
+
+        assert_eq!(shown(&state), Some(Shown::NotListening));
+        state.listening = true;
+        assert_eq!(shown(&state), Some(Shown::Preparing(warm_up)));
+        state.preparing = None;
+        assert_eq!(shown(&state), Some(Shown::Words));
+        state.listening = false;
+        state.phase = VoicePhase::Finishing { to, covered: false };
+        assert_eq!(
+            shown(&state),
+            Some(Shown::Words),
+            "a stopped dictation shows its last words"
+        );
+        assert_eq!(words_into(&state, Destination::NewAgent), None);
+    }
 
     #[test]
     fn the_strip_says_whether_the_stop_sends() {

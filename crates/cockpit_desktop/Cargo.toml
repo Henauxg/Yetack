@@ -75,6 +75,8 @@ cockpit_app = { workspace = true, features = ["test-support"] }
 [features]
 default = ["voice"]
 voice = ["dep:cockpit_voice"]
+# Dictation on the GPU too, through Vulkan, as releases build it.
+gpu = ["voice", "cockpit_voice/gpu"]
 
 [lints]
 workspace = true
@@ -159,3 +161,6 @@ assets = [
 [package.metadata.generate-rpm.recommends]
 google-noto-color-emoji-fonts = "*"
 google-noto-coloremoji-fonts = "*"
+# The Vulkan loader, which the speech library's GPU module needs, and GPU drivers bring. Without
+# it, dictation runs on the CPU.
+"libvulkan.so.1()(64bit)" = "*"

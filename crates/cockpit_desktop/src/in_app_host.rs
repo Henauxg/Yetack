@@ -242,7 +242,8 @@ fn start_daemon(config: DaemonConfig) -> Result<(InAppDaemon, InAppLink), ServeE
 
 /// Stops the daemon in the app, as the window's close does, when the terminal or the system stops
 /// the app: the agents' processes lead process groups of their own, which those signals miss.
-pub fn stop_on_signals(host: InAppHost) {
+/// `before_exit` runs then too, as the window's close runs it.
+pub fn stop_on_signals(host: InAppHost, before_exit: impl FnOnce() + Send + 'static) {
     let watcher = std::thread::Builder::new()
         .name(SIGNAL_THREAD.to_owned())
         .spawn(move || {
@@ -253,6 +254,7 @@ pub fn stop_on_signals(host: InAppHost) {
             match received {
                 Ok(status) => {
                     host.shutdown();
+                    before_exit();
                     exit_on_window_thread(status);
                 }
                 Err(error) => {

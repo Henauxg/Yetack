@@ -226,6 +226,23 @@ Languages, with the language left to the model:
 
 The GPU memory each model takes, per process: Parakeet Ultra 757 MB, Whisper turbo 1.02 GB, Qwen3-ASR 1.1 to 1.3 GB, more with hints. Parakeet unified EN was not measured per process, but it grew the GPU's memory as much as Ultra did when loaded alone (714 MiB against 710 MiB).
 
+### The GPU's first runs
+
+Measured in December 2026 with Parakeet unified EN on the RTX 4070, with text-to-speech recordings: a 10.4 s recording transcribed after the warm-up, whole and as the live text does, on 0.5 s, 1 s and so on up to the whole. "Cold" is an empty driver cache, as after an install, a driver update or a new build of the app. Builds of other work ran during the cold runs.
+
+- The driver compiles the model's code at its first run and keeps it in a cache on disk. It compiles more each time a segment grows past a length: here 0.5, 1.5 to 3, 5.5 and 10.4 s, near the encoder's 8, 16, 32, 64 and 128 frames of 80 ms. Each takes up to 3.3 s, about 14 s in all, whatever the warm-up. The warm-up only decides how much of it the first dictations wait for.
+- Silence takes the same code as speech: a warm-up on silence left no stall at the first words.
+
+| Warm-up | Load, cold | Live text, cold: total, slowest pass | Load, warm | Live text, warm: total, slowest pass |
+| --- | --- | --- | --- | --- |
+| 1 s of silence | 2.6 s | 11.8 s, 3.2 s | 0.67 s | 0.91 s, 61 ms |
+| A 3 s speech clip | 5.3 s | 9.0 s, 3.3 s | 0.67 s | 0.89 s, 64 ms |
+| Silences of 0.5, 1, 2, 2.5, 4, 8 and 16 s | 14.0 to 16.5 s | 1.0 s, 62 ms | 0.90 to 1.10 s | 0.93 s, 64 ms |
+
+On the CPU, the same live text takes 7.0 s in all, its slowest pass 0.58 to 0.65 s.
+
+The first step tells a cold cache from a warm one: 0.5 s of silence took 1.5 to 2.2 s in five cold runs, and 35 to 39 ms in five warm ones. The app runs the other lengths only after a slow first step, so a load on a warm cache takes 0.66 s, as with 1 s of silence. An app closed during a cold warm-up has the first step's code cached at its next start, which then skips the other lengths: its first dictations may stall once each.
+
 ## Findings
 
 - **The level matters.** Nemotron returned nothing on the quietest recording. The app must even out the microphone's level before the model.

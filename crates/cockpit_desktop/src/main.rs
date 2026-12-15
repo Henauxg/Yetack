@@ -96,6 +96,8 @@ fn main() -> anyhow::Result<ExitCode> {
     };
     let environment = Environment::from_process();
     logging::init(&environment);
+    #[cfg(all(windows, feature = "voice"))]
+    speech_library::restrict_dll_search();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let Some(pid) = self_update::after_update(&arguments) {
         self_update::wait_for_exit(pid);
@@ -161,7 +163,7 @@ fn main() -> anyhow::Result<ExitCode> {
     }
     state::notification_levels::start_from_config(&mut state, config.notifications.enabled);
     let in_app = InAppHost::default();
-    in_app_host::stop_on_signals(in_app.clone());
+    in_app_host::stop_on_signals(in_app.clone(), remove_gpu_marker);
     in_app_host::stop_on_panic(in_app.clone());
     let startup = Startup {
         state,
@@ -187,6 +189,7 @@ fn main() -> anyhow::Result<ExitCode> {
             // The event loop ends the process right after this event, without dropping anything.
             if let Event::LoopDestroyed = event {
                 in_app.shutdown();
+                remove_gpu_marker();
             }
         });
     match dioxus::desktop::icon_from_memory::<Icon>(ICON_PNG) {
@@ -202,6 +205,15 @@ fn main() -> anyhow::Result<ExitCode> {
         .with_context(startup)
         .launch(ui::App);
     Ok(ExitCode::SUCCESS)
+}
+
+/// A clean exit removes the file a GPU step keeps: the step that runs then does not end the app,
+/// which is ending anyway.
+fn remove_gpu_marker() {
+    #[cfg(feature = "voice")]
+    if let Some(marker) = voice_models::gpu_marker() {
+        marker.remove();
+    }
 }
 
 /// The page's head, the same in every window: the fonts and the style sheet.

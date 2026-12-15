@@ -11,6 +11,10 @@ default:
 run: linux-daemon speech-dlls
     cargo run --release -p cockpit_desktop
 
+# Runs the app with dictation on the GPU too, as releases build it (docs/development.md).
+run-gpu: linux-daemon (speech-dlls "release" "gpu")
+    cargo run --release -p cockpit_desktop --features gpu
+
 # The Rust toolchain's own linker builds the static Linux daemons on any host, Windows included.
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER := "rust-lld"
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER := "rust-lld"
@@ -35,13 +39,13 @@ linux-daemon:
 # As in the Windows zip. On Linux the app finds its libraries by the path built into it.
 # Copies the speech library's DLLs into target/<profile>/speech, where the app looks for them.
 [windows]
-speech-dlls profile="release":
-    powershell.exe -NoLogo -ExecutionPolicy Bypass -File contrib/transcribe/speech-dlls.ps1 {{profile}}
+speech-dlls profile="release" features="":
+    powershell.exe -NoLogo -ExecutionPolicy Bypass -File contrib/transcribe/speech-dlls.ps1 {{profile}} {{features}}
 
 # As in the Windows zip. On Linux the app finds its libraries by the path built into it.
 # Copies the speech library's DLLs into target/<profile>/speech, where the app looks for them.
 [unix]
-speech-dlls profile="release":
+speech-dlls profile="release" features="":
     @true
 
 # The script builds the app alone, as `run` does: built with the daemon, the two would unify their

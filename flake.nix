@@ -134,8 +134,9 @@
         in
         {
           default = pkgs.mkShell {
-            nativeBuildInputs = [ nightlyRustfmt stable pkgs.pkg-config pkgs.just pkgs.shellcheck pkgs.cmake ];
-            buildInputs = desktopLibraries pkgs;
+            # shaderc's glslc and the Vulkan headers build dictation's GPU module, for `just run-gpu`.
+            nativeBuildInputs = [ nightlyRustfmt stable pkgs.pkg-config pkgs.just pkgs.shellcheck pkgs.cmake pkgs.shaderc ];
+            buildInputs = desktopLibraries pkgs ++ [ pkgs.vulkan-headers pkgs.vulkan-loader pkgs.spirv-headers ];
             # Settings another project's environment may export would send builds to its
             # target folder or replace this repository's clippy config. The app links the speech
             # library in the target folder, and finds it there through its run path: the compiler

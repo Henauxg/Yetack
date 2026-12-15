@@ -5,8 +5,8 @@
 //! turns dictation off unless [`load`] succeeds. Once loaded here, the DLL is the one those calls
 //! reach: Windows takes a DLL already loaded by its name.
 //!
-//! The unsafe code is the calls to `LoadLibraryExW` and `SetThreadErrorMode`, which the standard
-//! library does not wrap.
+//! The unsafe code is the calls to `LoadLibraryExW`, `SetThreadErrorMode` and
+//! `SetDefaultDllDirectories`, which the standard library does not wrap.
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -18,9 +18,23 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 use windows_sys::Win32::System::LibraryLoader::{
     LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LoadLibraryExW,
+    SetDefaultDllDirectories,
 };
 
 use crate::self_update::{SPEECH_FOLDER, SPEECH_LIBRARY as LIBRARY};
+
+/// Leaves the current folder and PATH out of the places Windows looks for a DLL loaded by its name
+/// alone, as ggml's Vulkan module loads vulkan-1.dll: only the app's folder and System32 remain.
+/// Call it before anything loads a DLL.
+pub fn restrict_dll_search() {
+    // SAFETY: the call takes a flag and touches no memory of the process.
+    if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) } == 0 {
+        tracing::warn!(
+            "cannot keep DLLs from loading from the current folder and PATH: {}",
+            io::Error::last_os_error()
+        );
+    }
+}
 
 /// The DLLs of a place, in the order they load: each needs the ones before it.
 const DLLS: [&str; 3] = ["ggml-base.dll", "ggml.dll", LIBRARY];

@@ -1,8 +1,12 @@
 //! Dictation: records the microphone and turns speech into text on this computer.
 //!
 //! [`Voice`] owns a worker thread, which loads the speech models on the first recording and
-//! drops them after a while unused. [`Voice::start`] records until [`Voice::stop`] or
-//! [`Voice::cancel`], and reports the level and the text as [`Event`]s.
+//! drops them after a while unused, unless [`Voice::keep_loaded`] loads them at once and keeps
+//! them. [`Voice::start`] records until [`Voice::stop`] or [`Voice::cancel`], and reports the
+//! level and the text as [`Event`]s.
+//!
+//! On a GPU, the driver compiles the model's code the first time, which takes seconds. The
+//! worker then warms the model up on silences of several lengths before the first words.
 //!
 //! The speech is cut at its pauses. Each finished segment is transcribed once, while the user
 //! goes on, so only the last one is left when the recording stops. Silero checks each segment and
@@ -11,21 +15,26 @@
 
 mod catalog;
 mod fillers;
+mod gpu_marker;
 mod level_control;
 mod library;
 mod live_text;
 mod microphone;
 mod models;
 mod pauses;
+mod processor;
 mod resampler;
 mod utterance;
 mod voice;
 mod voice_error;
 
 pub use catalog::{ModelFile, SILERO, SpeechModel};
+pub use gpu_marker::GpuMarker;
 pub use library::check_library;
 pub use live_text::LiveText;
 pub use microphone::{Microphones, microphones};
+pub use models::GPU_MEMORY;
+pub use processor::{NoGpu, Processor, Runs, gpu_built};
 pub use voice::{Event, LiveRefresh, Missing, RecordingOptions, Voice, supported};
 pub use voice_error::VoiceError;
 

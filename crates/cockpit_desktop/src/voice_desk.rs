@@ -41,6 +41,13 @@ pub enum VoiceCommand {
     CloseCard,
     /// Settings' Voice tab opened: it lists the microphones.
     ListMicrophones,
+    /// Settings' Voice tab opened: it asks where the speech model would run.
+    LookForGpu,
+    /// The switch "Use the GPU for the speech model" changed.
+    ProcessorChanged,
+    /// Dictation, or "Keep the speech model ready", changed in Settings: the model loads now and
+    /// stays, or may unload.
+    KeepReadyChanged,
     /// Dictation's files are in place: a speech library that was missing loads.
     LookForLibrary,
     /// The update put its files in place, and dictation is idle: it turns off until the restart.

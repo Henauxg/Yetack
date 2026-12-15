@@ -18,6 +18,7 @@ A release has up to nine files:
 The Windows zip and app are built on Windows. The other files are built in Docker, on Linux or on Windows. A release can go out without them: the README sends Windows users to [install-from-source.md](./install-from-source.md) until a release has one, and the Windows app's update says the release has no Windows app.
 
 Each app comes with its speech library, transcribe.cpp, as shared libraries: the DLLs in the zip's `speech\` folder, and the `.so` files in `/usr/lib/yetack` in the `.deb` and the `.rpm`, and in `lib/` in the tarball.
+Releases build the app with the `gpu` feature, which adds ggml's Vulkan module (`ggml-vulkan.dll`, `libggml-vulkan.so`) to the library's files, so that dictation runs on a dedicated GPU where there is one.
 
 The release builds in Ubuntu 24.04, which has `libxdo.so.3`. Newer distributions renamed it `libxdo.so.4`, and a program built against `.so.3` does not start there. So the tarball and the `.rpm` carry their own libxdo, which Dioxus's menus link and the app never calls. The app's HTTPS requests go through rustls, with ring for its cryptography, and no OpenSSL. Both are compiled into the app, so their fixes reach users only with a Yetack release. CI runs `cargo deny check advisories` on each push and each Monday (`.github/workflows/advisories.yml`). When it reports an advisory for `rustls`, `rustls-webpki`, `rustls-platform-verifier` or `ring`, update the crate and make a release soon after, even one with nothing else in it.
 
@@ -43,7 +44,7 @@ Skip this step when no Windows machine is at hand. The zip holds the app, its sp
 
 The apps of 0.5.0 and before download the app alone, `yetack-desktop-<version>-windows-x64.exe`, with both Linux daemons. So the release keeps that file and the daemons, and `SHA256SUMS` lists them. Such an app updates to a program without `speech\`, which then offers in Settings' Voice tab to download dictation's files from its own release's zip.
 
-The speech model's C++ builds with clang, whose code takes 13 to 20% less CPU than Microsoft's compiler's ([voice/investigation.md](voice/investigation.md)). It needs LLVM (`winget install LLVM.LLVM`), cmake, and a PowerShell with Visual Studio's x64 build tools: run `Launch-VsDevShell.ps1 -Arch amd64 -HostArch amd64`, in Visual Studio's `Common7\Tools` folder. Without the five `$env:` lines on clang below, Microsoft's compiler builds it, and the app works the same, a little slower. The last of them, `TRANSCRIBE_CMAKE_ARGS`, adds the flags that two of ggml's CPU modules need with clang ([contrib/transcribe/clang-cl.cmake](../contrib/transcribe/clang-cl.cmake)).
+The speech model's C++ builds with clang, whose code takes 13 to 20% less CPU than Microsoft's compiler's ([voice/investigation.md](voice/investigation.md)). It needs LLVM (`winget install LLVM.LLVM`), cmake, the Vulkan SDK (`winget install KhronosGroup.VulkanSDK`, then a new PowerShell, which has its `VULKAN_SDK` variable), and a PowerShell with Visual Studio's x64 build tools: run `Launch-VsDevShell.ps1 -Arch amd64 -HostArch amd64`, in Visual Studio's `Common7\Tools` folder. Without the five `$env:` lines on clang below, Microsoft's compiler builds it, and the app works the same, a little slower. The last of them, `TRANSCRIBE_CMAKE_ARGS`, adds the flags that two of ggml's CPU modules need with clang ([contrib/transcribe/clang-cl.cmake](../contrib/transcribe/clang-cl.cmake)).
 
 On the Windows machine, in that PowerShell, in a checkout of the repository:
 
@@ -57,7 +58,7 @@ $env:CC = "clang-cl"
 $env:CXX = "clang-cl"
 # The inner quotes keep a folder name with spaces in one argument.
 $env:TRANSCRIBE_CMAKE_ARGS = "-DCMAKE_PROJECT_INCLUDE=""$PWD\contrib\transcribe\clang-cl.cmake"""
-powershell -ExecutionPolicy Bypass -File contrib\transcribe\speech-dlls.ps1 release
+powershell -ExecutionPolicy Bypass -File contrib\transcribe\speech-dlls.ps1 release gpu
 just linux-daemon
 $version = "0.1.0"
 $zip = "target\windows-zip"

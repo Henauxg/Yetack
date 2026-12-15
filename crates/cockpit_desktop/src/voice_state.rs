@@ -7,7 +7,7 @@ use cockpit_app::state::{AgentEntry, AppState, Drafts, NewAgentTab, actions};
 use cockpit_protocol::{AgentId, AgentStatus, ItemId};
 use serde::{Deserialize, Serialize};
 
-use crate::voice_prefs::AfterDictation;
+use crate::voice_prefs::{AfterDictation, DictationLanguage, SpeechProcessor};
 
 /// A press of the talk key shorter than this latches the recording on, until the next press.
 const TAP: Duration = Duration::from_millis(300);
@@ -29,6 +29,68 @@ pub struct VoiceState {
     pub card: Option<VoiceCard>,
     /// The microphones Settings lists, once listed.
     pub microphones: Option<MicrophoneList>,
+    /// Where the model that loaded last runs, and what it loaded for.
+    pub loaded_on: Option<RunsKnown>,
+    /// Where the model would run, as the Voice tab last asked.
+    pub expected_on: Option<RunsExpected>,
+    /// The GPU's warm-up that the recording waits for.
+    pub preparing: Option<WarmUp>,
+    /// The microphone of the recording is open, and the words count. A recording waits for it
+    /// while the worker loads or warms up a model kept ready.
+    pub listening: bool,
+    /// The app stopped while the GPU ran code for the first time in its last run, so the switch
+    /// turned the GPU off. The Voice tab says so until the GPU is on again.
+    pub gpu_turned_off: bool,
+}
+
+/// How far the GPU's warm-up is: `done` steps of `of`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WarmUp {
+    pub done: usize,
+    pub of: usize,
+}
+
+/// Where the speech model runs, as Settings shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunsOn {
+    /// A dedicated GPU, by the name its driver gives.
+    Gpu(String),
+    /// The CPU, as the switch asks.
+    Cpu,
+    /// The CPU, though the switch asks for the GPU.
+    CpuInstead(CpuBecause),
+    /// The speech library did not start: the text says why.
+    Unknown(String),
+}
+
+/// Why the speech model runs on the CPU though the switch asks for the GPU.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CpuBecause {
+    /// This build has no GPU support.
+    NotBuilt,
+    /// No dedicated GPU has a Vulkan driver here.
+    NoneFound,
+    /// No dedicated GPU has `needs` bytes free: the first one, `gpu`, has `free`.
+    LowMemory { gpu: String, free: u64, needs: u64 },
+    /// The app started with the switch Off, which kept the GPU's driver out until it restarts.
+    Restart,
+    /// The model failed on this GPU.
+    Failed { gpu: String, error: String },
+}
+
+/// Where the model would run on `processor`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunsExpected {
+    pub processor: SpeechProcessor,
+    pub on: RunsOn,
+}
+
+/// Where a model runs, and what it loaded for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunsKnown {
+    pub language: DictationLanguage,
+    pub processor: SpeechProcessor,
+    pub on: RunsOn,
 }
 
 /// Whether dictation can run.
@@ -556,6 +618,7 @@ impl VoiceState {
         }
         self.phase = VoicePhase::Idle;
         self.live = LiveWords::default();
+        self.preparing = None;
         WorkerOrder::Cancel
     }
 
@@ -568,6 +631,7 @@ impl VoiceState {
         };
         self.phase = VoicePhase::Idle;
         self.live = LiveWords::default();
+        self.preparing = None;
         finished
     }
 
@@ -584,6 +648,7 @@ impl VoiceState {
     pub fn failed(&mut self, why: String) {
         self.phase = VoicePhase::Idle;
         self.live = LiveWords::default();
+        self.preparing = None;
         self.card = Some(VoiceCard::Failed(why));
     }
 
@@ -650,6 +715,38 @@ impl VoiceState {
         }
     }
 
+    /// Where the model of `language` runs on `processor`: where it ran when it last loaded for
+    /// them, or else where the Voice tab expects it to. A load knows more, such as a GPU that
+    /// failed.
+    pub fn runs_on(
+        &self,
+        language: DictationLanguage,
+        processor: SpeechProcessor,
+    ) -> Option<&RunsOn> {
+        match &self.loaded_on {
+            Some(known) if known.language == language && known.processor == processor => {
+                Some(&known.on)
+            }
+            _ => self
+                .expected_on
+                .as_ref()
+                .filter(|expected| expected.processor == processor)
+                .map(|expected| &expected.on),
+        }
+    }
+
+    /// A step of the GPU's warm-up ended: the strip shows how far it is, until it is over.
+    pub fn prepared(&mut self, done: usize, of: usize) {
+        self.preparing =
+            (done < of && self.phase != VoicePhase::Idle).then_some(WarmUp { done, of });
+    }
+
+    /// The worker heard words: the warm-up is over, if there was one.
+    pub fn heard(&mut self, live: LiveWords) {
+        self.live = live;
+        self.preparing = None;
+    }
+
     /// The agent the text is for, while a recording runs or finishes.
     pub fn dictating(&self) -> Option<AgentId> {
         self.writing().and_then(Destination::agent)
@@ -682,6 +779,8 @@ impl VoiceState {
         }
         self.card = None;
         self.live = LiveWords::default();
+        self.preparing = None;
+        self.listening = false;
         self.phase = VoicePhase::Recording {
             to,
             since: now,
@@ -1756,5 +1855,84 @@ mod tests {
         });
         assert_eq!(recording, Some(agent()));
         assert_eq!(voice.card, card);
+    }
+
+    #[test]
+    fn a_recording_listens_only_once_its_microphone_opens() {
+        let mut voice = VoiceState {
+            listening: true,
+            ..ready()
+        };
+
+        voice.click(into_message(), Instant::now());
+
+        assert!(
+            !voice.listening,
+            "the last recording's microphone is closed"
+        );
+    }
+
+    #[test]
+    fn the_strip_shows_the_warm_up_until_it_ends_or_words_come() {
+        let mut voice = ready();
+        voice.prepared(1, 7);
+        assert_eq!(voice.preparing, None, "no recording waits for it");
+
+        voice.click(into_message(), Instant::now());
+        voice.prepared(1, 7);
+        voice.prepared(3, 7);
+        assert_eq!(voice.preparing, Some(WarmUp { done: 3, of: 7 }));
+        voice.prepared(7, 7);
+        assert_eq!(voice.preparing, None);
+
+        voice.prepared(2, 7);
+        voice.heard(LiveWords {
+            said: String::new(),
+            hearing: "Run the".to_owned(),
+        });
+        assert_eq!(voice.preparing, None);
+
+        voice.prepared(2, 7);
+        voice.cancel();
+        assert_eq!(voice.preparing, None);
+    }
+
+    #[test]
+    fn a_load_says_where_the_model_runs_over_what_the_tab_expected() {
+        let failed = RunsOn::CpuInstead(CpuBecause::Failed {
+            gpu: "Example GPU 7000".to_owned(),
+            error: "out of device memory".to_owned(),
+        });
+        let mut voice = VoiceState {
+            loaded_on: Some(RunsKnown {
+                language: DictationLanguage::English,
+                processor: SpeechProcessor::Gpu,
+                on: failed.clone(),
+            }),
+            expected_on: Some(RunsExpected {
+                processor: SpeechProcessor::Gpu,
+                on: RunsOn::Gpu("Example GPU 7000".to_owned()),
+            }),
+            ..ready()
+        };
+
+        let english = voice.runs_on(DictationLanguage::English, SpeechProcessor::Gpu);
+        let other = voice.runs_on(DictationLanguage::Multilingual, SpeechProcessor::Gpu);
+        assert_eq!(english, Some(&failed));
+        assert_eq!(other, Some(&RunsOn::Gpu("Example GPU 7000".to_owned())));
+        assert_eq!(
+            voice.runs_on(DictationLanguage::English, SpeechProcessor::Cpu),
+            None,
+            "the tab has not asked for the CPU yet"
+        );
+
+        voice.expected_on = Some(RunsExpected {
+            processor: SpeechProcessor::Cpu,
+            on: RunsOn::Cpu,
+        });
+        assert_eq!(
+            voice.runs_on(DictationLanguage::English, SpeechProcessor::Cpu),
+            Some(&RunsOn::Cpu)
+        );
     }
 }

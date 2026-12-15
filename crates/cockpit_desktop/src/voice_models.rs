@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cockpit_app::config::Environment;
-use cockpit_voice::{ModelFile, SILERO, SpeechModel};
+use cockpit_voice::{GpuMarker, ModelFile, SILERO, SpeechModel};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -16,6 +16,8 @@ use crate::self_update;
 use crate::voice_prefs::DictationLanguage;
 
 const MODELS_FOLDER: &str = "voice-models";
+/// In the app's state folder while the GPU runs code for the first time.
+const GPU_MARKER: &str = "gpu-first-run";
 /// The longest a model file may take to download: a speech model is about 700 MB.
 const DOWNLOAD_TIME: Duration = Duration::from_secs(4 * 3600);
 const READ_CHUNK: usize = 256 * 1024;
@@ -39,6 +41,16 @@ pub fn folder() -> Option<PathBuf> {
             .join(PREFS_FOLDER)
             .join(MODELS_FOLDER),
     )
+}
+
+/// The file the speech worker keeps while the GPU runs code for the first time.
+pub fn gpu_marker() -> Option<GpuMarker> {
+    Some(GpuMarker::new(
+        Environment::from_process()
+            .state_base()?
+            .join(PREFS_FOLDER)
+            .join(GPU_MARKER),
+    ))
 }
 
 /// The model that transcribes `language`.

@@ -363,15 +363,18 @@ mod tests {
     /// The real models on a recording: `VOICE_TEST_MODELS` names the models folder, and
     /// `VOICE_TEST_WAV` a 16 kHz mono 16-bit WAV file. The recording goes in as a microphone
     /// would give it, 30 ms at a time, and the final text is printed. `VOICE_TEST_MODEL=ultra`
-    /// takes Parakeet Ultra rather than Parakeet unified EN.
+    /// takes Parakeet Ultra rather than Parakeet unified EN, and `VOICE_TEST_PROCESSOR=gpu` a
+    /// dedicated GPU when there is one.
     #[test]
     #[ignore = "needs the models and a recording"]
     fn transcribes_a_recording() {
         use std::path::Path;
 
         use crate::catalog::SpeechModel;
+        use crate::gpu_marker::GpuMarker;
         use crate::level_control::LevelControl;
         use crate::models::Models;
+        use crate::processor::Processor;
 
         let (Ok(folder), Ok(wav)) = (
             std::env::var("VOICE_TEST_MODELS"),
@@ -394,9 +397,15 @@ mod tests {
             Ok("ultra") => SpeechModel::Ultra,
             Ok(_) | Err(_) => SpeechModel::UnifiedEn,
         };
-        let Ok(mut models) = Models::load(Path::new(&folder), model, 4) else {
+        let processor = match std::env::var("VOICE_TEST_PROCESSOR").as_deref() {
+            Ok("gpu") => Processor::Gpu,
+            Ok(_) | Err(_) => Processor::Cpu,
+        };
+        let marker = GpuMarker::new(std::env::temp_dir().join("voice-test-gpu-first-run"));
+        let Ok(mut models) = Models::load(Path::new(&folder), model, processor, 4, &marker) else {
             panic!("the models did not load from {folder}");
         };
+        println!("runs {}", models.runs);
         let mut utterance =
             Utterance::new(&mut models.speech, &mut models.detector, LiveRefresh::Auto);
         for block in pcm.chunks(samples(30)) {
