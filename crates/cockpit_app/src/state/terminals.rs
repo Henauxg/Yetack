@@ -870,6 +870,13 @@ pub fn program_label(program: &Path) -> String {
     }
 }
 
+/// `agent.terminals` was lost with the connection: the list is asked again once it is back.
+pub fn listing_lost(state: &mut AppState, agent: AgentId) {
+    if let Some(terminals) = terminals_mut(state, agent) {
+        terminals.listing = Listing::NotAsked;
+    }
+}
+
 /// `agent.terminals` answered. A failure leaves the pane empty, with no retry.
 pub fn listed(
     state: &mut AppState,

@@ -234,6 +234,13 @@ pub fn listed(
     place(state);
 }
 
+/// `machine.terminals` was lost with the connection: the list is asked again once it is back.
+pub fn listing_lost(state: &mut AppState, machine: MachineId) {
+    if let Some(known) = state.machines.get_mut(machine) {
+        known.terminals.listing = Listing::NotAsked;
+    }
+}
+
 /// `machine.terminals` failed. The app does not ask again before the next connection.
 pub fn listing_failed(state: &mut AppState, machine: MachineId) {
     listed(state, machine, Vec::new(), Vec::new(), None);

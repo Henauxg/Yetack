@@ -852,6 +852,7 @@ pub fn apply_response(
             }) => {
                 terminals::listed(state, agent, Some(listed), shells);
             }
+            Err(failure) if failure.transient => terminals::listing_lost(state, agent),
             other => {
                 terminals::listed(state, agent, None, Vec::new());
                 report(state, method, other);
@@ -872,6 +873,7 @@ pub fn apply_response(
                 shells,
                 home,
             }) => machine_terminals::listed(state, machine, listed, shells, home),
+            Err(failure) if failure.transient => machine_terminals::listing_lost(state, machine),
             other => {
                 machine_terminals::listing_failed(state, machine);
                 report(state, method, other);
@@ -1378,7 +1380,7 @@ fn loaded_edits(state: &AppState, agent: AgentId, path: &Path) -> Vec<FileEdit> 
 }
 
 /// A read again of the shown file failed, but for a missing file: the text read before stays, and
-/// a note says why it did not update.
+/// a note says why it did not update. A read lost with the connection goes again once it is back.
 fn reread_failed(state: &mut AppState, agent: AgentId, path: &Path, failure: &Failure) -> bool {
     let Some(entry) = state.agents.get_mut(&agent) else {
         return false;
@@ -1389,6 +1391,10 @@ fn reread_failed(state: &mut AppState, agent: AgentId, path: &Path, failure: &Fa
     };
     if !shown || !matches!(freshness.reread, Reread::Reading { .. }) {
         return false;
+    }
+    if failure.transient {
+        freshness.reread = Reread::Wanted;
+        return true;
     }
     freshness.reread = Reread::Idle;
     state.ui.report(format!(
@@ -1827,6 +1833,126 @@ mod tests {
             Loadable::Loaded(FileRead::Missing("notes.md does not exist".to_owned()))
         );
         assert_eq!(entry.file_freshness[&path].reread, Reread::Idle);
+    }
+
+    /// The connection dropped while the request waited, as when a laptop sleeps.
+    fn lost(state: &mut AppState, method: Method, purpose: Purpose) {
+        apply_response(
+            state,
+            &mut Drafts::default(),
+            method,
+            purpose,
+            Err(RequestError::Disconnected),
+            MACHINE,
+        );
+    }
+
+    /// The text read before stays, no note says it failed, and the read goes again.
+    #[test]
+    fn a_read_again_lost_with_the_connection_goes_again_without_a_note() {
+        let mut state = connected_with_selection();
+        let agent = AgentId::new(1);
+        let path = PathBuf::from("notes.md");
+        actions::open_file(&mut state, agent, path.clone(), None);
+        let text = FileRead::unedited("one\n");
+        actions::show_read_file(
+            &mut state,
+            agent,
+            &path,
+            &path,
+            text.clone(),
+            None,
+            FoundAmong::ListedFiles,
+        );
+        crate::state::file_reread::reread(&mut state, agent);
+        needed_requests(&mut state);
+        let purpose = Purpose::ReadFile {
+            agent,
+            path: path.clone(),
+            search: None,
+        };
+
+        lost(&mut state, Method::AgentReadFile, purpose);
+        let away = disconnected_requests(&mut state);
+        let again = needed_requests(&mut state);
+
+        let entry = &state.agents[&agent];
+        assert_eq!(entry.files[&path], Loadable::Loaded(text));
+        assert!(state.ui.errors.is_empty(), "{:?}", state.ui.errors);
+        assert!(away.is_empty(), "{away:?}");
+        assert!(
+            again
+                .iter()
+                .any(|outgoing| matches!(outgoing.purpose, Purpose::ReadFile { .. })),
+            "{again:?}"
+        );
+    }
+
+    /// The requests that go out while the machine is away, which none should: then it is back.
+    fn disconnected_requests(state: &mut AppState) -> Vec<Outgoing> {
+        the_machine_mut(state).connection = ConnectionState::Disconnected {
+            error: "asleep".to_owned(),
+            retry_at: Instant::now(),
+        };
+        let away = needed_requests(state);
+        the_machine_mut(state).connection = ConnectionState::Connected;
+        away
+    }
+
+    /// The agent's terminals are asked again once the machine is back, and the "+" stays usable.
+    #[test]
+    fn the_agents_terminals_lost_with_the_connection_are_asked_again_without_a_note() {
+        let mut state = connected_with_selection();
+        let agent = AgentId::new(1);
+        terminals::toggle_pane(&mut state);
+        needed_requests(&mut state);
+
+        lost(
+            &mut state,
+            Method::AgentTerminals,
+            Purpose::Terminals { agent },
+        );
+        let away = disconnected_requests(&mut state);
+        let again = needed_requests(&mut state);
+
+        let asks = |requests: &[Outgoing]| {
+            requests
+                .iter()
+                .any(|outgoing| matches!(outgoing.purpose, Purpose::Terminals { .. }))
+        };
+        assert!(state.ui.errors.is_empty(), "{:?}", state.ui.errors);
+        assert!(!state.agents[&agent].terminals.opening);
+        assert!(!asks(&away), "{away:?}");
+        assert!(asks(&again), "{again:?}");
+    }
+
+    /// With a second machine, each machine lists its terminals: a list lost with the connection
+    /// is asked again, with no note.
+    #[test]
+    fn a_machines_terminals_lost_with_the_connection_are_asked_again_without_a_note() {
+        let mut state = connected_with_selection();
+        let mut server = MachineState::new(DaemonLabel::ssh("build-01".to_owned()));
+        server.connection = ConnectionState::Connected;
+        state.machines.insert(MachineId::new(1), server);
+        let asks = |requests: &[Outgoing]| {
+            requests.iter().any(|outgoing| {
+                outgoing.purpose == Purpose::MachineTerminals && outgoing.to == MACHINE
+            })
+        };
+        let first = needed_requests(&mut state);
+
+        lost(
+            &mut state,
+            Method::MachineTerminals,
+            Purpose::MachineTerminals,
+        );
+        let away = disconnected_requests(&mut state);
+        let again = needed_requests(&mut state);
+
+        assert!(asks(&first), "{first:?}");
+        assert!(state.ui.errors.is_empty(), "{:?}", state.ui.errors);
+        assert!(!asks(&away), "{away:?}");
+        assert!(asks(&again), "{again:?}");
     }
 
     fn read_answer(
