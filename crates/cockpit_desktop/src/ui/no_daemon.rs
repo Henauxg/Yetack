@@ -1,6 +1,5 @@
 //! The "No daemon answers" screen, in place of the window's panes.
 
-use cockpit_app::machine::MachineId;
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
@@ -40,7 +39,7 @@ pub fn NoDaemonCard() -> Element {
     };
     if update_screens {
         return rsx! {
-            DaemonUpdateScreens { machine: MachineId::THIS, place: ScreensPlace::NoDaemon }
+            DaemonUpdateScreens { machine: local::THIS, place: ScreensPlace::NoDaemon }
         };
     }
     let (screen, every_time, service_offered) = {

@@ -22,6 +22,7 @@ use super::{
     FAILING_TEST_PNG, PARSER_FOLDER, SERVER, SERVER_FOLDER, SummaryParts, at, date_messages, item,
     refused, server_session, summary, text, user,
 };
+use crate::local;
 
 /// The server's agents that a run of the nightly task started, after its three own.
 const RUN_AGENTS: [u32; 2] = [4, 5];
@@ -140,7 +141,7 @@ pub fn add(state: &mut AppState, now: SystemTime) {
     if let Some(known) = state.machines.get_mut(SERVER) {
         known.tasks = TaskListing::Listed(vec![nightly, certificates, watch]);
     }
-    if let Some(known) = state.machines.get_mut(MachineId::THIS) {
+    if let Some(known) = state.machines.get_mut(local::THIS) {
         known.tasks = TaskListing::Listed(vec![sweep]);
     }
     add_runs(state, now);

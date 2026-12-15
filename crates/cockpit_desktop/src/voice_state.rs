@@ -808,6 +808,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::local;
 
     fn ready() -> VoiceState {
         VoiceState {
@@ -1801,7 +1802,6 @@ mod tests {
 
     #[test]
     fn the_daemon_removing_the_agent_cancels_a_dictation_still_finishing() {
-        use cockpit_app::machine::MachineId;
         use cockpit_app::state::{apply_update, state_with, summary};
         use cockpit_client::SessionUpdate;
         use cockpit_protocol::{Event, EventRecord, Seq};
@@ -1824,7 +1824,7 @@ mod tests {
             &mut drafts,
             SessionUpdate::Event(removed),
             Instant::now(),
-            MachineId::THIS,
+            local::THIS,
         );
 
         assert_eq!(

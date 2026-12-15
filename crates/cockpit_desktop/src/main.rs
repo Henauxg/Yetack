@@ -26,6 +26,7 @@ mod pdf_files;
 mod perf_box;
 mod prefs_file;
 mod reach;
+mod reach_label;
 mod release_daemon;
 mod self_update;
 mod server_daemon;
@@ -55,7 +56,6 @@ mod zip_archive;
 
 use std::process::ExitCode;
 
-use crate::config::{Config, ConfigError, DaemonConfig, Environment};
 use cockpit_app::daemon_label::DaemonLabel;
 use cockpit_app::machine::MachineId;
 use cockpit_app::machine_config::MachineConfig;
@@ -67,6 +67,7 @@ use dioxus::desktop::tao::event::Event;
 use dioxus::desktop::tao::window::Icon;
 use dioxus::desktop::{LogicalSize, WindowBuilder};
 
+use crate::config::{Config, ConfigError, DaemonConfig, Environment};
 use crate::connection::Startup;
 use crate::desktop_state::DesktopState;
 use crate::in_app_host::InAppHost;
@@ -115,9 +116,9 @@ fn main() -> anyhow::Result<ExitCode> {
     let places = Places::new(&environment).inspect_err(log)?;
     let label = reach::label(config.daemon.as_ref().unwrap_or(&DaemonConfig::default()));
     let mut state = if demo {
-        demo::state(label)
+        demo::state(&label)
     } else {
-        local::new_state(label)
+        local::new_state(&label)
     };
     if !demo {
         state.machines.sources = config
@@ -132,6 +133,7 @@ fn main() -> anyhow::Result<ExitCode> {
         DesktopState::default()
     };
     desktop.local.configured = config.daemon;
+    desktop.local.label = label;
     if let Some(screen) = demo::update_screen(&arguments) {
         demo::show_update_screen(&mut state, &mut desktop, screen);
     }

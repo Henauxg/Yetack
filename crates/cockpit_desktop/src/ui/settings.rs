@@ -15,7 +15,6 @@ use cockpit_app::prefs::{
     CommentPlacement, EscStop, FirstMark, GroupBy, NotificationLevel, PaneState, ProjectSplit,
     Scrollback, SteerHold, ToolCallDetail,
 };
-use cockpit_app::state::machines::THIS_COMPUTER;
 use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::{
     RefusedChord, SettingsTab, SettingsView, grouping, notification_levels, settings,
@@ -24,6 +23,7 @@ use dioxus::prelude::*;
 use strum::VariantArray;
 
 use crate::connection::Cockpit;
+use crate::local::THIS_COMPUTER;
 use crate::local_start::{self, LocalStart, StartDaemon};
 use crate::ui::app_update::AboutRelease;
 use crate::ui::grouping::{group_by_label, project_split_label};

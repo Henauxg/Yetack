@@ -3,15 +3,15 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::config::{ConfigError, DaemonConfig, Environment, save_daemon};
-use cockpit_app::daemon_label::DaemonLabel;
 use cockpit_app::state::error_chain;
 use cockpit_client::Transport;
 use cockpit_daemon::{ServeError, StoreError};
 
+use crate::config::{ConfigError, DaemonConfig, Environment, save_daemon};
 use crate::in_app_host::InAppHost;
 use crate::no_daemon::{self, Chosen};
 use crate::prefs_file::PREFS_FOLDER;
+use crate::reach_label::ReachLabel;
 
 /// Says why the app reaches another daemon than the one in the app.
 const ANOTHER_DAEMON_RUNS: &str = "Another daemon already runs on this machine, such as the background service: the app connects to it instead of running agents itself.";
@@ -30,7 +30,7 @@ pub struct Places {
 #[derive(Debug)]
 pub struct Reached {
     pub transport: Transport,
-    pub label: DaemonLabel,
+    pub label: ReachLabel,
     /// What the user should know about the daemon reached.
     pub note: Option<&'static str>,
 }
@@ -38,7 +38,7 @@ pub struct Reached {
 /// A daemon that could not be started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unreached {
-    pub label: DaemonLabel,
+    pub label: ReachLabel,
     pub error: String,
 }
 
@@ -62,18 +62,18 @@ impl Places {
 }
 
 /// How the app names `daemon` before it reaches it.
-pub fn label(daemon: &DaemonConfig) -> DaemonLabel {
+pub fn label(daemon: &DaemonConfig) -> ReachLabel {
     match daemon {
         DaemonConfig::Local {
             start_service: false,
             ..
-        } => DaemonLabel::socket(),
+        } => ReachLabel::socket(),
         DaemonConfig::Local {
             start_service: true,
             ..
-        } => DaemonLabel::service(),
-        DaemonConfig::Ssh { host, .. } => DaemonLabel::ssh(host.clone()),
-        DaemonConfig::InApp => DaemonLabel::in_app(),
+        } => ReachLabel::service(),
+        DaemonConfig::Ssh { host, .. } => ReachLabel::ssh(host.clone()),
+        DaemonConfig::InApp => ReachLabel::in_app(),
     }
 }
 
@@ -118,7 +118,7 @@ pub async fn reach(
 async fn run_in_app(
     places: &Places,
     host: &InAppHost,
-    label: DaemonLabel,
+    label: ReachLabel,
 ) -> Result<Reached, Unreached> {
     let Some(config) = cockpit_daemon::DaemonConfig::from_env(Some(places.daemon_state.clone()))
     else {
@@ -147,7 +147,7 @@ async fn run_in_app(
             }
             Ok(Reached {
                 transport: Transport::Local { socket },
-                label: DaemonLabel::socket(),
+                label: ReachLabel::socket(),
                 note: Some(ANOTHER_DAEMON_RUNS),
             })
         }
@@ -185,7 +185,7 @@ pub fn service_state_dir(socket: Option<&Path>, places: &Places) -> Option<PathB
 async fn start_service(
     socket: Option<&Path>,
     places: &Places,
-    label: DaemonLabel,
+    label: ReachLabel,
 ) -> Result<Reached, Unreached> {
     let Some(state_dir) = service_state_dir(socket, places) else {
         let named = socket.map_or_else(String::new, |socket| socket.display().to_string());
@@ -214,7 +214,7 @@ async fn start_service(
 async fn start_service(
     _socket: Option<&Path>,
     _places: &Places,
-    label: DaemonLabel,
+    label: ReachLabel,
 ) -> Result<Reached, Unreached> {
     Err(Unreached {
         label,
@@ -363,7 +363,7 @@ mod tests {
         let other = reach(&DaemonConfig::InApp, &places, &second).await;
 
         assert!(matches!(in_app.transport, Transport::InApp(_)));
-        assert_eq!(in_app.label, DaemonLabel::in_app());
+        assert_eq!(in_app.label, ReachLabel::in_app());
         assert_eq!(again.transport, in_app.transport, "the app starts it once");
         #[cfg(unix)]
         {
@@ -399,7 +399,7 @@ mod tests {
         let Err(Unreached { label, error }) = refused else {
             panic!("expected a refusal, got {refused:?}");
         };
-        assert_eq!(label, DaemonLabel::service());
+        assert_eq!(label, ReachLabel::service());
         assert_eq!(
             error,
             "the app starts the service only for a socket such as /srv/state/yetack/yetack.sock, in the service's state folder: the config names /run/cockpit.sock"
@@ -419,7 +419,7 @@ mod tests {
         let Err(Unreached { label, error }) = second else {
             panic!("expected no daemon, got {second:?}");
         };
-        assert_eq!(label, DaemonLabel::in_app());
+        assert_eq!(label, ReachLabel::in_app());
         let lock = places.daemon_state.join("serve.lock");
         assert!(
             error.starts_with(&format!(
@@ -492,9 +492,9 @@ mod tests {
     /// time" starts ticked.
     fn starts_ticked(local: &mut LocalDaemon) -> bool {
         no_daemon::show(
-            &mut local::new_state(DaemonLabel::socket()),
+            &mut local::new_state(&ReachLabel::socket()),
             local,
-            &DaemonLabel::socket(),
+            &ReachLabel::socket(),
             "no daemon listens on its socket".to_owned(),
             Absence::NothingRuns,
             None,

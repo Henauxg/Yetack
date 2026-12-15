@@ -165,7 +165,7 @@ mod tests {
     use crate::state::fixtures::{connected_update, state_with, the_machine, the_machine_mut};
     use crate::state::{Drafts, apply_response, apply_update, needed_requests as all_needed};
 
-    const MACHINE: MachineId = MachineId::THIS;
+    const MACHINE: MachineId = MachineId::new(0);
 
     fn connected_with(state: &mut AppState, command: Option<&str>) {
         let SessionUpdate::Connected(welcome) = connected_update(Catchup::Replay) else {

@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::config::DaemonConfig;
 use cockpit_app::daemon_label::DaemonLabel;
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
@@ -67,9 +66,11 @@ use serde_json::Value;
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
 use crate::app_update::{self, APP_VERSION, AppStep, InstallKind, Release, ReleaseAsset};
+use crate::config::DaemonConfig;
 use crate::desktop_state::DesktopState;
 use crate::local::LocalDaemon;
 use crate::no_daemon::{self, Absence};
+use crate::reach_label::ReachLabel;
 use crate::self_update::CheckFileError;
 use crate::{command_line, local, ui};
 
@@ -888,7 +889,7 @@ pub fn show_update_screen(state: &mut AppState, desktop: &mut DesktopState, scre
         UpdateScreen::Newer => this_computer_refused(state, desktop, newer_gap(), None),
         UpdateScreen::Running => {
             this_computer_refused(state, desktop, older_gap(), Some(update_plan()));
-            start_demo_update(state, MachineId::THIS);
+            start_demo_update(state, local::THIS);
         }
         UpdateScreen::Refused => failed_update(state, desktop, UpdateFailure::Refused, Some(3)),
         UpdateScreen::Failed => failed_update(state, desktop, UpdateFailure::Failed, Some(1)),
@@ -970,26 +971,27 @@ pub fn show_update_screen(state: &mut AppState, desktop: &mut DesktopState, scre
             server_owned_by(state, "/opt/tools/yetack", DaemonOwner::Other);
         }
         UpdateScreen::LocalAvailable => {
-            local_service_of_another_build(state);
-            daemon_update::open(state, MachineId::THIS);
+            local_service_of_another_build(state, desktop);
+            daemon_update::open(state, local::THIS);
         }
         UpdateScreen::LocalConfirm => {
-            local_service_of_another_build(state);
-            daemon_update::start(state, MachineId::THIS);
+            local_service_of_another_build(state, desktop);
+            daemon_update::start(state, local::THIS);
         }
         UpdateScreen::LocalWaiting => {
-            local_service_of_another_build(state);
-            daemon_update::start(state, MachineId::THIS);
-            daemon_update::wait_for_idle(state, MachineId::THIS);
+            local_service_of_another_build(state, desktop);
+            daemon_update::start(state, local::THIS);
+            daemon_update::wait_for_idle(state, local::THIS);
         }
         UpdateScreen::LocalRunning => {
-            local_service_of_another_build(state);
-            daemon_update::open(state, MachineId::THIS);
-            daemon_update::start_now(state, MachineId::THIS);
-            daemon_update::step_started(state, MachineId::THIS, UpdateStep::Start);
+            local_service_of_another_build(state, desktop);
+            daemon_update::open(state, local::THIS);
+            daemon_update::start_now(state, local::THIS);
+            daemon_update::step_started(state, local::THIS, UpdateStep::Start);
         }
         UpdateScreen::LocalNotStopped => failed_restart(
             state,
+            desktop,
             RestartFailure::NotStopped(StopFailure {
                 reason: "the daemon, process 4242, did not stop within 10 seconds".to_owned(),
                 by_hand: Some(HandStop::Process(ProcessId::new(4242))),
@@ -997,6 +999,7 @@ pub fn show_update_screen(state: &mut AppState, desktop: &mut DesktopState, scre
         ),
         UpdateScreen::LocalUnrecorded => failed_restart(
             state,
+            desktop,
             RestartFailure::NotStopped(StopFailure {
                 reason: format!("{LOCAL_STATE}/serve.lock names no process"),
                 by_hand: Some(HandStop::Unrecorded),
@@ -1004,6 +1007,7 @@ pub fn show_update_screen(state: &mut AppState, desktop: &mut DesktopState, scre
         ),
         UpdateScreen::LocalUnverified => failed_restart(
             state,
+            desktop,
             RestartFailure::NotStopped(StopFailure {
                 reason: "cannot tell that process 4242 is the daemon".to_owned(),
                 by_hand: Some(HandStop::Unverified),
@@ -1011,37 +1015,38 @@ pub fn show_update_screen(state: &mut AppState, desktop: &mut DesktopState, scre
         ),
         UpdateScreen::LocalNotStarted => failed_restart(
             state,
+            desktop,
             RestartFailure::NotStarted {
                 error: NOT_STARTED_ERROR.to_owned(),
                 log: Some(NOT_STARTED_LOG.to_owned()),
             },
         ),
         UpdateScreen::LocalOtherBuild => {
-            local_service_of_another_build(state);
-            daemon_update::open(state, MachineId::THIS);
-            daemon_update::start_now(state, MachineId::THIS);
-            daemon_update::restart_ended(state, MachineId::THIS, Ok(()));
-            daemon_update::connected(state, MachineId::THIS);
+            local_service_of_another_build(state, desktop);
+            daemon_update::open(state, local::THIS);
+            daemon_update::start_now(state, local::THIS);
+            daemon_update::restart_ended(state, local::THIS, Ok(()));
+            daemon_update::connected(state, local::THIS);
         }
         UpdateScreen::LocalConfirmJobs => {
-            local_service_of_another_build(state);
+            local_service_of_another_build(state, desktop);
             let holders = first_resting_agent(state);
-            daemon_update::jobs_checked(state, MachineId::THIS, holders);
+            daemon_update::jobs_checked(state, local::THIS, holders);
         }
         UpdateScreen::LocalHoldsJobs => {
             let holders = first_resting_agent(state);
-            failed_restart(state, RestartFailure::HoldsJobs(holders));
+            failed_restart(state, desktop, RestartFailure::HoldsJobs(holders));
         }
         UpdateScreen::LocalConfirmUnseen => {
             local_service_refused(state, desktop);
-            daemon_update::start(state, MachineId::THIS);
+            daemon_update::start(state, local::THIS);
         }
     }
 }
 
 /// The first of this computer's agents that rests, as the one that may hold a scheduled job.
 fn first_resting_agent(state: &AppState) -> Vec<AgentId> {
-    update_offer::resting_agents(state, MachineId::THIS)
+    update_offer::resting_agents(state, local::THIS)
         .into_iter()
         .take(1)
         .collect()
@@ -1093,7 +1098,7 @@ fn this_computer_refused(
     gap: VersionGap,
     plan: Option<UpdatePlan>,
 ) {
-    let label = DaemonLabel::ssh(UPDATE_MACHINE.to_owned());
+    let label = ReachLabel::ssh(UPDATE_MACHINE.to_owned());
     no_daemon::show(
         state,
         &mut desktop.local,
@@ -1102,7 +1107,7 @@ fn this_computer_refused(
         Absence::Failed,
         None,
     );
-    local::this_mut(state).daemon = label;
+    local::set_label(state, &mut desktop.local, label);
     local::this_mut(state).version_gap = Some(gap);
     local::this_mut(state).update_plan = plan;
     local::this_mut(state).daemon_probe = owned_probe();
@@ -1189,21 +1194,21 @@ fn server_owned_by(state: &mut AppState, path: &str, owner: DaemonOwner) {
 
 /// This computer's agents run in its background service, which runs another build than the app:
 /// the demo's agents stay in use, and some of them are busy.
-fn local_service_of_another_build(state: &mut AppState) {
+fn local_service_of_another_build(state: &mut AppState, desktop: &mut DesktopState) {
+    local::set_label(state, &mut desktop.local, ReachLabel::service());
     let this = local::this_mut(state);
-    this.daemon = DaemonLabel::service();
     this.daemon_version = Some(ReleaseVersion::new(LOCAL_OLDER_RELEASE.to_owned()));
     this.daemon_commit = Some(BuildCommit::new(OLDER_COMMIT.to_owned()));
     this.update_plan = Some(UpdatePlan::Service(ServicePlan {
         state_dir: PathBuf::from(LOCAL_STATE),
         log_folder: PathBuf::from(LOCAL_APP_STATE),
     }));
-    daemon_update::connected(state, MachineId::THIS);
+    daemon_update::connected(state, local::THIS);
 }
 
 /// This computer's background service runs a daemon of an older protocol, which refuses the app.
 fn local_service_refused(state: &mut AppState, desktop: &mut DesktopState) {
-    let label = DaemonLabel::service();
+    let label = ReachLabel::service();
     no_daemon::show(
         state,
         &mut desktop.local,
@@ -1212,8 +1217,8 @@ fn local_service_refused(state: &mut AppState, desktop: &mut DesktopState) {
         Absence::Failed,
         None,
     );
+    local::set_label(state, &mut desktop.local, label);
     let this = local::this_mut(state);
-    this.daemon = label;
     this.version_gap = Some(older_gap());
     this.update_plan = Some(UpdatePlan::Service(ServicePlan {
         state_dir: PathBuf::from(LOCAL_STATE),
@@ -1222,14 +1227,14 @@ fn local_service_refused(state: &mut AppState, desktop: &mut DesktopState) {
 }
 
 /// The restart of this computer's service ended on `failure`.
-fn failed_restart(state: &mut AppState, failure: RestartFailure) {
-    local_service_of_another_build(state);
-    daemon_update::open(state, MachineId::THIS);
-    daemon_update::start_now(state, MachineId::THIS);
+fn failed_restart(state: &mut AppState, desktop: &mut DesktopState, failure: RestartFailure) {
+    local_service_of_another_build(state, desktop);
+    daemon_update::open(state, local::THIS);
+    daemon_update::start_now(state, local::THIS);
     if matches!(failure, RestartFailure::NotStarted { .. }) {
-        daemon_update::step_started(state, MachineId::THIS, UpdateStep::Start);
+        daemon_update::step_started(state, local::THIS, UpdateStep::Start);
     }
-    daemon_update::restart_ended(state, MachineId::THIS, Err(failure));
+    daemon_update::restart_ended(state, local::THIS, Err(failure));
 }
 
 /// Starts the update and takes it partway through the build.
@@ -1256,7 +1261,7 @@ fn failed_update(
     code: Option<i32>,
 ) {
     this_computer_refused(state, desktop, older_gap(), Some(update_plan()));
-    let machine = MachineId::THIS;
+    let machine = local::THIS;
     if daemon_update::start(state, machine).is_none() {
         return;
     }
@@ -1430,7 +1435,7 @@ pub fn finish_update(state: &mut AppState, desktop: &mut DesktopState, machine: 
         known.daemon_commit = app.commit;
     }
     daemon_update::connected(state, machine);
-    if machine == MachineId::THIS {
+    if machine == local::THIS {
         desktop.local.screen = None;
         local::connected(desktop);
     }
@@ -1510,14 +1515,14 @@ pub fn show_machines(state: &mut AppState, desktop: &mut DesktopState, scene: Ma
                 .machines
                 .all()
                 .map(|(machine, _)| machine)
-                .filter(|&machine| machine != MachineId::THIS)
+                .filter(|&machine| machine != local::THIS)
                 .collect();
             for server in servers {
                 state.machines.remove(server);
             }
             state
                 .agents
-                .retain(|&agent, _| MachineId::of(agent) == MachineId::THIS);
+                .retain(|&agent, _| MachineId::of(agent) == local::THIS);
         }
         MachinesScene::Trouble => {
             let parts = |id, title, status, since| SummaryParts {
@@ -1585,7 +1590,7 @@ pub fn show_machines(state: &mut AppState, desktop: &mut DesktopState, scene: Ma
             local::this_mut(state).connection = ConnectionState::Connecting { attempt: 3 };
         }
         MachinesScene::LocalNoDaemon => {
-            let label = local::this(state).daemon.clone();
+            let label = desktop.local.label.clone();
             no_daemon::show(
                 state,
                 &mut desktop.local,
@@ -1983,7 +1988,7 @@ pub fn desktop() -> DesktopState {
 }
 
 /// The sample, as a connected daemon would leave it.
-pub fn state(daemon: DaemonLabel) -> AppState {
+pub fn state(daemon: &ReachLabel) -> AppState {
     let now = SystemTime::now();
     let mut state = local::new_state(daemon);
     local::this_mut(&mut state).connection = ConnectionState::Connected;
@@ -2767,7 +2772,7 @@ pub fn answer_from(
     if let Some(answer) = tasks::answer(state, machine, request) {
         return answer;
     }
-    if machine == MachineId::THIS {
+    if machine == local::THIS {
         return answer(state, request);
     }
     match request {
@@ -2912,7 +2917,7 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
         Request::AgentTerminalOpen(_) | Request::MachineTerminalOpen(_) => {
             Err(refused(ErrorCode::Unsupported, "The demo runs no shell."))
         }
-        Request::FoldersList(params) => list_folders(state, MachineId::THIS, &params.path),
+        Request::FoldersList(params) => list_folders(state, local::THIS, &params.path),
         Request::ClaudeDefaults(params) => Ok(ResponseBody::ClaudeDefaults(claude_defaults(
             params.model.as_deref(),
         ))),
@@ -2984,9 +2989,9 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
             ErrorCode::InvalidRequest,
             "The demo does not start agents.",
         )),
-        Request::AccountsList => Ok(accounts_list(state, MachineId::THIS)),
+        Request::AccountsList => Ok(accounts_list(state, local::THIS)),
         Request::AccountsAdd(_) | Request::AccountsChange(_) => {
-            account_answer(state, MachineId::THIS, request)
+            account_answer(state, local::THIS, request)
         }
         Request::AgentGitStatus(params) => Ok(ResponseBody::GitStatus(demo_git_status(
             state,
@@ -3713,7 +3718,7 @@ fn list_folders(
         .map(|entry| entry.summary.folder.clone())
         .chain([PathBuf::from(DEMO_HOME)])
         .collect();
-    if machine == MachineId::THIS {
+    if machine == local::THIS {
         let past = recent_sessions(SystemTime::now())
             .into_iter()
             .map(|session| session.folder);
@@ -5847,7 +5852,7 @@ fn accounts() -> Vec<Account> {
 /// stand-in for the user running the command in a terminal. On a server, an account signs in
 /// once the server lists it: an added one at the next listing.
 fn account_state(state: &AppState, machine: MachineId, account: Account) -> AccountState {
-    let this = machine == MachineId::THIS;
+    let this = machine == local::THIS;
     let known = local::this(state).sign_ins.sign_in(account.id);
     let card_asks = state.ui.selected == Some(AgentId::new(SIGN_IN_AGENT))
         && state.ui.dialog.is_none()
@@ -5968,7 +5973,7 @@ fn account_answer(
 /// computer the agents whose account signed in.
 fn apply_account_request(state: &mut AppState, machine: MachineId, request: &Request) {
     match request {
-        Request::AccountsList if machine == MachineId::THIS => {
+        Request::AccountsList if machine == local::THIS => {
             let signed_in: Vec<AccountId> = local::this(state)
                 .accounts
                 .iter()
@@ -6122,7 +6127,7 @@ mod tests {
 
     #[test]
     fn the_demo_names_a_high_default_effort_for_opus_alone() {
-        let state = state(label());
+        let state = state(&label());
         let ask = |model: Option<&str>| {
             let request = Request::ClaudeDefaults(ClaudeDefaultsParams {
                 account: AccountId::DEFAULT,
@@ -6215,16 +6220,16 @@ mod tests {
     #[test]
     fn the_scheduled_job_screens_show_what_they_name() {
         let shown = |screen| {
-            let mut state = state(label());
+            let mut state = state(&label());
             show_update_screen(&mut state, &mut desktop(), screen);
             state
         };
 
         let jobs = shown(UpdateScreen::LocalConfirmJobs);
-        assert_eq!(jobs.ui.dialog, Some(Dialog::ConfirmUpdate(MachineId::THIS)));
+        assert_eq!(jobs.ui.dialog, Some(Dialog::ConfirmUpdate(local::THIS)));
         assert_eq!(local::this(&jobs).job_holders.len(), 1);
         assert!(
-            update_offer::busy_agents(&jobs, MachineId::THIS)
+            update_offer::busy_agents(&jobs, local::THIS)
                 .contains(&local::this(&jobs).job_holders[0])
         );
 
@@ -6240,19 +6245,16 @@ mod tests {
             panic!("expected a failure");
         };
         assert_eq!(
-            daemon_update::failure_agents(&refused, MachineId::THIS, failed),
+            daemon_update::failure_agents(&refused, local::THIS, failed),
             local::this(&refused).job_holders,
             "the demo's working agents are left out"
         );
-        assert!(!update_offer::running_agents(&refused, MachineId::THIS).is_empty());
+        assert!(!update_offer::running_agents(&refused, local::THIS).is_empty());
 
         let unseen = shown(UpdateScreen::LocalConfirmUnseen);
-        assert_eq!(
-            unseen.ui.dialog,
-            Some(Dialog::ConfirmUpdate(MachineId::THIS))
-        );
+        assert_eq!(unseen.ui.dialog, Some(Dialog::ConfirmUpdate(local::THIS)));
         assert!(daemon_update::agents_unseen(local::this(&unseen)));
-        let asked = daemon_update::confirmation(&unseen, MachineId::THIS, "Local").unwrap();
+        let asked = daemon_update::confirmation(&unseen, local::THIS, "Local").unwrap();
         assert!(
             asked.list_note.is_some(),
             "the demo's agents are from before"
@@ -6315,7 +6317,7 @@ mod tests {
 
     #[test]
     fn the_demo_lists_made_up_folders_as_the_daemon_would() {
-        let state = state(label());
+        let state = state(&label());
         let list = |path: &str| {
             answer(
                 &state,
@@ -6350,13 +6352,13 @@ mod tests {
         use cockpit_app::state::pages::Page;
         use cockpit_app::state::{Drafts, account_copy, apply_response};
 
-        let mut state = state(label());
+        let mut state = state(&label());
         let mut drafts = Drafts::default();
         state
             .ui
             .pages
             .open(Page::Accounts(AccountsPage::List(AccountsView {
-                machine: MachineId::THIS,
+                machine: local::THIS,
                 expanded: None,
                 machine_menu: false,
             })));
@@ -6396,7 +6398,7 @@ mod tests {
 
     #[test]
     fn a_rename_shows_in_the_demo_title() {
-        let mut state = state(label());
+        let mut state = state(&label());
         let agent = AgentId::new(LIVE_AGENT);
         let rename = Request::AgentRename(RenameParams {
             agent,
@@ -6404,14 +6406,14 @@ mod tests {
         });
 
         assert!(answer(&state, &rename).is_ok());
-        apply(&mut state, MachineId::THIS, &rename);
+        apply(&mut state, local::THIS, &rename);
 
         assert_eq!(state.agents[&agent].summary.title, "🚀 Stream the input");
     }
 
     #[test]
     fn the_demo_lists_no_terminal_and_refuses_to_open_one() {
-        let state = state(label());
+        let state = state(&label());
         let agent = AgentId::new(LIVE_AGENT);
         let list = Request::AgentTerminals(AgentParams { agent });
         let open = Request::AgentTerminalOpen(TerminalOpenParams {
@@ -6435,7 +6437,7 @@ mod tests {
         use base64::Engine;
         use base64::engine::general_purpose::STANDARD as BASE64;
 
-        let state = state(label());
+        let state = state(&label());
         let agent = AgentId::new(TERMINAL_AGENT);
         let list = Request::AgentTerminals(AgentParams { agent });
         let attach = Request::TerminalAttach(TerminalParams {
@@ -6464,7 +6466,7 @@ mod tests {
     /// The card would keep its buttons disabled, its answer on its way, until the app restarts.
     #[test]
     fn an_answered_plan_closes_in_the_demo() {
-        let mut state = state(label());
+        let mut state = state(&label());
         let agent = AgentId::new(PLAN_AGENT);
         let accept = Request::AgentAnswer(AnswerParams {
             agent,
@@ -6476,24 +6478,24 @@ mod tests {
         });
 
         assert!(answer(&state, &accept).is_ok());
-        apply(&mut state, MachineId::THIS, &accept);
+        apply(&mut state, local::THIS, &accept);
 
         assert!(state.agents[&agent].transcript.waiting().is_none());
     }
 
     #[test]
     fn a_demo_prompt_clears_only_a_mark_until_a_message() {
-        let mut state = state(label());
+        let mut state = state(&label());
         let agent = AgentId::new(LIVE_AGENT);
         let mark_then_prompt = |state: &mut AppState, mark: Mark| {
             apply(
                 state,
-                MachineId::THIS,
+                local::THIS,
                 &Request::AgentMark(MarkParams { agent, mark }),
             );
             apply(
                 state,
-                MachineId::THIS,
+                local::THIS,
                 &Request::AgentPrompt(PromptParams {
                     agent,
                     prompt: Prompt {
@@ -6515,7 +6517,7 @@ mod tests {
 
     #[test]
     fn the_live_agent_starts_a_command_finishes_it_then_adds_entries() {
-        let mut state = state(label());
+        let mut state = state(&label());
         let agent = AgentId::new(LIVE_AGENT);
         let status = |state: &AppState| match state.agents[&agent]
             .transcript
@@ -6542,7 +6544,7 @@ mod tests {
 
     #[test]
     fn the_live_agent_loads_a_long_conversation_when_it_opens() {
-        let state = state(label());
+        let state = state(&label());
         let agent = AgentId::new(LIVE_AGENT);
         let request = Request::AgentHistory(HistoryParams {
             agent,
@@ -6564,7 +6566,7 @@ mod tests {
 
     #[test]
     fn the_live_agent_has_an_older_page_to_load() {
-        let state = state(label());
+        let state = state(&label());
         let request = Request::AgentHistory(HistoryParams {
             agent: AgentId::new(LIVE_AGENT),
             before: Some(ItemId::new(LIVE_PAGE_FIRST_ID)),
@@ -6587,13 +6589,13 @@ pub struct ParseError {
 }
 ";
 
-    fn label() -> DaemonLabel {
-        DaemonLabel::ssh("demo".to_owned())
+    fn label() -> ReachLabel {
+        ReachLabel::ssh("demo".to_owned())
     }
 
     #[test]
     fn every_waiting_agent_has_its_card() {
-        let state = state(label());
+        let state = state(&label());
 
         let kinds: Vec<Option<WaitingKind>> = state
             .agents
@@ -6721,7 +6723,7 @@ pub struct ParseError {
 
     #[test]
     fn undo_brings_back_an_agent_the_demo_closed() {
-        let mut state = state(label());
+        let mut state = state(&label());
         let mut drafts = cockpit_app::state::Drafts::default();
         let closing =
             cockpit_app::state::actions::request_close(&mut state, &mut drafts, AgentId::new(5));
@@ -6748,12 +6750,12 @@ pub struct ParseError {
 
     #[test]
     fn the_sidebar_shows_the_order_the_user_set() {
-        let state = state(label());
+        let state = state(&label());
 
         let order: Vec<u32> = state
             .agents_in_order()
             .iter()
-            .filter(|entry| MachineId::of(entry.id()) == MachineId::THIS)
+            .filter(|entry| MachineId::of(entry.id()) == local::THIS)
             .map(|entry| entry.id().get())
             .collect();
 
@@ -6762,7 +6764,7 @@ pub struct ParseError {
 
     #[test]
     fn the_changed_file_undoes_to_its_original() {
-        let state = state(label());
+        let state = state(&label());
         let entry = &state.agents[&AgentId::new(1)];
         let request = Request::AgentReadFile(ReadFileParams {
             agent: entry.id(),
@@ -6783,7 +6785,7 @@ pub struct ParseError {
 
     #[test]
     fn the_changelog_undoes_to_its_unreleased_heading() {
-        let state = state(label());
+        let state = state(&label());
         let request = Request::AgentReadFile(ReadFileParams {
             agent: AgentId::new(QUESTION_AGENT),
             path: PathBuf::from(CHANGELOG_FILE),
@@ -6804,7 +6806,7 @@ pub struct ParseError {
 
     #[test]
     fn a_server_shows_its_own_agents_in_order() {
-        let state = state(label());
+        let state = state(&label());
 
         let server = state.machines.get(SERVER).unwrap();
         let titles: Vec<&str> = state
@@ -6864,7 +6866,7 @@ pub struct ParseError {
 
     #[test]
     fn the_server_answers_with_its_own_sessions_folders_accounts_and_no_files() {
-        let state = state(label());
+        let state = state(&label());
         let ask = |request: Request| answer_from(&state, SERVER, &request);
         let agent = SERVER.app_agent(AgentId::new(1));
 
@@ -6900,7 +6902,7 @@ pub struct ParseError {
 
     #[test]
     fn a_server_shows_no_agent_of_this_computer_in_its_load() {
-        let state = state(label());
+        let state = state(&label());
 
         let load = answer_from(&state, SERVER, &Request::MachineLoad);
 
@@ -6912,7 +6914,7 @@ pub struct ParseError {
 
     #[test]
     fn a_machine_without_agents_still_lists_its_home() {
-        let state = state(label());
+        let state = state(&label());
         let empty = MachineId::new(2);
         let names = |path: &str| {
             let listed = answer_from(
@@ -6938,7 +6940,7 @@ pub struct ParseError {
 
     #[test]
     fn no_two_agents_share_a_session() {
-        let state = state(label());
+        let state = state(&label());
 
         let sessions: BTreeSet<&ClaudeSessionId> = state
             .agents
@@ -7075,7 +7077,7 @@ pub struct ParseError {
     #[test]
     fn only_the_first_start_ticks_the_questions_box() {
         let ticked = |scene| {
-            let mut state = state(DaemonLabel::socket());
+            let mut state = state(&ReachLabel::socket());
             let mut desktop = desktop();
             show_machines(&mut state, &mut desktop, MachinesScene::LocalNoDaemon);
             show_local(&mut desktop.local, scene);
@@ -7089,7 +7091,7 @@ pub struct ParseError {
 
     #[test]
     fn the_trouble_scene_adds_a_server_that_does_not_answer_and_an_older_one() {
-        let mut state = state(DaemonLabel::in_app());
+        let mut state = state(&ReachLabel::in_app());
 
         show_machines(&mut state, &mut desktop(), MachinesScene::Trouble);
 
@@ -7104,7 +7106,7 @@ pub struct ParseError {
 
     #[test]
     fn the_cloud_scene_merges_the_older_machines_in_the_strip_and_leaves_the_stopped_one_out() {
-        let mut state = state(DaemonLabel::in_app());
+        let mut state = state(&ReachLabel::in_app());
         state.prefs.sidebar.group_by = GroupBy::Project;
 
         show_machines(&mut state, &mut desktop(), MachinesScene::Cloud);
@@ -7128,7 +7130,7 @@ pub struct ParseError {
 
     #[test]
     fn the_other_build_scene_runs_the_apps_release_from_another_commit_on_the_server() {
-        let mut state = state(DaemonLabel::in_app());
+        let mut state = state(&ReachLabel::in_app());
         state.app_build.commit = Some(BuildCommit::new(UPDATE_COMMIT.to_owned()));
 
         show_machines(&mut state, &mut desktop(), MachinesScene::OtherBuild);
@@ -7166,7 +7168,7 @@ pub struct ParseError {
 
     #[test]
     fn the_main_scene_groups_by_project_then_machine_and_shows_a_terminal() {
-        let mut state = state(label());
+        let mut state = state(&label());
 
         showcase(&mut state, Scene::Main);
 
@@ -7209,7 +7211,7 @@ pub struct ParseError {
 
     #[test]
     fn the_machines_scene_shows_the_question_agent_with_its_files_and_the_load() {
-        let mut state = state(label());
+        let mut state = state(&label());
 
         showcase(&mut state, Scene::Machines);
 
@@ -7234,7 +7236,7 @@ pub struct ParseError {
 
     #[test]
     fn the_update_scene_shows_gpu_box_restarting_a_daemon_it_received_and_checked() {
-        let mut state = state(label());
+        let mut state = state(&label());
 
         showcase(&mut state, Scene::Update);
 
@@ -7254,7 +7256,7 @@ pub struct ParseError {
     /// the tree's: its files never show.
     #[test]
     fn the_machines_scene_opens_its_folders_by_their_unix_paths() {
-        let mut state = state(label());
+        let mut state = state(&label());
 
         showcase(&mut state, Scene::Machines);
 
@@ -7273,7 +7275,7 @@ pub struct ParseError {
 
     #[test]
     fn the_showcase_waits_on_one_agent_per_machine_with_two_accounts() {
-        let mut state = state(label());
+        let mut state = state(&label());
 
         showcase(&mut state, Scene::Machines);
 
@@ -7296,7 +7298,7 @@ pub struct ParseError {
             .values()
             .filter_map(|entry| entry.summary.session.as_ref())
             .collect();
-        assert_eq!(waiting_on(MachineId::THIS), 1);
+        assert_eq!(waiting_on(local::THIS), 1);
         assert_eq!(waiting_on(SERVER), 1);
         assert_eq!(state.machines.len(), 3);
         assert_eq!(local::this(&state).accounts.len(), 2);

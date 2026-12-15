@@ -6,11 +6,11 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::config::Environment;
 use cockpit_voice::{GpuMarker, ModelFile, SILERO, SpeechModel};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::config::Environment;
 use crate::prefs_file::PREFS_FOLDER;
 use crate::self_update;
 use crate::voice_prefs::DictationLanguage;

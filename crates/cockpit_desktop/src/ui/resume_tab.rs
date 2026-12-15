@@ -3,7 +3,6 @@
 //! names, and the foot that brings older sessions.
 
 use cockpit_app::format;
-use cockpit_app::machine::MachineId;
 use cockpit_app::state::actions::{self, Direction};
 use cockpit_app::state::past_sessions::{
     self, Foot, FoundSection, IdSection, OlderSessions, ResumeView, SearchStatus,
@@ -39,7 +38,7 @@ pub fn ResumeTab(starting: bool) -> Element {
         let state = cockpit.state.read();
         let form_machine = match state.ui.pages.new_agent() {
             Some(form) => form.machine,
-            None => MachineId::THIS,
+            None => local::THIS,
         };
         let known = state
             .machines

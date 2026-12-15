@@ -518,11 +518,10 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_folder_typed_in_another_case_is_the_same_folder_on_windows() {
-        use crate::daemon_label::DaemonPlace;
-        use crate::state::fixtures::the_machine_mut;
+        use crate::state::fixtures::{here, the_machine_mut};
 
         let mut state = state();
-        the_machine_mut(&mut state).daemon.place = DaemonPlace::InApp;
+        the_machine_mut(&mut state).daemon = here();
         if let Some(entry) = state.agents.get_mut(&agent(1)) {
             entry.summary.folder = PathBuf::from(r"C:\work\shop");
         }

@@ -98,6 +98,11 @@ pub fn placed(id: u32, status: AgentStatus, position: u32) -> AgentSummary {
 /// The one machine of `state_with` and `state_on`, which every agent of `summary` runs on.
 pub const MACHINE: MachineId = MachineId::new(0);
 
+/// A daemon on the app's own machine, as an app names it.
+pub fn here() -> DaemonLabel {
+    DaemonLabel::here("this machine".to_owned(), "Local", "In this app")
+}
+
 /// An app that reaches one machine, [`MACHINE`], whose daemon `daemon` names.
 pub fn state_on(daemon: DaemonLabel) -> AppState {
     let mut state = AppState::new();

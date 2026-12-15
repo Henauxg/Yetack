@@ -1,12 +1,11 @@
 //! Where Local's agents run from the next start, as the Settings page's Local section sets it.
 //! The config keeps it, as it keeps the choice of the "No daemon answers" screen.
 
-use crate::config::{DAEMON_SECTION, DaemonConfig};
-use cockpit_app::state::machines::THIS_COMPUTER;
 use cockpit_app::state::{AppState, SettingsTab};
 use strum::VariantArray;
 
-use crate::local::LocalDaemon;
+use crate::config::{DAEMON_SECTION, DaemonConfig};
+use crate::local::{LocalDaemon, THIS_COMPUTER};
 use crate::no_daemon;
 
 /// What the Local section says where the background service does not run.
@@ -143,12 +142,12 @@ pub fn save(
 mod tests {
     use std::path::PathBuf;
 
-    use crate::config::Config;
-    use cockpit_app::daemon_label::DaemonLabel;
     use cockpit_app::state::{settings, state_with};
 
     use super::*;
+    use crate::config::Config;
     use crate::no_daemon::{Absence, DaemonChoice};
+    use crate::reach_label::ReachLabel;
 
     const READ_ONLY: &str =
         "/nix/store/made-up-home-manager-files/.config/yetack/config.toml is read-only";
@@ -302,7 +301,7 @@ mod tests {
         no_daemon::show(
             state,
             local,
-            &DaemonLabel::socket(),
+            &ReachLabel::socket(),
             "no daemon listens on its socket".to_owned(),
             Absence::NothingRuns,
             None,

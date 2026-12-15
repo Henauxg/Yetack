@@ -548,7 +548,7 @@ mod tests {
     use super::*;
     use crate::daemon_label::DaemonLabel;
     use crate::state::daemon_probe::DaemonProbe;
-    use crate::state::fixtures::{MACHINE, state_on, the_machine, the_machine_mut};
+    use crate::state::fixtures::{MACHINE, here, state_on, the_machine, the_machine_mut};
     use crate::state::machine_sources::SourceMachine;
     use crate::state::update_offer::{ProgramBuild, VersionGap};
     use crate::state::update_plan::{BusyAgents, CarriedDaemons, ServerPlan, UpdatePlan};
@@ -588,7 +588,7 @@ mod tests {
     /// Local in the app, connected, and the servers devbox (connected), gpu-box (not connected)
     /// and lab (older), in that order.
     fn four_machines() -> AppState {
-        let mut state = state_on(DaemonLabel::in_app());
+        let mut state = state_on(here());
         the_machine_mut(&mut state).connection = ConnectionState::Connected;
         let servers = [
             ("devbox", ConnectionState::Connected, None),

@@ -280,7 +280,7 @@ mod tests {
     use super::*;
     use crate::daemon_label::DaemonLabel;
     use crate::state::ConnectionState;
-    use crate::state::fixtures::{MACHINE, state_with, summary, the_machine_mut};
+    use crate::state::fixtures::{MACHINE, here, state_with, summary, the_machine_mut};
     use crate::state::update_plan::{CarriedDaemons, ServerPlan, ServicePlan};
 
     fn refused(reason: &str) -> SessionError {
@@ -438,12 +438,12 @@ mod tests {
         })
     }
 
-    /// This computer, connected to its service, which runs `daemon`.
+    /// This computer, whose update plan restarts its service, which runs `daemon`.
     fn local_running(daemon: &ProgramBuild) -> AppState {
         let mut state = state_with(Vec::new());
         state.app_build = app();
         let this = the_machine_mut(&mut state);
-        this.daemon = DaemonLabel::service();
+        this.daemon = here();
         this.connection = ConnectionState::Connected;
         this.daemon_version = Some(daemon.version.clone());
         this.daemon_commit.clone_from(&daemon.commit);

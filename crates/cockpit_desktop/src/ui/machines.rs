@@ -1207,16 +1207,17 @@ fn MachineEditView(name: String, agents: usize, edit: MachineEdit) -> Element {
 #[cfg(test)]
 mod tests {
     use cockpit_app::daemon_label::DaemonLabel;
-    use cockpit_app::state::machines::THIS_COMPUTER;
     use cockpit_app::state::{MachineState, machine_picker};
 
     use super::*;
     use crate::local;
+    use crate::local::THIS_COMPUTER;
+    use crate::reach_label::ReachLabel;
 
     #[test]
     fn a_machine_button_shows_a_laptop_for_this_computer_and_a_server_otherwise() {
-        let choices = |this: DaemonLabel| -> Vec<(String, IconKind)> {
-            let mut state = local::new_state(this);
+        let choices = |this: ReachLabel| -> Vec<(String, IconKind)> {
+            let mut state = local::new_state(&this);
             state.machines.insert(
                 MachineId::new(1),
                 MachineState::new(DaemonLabel::ssh("devbox".to_owned())),
@@ -1228,14 +1229,14 @@ mod tests {
         };
 
         assert_eq!(
-            choices(DaemonLabel::in_app()),
+            choices(ReachLabel::in_app()),
             [
                 (THIS_COMPUTER.to_owned(), IconKind::Laptop),
                 ("devbox".to_owned(), IconKind::Server),
             ]
         );
         assert_eq!(
-            choices(DaemonLabel::ssh("build-box".to_owned())),
+            choices(ReachLabel::ssh("build-box".to_owned())),
             [
                 ("build-box".to_owned(), IconKind::Server),
                 ("devbox".to_owned(), IconKind::Server),

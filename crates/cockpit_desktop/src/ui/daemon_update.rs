@@ -22,7 +22,6 @@ use cockpit_app::state::{AppState, accounts};
 use cockpit_protocol::{AgentId, AgentStatus, PROGRAM, PROTOCOL_VERSION};
 use dioxus::prelude::*;
 
-use crate::app_update;
 use crate::connection::Cockpit;
 use crate::no_daemon::{self, DaemonChoice};
 use crate::ui::accounts::CommandBox;
@@ -31,6 +30,7 @@ use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machines::machine_icon;
 use crate::ui::no_daemon::{EveryTimeTick, IN_APP_DETAIL};
 use crate::ui::presence::use_presence;
+use crate::{app_update, local};
 
 const TITLE_ID: &str = "no-daemon-title";
 
@@ -125,7 +125,7 @@ pub fn DaemonUpdateScreens(machine: MachineId, place: ScreensPlace) -> Element {
 
 /// What the machine's choice on the "No daemon answers" screen allows. Only this computer has one.
 fn screen_choice(cockpit: Cockpit, machine: MachineId) -> (Option<DaemonChoice>, bool) {
-    if machine != MachineId::THIS {
+    if machine != local::THIS {
         return (None, false);
     }
     let local = &cockpit.desktop.read().local;
@@ -399,7 +399,7 @@ fn OlderCard(machine: MachineId, name: String, local: bool, offer: UpdateOffer) 
     let cockpit: Cockpit = use_context();
     let (busy, every_time) = screen_choice(cockpit, machine);
     let waiting = busy.is_some();
-    let on_this_computer = machine == MachineId::THIS;
+    let on_this_computer = machine == local::THIS;
     let (over_ssh, ready, owned_elsewhere) =
         cockpit
             .state
@@ -463,7 +463,7 @@ fn NewerCard(machine: MachineId, name: String, local: bool, offer: UpdateOffer) 
         }
         VersionPair { name: name.clone(), offer: offer.clone() }
         CardActions { details: Some(offer.details.clone()),
-            if machine == MachineId::THIS {
+            if machine == local::THIS {
                 InAppButton { busy }
             }
             RetryButton { machine, primary: true, busy }
@@ -789,7 +789,7 @@ fn ProgressCard(
     let sends = matches!(plan, UpdatePlan::Server(plan) if plan.daemon.is_some());
     // This computer's screens fill the window while it reaches no daemon: there is nothing to
     // hide them behind.
-    let hides = machine != MachineId::THIS
+    let hides = machine != local::THIS
         || cockpit
             .state
             .read()

@@ -5,8 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::config::{DaemonConfig, save_daemon, save_machine_sources, save_machines};
-use cockpit_app::daemon_label::{DaemonLabel, DaemonPlace};
+use cockpit_app::daemon_label::DaemonLabel;
 use cockpit_app::machine::MachineId;
 use cockpit_app::machine_config::{MachineConfig, MachineSourceConfig};
 use cockpit_app::prefs::NotificationLevel;
@@ -43,6 +42,7 @@ use jiff::tz;
 use tokio::sync::mpsc;
 
 use crate::app_update::{self, APP_VERSION};
+use crate::config::{DaemonConfig, save_daemon, save_machine_sources, save_machines};
 use crate::demo::{self, LocalScene};
 use crate::desktop_state::DesktopState;
 use crate::in_app_host::InAppHost;
@@ -51,6 +51,7 @@ use crate::local_start::{self, StartDaemon};
 use crate::no_daemon::{self, Absence, Chosen, DaemonChoice, SERVICE_OFFERED};
 use crate::notifications::Notifier;
 use crate::reach::{self, Places, Reached, Unreached};
+use crate::reach_label::{ReachLabel, ReachPlace};
 use crate::service_update::{self, BusyCheck, SystemService};
 use crate::source_runs::{self, Listed};
 use crate::terminal_feed::{self, FeedSender, Output};
@@ -555,7 +556,7 @@ fn tokio_now() -> Instant {
 /// What tries `machine` again now. This computer, while it shows its screen, goes through the
 /// choice its connection task waits for. Otherwise the connection task starts a new attempt.
 fn retry_message(local: &mut LocalDaemon, machine: MachineId) -> Option<ToDaemon> {
-    if machine == MachineId::THIS && local.screen.is_some() {
+    if machine == local::THIS && local.screen.is_some() {
         no_daemon::choose(local, DaemonChoice::Retry).map(ToDaemon::Choose)
     } else {
         Some(ToDaemon::Machines(MachineChange::Retry(machine)))
@@ -701,7 +702,7 @@ async fn route(
     let (retries, mut retried) = mpsc::unbounded_channel();
     let (this, this_requests) = mpsc::unbounded_channel();
     let this_task = Task {
-        machine: MachineId::THIS,
+        machine: local::THIS,
         notify,
         desktop,
         router: router.clone(),
@@ -712,7 +713,7 @@ async fn route(
     let (listed, mut listed_lists) = mpsc::unbounded_channel();
     let mut servers = Servers {
         desktop,
-        tasks: BTreeMap::from([(MachineId::THIS, this)]),
+        tasks: BTreeMap::from([(local::THIS, this)]),
         configs: Vec::new(),
         next: 1,
         router,
@@ -749,7 +750,7 @@ async fn route(
         };
         let machine = match &mut message {
             ToDaemon::Send(outgoing) => outgoing.machine(),
-            ToDaemon::Choose(_) => MachineId::THIS,
+            ToDaemon::Choose(_) => local::THIS,
             ToDaemon::Machines(MachineChange::Retry(machine)) => *machine,
             ToDaemon::Machines(MachineChange::Add(server)) => {
                 let Some(machine) = servers.next_machine() else {
@@ -774,7 +775,7 @@ async fn route(
                 servers.tasks.remove(&machine);
                 servers.configs.retain(|(id, _)| *id != machine);
                 // This computer stays, whatever a change says.
-                if machine != MachineId::THIS {
+                if machine != local::THIS {
                     machines::forget(&mut state.write(), &mut drafts.write(), machine);
                 }
                 servers.save(state, &config_file);
@@ -1728,7 +1729,6 @@ async fn run_remote(
     mut requests: Requests,
 ) {
     let machine = task.machine;
-    let label = DaemonLabel::ssh(remote.name.clone());
     // A new task, as with a new config, shows no error of the last one's.
     let mut last_error = LastError::Forget;
     loop {
@@ -1742,7 +1742,7 @@ async fn run_remote(
                 host: remote.host.clone(),
                 remote_command: remote.remote_command.clone(),
             },
-            label: label.clone(),
+            label: ReachLabel::ssh(remote.name.clone()),
             note: None,
         };
         let served = serve(state, drafts, load, reached, task.clone(), &mut requests);
@@ -2173,7 +2173,7 @@ async fn run(
                 every_time,
             );
             local::this_mut(&mut state).update_plan = plan;
-            daemon_update::attempt_failed(&mut state, MachineId::THIS, gap);
+            daemon_update::attempt_failed(&mut state, local::THIS, gap);
         }
         let Some(chosen) = next_choice(state, drafts, &mut requests).await else {
             return;
@@ -2200,9 +2200,9 @@ async fn run(
 /// the script over SSH, when the app knows its commit, or a restart of the background service,
 /// where the app runs it. That covers another daemon at the socket of a state folder, and the one
 /// the daemon in the app gave way to. The daemon in the app needs none: it runs this app's code.
-fn plan_for_this(daemon: &DaemonConfig, place: DaemonPlace, places: &Places) -> Option<UpdatePlan> {
+fn plan_for_this(daemon: &DaemonConfig, place: ReachPlace, places: &Places) -> Option<UpdatePlan> {
     match place {
-        DaemonPlace::Ssh => match daemon {
+        ReachPlace::Ssh => match daemon {
             DaemonConfig::Ssh {
                 host,
                 remote_command,
@@ -2210,7 +2210,7 @@ fn plan_for_this(daemon: &DaemonConfig, place: DaemonPlace, places: &Places) -> 
             } => server_plan(host, remote_command, source_dir.clone()),
             DaemonConfig::Local { .. } | DaemonConfig::InApp => None,
         },
-        DaemonPlace::Service | DaemonPlace::Socket if SERVICE_OFFERED => {
+        ReachPlace::Service | ReachPlace::Socket if SERVICE_OFFERED => {
             let state_dir = match daemon {
                 DaemonConfig::Local { socket, .. } => {
                     reach::service_state_dir(socket.as_deref(), places)?
@@ -2223,7 +2223,7 @@ fn plan_for_this(daemon: &DaemonConfig, place: DaemonPlace, places: &Places) -> 
                 log_folder: places.app_state.clone(),
             }))
         }
-        DaemonPlace::Service | DaemonPlace::Socket | DaemonPlace::InApp => None,
+        ReachPlace::Service | ReachPlace::Socket | ReachPlace::InApp => None,
     }
 }
 
@@ -2263,7 +2263,7 @@ fn show_no_daemon(
         absence,
         every_time,
     );
-    local::this_mut(state).daemon = label;
+    local::set_label(state, &mut desktop.local, label);
 }
 
 /// Waits for a choice on the screen. No daemon answers the requests that come meanwhile.
@@ -2294,7 +2294,7 @@ async fn next_choice(
                     request.method(),
                     purpose,
                     refused,
-                    MachineId::THIS,
+                    local::THIS,
                 );
             }
         }
@@ -2430,7 +2430,7 @@ async fn serve(
                     let connected = matches!(update, SessionUpdate::Connected(_));
                     let alerts =
                         state::apply_update(&mut state, &mut drafts, update, Instant::now(), machine);
-                    if connected && machine == MachineId::THIS {
+                    if connected && machine == local::THIS {
                         let mut desktop = task.desktop;
                         local::connected(&mut desktop.write());
                     }
@@ -2799,11 +2799,11 @@ mod tests {
 
     #[test]
     fn retry_now_restarts_this_computers_connection_after_a_drop() {
-        let retry = retry_message(&mut LocalDaemon::default(), MachineId::THIS);
+        let retry = retry_message(&mut LocalDaemon::default(), local::THIS);
 
         assert!(matches!(
             retry,
-            Some(ToDaemon::Machines(MachineChange::Retry(machine))) if machine == MachineId::THIS
+            Some(ToDaemon::Machines(MachineChange::Retry(machine))) if machine == local::THIS
         ));
     }
 
@@ -2813,14 +2813,14 @@ mod tests {
         no_daemon::show(
             &mut state_with(Vec::new()),
             &mut local,
-            &DaemonLabel::ssh("build-box".to_owned()),
+            &ReachLabel::ssh("build-box".to_owned()),
             "refused".to_owned(),
             Absence::Failed,
             None,
         );
 
-        let first = retry_message(&mut local, MachineId::THIS);
-        let second = retry_message(&mut local, MachineId::THIS);
+        let first = retry_message(&mut local, local::THIS);
+        let second = retry_message(&mut local, local::THIS);
 
         assert!(matches!(
             first,
@@ -2878,25 +2878,22 @@ mod tests {
         });
 
         assert_eq!(
-            plan_for_this(&ssh, DaemonPlace::Ssh, &places).is_some(),
+            plan_for_this(&ssh, ReachPlace::Ssh, &places).is_some(),
             app_update::app_commit().is_some(),
             "the script needs the app's commit"
         );
         assert_eq!(
-            plan_for_this(&service, DaemonPlace::Service, &places),
+            plan_for_this(&service, ReachPlace::Service, &places),
             restart
         );
+        assert_eq!(plan_for_this(&socket, ReachPlace::Socket, &places), restart);
         assert_eq!(
-            plan_for_this(&socket, DaemonPlace::Socket, &places),
-            restart
-        );
-        assert_eq!(
-            plan_for_this(&DaemonConfig::InApp, DaemonPlace::Socket, &places),
+            plan_for_this(&DaemonConfig::InApp, ReachPlace::Socket, &places),
             restart,
             "the daemon the app gave way to"
         );
         assert_eq!(
-            plan_for_this(&DaemonConfig::InApp, DaemonPlace::InApp, &places),
+            plan_for_this(&DaemonConfig::InApp, ReachPlace::InApp, &places),
             None,
             "the app's own code"
         );
@@ -2910,10 +2907,7 @@ mod tests {
             start_service: false,
         };
 
-        assert_eq!(
-            plan_for_this(&elsewhere, DaemonPlace::Socket, &places),
-            None
-        );
+        assert_eq!(plan_for_this(&elsewhere, ReachPlace::Socket, &places), None);
     }
 
     /// Servers of `cockpit`'s window with a task for `devbox`, and the receiver of the updates'
@@ -3042,7 +3036,7 @@ mod tests {
     fn a_list_from_before_an_edit_of_its_source_changes_no_machine() {
         let (dom, cockpit) = window();
         let (mut servers, _retried) =
-            servers_with(cockpit, MachineId::THIS, mpsc::unbounded_channel().0);
+            servers_with(cockpit, local::THIS, mpsc::unbounded_channel().0);
         let edited = lab_source("lab-machines --mine");
         let mut state = cockpit.state;
         dom.in_runtime(|| state.write().machines.sources = vec![SourceState::new(edited)]);
@@ -3155,8 +3149,7 @@ mod tests {
     fn start_leaves_a_machine_stopped_when_its_source_has_no_start_command_any_more() {
         let (dom, cockpit) = window();
         let a1 = MachineId::new(1);
-        let (servers, _retried) =
-            servers_with(cockpit, MachineId::THIS, mpsc::unbounded_channel().0);
+        let (servers, _retried) = servers_with(cockpit, local::THIS, mpsc::unbounded_channel().0);
         let mut state = cockpit.state;
         dom.in_runtime(|| {
             let mut state = state.write();
@@ -3194,7 +3187,7 @@ mod tests {
         let (dom, cockpit) = window();
         let a1 = MachineId::new(1);
         let (mut servers, _retried) =
-            servers_with(cockpit, MachineId::THIS, mpsc::unbounded_channel().0);
+            servers_with(cockpit, local::THIS, mpsc::unbounded_channel().0);
         let mut state = cockpit.state;
         dom.in_runtime(|| {
             let mut known = MachineState::new(DaemonLabel::ssh("a1".to_owned()));
@@ -3253,8 +3246,7 @@ mod tests {
 
         let (dom, cockpit) = window();
         let a1 = MachineId::new(1);
-        let (servers, _retried) =
-            servers_with(cockpit, MachineId::THIS, mpsc::unbounded_channel().0);
+        let (servers, _retried) = servers_with(cockpit, local::THIS, mpsc::unbounded_channel().0);
         let mut state = cockpit.state;
         let run = dom.in_runtime(|| {
             let mut state = state.write();
@@ -3310,8 +3302,7 @@ mod tests {
     fn a_request_for_a_machine_without_a_task_fails_at_once() {
         let (dom, cockpit) = window();
         let a1 = MachineId::new(1);
-        let (servers, _retried) =
-            servers_with(cockpit, MachineId::THIS, mpsc::unbounded_channel().0);
+        let (servers, _retried) = servers_with(cockpit, local::THIS, mpsc::unbounded_channel().0);
         let mut state = cockpit.state;
         dom.in_runtime(|| {
             let known = MachineState::new(DaemonLabel::ssh("a1".to_owned()));
@@ -3350,7 +3341,7 @@ mod tests {
 
         // This computer's task finds them after one of its own events.
         let found = state::needed_requests(&mut state);
-        let (own, others) = split_by_machine(MachineId::THIS, found);
+        let (own, others) = split_by_machine(local::THIS, found);
 
         let about_devbox = |outgoing: &Outgoing| outgoing.request.method() == Method::AgentDetails;
         assert!(!own.iter().any(about_devbox), "{own:?}");

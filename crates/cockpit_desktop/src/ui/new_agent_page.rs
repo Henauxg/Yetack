@@ -25,6 +25,7 @@ use rfd::AsyncFileDialog;
 
 use crate::bridge::{self, FOLDER_FIELD_ID, HIGHLIGHTED_CLASS, NEW_AGENT_PROMPT_ID};
 use crate::connection::{Clock, Cockpit};
+use crate::local;
 use crate::ui::accounts::{AccountMini, AccountPicker};
 use crate::ui::composer::mode_icon;
 use crate::ui::icons::{Icon, IconKind};
@@ -314,7 +315,7 @@ fn StartForm(form: NewAgentForm) -> Element {
             matches!(known.sessions, Loadable::NotRequested | Loadable::Loading)
         });
         // The system's picker shows this computer's folders, which a daemon over SSH cannot use.
-        let local = form.machine == MachineId::THIS
+        let local = form.machine == local::THIS
             && chosen.is_some_and(|known| known.daemon.place != DaemonPlace::Ssh);
         let machine = chosen.map_or_else(String::new, |known| known.daemon.machine.clone());
         (

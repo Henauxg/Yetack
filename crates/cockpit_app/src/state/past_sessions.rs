@@ -24,6 +24,7 @@ use super::drafts::Drafts;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::{NewAgentForm, NewAgentTab};
 use super::{accounts, actions};
+use crate::daemon_label::DaemonPlace;
 use crate::format;
 use crate::machine::MachineId;
 
@@ -772,10 +773,10 @@ fn id_section(state: &AppState, form: &NewAgentForm, lookup: &SessionLookup) -> 
         }
         return IdSection::Found(session.clone());
     }
-    let place = if machine == MachineId::THIS {
-        "this computer".to_owned()
-    } else {
-        accounts::known(state, machine).daemon.machine.clone()
+    let daemon = &accounts::known(state, machine).daemon;
+    let place = match daemon.place {
+        DaemonPlace::Here { .. } => "this computer".to_owned(),
+        DaemonPlace::Ssh => daemon.machine.clone(),
     };
     let name = |id: AccountId| {
         accounts::label_of(state, machine, id)
@@ -880,7 +881,9 @@ mod tests {
     use crate::daemon_label::DaemonLabel;
     use crate::state::AgentEntry;
     use crate::state::app_state::ConnectionState;
-    use crate::state::fixtures::{MACHINE, state_with, summary, the_machine, the_machine_mut};
+    use crate::state::fixtures::{
+        MACHINE, here, state_with, summary, the_machine, the_machine_mut,
+    };
     use crate::state::pages::PageKey;
 
     const LOOKED_UP: &str = "0f9e8d7c-6b5a-4938-8271-605f4e3d2c1b";
@@ -1403,6 +1406,7 @@ mod tests {
     fn an_id_of_another_account_or_of_none_says_so() {
         let (mut state, mut drafts) = resume_tab(sessions());
         with_accounts(&mut state);
+        the_machine_mut(&mut state).daemon = here();
 
         let other = looked_up(&mut state, &mut drafts, vec![of(AccountId::new(2))]);
         type_in(&mut state, &mut drafts, "", Instant::now());

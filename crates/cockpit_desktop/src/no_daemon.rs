@@ -2,12 +2,12 @@
 
 use std::io;
 
-use crate::config::DaemonConfig;
-use cockpit_app::daemon_label::{DaemonLabel, DaemonPlace};
 use cockpit_app::state::{AppState, ConnectionState};
 use cockpit_client::{ConnectError, SessionError};
 
+use crate::config::DaemonConfig;
 use crate::local::{self, LocalDaemon};
+use crate::reach_label::{ReachLabel, ReachPlace};
 
 /// A button of the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +83,7 @@ pub const SERVICE_OFFERED: bool = cfg!(unix);
 pub fn show(
     state: &mut AppState,
     local: &mut LocalDaemon,
-    tried: &DaemonLabel,
+    tried: &ReachLabel,
     error: String,
     absence: Absence,
     every_time: Option<bool>,
@@ -119,7 +119,7 @@ pub fn failure_note(failed_tries: u32) -> Option<String> {
 }
 
 /// Whether `error`, from the first connection to a daemon at `place`, means that no daemon runs.
-pub fn absence(place: DaemonPlace, error: &SessionError) -> Absence {
+pub fn absence(place: ReachPlace, error: &SessionError) -> Absence {
     let SessionError::Connect(ConnectError::Socket { source, .. }) = error else {
         return Absence::Failed;
     };
@@ -127,7 +127,7 @@ pub fn absence(place: DaemonPlace, error: &SessionError) -> Absence {
         source.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused | io::ErrorKind::Unsupported
     );
-    if place == DaemonPlace::Socket && nothing_listens {
+    if place == ReachPlace::Socket && nothing_listens {
         Absence::NothingRuns
     } else {
         Absence::Failed
@@ -188,10 +188,10 @@ mod tests {
     use super::*;
 
     fn screen() -> LocalDaemon {
-        let label = DaemonLabel::ssh("build-box".to_owned());
+        let label = ReachLabel::ssh("build-box".to_owned());
         let mut local = LocalDaemon::default();
         show(
-            &mut local::new_state(label.clone()),
+            &mut local::new_state(&label),
             &mut local,
             &label,
             "ssh failed: Connection refused".to_owned(),
@@ -207,13 +207,13 @@ mod tests {
 
     #[test]
     fn while_the_screen_shows_the_app_is_disconnected_and_tries_nothing_by_itself() {
-        let mut state = local::new_state(DaemonLabel::socket());
+        let mut state = local::new_state(&ReachLabel::socket());
         let mut local = LocalDaemon::default();
 
         show(
             &mut state,
             &mut local,
-            &DaemonLabel::socket(),
+            &ReachLabel::socket(),
             "no daemon listens on its socket".to_owned(),
             Absence::NothingRuns,
             None,
@@ -230,8 +230,8 @@ mod tests {
 
     #[test]
     fn each_failed_choice_changes_what_the_screen_says() {
-        let label = DaemonLabel::ssh("build-box".to_owned());
-        let mut state = local::new_state(label.clone());
+        let label = ReachLabel::ssh("build-box".to_owned());
+        let mut state = local::new_state(&label);
         let mut again = |local: &mut LocalDaemon| {
             let error = "refused".to_owned();
             show(&mut state, local, &label, error, Absence::Failed, None);
@@ -366,9 +366,9 @@ mod tests {
         // The daemon answered the choice, then its first connection failed.
         local.screen = None;
         show(
-            &mut local::new_state(DaemonLabel::in_app()),
+            &mut local::new_state(&ReachLabel::in_app()),
             &mut local,
-            &DaemonLabel::in_app(),
+            &ReachLabel::in_app(),
             "cannot create the folder /state".to_owned(),
             Absence::Failed,
             Some(chosen.every_time),
@@ -389,7 +389,7 @@ mod tests {
 
     #[test]
     fn a_missing_or_silent_socket_on_this_machine_means_nothing_runs() {
-        let on_socket = |kind| absence(DaemonPlace::Socket, &socket_error(kind));
+        let on_socket = |kind| absence(ReachPlace::Socket, &socket_error(kind));
 
         assert_eq!(on_socket(io::ErrorKind::NotFound), Absence::NothingRuns);
         assert_eq!(
@@ -399,13 +399,13 @@ mod tests {
         assert_eq!(on_socket(io::ErrorKind::Unsupported), Absence::NothingRuns);
         assert_eq!(on_socket(io::ErrorKind::PermissionDenied), Absence::Failed);
         assert_eq!(
-            absence(DaemonPlace::Service, &socket_error(io::ErrorKind::NotFound)),
+            absence(ReachPlace::Service, &socket_error(io::ErrorKind::NotFound)),
             Absence::Failed,
             "the service the app started should answer"
         );
         assert_eq!(
             absence(
-                DaemonPlace::Ssh,
+                ReachPlace::Ssh,
                 &SessionError::Connect(ConnectError::Ssh {
                     stderr: "Connection timed out".to_owned()
                 })
@@ -416,8 +416,8 @@ mod tests {
 
     #[test]
     fn the_tick_starts_on_at_a_first_start_and_then_keeps_the_users() {
-        let label = DaemonLabel::socket();
-        let mut state = local::new_state(label.clone());
+        let label = ReachLabel::socket();
+        let mut state = local::new_state(&label);
         let mut local = LocalDaemon::default();
         let mut tick = |absence, kept| {
             show(&mut state, &mut local, &label, String::new(), absence, kept);
@@ -437,9 +437,9 @@ mod tests {
                 ..LocalDaemon::default()
             };
             show(
-                &mut local::new_state(DaemonLabel::socket()),
+                &mut local::new_state(&ReachLabel::socket()),
                 &mut local,
-                &DaemonLabel::socket(),
+                &ReachLabel::socket(),
                 String::new(),
                 absence,
                 None,
@@ -468,9 +468,9 @@ mod tests {
     fn a_choice_under_way_keeps_its_tick_when_the_config_takes_another() {
         let mut local = LocalDaemon::default();
         show(
-            &mut local::new_state(DaemonLabel::socket()),
+            &mut local::new_state(&ReachLabel::socket()),
             &mut local,
-            &DaemonLabel::socket(),
+            &ReachLabel::socket(),
             String::new(),
             Absence::NothingRuns,
             None,

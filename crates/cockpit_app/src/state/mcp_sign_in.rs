@@ -571,7 +571,7 @@ mod tests {
     use super::*;
     use crate::daemon_label::DaemonLabel;
     use crate::state::drafts::Drafts;
-    use crate::state::fixtures::{MACHINE, the_machine_mut};
+    use crate::state::fixtures::{MACHINE, here, the_machine_mut};
     use crate::state::{Loadable, apply_response, state_with, summary};
 
     const SERVER: &str = "wiki";
@@ -606,10 +606,10 @@ mod tests {
         }
     }
 
-    /// A state whose daemon for this computer runs here, as a socket.
+    /// A state whose daemon for this computer runs here.
     fn local_state() -> AppState {
         let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
-        the_machine_mut(&mut state).daemon = DaemonLabel::socket();
+        the_machine_mut(&mut state).daemon = here();
         state
     }
 

@@ -8,11 +8,11 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use crate::config::Environment;
 use cockpit_app::state::daemon_probe::LinuxCpu;
 use sha2::{Digest, Sha256};
 
 use crate::app_update::{self, APP_VERSION, CHECKSUMS_NAME, Checksums, MAX_DOWNLOAD_BYTES};
+use crate::config::Environment;
 use crate::prefs_file::PREFS_FOLDER;
 use crate::self_update::{self, DOWNLOAD_TIME, MAX_ANSWER_BYTES};
 

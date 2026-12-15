@@ -1529,6 +1529,7 @@ mod tests {
     use strum::VariantArray;
 
     use super::*;
+    use crate::local;
     use crate::voice_state::VoicePhase;
 
     #[test]
@@ -1551,7 +1552,7 @@ mod tests {
 
         let saved = |task: u32| {
             FieldOwner::Task(TaskTab::Saved(TaskKey {
-                machine: MachineId::THIS,
+                machine: local::THIS,
                 task: TaskId::new(task),
             }))
         };

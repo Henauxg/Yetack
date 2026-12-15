@@ -37,9 +37,6 @@ pub fn on_this_computer(state: &AppState, agent: AgentId) -> bool {
         .is_some_and(|machine| machine.daemon.place != DaemonPlace::Ssh)
 }
 
-/// What the interface calls this computer, unless its daemon runs over SSH.
-pub const THIS_COMPUTER: &str = "Local";
-
 /// A machine as the interface names it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MachineName {
@@ -50,14 +47,16 @@ pub struct MachineName {
 
 impl MachineName {
     pub fn new(known: &MachineState) -> Self {
-        // A server is always over SSH: only this computer's daemon may be here.
-        let local = known.daemon.place != DaemonPlace::Ssh;
-        let name = if local {
-            THIS_COMPUTER.to_owned()
-        } else {
-            known.daemon.machine.clone()
-        };
-        Self { name, local }
+        match known.daemon.place {
+            DaemonPlace::Here { name, .. } => Self {
+                name: name.to_owned(),
+                local: true,
+            },
+            DaemonPlace::Ssh => Self {
+                name: known.daemon.machine.clone(),
+                local: false,
+            },
+        }
     }
 
     /// The name of `machine`, empty for a machine the app does not know.
@@ -263,9 +262,7 @@ pub fn rows<A: LineLink>(
 
 fn place(known: &MachineState) -> String {
     match known.daemon.place {
-        DaemonPlace::InApp => "In this app".to_owned(),
-        DaemonPlace::Service => "Background service".to_owned(),
-        DaemonPlace::Socket => "Local daemon".to_owned(),
+        DaemonPlace::Here { how, .. } => how.to_owned(),
         DaemonPlace::Ssh => {
             let host = known
                 .server
@@ -688,17 +685,18 @@ pub fn forget(state: &mut AppState, drafts: &mut Drafts, machine: MachineId) {
 mod tests {
     use std::time::Duration;
 
+    use cockpit_protocol::{AgentStatus, BuildCommit, PROTOCOL_VERSION, ReleaseVersion};
+
     use super::*;
     use crate::prefs::Dock;
     use crate::state::accounts::{AccountsPage, AccountsView};
     use crate::state::claude_command::ClaudeCommandToSend;
     use crate::state::daemon_probe::DaemonProbe;
     use crate::state::daemon_update::UpdateLink;
-    use crate::state::fixtures::{state_on, state_with, summary, the_machine_mut};
+    use crate::state::fixtures::{here, state_on, state_with, summary, the_machine_mut};
     use crate::state::update_offer::{GapKind, ProgramBuild, VersionGap};
     use crate::state::update_plan::{CarriedDaemons, ServerPlan, UpdatePlan};
     use crate::state::{AgentEntry, MachineState, machine_status};
-    use cockpit_protocol::{AgentStatus, BuildCommit, PROTOCOL_VERSION, ReleaseVersion};
 
     fn typed(state: &mut AppState, name: &str, host: &str, remote_command: &str) {
         open_machines(state);
@@ -1372,7 +1370,7 @@ mod tests {
     /// Local in the app with agent 1, devbox connected with agent 1 of its own, and gpu-box not
     /// connected, trying again in 8 seconds.
     fn page_state(now: Instant) -> AppState {
-        let mut state = state_on(DaemonLabel::in_app());
+        let mut state = state_on(here());
         the_machine_mut(&mut state).connection = ConnectionState::Connected;
         the_machine_mut(&mut state).daemon_version = Some(ReleaseVersion::new("0.2.0".to_owned()));
         state.agents.insert(
@@ -1566,9 +1564,9 @@ mod tests {
 
     #[test]
     fn a_server_cannot_take_the_name_the_interface_gives_this_computer() {
-        let mut state = state_on(DaemonLabel::in_app());
+        let mut state = state_on(here());
 
-        typed(&mut state, THIS_COMPUTER, "dev@lab", "/opt/yetack");
+        typed(&mut state, "Local", "dev@lab", "/opt/yetack");
 
         assert_eq!(add(&mut state), None);
         assert!(error(&state).is_some());
@@ -1594,7 +1592,7 @@ mod tests {
 
     #[test]
     fn the_machine_dropdown_closes_when_the_last_other_machine_goes() {
-        let mut state = state_on(DaemonLabel::in_app());
+        let mut state = state_on(here());
         let devbox = MachineId::new(1);
         state.machines.insert(
             devbox,

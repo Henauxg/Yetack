@@ -409,7 +409,7 @@ mod tests {
 
     use super::*;
     use crate::state::docks::Dock;
-    use crate::state::fixtures::the_machine_mut;
+    use crate::state::fixtures::{here, the_machine_mut};
     use crate::state::{state_with, summary};
 
     fn agent() -> AgentId {
@@ -733,8 +733,6 @@ mod tests {
 
     #[test]
     fn only_a_file_on_this_computer_shows_in_the_file_manager() {
-        use crate::daemon_label::DaemonLabel;
-
         let mut state = with_tabs("a.rs");
         open(
             &mut state,
@@ -745,7 +743,7 @@ mod tests {
             TabMenuOrigin::Tabs,
         );
         let over_ssh = menu(&state, &Drafts::default());
-        the_machine_mut(&mut state).daemon = DaemonLabel::socket();
+        the_machine_mut(&mut state).daemon = here();
         let here = menu(&state, &Drafts::default());
 
         assert!(!over_ssh.contains(&SHOW_IN_FILE_MANAGER_LABEL.to_owned()));

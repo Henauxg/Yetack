@@ -214,7 +214,7 @@ mod tests {
     use crate::daemon_label::DaemonLabel;
     use crate::machine_config::{InstallChoice, MachineConfig, MachineSourceConfig, UpdateChoice};
     use crate::state::ConnectionState;
-    use crate::state::fixtures::{state_on, the_machine_mut};
+    use crate::state::fixtures::{here, state_on, the_machine_mut};
     use crate::state::machine_sources::{MachineStop, SourceMachine, SourceState};
     use crate::state::machines::NewServer;
     use crate::state::server_setup::ServerSetup;
@@ -247,7 +247,7 @@ mod tests {
     /// machines c3bxu, a7k2m (installing yetack) and rrwj6 (stopped), with the Cloud machine x1
     /// between them by number, to show that the groups follow the sources' order.
     fn machines() -> AppState {
-        let mut state = state_on(DaemonLabel::in_app());
+        let mut state = state_on(here());
         the_machine_mut(&mut state).connection = ConnectionState::Connected;
         state.machines.sources = vec![source("Coder", true), source("Cloud", false)];
         let rows: [(&str, Option<&str>, Option<&str>); 7] = [

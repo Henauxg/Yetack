@@ -11,9 +11,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::config::Environment;
 use tracing_subscriber::EnvFilter;
 
+use crate::config::Environment;
 use crate::prefs_file::PREFS_FOLDER;
 
 /// Log level when `RUST_LOG` is not set.

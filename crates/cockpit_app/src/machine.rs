@@ -3,7 +3,7 @@
 //!
 //! Every daemon numbers its own agents and terminals from 1, so two daemons give the same ids. The
 //! app gives each an id of its own: the machine in the high bits, the daemon's id in the low ones.
-//! This computer is machine 0, whose agents and terminals keep the daemon's ids. The connection to
+//! Machine 0's agents and terminals keep the daemon's ids. The connection to
 //! each machine translates the ids of what it sends and receives.
 
 use cockpit_client::{SessionUpdate, Welcome};
@@ -15,15 +15,12 @@ use serde::Deserialize;
 const DAEMON_BITS: u32 = 20;
 const DAEMON_MASK: u32 = (1 << DAEMON_BITS) - 1;
 
-/// A machine the app reaches. The default is this computer.
+/// A machine the app reaches. The default is machine 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Deserialize)]
 #[serde(transparent)]
 pub struct MachineId(u16);
 
 impl MachineId {
-    /// This computer: a daemon in the app, the background service, or a socket here.
-    pub const THIS: Self = Self(0);
-
     /// The last machine whose number fits in the high bits of an app id.
     pub const LAST: Self = Self((1 << (u32::BITS - DAEMON_BITS)) - 1);
 

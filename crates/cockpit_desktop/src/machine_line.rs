@@ -1,7 +1,6 @@
 //! What the window says of each machine: the shared state's words, and those of features only the
 //! desktop has, such as this computer's "No daemon answers" screen.
 
-use cockpit_app::daemon_label::DaemonPlace;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::machine_status::{
     self, LineLink, MachineStatus, StatusAction, StatusLine, StripLine, Tone,
@@ -9,8 +8,9 @@ use cockpit_app::state::machine_status::{
 use cockpit_app::state::machines::{self, MachineRow, RowNote};
 use cockpit_app::state::{AppState, ConnectionState, MachineState};
 
-use crate::local::LocalDaemon;
+use crate::local::{self, LocalDaemon};
 use crate::no_daemon::{Absence, NoDaemon};
+use crate::reach_label::ReachPlace;
 
 /// The note of this computer's row while its daemon runs in the app.
 const STOPS_WITH_APP: &str = "Its agents stop when the app closes.";
@@ -64,7 +64,7 @@ pub fn status(
     known: &MachineState,
 ) -> MachineStatus<LineAction> {
     match &local.screen {
-        Some(screen) if machine == MachineId::THIS => {
+        Some(screen) if machine == local::THIS => {
             machine_status::with_update(known, screen_status(screen))
         }
         Some(_) | None => machine_status::status(known).into_actions(),
@@ -114,10 +114,12 @@ pub fn strip_lines(state: &AppState, local: &LocalDaemon) -> Vec<StripLine<LineA
 pub fn rows(state: &AppState, local: &LocalDaemon) -> Vec<MachineRow<LineAction>> {
     let mut rows = machines::rows(state, |machine, known| status(local, machine, known));
     for row in &mut rows {
-        let stops_with_app = state
-            .machines
-            .get(row.machine)
-            .is_some_and(|known| known.is_connected() && known.daemon.place == DaemonPlace::InApp);
+        let stops_with_app = row.machine == local::THIS
+            && local.label.place == ReachPlace::InApp
+            && state
+                .machines
+                .get(row.machine)
+                .is_some_and(MachineState::is_connected);
         if stops_with_app {
             row.note = Some(RowNote::Text(STOPS_WITH_APP));
         }
@@ -148,21 +150,22 @@ mod tests {
     use cockpit_protocol::PROTOCOL_VERSION;
 
     use super::*;
+    use crate::reach_label::ReachLabel;
     use crate::{local, no_daemon};
 
     /// Shows this computer's screen.
     fn ask(state: &mut AppState, local: &mut LocalDaemon, error: &str, absence: Absence) {
-        let label = DaemonLabel::service();
+        let label = ReachLabel::service();
         no_daemon::show(state, local, &label, error.to_owned(), absence, None);
     }
 
     fn local_status(state: &AppState, local: &LocalDaemon) -> MachineStatus<LineAction> {
-        status(local, MachineId::THIS, local::this(state))
+        status(local, local::THIS, local::this(state))
     }
 
     #[test]
     fn this_computer_says_how_it_connects_and_asks_where_agents_run() {
-        let mut state = local::new_state(DaemonLabel::service());
+        let mut state = local::new_state(&ReachLabel::service());
         let mut local = LocalDaemon::default();
         let connecting = local_status(&state, &local);
         ask(&mut state, &mut local, "no socket", Absence::NothingRuns);
@@ -201,7 +204,7 @@ mod tests {
 
     #[test]
     fn an_older_daemon_of_this_computer_offers_its_update_before_the_screens_choice() {
-        let mut state = local::new_state(DaemonLabel::service());
+        let mut state = local::new_state(&ReachLabel::service());
         let mut local = LocalDaemon::default();
         ask(&mut state, &mut local, "refused", Absence::Failed);
         local::this_mut(&mut state).version_gap = Some(VersionGap {
@@ -228,7 +231,7 @@ mod tests {
 
     #[test]
     fn the_screen_is_this_computers_alone() {
-        let mut state = local::new_state(DaemonLabel::socket());
+        let mut state = local::new_state(&ReachLabel::socket());
         let mut local = LocalDaemon::default();
         let server = MachineId::new(1);
         state.machines.insert(
@@ -246,7 +249,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                (vec![MachineId::THIS], "No daemon yet."),
+                (vec![local::THIS], "No daemon yet."),
                 (vec![server], "Connecting…")
             ]
         );
@@ -254,8 +257,11 @@ mod tests {
 
     #[test]
     fn a_row_says_that_the_agents_in_the_app_stop_with_it_and_counts_to_no_retry_on_the_screen() {
-        let mut state = local::new_state(DaemonLabel::in_app());
-        let mut local = LocalDaemon::default();
+        let mut state = local::new_state(&ReachLabel::in_app());
+        let mut local = LocalDaemon {
+            label: ReachLabel::in_app(),
+            ..LocalDaemon::default()
+        };
         let note = |state: &AppState, local: &LocalDaemon| {
             rows(state, local)
                 .into_iter()
@@ -266,7 +272,7 @@ mod tests {
         let connecting = note(&state, &local);
         local::this_mut(&mut state).connection = ConnectionState::Connected;
         let in_app = note(&state, &local);
-        local::this_mut(&mut state).daemon = DaemonLabel::service();
+        local::set_label(&mut state, &mut local, ReachLabel::service());
         let service = note(&state, &local);
         ask(&mut state, &mut local, "refused", Absence::Failed);
         let asked = rows(&state, &local).remove(0);
@@ -280,7 +286,7 @@ mod tests {
 
     #[test]
     fn the_window_says_it_retries_only_when_it_does() {
-        let mut state = local::new_state(DaemonLabel::socket());
+        let mut state = local::new_state(&ReachLabel::socket());
         let mut local = LocalDaemon::default();
         ask(&mut state, &mut local, "refused", Absence::Failed);
         let on_the_screen = lost_connection(local::this(&state));

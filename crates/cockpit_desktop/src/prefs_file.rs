@@ -10,10 +10,10 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::config::Environment;
 use cockpit_app::prefs::Prefs;
 use serde::Serialize;
 
+use crate::config::Environment;
 use crate::desktop_state::DesktopPrefs;
 
 pub const PREFS_FOLDER: &str = "yetack-desktop";

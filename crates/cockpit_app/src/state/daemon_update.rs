@@ -1517,7 +1517,9 @@ mod tests {
     use crate::daemon_label::DaemonLabel;
     use crate::machine_config::{InstallChoice, MachineSourceConfig, UpdateChoice};
     use crate::state::daemon_probe::LinuxCpu;
-    use crate::state::fixtures::{MACHINE, state_with, summary, the_machine, the_machine_mut};
+    use crate::state::fixtures::{
+        MACHINE, here, state_with, summary, the_machine, the_machine_mut,
+    };
     use crate::state::machine_sources::{MachineStop, SourceMachine, SourceState};
     use crate::state::pages::{self, PageKey};
     use crate::state::update_offer::OlderDaemon;
@@ -1687,11 +1689,12 @@ mod tests {
         state
     }
 
-    /// This computer, connected to its background service, which runs another build.
+    /// This computer, whose update plan restarts its background service, which runs another
+    /// build.
     fn with_local_service(agents: &[AgentStatus]) -> AppState {
         let summaries = (1..).zip(agents).map(|(id, status)| summary(id, *status));
         let mut state = state_with(summaries.collect());
-        the_machine_mut(&mut state).daemon = DaemonLabel::service();
+        the_machine_mut(&mut state).daemon = here();
         the_machine_mut(&mut state).update_plan = Some(service_plan());
         connect(&mut state, MACHINE, &other_build());
         state
