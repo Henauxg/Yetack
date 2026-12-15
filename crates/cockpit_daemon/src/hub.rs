@@ -12,6 +12,7 @@ mod folders;
 mod history;
 mod input;
 mod order;
+mod past_sessions;
 mod requests;
 mod restore;
 mod scheduled;

@@ -1,18 +1,22 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 #[cfg(unix)]
 use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
     AccountId, AccountState, AgentId, CostUsd, DaemonId, ErrorBody, Frame, MoveProgress,
-    PermissionMode, Repository, Request, ResponseBody, ResponseResult, Seq, ShellChoice, SignIn,
-    SlashCommand, Snapshot, TaskId, TerminalId, Timestamp, TransferAction, TransferId,
+    PermissionMode, Repository, Request, ResponseBody, ResponseResult, Seq, SessionSearchParams,
+    ShellChoice, SignIn, SlashCommand, Snapshot, TaskId, TerminalId, Timestamp, TransferAction,
+    TransferId,
 };
 use tokio::sync::{mpsc, oneshot};
 
 use crate::blocking::BlockingError;
 use crate::hub::folders::{BeforeMove, Clearing, ForkCopied, ForkOf};
+use crate::hub::past_sessions::SearchProgress;
 use crate::hub::start::{FolderRequest, Start};
 use crate::hub::terminals::{SpawnedShell, TerminalKind};
 use crate::hub::transfers::Landed;
@@ -34,6 +38,14 @@ pub(crate) enum HubInput {
     },
     Request {
         request: Request,
+        reply: Reply,
+    },
+    /// `sessions.search` from a client's connection, which keeps `cancel` to stop the search,
+    /// and writes the progress the search sends to `progress`.
+    SessionsSearch {
+        params: SessionSearchParams,
+        cancel: Arc<AtomicBool>,
+        progress: SearchProgress,
         reply: Reply,
     },
     /// A connection from under the daemon asks which agent's `claude` is `process`, the daemon's

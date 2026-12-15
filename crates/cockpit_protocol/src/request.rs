@@ -18,6 +18,7 @@ use crate::ids::{
     AccountId, AgentId, BackgroundTaskId, ClaudeSessionId, ItemId, PendingId, ProcessId, PromptId,
     ScheduledPromptId,
 };
+use crate::session_search::{SessionLookupParams, SessionSearchParams, SessionsOlderParams};
 use crate::settings::Settings;
 use crate::task::{TaskParams, TaskPauseParams, TaskSaveParams};
 use crate::terminal::{
@@ -199,6 +200,18 @@ pub enum Request {
     SessionsList,
     /// Starts an agent from a past Claude session. Answered by `AgentStarted`.
     SessionsResume(SessionResumeParams),
+    /// Searches the text of an account's sessions, newest first, and sends its progress to this
+    /// client alone. A new search, or the end of the connection, cancels the one that runs.
+    /// Answered by `SessionSearchEnded` once it ends.
+    SessionsSearch(SessionSearchParams),
+    /// Cancels this client's running search, if any. Answered by `Done`.
+    SessionsSearchCancel,
+    /// The session with this id, in each account that has one. Answered by `Sessions`, without
+    /// counts.
+    SessionsLookup(SessionLookupParams),
+    /// The next sessions of an account after the ones listed. Answered by `Sessions`, with the
+    /// account's count.
+    SessionsOlder(SessionsOlderParams),
     /// The folders inside a folder of the daemon's machine, for the new agent page. Answered by
     /// `Directory`, which holds folders alone. Any folder the daemon's user can read lists: an
     /// agent can start in any of them.
@@ -380,6 +393,14 @@ pub enum Method {
     SessionsList,
     #[strum(serialize = "sessions.resume")]
     SessionsResume,
+    #[strum(serialize = "sessions.search")]
+    SessionsSearch,
+    #[strum(serialize = "sessions.search_cancel")]
+    SessionsSearchCancel,
+    #[strum(serialize = "sessions.lookup")]
+    SessionsLookup,
+    #[strum(serialize = "sessions.older")]
+    SessionsOlder,
     #[strum(serialize = "folders.list")]
     FoldersList,
     #[strum(serialize = "claude.defaults")]
@@ -879,6 +900,10 @@ impl Request {
             Self::DaemonSetClaudeCommand(_) => Method::DaemonSetClaudeCommand,
             Self::SessionsList => Method::SessionsList,
             Self::SessionsResume(_) => Method::SessionsResume,
+            Self::SessionsSearch(_) => Method::SessionsSearch,
+            Self::SessionsSearchCancel => Method::SessionsSearchCancel,
+            Self::SessionsLookup(_) => Method::SessionsLookup,
+            Self::SessionsOlder(_) => Method::SessionsOlder,
             Self::FoldersList(_) => Method::FoldersList,
             Self::ClaudeDefaults(_) => Method::ClaudeDefaults,
             Self::MachineLoad => Method::MachineLoad,
@@ -981,6 +1006,7 @@ impl Serialize for Request {
             Self::SettingsSet(params) => tagged(method, params, serializer),
             Self::DaemonSetClaudeCommand(params) => tagged(method, params, serializer),
             Self::SessionsList
+            | Self::SessionsSearchCancel
             | Self::MachineLoad
             | Self::MachineTerminals
             | Self::AccountsList
@@ -990,6 +1016,9 @@ impl Serialize for Request {
             }
             .serialize(serializer),
             Self::SessionsResume(params) => tagged(method, params, serializer),
+            Self::SessionsSearch(params) => tagged(method, params, serializer),
+            Self::SessionsLookup(params) => tagged(method, params, serializer),
+            Self::SessionsOlder(params) => tagged(method, params, serializer),
             Self::FoldersList(params) => tagged(method, params, serializer),
             Self::ClaudeDefaults(params) => tagged(method, params, serializer),
             Self::MachineTerminalOpen(params) => tagged(method, params, serializer),
@@ -1083,6 +1112,10 @@ impl<'de> Deserialize<'de> for Request {
             Method::DaemonSetClaudeCommand => Self::DaemonSetClaudeCommand(params(raw)?),
             Method::SessionsList => Self::SessionsList,
             Method::SessionsResume => Self::SessionsResume(params(raw)?),
+            Method::SessionsSearch => Self::SessionsSearch(params(raw)?),
+            Method::SessionsSearchCancel => Self::SessionsSearchCancel,
+            Method::SessionsLookup => Self::SessionsLookup(params(raw)?),
+            Method::SessionsOlder => Self::SessionsOlder(params(raw)?),
             Method::FoldersList => Self::FoldersList(params(raw)?),
             Method::ClaudeDefaults => Self::ClaudeDefaults(params(raw)?),
             Method::MachineLoad => Self::MachineLoad,

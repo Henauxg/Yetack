@@ -10,7 +10,7 @@ use cockpit_app::machine::MachineId;
 use cockpit_app::path_style::{self, PathStyle};
 use cockpit_app::prefs::AccountColor;
 use cockpit_app::state::accounts::{self, AccountLabel};
-use cockpit_app::state::actions::{self, Direction, StartField};
+use cockpit_app::state::actions::{self, StartField};
 use cockpit_app::state::claude_defaults::{self, Lookup, PageDefaults};
 use cockpit_app::state::field_palette::{self, Field, KeyResult, PaletteKey, Written};
 use cockpit_app::state::folder_field::{self, FieldOwner};
@@ -19,15 +19,12 @@ use cockpit_app::state::projects::{self, ProjectKey};
 use cockpit_app::state::{
     AppState, FormMenu, Loadable, NewAgentForm, NewAgentTab, Utf16Offset, machine_picker,
 };
-use cockpit_protocol::{Effort, MAX_TITLE_CHARS, PastSession, PermissionMode, Timestamp};
+use cockpit_protocol::{Effort, MAX_TITLE_CHARS, PermissionMode, Timestamp};
 use dioxus::prelude::*;
 use rfd::AsyncFileDialog;
 
-use crate::bridge::{
-    self, FOLDER_FIELD_ID, HIGHLIGHTED_CLASS, HighlightedList, NEW_AGENT_PROMPT_ID,
-};
+use crate::bridge::{self, FOLDER_FIELD_ID, HIGHLIGHTED_CLASS, NEW_AGENT_PROMPT_ID};
 use crate::connection::{Clock, Cockpit};
-use crate::local;
 use crate::ui::accounts::{AccountMini, AccountPicker};
 use crate::ui::composer::mode_icon;
 use crate::ui::icons::{Icon, IconKind};
@@ -35,11 +32,11 @@ use crate::ui::machine_picker::MachinePicker;
 use crate::ui::palette::{FieldPalette, palette_key_of};
 use crate::ui::presence::{Presence, use_presence};
 use crate::ui::projects_tab;
+use crate::ui::resume_tab::ResumeTab;
 use crate::ui::voice::{FieldMic, FieldWordsRow, stop_dictation_first};
 use crate::voice_desk::VoiceDesk;
 use crate::voice_state::Destination;
 
-use crate::ui::dialogs::use_pointer_moves;
 use crate::ui::folder_field::{FolderRows, folder_key, type_folder};
 
 /// Recent folders the new agent page offers.
@@ -49,16 +46,14 @@ const RECENT_FOLDERS: usize = 6;
 const NEW_AGENT_VOICE_ID: &str = "new-agent-voice";
 
 /// The widths of the rows that stand for folders and sessions on their way.
-const PLACEHOLDER_WIDTHS: [&str; RECENT_FOLDERS] = ["72%", "58%", "66%", "50%", "62%", "54%"];
+pub(super) const PLACEHOLDER_WIDTHS: [&str; RECENT_FOLDERS] =
+    ["72%", "58%", "66%", "50%", "62%", "54%"];
 
 /// The project choice that lets the app pick the project from the folder.
 const AUTOMATIC: &str = "Automatic";
 
 const NAME_FIELD_ID: &str = "new-agent-name";
 const NEW_AGENT_MACHINE_ID: &str = "new-agent-machine";
-
-/// The "Resume a session" tab's search field.
-const SESSION_SEARCH_ID: &str = "new-agent-session-search";
 
 /// What the menu buttons say when the form keeps Claude Code's default.
 pub(super) const DEFAULT_MODEL: &str = "Default model";
@@ -102,7 +97,7 @@ pub(super) fn NewAgentPage(form: NewAgentForm) -> Element {
             if start {
                 StartForm { form }
             } else {
-                ResumeList { starting: form.starting }
+                ResumeTab { starting: form.starting }
             }
         }
     }
@@ -260,7 +255,7 @@ fn folder_parts(folder: &Path) -> (String, String) {
 /// A path on one line, cut at its start since its end tells folders apart: the parent dim, the
 /// folder's own name bright.
 #[component]
-fn FolderPath(folder: PathBuf) -> Element {
+pub(super) fn FolderPath(folder: PathBuf) -> Element {
     let (parent, name) = folder_parts(&folder);
     rsx! {
         span { class: "mono folder-path", title: "{path_style::shown(&folder)}",
@@ -971,155 +966,6 @@ pub(super) fn FormModeMenu(
                     span { "{format::mode_label(choice)}" }
                     span { class: "muted small", "{format::mode_description(choice)}" }
                 }
-            }
-        }
-    }
-}
-
-#[component]
-fn ResumeList(starting: bool) -> Element {
-    let cockpit: Cockpit = use_context();
-    let Clock(now) = use_context::<Clock>();
-    let (query, highlighted) = {
-        let drafts = cockpit.drafts.read();
-        (
-            drafts.new_agent.session_query.clone(),
-            drafts.new_agent.session_highlighted,
-        )
-    };
-    // Follows the keyboard alone, as the other fields.
-    let query_seed = use_hook(|| query.clone());
-    let pointer = use_pointer_moves();
-    let (sessions, machine, of_one_account) = {
-        let drafts = cockpit.drafts.read();
-        let state = cockpit.state.read();
-        let form_machine = match state.ui.pages.new_agent() {
-            Some(form) => form.machine,
-            _ => MachineId::THIS,
-        };
-        let known = state
-            .machines
-            .get(form_machine)
-            .unwrap_or(local::this(&state));
-        let sessions = match &known.sessions {
-            Loadable::Loaded(_) => Loadable::Loaded(
-                actions::listed_sessions(&state, &drafts)
-                    .into_iter()
-                    .cloned()
-                    .collect::<Vec<PastSession>>(),
-            ),
-            Loadable::NotRequested => Loadable::NotRequested,
-            Loadable::Loading => Loadable::Loading,
-            Loadable::Failed(error) => Loadable::Failed(error.clone()),
-        };
-        let of_one_account = accounts::resume_account(&state).is_some();
-        (sessions, known.daemon.machine.clone(), of_one_account)
-    };
-    let now = now();
-    let searching = !query.trim().is_empty();
-    rsx! {
-        div { class: "page-body",
-            div { class: "resume-tools",
-                div { class: "folder-field session-search",
-                    Icon { kind: IconKind::Search, size: 16 }
-                    input {
-                        id: SESSION_SEARCH_ID,
-                        class: "folder-input",
-                        r#type: "text",
-                        spellcheck: false,
-                        aria_label: "Find a session",
-                        placeholder: "Find a session by its title or folder",
-                        initial_value: "{query_seed}",
-                        onmounted: move |_| bridge::focus_field_at_end(SESSION_SEARCH_ID),
-                        oninput: move |event: FormEvent| cockpit.with_drafts(|_, drafts| actions::session_query(drafts, event.value())),
-                        onkeydown: move |event: KeyboardEvent| match event.key() {
-                            Key::ArrowDown => {
-                                cockpit.with_drafts(|state, drafts| actions::session_move(state, drafts, Direction::Down));
-                                bridge::scroll_to_highlighted(HighlightedList::DialogOrPage);
-                            }
-                            Key::ArrowUp => {
-                                cockpit.with_drafts(|state, drafts| actions::session_move(state, drafts, Direction::Up));
-                                bridge::scroll_to_highlighted(HighlightedList::DialogOrPage);
-                            }
-                            Key::Enter => cockpit.change_with_drafts(|state, drafts| actions::session_pick(state, drafts, None)),
-                            _ => {}
-                        },
-                    }
-                    span { class: "key-hint", "Enter" }
-                }
-            }
-            if of_one_account {
-                span { class: "page-note", "This account's Claude sessions on {machine} that no agent runs now, newest first." }
-            } else {
-                span { class: "page-note", "Claude sessions on {machine} that no agent runs now, newest first." }
-            }
-            match sessions {
-                Loadable::NotRequested | Loadable::Loading => rsx! {
-                    div { class: "session-list", role: "status", aria_label: "Loading the sessions",
-                        for (index, width) in PLACEHOLDER_WIDTHS.iter().enumerate() {
-                            div { key: "{index}", class: "session-row placeholder", aria_hidden: true,
-                                span { class: "session-text",
-                                    span { class: "skeleton skeleton-line", style: "width: 38%" }
-                                    span { class: "skeleton skeleton-line", style: "width: {width}" }
-                                }
-                                span { class: "skeleton skeleton-line", style: "width: 64px" }
-                            }
-                        }
-                    }
-                },
-                Loadable::Failed(error) => rsx! {
-                    span { class: "page-note", "The sessions did not load: {error}" }
-                },
-                Loadable::Loaded(sessions) => rsx! {
-                    if sessions.is_empty() {
-                        span { class: "page-note",
-                            if searching {
-                                "No session matches."
-                            } else if of_one_account {
-                                "No past session of this account."
-                            } else {
-                                "No past session."
-                            }
-                        }
-                    }
-                    div { class: "session-list", role: "listbox", aria_label: "Sessions",
-                        // Keyed by position: the daemon's list does not promise one entry per
-                        // session.
-                        for (index, session) in sessions.into_iter().enumerate() {
-                            {
-                                let turns = format::count(usize::try_from(session.turns).unwrap_or(usize::MAX), "turn", "turns");
-                                let chosen = index == highlighted;
-                                rsx! {
-                                    button {
-                                        key: "{index}",
-                                        class: if chosen { "session-row {HIGHLIGHTED_CLASS}" } else { "session-row" },
-                                        role: "option",
-                                        aria_selected: chosen,
-                                        disabled: starting,
-                                        onmousemove: move |event: MouseEvent| {
-                                            // Writing the drafts renders their readers: only a new row does.
-                                            if pointer.moved(&event) && !starting && cockpit.drafts.peek().new_agent.session_highlighted != index {
-                                                cockpit.with_drafts(|state, drafts| actions::session_point(state, drafts, index));
-                                            }
-                                        },
-                                        onclick: move |_| cockpit.change_with_drafts(|state, drafts| actions::session_pick(state, drafts, Some(index))),
-                                        span { class: "session-text",
-                                            span { class: "session-title-line",
-                                                span { class: "session-title", title: "{session.title}", "{session.title}" }
-                                            }
-                                            FolderPath { folder: session.folder.clone() }
-                                        }
-                                        span { class: "session-meta",
-                                            span { "{format::ago(session.last_activity, now)}" }
-                                            span { "{turns}" }
-                                        }
-                                        span { class: "session-resume", "Resume" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
             }
         }
     }

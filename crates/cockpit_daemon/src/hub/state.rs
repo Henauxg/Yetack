@@ -375,6 +375,12 @@ impl Hub {
                 let _ = reply.send(registration);
             }
             HubInput::Request { request, reply } => self.request(request, reply),
+            HubInput::SessionsSearch {
+                params,
+                cancel,
+                progress,
+                reply,
+            } => self.sessions_search(params, cancel, progress, reply),
             #[cfg(unix)]
             HubInput::AgentOfProcess { process, reply } => {
                 // The connection may have closed meanwhile.

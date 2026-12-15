@@ -4,6 +4,7 @@
 //! render the transcript again.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 use cockpit_protocol::{AgentId, Image, PendingId};
 
@@ -80,6 +81,9 @@ pub struct NewAgentDraft {
     pub name: String,
     /// What the "Resume a session" tab's search field holds.
     pub session_query: String,
+    /// When the search field last changed: the search inside the conversations waits for it to
+    /// stay still.
+    pub session_typed_at: Option<Instant>,
     /// An index into the sessions the query leaves.
     pub session_highlighted: usize,
     /// The "/" palette over the first message, while it is open.

@@ -9,8 +9,8 @@ use cockpit_protocol::{
     Account, AccountId, AgentDetails, AgentId, AgentStatus, AgentSummary, AnswerState,
     BackgroundTask, BackgroundTaskStatus, BuildCommit, ClaudeSessionId, DaemonId, FileEdit,
     FoundFile, IgnoredSearch, IgnoredSearched, Image, ItemBody, ItemId, PastSession, PendingId,
-    PlanUsage, ReleaseVersion, ScheduledPrompt, Seq, SessionUse, Settings, SlashCommand, Timestamp,
-    ToolCallStatus, TranscriptItem, WaitingPrompt, list_order,
+    PlanUsage, ReleaseVersion, ScheduledPrompt, Seq, SessionSearchId, SessionUse, Settings,
+    SlashCommand, Timestamp, ToolCallStatus, TranscriptItem, WaitingPrompt, list_order,
 };
 
 use super::accounts::SignIns;
@@ -29,6 +29,7 @@ use super::machine_terminals::MachineTerminals;
 use super::move_progress::{FailedRun, LocalRun};
 use super::no_daemon::{NoDaemon, SERVICE_OFFERED};
 use super::page_copy::PageCopies;
+use super::past_sessions::{ConversationSearch, OlderSessions, SessionCounts};
 use super::relocate::FormId;
 use super::resume::Resume;
 use super::sending::Sending;
@@ -578,8 +579,18 @@ pub struct MachineState {
     pub other_plan_usage: BTreeMap<AccountId, PlanUsage>,
     /// What `accounts.list` last answered: whether each account is signed in, and how.
     pub sign_ins: SignIns,
-    /// Past Claude sessions, for the new agent page.
+    /// Past Claude sessions, for the new agent page: the newest of every account, then the
+    /// older ones "Show older sessions" brought.
     pub sessions: Loadable<Vec<PastSession>>,
+    /// Each account's count of sessions, which `sessions.list` gives. `None` from a daemon older
+    /// than the search inside the conversations, the lookup by id and `sessions.older`.
+    pub session_counts: Option<SessionCounts>,
+    /// `sessions.older` of each account that is loading a page or failed to: absent is idle.
+    pub older_sessions: BTreeMap<AccountId, OlderSessions>,
+    /// The last search inside the conversations: one at a time per machine, as the daemon runs one
+    /// per connection.
+    pub session_search: Option<ConversationSearch>,
+    pub next_search: SessionSearchId,
     /// The daemon is older than `folders.list`: the folder field lists nothing until the app
     /// connects again.
     pub folders_unknown: bool,
@@ -652,6 +663,10 @@ impl MachineState {
             other_plan_usage: BTreeMap::new(),
             sign_ins: SignIns::default(),
             sessions: Loadable::NotRequested,
+            session_counts: None,
+            older_sessions: BTreeMap::new(),
+            session_search: None,
+            next_search: SessionSearchId::new(1),
             folders_unknown: false,
             claude_defaults: KnownDefaults::default(),
             version_gap: None,

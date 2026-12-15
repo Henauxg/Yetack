@@ -36,6 +36,7 @@ mod request;
 mod response;
 mod schedule;
 mod session;
+mod session_search;
 mod settings;
 mod stored_bool;
 mod task;
@@ -97,14 +98,20 @@ pub use request::{
 };
 pub use response::{
     ClaudeDefaults, CommandChanges, Completeness, DirEntry, DirListing, EntryKind, EntryLink,
-    ErrorBody, ErrorCode, FoundFile, GitIgnore, HistoryPage, IgnoredSearched, McpSignIn,
-    OlderItems, PastSession, ResponseBody, ResponseResult, is_pdf_name,
+    ErrorBody, ErrorCode, FoundFile, GitIgnore, HistoryPage, IgnoredSearched,
+    MAX_FIRST_PROMPT_CHARS, McpSignIn, OlderItems, PastSession, ResponseBody, ResponseResult,
+    is_pdf_name,
 };
 pub use schedule::{
     MAX_EVERY_HOURS, Schedule, ScheduleError, TaskDate, TaskTime, TaskZone, Weekday,
 };
 pub use session::{
     BuildCommit, Catchup, ClientMessage, PROTOCOL_VERSION, ReleaseVersion, ServerMessage, Snapshot,
+};
+pub use session_search::{
+    MAX_SEARCH_QUERY_CHARS, MIN_SEARCH_QUERY_CHARS, MatchedLine, SearchOutcome, SearchScope,
+    SessionCount, SessionCursor, SessionLookupParams, SessionMatch, SessionSearchEnd,
+    SessionSearchId, SessionSearchParams, SessionSearchProgress, SessionsOlderParams, Speaker,
 };
 pub use settings::Settings;
 pub use stored_bool::{FromStoredBool, enum_or_stored_bool};

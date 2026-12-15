@@ -12902,6 +12902,7 @@ html.splitting * {
 .folder-note {
   font-size: 12.5px;
   color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 /* The agent map (Ctrl+M): the outline of the agent and its subagents, the selected row's details
@@ -13973,6 +13974,203 @@ button.map-toggle:hover {
 
 .session-row.highlighted .session-resume {
   opacity: 1;
+}
+
+/* The line under a session's title: its first prompt, or the line of a conversation that holds
+   the query. */
+.session-line {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.session-speaker {
+  color: var(--dim);
+}
+
+.session-hit {
+  border-radius: 3px;
+  background: var(--find-match);
+  color: var(--text-bright);
+}
+
+/* A row the search found after the list first showed comes in; one that goes folds shut, so the
+   rows under it move up with it rather than at once. */
+.session-row.arrived {
+  animation: unfold var(--motion-in) var(--ease-out) backwards;
+}
+
+.session-row.leaving {
+  overflow: hidden;
+  animation: session-row-out var(--motion-out) var(--ease-in) forwards;
+}
+
+@keyframes session-row-out {
+  from {
+    max-height: 80px;
+  }
+
+  to {
+    max-height: 0;
+    min-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    opacity: 0;
+  }
+}
+
+/* The "Resume a session" tab's sections, its search's state and its foot fold open and shut. */
+.resume-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: line-fold-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.resume-fold.leaving,
+.presence.leaving > .resume-fold {
+  animation: line-fold-out var(--motion-out) var(--ease-in) forwards;
+}
+
+/* The note that no session matches and the foot sit in the page's body: its gap closes with
+   them. */
+.resume-empty,
+.resume-foot-fold {
+  --fold-gap: 14px;
+}
+
+/* `overflow: hidden` lets the row shut to 0. An explicit `min-height: 0` would make WebKitGTK keep
+   the clip's old height when a resized dock wraps its content, and cut its last line. */
+.resume-fold-clip {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.resume-section-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 10px 10px 4px;
+}
+
+.resume-section-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+}
+
+.resume-section-title {
+  flex: none;
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--dim);
+}
+
+.resume-status {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.resume-spinner {
+  animation:
+    spin var(--motion-spin) linear infinite,
+    fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.presence.leaving > .resume-spinner {
+  animation:
+    spin var(--motion-spin) linear infinite,
+    fade-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.resume-status-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.resume-answers {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color var(--motion-hover) var(--ease);
+}
+
+.resume-answers:hover {
+  color: var(--text);
+}
+
+.resume-answers input {
+  margin: 0;
+  accent-color: var(--teal);
+  transition: transform var(--motion-hover) var(--ease);
+}
+
+.resume-answers:active input {
+  transform: scale(var(--press-scale));
+}
+
+.resume-id-note {
+  padding: 4px 10px;
+}
+
+.resume-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 10px 10px 2px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.resume-foot-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.resume-foot-error {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--red);
+}
+
+/* The spinner takes the text's place while the next sessions load, so the button keeps its
+   size. */
+.resume-older {
+  position: relative;
+  flex: none;
+}
+
+.resume-older-text.hidden {
+  visibility: hidden;
+}
+
+.resume-older-spinner {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  margin: -0.5em 0 0 -0.5em;
 }
 
 /* Claude accounts. Each account has a color, which `--acct` carries: its tag, its dot, the
@@ -17272,6 +17470,14 @@ html.splitting .sidebar {
 
   .section-tabs {
     flex-wrap: wrap;
+  }
+
+  /* The Resume tab's checkbox goes under its section's title, and its button under the foot's
+     text, when they share no line. */
+  .resume-section-head,
+  .resume-foot {
+    flex-wrap: wrap;
+    row-gap: 6px;
   }
 
   /* The fork's and the move's columns share the width, and their pickers shrink. */

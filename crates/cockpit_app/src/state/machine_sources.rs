@@ -1376,6 +1376,7 @@ mod tests {
             folder: "/srv/old".into(),
             last_activity: Timestamp::from_unix_millis(1_000),
             turns: 2,
+            first_prompt: None,
             account: AccountId::DEFAULT,
         }]);
 

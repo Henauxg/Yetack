@@ -25,6 +25,7 @@ mod scheduled_jobs;
 mod serve;
 mod server;
 mod session_copy;
+mod session_search;
 mod session_transfer;
 mod sessions;
 mod store;

@@ -14,14 +14,14 @@ use std::fs::File;
 use std::io;
 use std::io::{BufRead, BufReader, Read, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use claude_protocol::{
     MessageOrigin, OutputLine, PermissionMode as ClaudePermissionMode, TypedCommand,
 };
 use cockpit_protocol::{
-    AccountId, ClaudeSessionId, CostUsd, MAX_LINE_BYTES, MAX_TITLE_CHARS, PastSession,
-    PermissionMode, Timestamp, TranscriptItem,
+    AccountId, ClaudeSessionId, CostUsd, MAX_FIRST_PROMPT_CHARS, MAX_LINE_BYTES, MAX_TITLE_CHARS,
+    PastSession, PermissionMode, SessionCount, SessionCursor, Timestamp, TranscriptItem,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -40,20 +40,22 @@ const PROJECT_NAME_FILL: char = '-';
 const MAX_PROJECT_NAME_CHARS: usize = 200;
 /// The bytes read from each end of a file for its title and folder.
 const CHUNK_BYTES: u64 = 64 * 1024;
-/// The newest sessions listed.
+/// The most sessions a list holds: `sessions.list` of all accounts, or a page of `sessions.older`.
 const MAX_SESSIONS: usize = 100;
 /// How long listing or finding the sessions may take: each reads the start of many transcripts.
 pub(crate) const READ_TIME: Duration = Duration::from_secs(30);
 
 /// The keys of Claude Code's session lines that matter here.
-const TYPE_KEY: &str = "type";
+pub(crate) const TYPE_KEY: &str = "type";
 const USER_TYPE: &str = "user";
-const MESSAGE_KEY: &str = "message";
-const CONTENT_KEY: &str = "content";
-const TEXT_KEY: &str = "text";
-const TEXT_TYPE: &str = "text";
+/// How a user line names its type, as Claude Code writes its JSON, without spaces.
+pub(crate) const USER_LINE_MARK: &str = "\"type\":\"user\"";
+pub(crate) const MESSAGE_KEY: &str = "message";
+pub(crate) const CONTENT_KEY: &str = "content";
+pub(crate) const TEXT_KEY: &str = "text";
+pub(crate) const TEXT_TYPE: &str = "text";
 const CWD_KEY: &str = "cwd";
-const SIDECHAIN_KEY: &str = "isSidechain";
+pub(crate) const SIDECHAIN_KEY: &str = "isSidechain";
 const META_KEY: &str = "isMeta";
 const COMPACT_SUMMARY_KEY: &str = "isCompactSummary";
 const ORIGIN_KEY: &str = "origin";
@@ -61,7 +63,7 @@ const COST_STATE_TYPE: &str = "cost-state";
 const TOTAL_COST_KEY: &str = "totalCostUSD";
 const PERMISSION_MODE_KEY: &str = "permissionMode";
 const TIMESTAMP_KEY: &str = "timestamp";
-const TOOL_RESULT_MARK: &str = "\"tool_result\"";
+pub(crate) const TOOL_RESULT_MARK: &str = "\"tool_result\"";
 const NEWLINE: u8 = b'\n';
 
 /// The keys of the titles, in the order they win: one the user set, then one Claude wrote, then
@@ -83,33 +85,107 @@ pub(crate) struct AccountFolder {
 }
 
 /// A session file found in an account's folder.
-struct SessionFile {
-    modified: SystemTime,
-    path: PathBuf,
-    account: AccountId,
+pub(crate) struct SessionFile {
+    pub(crate) modified: Timestamp,
+    pub(crate) id: ClaudeSessionId,
+    pub(crate) path: PathBuf,
+    pub(crate) account: AccountId,
 }
 
-/// The newest sessions of all the accounts, newest first.
-pub(crate) fn list(accounts: &[AccountFolder]) -> Vec<PastSession> {
-    let mut files: Vec<SessionFile> = Vec::new();
-    for account in accounts {
-        add_session_files(account, &mut files);
+impl SessionFile {
+    /// The order of every list: newest first, then by id from last to first, as [`SessionCursor`]
+    /// says.
+    fn order(&self) -> Reverse<(Timestamp, &ClaudeSessionId)> {
+        Reverse((self.modified, &self.id))
     }
-    files.sort_by_key(|file| Reverse(file.modified));
-    // A session copied to another folder's project, by a fork or a move, lists once: its newest
-    // file.
-    let mut seen: BTreeSet<(AccountId, String)> = BTreeSet::new();
-    files.retain(|file| session_id(&file.path).is_some_and(|id| seen.insert((file.account, id))));
-    let newest = files.into_iter().take(MAX_SESSIONS);
-    newest
-        .filter_map(|file| read_session(&file.path, file.account))
+
+    fn is_after(&self, cursor: &SessionCursor) -> bool {
+        (self.modified, &self.id) < (cursor.last_activity, &cursor.id)
+    }
+}
+
+/// What `sessions.list` answers.
+pub(crate) struct Listing {
+    /// The newest sessions of all the accounts, newest first.
+    pub(crate) sessions: Vec<PastSession>,
+    /// Each account's count of sessions, in the order of the accounts given.
+    pub(crate) totals: Vec<SessionCount>,
+}
+
+/// The newest sessions of all the accounts, newest first, and each account's count.
+pub(crate) fn list(accounts: &[AccountFolder]) -> Listing {
+    let mut files: Vec<SessionFile> = Vec::new();
+    let mut totals = Vec::with_capacity(accounts.len());
+    for account in accounts {
+        let own = session_files(account);
+        totals.push(SessionCount {
+            account: account.account,
+            sessions: count(own.len()),
+        });
+        files.extend(own);
+    }
+    files.sort_by(|left, right| left.order().cmp(&right.order()));
+    Listing {
+        sessions: read_sessions(files),
+        totals,
+    }
+}
+
+/// What `sessions.older` answers.
+pub(crate) struct Page {
+    /// The account's sessions after the cursor, newest first.
+    pub(crate) sessions: Vec<PastSession>,
+    /// The account's count of sessions.
+    pub(crate) total: u32,
+}
+
+/// The account's sessions after `cursor`, or from its newest without one, newest first, and its
+/// count of sessions.
+pub(crate) fn older(account: &AccountFolder, cursor: Option<&SessionCursor>) -> Page {
+    let files = session_files(account);
+    let total = count(files.len());
+    let after = files
+        .into_iter()
+        .filter(|file| cursor.is_none_or(|cursor| file.is_after(cursor)));
+    Page {
+        sessions: read_sessions(after),
+        total,
+    }
+}
+
+/// The session `id` of each account that has it. An id that is not a UUID names no file.
+pub(crate) fn lookup(accounts: &[AccountFolder], id: &ClaudeSessionId) -> Vec<PastSession> {
+    // Claude Code names its files in lower case.
+    let id = ClaudeSessionId::new(id.as_str().to_ascii_lowercase());
+    accounts
+        .iter()
+        .filter_map(|account| {
+            let path = find_file(&account.folder, &id)?;
+            read_session(&path, account.account)
+        })
         .collect()
 }
 
-fn add_session_files(account: &AccountFolder, files: &mut Vec<SessionFile>) {
+/// The first [`MAX_SESSIONS`] of `files` that read as sessions.
+fn read_sessions(files: impl IntoIterator<Item = SessionFile>) -> Vec<PastSession> {
+    files
+        .into_iter()
+        .filter_map(|file| read_session(&file.path, file.account))
+        .take(MAX_SESSIONS)
+        .collect()
+}
+
+fn count(files: usize) -> u32 {
+    u32::try_from(files).unwrap_or(u32::MAX)
+}
+
+/// The session files of the account's folder, newest first. A session copied to another folder's
+/// project, by a fork or a move, counts once: its newest file.
+pub(crate) fn session_files(account: &AccountFolder) -> Vec<SessionFile> {
+    let mut files = Vec::new();
     let projects = account.folder.join(PROJECTS_FOLDER);
     let Ok(project_folders) = std::fs::read_dir(&projects) else {
-        return;
+        return files;
     };
     for project in project_folders.flatten() {
         let Ok(entries) = std::fs::read_dir(project.path()) else {
@@ -117,18 +193,28 @@ fn add_session_files(account: &AccountFolder, files: &mut Vec<SessionFile>) {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if session_id(&path).is_none() {
+            let Some(id) = session_id(&path) else {
                 continue;
-            }
-            if let Ok(modified) = entry.metadata().and_then(|metadata| metadata.modified()) {
+            };
+            let modified = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(Timestamp::from_system_time);
+            if let Some(modified) = modified {
                 files.push(SessionFile {
                     modified,
+                    id: ClaudeSessionId::new(id),
                     path,
                     account: account.account,
                 });
             }
         }
     }
+    files.sort_by(|left, right| left.order().cmp(&right.order()));
+    let mut seen: BTreeSet<ClaudeSessionId> = BTreeSet::new();
+    files.retain(|file| seen.insert(file.id.clone()));
+    files
 }
 
 /// A session `sessions.resume` takes over, and its transcript so far.
@@ -308,7 +394,7 @@ pub(crate) fn restored_cost(claude_folder: &Path, id: &ClaudeSessionId) -> Optio
 
 /// How [`next_line`] found a line of a session file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SessionLine {
+pub(crate) enum SessionLine {
     /// A line, with its newline, is in the buffer.
     Whole { bytes: u64 },
     /// The file ends before the line's newline, as when Claude Code is still writing it. The line
@@ -321,7 +407,7 @@ enum SessionLine {
 
 /// Reads the next line of a session file into `line`, keeping at most `max_bytes` of it, its
 /// newline included. `None` at the end of the file.
-fn next_line(
+pub(crate) fn next_line(
     reader: &mut impl BufRead,
     line: &mut Vec<u8>,
     max_bytes: usize,
@@ -401,6 +487,20 @@ pub(crate) fn project_name(folder: &Path) -> Option<String> {
 }
 
 fn read_session(path: &Path, account: AccountId) -> Option<PastSession> {
+    let Heading { mut session, file } = read_heading(path, account)?;
+    session.turns = count_prompts(file);
+    Some(session)
+}
+
+/// What the head and the tail of a session file give.
+pub(crate) struct Heading {
+    /// The session, with its turns at 0.
+    pub(crate) session: PastSession,
+    /// The file, open, for a caller that reads on.
+    pub(crate) file: File,
+}
+
+pub(crate) fn read_heading(path: &Path, account: AccountId) -> Option<Heading> {
     let id = session_id(path)?;
     let mut file = read_file::open_to_read(path).ok()?;
     let metadata = file.metadata().ok()?;
@@ -428,14 +528,20 @@ fn read_session(path: &Path, account: AccountId) -> Option<PastSession> {
         .modified()
         .ok()
         .and_then(Timestamp::from_system_time)?;
-    Some(PastSession {
+    let first_prompt = head_lines
+        .iter()
+        .find_map(first_prompt)
+        .map(|text| cut(&text, MAX_FIRST_PROMPT_CHARS));
+    let session = PastSession {
         id: ClaudeSessionId::new(id),
         title,
         folder,
         last_activity,
-        turns: count_prompts(file),
+        turns: 0,
+        first_prompt,
         account,
-    })
+    };
+    Some(Heading { session, file })
 }
 
 /// The last folder the lines name whose project holds the file, since a moved conversation's first
@@ -473,7 +579,7 @@ fn first_prompt(line: &Value) -> Option<String> {
 }
 
 /// The text of a user's prompt line; not a tool result or a meta line.
-fn prompt_text(line: &Value) -> Option<String> {
+pub(crate) fn prompt_text(line: &Value) -> Option<String> {
     if !is_prompt(line) {
         return None;
     }
@@ -486,11 +592,16 @@ fn prompt_text(line: &Value) -> Option<String> {
             .find_map(|block| block.get(TEXT_KEY)?.as_str().map(str::to_owned))?,
         _ => return None,
     };
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = one_line(&text);
     (!text.is_empty()).then_some(text)
 }
 
-fn is_prompt(line: &Value) -> bool {
+/// The text on one line: trimmed, its whitespace collapsed to single spaces.
+pub(crate) fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub(crate) fn is_prompt(line: &Value) -> bool {
     let flag = |key| line.get(key) == Some(&Value::Bool(true));
     line.get(TYPE_KEY).and_then(Value::as_str) == Some(USER_TYPE)
         && !flag(META_KEY)
@@ -507,9 +618,9 @@ fn written_by_claude_code(line: &Value) -> bool {
         .is_some_and(|origin| !origin.is_human())
 }
 
-/// The user's prompts in the whole file, slash commands included. A tool result is a user line
-/// too, so lines naming one are skipped before parsing, and so is a line longer than
-/// [`MAX_LINE_BYTES`].
+/// The user's prompts in the whole file, slash commands included. Only user lines are parsed.
+/// A tool result is also a user line, so a line naming one is skipped before parsing. So is a line
+/// longer than [`MAX_LINE_BYTES`].
 fn count_prompts(mut file: File) -> u32 {
     use std::io::Seek;
 
@@ -525,14 +636,21 @@ fn count_prompts(mut file: File) -> u32 {
             Ok(Some(SessionLine::TooLong { .. })) => continue,
             Ok(None) | Err(_) => return count,
         }
-        let text = String::from_utf8_lossy(&line);
-        if !text.contains(TOOL_RESULT_MARK)
-            && let Ok(value) = serde_json::from_str::<Value>(&text)
-            && prompt_text(&value).is_some()
-        {
+        if counts_as_prompt(&String::from_utf8_lossy(&line)) {
             count = count.saturating_add(1);
         }
     }
+}
+
+/// Whether a session file's line is a user's prompt, as the count of turns takes one.
+pub(crate) fn counts_as_prompt(line: &str) -> bool {
+    is_user_line(line)
+        && serde_json::from_str::<Value>(line).is_ok_and(|value| prompt_text(&value).is_some())
+}
+
+/// Whether a line may be a prompt, from its text alone: a user line that names no tool result.
+pub(crate) fn is_user_line(line: &str) -> bool {
+    line.contains(USER_LINE_MARK) && !line.contains(TOOL_RESULT_MARK)
 }
 
 fn read_chunk(file: &mut File, start: u64) -> Option<String> {
@@ -572,11 +690,16 @@ pub(crate) fn is_session_id(text: &str) -> bool {
 
 /// The text, cut at [`MAX_TITLE_CHARS`].
 pub(crate) fn shorten(text: &str) -> String {
+    cut(text, MAX_TITLE_CHARS)
+}
+
+/// The text trimmed, and cut to `max` characters with "…" as the last one.
+fn cut(text: &str, max: usize) -> String {
     let text = text.trim();
-    if text.chars().count() <= MAX_TITLE_CHARS {
+    if text.chars().count() <= max {
         return text.to_owned();
     }
-    let mut short: String = text.chars().take(MAX_TITLE_CHARS - 1).collect();
+    let mut short: String = text.chars().take(max.saturating_sub(1)).collect();
     short.push('…');
     short
 }
@@ -584,7 +707,7 @@ pub(crate) fn shorten(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use std::fs::OpenOptions;
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime};
 
     use cockpit_protocol::{ItemBody, NoticeKind};
     #[cfg(unix)]
@@ -650,7 +773,7 @@ mod tests {
             &[prompt("x")],
         );
 
-        let mut sessions = list(&[default_account(temp.path())]);
+        let mut sessions = list(&[default_account(temp.path())]).sessions;
         sessions.sort_by(|left, right| left.title.cmp(&right.title));
 
         let summary: Vec<(&str, &str, u32)> = sessions
@@ -695,7 +818,7 @@ mod tests {
             .set_modified(older)
             .unwrap();
 
-        let sessions = list(&[default_account(&personal), work_account.clone()]);
+        let sessions = list(&[default_account(&personal), work_account.clone()]).sessions;
         let found = find(&work_account, &session(SECOND)).unwrap();
         let elsewhere = find(&default_account(&personal), &session(SECOND));
 
@@ -726,7 +849,7 @@ mod tests {
         notification["origin"] = json!({"kind": "task-notification"});
         write_session(temp.path(), "p", FIRST, &[notification, typed]);
 
-        let sessions = list(&[default_account(temp.path())]);
+        let sessions = list(&[default_account(temp.path())]).sessions;
 
         let summary: Vec<(&str, u32)> = sessions
             .iter()
@@ -1139,7 +1262,7 @@ mod tests {
             &[json!({"type": "user", "message": {"content": "no folder"}})],
         );
 
-        assert!(list(&[default_account(temp.path())]).is_empty());
+        assert!(list(&[default_account(temp.path())]).sessions.is_empty());
     }
 
     #[cfg(unix)]
@@ -1159,7 +1282,7 @@ mod tests {
         // Opening a FIFO waits for a writer: the listing runs in a thread the test can leave
         // behind.
         std::thread::spawn(move || {
-            let _ = sender.send(list(&[default_account(&claude)]));
+            let _ = sender.send(list(&[default_account(&claude)]).sessions);
         });
 
         let sessions = receiver
@@ -1198,7 +1321,7 @@ mod tests {
             &[prompt("Fix the cart"), later, elsewhere],
         );
 
-        let listed = list(&[default_account(temp.path())]);
+        let listed = list(&[default_account(temp.path())]).sessions;
 
         assert_eq!(listed[0].folder, PathBuf::from("/srv/work/shop-fix"));
     }
@@ -1221,10 +1344,200 @@ mod tests {
             .unwrap();
         write_session(claude, "-srv-work-shop-fix", FIRST, &[prompt("New copy")]);
 
-        let listed = list(&[default_account(claude)]);
+        let listed = list(&[default_account(claude)]).sessions;
         let found = find_file(claude, &ClaudeSessionId::new(FIRST.to_owned())).unwrap();
 
         assert_eq!(listed.len(), 1);
         assert!(found.starts_with(claude.join(PROJECTS_FOLDER).join("-srv-work-shop-fix")));
+    }
+
+    /// Sets the session's file to `millis` after the epoch.
+    fn modified_at(claude: &Path, project: &str, id: &str, millis: u64) {
+        let path = claude
+            .join(PROJECTS_FOLDER)
+            .join(project)
+            .join(format!("{id}.{SESSION_EXTENSION}"));
+        OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(millis))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_session_lists_its_first_prompt_that_is_no_command_on_one_line_and_cut() {
+        let temp = tempfile::tempdir().unwrap();
+        write_session(
+            temp.path(),
+            "p",
+            FIRST,
+            &[
+                prompt("<command-name>/init</command-name>"),
+                prompt("Fix the cart\n\n  total"),
+                prompt("Then the tests"),
+                json!({"type": "custom-title", "customTitle": "Cart"}),
+            ],
+        );
+        let long = "x".repeat(MAX_FIRST_PROMPT_CHARS + 10);
+        write_session(temp.path(), "p", SECOND, &[prompt(&long)]);
+
+        let mut sessions = list(&[default_account(temp.path())]).sessions;
+        sessions.sort_by(|left, right| left.id.cmp(&right.id));
+
+        assert_eq!(
+            sessions[0].first_prompt.as_deref(),
+            Some("Fix the cart total")
+        );
+        let cut = sessions[1].first_prompt.as_deref().unwrap();
+        assert_eq!(cut.chars().count(), MAX_FIRST_PROMPT_CHARS);
+        assert!(cut.ends_with('…'));
+    }
+
+    #[test]
+    fn the_list_counts_each_accounts_sessions_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let personal = temp.path().join("claude");
+        let work = temp.path().join("claude-work");
+        let empty = temp.path().join("claude-lab");
+        write_session(&personal, "-srv-a", FIRST, &[prompt("One")]);
+        write_session(&personal, "-srv-b", FIRST, &[prompt("Its copy")]);
+        write_session(&personal, "-srv-a", SECOND, &[prompt("Two")]);
+        write_session(&work, "-srv-a", FIRST, &[prompt("Work")]);
+        let account = |id: u32, folder: &Path| AccountFolder {
+            account: AccountId::new(id),
+            folder: folder.to_owned(),
+        };
+
+        let listing = list(&[
+            default_account(&personal),
+            account(2, &work),
+            account(3, &empty),
+        ]);
+
+        let totals: Vec<(u32, u32)> = listing
+            .totals
+            .iter()
+            .map(|count| (count.account.get(), count.sessions))
+            .collect();
+        assert_eq!(totals, [(0, 2), (2, 1), (3, 0)]);
+        assert_eq!(listing.sessions.len(), 3);
+    }
+
+    #[test]
+    fn older_sessions_follow_the_cursor_newest_first_then_by_id() {
+        let temp = tempfile::tempdir().unwrap();
+        let ids = [
+            "00000000-0000-4000-8000-000000000001",
+            "00000000-0000-4000-8000-000000000002",
+            "00000000-0000-4000-8000-000000000003",
+            "00000000-0000-4000-8000-000000000004",
+        ];
+        for id in ids {
+            write_session(temp.path(), "p", id, &[prompt(id)]);
+        }
+        // Two pairs of sessions, each pair written in the same millisecond.
+        modified_at(temp.path(), "p", ids[0], 1_000);
+        modified_at(temp.path(), "p", ids[1], 1_000);
+        modified_at(temp.path(), "p", ids[2], 2_000);
+        modified_at(temp.path(), "p", ids[3], 2_000);
+        let account = default_account(temp.path());
+        let in_order: Vec<String> = list(std::slice::from_ref(&account))
+            .sessions
+            .iter()
+            .map(|session| session.id.as_str().to_owned())
+            .collect();
+        let after = |index: usize| SessionCursor {
+            last_activity: Timestamp::from_unix_millis(if index < 2 { 1_000 } else { 2_000 }),
+            id: ClaudeSessionId::new(ids[index].to_owned()),
+        };
+
+        let Page {
+            sessions: after_newest,
+            total,
+        } = older(&account, Some(&after(3)));
+        let after_tie = older(&account, Some(&after(1))).sessions;
+        let after_oldest = older(&account, Some(&after(0))).sessions;
+        let from_newest = older(&account, None).sessions;
+
+        assert_eq!(in_order, [ids[3], ids[2], ids[1], ids[0]]);
+        let ids_of = |sessions: &[PastSession]| -> Vec<String> {
+            sessions
+                .iter()
+                .map(|session| session.id.as_str().to_owned())
+                .collect()
+        };
+        assert_eq!(ids_of(&from_newest), in_order);
+        assert_eq!(ids_of(&after_newest), [ids[2], ids[1], ids[0]]);
+        assert_eq!(ids_of(&after_tie), [ids[0]]);
+        assert!(after_oldest.is_empty());
+        assert_eq!(total, 4);
+    }
+
+    #[test]
+    fn a_page_holds_at_most_a_hundred_sessions() {
+        let temp = tempfile::tempdir().unwrap();
+        for index in 0..105_u64 {
+            let id = format!("00000000-0000-4000-8000-{index:012}");
+            write_session(temp.path(), "p", &id, &[prompt("Hello")]);
+            modified_at(temp.path(), "p", &id, 10_000 + index);
+        }
+        let account = default_account(temp.path());
+        let newest = list(std::slice::from_ref(&account)).sessions;
+        let last = newest.last().unwrap();
+        let cursor = SessionCursor {
+            last_activity: last.last_activity,
+            id: last.id.clone(),
+        };
+
+        let Page {
+            sessions: next,
+            total,
+        } = older(&account, Some(&cursor));
+
+        assert_eq!((newest.len(), next.len(), total), (100, 5, 105));
+        assert_eq!(next[0].last_activity, Timestamp::from_unix_millis(10_004));
+    }
+
+    #[test]
+    fn a_lookup_finds_the_session_in_each_account_that_has_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let personal = temp.path().join("claude");
+        let work = temp.path().join("claude-work");
+        write_session(&personal, "-srv-a", FIRST, &[prompt("Mine")]);
+        write_session(&work, "-srv-a", SECOND, &[prompt("Work")]);
+        let accounts = [
+            default_account(&personal),
+            AccountFolder {
+                account: AccountId::new(2),
+                folder: work,
+            },
+        ];
+        let found = |id: &str| -> Vec<(u32, String)> {
+            lookup(&accounts, &session(id))
+                .iter()
+                .map(|session| (session.account.get(), session.title.clone()))
+                .collect()
+        };
+
+        assert_eq!(found(FIRST), [(0, "Mine".to_owned())]);
+        assert_eq!(found(SECOND), [(2, "Work".to_owned())]);
+        assert!(found("00000000-0000-4000-8000-000000000009").is_empty());
+        assert!(found("../claude-work/projects/-srv-a/aaaaaaaa").is_empty());
+    }
+
+    /// Claude Code names its files in lower case, and a pasted id may be in capitals.
+    #[test]
+    fn a_lookup_finds_an_id_written_in_capitals() {
+        let temp = tempfile::tempdir().unwrap();
+        write_session(temp.path(), "-srv-a", SECOND, &[prompt("Work")]);
+
+        let found = lookup(
+            &[default_account(temp.path())],
+            &session(&SECOND.to_ascii_uppercase()),
+        );
+
+        let ids: Vec<&str> = found.iter().map(|session| session.id.as_str()).collect();
+        assert_eq!(ids, [SECOND]);
     }
 }

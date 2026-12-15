@@ -21,20 +21,22 @@ use cockpit_protocol::{
     Account, AccountAddParams, AccountId, AccountParams, AccountPlanUsage, AccountState, AgentId,
     AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState, Approval,
     ApprovalAnswer, ApprovalDecision, BackgroundTaskId, Base64, Catchup, ClaudeDefaults,
-    ClaudeDefaultsParams, ClaudeSessionId, CommandChanges, CommandKind, CostUsd, CredentialSource,
-    DaemonId, DetailsChange, EditTexts, Effort, EffortSource, EnvironmentCredentials, ErrorCode,
-    Event, EventRecord, ExportEndParams, ExportOutcome, ExportReadParams, ExportStartParams,
-    FileEdit, HistoryParams, IgnoredSearch, IgnoredSearched, Image, ImageMediaType,
-    ImportStartParams, ImportWriteParams, ItemBody, MAX_CHUNK_BYTES, MachineTerminalOpenParams,
-    McpCallbackParams, McpRemoveParams, McpScope, McpServerParams, McpServerStatus, McpSignIn,
-    McpToggleAction, McpToggleParams, MemoryCopy, MoveParams, PROTOCOL_VERSION, PendingId,
-    PermissionMode, Plan, PlanAnswer, PlanDecision, PlanUsage, ProcessId, Prompt, PromptDelivery,
-    PromptParams, Question, QuestionAnswer, QueuedPromptParams, ReadFileParams, RenameParams,
-    Request, ResponseBody, Seq, SessionResumeParams, SetEffortParams, SetModeParams,
-    SetModelParams, Settings, SignIn, SignInWait, StartParams, StopProcessParams, StopTaskParams,
-    TerminalId, TerminalInputParams, TerminalOpenParams, TerminalOwner, TerminalParams,
-    TerminalResizeParams, TerminalSize, TranscriptItem, TransferAction, TransferParams,
-    TurnOutcome, UsageWindow, WaitingPrompt, WaitingState,
+    ClaudeDefaultsParams, ClaudeSessionId, ClientMessage, CommandChanges, CommandKind, CostUsd,
+    CredentialSource, DaemonId, DetailsChange, EditTexts, Effort, EffortSource,
+    EnvironmentCredentials, ErrorCode, Event, EventRecord, ExportEndParams, ExportOutcome,
+    ExportReadParams, ExportStartParams, FileEdit, HistoryParams, IgnoredSearch, IgnoredSearched,
+    Image, ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody, MAX_CHUNK_BYTES,
+    MachineTerminalOpenParams, McpCallbackParams, McpRemoveParams, McpScope, McpServerParams,
+    McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, MemoryCopy, MoveParams,
+    PROTOCOL_VERSION, PendingId, PermissionMode, Plan, PlanAnswer, PlanDecision, PlanUsage,
+    ProcessId, Prompt, PromptDelivery, PromptParams, Question, QuestionAnswer, QueuedPromptParams,
+    ReadFileParams, RenameParams, Request, RequestId, ResponseBody, ResponseResult, SearchOutcome,
+    SearchScope, Seq, ServerMessage, SessionCount, SessionCursor, SessionLookupParams,
+    SessionResumeParams, SessionSearchId, SessionSearchParams, SessionsOlderParams,
+    SetEffortParams, SetModeParams, SetModelParams, Settings, SignIn, SignInWait, StartParams,
+    StopProcessParams, StopTaskParams, TerminalId, TerminalInputParams, TerminalOpenParams,
+    TerminalOwner, TerminalParams, TerminalResizeParams, TerminalSize, TranscriptItem,
+    TransferAction, TransferParams, TurnOutcome, UsageWindow, WaitingPrompt, WaitingState,
 };
 use rustix::process::{Pid, Signal};
 use serde_json::{Value, json};
@@ -2294,7 +2296,7 @@ async fn files_settings_sessions_and_agent_settings() {
         format!("{session_line}\n{cost_line}\n"),
     )
     .unwrap();
-    let ResponseBody::Sessions { sessions } = client.ok(Request::SessionsList).await else {
+    let ResponseBody::Sessions { sessions, .. } = client.ok(Request::SessionsList).await else {
         panic!("expected sessions");
     };
     assert_eq!(sessions.len(), 1);
@@ -2616,7 +2618,7 @@ async fn past_sessions_list_and_resume_with_their_account() {
     );
     write_session(&folder, &setup.work(), WORK_SESSION, "Work task");
 
-    let ResponseBody::Sessions { sessions } = client.ok(Request::SessionsList).await else {
+    let ResponseBody::Sessions { sessions, .. } = client.ok(Request::SessionsList).await else {
         panic!("expected sessions");
     };
     let mut listed: Vec<(&str, AccountId)> = sessions
@@ -3382,4 +3384,214 @@ async fn a_conversation_moves_from_one_daemon_to_another_and_survives_its_restar
         .default_folder()
         .join(format!("projects/{project}/{SESSION_ID}.jsonl"));
     assert_eq!(std::fs::read_to_string(target).unwrap(), text);
+}
+
+#[tokio::test]
+async fn past_sessions_count_page_and_look_up_by_id() {
+    const WORK_SESSION: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let setup = Setup::new();
+    let client = setup.connect().await;
+    write_session(
+        &setup.default_folder(),
+        &setup.work(),
+        SESSION_ID,
+        "Personal task",
+    );
+    let other = setup.temp.path().join("claude-work");
+    write_session(&other, &setup.work(), WORK_SESSION, "Work task");
+    let lookup = |id: &str| {
+        Request::SessionsLookup(SessionLookupParams {
+            session: ClaudeSessionId::new(id.to_owned()),
+        })
+    };
+
+    let ResponseBody::Sessions { sessions, totals } = client.ok(Request::SessionsList).await else {
+        panic!("expected sessions");
+    };
+    let ResponseBody::Sessions {
+        sessions: older,
+        totals: older_totals,
+    } = client
+        .ok(Request::SessionsOlder(SessionsOlderParams {
+            account: AccountId::DEFAULT,
+            after: Some(SessionCursor {
+                last_activity: sessions[0].last_activity,
+                id: sessions[0].id.clone(),
+            }),
+        }))
+        .await
+    else {
+        panic!("expected sessions");
+    };
+    let ResponseBody::Sessions {
+        sessions: found, ..
+    } = client.ok(lookup(SESSION_ID)).await
+    else {
+        panic!("expected sessions");
+    };
+    let ResponseBody::Sessions {
+        sessions: absent, ..
+    } = client.ok(lookup(WORK_SESSION)).await
+    else {
+        panic!("expected sessions");
+    };
+    let invalid = client.error_code(lookup("../../etc/passwd")).await;
+
+    let count = SessionCount {
+        account: AccountId::DEFAULT,
+        sessions: 1,
+    };
+    assert_eq!(totals, Some(vec![count]));
+    assert_eq!(sessions[0].first_prompt.as_deref(), Some("Personal task"));
+    assert!(older.is_empty());
+    assert_eq!(older_totals, Some(vec![count]));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Personal task");
+    assert!(
+        absent.is_empty(),
+        "the other folder is no account of the daemon"
+    );
+    assert_eq!(invalid, ErrorCode::InvalidRequest);
+}
+
+/// Writes `count` sessions of `lines` prompts each, and returns their ids.
+fn write_sessions(claude_folder: &Path, work: &Path, count: u32, lines: u32) -> Vec<String> {
+    let project = claude_folder.join("projects/-srv-work");
+    std::fs::create_dir_all(&project).unwrap();
+    (0..count)
+        .map(|index| {
+            let id = format!("00000000-0000-4000-8000-{index:012}");
+            let text: String = (0..lines)
+                .map(|line| {
+                    let line = json!({
+                        "type": "user", "cwd": work,
+                        "message": {"role": "user", "content": format!("Prompt {line} of the cart")}
+                    });
+                    format!("{line}\n")
+                })
+                .collect();
+            std::fs::write(project.join(format!("{id}.jsonl")), text).unwrap();
+            id
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn two_searches_in_a_row_each_send_their_progress_before_their_answer() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let setup = Setup::new();
+    write_sessions(&setup.default_folder(), &setup.work(), 200, 200);
+    let stream = tokio::net::UnixStream::connect(setup.socket())
+        .await
+        .unwrap();
+    let (read, mut write) = stream.into_split();
+    let mut lines = BufReader::new(read).lines();
+    let mut next_message = async || -> ServerMessage {
+        let line = tokio::time::timeout(WAIT, lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let hello = ClientMessage::Hello {
+        protocol_version: PROTOCOL_VERSION,
+        last_seq: None,
+        heartbeat: false,
+    };
+    let line = |message: &ClientMessage| format!("{}\n", serde_json::to_string(message).unwrap());
+    write.write_all(line(&hello).as_bytes()).await.unwrap();
+    assert!(matches!(
+        next_message().await,
+        ServerMessage::Welcome { .. }
+    ));
+    let search = |id: u32, query: &str| ClientMessage::Request {
+        id: RequestId::new(id),
+        request: Box::new(Request::SessionsSearch(SessionSearchParams {
+            search: SessionSearchId::new(id),
+            account: AccountId::DEFAULT,
+            query: query.to_owned(),
+            scope: SearchScope::Prompts,
+        })),
+    };
+    // Nothing matches the first search. The second one cancels it, unless it has already read
+    // every session.
+    let both = format!(
+        "{}{}",
+        line(&search(1, "nowhere to be found")),
+        line(&search(2, "CART"))
+    );
+    write.write_all(both.as_bytes()).await.unwrap();
+
+    let mut ends = Vec::new();
+    let mut progress_of_second = Vec::new();
+    while ends.len() < 2 {
+        match next_message().await {
+            ServerMessage::SessionSearch(progress) => {
+                assert!(
+                    !ends.iter().any(|(id, _)| *id == progress.search.get()),
+                    "a progress came after its search's answer"
+                );
+                if progress.search == SessionSearchId::new(2) {
+                    progress_of_second.push(progress);
+                }
+            }
+            ServerMessage::Response { id, result } => {
+                let ResponseResult::Ok(ResponseBody::SessionSearchEnded(end)) = result else {
+                    panic!("expected a search's end, not {result:?}");
+                };
+                assert_eq!(id, RequestId::new(end.search.get()));
+                ends.push((end.search.get(), end));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    ends.sort_by_key(|(id, _)| *id);
+    let first = &ends[0].1;
+    let second = &ends[1].1;
+    assert!(
+        matches!(
+            first.outcome,
+            SearchOutcome::Cancelled | SearchOutcome::Complete
+        ),
+        "{:?}",
+        first.outcome
+    );
+    assert!(first.found.is_empty());
+    assert_eq!(second.outcome, SearchOutcome::MatchLimit { matches: 100 });
+    assert_eq!(second.found.len(), 100);
+    let streamed: usize = progress_of_second
+        .iter()
+        .map(|progress| progress.found.len())
+        .sum();
+    assert_eq!(streamed, 100);
+    assert_eq!(second.found[0].line.matched, "cart");
+}
+
+#[tokio::test]
+async fn a_search_refuses_a_query_too_short_and_a_cancel_without_a_search_is_done() {
+    let setup = Setup::new();
+    let client = setup.connect().await;
+    let search = |query: &str| {
+        Request::SessionsSearch(SessionSearchParams {
+            search: SessionSearchId::new(1),
+            account: AccountId::DEFAULT,
+            query: query.to_owned(),
+            scope: SearchScope::Prompts,
+        })
+    };
+
+    let short = client.error_code(search("  ab \n")).await;
+    let long = client.error_code(search(&"x".repeat(201))).await;
+    let cancelled = client.ok(Request::SessionsSearchCancel).await;
+    let ResponseBody::SessionSearchEnded(end) = client.ok(search(" a  b ")).await else {
+        panic!("expected a search's end");
+    };
+
+    assert_eq!(short, ErrorCode::InvalidRequest);
+    assert_eq!(long, ErrorCode::InvalidRequest);
+    assert_eq!(cancelled, ResponseBody::Done);
+    assert_eq!((end.outcome, end.total), (SearchOutcome::Complete, 0));
 }

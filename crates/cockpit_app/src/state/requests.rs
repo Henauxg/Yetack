@@ -8,7 +8,7 @@ use cockpit_protocol::{
     AccountId, AgentDetails, AgentId, AgentParams, ClaudeSessionId, ErrorCode, FileEdit,
     FindFilesParams, FoldersListParams, HistoryParams, IgnoredSearch, ItemId, ListDirParams,
     Method, PendingId, Position, ReadFileParams, Request, ResponseBody, ScheduledPromptId, Seq,
-    TerminalId, Timestamp,
+    SessionSearchId, TerminalId, Timestamp,
 };
 
 use super::app_state::{
@@ -33,7 +33,7 @@ use super::ui_state::{Dialog, OpenFileView, RelocateAction};
 use super::{
     account_copy, accounts, actions, chat_images, chat_reveal, claude_command, claude_defaults,
     details_updates, file_edits, file_tree, git, machine_terminals, mcp_auth_check, mcp_reconnect,
-    mcp_sign_in, page_copy, saved_files, send_later, tasks, terminals, transfer,
+    mcp_sign_in, page_copy, past_sessions, saved_files, send_later, tasks, terminals, transfer,
 };
 use crate::machine::MachineId;
 use crate::path_style;
@@ -166,6 +166,21 @@ pub enum Purpose {
         path: String,
     },
     Sessions,
+    /// `sessions.search`: its answer ends the search it names, if it is still the machine's.
+    SessionSearch {
+        search: SessionSearchId,
+    },
+    /// `sessions.search_cancel`: only a log tells its failure, since the search's own answer
+    /// ends it anyway.
+    SessionSearchCancel,
+    /// `sessions.lookup` for the id the "Resume a session" tab's field holds.
+    SessionLookup {
+        session: ClaudeSessionId,
+    },
+    /// `sessions.older`: the next sessions of the account.
+    OlderSessions {
+        account: AccountId,
+    },
     /// A folder for the "Open file" dialog.
     ListDir {
         agent: AgentId,
@@ -366,6 +381,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     requests.extend(claude_command::needed_requests(state));
     requests.extend(claude_defaults::needed_requests(state));
     requests.extend(tasks::needed_requests(state));
+    requests.extend(past_sessions::needed_requests(state));
     if let Some(reopening) = &state.ui.reopening {
         let back = state
             .agents
@@ -1149,10 +1165,53 @@ pub fn apply_response(
         Purpose::Sessions => {
             if let Some(known) = state.machines.get_mut(machine) {
                 known.sessions = match result {
-                    Ok(ResponseBody::Sessions { sessions }) => Loadable::Loaded(sessions),
+                    Ok(ResponseBody::Sessions { sessions, totals }) => {
+                        past_sessions::listed(known, totals);
+                        Loadable::Loaded(sessions)
+                    }
                     other => Failure::from_result(other).into_loadable(),
                 };
             }
+        }
+        Purpose::SessionSearch { search } => {
+            let answer = match result {
+                Ok(ResponseBody::SessionSearchEnded(end)) => {
+                    past_sessions::SearchAnswer::Ended(end)
+                }
+                Err(failure) if failure.unknown_method => past_sessions::SearchAnswer::OlderDaemon,
+                Err(failure) if failure.transient => past_sessions::SearchAnswer::Lost,
+                other => past_sessions::SearchAnswer::Failed(Failure::from_result(other).message),
+            };
+            past_sessions::search_answered(state, machine, search, answer);
+        }
+        Purpose::SessionSearchCancel => {
+            if let Err(failure) = result {
+                tracing::debug!(
+                    "cancelling a search of the sessions failed: {}",
+                    failure.message
+                );
+            }
+        }
+        Purpose::SessionLookup { session } => {
+            let answer = match result {
+                Ok(ResponseBody::Sessions { sessions, .. }) => {
+                    past_sessions::LookupAnswer::Found(sessions)
+                }
+                Err(failure) if failure.unknown_method => past_sessions::LookupAnswer::OlderDaemon,
+                Err(failure) if failure.transient => past_sessions::LookupAnswer::Lost,
+                other => past_sessions::LookupAnswer::Failed(Failure::from_result(other).message),
+            };
+            past_sessions::lookup_answered(state, machine, &session, answer);
+        }
+        Purpose::OlderSessions { account } => {
+            let answer = match result {
+                Ok(ResponseBody::Sessions { sessions, totals }) => {
+                    past_sessions::OlderAnswer::Sessions { sessions, totals }
+                }
+                Err(failure) if failure.unknown_method => past_sessions::OlderAnswer::OlderDaemon,
+                other => past_sessions::OlderAnswer::Failed(Failure::from_result(other).message),
+            };
+            past_sessions::older_answered(state, machine, account, answer);
         }
         // An answer for a folder or a name the dialog no longer shows is dropped.
         Purpose::ListDir { agent, folder } => {

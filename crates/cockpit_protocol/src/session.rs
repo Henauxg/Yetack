@@ -17,6 +17,7 @@ use crate::ids::{AgentId, RequestId, Seq};
 use crate::move_progress::MoveProgress;
 use crate::request::Request;
 use crate::response::ResponseResult;
+use crate::session_search::SessionSearchProgress;
 use crate::settings::Settings;
 use crate::task::Task;
 use crate::terminal::{DaemonId, TerminalUpdate};
@@ -162,6 +163,9 @@ pub enum ServerMessage {
     TasksChanged {
         tasks: Vec<Task>,
     },
+    /// How far this client's search of the sessions is: not numbered, not logged, sent to that
+    /// client alone. See [`SessionSearchProgress`].
+    SessionSearch(SessionSearchProgress),
     /// Sent only to a client whose hello says `heartbeat`, which answers with a `Pong`.
     Ping,
 }

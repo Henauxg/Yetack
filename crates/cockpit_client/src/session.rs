@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use cockpit_protocol::{
-    Catchup, EventRecord, MoveProgress, Request, ResponseBody, Seq, Task, TerminalUpdate,
+    Catchup, EventRecord, MoveProgress, Request, ResponseBody, Seq, SessionSearchProgress, Task,
+    TerminalUpdate,
 };
 use tokio::sync::mpsc;
 
@@ -60,6 +61,9 @@ pub enum SessionUpdate {
     MoveProgress(MoveProgress),
     /// Every scheduled task of the machine, after a change. Dropped ones are not told.
     TasksChanged(Vec<Task>),
+    /// How far this app's search of the sessions is. Dropped ones are not told: the search's
+    /// answer holds every match.
+    SessionSearch(SessionSearchProgress),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -233,6 +237,7 @@ impl From<Unnumbered> for SessionUpdate {
             Unnumbered::Terminal(update) => Self::Terminal(update),
             Unnumbered::MoveProgress(progress) => Self::MoveProgress(progress),
             Unnumbered::TasksChanged(tasks) => Self::TasksChanged(tasks),
+            Unnumbered::SessionSearch(progress) => Self::SessionSearch(progress),
         }
     }
 }
@@ -550,7 +555,8 @@ mod tests {
                 SessionUpdate::Event(record) => events.push(record.seq.get()),
                 SessionUpdate::Terminal(_)
                 | SessionUpdate::MoveProgress(_)
-                | SessionUpdate::TasksChanged(_) => {}
+                | SessionUpdate::TasksChanged(_)
+                | SessionUpdate::SessionSearch(_) => {}
                 other => panic!("expected the events, got {other:?}"),
             }
         }

@@ -71,9 +71,11 @@ use crate::desktop_state::DesktopState;
 use crate::self_update::CheckFileError;
 use crate::{command_line, local, ui};
 
+mod past_sessions;
 mod relocation;
 mod tasks;
 
+pub use past_sessions::play_search;
 pub use relocation::play_move;
 
 /// The command-line flag that starts the demo.
@@ -2459,6 +2461,8 @@ pub fn latency(request: &Request) -> Duration {
     }
     match request {
         Request::SessionsList => Duration::from_millis(900),
+        Request::SessionsOlder(_) => Duration::from_millis(700),
+        Request::SessionsLookup(_) => Duration::from_millis(400),
         Request::AgentContextUsage(_) => Duration::from_millis(700),
         Request::AgentHistory(_) => Duration::from_millis(300),
         // A daemon on a server: the message shows on its way until this echo.
@@ -2744,6 +2748,7 @@ pub fn answer_from(
     match request {
         Request::SessionsList => Ok(ResponseBody::Sessions {
             sessions: Vec::new(),
+            totals: None,
         }),
         Request::FoldersList(params) => list_folders(state, machine, &params.path),
         Request::MachineTerminals => Ok(ResponseBody::MachineTerminals {
@@ -2927,9 +2932,10 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
             older_items: OlderItems::None,
             ancestors: Vec::new(),
         })),
-        Request::SessionsList => Ok(ResponseBody::Sessions {
-            sessions: sessions(SystemTime::now()),
-        }),
+        Request::SessionsList => Ok(past_sessions::list(SystemTime::now())),
+        Request::SessionsOlder(params) => Ok(past_sessions::older(SystemTime::now(), params)),
+        Request::SessionsLookup(params) => Ok(past_sessions::lookup(SystemTime::now(), params)),
+        Request::SessionsSearchCancel => Ok(ResponseBody::Done),
         // An exited agent runs no process.
         Request::MachineLoad => {
             let mut load = machine_load(SystemTime::now());
@@ -3683,7 +3689,7 @@ fn list_folders(
         .chain([PathBuf::from(DEMO_HOME)])
         .collect();
     if machine == MachineId::THIS {
-        let past = sessions(SystemTime::now())
+        let past = recent_sessions(SystemTime::now())
             .into_iter()
             .map(|session| session.folder);
         let holding = files()
@@ -6003,7 +6009,8 @@ fn work_plan_usage(now: SystemTime) -> PlanUsage {
     usage
 }
 
-fn sessions(now: SystemTime) -> Vec<PastSession> {
+/// The newest past sessions, whose folders the new agent page offers.
+fn recent_sessions(now: SystemTime) -> Vec<PastSession> {
     // Long folders used more recently than the agents', so the new agent page lists six of them.
     let long_folders = [
         (
@@ -6036,6 +6043,10 @@ fn sessions(now: SystemTime) -> Vec<PastSession> {
             folder: in_folder(PLATFORM_FOLDER, folder),
             last_activity: at(now, index * 7 * 60),
             turns: 12,
+            first_prompt: Some(format!(
+                "Pick up where we left off: {}",
+                title.to_lowercase()
+            )),
             // Every third one ran with the lab's API key.
             account: AccountId::new(if index % 3 == 0 {
                 LAB_ACCOUNT
@@ -6051,6 +6062,10 @@ fn sessions(now: SystemTime) -> Vec<PastSession> {
             folder: PathBuf::from(PARSER_FOLDER),
             last_activity: at(now, 3 * 3600),
             turns: 37,
+            first_prompt: Some(
+                "Make the tokenizer faster on long expressions, without a new dependency."
+                    .to_owned(),
+            ),
             account: AccountId::DEFAULT,
         },
         PastSession {
@@ -6059,6 +6074,7 @@ fn sessions(now: SystemTime) -> Vec<PastSession> {
             folder: PathBuf::from("/home/dev/projects/docs-site"),
             last_activity: at(now, 3 * 24 * 3600),
             turns: 22,
+            first_prompt: Some("Redesign the error page so it says what to do next.".to_owned()),
             account: AccountId::DEFAULT,
         },
     ]);
@@ -6838,7 +6854,9 @@ pub struct ParseError {
             ignored: IgnoredSearch::Quick,
         }));
 
-        assert!(matches!(sessions, Ok(ResponseBody::Sessions { sessions }) if sessions.is_empty()));
+        assert!(
+            matches!(sessions, Ok(ResponseBody::Sessions { sessions, .. }) if sessions.is_empty())
+        );
         let Ok(ResponseBody::Directory(listing)) = folders else {
             panic!("a listing, not {folders:?}");
         };

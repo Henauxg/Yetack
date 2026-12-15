@@ -6,7 +6,7 @@ use std::time::Duration;
 use cockpit_protocol::{
     AgentId, BuildCommit, Catchup, ClientMessage, DaemonId, EventRecord, Frame, FrameError,
     FrameReader, FrameWriter, MoveProgress, PROTOCOL_VERSION, ReleaseVersion, Request, RequestId,
-    ResponseBody, Seq, ServerMessage, Task, TerminalUpdate,
+    ResponseBody, Seq, ServerMessage, SessionSearchProgress, Task, TerminalUpdate,
 };
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -37,6 +37,7 @@ pub(crate) enum Unnumbered {
     Terminal(TerminalUpdate),
     MoveProgress(MoveProgress),
     TasksChanged(Vec<Task>),
+    SessionSearch(SessionSearchProgress),
 }
 
 /// A connection that passed the handshake.
@@ -261,6 +262,7 @@ where
             | ServerMessage::Terminal(_)
             | ServerMessage::MoveProgress(_)
             | ServerMessage::TasksChanged { .. }
+            | ServerMessage::SessionSearch(_)
             | ServerMessage::Ping,
         ) => Err(ConnectError::Unexpected),
         None => Err(ConnectError::Closed),
@@ -401,6 +403,10 @@ fn dispatch(
             ends.unnumbered
                 .send_or_drop(Unnumbered::TasksChanged(tasks))
                 != Sent::Closed
+        }
+        ServerMessage::SessionSearch(progress) => {
+            let progress = Unnumbered::SessionSearch(progress);
+            ends.unnumbered.send_or_drop(progress) != Sent::Closed
         }
         ServerMessage::Welcome { .. } | ServerMessage::Refused { .. } => {
             tracing::warn!("the daemon sent a second handshake message");

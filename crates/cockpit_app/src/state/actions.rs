@@ -40,8 +40,8 @@ use super::ui_state::{
 use super::utf16_offset::Utf16Offset;
 use super::{
     accounts, blocks_view, claude_defaults, docks, export, file_edits, file_reread, file_tree,
-    folder_field, grouping, machine_sources, open_file, projects, quotes, send_later, sending,
-    stop_session, terminals, title_emoji,
+    folder_field, grouping, machine_sources, open_file, past_sessions, projects, quotes,
+    send_later, sending, stop_session, terminals, title_emoji,
 };
 use crate::format::{self, MODE_CHOICES, MODEL_CHOICES};
 use crate::machine::MachineId;
@@ -3385,8 +3385,10 @@ pub fn resumable_sessions<'state>(
 }
 
 /// Only the drafts change, so that typing a search does not render the transcript again.
-pub fn session_query(drafts: &mut Drafts, query: String) {
+/// `past_sessions::typed` follows when the state must change too.
+pub fn session_query(drafts: &mut Drafts, query: String, now: Instant) {
     drafts.new_agent.session_query = query;
+    drafts.new_agent.session_typed_at = Some(now);
     drafts.new_agent.session_highlighted = 0;
 }
 
@@ -3401,7 +3403,7 @@ pub fn listed_sessions<'state>(
 }
 
 pub fn session_move(state: &AppState, drafts: &mut Drafts, direction: Direction) {
-    let count = listed_sessions(state, drafts).len();
+    let count = past_sessions::view(state, drafts).rows().len();
     let new_agent = &mut drafts.new_agent;
     new_agent.session_highlighted = moved(new_agent.session_highlighted, count, direction);
 }
@@ -3410,7 +3412,7 @@ pub fn session_move(state: &AppState, drafts: &mut Drafts, direction: Direction)
 /// that one row only shows its Resume button. A row of a list the query has since narrowed
 /// changes nothing.
 pub fn session_point(state: &AppState, drafts: &mut Drafts, index: usize) {
-    if index < listed_sessions(state, drafts).len() {
+    if index < past_sessions::view(state, drafts).rows().len() {
         drafts.new_agent.session_highlighted = index;
     }
 }
@@ -3421,7 +3423,9 @@ pub fn session_pick(state: &mut AppState, drafts: &Drafts, index: Option<usize>)
         return Vec::new();
     }
     let index = index.unwrap_or(drafts.new_agent.session_highlighted);
-    let Some((session, account)) = listed_sessions(state, drafts)
+    let view = past_sessions::view(state, drafts);
+    let Some((session, account)) = view
+        .rows()
         .get(index)
         .map(|session| (session.id.clone(), session.account))
     else {
@@ -7763,6 +7767,7 @@ mod tests {
             Purpose::Sessions,
             Ok(ResponseBody::Sessions {
                 sessions: Vec::new(),
+                totals: None,
             }),
             MACHINE,
         );
@@ -7787,6 +7792,7 @@ mod tests {
             folder: PathBuf::from(folder),
             last_activity: Timestamp::from_unix_millis(10_000_000 - minutes_ago * 60_000),
             turns: 4,
+            first_prompt: None,
             account: AccountId::DEFAULT,
         }
     }
@@ -7837,7 +7843,7 @@ mod tests {
         assert_eq!(ids(&state, "docs-site"), ["docs"]);
         assert!(ids(&state, "nothing like it").is_empty());
 
-        session_query(&mut drafts, "parser".to_owned());
+        session_query(&mut drafts, "parser".to_owned(), Instant::now());
         session_move(&state, &mut drafts, Direction::Down);
         session_move(&state, &mut drafts, Direction::Down);
         let requests = session_pick(&mut state, &drafts, None);
@@ -7849,7 +7855,7 @@ mod tests {
                 account: AccountId::DEFAULT,
             }))
         );
-        session_query(&mut drafts, "nothing like it".to_owned());
+        session_query(&mut drafts, "nothing like it".to_owned(), Instant::now());
         assert_eq!(drafts.new_agent.session_highlighted, 0);
     }
 
@@ -7870,7 +7876,7 @@ mod tests {
         assert_eq!(drafts.new_agent.session_highlighted, 1);
 
         // A row the narrowed list no longer has: the pointer was on the old list.
-        session_query(&mut drafts, "parser".to_owned());
+        session_query(&mut drafts, "parser".to_owned(), Instant::now());
         session_point(&state, &mut drafts, 1);
         session_point(&state, &mut drafts, 2);
         assert_eq!(drafts.new_agent.session_highlighted, 1);

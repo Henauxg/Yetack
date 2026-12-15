@@ -290,6 +290,7 @@ mod tests {
                 folder: folder.to_owned(),
                 last_activity: Timestamp::from_unix_millis(0),
                 turns: 1,
+                first_prompt: None,
                 account: AccountId::DEFAULT,
             },
             past: SessionPast {

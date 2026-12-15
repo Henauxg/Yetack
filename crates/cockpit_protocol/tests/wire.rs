@@ -31,7 +31,7 @@ use cockpit_protocol::{
     GitIgnore, GitShowParams, GitStatus, HistoryPage, HistoryParams, IgnoredSearch,
     IgnoredSearched, Image, ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody, ItemId,
     KeepRuns, LastRunWorks, LineCounts, ListDirParams, LoadAverage, LoadHistory, LogEntry,
-    MachineLoad, MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams,
+    MachineLoad, MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams, MatchedLine,
     McpCallbackParams, McpRemoveParams, McpScope, McpServer, McpServerParams, McpServerStatus,
     McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpTransport, MemoryCopy, Method,
     MissedRun, MoveParams, MoveProgress, MoveStep, Notes, NoticeKind, OlderItems, OnRemote,
@@ -40,18 +40,20 @@ use cockpit_protocol::{
     Question, QuestionAnswer, QuestionOption, QueuedPromptParams, RateLimitStatus, ReadFileParams,
     ReleaseVersion, Remote, RenameParams, Repository, Request, RequestId, ResourceUse,
     ResponseBody, ResponseResult, RunOutcome, RunsIn, Schedule, ScheduleParams, ScheduledPrompt,
-    ScheduledPromptId, ScheduledPromptParams, Selection, SendTrigger, Seq, ServerLoad,
-    ServerMessage, ServerPoint, SessionResumeParams, SessionUse, SetEffortParams, SetModeParams,
-    SetModelParams, Settings, ShellChoice, SignIn, SignInWait, SlashCommand, Snapshot, StartParams,
-    StopProcessParams, StopTaskParams, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
-    Task, TaskDate, TaskId, TaskListItem, TaskParams, TaskPauseParams, TaskProgress, TaskRun,
-    TaskSaveParams, TaskSpec, TaskStatus, TaskTime, TaskZone, TerminalChange, TerminalCursor,
-    TerminalExit, TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalOwner,
-    TerminalParams, TerminalReadParams, TerminalRenameParams, TerminalResizeParams,
-    TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate, TextRead, Timestamp,
-    TokenUsage, ToolCall, ToolCallStatus, TranscriptItem, TransferAction, TransferFile, TransferId,
-    TransferParams, TransferPart, TurnEnd, TurnOutcome, Upstream, UsageWindow, UserMessage,
-    WaitingPrompt, WaitingState, Weekday, WindowUsage,
+    ScheduledPromptId, ScheduledPromptParams, SearchOutcome, SearchScope, Selection, SendTrigger,
+    Seq, ServerLoad, ServerMessage, ServerPoint, SessionCount, SessionCursor, SessionLookupParams,
+    SessionMatch, SessionResumeParams, SessionSearchEnd, SessionSearchId, SessionSearchParams,
+    SessionSearchProgress, SessionUse, SessionsOlderParams, SetEffortParams, SetModeParams,
+    SetModelParams, Settings, ShellChoice, SignIn, SignInWait, SlashCommand, Snapshot, Speaker,
+    StartParams, StopProcessParams, StopTaskParams, Subagent, SubagentRun, SubagentStatus,
+    SubagentToolCall, Task, TaskDate, TaskId, TaskListItem, TaskParams, TaskPauseParams,
+    TaskProgress, TaskRun, TaskSaveParams, TaskSpec, TaskStatus, TaskTime, TaskZone,
+    TerminalChange, TerminalCursor, TerminalExit, TerminalId, TerminalInfo, TerminalInputParams,
+    TerminalOpenParams, TerminalOwner, TerminalParams, TerminalReadParams, TerminalRenameParams,
+    TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate,
+    TextRead, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TranscriptItem, TransferAction,
+    TransferFile, TransferId, TransferParams, TransferPart, TurnEnd, TurnOutcome, Upstream,
+    UsageWindow, UserMessage, WaitingPrompt, WaitingState, Weekday, WindowUsage,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -922,6 +924,23 @@ fn requests() -> Vec<Request> {
             session: session_id(),
             account: work_account().id,
         }),
+        Request::SessionsSearch(SessionSearchParams {
+            search: SessionSearchId::new(4),
+            account: work_account().id,
+            query: "login form".to_owned(),
+            scope: SearchScope::PromptsAndAnswers,
+        }),
+        Request::SessionsSearchCancel,
+        Request::SessionsLookup(SessionLookupParams {
+            session: session_id(),
+        }),
+        Request::SessionsOlder(SessionsOlderParams {
+            account: work_account().id,
+            after: Some(SessionCursor {
+                last_activity: at(1_700_000_500_000),
+                id: session_id(),
+            }),
+        }),
         Request::FoldersList(FoldersListParams {
             path: PathBuf::from("/srv/projects"),
         }),
@@ -1199,6 +1218,30 @@ fn git_commit() -> Commit {
     }
 }
 
+fn past_session() -> PastSession {
+    PastSession {
+        id: session_id(),
+        title: "Fix the login form".to_owned(),
+        folder: PathBuf::from("/srv/projects/shop"),
+        last_activity: at(1_700_000_500_000),
+        turns: 7,
+        first_prompt: Some("The login form forgets the email after an error".to_owned()),
+        account: work_account().id,
+    }
+}
+
+fn session_matches() -> Vec<SessionMatch> {
+    vec![SessionMatch {
+        session: past_session(),
+        line: MatchedLine {
+            speaker: Speaker::Claude,
+            before: "…the ".to_owned(),
+            matched: "Login form".to_owned(),
+            after: " keeps the email now…".to_owned(),
+        },
+    }]
+}
+
 /// One body of every kind.
 fn response_bodies() -> Vec<ResponseBody> {
     vec![
@@ -1437,15 +1480,19 @@ fn response_bodies() -> Vec<ResponseBody> {
             }],
         }),
         ResponseBody::Sessions {
-            sessions: vec![PastSession {
-                id: session_id(),
-                title: "Fix the login form".to_owned(),
-                folder: PathBuf::from("/srv/projects/shop"),
-                last_activity: at(1_700_000_500_000),
-                turns: 7,
+            sessions: vec![past_session()],
+            totals: Some(vec![SessionCount {
                 account: work_account().id,
-            }],
+                sessions: 540,
+            }]),
         },
+        ResponseBody::SessionSearchEnded(SessionSearchEnd {
+            search: SessionSearchId::new(4),
+            searched: 312,
+            total: 540,
+            found: session_matches(),
+            outcome: SearchOutcome::TimeLimit { seconds: 20 },
+        }),
         ResponseBody::MachineLoad(machine_load()),
         ResponseBody::ClaudeDefaults(ClaudeDefaults {
             model: Some("claude-opus-5-5".to_owned()),
@@ -1638,6 +1685,12 @@ fn server_messages() -> Vec<ServerMessage> {
         }));
     }
     messages.push(ServerMessage::TasksChanged { tasks: tasks() });
+    messages.push(ServerMessage::SessionSearch(SessionSearchProgress {
+        search: SessionSearchId::new(4),
+        searched: 212,
+        total: 540,
+        found: session_matches(),
+    }));
     messages.push(ServerMessage::Ping);
     messages
 }
@@ -1800,6 +1853,10 @@ fn method_names_are_pinned() {
             "daemon.set_claude_command",
             "sessions.list",
             "sessions.resume",
+            "sessions.search",
+            "sessions.search_cancel",
+            "sessions.lookup",
+            "sessions.older",
             "folders.list",
             "claude.defaults",
             "machine.load",
@@ -1843,6 +1900,7 @@ fn message_and_body_tags_are_pinned() {
             "terminal",
             "move_progress",
             "tasks_changed",
+            "session_search",
             "ping"
         ]
     );
@@ -1900,6 +1958,7 @@ fn message_and_body_tags_are_pinned() {
             "git_commit_file",
             "git_status",
             "sessions",
+            "session_search_ended",
             "machine_load",
             "claude_defaults",
             "accounts",
@@ -2004,6 +2063,8 @@ fn message_and_body_tags_are_pinned() {
 
 #[test]
 fn words_are_pinned() {
+    assert_eq!(words::<SearchScope>(), ["prompts", "prompts_and_answers"]);
+    assert_eq!(words::<Speaker>(), ["user", "claude"]);
     assert_eq!(
         words::<AgentStatus>(),
         ["working", "needs_you", "idle", "exited"]
@@ -5301,4 +5362,37 @@ fn a_tasks_images_travel_apart_from_the_task_list() {
     assert_eq!(without.get("image_count"), None, "no image leaves it out");
     let older: Task = serde_json::from_value(without).unwrap();
     assert_eq!(older.image_count, 0);
+}
+
+#[test]
+fn a_page_of_older_sessions_without_a_cursor_leaves_it_out() {
+    let after = Request::SessionsOlder(SessionsOlderParams {
+        account: work_account().id,
+        after: Some(SessionCursor {
+            last_activity: at(1_700_000_500_000),
+            id: session_id(),
+        }),
+    });
+    let from_newest = Request::SessionsOlder(SessionsOlderParams {
+        account: work_account().id,
+        after: None,
+    });
+
+    assert_wire(
+        &after,
+        json!({
+            "method": "sessions.older",
+            "params": {
+                "account": 2,
+                "after": {
+                    "last_activity": 1_700_000_500_000_u64,
+                    "id": "0b7e1c2a-3d4f-4a5b-8c6d-7e8f9a0b1c2d",
+                },
+            },
+        }),
+    );
+    assert_wire(
+        &from_newest,
+        json!({"method": "sessions.older", "params": {"account": 2}}),
+    );
 }

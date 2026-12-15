@@ -8,6 +8,8 @@
 
 use std::io;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 #[cfg(unix)]
@@ -15,7 +17,8 @@ use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
     AgentId, Catchup, ClientMessage, DaemonId, ErrorBody, ErrorCode, Frame, FrameError,
     FrameReader, PROTOCOL_VERSION, RELEASE_VERSION, ReleaseVersion, Request, RequestId,
-    ResponseResult, Seq, ServerMessage, Snapshot, build_commit,
+    ResponseBody, ResponseResult, Seq, ServerMessage, SessionSearchProgress, Snapshot,
+    build_commit,
 };
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -34,6 +37,9 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Requests waiting for an answer; past this the connection stops reading until one ends.
 const MAX_IN_FLIGHT: usize = 64;
+/// The progress messages of a search that wait for the connection to write them. A search waits
+/// while they fill it.
+const SEARCH_PROGRESS_QUEUE: usize = 16;
 /// A replay larger than this costs more than a snapshot.
 const MAX_REPLAY_BYTES: usize = 64 * 1024 * 1024;
 /// How often the daemon pings a client whose hello says `heartbeat`.
@@ -381,6 +387,11 @@ where
     let mut pings = heartbeat.then(pings);
     let mut silence = heartbeat.then(Silence::start);
     let mut in_flight: JoinSet<(RequestId, ResponseResult)> = JoinSet::new();
+    let mut search = RunningSearch::default();
+    let (progress, mut progress_queue): (
+        mpsc::Sender<SessionSearchProgress>,
+        mpsc::Receiver<SessionSearchProgress>,
+    ) = mpsc::channel(SEARCH_PROGRESS_QUEUE);
     loop {
         tokio::select! {
             message = next_message(reader, silence.as_mut()),
@@ -396,12 +407,22 @@ where
                             continue;
                         }
                         let (reply, answer) = oneshot::channel();
-                        hub.send(HubInput::Request {
-                            request: *request,
-                            reply,
-                        })
-                            .await
-                            .map_err(|_| End::HubGone)?;
+                        let input = match *request {
+                            Request::SessionsSearchCancel => {
+                                search.cancel();
+                                let done = ResponseResult::Ok(ResponseBody::Done);
+                                timed_write(&mut silence, respond(writer, id, done)).await?;
+                                continue;
+                            }
+                            Request::SessionsSearch(params) => HubInput::SessionsSearch {
+                                params,
+                                cancel: search.start(),
+                                progress: progress.clone(),
+                                reply,
+                            },
+                            request => HubInput::Request { request, reply },
+                        };
+                        hub.send(input).await.map_err(|_| End::HubGone)?;
                         in_flight.spawn(async move {
                             let result = answer.await.unwrap_or_else(|_| {
                                 failure(
@@ -432,14 +453,55 @@ where
                 Some(frame) => timed_write(&mut silence, write(writer, frame.as_bytes())).await?,
                 None => return Err(End::TooSlow),
             },
-            Some(done) = in_flight.join_next() => match done {
-                Ok((id, result)) => timed_write(&mut silence, respond(writer, id, result)).await?,
-                Err(error) => tracing::warn!(%error, "a request's task failed"),
-            },
+            Some(sent) = progress_queue.recv() => {
+                timed_write(&mut silence, send(writer, &ServerMessage::SessionSearch(sent))).await?;
+            }
+            Some(done) = in_flight.join_next() => {
+                // A search sends its progress before its answer: the progress goes first.
+                while let Ok(sent) = progress_queue.try_recv() {
+                    timed_write(&mut silence, send(writer, &ServerMessage::SessionSearch(sent)))
+                        .await?;
+                }
+                match done {
+                    Ok((id, result)) => {
+                        timed_write(&mut silence, respond(writer, id, result)).await?;
+                    }
+                    Err(error) => tracing::warn!(%error, "a request's task failed"),
+                }
+            }
             () = next_ping(&mut pings) => {
                 timed_write(&mut silence, send(writer, &ServerMessage::Ping)).await?;
             }
         }
+    }
+}
+
+/// The connection's running search. A new search, `sessions.search_cancel` or the connection's
+/// end stops it.
+#[derive(Default)]
+struct RunningSearch {
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl RunningSearch {
+    /// Cancels the running search, and gives the flag that cancels the next one.
+    fn start(&mut self) -> Arc<AtomicBool> {
+        self.cancel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(Arc::clone(&cancel));
+        cancel
+    }
+
+    fn cancel(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for RunningSearch {
+    fn drop(&mut self) {
+        self.cancel();
     }
 }
 
@@ -839,6 +901,9 @@ mod tests {
             }),
             agent,
         );
+        // A search reads the text of every past session of an account.
+        let search = check_agent_request(&search_request(), agent);
+        let search_cancel = check_agent_request(&Request::SessionsSearchCancel, agent);
 
         assert_eq!(list, Ok(()));
         assert_eq!(own, Ok(()));
@@ -858,6 +923,12 @@ mod tests {
         );
         assert!(run_task.unwrap_err().contains("`tasks.run_now`"));
         assert!(resume_task.unwrap_err().contains("`tasks.set_paused`"));
+        assert!(search.unwrap_err().contains("`sessions.search`"));
+        assert!(
+            search_cancel
+                .unwrap_err()
+                .contains("`sessions.search_cancel`")
+        );
     }
 
     /// A second app follows the first one's change, and an app that joins later reads it in the
@@ -1266,5 +1337,143 @@ mod tests {
             closed.expect_err("the daemon closed the connection").kind(),
             io::ErrorKind::BrokenPipe
         );
+    }
+
+    /// A hub in front of `daemon`'s that keeps the cancel flag of each search, and runs none.
+    fn search_keeping_hub(
+        daemon: &Daemon,
+    ) -> (
+        mpsc::Sender<HubInput>,
+        mpsc::UnboundedReceiver<Arc<AtomicBool>>,
+    ) {
+        let real = daemon.inputs().clone();
+        let (proxy, mut inputs) = mpsc::channel(8);
+        let (flags, kept) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(input) = inputs.recv().await {
+                match input {
+                    HubInput::SessionsSearch { cancel, .. } => {
+                        let _ = flags.send(cancel);
+                    }
+                    input => {
+                        if real.send(input).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        (proxy, kept)
+    }
+
+    fn search_request() -> Request {
+        use cockpit_protocol::{AccountId, SearchScope, SessionSearchId, SessionSearchParams};
+
+        Request::SessionsSearch(SessionSearchParams {
+            search: SessionSearchId::new(1),
+            account: AccountId::DEFAULT,
+            query: "cart total".to_owned(),
+            scope: SearchScope::Prompts,
+        })
+    }
+
+    async fn until_set(flag: &AtomicBool) {
+        tokio::time::timeout(WAIT, async {
+            while !flag.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the search's flag set in time");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_end_of_a_connection_cancels_its_search() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let (hub, mut flags) = search_keeping_hub(&daemon);
+        let (mut client, _) = Client::join(&hub, None).await;
+
+        client
+            .send(&ClientMessage::Request {
+                id: RequestId::new(1),
+                request: Box::new(search_request()),
+            })
+            .await;
+        let flag = tokio::time::timeout(WAIT, flags.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let before = flag.load(Ordering::Relaxed);
+        drop(client);
+        until_set(&flag).await;
+        daemon.stop_hub();
+
+        assert!(
+            !before,
+            "the search was cancelled before the connection ended"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cancel_stops_the_running_search() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let (hub, mut flags) = search_keeping_hub(&daemon);
+        let (mut client, _) = Client::join(&hub, None).await;
+
+        client
+            .send(&ClientMessage::Request {
+                id: RequestId::new(1),
+                request: Box::new(search_request()),
+            })
+            .await;
+        let flag = tokio::time::timeout(WAIT, flags.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let before = flag.load(Ordering::Relaxed);
+        let cancel = ClientMessage::Request {
+            id: RequestId::new(2),
+            request: Box::new(Request::SessionsSearchCancel),
+        };
+        client.send(&cancel).await;
+        until_set(&flag).await;
+        daemon.stop_hub();
+
+        assert!(!before, "the search was cancelled before the cancel came");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_search_stops_the_first() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let (hub, mut flags) = search_keeping_hub(&daemon);
+        let (mut client, _) = Client::join(&hub, None).await;
+        let mut flag_of = async |id: u32| {
+            client
+                .send(&ClientMessage::Request {
+                    id: RequestId::new(id),
+                    request: Box::new(search_request()),
+                })
+                .await;
+            tokio::time::timeout(WAIT, flags.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        };
+
+        let first = flag_of(1).await;
+        let before = first.load(Ordering::Relaxed);
+        let second = flag_of(2).await;
+        until_set(&first).await;
+        let second_stopped = second.load(Ordering::Relaxed);
+        daemon.stop_hub();
+
+        assert!(
+            !before,
+            "the first search was cancelled before the second came"
+        );
+        assert!(!second_stopped, "the second search was cancelled too");
     }
 }

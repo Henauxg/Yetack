@@ -23,6 +23,7 @@ use super::mcp_reconnect::Reconnects;
 use super::mcp_sign_in::SignIns;
 use super::notification_levels::OverrideOffer;
 use super::pages::{Page, PageKey, Pages};
+use super::past_sessions::ResumeForm;
 use super::projects::{ProjectKey, RuleKind};
 use super::relocate::{FormId, SizeFor};
 use super::send_later::{Pending, SendLaterForm};
@@ -552,6 +553,8 @@ pub struct NewAgentForm {
     /// the dialog opened, and at the last change of machine, account or model, pick of a folder or
     /// a project, or opening of the model menu. Typing in the field leaves it.
     pub defaults_folder: PathBuf,
+    /// The "Resume a session" tab's search inside the conversations and lookup by id.
+    pub resume: ResumeForm,
 }
 
 /// The folder the new agent page's folder field names, with the folders the daemon listed in it.

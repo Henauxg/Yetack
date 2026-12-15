@@ -176,6 +176,129 @@ impl SwitchOpenings {
     }
 }
 
+/// A row of a list whose rows come and go, as [`use_rows_presence`] draws it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShownRow<K, T> {
+    pub key: K,
+    pub value: T,
+    /// Gone from the list: it plays its exit animation and takes no input.
+    pub leaving: bool,
+    /// Came after the list's first draw: it plays its entry animation.
+    pub arrived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct RowsState<K, T> {
+    rows: Vec<KeptRow<K, T>>,
+    drawn: bool,
+    timers: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct KeptRow<K, T> {
+    key: K,
+    value: T,
+    arrived: bool,
+    /// The wait that ends the row's exit, once it left.
+    leaving: Option<u32>,
+}
+
+impl<K, T> Default for RowsState<K, T> {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            drawn: false,
+            timers: 0,
+        }
+    }
+}
+
+impl<K: Clone + PartialEq, T: Clone> RowsState<K, T> {
+    /// Follows `current`, the rows the state holds now, given the last wait that ended. A row
+    /// that left stays after the row it followed. Returns the wait to start when rows left.
+    fn update(&mut self, current: Vec<(K, T)>, ended: u32) -> Option<u32> {
+        let old = std::mem::take(&mut self.rows);
+        let mut rows: Vec<KeptRow<K, T>> = current
+            .into_iter()
+            .map(|(key, value)| {
+                let arrived = old
+                    .iter()
+                    .find(|kept| kept.key == key && kept.leaving.is_none())
+                    .map_or(self.drawn, |kept| kept.arrived);
+                KeptRow {
+                    key,
+                    value,
+                    arrived,
+                    leaving: None,
+                }
+            })
+            .collect();
+        let mut timer = None;
+        for (index, kept) in old.iter().enumerate() {
+            if rows.iter().any(|row| row.key == kept.key) {
+                continue;
+            }
+            let leaving = match kept.leaving {
+                Some(wait) if wait <= ended => continue,
+                Some(wait) => wait,
+                None => *timer.get_or_insert_with(|| {
+                    self.timers = self.timers.wrapping_add(1);
+                    self.timers
+                }),
+            };
+            let after = old
+                .get(..index)
+                .unwrap_or_default()
+                .iter()
+                .rev()
+                .find_map(|before| rows.iter().position(|row| row.key == before.key));
+            let place = after.map_or(0, |position| position + 1);
+            rows.insert(
+                place,
+                KeptRow {
+                    leaving: Some(leaving),
+                    ..kept.clone()
+                },
+            );
+        }
+        self.rows = rows;
+        self.drawn = true;
+        timer
+    }
+
+    fn shown(&self) -> Vec<ShownRow<K, T>> {
+        self.rows
+            .iter()
+            .map(|row| ShownRow {
+                key: row.key.clone(),
+                value: row.value.clone(),
+                leaving: row.leaving.is_some(),
+                arrived: row.arrived,
+            })
+            .collect()
+    }
+}
+
+/// The rows of `current`, matched by key. A row that left stays in its place, marked leaving, for
+/// `EXIT`. The rows of the first draw come without their entry animation.
+pub fn use_rows_presence<K, T>(current: Vec<(K, T)>) -> Vec<ShownRow<K, T>>
+where
+    K: Clone + PartialEq + 'static,
+    T: Clone + 'static,
+{
+    let mut presence = use_hook(|| CopyValue::new(RowsState::<K, T>::default()));
+    let mut ended = use_signal(|| 0_u32);
+    let last_ended = ended();
+    let timer = presence.with_mut(|presence| presence.update(current, last_ended));
+    if let Some(timer) = timer {
+        spawn(async move {
+            tokio::time::sleep(EXIT).await;
+            ended.set(timer);
+        });
+    }
+    presence.read().shown()
+}
+
 /// Shows `children` while `open`, and during their exit animation after.
 #[component]
 pub fn Presence(open: bool, children: Element) -> Element {
@@ -222,6 +345,46 @@ mod tests {
         assert!(later, "it stays so while it is open");
         assert!(!closing);
         assert!(!reopened, "opened on the agent on screen, it animates");
+    }
+
+    fn keys(rows: &[ShownRow<&'static str, u32>]) -> Vec<(&'static str, bool, bool)> {
+        rows.iter()
+            .map(|row| (row.key, row.leaving, row.arrived))
+            .collect()
+    }
+
+    #[test]
+    fn a_row_that_leaves_stays_where_it_was_until_its_wait_ends() {
+        let mut rows = RowsState::default();
+        rows.update(vec![("a", 1), ("b", 2), ("c", 3)], 0);
+        let first = rows.shown();
+
+        let timer = rows.update(vec![("a", 1), ("c", 3), ("d", 4)], 0);
+        let leaving = rows.shown();
+        rows.update(vec![("a", 1), ("c", 3), ("d", 4)], timer.unwrap());
+
+        assert_eq!(
+            keys(&first),
+            [
+                ("a", false, false),
+                ("b", false, false),
+                ("c", false, false)
+            ]
+        );
+        assert_eq!(timer, Some(1));
+        assert_eq!(
+            keys(&leaving),
+            [
+                ("a", false, false),
+                ("b", true, false),
+                ("c", false, false),
+                ("d", false, true)
+            ]
+        );
+        assert_eq!(
+            keys(&rows.shown()),
+            [("a", false, false), ("c", false, false), ("d", false, true)]
+        );
     }
 
     #[test]

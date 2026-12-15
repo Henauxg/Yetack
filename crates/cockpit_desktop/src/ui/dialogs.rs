@@ -37,7 +37,7 @@ pub const OVERLAY_CLASS: &str = "overlay";
 /// Where the pointer last was, for a list whose highlight both the keys and the pointer move.
 /// WebKit also sends a mousemove when the list scrolls under a pointer that stays still. Only a
 /// pointer that moved takes the highlight, or the keys could not scroll past it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct PointerMoves(Signal<Option<ScreenPoint>>);
 
 pub fn use_pointer_moves() -> PointerMoves {

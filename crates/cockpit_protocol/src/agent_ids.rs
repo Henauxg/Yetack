@@ -73,6 +73,10 @@ impl Request {
             | Self::DaemonSetClaudeCommand(_)
             | Self::SessionsList
             | Self::SessionsResume(_)
+            | Self::SessionsSearch(_)
+            | Self::SessionsSearchCancel
+            | Self::SessionsLookup(_)
+            | Self::SessionsOlder(_)
             | Self::SessionsExportRead(_)
             | Self::SessionsExportEnd(_)
             | Self::SessionsImportStart(_)
@@ -159,6 +163,7 @@ impl ResponseBody {
             | Self::GitCommitFile(_)
             | Self::GitStatus(_)
             | Self::Sessions { .. }
+            | Self::SessionSearchEnded(_)
             | Self::ClaudeDefaults(_)
             | Self::Accounts { .. }
             | Self::Account(_)

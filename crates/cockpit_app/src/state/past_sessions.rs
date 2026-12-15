@@ -1,0 +1,1708 @@
+//! The "Resume a session" tab beyond its local filter: the search inside the conversations, the
+//! session a pasted id names, and the sessions older than those listed.
+//!
+//! A daemon that gives each account's count with `sessions.list` knows all three
+//! (`MachineState::session_counts`). Against an older one the tab lists what `sessions.list`
+//! gave, filtered by title or folder.
+//!
+//! The search and the lookup follow the page: a keystroke and the pause after it set what the
+//! form wants (`ResumeForm::settled`, `ResumeForm::lookup`), and [`needed_requests`] asks the
+//! daemon, or cancels a search that nothing shows any more.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
+use cockpit_protocol::{
+    AccountId, ClaudeSessionId, MIN_SEARCH_QUERY_CHARS, MatchedLine, PastSession, Request,
+    SearchOutcome, SearchScope, SessionCount, SessionCursor, SessionLookupParams, SessionMatch,
+    SessionSearchEnd, SessionSearchId, SessionSearchParams, SessionSearchProgress,
+    SessionsOlderParams, Speaker,
+};
+
+use super::app_state::{self, AppState, Loadable, MachineState};
+use super::drafts::Drafts;
+use super::requests::{Outgoing, Purpose};
+use super::ui_state::{NewAgentForm, NewAgentTab};
+use super::{accounts, actions};
+use crate::format;
+use crate::machine::MachineId;
+
+/// How long the search field must stay still before the search inside the conversations starts.
+pub const SEARCH_PAUSE: Duration = Duration::from_millis(500);
+
+/// What the "Resume a session" tab keeps of its search and lookup, on the new agent form.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ResumeForm {
+    /// "Include Claude's answers" is ticked.
+    pub include_answers: bool,
+    /// The query once the field stayed still for [`SEARCH_PAUSE`], trimmed: the search inside the
+    /// conversations it wants. `None` while the user types, and for a query too short or an id.
+    pub settled: Option<String>,
+    /// The session the query names by its id.
+    pub lookup: Option<SessionLookup>,
+}
+
+impl ResumeForm {
+    pub fn scope(&self) -> SearchScope {
+        if self.include_answers {
+            SearchScope::PromptsAndAnswers
+        } else {
+            SearchScope::Prompts
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionLookup {
+    pub session: ClaudeSessionId,
+    /// The machine asked, which a change of the page's machine asks again.
+    pub machine: MachineId,
+    /// The session in each account that has it.
+    pub found: Loadable<Vec<PastSession>>,
+}
+
+/// A search inside the conversations of one account of a machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationSearch {
+    pub id: SessionSearchId,
+    pub account: AccountId,
+    pub query: String,
+    pub scope: SearchScope,
+    pub searched: u32,
+    pub total: u32,
+    /// Newest session first, one per session.
+    pub found: Vec<SessionMatch>,
+    pub run: SearchRun,
+    /// `found` is the previous search's, which stays on screen until this one first reports.
+    pub carried: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchRun {
+    Running,
+    Ended(SearchOutcome),
+    /// The app stopped it: a keystroke, or the tab or the page closed. The same query searches
+    /// again.
+    Cancelled,
+    Failed(String),
+}
+
+/// `sessions.older` for one account, while it runs or after it failed.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum OlderSessions {
+    #[default]
+    Idle,
+    Loading,
+    Failed(String),
+}
+
+/// What the tab shows under its search field, once the past sessions loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResumeView {
+    /// The sessions whose title or folder holds the query, without headings: the query is too
+    /// short for a search, or the daemon predates it.
+    Plain(Vec<PastSession>),
+    Sections {
+        titled: Vec<PastSession>,
+        found: FoundSection,
+    },
+    /// The query is a session's id.
+    Id(IdSection),
+}
+
+impl ResumeView {
+    /// Every row the keys and the pointer move through, in their order on screen.
+    pub fn rows(&self) -> Vec<&PastSession> {
+        match self {
+            Self::Plain(sessions) => sessions.iter().collect(),
+            Self::Sections { titled, found } => titled
+                .iter()
+                .chain(found.rows.iter().map(|row| &row.session))
+                .collect(),
+            Self::Id(IdSection::Found(session)) => vec![session],
+            Self::Id(_) => Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundSection {
+    pub rows: Vec<SessionMatch>,
+    pub status: SearchStatus,
+}
+
+/// What the head of "Found inside conversations" says beside its title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchStatus {
+    /// With a spinner: "212 of 540 sessions".
+    Running(String),
+    /// Once the search ended: why it stopped, or that nothing matched.
+    Ended(String),
+    Quiet,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdSection {
+    Loading,
+    Found(PastSession),
+    /// An agent runs the session: the tab does not offer it.
+    Running,
+    /// Only other accounts have it, or none, as the sentence says.
+    Missing(String),
+    Failed(String),
+}
+
+/// "The 100 newest of 540 sessions." under the list, with "Show older sessions".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Foot {
+    pub text: String,
+    pub older: OlderSessions,
+}
+
+/// Whether the daemon knows the search, the lookup and `sessions.older`: it gave the counts with
+/// the sessions. `None` until the sessions load.
+pub fn supports(known: &MachineState) -> Option<bool> {
+    match &known.sessions {
+        Loadable::Loaded(_) => Some(known.session_counts.is_some()),
+        Loadable::NotRequested | Loadable::Loading | Loadable::Failed(_) => None,
+    }
+}
+
+/// `sessions.list` answered: the counts tell a daemon that knows the rest.
+pub fn listed(known: &mut MachineState, totals: Option<Vec<SessionCount>>) {
+    known.session_counts = totals.map(|totals| {
+        totals
+            .into_iter()
+            .map(|count| (count.account, count.sessions))
+            .collect()
+    });
+    known.older_sessions.clear();
+}
+
+/// The daemon answered `unknown method` to one of the requests that came with the counts: it is
+/// older than they are.
+fn older_daemon(known: &mut MachineState) {
+    known.session_counts = None;
+    known.session_search = None;
+    known.older_sessions.clear();
+}
+
+/// A session id, as Claude Code names sessions: a UUID, in either case.
+pub fn parse_session_id(query: &str) -> Option<ClaudeSessionId> {
+    const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
+    let text = query.trim();
+    let groups: Vec<&str> = text.split('-').collect();
+    let is_id = groups.len() == GROUPS.len()
+        && groups.iter().zip(GROUPS).all(|(group, length)| {
+            group.len() == length && group.chars().all(|c| c.is_ascii_hexdigit())
+        });
+    is_id.then(|| ClaudeSessionId::new(text.to_ascii_lowercase()))
+}
+
+/// The query, trimmed, when it is long enough to search the conversations and names no session.
+fn searchable(query: &str) -> Option<&str> {
+    let text = query.trim();
+    (text.chars().count() >= MIN_SEARCH_QUERY_CHARS && parse_session_id(text).is_none())
+        .then_some(text)
+}
+
+fn form(state: &AppState) -> Option<&NewAgentForm> {
+    state.ui.pages.new_agent()
+}
+
+fn form_mut(state: &mut AppState) -> Option<&mut NewAgentForm> {
+    state.ui.pages.new_agent_mut()
+}
+
+/// The query changed: whether the state must change too. A keystroke otherwise changes the drafts
+/// alone, so that typing does not render the rest of the window.
+pub fn typed_needs_state(state: &AppState, drafts: &Drafts) -> bool {
+    let mut copy = ResumeChange::default();
+    plan_typed(state, drafts, &mut copy);
+    copy != ResumeChange::default()
+}
+
+/// What a keystroke changes in the state: a search that no longer fits the query stops, and an
+/// id is looked up.
+pub fn typed(state: &mut AppState, drafts: &Drafts) {
+    let mut change = ResumeChange::default();
+    plan_typed(state, drafts, &mut change);
+    if let Some(form) = form_mut(state) {
+        if change.unsettle {
+            form.resume.settled = None;
+        }
+        if let Some(lookup) = change.lookup {
+            form.resume.lookup = lookup;
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ResumeChange {
+    unsettle: bool,
+    lookup: Option<Option<SessionLookup>>,
+}
+
+fn plan_typed(state: &AppState, drafts: &Drafts, change: &mut ResumeChange) {
+    let Some(form) = form(state) else {
+        return;
+    };
+    let query = drafts.new_agent.session_query.trim();
+    // After a failure, a keystroke lets the same query settle again and search again.
+    if form
+        .resume
+        .settled
+        .as_deref()
+        .is_some_and(|settled| settled != query || search_failed(state, form.machine))
+    {
+        change.unsettle = true;
+    }
+    let wanted = parse_session_id(query);
+    let asked = form.resume.lookup.as_ref().map(|lookup| &lookup.session);
+    if wanted.as_ref() != asked {
+        change.lookup = Some(wanted.map(|session| SessionLookup {
+            session,
+            machine: form.machine,
+            found: Loadable::NotRequested,
+        }));
+    }
+}
+
+/// Whether the field has stayed still long enough for its query to search the conversations.
+pub fn pause_ended(state: &AppState, drafts: &Drafts, now: Instant) -> bool {
+    let Some(form) = form(state) else {
+        return false;
+    };
+    let draft = &drafts.new_agent;
+    let still = draft
+        .session_typed_at
+        .is_none_or(|typed| now.saturating_duration_since(typed) >= SEARCH_PAUSE);
+    let query = searchable(&draft.session_query);
+    still && query.is_some() && form.resume.settled.as_deref() != query
+}
+
+/// The pause after the last keystroke ended: the form wants its query searched, again after a
+/// failure.
+pub fn settle(state: &mut AppState, drafts: &Drafts, now: Instant) {
+    if !pause_ended(state, drafts, now) {
+        return;
+    }
+    let query = searchable(&drafts.new_agent.session_query).map(str::to_owned);
+    let Some(form) = form_mut(state) else {
+        return;
+    };
+    form.resume.settled = query;
+    let machine = form.machine;
+    if let Some(search) = state
+        .machines
+        .get_mut(machine)
+        .and_then(|known| known.session_search.as_mut())
+        .filter(|search| matches!(search.run, SearchRun::Failed(_)))
+    {
+        search.run = SearchRun::Cancelled;
+    }
+}
+
+fn search_failed(state: &AppState, machine: MachineId) -> bool {
+    state
+        .machines
+        .get(machine)
+        .and_then(|known| known.session_search.as_ref())
+        .is_some_and(|search| matches!(search.run, SearchRun::Failed(_)))
+}
+
+/// "Include Claude's answers" was ticked or unticked: the search runs again at once.
+pub fn toggle_answers(state: &mut AppState, drafts: &Drafts) {
+    let query = searchable(&drafts.new_agent.session_query).map(str::to_owned);
+    if let Some(form) = form_mut(state) {
+        form.resume.include_answers = !form.resume.include_answers;
+        form.resume.settled = query;
+    }
+}
+
+/// What the search wants of the daemon and what it no longer wants, and the lookup.
+pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
+    let mut requests = Vec::new();
+    let mut wanted = wanted_search(state);
+    let page_open = form(state).is_some();
+    let machines: Vec<MachineId> = state.machines.all().map(|(id, _)| id).collect();
+    for machine in machines {
+        let ours = wanted.take_if(|(at, _)| *at == machine).map(|(_, key)| key);
+        let Some(known) = state.machines.get_mut(machine) else {
+            continue;
+        };
+        if let Some(key) = ours {
+            let fits = known
+                .session_search
+                .as_ref()
+                .is_some_and(|search| key.matches(search) && search.run != SearchRun::Cancelled);
+            if !fits {
+                requests.push(start_search(known, machine, key));
+            }
+            continue;
+        }
+        if let Some(search) = known
+            .session_search
+            .as_mut()
+            .filter(|search| search.run == SearchRun::Running)
+        {
+            search.run = SearchRun::Cancelled;
+            requests.push(Outgoing {
+                request: Request::SessionsSearchCancel,
+                purpose: Purpose::SessionSearchCancel,
+                to: machine,
+            });
+        }
+        // The page that opens next starts without these results.
+        if !page_open {
+            known.session_search = None;
+        }
+    }
+    requests.extend(lookup_request(state));
+    requests
+}
+
+/// What tells one search from another: its account, its query and its scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SearchKey {
+    account: AccountId,
+    query: String,
+    scope: SearchScope,
+}
+
+impl SearchKey {
+    fn matches(&self, search: &ConversationSearch) -> bool {
+        self.account == search.account && self.query == search.query && self.scope == search.scope
+    }
+}
+
+/// The search the open "Resume a session" tab shows, on its machine, once the daemon is known
+/// to have it.
+fn wanted_search(state: &AppState) -> Option<(MachineId, SearchKey)> {
+    let form = form(state).filter(|form| form.tab == NewAgentTab::Resume)?;
+    let query = form.resume.settled.clone()?;
+    let known = state.machines.get(form.machine)?;
+    if !known.is_connected() || supports(known) != Some(true) {
+        return None;
+    }
+    let key = SearchKey {
+        account: accounts::new_agent_account(state, form),
+        query,
+        scope: form.resume.scope(),
+    };
+    Some((form.machine, key))
+}
+
+fn start_search(known: &mut MachineState, machine: MachineId, key: SearchKey) -> Outgoing {
+    let id = known.next_search;
+    known.next_search = id.next();
+    let previous = known
+        .session_search
+        .take()
+        .filter(|search| search.account == key.account);
+    let (found, total, carried) = match previous {
+        Some(search) => (search.found, search.total, true),
+        None => (Vec::new(), 0, false),
+    };
+    known.session_search = Some(ConversationSearch {
+        id,
+        account: key.account,
+        query: key.query.clone(),
+        scope: key.scope,
+        searched: 0,
+        total,
+        found,
+        run: SearchRun::Running,
+        carried,
+    });
+    Outgoing {
+        request: Request::SessionsSearch(SessionSearchParams {
+            search: id,
+            account: key.account,
+            query: key.query,
+            scope: key.scope,
+        }),
+        purpose: Purpose::SessionSearch { search: id },
+        to: machine,
+    }
+}
+
+fn lookup_request(state: &mut AppState) -> Option<Outgoing> {
+    let form = form(state)?;
+    let machine = form.machine;
+    let supported = state
+        .machines
+        .get(machine)
+        .filter(|known| known.is_connected())
+        .and_then(supports);
+    let form = form_mut(state)?;
+    let lookup = form.resume.lookup.as_mut()?;
+    if lookup.machine != machine {
+        lookup.machine = machine;
+        lookup.found = Loadable::NotRequested;
+    }
+    if supported != Some(true) || lookup.found != Loadable::NotRequested {
+        return None;
+    }
+    lookup.found = Loadable::Loading;
+    let session = lookup.session.clone();
+    Some(Outgoing {
+        request: Request::SessionsLookup(SessionLookupParams {
+            session: session.clone(),
+        }),
+        purpose: Purpose::SessionLookup { session },
+        to: machine,
+    })
+}
+
+/// Progress of a search from `machine`'s daemon. Only the machine's current search takes it.
+/// After the answer, a late one adds its matches alone.
+pub fn progress(state: &mut AppState, machine: MachineId, progress: SessionSearchProgress) {
+    let Some(search) = state
+        .machines
+        .get_mut(machine)
+        .and_then(|known| known.session_search.as_mut())
+        .filter(|search| search.id == progress.search)
+    else {
+        return;
+    };
+    take_over(search);
+    if search.run == SearchRun::Running {
+        search.searched = progress.searched;
+        search.total = progress.total;
+    }
+    merge(&mut search.found, progress.found);
+}
+
+/// The search's first progress or answer: the previous search's results go.
+fn take_over(search: &mut ConversationSearch) {
+    if search.carried {
+        search.found.clear();
+        search.carried = false;
+    }
+}
+
+fn merge(found: &mut Vec<SessionMatch>, more: Vec<SessionMatch>) {
+    for one in more {
+        let known = found.iter().any(|kept| {
+            kept.session.id == one.session.id && kept.session.account == one.session.account
+        });
+        if !known {
+            found.push(one);
+        }
+    }
+}
+
+/// What `sessions.search` answered.
+pub enum SearchAnswer {
+    Ended(SessionSearchEnd),
+    OlderDaemon,
+    /// The connection dropped: the search runs again once it is back.
+    Lost,
+    Failed(String),
+}
+
+pub fn search_answered(
+    state: &mut AppState,
+    machine: MachineId,
+    search: SessionSearchId,
+    answer: SearchAnswer,
+) {
+    let Some(known) = state.machines.get_mut(machine) else {
+        return;
+    };
+    if let SearchAnswer::OlderDaemon = answer {
+        older_daemon(known);
+        return;
+    }
+    let Some(current) = known
+        .session_search
+        .as_mut()
+        .filter(|current| current.id == search)
+    else {
+        return;
+    };
+    match answer {
+        SearchAnswer::Ended(end) => {
+            take_over(current);
+            current.searched = end.searched;
+            current.total = end.total;
+            merge(&mut current.found, end.found);
+            current.run = match end.outcome {
+                SearchOutcome::Cancelled => SearchRun::Cancelled,
+                outcome => SearchRun::Ended(outcome),
+            };
+        }
+        SearchAnswer::Lost => current.run = SearchRun::Cancelled,
+        SearchAnswer::Failed(message) => {
+            take_over(current);
+            current.run = SearchRun::Failed(message);
+        }
+        SearchAnswer::OlderDaemon => {}
+    }
+}
+
+/// What `sessions.lookup` answered.
+pub enum LookupAnswer {
+    Found(Vec<PastSession>),
+    OlderDaemon,
+    Lost,
+    Failed(String),
+}
+
+pub fn lookup_answered(
+    state: &mut AppState,
+    machine: MachineId,
+    session: &ClaudeSessionId,
+    answer: LookupAnswer,
+) {
+    if let LookupAnswer::OlderDaemon = answer
+        && let Some(known) = state.machines.get_mut(machine)
+    {
+        older_daemon(known);
+    }
+    let Some(lookup) = form_mut(state)
+        .and_then(|form| form.resume.lookup.as_mut())
+        .filter(|lookup| lookup.machine == machine && lookup.session == *session)
+    else {
+        return;
+    };
+    lookup.found = match answer {
+        LookupAnswer::Found(sessions) => Loadable::Loaded(sessions),
+        LookupAnswer::Lost => Loadable::NotRequested,
+        LookupAnswer::OlderDaemon => Loadable::Loaded(Vec::new()),
+        LookupAnswer::Failed(message) => Loadable::Failed(message),
+    };
+}
+
+/// "Show older sessions": the next 100 sessions of the page's account.
+pub fn show_older(state: &mut AppState) -> Vec<Outgoing> {
+    let Some(form) = form(state) else {
+        return Vec::new();
+    };
+    let machine = form.machine;
+    let account = accounts::new_agent_account(state, form);
+    let Some(known) = state.machines.get_mut(machine) else {
+        return Vec::new();
+    };
+    if known.older_sessions.get(&account) == Some(&OlderSessions::Loading) || !known.is_connected()
+    {
+        return Vec::new();
+    }
+    let oldest = known
+        .sessions
+        .loaded()
+        .into_iter()
+        .flatten()
+        .filter(|session| session.account == account)
+        .min_by(|left, right| {
+            (left.last_activity, &left.id).cmp(&(right.last_activity, &right.id))
+        });
+    // When `sessions.list` gave none of the account's sessions, the page starts from the newest.
+    let after = oldest.map(|oldest| SessionCursor {
+        last_activity: oldest.last_activity,
+        id: oldest.id.clone(),
+    });
+    known.older_sessions.insert(account, OlderSessions::Loading);
+    vec![Outgoing {
+        request: Request::SessionsOlder(SessionsOlderParams { account, after }),
+        purpose: Purpose::OlderSessions { account },
+        to: machine,
+    }]
+}
+
+/// What `sessions.older` answered.
+pub enum OlderAnswer {
+    Sessions {
+        sessions: Vec<PastSession>,
+        totals: Option<Vec<SessionCount>>,
+    },
+    OlderDaemon,
+    Failed(String),
+}
+
+pub fn older_answered(
+    state: &mut AppState,
+    machine: MachineId,
+    account: AccountId,
+    answer: OlderAnswer,
+) {
+    let Some(known) = state.machines.get_mut(machine) else {
+        return;
+    };
+    match answer {
+        OlderAnswer::Sessions { sessions, totals } => {
+            known.older_sessions.remove(&account);
+            let mut ended = None;
+            if let Some(listed) = known.sessions.loaded_mut() {
+                let held: BTreeSet<(ClaudeSessionId, AccountId)> = listed
+                    .iter()
+                    .map(|session| (session.id.clone(), session.account))
+                    .collect();
+                let before = listed.len();
+                listed.extend(
+                    sessions
+                        .into_iter()
+                        .filter(|session| !held.contains(&(session.id.clone(), session.account))),
+                );
+                // The count includes files that are not sessions, which no page brings: an empty
+                // page ends the list, and the count becomes what is listed.
+                if listed.len() == before {
+                    let of_account = listed
+                        .iter()
+                        .filter(|session| session.account == account)
+                        .count();
+                    ended = Some(u32::try_from(of_account).unwrap_or(u32::MAX));
+                }
+            }
+            if let Some(counts) = &mut known.session_counts {
+                for count in totals.into_iter().flatten() {
+                    counts.insert(count.account, count.sessions);
+                }
+                if let Some(listed) = ended {
+                    counts.insert(account, listed);
+                }
+            }
+        }
+        OlderAnswer::OlderDaemon => older_daemon(known),
+        OlderAnswer::Failed(message) => {
+            known
+                .older_sessions
+                .insert(account, OlderSessions::Failed(message));
+        }
+    }
+}
+
+/// The sessions agents run now, which the tab does not offer.
+fn running_sessions(state: &AppState) -> BTreeSet<&ClaudeSessionId> {
+    state
+        .agents
+        .values()
+        .filter_map(|entry| app_state::own_session(&entry.summary))
+        .collect()
+}
+
+/// What the tab shows under its search field.
+pub fn view(state: &AppState, drafts: &Drafts) -> ResumeView {
+    let titled: Vec<PastSession> = actions::listed_sessions(state, drafts)
+        .into_iter()
+        .cloned()
+        .collect();
+    let Some(form) = form(state) else {
+        return ResumeView::Plain(titled);
+    };
+    let known = state.machines.get(form.machine);
+    let supported = known.and_then(supports) == Some(true);
+    let query = &drafts.new_agent.session_query;
+    if supported && let Some(lookup) = &form.resume.lookup {
+        return ResumeView::Id(id_section(state, form, lookup));
+    }
+    let account = accounts::new_agent_account(state, form);
+    let search = known
+        .and_then(|known| known.session_search.as_ref())
+        .filter(|search| search.account == account);
+    let (true, Some(_), Some(search)) = (supported, searchable(query), search) else {
+        return ResumeView::Plain(titled);
+    };
+    let running = running_sessions(state);
+    let shown: BTreeSet<&ClaudeSessionId> = titled.iter().map(|session| &session.id).collect();
+    let rows: Vec<SessionMatch> = search
+        .found
+        .iter()
+        .filter(|row| !running.contains(&row.session.id) && !shown.contains(&row.session.id))
+        .cloned()
+        .collect();
+    let status = search_status(search, rows.is_empty());
+    ResumeView::Sections {
+        titled,
+        found: FoundSection { rows, status },
+    }
+}
+
+/// `no_rows` is true when the section shows none of the matches, as they are listed above or
+/// running.
+fn search_status(search: &ConversationSearch, no_rows: bool) -> SearchStatus {
+    let sessions = |count: u32| {
+        format::count(
+            usize::try_from(count).unwrap_or(usize::MAX),
+            "session",
+            "sessions",
+        )
+    };
+    let searched = |reason: String| {
+        format!(
+            "Searched {} of {}: {reason}.",
+            search.searched,
+            sessions(search.total)
+        )
+    };
+    match &search.run {
+        SearchRun::Running => {
+            SearchStatus::Running(format!("{} of {}", search.searched, sessions(search.total)))
+        }
+        SearchRun::Ended(SearchOutcome::TimeLimit { seconds }) => {
+            SearchStatus::Ended(searched(format!("stopped after {seconds} s")))
+        }
+        SearchRun::Ended(SearchOutcome::MatchLimit { matches }) => {
+            SearchStatus::Ended(searched(format!("stopped at {matches} matches")))
+        }
+        SearchRun::Ended(SearchOutcome::Complete) if search.found.is_empty() => {
+            SearchStatus::Ended("No conversation mentions it.".to_owned())
+        }
+        SearchRun::Ended(SearchOutcome::Complete) if no_rows => {
+            SearchStatus::Ended("No other conversation mentions it.".to_owned())
+        }
+        SearchRun::Failed(message) => SearchStatus::Ended(format!("The search failed: {message}")),
+        SearchRun::Ended(SearchOutcome::Complete | SearchOutcome::Cancelled)
+        | SearchRun::Cancelled => SearchStatus::Quiet,
+    }
+}
+
+fn id_section(state: &AppState, form: &NewAgentForm, lookup: &SessionLookup) -> IdSection {
+    let sessions = match &lookup.found {
+        Loadable::NotRequested | Loadable::Loading => return IdSection::Loading,
+        Loadable::Failed(message) => return IdSection::Failed(message.clone()),
+        Loadable::Loaded(sessions) => sessions,
+    };
+    let machine = form.machine;
+    let account = accounts::new_agent_account(state, form);
+    if let Some(session) = sessions.iter().find(|session| session.account == account) {
+        if running_sessions(state).contains(&session.id) {
+            return IdSection::Running;
+        }
+        return IdSection::Found(session.clone());
+    }
+    let place = if machine == MachineId::THIS {
+        "this computer".to_owned()
+    } else {
+        accounts::known(state, machine).daemon.machine.clone()
+    };
+    let name = |id: AccountId| {
+        accounts::label_of(state, machine, id)
+            .map_or_else(|| "this account".to_owned(), |label| label.name)
+    };
+    let other = sessions
+        .iter()
+        .find(|session| accounts::account(state, machine, session.account).is_some());
+    let text = match other {
+        Some(other) => format!(
+            "No session of {} has this ID on {place}. {} has it: switch the account above.",
+            name(account),
+            name(other.account)
+        ),
+        None => format!("No session has this ID on {place}."),
+    };
+    IdSection::Missing(text)
+}
+
+/// The foot under the list, while the account has sessions older than those listed.
+pub fn foot(state: &AppState, view: &ResumeView) -> Option<Foot> {
+    if matches!(view, ResumeView::Id(_)) {
+        return None;
+    }
+    let form = form(state)?;
+    let known = state.machines.get(form.machine)?;
+    let counts = known.session_counts.as_ref()?;
+    let account = accounts::new_agent_account(state, form);
+    let count = *counts.get(&account)?;
+    let running = running_sessions(state);
+    let (mut shown, mut held) = (0_u32, 0_u32);
+    let of_account = known
+        .sessions
+        .loaded()?
+        .iter()
+        .filter(|session| session.account == account);
+    for session in of_account {
+        if running.contains(&session.id) {
+            held = held.saturating_add(1);
+        } else {
+            shown = shown.saturating_add(1);
+        }
+    }
+    let total = count.saturating_sub(held);
+    (shown < total).then(|| Foot {
+        text: format!(
+            "The {shown} newest of {}.",
+            format::count(
+                usize::try_from(total).unwrap_or(usize::MAX),
+                "session",
+                "sessions"
+            )
+        ),
+        older: known
+            .older_sessions
+            .get(&account)
+            .cloned()
+            .unwrap_or_default(),
+    })
+}
+
+/// The counts of `sessions.list`, by account.
+pub type SessionCounts = BTreeMap<AccountId, u32>;
+
+/// The matched line as one text, for a tooltip: "Claude: …the login form keeps…".
+pub fn matched_text(line: &MatchedLine) -> String {
+    format!(
+        "{}: {}{}{}",
+        speaker_label(line),
+        line.before,
+        line.matched,
+        line.after
+    )
+}
+
+pub fn speaker_label(line: &MatchedLine) -> &'static str {
+    match line.speaker {
+        Speaker::User => "You",
+        Speaker::Claude => "Claude",
+    }
+}
+
+/// The line under a session's title in the list: its first prompt, unless the title already
+/// is that prompt.
+pub fn prompt_line(session: &PastSession) -> Option<&str> {
+    let prompt = session.first_prompt.as_deref()?;
+    let title = session.title.as_str();
+    let repeated = prompt == title
+        || title
+            .strip_suffix('…')
+            .is_some_and(|start| prompt.starts_with(start));
+    (!repeated).then_some(prompt)
+}
+
+#[cfg(test)]
+mod tests {
+    use cockpit_protocol::{
+        Account, AgentId, AgentStatus, CredentialSource, SessionResumeParams, Timestamp,
+    };
+
+    use super::*;
+    use crate::daemon_label::DaemonLabel;
+    use crate::state::AgentEntry;
+    use crate::state::app_state::ConnectionState;
+    use crate::state::fixtures::{MACHINE, state_with, summary, the_machine, the_machine_mut};
+    use crate::state::pages::PageKey;
+
+    const LOOKED_UP: &str = "0f9e8d7c-6b5a-4938-8271-605f4e3d2c1b";
+
+    fn past(id: &str, title: &str, minutes_ago: u64) -> PastSession {
+        PastSession {
+            id: ClaudeSessionId::new(id.to_owned()),
+            title: title.to_owned(),
+            folder: "/work/parser".into(),
+            last_activity: Timestamp::from_unix_millis(100_000_000 - minutes_ago * 60_000),
+            turns: 4,
+            first_prompt: Some(format!("{title}, please")),
+            account: AccountId::DEFAULT,
+        }
+    }
+
+    fn found(id: &str, title: &str) -> SessionMatch {
+        SessionMatch {
+            session: past(id, title, 90),
+            line: MatchedLine {
+                speaker: Speaker::User,
+                before: "…why does the ".to_owned(),
+                matched: "lexer".to_owned(),
+                after: " stop…".to_owned(),
+            },
+        }
+    }
+
+    fn count(sessions: u32) -> Option<Vec<SessionCount>> {
+        Some(vec![SessionCount {
+            account: AccountId::DEFAULT,
+            sessions,
+        }])
+    }
+
+    /// The new agent page on its "Resume a session" tab, with the sessions of a daemon that
+    /// counts them.
+    fn resume_tab(sessions: Vec<PastSession>) -> (AppState, Drafts) {
+        let mut running = summary(7, AgentStatus::Idle);
+        running.session = Some(ClaudeSessionId::new("running".to_owned()));
+        let mut state = state_with(vec![running]);
+        the_machine_mut(&mut state).connection = ConnectionState::Connected;
+        let mut drafts = Drafts::default();
+        actions::open_new_agent(&mut state, &mut drafts);
+        if let Some(form) = form_mut(&mut state) {
+            form.tab = NewAgentTab::Resume;
+        }
+        let known = the_machine_mut(&mut state);
+        known.sessions = Loadable::Loaded(sessions);
+        listed(known, count(250));
+        (state, drafts)
+    }
+
+    fn sessions() -> Vec<PastSession> {
+        vec![
+            past("lexer", "Speed up the lexer", 30),
+            past("running", "The lexer again", 5),
+            past("docs", "Rewrite the error page", 60),
+        ]
+    }
+
+    fn type_in(
+        state: &mut AppState,
+        drafts: &mut Drafts,
+        text: &str,
+        at: Instant,
+    ) -> Vec<Outgoing> {
+        actions::session_query(drafts, text.to_owned(), at);
+        if typed_needs_state(state, drafts) {
+            typed(state, drafts);
+        }
+        needed_requests(state)
+    }
+
+    /// Types `text`, waits for the pause, and gives the requests that follow.
+    fn search_for(state: &mut AppState, drafts: &mut Drafts, text: &str) -> Vec<Outgoing> {
+        let at = Instant::now();
+        let mut requests = type_in(state, drafts, text, at);
+        settle(state, drafts, at + SEARCH_PAUSE);
+        requests.extend(needed_requests(state));
+        requests
+    }
+
+    fn methods(requests: &[Outgoing]) -> Vec<&'static str> {
+        requests
+            .iter()
+            .map(|outgoing| outgoing.request.method().as_str())
+            .collect()
+    }
+
+    fn search(state: &AppState) -> &ConversationSearch {
+        the_machine(state).session_search.as_ref().unwrap()
+    }
+
+    fn ended(state: &mut AppState, found: Vec<SessionMatch>, outcome: SearchOutcome) {
+        let id = search(state).id;
+        let end = SessionSearchEnd {
+            search: id,
+            searched: 40,
+            total: 250,
+            found,
+            outcome,
+        };
+        search_answered(state, MACHINE, id, SearchAnswer::Ended(end));
+    }
+
+    fn ids(sessions: &[&PastSession]) -> Vec<String> {
+        sessions
+            .iter()
+            .map(|session| session.id.as_str().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_search_waits_for_a_pause_and_three_characters() {
+        let (mut state, mut drafts) = resume_tab(sessions());
+        let start = Instant::now();
+
+        type_in(&mut state, &mut drafts, "  le ", start);
+        assert!(!pause_ended(&state, &drafts, start + SEARCH_PAUSE * 4));
+        type_in(&mut state, &mut drafts, "lex", start);
+        assert!(!pause_ended(
+            &state,
+            &drafts,
+            start + Duration::from_millis(400)
+        ));
+        type_in(
+            &mut state,
+            &mut drafts,
+            "lexe",
+            start + Duration::from_millis(300),
+        );
+        assert!(!pause_ended(
+            &state,
+            &drafts,
+            start + Duration::from_millis(700)
+        ));
+        assert!(pause_ended(
+            &state,
+            &drafts,
+            start + Duration::from_millis(800)
+        ));
+        settle(&mut state, &drafts, start + Duration::from_millis(800));
+        let requests = needed_requests(&mut state);
+
+        assert_eq!(
+            requests.first().map(|outgoing| &outgoing.request),
+            Some(&Request::SessionsSearch(SessionSearchParams {
+                search: SessionSearchId::new(1),
+                account: AccountId::DEFAULT,
+                query: "lexe".to_owned(),
+                scope: SearchScope::Prompts,
+            }))
+        );
+        assert!(
+            needed_requests(&mut state).is_empty(),
+            "one search per query"
+        );
+    }
+
+    #[test]
+    fn found_sessions_show_below_those_whose_title_matches_once() {
+        let (mut state, mut drafts) = resume_tab(sessions());
+        search_for(&mut state, &mut drafts, "lexer");
+        let id = search(&state).id;
+
+        progress(
+            &mut state,
+            MACHINE,
+            SessionSearchProgress {
+                search: id,
+                searched: 12,
+                total: 250,
+                found: vec![
+                    found("lexer", "Speed up the lexer"),
+                    found("docs", "Rewrite the error page"),
+                ],
+            },
+        );
+        let running = view(&state, &drafts);
+        ended(
+            &mut state,
+            vec![
+                found("docs", "Rewrite the error page"),
+                found("running", "The lexer again"),
+                found("old", "An older one"),
+            ],
+            SearchOutcome::TimeLimit { seconds: 20 },
+        );
+        let done = view(&state, &drafts);
+
+        let ResumeView::Sections {
+            titled,
+            found: section,
+        } = &running
+        else {
+            panic!("two sections, not {running:?}");
+        };
+        let titles: Vec<&PastSession> = titled.iter().collect();
+        assert_eq!(ids(&titles), ["lexer"]);
+        assert_eq!(section.rows.len(), 1);
+        assert_eq!(
+            section.status,
+            SearchStatus::Running("12 of 250 sessions".to_owned())
+        );
+        assert_eq!(ids(&done.rows()), ["lexer", "docs", "old"]);
+        let ResumeView::Sections { found: section, .. } = &done else {
+            panic!("two sections, not {done:?}");
+        };
+        assert_eq!(
+            section.status,
+            SearchStatus::Ended("Searched 40 of 250 sessions: stopped after 20 s.".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_search_that_finds_nothing_says_so_and_one_cut_at_its_matches_says_where() {
+        let (mut state, mut drafts) = resume_tab(sessions());
+        search_for(&mut state, &mut drafts, "zebra");
+        ended(&mut state, Vec::new(), SearchOutcome::Complete);
+        let nothing = view(&state, &drafts);
+        search_for(&mut state, &mut drafts, "zebras");
+        ended(
+            &mut state,
+            Vec::new(),
+            SearchOutcome::MatchLimit { matches: 100 },
+        );
+        let cut = view(&state, &drafts);
+
+        let status = |view: &ResumeView| match view {
+            ResumeView::Sections { found, .. } => found.status.clone(),
+            other => panic!("two sections, not {other:?}"),
+        };
+        assert_eq!(
+            status(&nothing),
+            SearchStatus::Ended("No conversation mentions it.".to_owned())
+        );
+        assert_eq!(
+            status(&cut),
+            SearchStatus::Ended("Searched 40 of 250 sessions: stopped at 100 matches.".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_search_whose_matches_are_all_listed_above_says_no_other_conversation_mentions_it() {
+        let (mut state, mut drafts) = resume_tab(sessions());
+        search_for(&mut state, &mut drafts, "lexer");
+        ended(
+            &mut state,
+            vec![
+                found("lexer", "Speed up the lexer"),
+                found("running", "The lexer again"),
+            ],
+            SearchOutcome::Complete,
+        );
+
+        let ResumeView::Sections { found: section, .. } = view(&state, &drafts) else {
+            panic!("two sections");
+        };
+        assert!(section.rows.is_empty());
+        assert_eq!(
+            section.status,
+            SearchStatus::Ended("No other conversation mentions it.".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_keystroke_cancels_the_running_search_and_its_results_stay_until_the_next_ones() {
+        let (mut state, mut drafts) = resume_tab(sessions());
+        search_for(&mut state, &mut drafts, "error");
+        let first = search(&state).id;
+        progress(
+            &mut state,
+            MACHINE,
+            SessionSearchProgress {
+                search: first,
+                searched: 3,
+                total: 250,
+                found: vec![found("old", "An older one")],
+            },
+        );
+
+        let at = Instant::now();
+        let typing = type_in(&mut state, &mut drafts, "error p", at);
+        let kept = view(&state, &drafts).rows().len();
+        settle(&mut state, &drafts, at + SEARCH_PAUSE);
+        let next = needed_requests(&mut state);
+        let second = search(&state).id;
+        let carried = view(&state, &drafts).rows().len();
+        progress(
+            &mut state,
+            MACHINE,
+            SessionSearchProgress {
+                search: first,
+                searched: 9,
+                total: 250,
+                found: vec![found("late", "From the old search")],
+            },
+        );
+        let after_old = view(&state, &drafts).rows().len();
+        progress(
+            &mut state,
+            MACHINE,
+            SessionSearchProgress {
+                search: second,
+                searched: 1,
+                total: 250,
+                found: Vec::new(),
+            },
+        );
+
+        assert_eq!(methods(&typing), ["sessions.search_cancel"]);
+        assert_eq!((kept, carried, after_old), (2, 2, 2));
+        assert_eq!(methods(&next), ["sessions.search"]);
+        assert_eq!(ids(&view(&state, &drafts).rows()), ["docs"]);
+        type_in(&mut state, &mut drafts, "er", Instant::now());
+        assert!(matches!(view(&state, &drafts), ResumeView::Plain(_)));
+    }
+
+    #[test]
+    fn leaving_the_tab_closing_the_page_or_another_account_cancels_the_search() {
+        let leave_tab = |state: &mut AppState| {
+            if let Some(form) = form_mut(state) {
+                form.tab = NewAgentTab::Start;
+            }
+        };
+        let close = |state: &mut AppState| {
+            state.ui.pages.close(PageKey::NewAgent);
+        };
+        let other_account = |state: &mut AppState| {
+            the_machine_mut(state).accounts = vec![
+                account(AccountId::DEFAULT, "Personal"),
+                account(AccountId::new(2), "Work"),
+            ];
+            if let Some(form) = form_mut(state) {
+                form.account = Some(AccountId::new(2));
+            }
+        };
+        let changes: [&dyn Fn(&mut AppState); 3] = [&leave_tab, &close, &other_account];
+        for change in changes {
+            let (mut state, mut drafts) = resume_tab(sessions());
+            search_for(&mut state, &mut drafts, "lexer");
+
+            change(&mut state);
+            let requests = needed_requests(&mut state);
+
+            let wanted = if form(&state).is_some_and(|form| form.tab == NewAgentTab::Resume) {
+                vec!["sessions.search"]
+            } else {
+                vec!["sessions.search_cancel"]
+            };
+            assert_eq!(methods(&requests), wanted);
+            assert!(needed_requests(&mut state).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_pause_after_typing_searches_nothing_once_the_page_closed() {
+        let (mut state, mut drafts) = resume_tab(sessions());
+        let at = Instant::now();
+        type_in(&mut state, &mut drafts, "lexer", at);
+
+        state.ui.pages.close(PageKey::NewAgent);
+        settle(&mut state, &drafts, at + SEARCH_PAUSE);
+
+        assert!(!pause_ended(&state, &drafts, at + SEARCH_PAUSE));
+        assert!(needed_requests(&mut state).is_empty());
+        assert_eq!(the_machine(&state).session_search, None);
+    }
+
+    #[test]
+    fn a_reopened_page_shows_nothing_the_closed_one_found() {
+        let (mut state, mut drafts) = resume_tab(sessions());
+        search_for(&mut state, &mut drafts, "lexer");
+        ended(
+            &mut state,
+            vec![found("old", "An older one")],
+            SearchOutcome::Complete,
+        );
+        state.ui.pages.close(PageKey::NewAgent);
+        needed_requests(&mut state);
+
+        actions::open_new_agent(&mut state, &mut drafts);
+        if let Some(form) = form_mut(&mut state) {
+            form.tab = NewAgentTab::Resume;
+        }
+        let known = the_machine_mut(&mut state);
+        known.sessions = Loadable::Loaded(sessions());
+        listed(known, count(250));
+        type_in(&mut state, &mut drafts, "page", Instant::now());
+
+        assert!(matches!(view(&state, &drafts), ResumeView::Plain(_)));
+    }
+
+    #[test]
+    fn another_machine_cancels_the_search_on_the_first() {
+        let (mut state, mut drafts) = resume_tab(sessions());
+        search_for(&mut state, &mut drafts, "lexer");
+        let devbox = MachineId::new(1);
+        let mut known = MachineState::new(DaemonLabel::ssh("devbox".to_owned()));
+        known.connection = ConnectionState::Connected;
+        state.machines.insert(devbox, known);
+
+        actions::pick_new_agent_machine(&mut state, &mut drafts, devbox);
+        let requests = needed_requests(&mut state);
+
+        assert_eq!(methods(&requests), ["sessions.search_cancel"]);
+        assert_eq!(requests[0].to, MACHINE);
+        assert_eq!(search(&state).run, SearchRun::Cancelled);
+    }
+
+    #[test]
+    fn claudes_answers_search_again_at_once() {
+        let (mut state, mut drafts) = resume_tab(sessions());
+        search_for(&mut state, &mut drafts, "lexer");
+
+        toggle_answers(&mut state, &drafts);
+        let requests = needed_requests(&mut state);
+
+        let Some(Request::SessionsSearch(params)) =
+            requests.first().map(|outgoing| &outgoing.request)
+        else {
+            panic!("a search, not {requests:?}");
+        };
+        assert_eq!(params.scope, SearchScope::PromptsAndAnswers);
+        assert_eq!(params.search, SessionSearchId::new(2));
+    }
+
+    #[test]
+    fn the_highlight_goes_on_into_the_found_rows_and_enter_resumes_one() {
+        let (mut state, mut drafts) = resume_tab(sessions());
+        search_for(&mut state, &mut drafts, "lexer");
+        ended(
+            &mut state,
+            vec![found("docs", "Rewrite the error page")],
+            SearchOutcome::Complete,
+        );
+
+        actions::session_move(&state, &mut drafts, actions::Direction::Down);
+        actions::session_move(&state, &mut drafts, actions::Direction::Down);
+        let requests = actions::session_pick(&mut state, &drafts, None);
+
+        assert_eq!(drafts.new_agent.session_highlighted, 1);
+        assert_eq!(
+            requests.first().map(|outgoing| &outgoing.request),
+            Some(&Request::SessionsResume(SessionResumeParams {
+                session: ClaudeSessionId::new("docs".to_owned()),
+                account: AccountId::DEFAULT,
+            }))
+        );
+    }
+
+    fn account(id: AccountId, name: &str) -> Account {
+        Account {
+            id,
+            name: name.to_owned(),
+            folder: format!("/home/dev/.claude-{name}").into(),
+            credentials: CredentialSource::SignIn,
+        }
+    }
+
+    fn with_accounts(state: &mut AppState) {
+        the_machine_mut(state).accounts = vec![
+            account(AccountId::DEFAULT, "Personal"),
+            account(AccountId::new(2), "Work"),
+        ];
+    }
+
+    fn looked_up(
+        state: &mut AppState,
+        drafts: &mut Drafts,
+        sessions: Vec<PastSession>,
+    ) -> ResumeView {
+        let requests = type_in(
+            state,
+            drafts,
+            &format!("  {} ", LOOKED_UP.to_uppercase()),
+            Instant::now(),
+        );
+        assert_eq!(
+            requests.first().map(|outgoing| &outgoing.request),
+            Some(&Request::SessionsLookup(SessionLookupParams {
+                session: ClaudeSessionId::new(LOOKED_UP.to_owned()),
+            }))
+        );
+        let session = ClaudeSessionId::new(LOOKED_UP.to_owned());
+        lookup_answered(state, MACHINE, &session, LookupAnswer::Found(sessions));
+        view(state, drafts)
+    }
+
+    fn of(account: AccountId) -> PastSession {
+        PastSession {
+            account,
+            ..past(LOOKED_UP, "Found by its id", 900)
+        }
+    }
+
+    #[test]
+    fn a_pasted_id_shows_its_session_alone_and_enter_resumes_it() {
+        let (mut state, mut drafts) = resume_tab(sessions());
+
+        let shown = looked_up(&mut state, &mut drafts, vec![of(AccountId::DEFAULT)]);
+        let requests = actions::session_pick(&mut state, &drafts, None);
+
+        assert_eq!(
+            shown,
+            ResumeView::Id(IdSection::Found(of(AccountId::DEFAULT)))
+        );
+        assert!(matches!(
+            requests.first().map(|outgoing| &outgoing.request),
+            Some(Request::SessionsResume(params)) if params.session.as_str() == LOOKED_UP
+        ));
+        assert!(
+            search_for(&mut state, &mut drafts, LOOKED_UP).is_empty(),
+            "no search for an id"
+        );
+    }
+
+    #[test]
+    fn an_id_of_another_account_or_of_none_says_so() {
+        let (mut state, mut drafts) = resume_tab(sessions());
+        with_accounts(&mut state);
+
+        let other = looked_up(&mut state, &mut drafts, vec![of(AccountId::new(2))]);
+        type_in(&mut state, &mut drafts, "", Instant::now());
+        let none = looked_up(&mut state, &mut drafts, Vec::new());
+
+        assert_eq!(
+            other,
+            ResumeView::Id(IdSection::Missing(
+                "No session of Personal has this ID on this computer. Work has it: switch the account above."
+                    .to_owned()
+            ))
+        );
+        assert_eq!(
+            none,
+            ResumeView::Id(IdSection::Missing(
+                "No session has this ID on this computer.".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn an_id_on_a_server_names_it_and_one_an_agent_runs_is_not_offered() {
+        let mut held = summary(9, AgentStatus::Idle);
+        held.session = Some(ClaudeSessionId::new(LOOKED_UP.to_owned()));
+        let (mut state, mut drafts) = resume_tab(sessions());
+        state.agents.insert(held.id, AgentEntry::new(held));
+        let running = looked_up(&mut state, &mut drafts, vec![of(AccountId::DEFAULT)]);
+        state.agents.remove(&AgentId::new(9));
+        let devbox = MachineId::new(1);
+        let mut known = MachineState::new(DaemonLabel::ssh("devbox".to_owned()));
+        known.connection = ConnectionState::Connected;
+        known.sessions = Loadable::Loaded(Vec::new());
+        listed(&mut known, count(0));
+        state.machines.insert(devbox, known);
+        actions::pick_new_agent_machine(&mut state, &mut drafts, devbox);
+        let before_its_list = needed_requests(&mut state);
+        let known = state.machines.get_mut(devbox).unwrap();
+        known.sessions = Loadable::Loaded(Vec::new());
+        listed(known, count(0));
+        let again = needed_requests(&mut state);
+        lookup_answered(
+            &mut state,
+            devbox,
+            &ClaudeSessionId::new(LOOKED_UP.to_owned()),
+            LookupAnswer::Found(Vec::new()),
+        );
+
+        assert_eq!(running, ResumeView::Id(IdSection::Running));
+        assert!(
+            before_its_list.is_empty(),
+            "the lookup waits for the machine's list"
+        );
+        assert_eq!(methods(&again), ["sessions.lookup"]);
+        assert_eq!(
+            view(&state, &drafts),
+            ResumeView::Id(IdSection::Missing(
+                "No session has this ID on devbox.".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn the_foot_counts_the_sessions_shown_and_older_ones_come_a_page_at_a_time() {
+        let (mut state, drafts) = resume_tab(sessions());
+        let before = foot(&state, &view(&state, &drafts));
+
+        let requests = show_older(&mut state);
+        let again = show_older(&mut state);
+        let loading = foot(&state, &view(&state, &drafts)).map(|foot| foot.older);
+        older_answered(
+            &mut state,
+            MACHINE,
+            AccountId::DEFAULT,
+            OlderAnswer::Sessions {
+                sessions: vec![
+                    past("docs", "Rewrite the error page", 60),
+                    past("older", "Older", 600),
+                ],
+                totals: count(5),
+            },
+        );
+        let after = foot(&state, &view(&state, &drafts));
+        older_answered(
+            &mut state,
+            MACHINE,
+            AccountId::DEFAULT,
+            OlderAnswer::Sessions {
+                sessions: vec![past("oldest", "Oldest", 900)],
+                totals: count(5),
+            },
+        );
+
+        assert_eq!(
+            before.map(|foot| foot.text),
+            Some("The 2 newest of 249 sessions.".to_owned())
+        );
+        assert_eq!(
+            requests.first().map(|outgoing| &outgoing.request),
+            Some(&Request::SessionsOlder(SessionsOlderParams {
+                account: AccountId::DEFAULT,
+                after: Some(SessionCursor {
+                    last_activity: past("docs", "", 60).last_activity,
+                    id: ClaudeSessionId::new("docs".to_owned()),
+                }),
+            }))
+        );
+        assert!(again.is_empty(), "one page at a time");
+        assert_eq!(loading, Some(OlderSessions::Loading));
+        assert_eq!(
+            after.map(|foot| foot.text),
+            Some("The 3 newest of 4 sessions.".to_owned())
+        );
+        assert_eq!(foot(&state, &view(&state, &drafts)), None);
+        assert_eq!(the_machine(&state).sessions.loaded().map(Vec::len), Some(5));
+    }
+
+    #[test]
+    fn an_older_daemon_gets_no_search_no_lookup_and_no_foot() {
+        let (mut state, mut drafts) = resume_tab(sessions());
+        listed(the_machine_mut(&mut state), None);
+
+        let searched = search_for(&mut state, &mut drafts, "lexer");
+        let shown = view(&state, &drafts);
+        let looked = type_in(&mut state, &mut drafts, LOOKED_UP, Instant::now());
+
+        assert!(searched.is_empty());
+        assert!(matches!(shown, ResumeView::Plain(_)));
+        assert!(looked.is_empty());
+        assert!(matches!(view(&state, &drafts), ResumeView::Plain(_)));
+        assert_eq!(foot(&state, &view(&state, &drafts)), None);
+    }
+
+    #[test]
+    fn a_daemon_that_does_not_know_the_search_turns_it_off() {
+        let (mut state, mut drafts) = resume_tab(sessions());
+        search_for(&mut state, &mut drafts, "lexer");
+        let id = search(&state).id;
+
+        search_answered(&mut state, MACHINE, id, SearchAnswer::OlderDaemon);
+
+        assert_eq!(supports(the_machine(&state)), Some(false));
+        assert!(matches!(view(&state, &drafts), ResumeView::Plain(_)));
+        assert!(needed_requests(&mut state).is_empty());
+    }
+
+    #[test]
+    fn a_first_prompt_that_the_title_repeats_shows_no_second_line() {
+        let named = past("a", "Speed up the lexer", 1);
+        let unnamed = PastSession {
+            title: "Why does the lexer stop…".to_owned(),
+            first_prompt: Some("Why does the lexer stop at a tab? It drops the rest".to_owned()),
+            ..past("b", "", 1)
+        };
+
+        assert_eq!(prompt_line(&named), Some("Speed up the lexer, please"));
+        assert_eq!(prompt_line(&unnamed), None);
+    }
+
+    /// `sessions.list` gives the newest sessions of all the accounts: another account may have
+    /// none of them.
+    #[test]
+    fn an_account_with_no_listed_session_pages_from_its_newest() {
+        let (mut state, drafts) = resume_tab(sessions());
+        with_accounts(&mut state);
+        let work = AccountId::new(2);
+        the_machine_mut(&mut state)
+            .session_counts
+            .as_mut()
+            .unwrap()
+            .insert(work, 130);
+        form_mut(&mut state).unwrap().account = Some(work);
+
+        let shown = foot(&state, &view(&state, &drafts)).map(|foot| foot.text);
+        let requests = show_older(&mut state);
+
+        assert_eq!(shown, Some("The 0 newest of 130 sessions.".to_owned()));
+        assert_eq!(
+            requests.first().map(|outgoing| &outgoing.request),
+            Some(&Request::SessionsOlder(SessionsOlderParams {
+                account: work,
+                after: None,
+            }))
+        );
+    }
+
+    /// The count holds files that read as no session, which no page brings.
+    #[test]
+    fn a_page_that_brings_no_session_ends_the_foot() {
+        let (mut state, drafts) = resume_tab(sessions());
+
+        show_older(&mut state);
+        older_answered(
+            &mut state,
+            MACHINE,
+            AccountId::DEFAULT,
+            OlderAnswer::Sessions {
+                sessions: vec![past("docs", "Rewrite the error page", 60)],
+                totals: count(250),
+            },
+        );
+
+        assert_eq!(foot(&state, &view(&state, &drafts)), None);
+        assert_eq!(the_machine(&state).sessions.loaded().map(Vec::len), Some(3));
+    }
+
+    #[test]
+    fn a_search_that_fails_drops_the_previous_results() {
+        let (mut state, mut drafts) = resume_tab(sessions());
+        search_for(&mut state, &mut drafts, "error");
+        ended(
+            &mut state,
+            vec![found("old", "An older one")],
+            SearchOutcome::Complete,
+        );
+        search_for(&mut state, &mut drafts, "error p");
+        let id = search(&state).id;
+
+        search_answered(
+            &mut state,
+            MACHINE,
+            id,
+            SearchAnswer::Failed("the request timed out".to_owned()),
+        );
+
+        let ResumeView::Sections { found, .. } = view(&state, &drafts) else {
+            panic!("two sections");
+        };
+        assert!(found.rows.is_empty(), "{:?}", found.rows);
+        assert_eq!(
+            found.status,
+            SearchStatus::Ended("The search failed: the request timed out".to_owned())
+        );
+    }
+
+    fn fail(state: &mut AppState) {
+        let id = search(state).id;
+        search_answered(
+            state,
+            MACHINE,
+            id,
+            SearchAnswer::Failed("the request timed out".to_owned()),
+        );
+    }
+
+    #[test]
+    fn a_failed_search_searches_again_once_the_same_query_settles_again() {
+        let (mut state, mut drafts) = resume_tab(sessions());
+        search_for(&mut state, &mut drafts, "error");
+        fail(&mut state);
+        let on_its_own = needed_requests(&mut state);
+
+        type_in(&mut state, &mut drafts, "erro", Instant::now());
+        let retried = search_for(&mut state, &mut drafts, "error");
+        fail(&mut state);
+        let after_second_failure = needed_requests(&mut state);
+        let spaced = search_for(&mut state, &mut drafts, "error ");
+
+        assert!(on_its_own.is_empty(), "{on_its_own:?}");
+        assert!(matches!(
+            retried.first().map(|outgoing| &outgoing.request),
+            Some(Request::SessionsSearch(params)) if params.query == "error"
+        ));
+        assert!(after_second_failure.is_empty(), "{after_second_failure:?}");
+        assert_eq!(methods(&spaced), ["sessions.search"]);
+    }
+
+    #[test]
+    fn older_sessions_load_and_fail_per_account() {
+        let (mut state, drafts) = resume_tab(sessions());
+        with_accounts(&mut state);
+        let work = AccountId::new(2);
+        the_machine_mut(&mut state)
+            .session_counts
+            .as_mut()
+            .unwrap()
+            .insert(work, 130);
+        show_older(&mut state);
+
+        form_mut(&mut state).unwrap().account = Some(work);
+        let work_while_loading = foot(&state, &view(&state, &drafts)).map(|foot| foot.older);
+        let work_requests = show_older(&mut state);
+        older_answered(
+            &mut state,
+            MACHINE,
+            AccountId::DEFAULT,
+            OlderAnswer::Failed("the request timed out".to_owned()),
+        );
+        let work_after_failure = foot(&state, &view(&state, &drafts)).map(|foot| foot.older);
+        form_mut(&mut state).unwrap().account = Some(AccountId::DEFAULT);
+        let default_after_failure = foot(&state, &view(&state, &drafts)).map(|foot| foot.older);
+
+        assert_eq!(work_while_loading, Some(OlderSessions::Idle));
+        assert!(matches!(
+            work_requests.first().map(|outgoing| &outgoing.request),
+            Some(Request::SessionsOlder(params)) if params.account == work
+        ));
+        assert_eq!(work_after_failure, Some(OlderSessions::Loading));
+        assert_eq!(
+            default_after_failure,
+            Some(OlderSessions::Failed("the request timed out".to_owned()))
+        );
+    }
+}

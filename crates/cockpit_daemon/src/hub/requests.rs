@@ -231,6 +231,16 @@ impl Hub {
             }
             Request::SessionsList => self.sessions_list(reply),
             Request::SessionsResume(params) => self.sessions_resume(params, reply),
+            Request::SessionsLookup(params) => self.sessions_lookup(params, reply),
+            Request::SessionsOlder(params) => self.sessions_older(params, reply),
+            // The connection runs these: it keeps the search it cancels.
+            Request::SessionsSearch(_) | Request::SessionsSearchCancel => agents::respond(
+                reply,
+                Err(ErrorBody::new(
+                    ErrorCode::InvalidRequest,
+                    "a search goes through a client's connection".to_owned(),
+                )),
+            ),
             Request::FoldersList(params) => list_folders(params, reply),
             Request::ClaudeDefaults(params) => self.claude_defaults(params, reply),
             Request::MachineLoad => {
@@ -480,29 +490,6 @@ impl Hub {
         self.settings = updated;
         self.emit(LogName::Daemon, Event::SettingsChanged(settings));
         Ok(ResponseBody::Done)
-    }
-
-    fn sessions_list(&self, reply: Reply) {
-        let folders = self.account_folders();
-        let closed_in = self.closed_choices.folders();
-        tokio::spawn(async move {
-            let deadline = time::Instant::now() + sessions::READ_TIME;
-            let listing =
-                blocking::run(deadline, Scope::Sessions, move || sessions::list(&folders));
-            let listed = listing.await;
-            let result = match listed {
-                Ok(mut sessions) => {
-                    for session in &mut sessions {
-                        if let Some(folder) = closed_in.get(&session.id, session.account) {
-                            session.folder = folder.to_owned();
-                        }
-                    }
-                    Ok(ResponseBody::Sessions { sessions })
-                }
-                Err(error) => Err(error.to_error_body()),
-            };
-            agents::respond(reply, result);
-        });
     }
 
     /// Finds the session on disk, reads its transcript and resolves its folder in a task, which

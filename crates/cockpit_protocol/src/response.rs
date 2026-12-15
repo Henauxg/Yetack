@@ -13,6 +13,7 @@ use crate::git::{GitBlame, GitCommitFile, GitFile, GitStatus, LogEntry};
 use crate::ids::{AccountId, AgentId, ClaudeSessionId, Seq};
 use crate::machine_load::MachineLoad;
 use crate::request::Prompt;
+use crate::session_search::{SessionCount, SessionSearchEnd};
 use crate::task::Task;
 use crate::terminal::{
     MachineTerminalInfo, ShellChoice, TerminalCursor, TerminalExit, TerminalId, TerminalInfo,
@@ -213,9 +214,16 @@ pub enum ResponseBody {
     },
     GitCommitFile(GitCommitFile),
     GitStatus(GitStatus),
+    /// For `sessions.list`, `sessions.lookup` and `sessions.older`.
     Sessions {
         sessions: Vec<PastSession>,
+        /// For `sessions.list`, each account's count; for `sessions.older`, the account's. A
+        /// daemon that sends the counts to `sessions.list` also answers `sessions.search`,
+        /// `sessions.search_cancel`, `sessions.lookup` and `sessions.older`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        totals: Option<Vec<SessionCount>>,
     },
+    SessionSearchEnded(SessionSearchEnd),
     MachineLoad(MachineLoad),
     ClaudeDefaults(ClaudeDefaults),
     /// Every account, the default one first.
@@ -385,6 +393,10 @@ pub enum OlderItems {
     None,
 }
 
+/// The longest first prompt a [`PastSession`] carries, in characters: the list shows one line of
+/// it, and its tooltip the rest.
+pub const MAX_FIRST_PROMPT_CHARS: usize = 500;
+
 /// A Claude session on the daemon's machine, which `sessions.resume` can bring back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PastSession {
@@ -393,6 +405,10 @@ pub struct PastSession {
     pub folder: PathBuf,
     pub last_activity: Timestamp,
     pub turns: u32,
+    /// The text of the session's first prompt that is no slash command, on one line, cut at
+    /// [`MAX_FIRST_PROMPT_CHARS`]. `None` without one, and from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_prompt: Option<String>,
     /// The account whose folder holds the session. The default account when missing, as from a
     /// daemon that predates accounts.
     #[serde(default)]

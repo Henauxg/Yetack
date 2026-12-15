@@ -57,6 +57,7 @@ mod question_card;
 mod quotes;
 mod relocate_page;
 mod reorder;
+mod resume_tab;
 mod row_menu;
 mod scheduled;
 mod send_later;

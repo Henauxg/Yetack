@@ -71,6 +71,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 
 [dev-dependencies]
 cockpit_app = { workspace = true, features = ["test-support"] }
+# Pauses tokio's clock in a test.
+tokio = { workspace = true, features = ["test-util"] }
 
 [features]
 default = ["voice"]

@@ -32,7 +32,7 @@ use cockpit_app::state::update_plan::{
 use cockpit_app::state::{
     self, AgentEntry, AppState, ConnectionState, Dialog, Drafts, LastError, MachineState, Outgoing,
     Purpose, TitlePlace, Utf16Offset, actions, field_palette, file_reread, notification_levels,
-    terminals,
+    past_sessions, terminals,
 };
 use cockpit_app::{format, perf};
 use cockpit_client::{
@@ -135,6 +135,7 @@ pub struct Cockpit {
     pub drafts: Signal<Drafts>,
     pub load: Signal<ShownLoad>,
     daemon: Coroutine<ToDaemon>,
+    search_pause: Coroutine<Cockpit>,
 }
 
 impl Cockpit {
@@ -470,6 +471,20 @@ impl Cockpit {
         }
     }
 
+    /// Typing in the "Resume a session" tab's search changes the drafts, and the state only when
+    /// a search stops or an id is looked up. The search inside the conversations waits until the
+    /// field stays still for `SEARCH_PAUSE`.
+    pub fn type_session_query(&self, text: String) {
+        let changes = self.with_drafts(|state, drafts| {
+            actions::session_query(drafts, text, tokio_now());
+            past_sessions::typed_needs_state(state, drafts)
+        });
+        if changes {
+            self.update_with_drafts(|state, drafts| past_sessions::typed(state, drafts));
+        }
+        self.search_pause.send(*self);
+    }
+
     /// Typing in a title field, the header's or a sidebar row's, changes the drafts alone.
     pub fn type_title(&self, text: String) {
         self.with_drafts(|state, drafts| actions::rename_text(state, drafts, text));
@@ -500,6 +515,36 @@ impl Cockpit {
             self.update(|state| actions::set_title_kept_open(state, false));
         }
     }
+}
+
+/// Times the pause after each keystroke in the "Resume a session" tab's search, in the main
+/// window. The field may leave and come back, with the tab, before the pause ends, and the page
+/// may leave a pop-out window, whose tasks end as it closes.
+fn use_search_pause() -> Coroutine<Cockpit> {
+    use_coroutine(|mut typed: UnboundedReceiver<Cockpit>| async move {
+        use futures_util::StreamExt;
+
+        while let Some(cockpit) = typed.next().await {
+            spawn(async move {
+                tokio::time::sleep(past_sessions::SEARCH_PAUSE).await;
+                let due = past_sessions::pause_ended(
+                    &cockpit.state.peek(),
+                    &cockpit.drafts.peek(),
+                    tokio_now(),
+                );
+                if due {
+                    cockpit.update_with_drafts(|state, drafts| {
+                        past_sessions::settle(state, drafts, tokio_now());
+                    });
+                }
+            });
+        }
+    })
+}
+
+/// The time on tokio's clock, which a test pauses to pass the search's pause at once.
+fn tokio_now() -> Instant {
+    tokio::time::Instant::now().into_std()
 }
 
 /// What tries `machine` again now. This computer, while it shows its screen, goes through the
@@ -593,12 +638,14 @@ pub fn use_cockpit(startup: Startup) -> Cockpit {
             shared_dialog_wins(state, desktop);
         }
     });
+    let search_pause = use_search_pause();
     use_context_provider(|| Cockpit {
         state,
         desktop,
         drafts,
         load,
         daemon,
+        search_pause,
     })
 }
 
@@ -1870,6 +1917,11 @@ async fn run_demo(
                         spawn(demo::play_move(state, drafts, outgoing));
                         continue;
                     }
+                    // A search sends its progress while the requests behind it go on.
+                    if matches!(outgoing.request, Request::SessionsSearch(_)) {
+                        spawn(demo::play_search(state, drafts, outgoing));
+                        continue;
+                    }
                     // A `claude` starts for it: the requests behind it do not wait.
                     if matches!(outgoing.request, Request::ClaudeDefaults(_)) {
                         spawn(answer_aside(state, drafts, outgoing));
@@ -2263,7 +2315,8 @@ async fn serve(
                     | SessionUpdate::Event(_)
                     | SessionUpdate::Terminal(_)
                     | SessionUpdate::MoveProgress(_)
-                    | SessionUpdate::TasksChanged(_) => {}
+                    | SessionUpdate::TasksChanged(_)
+                    | SessionUpdate::SessionSearch(_) => {}
                 }
                 match &update {
                     SessionUpdate::Connected(_) => connected_once = true,
@@ -2284,7 +2337,8 @@ async fn serve(
                     | SessionUpdate::Event(_)
                     | SessionUpdate::Terminal(_)
                     | SessionUpdate::MoveProgress(_)
-                    | SessionUpdate::TasksChanged(_) => {}
+                    | SessionUpdate::TasksChanged(_)
+                    | SessionUpdate::SessionSearch(_) => {}
                 }
                 let applying = Instant::now();
                 let (alerts, follow_up, idle_update, idle_stop) = {
@@ -2456,9 +2510,9 @@ mod tests {
     use cockpit_app::config::{InstallChoice, UpdateChoice};
     use cockpit_app::state::actions::Direction;
     use cockpit_app::state::folder_field::FieldOwner;
-    use cockpit_app::state::{Dialog, state_with, summary};
+    use cockpit_app::state::{Dialog, NewAgentTab, state_with, summary};
     use cockpit_protocol::{AgentStatus, Method};
-    use dioxus::dioxus_core::NoOpMutations;
+    use dioxus::dioxus_core::{NoOpMutations, current_scope_id};
 
     use super::*;
     use crate::app_update;
@@ -2481,17 +2535,160 @@ mod tests {
         let drafts = use_signal(Drafts::default);
         let load = use_signal(ShownLoad::default);
         let daemon = use_coroutine(|_: UnboundedReceiver<ToDaemon>| async {});
+        let search_pause = use_search_pause();
         let cockpit = use_context_provider(|| Cockpit {
             state,
             desktop,
             drafts,
             load,
             daemon,
+            search_pause,
         });
         COCKPIT.with(|slot| slot.replace(Some(cockpit)));
         rsx! {
             Transcript {}
         }
+    }
+
+    thread_local! {
+        static SEARCH_FIELD: Cell<Option<ScopeId>> = const { Cell::new(None) };
+    }
+
+    /// The window's signals, with the "Resume a session" tab's search field while the new agent
+    /// page shows that tab.
+    #[component]
+    fn ResumeWindow() -> Element {
+        let state = use_signal(|| state_with(Vec::new()));
+        let desktop = use_signal(DesktopState::default);
+        let drafts = use_signal(Drafts::default);
+        let load = use_signal(ShownLoad::default);
+        let daemon = use_coroutine(|_: UnboundedReceiver<ToDaemon>| async {});
+        let search_pause = use_search_pause();
+        let cockpit = use_context_provider(|| Cockpit {
+            state,
+            desktop,
+            drafts,
+            load,
+            daemon,
+            search_pause,
+        });
+        COCKPIT.with(|slot| slot.replace(Some(cockpit)));
+        let on_resume = matches!(
+            state.read().ui.pages.new_agent(),
+            Some(form) if form.tab == NewAgentTab::Resume
+        );
+        rsx! {
+            if on_resume {
+                SearchField {}
+            }
+        }
+    }
+
+    #[component]
+    fn SearchField() -> Element {
+        SEARCH_FIELD.with(|slot| slot.set(Some(current_scope_id())));
+        rsx! {}
+    }
+
+    /// The field's timer outlives the field: the tab can change, and come back, before the
+    /// pause ends.
+    #[tokio::test(start_paused = true)]
+    async fn a_search_typed_before_leaving_the_tab_settles_after_the_pause() {
+        let mut dom = VirtualDom::new(ResumeWindow);
+        dom.rebuild_in_place();
+        let cockpit = COCKPIT
+            .with(|slot| *slot.borrow())
+            .expect("the window provides the cockpit");
+        let show_tab = |tab: NewAgentTab| {
+            move |state: &mut AppState| {
+                if let Some(form) = state.ui.pages.new_agent_mut() {
+                    form.tab = tab;
+                }
+            }
+        };
+        dom.in_runtime(|| {
+            cockpit.update_with_drafts(actions::open_new_agent);
+            cockpit.update(show_tab(NewAgentTab::Resume));
+        });
+        dom.render_immediate(&mut NoOpMutations);
+        let field = SEARCH_FIELD
+            .with(Cell::get)
+            .expect("the tab shows its field");
+
+        dom.in_scope(field, || cockpit.type_session_query("lexer".to_owned()));
+        dom.in_runtime(|| cockpit.update(show_tab(NewAgentTab::Start)));
+        dom.render_immediate(&mut NoOpMutations);
+        dom.in_runtime(|| cockpit.update(show_tab(NewAgentTab::Resume)));
+        dom.render_immediate(&mut NoOpMutations);
+        let settled = |dom: &VirtualDom| {
+            dom.in_runtime(|| {
+                cockpit
+                    .state
+                    .peek()
+                    .ui
+                    .pages
+                    .new_agent()
+                    .and_then(|form| form.resume.settled.clone())
+            })
+        };
+        let deadline = tokio::time::Instant::now() + past_sessions::SEARCH_PAUSE * 4;
+        while settled(&dom).is_none() && tokio::time::Instant::now() < deadline {
+            let _ = tokio::time::timeout(Duration::from_millis(50), dom.wait_for_work()).await;
+            dom.render_immediate(&mut NoOpMutations);
+        }
+
+        assert_eq!(settled(&dom), Some("lexer".to_owned()));
+    }
+
+    /// A pop-out window's page, which takes the app's signals from the main window.
+    #[component]
+    fn PopoutStandIn() -> Element {
+        rsx! {}
+    }
+
+    /// The page can leave its pop-out before the pause ends, and the window then closes with its
+    /// own tasks.
+    #[tokio::test(start_paused = true)]
+    async fn a_search_typed_in_a_pop_out_settles_after_the_window_closed() {
+        let mut main = VirtualDom::new(ResumeWindow);
+        main.rebuild_in_place();
+        let cockpit = COCKPIT
+            .with(|slot| *slot.borrow())
+            .expect("the window provides the cockpit");
+        main.in_runtime(|| {
+            cockpit.update_with_drafts(actions::open_new_agent);
+            cockpit.update(|state| {
+                if let Some(form) = state.ui.pages.new_agent_mut() {
+                    form.tab = NewAgentTab::Resume;
+                }
+            });
+        });
+        main.render_immediate(&mut NoOpMutations);
+        let mut popout = VirtualDom::new(PopoutStandIn).with_root_context(cockpit);
+        popout.rebuild_in_place();
+
+        popout.in_scope(ScopeId::ROOT, || {
+            cockpit.type_session_query("lexer".to_owned());
+        });
+        drop(popout);
+        let settled = |dom: &VirtualDom| {
+            dom.in_runtime(|| {
+                cockpit
+                    .state
+                    .peek()
+                    .ui
+                    .pages
+                    .new_agent()
+                    .and_then(|form| form.resume.settled.clone())
+            })
+        };
+        let deadline = tokio::time::Instant::now() + past_sessions::SEARCH_PAUSE * 4;
+        while settled(&main).is_none() && tokio::time::Instant::now() < deadline {
+            let _ = tokio::time::timeout(Duration::from_millis(50), main.wait_for_work()).await;
+            main.render_immediate(&mut NoOpMutations);
+        }
+
+        assert_eq!(settled(&main), Some("lexer".to_owned()));
     }
 
     /// Reads the state as the transcript view does, and counts its renders.
@@ -3194,7 +3391,9 @@ mod tests {
                     drafts.folder_mut(FieldOwner::NewAgent).text = text.to_owned();
                 });
                 cockpit.with_drafts(|_, drafts| drafts.new_agent.prompt = text.to_owned());
-                cockpit.with_drafts(|_, drafts| actions::session_query(drafts, text.to_owned()));
+                cockpit.with_drafts(|_, drafts| {
+                    actions::session_query(drafts, text.to_owned(), Instant::now());
+                });
                 cockpit.with_drafts(|state, drafts| {
                     actions::session_move(state, drafts, Direction::Down);
                 });

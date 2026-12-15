@@ -1363,6 +1363,7 @@ mod tests {
             folder: PathBuf::from("/work/notes"),
             last_activity: Timestamp::from_unix_millis(500),
             turns: 3,
+            first_prompt: None,
             account: lab(),
         }]);
         let mut drafts = Drafts::default();
@@ -1629,6 +1630,7 @@ mod tests {
             folder: PathBuf::from("/work/app"),
             last_activity: Timestamp::from_unix_millis(1_000),
             turns: 2,
+            first_prompt: None,
             account,
         };
         the_machine_mut(&mut state).sessions = Loadable::Loaded(vec![
