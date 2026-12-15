@@ -111,15 +111,15 @@ least:
 - **api_design.md:** borrows over clones, `Rc` and `Arc`; flexible
   references; iterators or collections; `impl Into`; an `enum` over a `bool`;
   no panics, including `assert!` and indexing outside tests; typed errors and
-  `anyhow`; strong types (anonymous primitives and tuples, signedness and
-  width, sentinels, persisted IDs); reusable strings declared once (an enum
-  derived with strum for a set of words, pinned by a test; a constant
-  otherwise; messages naming the words through them); traits (standard traits, `derive`,
-  generics over `dyn`, a trait only for generics or an extension, the
-  important traits, `From` with a constructor, `Default` on options); naming
-  (standard library style, lifetimes, generic parameters, constructors,
-  abbreviations); accessors; `#[non_exhaustive]` and `#[must_use]` on library
-  APIs; `const` functions; operator overloads.
+  `anyhow`; strong types (anonymous primitives and tuples, invalid states,
+  signedness and width, sentinels, persisted IDs); reusable strings declared
+  once (an enum derived with strum for a set of words, pinned by a test; a
+  constant otherwise; messages naming the words through them); traits
+  (standard traits, `derive`, generics over `dyn`, a trait only for generics
+  or an extension, the important traits, `From` with a constructor, `Default`
+  on options); naming (standard library style, lifetimes, generic parameters,
+  constructors, abbreviations); accessors; `#[non_exhaustive]` and
+  `#[must_use]` on library APIs; `const` functions; operator overloads.
 - **implementation.md:** pattern matching over check-then-unwrap; `expect`
   messages; `debug_assert!` for invariants; assertion messages; explicit types
   where inference hides them; matching every variant of a `#[non_exhaustive]`

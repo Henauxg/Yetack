@@ -175,6 +175,34 @@ Do not invent wrappers for values that already have a strong type from the
 language or a library, or for local counters, lengths and byte sizes that are
 not domain values.
 
+### Make invalid states unrepresentable
+
+Choose types so that a value breaking a rule cannot be built. An enum whose
+variants carry only the data that applies to each replaces flags and optional
+fields whose combinations every user must check.
+
+```rust
+// Bad: `session` can be set while `connected` is false.
+struct Connection {
+    connected: bool,
+    session: Option<SessionId>,
+}
+
+// Good
+enum Connection {
+    Offline,
+    Connected { session: SessionId },
+}
+```
+
+A collection whose items must be unique or sorted takes a type that keeps
+them so. Where speed does not matter, use a `BTreeMap` keyed by what must be
+unique. Where it does, write a type that keeps the guarantee over faster
+storage, such as a sorted `Vec`.
+
+A rule no type can hold, such as one that ties a value to another one held
+elsewhere, is checked once, where the value is built or read.
+
 ### Match a primitive's signedness and width to its value
 
 The primitive inside a type matches the value, not a default `i32` or `i64`.

@@ -76,11 +76,13 @@ such as concurrency in a crate with no threads, and say so.
    than once? Compare the copies: they usually already differ. (A
    reference resolved in three places, field indexes built eight times.)
 4. **The data model.** Do the types fit the domain and the consumers? Look
-   for invalid states the types allow, enums with variants for unrelated
-   purposes, flags that switch a mode, made-up values standing in for a
-   missing one, identity by position where consumers need stable ids, raw
-   input kept where a resolved value is owed, and types from an earlier
-   stage leaking into the output.
+   for a central model that lets states exist that the domain forbids, so
+   that checks for them spread across the crate (one type's invalid states
+   are the standard's, which `review-standard` checks), enums with variants
+   for unrelated purposes, flags that switch a mode, made-up values standing
+   in for a missing one, identity by position where consumers need stable
+   ids, raw input kept where a resolved value is owed, and types from an
+   earlier stage leaking into the output.
 5. **Completeness.** Does every kind of input reach the code that handles
    it? List the kinds the crate accepts and trace each one. Coverage that
    depends on two lists staying in step leaks, and a `_` arm can swallow
