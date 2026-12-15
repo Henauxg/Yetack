@@ -193,6 +193,10 @@ fn main() -> anyhow::Result<ExitCode> {
         Ok(icon) => desktop = desktop.with_icon(icon),
         Err(error) => tracing::warn!("cannot load the window icon: {error}"),
     }
+    #[cfg(target_os = "linux")]
+    if let Err(error) = webview_settings::set_missing_dpi() {
+        tracing::warn!("cannot check GTK's DPI: {error}");
+    }
     LaunchBuilder::desktop()
         .with_cfg(desktop)
         .with_context(startup)

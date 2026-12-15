@@ -979,6 +979,8 @@ Linux runs everything. The workspace also builds and passes its tests on Windows
 
 Each path comes from its environment variable, and falls back to its default under the home folder, as on Linux.
 
+On Linux, the app gives GTK a DPI of 96 when GTK has none (`webview_settings.rs`). GTK 3 on Wayland takes the DPI from the `org.gnome.desktop.interface` settings schema, and WebKitGTK zooms the page by a missing DPI, -1, over 96, which leaves the window blank.
+
 On Windows, for now:
 
 - `Transport::Local` fails at once: tokio has no Unix sockets there. The socket server and its peer checks are not built.
