@@ -11,7 +11,7 @@ use cockpit_app::format;
 use cockpit_app::keymap::Command;
 use cockpit_app::state::prompt_box::PromptField;
 use cockpit_app::state::speech_hints::{self, SpeechHints};
-use cockpit_app::state::{Popover, SettingsTab, actions, settings};
+use cockpit_app::state::{AppState, Popover, SettingsTab, actions, settings};
 use cockpit_protocol::{AgentId, AgentStatus};
 use dioxus::prelude::*;
 
@@ -56,13 +56,14 @@ pub fn MicButton(agent: AgentId, exited: bool) -> Element {
             state.ui.popover == Some(Popover::SpeechHints { agent }),
         )
     };
-    let (available, phase, note) = {
+    let (available, phase, note, sends) = {
         let voice = voice.state.read();
         let desktop = cockpit.desktop.read();
         (
             voice.available(),
             voice.phase,
             mic_note(&voice, &desktop.prefs.voice, exited),
+            stop_sends(&voice, after, &cockpit.state.read()),
         )
     };
     if !available || !enabled {
@@ -78,15 +79,16 @@ pub fn MicButton(agent: AgentId, exited: bool) -> Element {
         (_, true) => "icon-button small mic-button finishing",
         _ => "icon-button small mic-button",
     };
-    let title = match (recording, after) {
-        (true, AfterDictation::Insert) => "Stop: the text goes in the message".to_owned(),
-        (true, AfterDictation::InsertAndSend) => "Stop and send the message".to_owned(),
-        (false, _) if off => "Resume the agent to dictate".to_owned(),
-        (false, _) => match note {
-            Some(note) => noted_title(note, None),
-            None => format!("Dictate: hold {keys}, or click"),
+    let title = mic_title(
+        MicState {
+            here,
+            phase,
+            sends,
+            exited,
+            note,
         },
-    };
+        &keys,
+    );
     rsx! {
         span { class: "mic-anchor",
             button {
@@ -479,12 +481,17 @@ pub fn model_size(model: DictationModel) -> u64 {
 pub fn VoiceStrip(agent: AgentId) -> Element {
     let cockpit: Cockpit = use_context();
     let voice: VoiceDesk = use_context();
-    let (phase, heard, hints) = {
+    let (phase, heard, hints, sends) = {
         let state = voice.state.read();
         (
             state.phase,
             words_into(&state, Destination::Message { agent }),
             state.hints_given,
+            stop_sends(
+                &state,
+                cockpit.desktop.read().prefs.voice.after,
+                &cockpit.state.read(),
+            ),
         )
     };
     let open = heard.as_ref().map(|_| agent);
@@ -493,7 +500,7 @@ pub fn VoiceStrip(agent: AgentId) -> Element {
     };
     let hint = stop_hint(
         phase,
-        cockpit.desktop.read().prefs.voice.after,
+        sends,
         &cockpit.state.read().prefs.keys.shown(Command::Talk),
     );
     let finishing = matches!(phase, VoicePhase::Finishing { .. });
@@ -550,18 +557,23 @@ pub fn AwayStrip(agent: AgentId) -> Element {
     let voice: VoiceDesk = use_context();
     let away = {
         let state = voice.state.read();
+        let sends = stop_sends(
+            &state,
+            cockpit.desktop.read().prefs.voice.after,
+            &cockpit.state.read(),
+        );
         state
             .dictating()
             .filter(|&dictating| dictating != agent)
-            .map(|dictating| (dictating, state.phase))
+            .map(|dictating| (dictating, state.phase, sends))
     };
     let shown = use_agent_presence(Some(agent), away.map(|_| agent));
-    // The agent it leads back to and the phase, kept for the exit: after Esc the phase is idle.
+    // Kept for the exit: after Esc the phase is idle.
     let kept = use_presence(away);
     let (Some(shown), Some(kept)) = (shown, kept) else {
         return rsx! {};
     };
-    let (to, phase) = kept.value;
+    let (to, phase, sends) = kept.value;
     let listening = voice.state.read().listening;
     let (title, hint) = {
         let state = cockpit.state.read();
@@ -570,11 +582,7 @@ pub fn AwayStrip(agent: AgentId) -> Element {
             .agents
             .get(&to)
             .map(|entry| entry.summary.title.clone());
-        let hint = away_hint(
-            phase,
-            cockpit.desktop.read().prefs.voice.after,
-            &state.prefs.keys.shown(Command::Talk),
-        );
+        let hint = away_hint(phase, sends, &state.prefs.keys.shown(Command::Talk));
         (title, hint)
     };
     rsx! {
@@ -796,26 +804,85 @@ fn noted_title(note: MicNote, what: Option<&str>) -> String {
     }
 }
 
-/// What a field's mic is in, for its tooltip.
+/// What a mic is in, for its tooltip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FieldMicState {
-    recording: bool,
+struct MicState {
+    /// The field the mic writes into.
+    here: Destination,
+    phase: VoicePhase,
+    /// A stop of the dictation that runs sends a message, as [`stop_sends`] says.
+    sends: bool,
     /// The field's agent exited.
     exited: bool,
     note: Option<MicNote>,
 }
 
-/// The tooltip of the mic of the field `what` names: what a click does now.
-fn field_mic_title(what: &str, mic: FieldMicState, keys: &str) -> String {
-    if mic.recording {
-        format!("Stop: the text goes in {what}")
-    } else if mic.exited {
-        "Resume the agent to dictate".to_owned()
-    } else if let Some(note) = mic.note {
-        noted_title(note, Some(what))
-    } else {
-        format!("Dictate {what}: hold {keys}, or click")
+/// The tooltip of a mic: what a click does now. The message's mic names no field.
+fn mic_title(mic: MicState, keys: &str) -> String {
+    let recording = matches!(mic.phase, VoicePhase::Recording { to, .. } if to == mic.here);
+    // An exited agent's mic still stops a recording into its own field.
+    if mic.exited && !recording {
+        return "Resume the agent to dictate".to_owned();
     }
+    let what = match mic.here {
+        Destination::Message { .. } => None,
+        Destination::Comment { .. } | Destination::Answer { .. } | Destination::Prompt(_) => {
+            Some(field_name(mic.here))
+        }
+    };
+    let what = what.as_deref();
+    match (mic.phase, mic.note, what) {
+        (VoicePhase::Recording { to, .. }, _, _) => stop_title(to, mic.sends, mic.here),
+        (VoicePhase::Finishing { .. }, _, _) => "Finishing the dictation…".to_owned(),
+        (VoicePhase::Idle, Some(note), _) => noted_title(note, what),
+        (VoicePhase::Idle, None, None) => format!("Dictate: hold {keys}, or click"),
+        (VoicePhase::Idle, None, Some(what)) => format!("Dictate {what}: hold {keys}, or click"),
+    }
+}
+
+/// What a click on the mic of the field `here` does while a dictation into `to` runs: it stops
+/// the dictation, from any mic. `sends` when the stop sends the message.
+fn stop_title(to: Destination, sends: bool, here: Destination) -> String {
+    let noun = field_noun(to);
+    let field = if to.agent().is_some() && to.agent() != here.agent() {
+        format!("the {noun} of another agent")
+    } else if to != here && noun == field_noun(here) {
+        // The answer of a question's other tab, or the prompt of another task page.
+        format!("another {noun}")
+    } else {
+        format!("the {noun}")
+    };
+    if sends {
+        format!("Stop and send {field}")
+    } else {
+        format!("Stop: the text goes in {field}")
+    }
+}
+
+/// Whether `agent`'s `claude` process ended.
+fn agent_exited(state: &AppState, agent: AgentId) -> bool {
+    state
+        .agents
+        .get(&agent)
+        .is_some_and(|entry| entry.summary.status == AgentStatus::Exited)
+}
+
+/// Whether a stop of the dictation that runs or finishes sends a message, with `after` chosen.
+/// Only a message sends, and an exited agent takes none: the text then stays in its draft. A
+/// closed agent takes none either, and a recording a dialog stopped goes in unsent.
+fn stop_sends(voice: &VoiceState, after: AfterDictation, state: &AppState) -> bool {
+    let to = match voice.phase {
+        VoicePhase::Recording { to, .. } | VoicePhase::Finishing { to, covered: false } => to,
+        VoicePhase::Finishing { covered: true, .. } | VoicePhase::Idle => return false,
+    };
+    let live = |agent| {
+        state
+            .agents
+            .get(&agent)
+            .is_some_and(|entry| entry.summary.status != AgentStatus::Exited)
+    };
+    after == AfterDictation::InsertAndSend
+        && matches!(to, Destination::Message { agent } if live(agent))
 }
 
 /// The mic of a field besides the message: a quote's comment, a question's "Other" answer, or a
@@ -826,28 +893,27 @@ fn field_mic_title(what: &str, mic: FieldMicState, keys: &str) -> String {
 pub fn FieldMic(to: Destination) -> Element {
     let cockpit: Cockpit = use_context();
     let voice: VoiceDesk = use_context();
-    let (enabled, exited, keys) = {
+    let (enabled, after, exited, keys) = {
         let state = cockpit.state.read();
-        let exited = to.agent().is_some_and(|agent| {
-            state
-                .agents
-                .get(&agent)
-                .is_some_and(|entry| entry.summary.status == AgentStatus::Exited)
-        });
+        let voice_prefs = &cockpit.desktop.read().prefs.voice;
+        let exited = to.agent().is_some_and(|agent| agent_exited(&state, agent));
         (
-            cockpit.desktop.read().prefs.voice.enabled,
+            voice_prefs.enabled,
+            voice_prefs.after,
             exited,
             state.prefs.keys.shown(Command::Talk),
         )
     };
-    let (available, phase, note, card) = {
+    let (available, phase, note, sends, card) = {
         let voice = voice.state.read();
         let desktop = cockpit.desktop.read();
+        let state = cockpit.state.read();
         (
             voice.available(),
             voice.phase,
             mic_note(&voice, &desktop.prefs.voice, exited),
-            voice.card_prompt(&cockpit.state.read()),
+            stop_sends(&voice, after, &state),
+            voice.card_prompt(&state),
         )
     };
     if !available || !enabled {
@@ -868,10 +934,11 @@ pub fn FieldMic(to: Destination) -> Element {
         _ => format!("icon-button {size} mic-button"),
     };
     let what = field_name(to);
-    let title = field_mic_title(
-        what,
-        FieldMicState {
-            recording,
+    let title = mic_title(
+        MicState {
+            here: to,
+            phase,
+            sends,
             exited,
             note,
         },
@@ -922,13 +989,18 @@ pub fn stop_dictation_first(voice: VoiceDesk, writes_into: impl Fn(Destination) 
 }
 
 /// The field `to` names, as the mic's title says it.
-fn field_name(to: Destination) -> &'static str {
+fn field_name(to: Destination) -> String {
+    format!("the {}", field_noun(to))
+}
+
+/// What [`field_name`] says, without "the".
+fn field_noun(to: Destination) -> &'static str {
     match to {
-        Destination::Message { .. } => "the message",
-        Destination::Comment { .. } => "the comment",
-        Destination::Answer { .. } => "the answer",
-        Destination::Prompt(PromptField::NewAgent) => "the first message",
-        Destination::Prompt(PromptField::Task(_)) => "the prompt",
+        Destination::Message { .. } => "message",
+        Destination::Comment { .. } => "comment",
+        Destination::Answer { .. } => "answer",
+        Destination::Prompt(PromptField::NewAgent) => "first message",
+        Destination::Prompt(PromptField::Task(_)) => "prompt",
     }
 }
 
@@ -1028,12 +1100,10 @@ pub fn FieldWordsRow(to: Destination, clip_id: String) -> Element {
     }
 }
 
-/// How the recording stops, and what its text then does, as the strip says it.
-fn stop_hint(phase: VoicePhase, after: AfterDictation, keys: &str) -> String {
-    let (verb, verbs) = match after {
-        AfterDictation::Insert => ("insert", "inserts"),
-        AfterDictation::InsertAndSend => ("send", "sends"),
-    };
+/// How the recording stops, and what its text then does, as the strip says it. `sends` when the
+/// stop sends the message.
+fn stop_hint(phase: VoicePhase, sends: bool, keys: &str) -> String {
+    let (verb, verbs) = stop_verbs(sends);
     match phase {
         VoicePhase::Recording { latched: false, .. } => format!("Release {keys} to {verb} · "),
         VoicePhase::Recording { latched: true, .. } => format!("{keys} again or Enter {verbs} · "),
@@ -1042,16 +1112,22 @@ fn stop_hint(phase: VoicePhase, after: AfterDictation, keys: &str) -> String {
 }
 
 /// How a dictation into another agent stops, as its strip says it: Enter here would send this
-/// agent's message, so only the talk key stops it.
-fn away_hint(phase: VoicePhase, after: AfterDictation, keys: &str) -> String {
-    let (verb, verbs) = match after {
-        AfterDictation::Insert => ("insert", "inserts"),
-        AfterDictation::InsertAndSend => ("send", "sends"),
-    };
+/// agent's message, so only the talk key stops it. `sends` when the stop sends the message.
+fn away_hint(phase: VoicePhase, sends: bool, keys: &str) -> String {
+    let (verb, verbs) = stop_verbs(sends);
     match phase {
         VoicePhase::Recording { latched: false, .. } => format!("Release {keys} to {verb} · "),
         VoicePhase::Recording { latched: true, .. } => format!("{keys} again {verbs} · "),
         VoicePhase::Finishing { .. } | VoicePhase::Idle => String::new(),
+    }
+}
+
+/// What a stop does to the text, as the strips say it: the verb, then its third person.
+fn stop_verbs(sends: bool) -> (&'static str, &'static str) {
+    if sends {
+        ("send", "sends")
+    } else {
+        ("insert", "inserts")
     }
 }
 
@@ -1088,6 +1164,7 @@ fn RecordingTime(since: Instant) -> Element {
 mod tests {
     use std::cell::RefCell;
 
+    use cockpit_protocol::ItemId;
     use dioxus::dioxus_core::{AttributeValue, Mutation, Mutations};
 
     use super::*;
@@ -1373,43 +1450,249 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_field_mic_without_its_model_says_a_click_shows_the_download() {
-        let idle = FieldMicState {
-            recording: false,
+    /// The "Other" answer of the first agent's question, and the mic of that field, idle.
+    fn answer_mic() -> MicState {
+        MicState {
+            here: Destination::Answer {
+                agent: AgentId::new(1),
+                item: ItemId::new(7),
+                asked: 0,
+            },
+            phase: VoicePhase::Idle,
+            sends: false,
             exited: false,
             note: None,
-        };
-        let missing = FieldMicState {
+        }
+    }
+
+    /// Recording into `to`, started by a click.
+    fn recording_into(to: Destination) -> VoicePhase {
+        VoicePhase::Recording {
+            to,
+            since: Instant::now(),
+            latched: true,
+        }
+    }
+
+    #[test]
+    fn a_field_mic_without_its_model_says_a_click_shows_the_download() {
+        let idle = answer_mic();
+        let missing = MicState {
             note: Some(MicNote::Download),
             ..idle
         };
-        let exited = FieldMicState {
+        let exited = MicState {
             exited: true,
             ..missing
         };
-        // A recording into the agent still stops from its field.
-        let recording = FieldMicState {
-            recording: true,
+        // An exited agent's mic still stops a recording into its own field.
+        let recording = MicState {
+            phase: recording_into(idle.here),
+            note: None,
             ..exited
         };
 
         assert_eq!(
-            field_mic_title("the comment", missing, "Ctrl+Space"),
-            "Dictate the comment: a click shows the speech model's download"
+            mic_title(missing, "Ctrl+Space"),
+            "Dictate the answer: a click shows the speech model's download"
         );
         assert_eq!(
-            field_mic_title("the comment", exited, "Ctrl+Space"),
+            mic_title(exited, "Ctrl+Space"),
             "Resume the agent to dictate"
         );
         assert_eq!(
-            field_mic_title("the comment", idle, "Ctrl+Space"),
-            "Dictate the comment: hold Ctrl+Space, or click"
+            mic_title(idle, "Ctrl+Space"),
+            "Dictate the answer: hold Ctrl+Space, or click"
         );
         assert_eq!(
-            field_mic_title("the comment", recording, "Ctrl+Space"),
-            "Stop: the text goes in the comment"
+            mic_title(recording, "Ctrl+Space"),
+            "Stop: the text goes in the answer"
         );
+    }
+
+    #[test]
+    fn a_mic_says_a_click_stops_a_dictation_into_another_field() {
+        let message = Destination::Message {
+            agent: AgentId::new(1),
+        };
+        let elsewhere = Destination::Message {
+            agent: AgentId::new(2),
+        };
+        let page = Destination::Prompt(PromptField::NewAgent);
+        let other_answer = Destination::Answer {
+            agent: AgentId::new(1),
+            item: ItemId::new(7),
+            asked: 1,
+        };
+        let into = |to, sends| MicState {
+            phase: recording_into(to),
+            sends,
+            ..answer_mic()
+        };
+        let title = |mic| mic_title(mic, "Ctrl+Space");
+
+        assert_eq!(
+            title(into(message, false)),
+            "Stop: the text goes in the message"
+        );
+        assert_eq!(title(into(message, true)), "Stop and send the message");
+        assert_eq!(
+            title(into(elsewhere, true)),
+            "Stop and send the message of another agent"
+        );
+        assert_eq!(
+            title(into(page, false)),
+            "Stop: the text goes in the first message"
+        );
+        assert_eq!(
+            title(into(other_answer, false)),
+            "Stop: the text goes in another answer",
+            "the answer of the question's next tab"
+        );
+        assert_eq!(
+            title(MicState {
+                exited: true,
+                ..into(message, false)
+            }),
+            "Resume the agent to dictate",
+            "an exited agent's mic is off"
+        );
+        assert_eq!(
+            title(MicState {
+                here: page,
+                ..into(message, false)
+            }),
+            "Stop: the text goes in the message of another agent",
+            "a page has no agent of its own"
+        );
+    }
+
+    #[test]
+    fn a_mic_says_another_only_for_another_field_of_its_kind() {
+        use cockpit_app::machine::MachineId;
+        use cockpit_app::state::pages::TaskTab;
+        use cockpit_app::state::tasks::TaskKey;
+        use cockpit_protocol::TaskId;
+
+        let new_task = Destination::Prompt(PromptField::Task(TaskTab::New));
+        let saved_task = Destination::Prompt(PromptField::Task(TaskTab::Saved(TaskKey {
+            machine: MachineId::new(1),
+            task: TaskId::new(4),
+        })));
+        let new_agent = Destination::Prompt(PromptField::NewAgent);
+        let message = Destination::Message {
+            agent: AgentId::new(1),
+        };
+        let title = |here, to| {
+            mic_title(
+                MicState {
+                    here,
+                    phase: recording_into(to),
+                    ..answer_mic()
+                },
+                "Ctrl+Space",
+            )
+        };
+
+        assert_eq!(
+            title(new_task, saved_task),
+            "Stop: the text goes in another prompt"
+        );
+        assert_eq!(
+            title(saved_task, saved_task),
+            "Stop: the text goes in the prompt",
+            "its own prompt"
+        );
+        assert_eq!(
+            title(new_agent, new_task),
+            "Stop: the text goes in the prompt"
+        );
+        assert_eq!(
+            title(message, new_task),
+            "Stop: the text goes in the prompt"
+        );
+        assert_eq!(
+            title(answer_mic().here, message),
+            "Stop: the text goes in the message",
+            "the message of the answer's own agent"
+        );
+    }
+
+    #[test]
+    fn a_mic_says_a_click_waits_while_the_last_words_come() {
+        let mic = answer_mic();
+        let finishing = |to| MicState {
+            phase: VoicePhase::Finishing { to, covered: false },
+            ..mic
+        };
+        let message = Destination::Message {
+            agent: AgentId::new(1),
+        };
+
+        assert_eq!(
+            mic_title(finishing(mic.here), "Ctrl+Space"),
+            "Finishing the dictation…"
+        );
+        assert_eq!(
+            mic_title(finishing(message), "Ctrl+Space"),
+            "Finishing the dictation…"
+        );
+    }
+
+    #[test]
+    fn a_stop_sends_only_the_message_of_a_live_agent() {
+        use cockpit_app::state::{state_with, summary};
+
+        let state = state_with(vec![
+            summary(1, AgentStatus::Exited),
+            summary(2, AgentStatus::Idle),
+        ]);
+        let dictating = |phase| VoiceState {
+            phase,
+            ..VoiceState::default()
+        };
+        let message = |id| Destination::Message {
+            agent: AgentId::new(id),
+        };
+        let sends = |phase| stop_sends(&dictating(phase), AfterDictation::InsertAndSend, &state);
+
+        assert!(sends(recording_into(message(2))));
+        assert!(sends(VoicePhase::Finishing {
+            to: message(2),
+            covered: false
+        }));
+        assert!(!stop_sends(
+            &dictating(recording_into(message(2))),
+            AfterDictation::Insert,
+            &state
+        ));
+        assert!(
+            !sends(recording_into(message(1))),
+            "an exited agent takes no message"
+        );
+        assert!(
+            !sends(recording_into(message(3))),
+            "a closed agent takes no message"
+        );
+        assert!(
+            !sends(VoicePhase::Finishing {
+                to: message(2),
+                covered: true
+            }),
+            "a recording a dialog stopped goes in unsent"
+        );
+        assert!(
+            !sends(recording_into(Destination::Answer {
+                agent: AgentId::new(2),
+                item: ItemId::new(7),
+                asked: 0,
+            })),
+            "only the message sends"
+        );
+        assert!(!sends(recording_into(Destination::Prompt(
+            PromptField::NewAgent
+        ))));
+        assert!(!sends(VoicePhase::Idle));
     }
 
     #[test]
@@ -1429,21 +1712,21 @@ mod tests {
         };
 
         assert_eq!(
-            stop_hint(held, AfterDictation::Insert, "Ctrl+Space"),
+            stop_hint(held, false, "Ctrl+Space"),
             "Release Ctrl+Space to insert · "
         );
         assert_eq!(
-            stop_hint(held, AfterDictation::InsertAndSend, "Ctrl+Space"),
+            stop_hint(held, true, "Ctrl+Space"),
             "Release Ctrl+Space to send · "
         );
         assert_eq!(
-            stop_hint(tapped, AfterDictation::InsertAndSend, "Ctrl+Space"),
+            stop_hint(tapped, true, "Ctrl+Space"),
             "Ctrl+Space again or Enter sends · "
         );
         assert_eq!(
             stop_hint(
                 VoicePhase::Finishing { to, covered: false },
-                AfterDictation::Insert,
+                false,
                 "Ctrl+Space"
             ),
             ""
@@ -1467,11 +1750,11 @@ mod tests {
         };
 
         assert_eq!(
-            away_hint(tapped, AfterDictation::Insert, "Ctrl+Space"),
+            away_hint(tapped, false, "Ctrl+Space"),
             "Ctrl+Space again inserts · "
         );
         assert_eq!(
-            away_hint(held, AfterDictation::InsertAndSend, "Ctrl+Space"),
+            away_hint(held, true, "Ctrl+Space"),
             "Release Ctrl+Space to send · "
         );
     }
