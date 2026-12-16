@@ -9,6 +9,11 @@
   --hover: #282828;
   --selected: #2b2b2b;
   --well: #1d1d1d;
+  --code-bg: #1f1f1f;
+  --code-text: #f6c177;
+  --link: #9ccfd8;
+  --link-line: #476167;
+  --list-marker: #eb6f92;
   --group-bg: #151515;
   --group-head: #1e1e1e;
   --group-line: #282828;
@@ -916,6 +921,175 @@ b { color: var(--text); font-weight: 600; }
   .choice:active,
   .button:not(.primary, .danger):active { background: var(--pressed); }
 }
+
+/* The chat, after the desktop's chat. */
+
+.chat-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column-reverse;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.chat {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 16px;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.appbar-title .s .place { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.status-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--status-ring) 16%, transparent);
+  color: color-mix(in srgb, var(--status-ring) 80%, var(--text-bright));
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.status-pill .status-dot { width: 7px; height: 7px; border-width: 1.5px; }
+
+.history-note { align-self: center; padding: 6px 10px; color: var(--dim); font-size: 12.5px; }
+.history-note.older { position: relative; color: var(--muted); border-radius: 8px; }
+.history-note.older::after { content: ""; position: absolute; inset: -8px; }
+.history-note.older:active { background: var(--pressed); }
+.history-failed { align-self: center; display: flex; align-items: center; gap: 8px; color: var(--red-text); font-size: 12.5px; text-align: center; overflow-wrap: anywhere; }
+
+.turn-end { color: var(--faint); font-size: 12px; padding-left: 20px; }
+.turn-end.failed { color: var(--red-text); }
+
+/* A part that opens below its line: it unfolds as it mounts, and folds before it leaves. */
+.chat-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: chat-unfold var(--motion-in) var(--ease-out);
+}
+
+.chat-fold.leaving {
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--motion-out) var(--ease-in);
+}
+
+@keyframes chat-unfold {
+  from { grid-template-rows: 0fr; }
+}
+
+.appear { animation: fade-in var(--motion-in) var(--ease-out); }
+
+.user-message { align-self: flex-end; max-width: 86%; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; margin: 6px 0; }
+.user-bubble { padding: 9px 13px; border-radius: 14px; background: var(--hover); color: var(--text-bright); white-space: pre-wrap; overflow-wrap: anywhere; }
+.message-time { font-size: 11px; color: var(--faint); }
+.bubble-images { display: block; margin-top: 4px; color: var(--dim); font-size: 12.5px; }
+
+.step { position: relative; padding-left: 20px; --dot-top: 9px; --step: var(--dim); }
+.step.step-running { --step: var(--teal); }
+.step.step-done { --step: var(--green); }
+.step.step-failed { --step: var(--red); }
+.step.step-waiting { --step: var(--amber); }
+
+.step-dot { position: absolute; top: var(--dot-top); left: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--step); }
+.step.agent-says { padding-top: 2px; padding-bottom: 2px; }
+.step.agent-says > .step-dot { background: var(--text-soft); }
+.step.work-run > .step-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--step); }
+
+.step.linked-below::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  width: 1px;
+  background: var(--line-control);
+  top: calc(var(--dot-top) + 9px);
+  bottom: -8px;
+}
+
+/* A call's line is a 36 px row: it folds open on a tap. */
+.step-call { --dot-top: 18px; }
+.step-call > .step-dot { left: 1px; width: 5px; height: 5px; top: 16px; }
+.step.step-call.work-run > .step-dot { left: 0; top: 15px; width: 7px; height: 7px; }
+.step.step-call.linked-below::after { top: 25px; }
+
+.tool-head {
+  position: relative;
+  width: calc(100% + 16px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  margin: 0 -8px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  transition: background var(--motion-hover) var(--ease);
+}
+
+button.tool-head:enabled:active { background: var(--pressed); }
+
+.tool-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-weight: 600; }
+.tool-meta, .call-description { color: var(--dim); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.work-words { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.work-failed { flex: none; color: var(--red); }
+.tool-head .chev { margin-left: auto; flex: none; }
+.tool-head .chev.open { transform: rotate(90deg); }
+.path-link { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 12px; color: var(--muted); text-decoration: underline; text-decoration-color: var(--line-control); text-underline-offset: 3px; }
+.line-changes { flex: none; font-family: var(--mono); font-size: 12px; }
+.added { color: var(--green); }
+.removed { color: var(--red); }
+.running-word { flex: none; color: var(--teal); }
+
+.run-steps { display: flex; flex-direction: column; gap: 4px; padding: 2px 0 6px; }
+
+.io { border: 1px solid var(--line-soft); border-radius: 10px; background: var(--well); font-family: var(--mono); font-size: 12px; line-height: 1.55; overflow: hidden; margin: 2px 0 6px; }
+.io > div { display: flex; gap: 10px; padding: 7px 10px; }
+.io > div + div { border-top: 1px solid var(--line); }
+.io .k { flex: none; width: 26px; color: var(--faint); }
+.io .v { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-soft); }
+
+.notice-line { display: flex; align-items: center; gap: 12px; min-height: 36px; min-width: 0; overflow-wrap: anywhere; color: var(--dim); font-size: 13px; }
+.notice-line.plain { justify-content: center; text-align: center; }
+.notice-line.task-failed { color: var(--red-text); }
+.notice-icon { display: inline-flex; color: var(--green); }
+
+.working-line { display: flex; align-items: center; gap: 10px; min-height: 32px; color: var(--muted); font-size: 13px; }
+.working-line .spinner { width: 13px; height: 13px; color: var(--teal); }
+
+.markdown { display: flex; flex-direction: column; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.markdown p { margin: 0; }
+.md-heading { font-weight: 600; color: var(--text-bright); }
+.md-h1 { font-size: 17px; }
+.md-h2 { font-size: 16px; }
+.md-list { display: flex; flex-direction: column; gap: 4px; }
+.md-list-item { display: flex; gap: 10px; }
+.md-list-body { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.list-marker { flex: none; color: var(--list-marker); }
+.md-code { margin: 0; padding: 9px 11px; border-radius: 8px; background: var(--code-bg); font-family: var(--mono); font-size: 12.5px; line-height: 1.5; white-space: pre; overflow-x: auto; }
+.md-table-wrap { overflow-x: auto; }
+.md-table { border-collapse: collapse; font-size: 13px; }
+.md-table th, .md-table td { padding: 5px 9px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+.md-table th { color: var(--text-bright); font-weight: 600; }
+.md-quote { margin: 0; padding-left: 12px; border-left: 2px solid var(--line-control); color: var(--text-soft); display: flex; flex-direction: column; gap: 8px; }
+.md-rule { width: 100%; border: none; border-top: 1px solid var(--line); margin: 4px 0; }
+.md-image { color: var(--dim); font-style: italic; }
+.inline-code { padding: 1px 5px; border-radius: 4px; background: var(--hover); font-family: var(--mono); font-size: 12.5px; color: var(--code-text); }
+.user-bubble .inline-code { background: var(--code-bg); }
+.file-link { color: var(--link); font-family: var(--mono); font-size: 12.5px; }
+.md-link { display: inline; padding: 0; color: var(--link); text-decoration: underline; text-decoration-color: var(--link-line); text-underline-offset: 3px; text-align: left; }
+.md-link:active { color: var(--teal); }
+.md-link-refused { color: var(--red-text); font-size: 12.5px; }
 
 /* After the rules it turns off. */
 @media (prefers-reduced-motion: reduce) {

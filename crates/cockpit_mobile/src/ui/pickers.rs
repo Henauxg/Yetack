@@ -102,7 +102,7 @@ fn GroupingChoices() -> Element {
                 name: grouping.label(),
                 mark: Mark::None,
                 chosen: grouping == chosen,
-                onclick: move |()| phone.change(|state, own| {
+                onclick: move |()| phone.update(|state, own| {
                     grouping.apply(state);
                     own.picker = None;
                 }),

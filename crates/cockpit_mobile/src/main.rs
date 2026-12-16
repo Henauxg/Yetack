@@ -8,6 +8,7 @@ mod add_server_form;
 mod agents_view;
 mod app;
 mod arguments;
+mod chat_view;
 mod demo;
 mod key;
 mod machines_view;

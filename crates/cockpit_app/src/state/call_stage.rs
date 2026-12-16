@@ -83,6 +83,12 @@ impl StepState {
     }
 }
 
+impl From<CallStage> for StepState {
+    fn from(stage: CallStage) -> Self {
+        Self::from_stage(stage)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{

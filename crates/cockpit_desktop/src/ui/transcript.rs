@@ -2993,39 +2993,13 @@ fn TurnEndView(end: TurnEnd) -> Element {
     let ended = end
         .ended_at
         .and_then(|ended_at| format::moment_in_sentence(ended_at, today()));
-    let text = turn_end_text(&end, ended.as_deref());
+    let text = format::turn_end_text(&end, ended.as_deref());
     let class = match end.outcome {
         TurnOutcome::Failed | TurnOutcome::NotSignedIn => "turn-end failed",
         TurnOutcome::Stopped | TurnOutcome::Completed => "turn-end",
     };
     rsx! {
         p { class, "{text}" }
-    }
-}
-
-/// The line under a turn, such as "Turn done at 15:12, in 6 min 12 s, $0.62 at API prices".
-/// `ended` is when the turn ended, as [`format::moment_in_sentence`] gives it: "at 15:12".
-fn turn_end_text(end: &TurnEnd, ended: Option<&str>) -> String {
-    let duration = format::duration(end.duration);
-    let cost = format::cost(end.cost);
-    let error = end.error.as_deref().unwrap_or_default();
-    match (end.outcome, ended) {
-        (TurnOutcome::Failed | TurnOutcome::NotSignedIn, Some(ended)) => {
-            format!("The turn failed {ended}, after {duration}: {error}")
-        }
-        (TurnOutcome::Failed | TurnOutcome::NotSignedIn, None) => {
-            format!("The turn failed after {duration}: {error}")
-        }
-        (TurnOutcome::Stopped, Some(ended)) => {
-            format!("Stopped {ended}, after {duration}, {cost} at API prices")
-        }
-        (TurnOutcome::Stopped, None) => format!("Stopped after {duration}, {cost} at API prices"),
-        (TurnOutcome::Completed, Some(ended)) => {
-            format!("Turn done {ended}, in {duration}, {cost} at API prices")
-        }
-        (TurnOutcome::Completed, None) => {
-            format!("Turn done in {duration}, {cost} at API prices")
-        }
     }
 }
 
@@ -3040,46 +3014,6 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-
-    #[test]
-    fn the_turns_last_line_says_when_it_ended_once_the_time_is_known() {
-        let end = |outcome: TurnOutcome, error: Option<&str>| TurnEnd {
-            duration: Duration::from_secs(372),
-            cost: CostUsd::new(0.62),
-            usage: TokenUsage::default(),
-            outcome,
-            error: error.map(str::to_owned),
-            ended_at: None,
-        };
-        let done = end(TurnOutcome::Completed, None);
-        let stopped = end(TurnOutcome::Stopped, None);
-        let failed = end(TurnOutcome::Failed, Some("overloaded"));
-
-        assert_eq!(
-            turn_end_text(&done, Some("at 15:12")),
-            "Turn done at 15:12, in 6 min 12 s, $0.62 at API prices"
-        );
-        assert_eq!(
-            turn_end_text(&done, None),
-            "Turn done in 6 min 12 s, $0.62 at API prices"
-        );
-        assert_eq!(
-            turn_end_text(&stopped, Some("yesterday at 15:12")),
-            "Stopped yesterday at 15:12, after 6 min 12 s, $0.62 at API prices"
-        );
-        assert_eq!(
-            turn_end_text(&stopped, None),
-            "Stopped after 6 min 12 s, $0.62 at API prices"
-        );
-        assert_eq!(
-            turn_end_text(&failed, Some("at 15:12")),
-            "The turn failed at 15:12, after 6 min 12 s: overloaded"
-        );
-        assert_eq!(
-            turn_end_text(&failed, None),
-            "The turn failed after 6 min 12 s: overloaded"
-        );
-    }
 
     #[test]
     fn the_working_line_says_how_long_the_agent_has_been_quiet() {

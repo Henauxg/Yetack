@@ -47,15 +47,21 @@ pub struct Phone {
 }
 
 impl Phone {
-    /// Changes the state, then sends the requests the open views now need.
-    pub fn change(&self, change: impl FnOnce(&mut AppState, &mut PhoneState)) {
+    /// Changes the state, then sends the requests the change returns and the ones the open views
+    /// now need.
+    pub fn change(&self, change: impl FnOnce(&mut AppState, &mut PhoneState) -> Vec<Outgoing>) {
         let mut phone = self.phone;
-        let changed = |state: &mut AppState| {
-            change(state, &mut phone.write());
-            Vec::new()
-        };
+        let changed = |state: &mut AppState| change(state, &mut phone.write());
         cockpit_link::change(self.state, changed, |outgoing| {
             self.link.send(ToLinks::Send(Box::new(outgoing)));
+        });
+    }
+
+    /// Changes the state as `change` does, for a change that asks for nothing itself.
+    pub fn update(&self, update: impl FnOnce(&mut AppState, &mut PhoneState)) {
+        self.change(|state, phone| {
+            update(state, phone);
+            Vec::new()
         });
     }
 
@@ -75,7 +81,7 @@ impl Phone {
             self.change_phone(PhoneState::back);
             return;
         }
-        self.change(|state, phone| {
+        self.update(|state, phone| {
             phone.back();
             actions::select_none(state);
         });
@@ -85,7 +91,7 @@ impl Phone {
     pub fn add_server(&self) {
         let storage = self.storage.read();
         let mut added = None;
-        self.change(|state, phone| {
+        self.update(|state, phone| {
             added = phone.add_server(state, |servers| save(storage.as_ref(), servers));
         });
         if let Some(machine) = added {
@@ -163,12 +169,15 @@ pub fn use_phone(startup: Startup) -> Phone {
             }
         }
     });
-    use_context_provider(|| Phone {
+    let provided = use_context_provider(|| Phone {
         state,
         phone,
         storage: stored,
         link,
-    })
+    });
+    // The state the app starts with may already need requests, such as an agent the demo opens.
+    use_hook(|| provided.update(|_, _| {}));
+    provided
 }
 
 /// Answers the requests of an app that reaches no server: from `samples` where they hold an
@@ -513,7 +522,7 @@ mod tests {
         let phone = dom.in_scope(ScopeId::APP, consume_context::<Phone>);
 
         dom.in_scope(ScopeId::APP, || {
-            phone.change(|state, own| own.open_agent(state, agent));
+            phone.update(|state, own| own.open_agent(state, agent));
         });
         let details = || phone.state.peek().agents[&agent].details.clone();
         let asked = details();
@@ -562,5 +571,90 @@ mod tests {
         let sampled: Vec<&TranscriptItem> = sample.items.iter().collect();
         assert!(!shown.is_empty());
         assert_eq!(shown, sampled);
+    }
+
+    /// Runs the app's tasks until `done` holds, within 5 seconds.
+    async fn run_until(dom: &mut VirtualDom, done: impl Fn() -> bool) {
+        let ran = async {
+            while !done() {
+                dom.wait_for_work().await;
+                dom.render_immediate(&mut NoOpMutations);
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), ran)
+            .await
+            .expect("done within 5 seconds");
+    }
+
+    #[tokio::test]
+    async fn an_agent_open_as_the_app_starts_loads_its_history() {
+        use cockpit_app::state::HistoryState;
+
+        let (state, phone) = crate::demo::scene(crate::demo::Scene::Agent);
+        let agent = state.ui.selected.unwrap();
+        let startup = Startup {
+            platform: Platform::new().unwrap(),
+            run: Run::Demo(crate::demo::samples(&state)),
+            state,
+            phone,
+        };
+        let mut dom = VirtualDom::new_with_props(Root, startup);
+        dom.rebuild_in_place();
+        let phone = dom.in_scope(ScopeId::APP, consume_context::<Phone>);
+
+        let history = || {
+            phone.state.peek().agents[&agent]
+                .transcript
+                .history()
+                .clone()
+        };
+        run_until(&mut dom, || {
+            matches!(history(), HistoryState::Loaded { .. })
+        })
+        .await;
+
+        assert!(
+            phone.state.peek().agents[&agent]
+                .transcript
+                .items()
+                .next()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_change_sends_the_requests_it_returns() {
+        use cockpit_app::machine::MachineId;
+        use cockpit_app::state::Purpose;
+        use cockpit_protocol::{AgentParams, Request};
+
+        let (state, phone) = crate::demo::agents();
+        let agent = *state.agents.keys().next().unwrap();
+        let startup = Startup {
+            platform: Platform::new().unwrap(),
+            run: Run::Still,
+            state,
+            phone,
+        };
+        let mut dom = VirtualDom::new_with_props(Root, startup);
+        dom.rebuild_in_place();
+        let phone = dom.in_scope(ScopeId::APP, consume_context::<Phone>);
+
+        dom.in_scope(ScopeId::APP, || {
+            phone.change(|state, _| {
+                if let Some(entry) = state.agents.get_mut(&agent) {
+                    entry.details = Loadable::Loading;
+                }
+                vec![Outgoing {
+                    request: Request::AgentDetails(AgentParams { agent }),
+                    purpose: Purpose::Details { agent },
+                    to: MachineId::of(agent),
+                }]
+            });
+        });
+
+        let details = || phone.state.peek().agents[&agent].details.clone();
+        run_until(&mut dom, || details() != Loadable::Loading).await;
+        assert_eq!(details(), Loadable::NotRequested, "the refusal came back");
     }
 }

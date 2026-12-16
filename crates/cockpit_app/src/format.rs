@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use cockpit_protocol::{
     AgentStatus, AgentSummary, ClaudeRoute, Cores, CostUsd, Effort, McpScope, McpServerStatus,
-    PermissionMode, SubagentStatus, Timestamp, UsageWindow,
+    PermissionMode, SubagentStatus, Timestamp, TurnEnd, TurnOutcome, UsageWindow,
 };
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
@@ -770,6 +770,32 @@ fn past_between(then: DateTime, now: DateTime, elapsed: Duration) -> Past {
     }
 }
 
+/// The line under a turn, such as "Turn done at 15:12, in 6 min 12 s, $0.62 at API prices".
+/// `ended` is when the turn ended, as [`moment_in_sentence`] gives it: "at 15:12".
+pub fn turn_end_text(end: &TurnEnd, ended: Option<&str>) -> String {
+    let duration = duration(end.duration);
+    let cost = cost(end.cost);
+    let error = end.error.as_deref().unwrap_or_default();
+    match (end.outcome, ended) {
+        (TurnOutcome::Failed | TurnOutcome::NotSignedIn, Some(ended)) => {
+            format!("The turn failed {ended}, after {duration}: {error}")
+        }
+        (TurnOutcome::Failed | TurnOutcome::NotSignedIn, None) => {
+            format!("The turn failed after {duration}: {error}")
+        }
+        (TurnOutcome::Stopped, Some(ended)) => {
+            format!("Stopped {ended}, after {duration}, {cost} at API prices")
+        }
+        (TurnOutcome::Stopped, None) => format!("Stopped after {duration}, {cost} at API prices"),
+        (TurnOutcome::Completed, Some(ended)) => {
+            format!("Turn done {ended}, in {duration}, {cost} at API prices")
+        }
+        (TurnOutcome::Completed, None) => {
+            format!("Turn done in {duration}, {cost} at API prices")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use jiff::civil;
@@ -1122,6 +1148,48 @@ mod tests {
             time_until(Timestamp::from_unix_millis(0), now),
             NOW,
             "a moment that passed"
+        );
+    }
+
+    #[test]
+    fn the_turns_last_line_says_when_it_ended_once_the_time_is_known() {
+        use cockpit_protocol::TokenUsage;
+
+        let end = |outcome: TurnOutcome, error: Option<&str>| TurnEnd {
+            duration: Duration::from_secs(372),
+            cost: CostUsd::new(0.62),
+            usage: TokenUsage::default(),
+            outcome,
+            error: error.map(str::to_owned),
+            ended_at: None,
+        };
+        let done = end(TurnOutcome::Completed, None);
+        let stopped = end(TurnOutcome::Stopped, None);
+        let failed = end(TurnOutcome::Failed, Some("overloaded"));
+
+        assert_eq!(
+            turn_end_text(&done, Some("at 15:12")),
+            "Turn done at 15:12, in 6 min 12 s, $0.62 at API prices"
+        );
+        assert_eq!(
+            turn_end_text(&done, None),
+            "Turn done in 6 min 12 s, $0.62 at API prices"
+        );
+        assert_eq!(
+            turn_end_text(&stopped, Some("yesterday at 15:12")),
+            "Stopped yesterday at 15:12, after 6 min 12 s, $0.62 at API prices"
+        );
+        assert_eq!(
+            turn_end_text(&stopped, None),
+            "Stopped after 6 min 12 s, $0.62 at API prices"
+        );
+        assert_eq!(
+            turn_end_text(&failed, Some("at 15:12")),
+            "The turn failed at 15:12, after 6 min 12 s: overloaded"
+        );
+        assert_eq!(
+            turn_end_text(&failed, None),
+            "The turn failed after 6 min 12 s: overloaded"
         );
     }
 }

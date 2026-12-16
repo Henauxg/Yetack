@@ -7,6 +7,7 @@ mod app;
 mod host_key;
 mod icons;
 mod machines;
+mod markdown;
 mod parts;
 mod pickers;
 mod presence;

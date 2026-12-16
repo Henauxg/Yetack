@@ -1,5 +1,3 @@
-use cockpit_app::state::AppState;
-use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
 use super::add_server::AddServer;
@@ -92,13 +90,4 @@ fn Layer(depth: usize) -> Element {
             }
         }
     }
-}
-
-/// The agent's title, or an empty one once it is gone.
-pub fn agent_title(state: &AppState, agent: AgentId) -> String {
-    state
-        .agents
-        .get(&agent)
-        .map(|entry| entry.summary.title.clone())
-        .unwrap_or_default()
 }

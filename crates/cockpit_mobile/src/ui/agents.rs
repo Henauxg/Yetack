@@ -48,7 +48,7 @@ pub fn Agents() -> Element {
                             p { {agents_view::nothing_text(filter)} }
                             Button {
                                 kind: ButtonKind::Quiet,
-                                onclick: move |()| phone.change(|state, own| own.show_all(state)),
+                                onclick: move |()| phone.update(|state, own| own.show_all(state)),
                                 "Show all"
                             }
                         }
@@ -197,7 +197,7 @@ fn ChipView(chip: FilterChip) -> Element {
             ),
             aria_pressed: chip.chosen,
             aria_label: "{chip.label()}: {chip.count}",
-            onclick: move |_| phone.change(|state, _| chip.choice.choose(state)),
+            onclick: move |_| phone.update(|state, _| chip.choice.choose(state)),
             match chip.choice {
                 FilterChoice::All => rsx! { span { "All" } },
                 FilterChoice::ToHandle => rsx! {
@@ -268,7 +268,7 @@ fn GroupHeadView(head: GroupHead) -> Element {
         button {
             class: "project-head",
             aria_expanded: !head.folded,
-            onclick: move |_| phone.change(|state, _| grouping::toggle_folded(state, &group)),
+            onclick: move |_| phone.update(|state, _| grouping::toggle_folded(state, &group)),
             span { class: "chev", Icon { kind: IconKind::ChevronDown, size: 16 } }
             match head.icon {
                 GroupIcon::Machine => rsx! {
@@ -311,7 +311,7 @@ fn AgentRowView(row: AgentRow) -> Element {
         }
     }
     rsx! {
-        button { class, onclick: move |_| phone.change(|state, own| own.open_agent(state, agent)),
+        button { class, onclick: move |_| phone.update(|state, own| own.open_agent(state, agent)),
             span { class: "status-dot", aria_hidden: true }
             span { class: "row-main",
                 span { class: "row-line",

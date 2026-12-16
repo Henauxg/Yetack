@@ -81,10 +81,6 @@ impl Platform {
     }
 
     /// Opens `url` in the browser. Only a web address opens: another can start any program.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the chat's links open through it")
-    )]
     pub fn open_url(&self, url: &str) -> anyhow::Result<()> {
         anyhow::ensure!(render::is_web_url(url), "only web addresses open");
         Ok(webbrowser::open(url)?)
