@@ -390,8 +390,10 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     requests.extend(mcp_auth_check::needed_requests(state));
     requests.extend(transfer::needed_requests(state));
     requests.extend(relocate::size_requests(state));
-    requests.extend(terminals::needed_requests(state));
-    requests.extend(machine_terminals::needed_requests(state));
+    if state.ui.shown.terminals {
+        requests.extend(terminals::needed_requests(state));
+        requests.extend(machine_terminals::needed_requests(state));
+    }
     requests.extend(claude_command::needed_requests(state));
     requests.extend(claude_defaults::needed_requests(state));
     requests.extend(tasks::needed_requests(state));
@@ -476,7 +478,9 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
         open_file_requests(view, &mut requests);
     }
     requests.extend(chat_reveal::requests(state));
-    requests.extend(git::card_requests(state));
+    if state.ui.shown.git {
+        requests.extend(git::card_requests(state));
+    }
     // A pop-out window shows its agent's file whatever agent the main window shows.
     let windowed = state.ui.popout_agents();
     for agent in windowed {
@@ -508,7 +512,9 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
         tree_requests(entry, agent, cleared.as_ref(), &mut requests);
     }
     chat_images::requests(entry, agent, &mut requests);
-    requests.extend(git::requests(state, agent));
+    if state.ui.shown.git {
+        requests.extend(git::requests(state, agent));
+    }
     requests
 }
 
@@ -1643,6 +1649,40 @@ mod tests {
             ]
         );
         assert!(second.is_empty());
+    }
+
+    #[test]
+    fn an_app_asks_only_for_what_it_shows() {
+        use crate::state::Shown;
+
+        let asked = |shown: Shown| {
+            let mut state = connected_with_selection();
+            let mut devbox = MachineState::new(DaemonLabel::ssh("devbox".to_owned()));
+            devbox.connection = ConnectionState::Connected;
+            state.machines.insert(MachineId::new(1), devbox);
+            state.ui.shown = shown;
+            methods(&needed_requests(&mut state))
+        };
+
+        let everything = asked(Shown::EVERYTHING);
+        let chat = asked(Shown {
+            git: false,
+            terminals: false,
+            dictation: false,
+        });
+
+        let shown_parts = [
+            Method::MachineTerminals,
+            Method::AgentGitStatus,
+            Method::AgentSpeechHints,
+        ];
+        for method in shown_parts {
+            assert!(everything.contains(&method), "{method:?} in {everything:?}");
+            assert!(!chat.contains(&method), "{method:?} in {chat:?}");
+        }
+        for method in [Method::AgentHistory, Method::AgentDetails] {
+            assert!(chat.contains(&method), "{method:?} in {chat:?}");
+        }
     }
 
     #[test]

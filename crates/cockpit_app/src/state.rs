@@ -106,9 +106,9 @@ pub use ui_state::{
     Block, BranchCard, ChatReveal, Dialog, FileSearch, FolderList, FormMenu, ImageView,
     MachineEdit, MachineMenu, MachinesView, McpTab, McpView, MenuSide, NewAgentForm, NewAgentTab,
     NoteKind, OpenFileView, PaletteOrigin, Popover, RefusedChord, RelocateAction, RelocateForm,
-    RelocateMenu, RevealPlace, SelectionRule, SettingsTab, SettingsView, SourceMenu, TabMenuOrigin,
-    TerminalFolderForm, TitleEdit, TitlePlace, ToolFilter, Travel, ViewMode, WindowSpot,
-    is_markdown,
+    RelocateMenu, RevealPlace, SelectionRule, SettingsTab, SettingsView, Shown, SourceMenu,
+    TabMenuOrigin, TerminalFolderForm, TitleEdit, TitlePlace, ToolFilter, Travel, ViewMode,
+    WindowSpot, is_markdown,
 };
 pub use utf16_offset::Utf16Offset;
 

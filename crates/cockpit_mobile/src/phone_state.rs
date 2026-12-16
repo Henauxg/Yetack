@@ -8,7 +8,7 @@ use cockpit_app::machine::MachineId;
 use cockpit_app::prefs::{GroupBy, ProjectSplit};
 use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::projects::ProjectKey;
-use cockpit_app::state::{AppState, SelectionRule, actions, grouping};
+use cockpit_app::state::{AppState, SelectionRule, Shown, actions, grouping};
 use cockpit_protocol::AgentId;
 use strum::VariantArray;
 
@@ -126,10 +126,15 @@ pub struct PhoneState {
 impl PhoneState {
     /// The phone that reaches `servers`, and their machines in the shared state. Numbers start at
     /// 1, as the desktop's servers do.
-    /// The phone selects an agent only when the user opens it, and does not dictate.
+    /// The phone selects an agent only when the user opens it. It shows no git or terminals, and
+    /// does not dictate.
     pub fn with_servers(state: &mut AppState, servers: Vec<Server>) -> Self {
         state.ui.selection = SelectionRule::Explicit;
-        state.ui.dictates = false;
+        state.ui.shown = Shown {
+            git: false,
+            terminals: false,
+            dictation: false,
+        };
         let mut phone = Self::default();
         for server in servers {
             phone.insert(state, server);

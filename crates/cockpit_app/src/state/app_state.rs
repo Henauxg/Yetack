@@ -1122,7 +1122,7 @@ impl AppState {
 mod tests {
     use cockpit_protocol::{
         AnswerState, Approval, ApprovalAnswer, ApprovalDecision, BackgroundTaskId,
-        BackgroundTaskKind, Mark, PendingId, Request,
+        BackgroundTaskKind, Mark, PendingId,
     };
 
     use super::*;
@@ -1475,23 +1475,6 @@ mod tests {
         assert!(
             state.is_unread(AgentId::new(1)),
             "nothing reads an agent by itself"
-        );
-    }
-
-    #[test]
-    fn an_app_that_does_not_dictate_asks_for_no_speech_hints() {
-        let mut state = state_with(vec![placed(1, AgentStatus::Idle, 1024)]);
-        state.machines.get_mut(MACHINE).unwrap().connection = ConnectionState::Connected;
-        state.ui.dictates = false;
-        state.ui.selected = Some(AgentId::new(1));
-
-        let asked = crate::state::needed_requests(&mut state);
-
-        assert!(
-            !asked
-                .iter()
-                .any(|outgoing| matches!(outgoing.request, Request::AgentSpeechHints(_))),
-            "{asked:?}"
         );
     }
 

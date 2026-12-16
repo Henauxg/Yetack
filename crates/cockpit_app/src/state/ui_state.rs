@@ -877,12 +877,30 @@ pub enum SelectionRule {
     Explicit,
 }
 
+/// What an app shows beside an agent's chat. The app asks the daemons only for what it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    /// Each agent's checkouts: the file views' git, the header's branch, the sidebar's cards.
+    pub git: bool,
+    /// The terminals of the agents and of the machines.
+    pub terminals: bool,
+    /// The app dictates: it asks the agents for the words they use, for the speech model.
+    pub dictation: bool,
+}
+
+impl Shown {
+    pub const EVERYTHING: Self = Self {
+        git: true,
+        terminals: true,
+        dictation: true,
+    };
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiState {
     pub selected: Option<AgentId>,
     pub selection: SelectionRule,
-    /// The app dictates: it asks the agents for the words they use, for the speech model.
-    pub dictates: bool,
+    pub shown: Shown,
     /// The docks whose terminals show while their agent is selected. It outlives a reconnection,
     /// which makes the agents' entries again.
     pub terminal_docks: BTreeSet<(AgentId, Dock)>,
@@ -1006,7 +1024,7 @@ impl Default for UiState {
         Self {
             selected: None,
             selection: SelectionRule::default(),
-            dictates: true,
+            shown: Shown::EVERYTHING,
             terminal_docks: BTreeSet::new(),
             side_terminal: BTreeMap::new(),
             window_terminal: BTreeMap::new(),
