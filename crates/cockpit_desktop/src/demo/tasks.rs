@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use cockpit_app::machine::MachineId;
+use cockpit_app::sample::{self, FAILING_TEST_PNG, PARSER_FOLDER, SummaryParts};
 use cockpit_app::state::tasks::{self, TaskListing};
 use cockpit_app::state::{AgentEntry, AppState};
 use cockpit_client::RequestError;
@@ -18,10 +19,7 @@ use cockpit_protocol::{
 use jiff::tz::TimeZone;
 use serde_json::Value;
 
-use super::{
-    FAILING_TEST_PNG, PARSER_FOLDER, SERVER, SERVER_FOLDER, SummaryParts, at, date_messages, item,
-    refused, server_session, summary, text, user,
-};
+use super::{SERVER, SERVER_FOLDER, refused, server_session};
 use crate::local;
 
 /// The server's agents that a run of the nightly task started, after its three own.
@@ -73,7 +71,7 @@ pub fn add(state: &mut AppState, now: SystemTime) {
     };
     let started = |agent: AgentId, seconds_ago: u64| {
         Some(TaskRun {
-            at: at(now, seconds_ago),
+            at: sample::at(now, seconds_ago),
             outcome: RunOutcome::Started { agent },
         })
     };
@@ -165,7 +163,7 @@ fn add_runs(state: &mut AppState, now: SystemTime) {
             .checked_sub(Duration::from_secs(seconds_ago))
             .unwrap_or(now);
         let title = format!("Deps update, {}", short_day(started));
-        let mut summary = summary(
+        let mut summary = sample::summary(
             SummaryParts {
                 id,
                 title: &title,
@@ -182,21 +180,23 @@ fn add_runs(state: &mut AppState, now: SystemTime) {
         summary.task = Some(TaskId::new(1));
         summary.position = Position::new(step * 256);
         let mut items = vec![
-            item(
+            sample::item(
                 1,
                 None,
-                user(
+                sample::user(
                     "Update the Rust dependencies that have a new patch or minor version, run `just check`, and commit on a new branch.",
                 ),
             ),
-            item(
+            sample::item(
                 2,
                 None,
-                text("Three crates have a patch release. I update them, then run `just check`."),
+                sample::text(
+                    "Three crates have a patch release. I update them, then run `just check`.",
+                ),
             ),
         ];
         if status == AgentStatus::NeedsYou {
-            items.push(item(
+            items.push(sample::item(
                 3,
                 None,
                 ItemBody::Approval(Approval {
@@ -211,7 +211,7 @@ fn add_runs(state: &mut AppState, now: SystemTime) {
                 }),
             ));
         }
-        date_messages(&mut items, now);
+        sample::date_messages(&mut items, now);
         let mut entry = AgentEntry::new(summary);
         entry.transcript.merge_page(HistoryPage {
             items,

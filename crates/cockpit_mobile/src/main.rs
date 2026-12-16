@@ -46,7 +46,8 @@ fn main() -> anyhow::Result<()> {
     let (state, phone, run) = match arguments.demo {
         Some(scene) => {
             let (state, phone) = demo::scene(scene);
-            (state, phone, Run::Still)
+            let samples = demo::samples(&state);
+            (state, phone, Run::Demo(samples))
         }
         None => start(&platform, arguments.data),
     };

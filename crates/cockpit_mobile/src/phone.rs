@@ -1,14 +1,15 @@
 //! What the screens hold: the state, and the task that keeps the servers' connections.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::machine::MachineId;
+use cockpit_app::sample::{self, SampleAgent};
 use cockpit_app::state::{self, AppState, ConnectionState, Drafts, Outgoing, actions};
 use cockpit_client::ssh_key::{HashAlg, PublicKey};
 use cockpit_client::{Backoff, Transport};
 use cockpit_link::{Link, Router};
-use cockpit_protocol::Timestamp;
+use cockpit_protocol::{AgentId, Timestamp};
 use dioxus::prelude::*;
 use tokio::sync::mpsc;
 
@@ -139,26 +140,26 @@ pub fn use_phone(startup: Startup) -> Phone {
         phone: initial_phone,
         run,
     } = startup;
-    let storage = match run {
-        Run::Live(storage) => Some(storage),
-        Run::Still => None,
+    let stored = match &run {
+        Run::Live(storage) => Some(storage.clone()),
+        Run::Demo(_) | Run::Still => None,
     };
     let state = use_signal(move || initial);
     let phone = use_signal(move || initial_phone);
     let drafts = use_signal(Drafts::default);
-    let stored = storage.clone();
     let stored = use_hook(move || CopyValue::new(stored));
     use_context_provider(|| platform.clone());
     let link = use_coroutine(move |requests: UnboundedReceiver<ToLinks>| {
-        let storage = storage.clone();
+        let run = run.clone();
         let platform = platform.clone();
         async move {
-            match storage {
-                Some(storage) => {
+            match run {
+                Run::Live(storage) => {
                     let links = Links::new(state, phone, drafts, storage, platform);
                     links.run(requests).await;
                 }
-                None => refuse_all(state, drafts, requests).await,
+                Run::Demo(samples) => answer_still(state, drafts, Some(&samples), requests).await,
+                Run::Still => answer_still(state, drafts, None, requests).await,
             }
         }
     });
@@ -170,18 +171,41 @@ pub fn use_phone(startup: Startup) -> Phone {
     })
 }
 
-/// Answers each request with a failure: an app that saves nothing reaches no server.
-async fn refuse_all(
-    state: Signal<AppState>,
-    drafts: Signal<Drafts>,
+/// Answers the requests of an app that reaches no server: from `samples` where they hold an
+/// answer, else with a failure. The requests that follow an answer are answered the same way.
+/// Those that follow a failure are not sent: the state would ask again at once.
+async fn answer_still(
+    mut state: Signal<AppState>,
+    mut drafts: Signal<Drafts>,
+    samples: Option<&BTreeMap<AgentId, SampleAgent>>,
     mut requests: UnboundedReceiver<ToLinks>,
 ) {
     use futures_util::StreamExt;
 
     while let Some(request) = requests.next().await {
-        if let ToLinks::Send(mut outgoing) = request {
+        let ToLinks::Send(outgoing) = request else {
+            continue;
+        };
+        let mut queue = VecDeque::from([*outgoing]);
+        while let Some(mut outgoing) = queue.pop_front() {
             let machine = outgoing.machine();
-            cockpit_link::refuse(state, drafts, machine, *outgoing);
+            let Some(answer) =
+                samples.and_then(|samples| sample::answer(samples, &outgoing.request))
+            else {
+                cockpit_link::refuse(state, drafts, machine, outgoing);
+                continue;
+            };
+            let mut state = state.write();
+            let method = outgoing.request.method();
+            state::apply_response(
+                &mut state,
+                &mut drafts.write(),
+                method,
+                outgoing.purpose,
+                answer,
+                machine,
+            );
+            queue.extend(state::follow_up(&mut state, Vec::new()));
         }
     }
 }
@@ -458,26 +482,31 @@ pub fn use_clock() -> Clock {
 #[cfg(test)]
 mod tests {
     use cockpit_app::state::Loadable;
+    use cockpit_protocol::{AgentDetails, TranscriptItem};
     use dioxus::dioxus_core::NoOpMutations;
 
     use super::*;
 
-    #[tokio::test]
-    async fn a_phone_that_reaches_nothing_refuses_what_a_change_asks() {
-        #[expect(non_snake_case, reason = "a component")]
-        fn Root(startup: Startup) -> Element {
-            let phone = use_phone(startup);
-            // `wait_for_work` returns only for a render: the root reads the state to get one.
-            let _ = phone.state.read();
-            rsx! {}
-        }
+    #[expect(non_snake_case, reason = "a component")]
+    fn Root(startup: Startup) -> Element {
+        let phone = use_phone(startup);
+        // `wait_for_work` returns only for a render: the root reads the state to get one.
+        let _ = phone.state.read();
+        rsx! {}
+    }
+
+    /// Opens an agent of the demo on a phone that runs as `run` says. Returns the details the
+    /// opening asked for, and the state once they no longer load.
+    async fn open_an_agent(
+        run: impl FnOnce(&AppState) -> Run,
+    ) -> (AgentId, Loadable<AgentDetails>, AppState) {
         let (state, phone) = crate::demo::agents();
         let agent = *state.agents.keys().next().unwrap();
         let startup = Startup {
             platform: Platform::new().unwrap(),
+            run: run(&state),
             state,
             phone,
-            run: Run::Still,
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
         dom.rebuild_in_place();
@@ -497,6 +526,13 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), answered)
             .await
             .expect("answered within 5 seconds");
+        let state = phone.state.peek().clone();
+        (agent, asked, state)
+    }
+
+    #[tokio::test]
+    async fn a_phone_that_reaches_nothing_refuses_what_a_change_asks() {
+        let (agent, asked, state) = open_an_agent(|_| Run::Still).await;
 
         assert_eq!(
             asked,
@@ -504,9 +540,27 @@ mod tests {
             "opening the agent asks for its details"
         );
         assert_eq!(
-            details(),
+            state.agents[&agent].details,
             Loadable::NotRequested,
             "nothing waits for an answer"
         );
+    }
+
+    #[tokio::test]
+    async fn the_demo_answers_an_opened_agents_history_and_details_from_its_sample() {
+        let mut samples = BTreeMap::new();
+        let (agent, _, state) = open_an_agent(|state| {
+            samples = crate::demo::samples(state);
+            Run::Demo(samples.clone())
+        })
+        .await;
+
+        let entry = &state.agents[&agent];
+        let sample = &samples[&agent];
+        assert_eq!(entry.details, Loadable::Loaded(sample.details.clone()));
+        let shown: Vec<&TranscriptItem> = entry.transcript.items().collect();
+        let sampled: Vec<&TranscriptItem> = sample.items.iter().collect();
+        assert!(!shown.is_empty());
+        assert_eq!(shown, sampled);
     }
 }

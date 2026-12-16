@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use cockpit_app::machine::MachineId;
+use cockpit_app::sample::{self, PARSER_FOLDER};
 use cockpit_app::state::past_sessions::{self, SearchRun};
 use cockpit_app::state::{self, AppState, Drafts, Outgoing};
 use cockpit_protocol::{
@@ -18,7 +19,7 @@ use cockpit_protocol::{
 };
 use dioxus::prelude::{ReadableExt, Signal, WritableExt};
 
-use super::{LAB_ACCOUNT, PARSER_FOLDER, PLATFORM_FOLDER, WORK_ACCOUNT};
+use super::{LAB_ACCOUNT, PLATFORM_FOLDER, WORK_ACCOUNT};
 
 /// The newest sessions `sessions.list` gives, and the sessions of one `sessions.older`.
 const PAGE: usize = 100;
@@ -169,7 +170,7 @@ fn folder_of(folder: &str) -> PathBuf {
     if folder == "calc-parser" {
         PathBuf::from(PARSER_FOLDER)
     } else {
-        super::in_folder(PLATFORM_FOLDER, folder)
+        sample::in_folder(PLATFORM_FOLDER, folder)
     }
 }
 
@@ -202,7 +203,7 @@ fn catalogue(now: SystemTime) -> Vec<DemoSession> {
                     id: ClaudeSessionId::new(format!("demo-old-{account}-{index}")),
                     title: format!("{}{suffix}", topic.title),
                     folder: folder_of(topic.folder),
-                    last_activity: super::at(now, hours * 3600),
+                    last_activity: sample::at(now, hours * 3600),
                     turns: 3 + (index as u32 * 5) % 40,
                     first_prompt: Some(topic.prompt.to_owned()),
                     account: AccountId::new(account),
@@ -230,8 +231,11 @@ fn odd_sessions(now: SystemTime) -> Vec<DemoSession> {
             session: PastSession {
                 id: ClaudeSessionId::new(id.to_owned()),
                 title: title.to_owned(),
-                folder: super::in_folder(PLATFORM_FOLDER, "services/billing/reconciliation-worker"),
-                last_activity: super::at(now, hours * 3600),
+                folder: sample::in_folder(
+                    PLATFORM_FOLDER,
+                    "services/billing/reconciliation-worker",
+                ),
+                last_activity: sample::at(now, hours * 3600),
                 turns: 12,
                 first_prompt: Some(prompt.to_owned()),
                 account,

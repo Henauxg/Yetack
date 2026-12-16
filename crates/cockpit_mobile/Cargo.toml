@@ -16,6 +16,7 @@ required-features = ["app"]
 # The app itself. Off by default, so that a build of the whole workspace does not build
 # cockpit_client with its SSH client, which Cargo would then give the desktop app and `yetack` too.
 app = [
+    "cockpit_app/sample",
     "cockpit_client/russh",
     "dep:anyhow",
     "dep:cockpit_link",

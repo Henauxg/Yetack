@@ -1,4 +1,8 @@
+use std::collections::BTreeMap;
+
+use cockpit_app::sample::SampleAgent;
 use cockpit_app::state::AppState;
+use cockpit_protocol::AgentId;
 
 use crate::phone_state::PhoneState;
 use crate::platform::Platform;
@@ -17,6 +21,8 @@ pub struct Startup {
 pub enum Run {
     /// Reaches the servers, whose list is in the app's folder.
     Live(Storage),
-    /// Reaches nothing: the demo, or an app that cannot use its folder.
+    /// The demo: reaches nothing, and answers each agent's history and details from its sample.
+    Demo(BTreeMap<AgentId, SampleAgent>),
+    /// Reaches nothing: an app that cannot use its folder.
     Still,
 }

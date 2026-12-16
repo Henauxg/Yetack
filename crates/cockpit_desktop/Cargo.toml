@@ -14,7 +14,8 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 base64 = "0.22.1"
-cockpit_app.workspace = true
+# The samples: `--demo` ships in the app.
+cockpit_app = { workspace = true, features = ["sample"] }
 cockpit_client.workspace = true
 cockpit_daemon.workspace = true
 cockpit_link.workspace = true

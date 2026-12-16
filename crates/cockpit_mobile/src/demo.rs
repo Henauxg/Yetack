@@ -1,9 +1,11 @@
 //! `--demo`: made-up servers and agents, and no network, to look at the interface.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::machine::MachineId;
 use cockpit_app::prefs::{AccountColor, Project, ProjectId, ProjectRule};
+use cockpit_app::sample::{self, SampleAgent};
 use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::update_offer::{GapKind, ProgramBuild, VersionGap};
@@ -61,6 +63,27 @@ pub enum Scene {
     NoKey,
     Agent,
     Problem,
+}
+
+/// The conversation and details of each agent of `state`: a sample's, the samples taken in turn.
+/// The live sample, whose conversation comes in pages of its own, is left out.
+pub fn samples(state: &AppState) -> BTreeMap<AgentId, SampleAgent> {
+    let samples: Vec<SampleAgent> = sample::agents(SystemTime::now())
+        .into_iter()
+        .filter(|sample| !sample.items.is_empty())
+        .collect();
+    state
+        .agents
+        .values()
+        .zip(samples.iter().cycle())
+        .map(|(entry, sample)| {
+            let sample = SampleAgent {
+                summary: entry.summary.clone(),
+                ..sample.clone()
+            };
+            (entry.id(), sample)
+        })
+        .collect()
 }
 
 /// The state a scene opens on.

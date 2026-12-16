@@ -11,5 +11,7 @@ pub mod path_style;
 pub mod perf;
 pub mod prefs;
 pub mod render;
+#[cfg(feature = "sample")]
+pub mod sample;
 pub mod state;
 pub mod version_order;

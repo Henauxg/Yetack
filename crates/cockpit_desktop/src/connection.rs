@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::daemon_label::DaemonLabel;
-use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::machine_config::{MachineConfig, MachineSourceConfig};
 use cockpit_app::prefs::NotificationLevel;
@@ -30,6 +29,7 @@ use cockpit_app::state::{
     Purpose, TitlePlace, Utf16Offset, actions, field_palette, file_reread, notification_levels,
     past_sessions, terminals,
 };
+use cockpit_app::{format, sample};
 use cockpit_client::{Backoff, RequestError, SessionError, Transport};
 use cockpit_link::{Ended, Link, LinkMessage, Router, Shell, TerminalOutput, ToLink};
 use cockpit_protocol::{AgentId, PROGRAM, Request};
@@ -1975,7 +1975,7 @@ async fn run_demo(
                 }
             }
             _ = ticks.tick() => {
-                demo::live_tick(&mut state.write(), tick);
+                sample::live_tick(&mut state.write(), tick);
                 tick = tick.wrapping_add(1);
             }
         }

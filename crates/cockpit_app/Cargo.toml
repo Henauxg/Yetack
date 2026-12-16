@@ -36,6 +36,8 @@ tempfile.workspace = true
 [features]
 # The fixtures the apps' tests build a state from.
 test-support = []
+# The demo's sample agents, which both apps' `--demo` show.
+sample = []
 
 [lints]
 workspace = true
