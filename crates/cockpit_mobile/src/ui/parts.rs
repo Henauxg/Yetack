@@ -5,6 +5,7 @@ use std::time::Duration;
 use dioxus::prelude::*;
 
 use super::icons::{Icon, IconKind};
+use super::presence::use_presence;
 use crate::phone::Phone;
 use crate::platform::Platform;
 
@@ -199,6 +200,24 @@ pub fn Empty(icon: IconKind, title: String, text: String, children: Element) -> 
             h2 { "{title}" }
             p { "{text}" }
             {children}
+        }
+    }
+}
+
+/// What opens below a line, or above the tools: it unfolds, and folds away before it leaves the page.
+#[component]
+pub fn Fold(open: bool, children: Element) -> Element {
+    let Some(shown) = use_presence(open.then_some(())) else {
+        return rsx! {};
+    };
+    let class = if shown.leaving {
+        "chat-fold leaving"
+    } else {
+        "chat-fold"
+    };
+    rsx! {
+        div { class, inert: shown.leaving.then_some(true),
+            div { class: "fold-clip", {children} }
         }
     }
 }

@@ -4,13 +4,14 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use cockpit_app::format;
 use cockpit_app::keymap::Command;
+use cockpit_app::state::composer::{EndButton, STOP_AFTER_SEND};
 use cockpit_app::state::send_later::{self, SEND_LATER};
 use cockpit_app::state::sending::{SendingPlace, SendingPrompt};
-use cockpit_app::state::{Draft, PaletteOrigin, Popover, accounts, actions, agent_map};
+use cockpit_app::state::{PaletteOrigin, Popover, accounts, actions, agent_map};
 use cockpit_protocol::{AgentId, AgentStatus, Image, PromptDelivery, PromptId, SubagentStatus};
 use dioxus::prelude::*;
 
@@ -39,45 +40,20 @@ fn placeholder(status: AgentStatus) -> &'static str {
     }
 }
 
-/// For this long after the button sends, it stays an inactive Send rather than turning into Stop.
-/// The send empties the message, and the second click of a double click lands on the button.
-const STOP_AFTER_SEND: Duration = Duration::from_secs(1);
-
-/// What the button at the end of the composer does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EndButton {
-    /// The agent works or waits for you, and the message is empty.
-    Stop,
-    /// The agent works or waits for you: Claude reads the message at its next step.
-    SendNow,
-    /// The agent is idle or has exited. The button is off while the message is empty.
-    Send,
+fn end_label(end: EndButton) -> &'static str {
+    match end {
+        EndButton::Stop => "Stop the agent",
+        EndButton::SendNow | EndButton::Send => "Send the message",
+    }
 }
 
-impl EndButton {
-    fn new(status: AgentStatus, draft: &Draft) -> Self {
-        match status {
-            AgentStatus::Working | AgentStatus::NeedsYou if draft.is_empty() => Self::Stop,
-            AgentStatus::Working | AgentStatus::NeedsYou => Self::SendNow,
-            AgentStatus::Idle | AgentStatus::Exited => Self::Send,
+fn end_title(end: EndButton) -> &'static str {
+    match end {
+        EndButton::Stop => end_label(end),
+        EndButton::SendNow => {
+            "Send now: Claude reads it at its next step (Enter). Alt+Enter queues it until the turn ends."
         }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Stop => "Stop the agent",
-            Self::SendNow | Self::Send => "Send the message",
-        }
-    }
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Stop => self.label(),
-            Self::SendNow => {
-                "Send now: Claude reads it at its next step (Enter). Alt+Enter queues it until the turn ends."
-            }
-            Self::Send => "Send the message (Enter)",
-        }
+        EndButton::Send => "Send the message (Enter)",
     }
 }
 
@@ -234,8 +210,8 @@ pub fn Composer() -> Element {
                                 (_, true) => "send-button resting",
                                 (_, false) => "send-button",
                             },
-                            aria_label: end.label(),
-                            title: end.title(),
+                            aria_label: end_label(end),
+                            title: end_title(end),
                             disabled: end == EndButton::Send && !can_send && !resting,
                             aria_disabled: resting,
                             oncontextmenu: move |event| {
@@ -273,28 +249,5 @@ pub fn Composer() -> Element {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_end_button_stops_a_busy_agent_until_a_message_is_written() {
-        let empty = Draft::default();
-        let written = Draft {
-            text: "Also check the tests.".to_owned(),
-            ..Draft::default()
-        };
-        let end = |status, draft: &Draft| EndButton::new(status, draft);
-
-        assert_eq!(end(AgentStatus::Working, &empty), EndButton::Stop);
-        assert_eq!(end(AgentStatus::NeedsYou, &empty), EndButton::Stop);
-        assert_eq!(end(AgentStatus::Working, &written), EndButton::SendNow);
-        assert_eq!(end(AgentStatus::NeedsYou, &written), EndButton::SendNow);
-        assert_eq!(end(AgentStatus::Idle, &empty), EndButton::Send);
-        assert_eq!(end(AgentStatus::Idle, &written), EndButton::Send);
-        assert_eq!(end(AgentStatus::Exited, &written), EndButton::Send);
     }
 }

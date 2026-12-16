@@ -41,6 +41,8 @@ enum ToLinks {
 pub struct Phone {
     pub state: Signal<AppState>,
     pub phone: Signal<PhoneState>,
+    /// A signal of its own: typing changes it alone, so the chat does not draw again.
+    pub drafts: Signal<Drafts>,
     /// `None` while nothing may be saved.
     storage: CopyValue<Option<Storage>>,
     link: Coroutine<ToLinks>,
@@ -52,6 +54,18 @@ impl Phone {
     pub fn change(&self, change: impl FnOnce(&mut AppState, &mut PhoneState) -> Vec<Outgoing>) {
         let mut phone = self.phone;
         let changed = |state: &mut AppState| change(state, &mut phone.write());
+        cockpit_link::change(self.state, changed, |outgoing| {
+            self.link.send(ToLinks::Send(Box::new(outgoing)));
+        });
+    }
+
+    /// Changes the state and the drafts, then sends requests as `change` does.
+    pub fn change_with_drafts(
+        &self,
+        change: impl FnOnce(&mut AppState, &mut Drafts) -> Vec<Outgoing>,
+    ) {
+        let mut drafts = self.drafts;
+        let changed = |state: &mut AppState| change(state, &mut drafts.write());
         cockpit_link::change(self.state, changed, |outgoing| {
             self.link.send(ToLinks::Send(Box::new(outgoing)));
         });
@@ -172,6 +186,7 @@ pub fn use_phone(startup: Startup) -> Phone {
     let provided = use_context_provider(|| Phone {
         state,
         phone,
+        drafts,
         storage: stored,
         link,
     });
@@ -656,5 +671,47 @@ mod tests {
         let details = || phone.state.peek().agents[&agent].details.clone();
         run_until(&mut dom, || details() != Loadable::Loading).await;
         assert_eq!(details(), Loadable::NotRequested, "the refusal came back");
+    }
+
+    #[tokio::test]
+    async fn a_message_the_server_refuses_comes_back_with_a_note() {
+        use cockpit_app::state::actions;
+        use cockpit_protocol::PromptDelivery;
+
+        let (state, phone) = crate::demo::agents();
+        let agent = *state.agents.keys().next().unwrap();
+        let startup = Startup {
+            platform: Platform::new().unwrap(),
+            run: Run::Still,
+            state,
+            phone,
+        };
+        let mut dom = VirtualDom::new_with_props(Root, startup);
+        dom.rebuild_in_place();
+        let phone = dom.in_scope(ScopeId::APP, consume_context::<Phone>);
+        let mut drafts = phone.drafts;
+        drafts.write().draft_mut(agent).text = "Also the March night.".to_owned();
+
+        dom.in_scope(ScopeId::APP, || {
+            phone.change_with_drafts(|state, drafts| {
+                actions::send_prompt(state, drafts, agent, None, PromptDelivery::Steer)
+            });
+        });
+        let sent_empty = phone
+            .drafts
+            .peek()
+            .draft(agent)
+            .is_none_or(|draft| draft.text.is_empty());
+        run_until(&mut dom, || !phone.state.peek().ui.errors.is_empty()).await;
+
+        assert!(sent_empty, "the send takes the text");
+        let note = phone.state.peek().ui.errors[0].text.clone();
+        assert!(note.starts_with("The message was not sent"), "{note}");
+        let back = phone
+            .drafts
+            .peek()
+            .draft(agent)
+            .map(|draft| draft.text.clone());
+        assert_eq!(back.as_deref(), Some("Also the March night."));
     }
 }

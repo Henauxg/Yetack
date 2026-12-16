@@ -4,6 +4,7 @@ use super::add_server::AddServer;
 use super::agent_page::AgentPage;
 use super::agents::Agents;
 use super::machines::Machines;
+use super::notes::Notes;
 use super::pickers::PickerSheet;
 use super::presence::use_presence;
 use super::ssh_key::SshKey;
@@ -55,6 +56,7 @@ pub fn App() -> Element {
             for depth in 0..MAX_SCREENS {
                 Layer { key: "{depth}", depth }
             }
+            Notes {}
             PickerSheet {}
         }
     }

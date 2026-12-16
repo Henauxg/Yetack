@@ -67,6 +67,14 @@ impl Shell for ServerShell {
         }
         let failed = self.failed_attempt.take();
         server_feed::after_update(state, self.machine, failed);
+        // A menu about an agent that left closes, so that Back does not close an unseen menu.
+        let gone = {
+            let phone = self.phone.peek();
+            phone.picker.is_some() && phone.shown_picker(state).is_none()
+        };
+        if gone {
+            self.phone.write().picker = None;
+        }
     }
 
     /// The Machines screen shows each server's load.
@@ -79,5 +87,40 @@ impl Shell for ServerShell {
         if self.phone.peek().loads.get(&self.machine) != Some(&view) {
             self.phone.write().loads.insert(self.machine, view);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cockpit_link::Shell;
+    use dioxus::dioxus_core::NoOpMutations;
+
+    use super::*;
+    use crate::phone_state::Picker;
+
+    #[test]
+    fn an_update_closes_a_menu_about_an_agent_that_left() {
+        fn root() -> Element {
+            rsx! {}
+        }
+        let mut dom = VirtualDom::new(root);
+        dom.rebuild_in_place();
+        let (mut state, mut phone) = crate::demo::agents();
+        let agent = state.agents.keys().copied().next().unwrap();
+        phone.picker = Some(Picker::Mode(agent));
+
+        let picker = dom.in_scope(ScopeId::ROOT, || {
+            let phone = Signal::new_in_scope(phone, ScopeId::ROOT);
+            let signal = Signal::new_in_scope(AppState::new(), ScopeId::ROOT);
+            let mut shell = ServerShell::new(MachineId::of(agent), signal, phone);
+            shell.applied(&mut state, false);
+            let kept = phone.peek().picker;
+            state.agents.remove(&agent);
+            shell.applied(&mut state, false);
+            (kept, phone.peek().picker)
+        });
+        dom.render_immediate(&mut NoOpMutations);
+
+        assert_eq!(picker, (Some(Picker::Mode(agent)), None));
     }
 }

@@ -5,6 +5,8 @@ use dioxus::prelude::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconKind {
     ArrowLeft,
+    ArrowUp,
+    Bolt,
     Check,
     ChevronDown,
     ChevronRight,
@@ -13,9 +15,12 @@ pub enum IconKind {
     Flag,
     Info,
     Key,
+    List,
     Lock,
+    Pencil,
     Plus,
     Server,
+    Shield,
     Warning,
 }
 
@@ -24,6 +29,8 @@ impl IconKind {
     fn shapes(self) -> &'static str {
         match self {
             Self::ArrowLeft => r#"<path d="M19 12H5"></path><path d="M11 6l-6 6 6 6"></path>"#,
+            Self::ArrowUp => r#"<path d="M12 19V5"></path><path d="M6 11l6-6 6 6"></path>"#,
+            Self::Bolt => r#"<path d="M13 3L5 14h6l-1 7 8-11h-6z"></path>"#,
             Self::Check => r#"<path d="M5 12l5 5 9-10"></path>"#,
             Self::ChevronDown => r#"<path d="M6 9l6 6 6-6"></path>"#,
             Self::ChevronRight => r#"<path d="M9 6l6 6-6 6"></path>"#,
@@ -40,13 +47,20 @@ impl IconKind {
             Self::Key => {
                 r#"<circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9"></path><path d="M17 6l3 3"></path>"#
             }
+            Self::List => {
+                r#"<path d="M9 6h11"></path><path d="M9 12h11"></path><path d="M9 18h11"></path><path d="M4 6h.01"></path><path d="M4 12h.01"></path><path d="M4 18h.01"></path>"#
+            }
             Self::Lock => {
                 r#"<rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path>"#
+            }
+            Self::Pencil => {
+                r#"<path d="M4 20h4L19 9l-4-4L4 16z"></path><path d="M13 7l4 4"></path>"#
             }
             Self::Plus => r#"<path d="M12 5v14"></path><path d="M5 12h14"></path>"#,
             Self::Server => {
                 r#"<rect x="3" y="4" width="18" height="7" rx="2"></rect><rect x="3" y="13" width="18" height="7" rx="2"></rect><path d="M7 7.5h.01M7 16.5h.01"></path>"#
             }
+            Self::Shield => r#"<path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z"></path>"#,
             Self::Warning => {
                 r#"<path d="M12 3l9 16H3z"></path><path d="M12 10v4"></path><path d="M12 17h.01"></path>"#
             }

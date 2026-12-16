@@ -16,6 +16,7 @@ pub mod chat_rows;
 pub mod claude_code_version;
 pub mod claude_command;
 pub mod claude_defaults;
+pub mod composer;
 pub mod daemon_probe;
 pub mod daemon_start;
 pub mod daemon_update;

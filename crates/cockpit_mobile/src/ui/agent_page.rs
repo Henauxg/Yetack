@@ -1,4 +1,4 @@
-//! An agent's page: its chat, which the phone reads.
+//! An agent's page: its chat, and the composer under it.
 
 use std::collections::BTreeMap;
 
@@ -8,10 +8,10 @@ use cockpit_app::state::call_stage::{CallStage, StepState};
 use cockpit_protocol::{AgentId, NoticeKind};
 use dioxus::prelude::*;
 
+use super::composer::Composer;
 use super::icons::{Icon, IconKind};
 use super::markdown::Markdown;
-use super::parts::{AppBar, Empty, Lead};
-use super::presence::use_presence;
+use super::parts::{AppBar, Empty, Fold, Lead};
 use crate::chat_view::{
     self, CallLine, CardState, ChatView, CountedEdits, FoldKey, HistoryLine, Step, StepShape,
 };
@@ -84,6 +84,7 @@ pub fn AgentPage(agent: AgentId) -> Element {
                 }
             }
         }
+        Composer { agent }
     }
 }
 
@@ -330,24 +331,6 @@ fn Chevron(open: bool) -> Element {
     let class = if open { "chev open" } else { "chev" };
     rsx! {
         span { class, Icon { kind: IconKind::ChevronRight, size: 16 } }
-    }
-}
-
-/// What opens below a line: it unfolds, and folds away before it leaves the page.
-#[component]
-fn Fold(open: bool, children: Element) -> Element {
-    let Some(shown) = use_presence(open.then_some(())) else {
-        return rsx! {};
-    };
-    let class = if shown.leaving {
-        "chat-fold leaving"
-    } else {
-        "chat-fold"
-    };
-    rsx! {
-        div { class, inert: shown.leaving.then_some(true),
-            div { class: "fold-clip", {children} }
-        }
     }
 }
 

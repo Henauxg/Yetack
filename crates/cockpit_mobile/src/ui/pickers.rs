@@ -1,8 +1,13 @@
-//! The agents list's menus, which slide up from the bottom.
+//! The menus that slide up from the bottom: the agents list's, and the agent page's model and
+//! mode.
 
+use cockpit_app::format::{self, MODE_CHOICES, MODEL_CHOICES};
 use cockpit_app::prefs::AccountColor;
+use cockpit_app::state::actions;
+use cockpit_protocol::{AgentId, Effort};
 use dioxus::prelude::*;
 
+use super::composer;
 use super::icons::{Icon, IconKind};
 use super::presence::use_presence;
 use crate::agents_view;
@@ -12,7 +17,7 @@ use crate::phone_state::{Grouping, Picker};
 #[component]
 pub fn PickerSheet() -> Element {
     let phone: Phone = use_context();
-    let picker = phone.phone.read().picker;
+    let picker = phone.phone.read().shown_picker(&phone.state.read());
     let Some(shown) = use_presence(picker) else {
         return rsx! {};
     };
@@ -20,6 +25,8 @@ pub fn PickerSheet() -> Element {
         Picker::Project => "Project",
         Picker::Machine => "Machine",
         Picker::Grouping => "Group the agents",
+        Picker::Model(_) => "Model",
+        Picker::Mode(_) => "Permission mode",
     };
     rsx! {
         div {
@@ -40,6 +47,8 @@ pub fn PickerSheet() -> Element {
                         Picker::Project => rsx! { ProjectChoices {} },
                         Picker::Machine => rsx! { MachineChoices {} },
                         Picker::Grouping => rsx! { GroupingChoices {} },
+                        Picker::Model(agent) => rsx! { ModelChoices { agent } },
+                        Picker::Mode(agent) => rsx! { ModeChoices { agent } },
                     }
                 }
             }
@@ -111,11 +120,95 @@ fn GroupingChoices() -> Element {
     }
 }
 
+/// The agent's model, then its effort. A pick changes the running agent at once.
+#[component]
+fn ModelChoices(agent: AgentId) -> Element {
+    use strum::VariantArray;
+
+    let phone: Phone = use_context();
+    let Some((model, effort)) = phone
+        .state
+        .read()
+        .agents
+        .get(&agent)
+        .map(|entry| (entry.summary.model.clone(), entry.summary.effort))
+    else {
+        return rsx! {};
+    };
+    let current = model
+        .as_deref()
+        .map(format::model_label)
+        .unwrap_or_default();
+    rsx! {
+        for choice in MODEL_CHOICES {
+            ChoiceRow {
+                key: "{choice.alias}",
+                name: choice.label,
+                mark: Mark::None,
+                chosen: current.starts_with(choice.label),
+                onclick: move |()| phone.change(|_, own| {
+                    own.picker = None;
+                    actions::set_model(agent, choice.alias.to_owned())
+                }),
+            }
+        }
+        h2 { class: "sheet-title divided", "Effort" }
+        div { class: "segmented effort-row", role: "group", aria_label: "Effort",
+            for &level in Effort::VARIANTS {
+                button {
+                    key: "{format::effort_short_label(level)}",
+                    class: if effort == Some(level) { "segment chosen" } else { "segment" },
+                    r#type: "button",
+                    aria_pressed: effort == Some(level),
+                    aria_label: format::effort_label(level),
+                    onclick: move |_| phone.change(|_, _| actions::set_effort(agent, level)),
+                    "{format::effort_short_label(level)}"
+                }
+            }
+        }
+    }
+}
+
+/// The agent's permission mode, with what each does. A pick changes the running agent at once.
+#[component]
+fn ModeChoices(agent: AgentId) -> Element {
+    let phone: Phone = use_context();
+    let Some(current) = phone
+        .state
+        .read()
+        .agents
+        .get(&agent)
+        .map(|entry| entry.summary.mode)
+    else {
+        return rsx! {};
+    };
+    let mut modes = MODE_CHOICES.to_vec();
+    if !modes.contains(&current) {
+        modes.push(current);
+    }
+    rsx! {
+        for mode in modes {
+            ChoiceRow {
+                key: "{format::mode_label(mode)}",
+                name: format::mode_label(mode),
+                sub: format::mode_description(mode),
+                mark: Mark::Icon(composer::mode_icon(mode)),
+                chosen: mode == current,
+                onclick: move |()| phone.change(|_, own| {
+                    own.picker = None;
+                    actions::set_mode(agent, mode)
+                }),
+            }
+        }
+    }
+}
+
 /// What a row of a menu shows before its name.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Mark {
     None,
     Server,
+    Icon(IconKind),
     /// A project's color.
     Swatch(Option<AccountColor>),
 }
@@ -123,6 +216,8 @@ enum Mark {
 #[component]
 fn ChoiceRow(
     name: String,
+    /// What the choice does, under its name.
+    sub: Option<&'static str>,
     mark: Mark,
     count: Option<usize>,
     chosen: bool,
@@ -138,6 +233,9 @@ fn ChoiceRow(
                 Mark::Server => rsx! {
                     span { class: "choice-mark", Icon { kind: IconKind::Server, size: 16 } }
                 },
+                Mark::Icon(kind) => rsx! {
+                    span { class: "choice-mark", Icon { kind, size: 18 } }
+                },
                 Mark::Swatch(Some(color)) => rsx! {
                     span { class: "choice-mark",
                         span { class: "swatch", style: "--project: {color.css()}" }
@@ -147,7 +245,17 @@ fn ChoiceRow(
                     span { class: "choice-mark", span { class: "swatch none" } }
                 },
             }
-            span { class: "choice-name", "{name}" }
+            match sub {
+                Some(sub) => rsx! {
+                    span { class: "choice-text",
+                        span { class: "choice-name", "{name}" }
+                        span { class: "choice-sub", "{sub}" }
+                    }
+                },
+                None => rsx! {
+                    span { class: "choice-name", "{name}" }
+                },
+            }
             if let Some(count) = count {
                 span { class: "count", "{count}" }
             }

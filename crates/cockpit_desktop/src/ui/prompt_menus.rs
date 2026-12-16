@@ -4,6 +4,7 @@
 
 use cockpit_app::format::{self, MODE_CHOICES, MODEL_CHOICES};
 use cockpit_app::state::claude_defaults::{Lookup, PageDefaults};
+use cockpit_app::state::composer::DEFAULT_MODEL;
 use cockpit_app::state::{Popover, actions};
 use cockpit_protocol::{AgentId, Effort, PermissionMode};
 use dioxus::prelude::*;
@@ -12,8 +13,7 @@ use crate::connection::Cockpit;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::{Presence, use_presence};
 
-/// What the menu buttons say when a page keeps Claude Code's default.
-const DEFAULT_MODEL: &str = "Default model";
+/// What the mode button says when a page keeps Claude Code's default.
 const DEFAULT_MODE: &str = "Default mode";
 
 pub fn mode_icon(mode: PermissionMode) -> IconKind {

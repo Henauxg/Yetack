@@ -38,6 +38,10 @@ pub enum Picker {
     Project,
     Machine,
     Grouping,
+    /// The agent's model and effort.
+    Model(AgentId),
+    /// The agent's permission mode.
+    Mode(AgentId),
 }
 
 /// How the agents list groups its rows.
@@ -169,6 +173,14 @@ impl PhoneState {
         self.opened = Some(agent);
         self.open(Screen::Agent(agent));
         actions::select_agent(state, agent);
+    }
+
+    /// The menu, unless it is about an agent the state no longer holds.
+    pub fn shown_picker(&self, state: &AppState) -> Option<Picker> {
+        self.picker.filter(|picker| match picker {
+            Picker::Model(agent) | Picker::Mode(agent) => state.agents.contains_key(agent),
+            Picker::Project | Picker::Machine | Picker::Grouping => true,
+        })
     }
 
     /// Whether `back` leaves an agent's page.
@@ -391,6 +403,19 @@ mod tests {
         phone.back();
         phone.stopped(lark, unknown_key());
         assert_eq!(phone.screens, [Screen::Machines], "it asks by itself once");
+    }
+
+    #[test]
+    fn a_menu_about_an_agent_that_left_shows_no_more() {
+        let (mut state, mut phone) = crate::demo::agents();
+        let agent = state.agents.keys().copied().next().unwrap();
+        phone.picker = Some(Picker::Model(agent));
+        let open = phone.shown_picker(&state);
+
+        state.agents.remove(&agent);
+
+        assert_eq!(open, Some(Picker::Model(agent)));
+        assert_eq!(phone.shown_picker(&state), None);
     }
 
     #[test]

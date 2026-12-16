@@ -7,7 +7,7 @@ use std::time::Duration;
 use dioxus::prelude::*;
 
 /// At least the stylesheet's `--motion-out`, which every exit animation lasts.
-const EXIT: Duration = Duration::from_millis(160);
+pub(super) const EXIT: Duration = Duration::from_millis(160);
 
 /// What to draw while a value is open or leaving.
 #[derive(Debug, Clone, PartialEq)]
