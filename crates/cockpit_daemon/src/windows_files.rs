@@ -14,8 +14,8 @@ use std::{io, mem};
 use windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FULL_DIR_INFO, FileFullDirectoryInfo, FileFullDirectoryRestartInfo,
-    GetFileInformationByHandleEx,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FileFullDirectoryInfo, FileFullDirectoryRestartInfo, GetFileInformationByHandleEx,
 };
 use windows_sys::Win32::System::SystemServices::{
     IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
@@ -29,6 +29,26 @@ pub(crate) fn open(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+}
+
+/// Opens a file to read, or the link its path ends with, as the link itself: its metadata then
+/// says it is no file. A link to a device or a network share is not followed.
+pub(crate) fn open_unfollowed(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+/// Opens a folder to read, or the link its path ends with, as the link itself: its metadata then
+/// says it is no folder. Others may read and write it, but cannot rename or delete it until the
+/// handle closes, so no link can take its place meanwhile.
+pub(crate) fn open_folder_held(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
 }
 
@@ -217,5 +237,21 @@ mod tests {
 
         assert_eq!(seen, 3_000);
         assert_eq!(first, 10);
+    }
+
+    #[test]
+    fn a_held_folder_cannot_be_renamed_until_it_is_closed() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("held");
+        let moved = temp.path().join("moved");
+        std::fs::create_dir(&folder).unwrap();
+
+        let held = open_folder_held(&folder).unwrap();
+        let renamed_while_held = std::fs::rename(&folder, &moved);
+        drop(held);
+        let renamed_after = std::fs::rename(&folder, &moved);
+
+        assert!(renamed_while_held.is_err(), "{renamed_while_held:?}");
+        assert!(renamed_after.is_ok(), "{renamed_after:?}");
     }
 }

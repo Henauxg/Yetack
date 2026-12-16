@@ -7700,10 +7700,12 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   background: var(--well);
 }
 
+/* It wraps to put Whisper's language under its text. */
 .model-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 0 12px;
   padding-right: 14px;
   transition: background-color var(--motion-hover) var(--ease);
 }
@@ -7724,8 +7726,9 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   background: var(--pressed);
 }
 
+/* From no width, so that the row's state stays on its line rather than wrap under it. */
 .model-choice {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -7820,6 +7823,47 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
 }
 
 .model-meta {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.model-best {
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+/* A model that needs a GPU, without one: it cannot be chosen. */
+.model-row.unusable .model-text,
+.model-row.unusable .model-radio {
+  opacity: 0.5;
+}
+
+.model-row:not(.chosen).unusable:has(> .model-choice:hover) {
+  background: transparent;
+}
+
+/* Whisper's language, on a line of its own under its row's text, folds open and shut. */
+.model-language-fold {
+  flex: 1 0 100%;
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: line-fold-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.presence.leaving > .model-language-fold {
+  animation: line-fold-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.model-language-clip {
+  overflow: hidden;
+}
+
+/* 14 px of padding, the 16 px radio and its 12 px gap. */
+.model-language {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 12px 42px;
   color: var(--muted);
   font-size: 12px;
 }
@@ -7928,6 +7972,17 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
 .mic-choice {
   min-width: 0;
   border: 1px solid var(--line-control);
+}
+
+/* The composer mic's menu of speech hints, above the mic and aligned to its right. */
+.menu.hints-menu {
+  right: 0;
+  width: 300px;
+}
+
+.hints-count {
+  color: var(--text);
+  font-weight: 600;
 }
 
 /* Under its button: `.menu` opens above, later in this sheet. */

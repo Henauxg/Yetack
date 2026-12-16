@@ -1,16 +1,20 @@
 use std::fmt;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use cockpit_app::format;
 use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::quotes::Opening;
 use cockpit_app::state::{AgentEntry, AppState, Drafts, NewAgentTab, actions};
 use cockpit_protocol::{AgentId, AgentStatus, ItemId};
 use serde::{Deserialize, Serialize};
 
-use crate::voice_prefs::{AfterDictation, DictationLanguage, SpeechProcessor};
+use crate::voice_prefs::{AfterDictation, DictationModel, SpeechProcessor};
 
 /// A press of the talk key shorter than this latches the recording on, until the next press.
 const TAP: Duration = Duration::from_millis(300);
+/// What ends a sentence. An error's text that ends with one gets no full stop added.
+pub const SENTENCE_ENDS: [char; 3] = ['.', '!', '?'];
 
 /// Dictation as the window shows it.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -18,23 +22,29 @@ pub struct VoiceState {
     pub dictation: Dictation,
     pub phase: VoicePhase,
     pub live: LiveWords,
-    /// The model of the language chosen in Settings.
+    /// The model chosen in Settings.
     pub model: ModelStatus,
-    /// The model of the other language is on this computer too.
-    pub other_model: bool,
+    /// The other models whose files are all on this computer.
+    pub others_on_disk: Vec<DictationModel>,
     /// Why the last download of `model` failed. Its row in Settings says so until the next
-    /// download or a change of language.
+    /// download or a change of model.
     pub download_failed: Option<String>,
     /// The card above the mic button.
     pub card: Option<VoiceCard>,
     /// The microphones Settings lists, once listed.
     pub microphones: Option<MicrophoneList>,
+    /// The agents' folders where the card offered speech hints since the app started: it offers
+    /// them once per folder.
+    pub hints_offered: Vec<PathBuf>,
     /// Where the model that loaded last runs, and what it loaded for.
     pub loaded_on: Option<RunsKnown>,
     /// Where the model would run, as the Voice tab last asked.
     pub expected_on: Option<RunsExpected>,
     /// The GPU's warm-up that the recording waits for.
     pub preparing: Option<WarmUp>,
+    /// How many speech hints the recording gave its model. The daemon's next answer, asked for at
+    /// the recording's start, waits for the next recording.
+    pub hints_given: usize,
     /// The microphone of the recording is open, and the words count. A recording waits for it
     /// while the worker loads or warms up a model kept ready.
     pub listening: bool,
@@ -85,10 +95,68 @@ pub struct RunsExpected {
     pub on: RunsOn,
 }
 
+impl CpuBecause {
+    /// Why, as Settings' "Runs on" says it.
+    pub fn sentence(&self) -> String {
+        match self {
+            Self::NotBuilt => "This build has no GPU support.".to_owned(),
+            Self::NoneFound => "No GPU found that can run it.".to_owned(),
+            Self::LowMemory { gpu, free, needs } => format!(
+                "{gpu} has only {} free, and the model needs {}.",
+                format::bytes(*free),
+                format::bytes(*needs)
+            ),
+            Self::Restart => "Restart the app to use the GPU.".to_owned(),
+            Self::Failed { gpu, error } => {
+                let stop = if error.ends_with(SENTENCE_ENDS) {
+                    ""
+                } else {
+                    "."
+                };
+                format!("{gpu} failed: {error}{stop}")
+            }
+        }
+    }
+}
+
+/// Why a model that needs a GPU cannot run, as the card says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GpuMissing {
+    /// The switch in Settings keeps the GPU off.
+    Off,
+    /// No GPU can run it: the reason, as a sentence.
+    Elsewhere(String),
+}
+
+impl GpuMissing {
+    /// Why no GPU runs models, where they run `on`. `None` when a GPU does, or when the speech
+    /// library did not say.
+    pub fn of(on: &RunsOn) -> Option<Self> {
+        match on {
+            RunsOn::Gpu(_) | RunsOn::Unknown(_) => None,
+            RunsOn::Cpu => Some(Self::Off),
+            RunsOn::CpuInstead(CpuBecause::NoneFound) => Some(Self::Elsewhere(
+                "No dedicated GPU was found on this computer.".to_owned(),
+            )),
+            RunsOn::CpuInstead(why) => Some(Self::Elsewhere(why.sentence())),
+        }
+    }
+
+    /// What the card says.
+    pub fn sentence(&self) -> String {
+        match self {
+            Self::Off => "The GPU is off in Settings. Turn it on, or choose a Parakeet model there: they run on the CPU too.".to_owned(),
+            Self::Elsewhere(why) => {
+                format!("{why} Choose a Parakeet model in Settings: they run on the CPU too.")
+            }
+        }
+    }
+}
+
 /// Where a model runs, and what it loaded for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunsKnown {
-    pub language: DictationLanguage,
+    pub model: DictationModel,
     pub processor: SpeechProcessor,
     pub on: RunsOn,
 }
@@ -335,6 +403,22 @@ pub enum VoiceCard {
         using: Option<String>,
         missing: MicMissing,
     },
+    /// The model chosen needs a GPU, and none can run it.
+    NeedsGpu(GpuMissing),
+    /// No speech hints were found for the agent dictated into: the card offers to have it write
+    /// them in `file`.
+    OfferHints { agent: AgentId, file: PathBuf },
+}
+
+impl VoiceCard {
+    /// Whether the card shows above the mic of `agent`'s message, or of the new agent page's
+    /// first message for `None`. The offer of speech hints shows only above its own agent's.
+    pub fn shows_above(&self, agent: Option<AgentId>) -> bool {
+        match self {
+            Self::OfferHints { agent: offered, .. } => agent == Some(*offered),
+            Self::Model | Self::Failed(_) | Self::Fallback { .. } | Self::NeedsGpu(_) => true,
+        }
+    }
 }
 
 /// What the voice worker has to do after a change.
@@ -691,20 +775,55 @@ impl VoiceState {
         }
     }
 
-    /// The language changed in Settings: the download that failed was the other model's.
-    pub fn language_changed(&mut self) {
+    /// A dictation into `agent` ended, and no speech hints were found from its `folder` up: the
+    /// card offers to have the agent write them in `file`, once per folder until the app
+    /// restarts. It does not replace another card.
+    pub fn offer_hints(&mut self, agent: AgentId, folder: PathBuf, file: PathBuf) {
+        if self.card.is_some() || self.hints_offered.contains(&folder) {
+            return;
+        }
+        self.hints_offered.push(folder);
+        self.card = Some(VoiceCard::OfferHints { agent, file });
+    }
+
+    /// A press or a click that would start a recording, while the model chosen needs a GPU and
+    /// none can run it: the card says why, and nothing records. Returns whether it refused.
+    pub fn refuse_without_gpu(&mut self, target: Option<Destination>, missing: GpuMissing) -> bool {
+        if !self.available() || self.phase != VoicePhase::Idle || target.is_none() {
+            return false;
+        }
+        self.card = Some(VoiceCard::NeedsGpu(missing));
+        true
+    }
+
+    /// Why `model`, which runs only on a GPU, cannot run on `processor`, as Settings' "Runs on"
+    /// shows it. `None` while a GPU may run it.
+    pub fn gpu_missing(
+        &self,
+        model: DictationModel,
+        processor: SpeechProcessor,
+    ) -> Option<GpuMissing> {
+        match processor {
+            SpeechProcessor::Cpu => Some(GpuMissing::Off),
+            SpeechProcessor::Gpu => self.runs_on(model, processor).and_then(GpuMissing::of),
+        }
+    }
+
+    /// The model changed in Settings: the download that failed was another model's.
+    pub fn model_changed(&mut self) {
         self.download_failed = None;
     }
 
-    /// Only the language chosen downloads its model, so only its row says why a download failed.
-    pub fn model_row(&self, chosen: bool) -> ModelRowState {
+    /// The row of `model`, which is the one chosen or not. Only the model chosen downloads, so
+    /// only its row says why a download failed.
+    pub fn model_row(&self, model: DictationModel, chosen: bool) -> ModelRowState {
         if chosen {
             return ModelRowState {
                 status: self.model,
                 failed: self.download_failed.clone(),
             };
         }
-        let status = if self.other_model {
+        let status = if self.others_on_disk.contains(&model) {
             ModelStatus::Ready
         } else {
             ModelStatus::Missing
@@ -715,18 +834,11 @@ impl VoiceState {
         }
     }
 
-    /// Where the model of `language` runs on `processor`: where it ran when it last loaded for
-    /// them, or else where the Voice tab expects it to. A load knows more, such as a GPU that
-    /// failed.
-    pub fn runs_on(
-        &self,
-        language: DictationLanguage,
-        processor: SpeechProcessor,
-    ) -> Option<&RunsOn> {
+    /// Where `model` runs on `processor`: where it ran when it last loaded for them, or else
+    /// where the Voice tab expects it to. A load knows more, such as a GPU that failed.
+    pub fn runs_on(&self, model: DictationModel, processor: SpeechProcessor) -> Option<&RunsOn> {
         match &self.loaded_on {
-            Some(known) if known.language == language && known.processor == processor => {
-                Some(&known.on)
-            }
+            Some(known) if known.model == model && known.processor == processor => Some(&known.on),
             _ => self
                 .expected_on
                 .as_ref()
@@ -1512,21 +1624,20 @@ mod tests {
     }
 
     #[test]
-    fn only_the_chosen_languages_row_says_why_its_download_failed() {
+    fn only_the_chosen_models_row_says_why_its_download_failed() {
         let mut voice = VoiceState::default();
         voice.download_started(DownloadFrom::Settings, 10);
         voice.download_ended(Err("no network".to_owned()));
-        let (chosen, other) = (true, false);
 
         assert_eq!(
-            voice.model_row(chosen),
+            voice.model_row(DictationModel::ParakeetUnifiedEn, /* chosen */ true),
             ModelRowState {
                 status: ModelStatus::Missing,
                 failed: Some("no network".to_owned()),
             }
         );
         assert_eq!(
-            voice.model_row(other),
+            voice.model_row(DictationModel::ParakeetUltra, /* chosen */ false),
             ModelRowState {
                 status: ModelStatus::Missing,
                 failed: None,
@@ -1535,14 +1646,14 @@ mod tests {
     }
 
     #[test]
-    fn a_change_of_language_takes_the_failed_download_out_of_settings_but_not_the_card() {
+    fn a_change_of_model_takes_the_failed_download_out_of_settings_but_not_the_card() {
         let mut voice = VoiceState::default();
         voice.download_started(DownloadFrom::Settings, 10);
         voice.download_ended(Err("no network".to_owned()));
-        voice.language_changed();
+        voice.model_changed();
 
         assert_eq!(
-            voice.model_row(/* chosen */ true),
+            voice.model_row(DictationModel::ParakeetUltra, /* chosen */ true),
             ModelRowState {
                 status: ModelStatus::Missing,
                 failed: None,
@@ -1905,7 +2016,7 @@ mod tests {
         });
         let mut voice = VoiceState {
             loaded_on: Some(RunsKnown {
-                language: DictationLanguage::English,
+                model: DictationModel::ParakeetUnifiedEn,
                 processor: SpeechProcessor::Gpu,
                 on: failed.clone(),
             }),
@@ -1916,12 +2027,12 @@ mod tests {
             ..ready()
         };
 
-        let english = voice.runs_on(DictationLanguage::English, SpeechProcessor::Gpu);
-        let other = voice.runs_on(DictationLanguage::Multilingual, SpeechProcessor::Gpu);
+        let english = voice.runs_on(DictationModel::ParakeetUnifiedEn, SpeechProcessor::Gpu);
+        let other = voice.runs_on(DictationModel::ParakeetUltra, SpeechProcessor::Gpu);
         assert_eq!(english, Some(&failed));
         assert_eq!(other, Some(&RunsOn::Gpu("Example GPU 7000".to_owned())));
         assert_eq!(
-            voice.runs_on(DictationLanguage::English, SpeechProcessor::Cpu),
+            voice.runs_on(DictationModel::ParakeetUnifiedEn, SpeechProcessor::Cpu),
             None,
             "the tab has not asked for the CPU yet"
         );
@@ -1931,8 +2042,165 @@ mod tests {
             on: RunsOn::Cpu,
         });
         assert_eq!(
-            voice.runs_on(DictationLanguage::English, SpeechProcessor::Cpu),
+            voice.runs_on(DictationModel::ParakeetUnifiedEn, SpeechProcessor::Cpu),
             Some(&RunsOn::Cpu)
         );
+    }
+
+    #[test]
+    fn the_card_offers_hints_once_per_folder_and_never_over_another_card() {
+        let folder = PathBuf::from("/home/dev/calc-parser");
+        let file = folder.join(".yetack").join("speech-hints.txt");
+        let elsewhere = PathBuf::from("/home/dev/invoices");
+        let mut voice = ready();
+
+        voice.offer_hints(agent(), folder.clone(), file.clone());
+        let offered = voice.card.take();
+        voice.offer_hints(AgentId::new(3), folder.clone(), file.clone());
+        let again = voice.card.take();
+        voice.card = Some(VoiceCard::Failed("no network".to_owned()));
+        voice.offer_hints(agent(), elsewhere.clone(), file.clone());
+        let over_another = voice.card.take();
+        voice.offer_hints(agent(), elsewhere, file.clone());
+
+        assert_eq!(
+            offered,
+            Some(VoiceCard::OfferHints {
+                agent: agent(),
+                file: file.clone()
+            })
+        );
+        assert_eq!(
+            again, None,
+            "an agent in the same folder gets no second offer"
+        );
+        assert_eq!(
+            over_another,
+            Some(VoiceCard::Failed("no network".to_owned()))
+        );
+        assert_eq!(
+            voice.card,
+            Some(VoiceCard::OfferHints {
+                agent: agent(),
+                file
+            }),
+            "a folder the busy card kept from its offer gets it at the next dictation"
+        );
+    }
+
+    /// "Ask the agent" writes in the message of the agent the offer is for.
+    #[test]
+    fn the_offer_of_hints_shows_only_above_its_agents_message() {
+        let offer = VoiceCard::OfferHints {
+            agent: agent(),
+            file: PathBuf::from("/home/dev/calc-parser/.yetack/speech-hints.txt"),
+        };
+        let other = Some(AgentId::new(4));
+
+        assert!(offer.shows_above(Some(agent())));
+        assert!(!offer.shows_above(other));
+        assert!(
+            !offer.shows_above(None),
+            "the new agent page's first message"
+        );
+        assert!(VoiceCard::Model.shows_above(other));
+        assert!(VoiceCard::Failed("no network".to_owned()).shows_above(None));
+    }
+
+    #[test]
+    fn a_start_without_the_gpu_a_model_needs_shows_why_and_records_nothing() {
+        let mut voice = ready();
+
+        let refused = voice.refuse_without_gpu(into_message(), GpuMissing::Off);
+        let card = voice.card.take();
+        voice.click(into_message(), Instant::now());
+        let while_recording = voice.refuse_without_gpu(into_message(), GpuMissing::Off);
+
+        assert!(refused);
+        assert_eq!(card, Some(VoiceCard::NeedsGpu(GpuMissing::Off)));
+        assert!(!while_recording, "a recording that runs still stops");
+        assert!(!VoiceState::default().refuse_without_gpu(into_message(), GpuMissing::Off));
+    }
+
+    #[test]
+    fn the_card_says_why_no_gpu_runs_the_model() {
+        let none = RunsOn::CpuInstead(CpuBecause::NoneFound);
+        let gpu = RunsOn::Gpu("Example GPU 7000".to_owned());
+
+        assert_eq!(
+            GpuMissing::of(&none).map(|missing| missing.sentence()),
+            Some(
+                "No dedicated GPU was found on this computer. Choose a Parakeet model in Settings: they run on the CPU too."
+                    .to_owned()
+            )
+        );
+        assert_eq!(GpuMissing::of(&RunsOn::Cpu), Some(GpuMissing::Off));
+        assert!(
+            GpuMissing::Off
+                .sentence()
+                .starts_with("The GPU is off in Settings.")
+        );
+        assert_eq!(GpuMissing::of(&gpu), None);
+    }
+
+    /// Whisper kept loaded takes 1 GB of the GPU, so the tab's next look finds too little free.
+    #[test]
+    fn a_model_loaded_on_the_gpu_is_not_refused_for_the_memory_it_takes() {
+        let gpu = RunsOn::Gpu("Example GPU 7000".to_owned());
+        let short = RunsOn::CpuInstead(CpuBecause::LowMemory {
+            gpu: "Example GPU 7000".to_owned(),
+            free: 900_000_000,
+            needs: 1_500_000_000,
+        });
+        let mut voice = VoiceState {
+            expected_on: Some(RunsExpected {
+                processor: SpeechProcessor::Gpu,
+                on: short.clone(),
+            }),
+            ..ready()
+        };
+
+        let before_a_load = voice.gpu_missing(DictationModel::WhisperTurbo, SpeechProcessor::Gpu);
+        voice.loaded_on = Some(RunsKnown {
+            model: DictationModel::WhisperTurbo,
+            processor: SpeechProcessor::Gpu,
+            on: gpu,
+        });
+
+        assert_eq!(before_a_load, GpuMissing::of(&short));
+        assert_eq!(
+            voice.gpu_missing(DictationModel::WhisperTurbo, SpeechProcessor::Gpu),
+            None
+        );
+        assert_eq!(
+            voice.gpu_missing(DictationModel::WhisperTurbo, SpeechProcessor::Cpu),
+            Some(GpuMissing::Off)
+        );
+    }
+
+    #[test]
+    fn a_failed_gpu_reads_as_a_sentence_before_the_card_goes_on() {
+        let failed = RunsOn::CpuInstead(CpuBecause::Failed {
+            gpu: "Example GPU 7000".to_owned(),
+            error: "the speech model: out of device memory".to_owned(),
+        });
+
+        assert_eq!(
+            GpuMissing::of(&failed).map(|missing| missing.sentence()),
+            Some(
+                "Example GPU 7000 failed: the speech model: out of device memory. Choose a Parakeet model in Settings: they run on the CPU too."
+                    .to_owned()
+            )
+        );
+    }
+
+    /// The speech library did not start: the GPU is not known to be missing, and the worker's
+    /// own error says why at the next dictation.
+    #[test]
+    fn an_unknown_place_is_no_missing_gpu() {
+        let unknown =
+            RunsOn::Unknown("The speech library found no CPU module to run on.".to_owned());
+
+        assert_eq!(GpuMissing::of(&unknown), None);
     }
 }

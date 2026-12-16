@@ -382,7 +382,8 @@ mod tests {
 
         use crate::app_update::UpdatePrefs;
         use crate::voice_prefs::{
-            AfterDictation, DictationLanguage, LiveTextRefresh, SpeechProcessor, VoicePrefs,
+            AfterDictation, DictationModel, LiveTextRefresh, SpeechProcessor, VoicePrefs,
+            WhisperLanguage,
         };
 
         let text = r#"{
@@ -391,7 +392,8 @@ mod tests {
     "enabled": false,
     "after": "insert_and_send",
     "live": "every_second",
-    "language": "multilingual",
+    "model": "whisper_turbo",
+    "whisper_language": "detect",
     "processor": "cpu",
     "keep_ready": true,
     "microphone": "Headset (USB Audio)"
@@ -413,7 +415,8 @@ mod tests {
                 enabled: false,
                 after: AfterDictation::InsertAndSend,
                 live: LiveTextRefresh::EverySecond,
-                language: DictationLanguage::Multilingual,
+                model: DictationModel::WhisperTurbo,
+                whisper_language: WhisperLanguage::Detect,
                 processor: SpeechProcessor::Cpu,
                 keep_ready: true,
                 microphone: Some("Headset (USB Audio)".to_owned()),
@@ -438,7 +441,8 @@ mod tests {
                 "enabled": false,
                 "after": "insert_and_send",
                 "live": "every_second",
-                "language": "multilingual",
+                "model": "whisper_turbo",
+                "whisper_language": "detect",
                 "processor": "cpu",
                 "keep_ready": true,
                 "microphone": "Headset (USB Audio)"

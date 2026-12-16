@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use transcribe_cpp::{
-    Backend, Device, DeviceType, Model, ModelOptions, RunOptions, Session, SessionOptions,
-    VadOptions, VadSession,
+    Backend, Device, DeviceType, Feature, Model, ModelOptions, RunExtension, RunOptions, Session,
+    SessionOptions, VadOptions, VadSession, WhisperRunOptions,
 };
 
 use crate::catalog::{SILERO, SpeechModel};
@@ -12,6 +12,7 @@ use crate::library::{self, Modules};
 use crate::processor::{self, NoGpu, Processor, Runs};
 use crate::samples;
 use crate::utterance::{SpeechCheck, Transcribe};
+use crate::voice::Language;
 use crate::voice_error::VoiceError;
 
 /// The speech models, loaded. The weights are memory-mapped from their files, or copied to the
@@ -38,6 +39,12 @@ pub(crate) struct Models {
 /// The model that writes the text.
 pub(crate) struct Speech {
     session: Session,
+    model: SpeechModel,
+    /// Whether the model takes a vocabulary: the Parakeet models with a transducer head, and
+    /// Whisper.
+    vocabulary: bool,
+    /// What each run asks.
+    run: RunOptions,
 }
 
 /// Silero, which tells speech from other sounds. It always runs on the CPU, where it is small
@@ -63,7 +70,8 @@ const COLD_PROBE: Duration = Duration::from_millis(300);
 /// each time a segment grows past one of these lengths, so running each once compiles them all
 /// before the first words (docs/voice/investigation.md, "The GPU's first runs").
 const LADDER_MS: [u32; 6] = [1000, 2000, 2500, 4000, 8000, 16_000];
-/// The memory a GPU must have free to take the speech model, which uses 0.7 GB of it.
+/// The memory a GPU must have free to take the speech model: the Parakeet models use 0.7 GB of it,
+/// and Whisper turbo 1.02 GB.
 pub const GPU_MEMORY: u64 = 1_500_000_000;
 
 impl Models {
@@ -90,6 +98,11 @@ impl Models {
         threads: usize,
         marker: &GpuMarker,
     ) -> Result<Self, VoiceError> {
+        // Before the library starts: with the CPU asked for, it would register the CPU's modules
+        // alone, which keeps the GPU out until the app restarts.
+        if model.needs_gpu() && processor == Processor::Cpu {
+            return Err(VoiceError::NeedsGpu(None));
+        }
         transcribe_cpp::disable_logging();
         let modules = library::init_backends(processor)?;
         let file = present(folder, model.file().name)?;
@@ -99,31 +112,45 @@ impl Models {
             ..Default::default()
         };
         let mut warm_up_left = 0;
-        let (speech, runs) =
-            match choose(processor, modules, processor::gpu_built(), vulkan(modules)) {
-                Choice::Cpu => (Speech::on_cpu(&file, &options)?, Runs::Cpu),
-                Choice::CpuInstead(why) => {
-                    (Speech::on_cpu(&file, &options)?, Runs::CpuInstead(why))
-                }
-                Choice::Gpu(device) => {
-                    let gpu = gpu_name(&device);
-                    match Speech::on_gpu(&file, device, &options) {
-                        Ok((speech, probe)) => {
-                            tracing::info!("the speech model's first run on {gpu} took {probe:?}");
-                            warm_up_left = steps_after(probe);
-                            (speech, Runs::Gpu(gpu))
+        let choice = choose(processor, modules, processor::gpu_built(), vulkan(modules));
+        if model.needs_gpu() {
+            match &choice {
+                Choice::Gpu(_) => {}
+                Choice::Cpu => return Err(VoiceError::NeedsGpu(None)),
+                Choice::CpuInstead(why) => return Err(VoiceError::NeedsGpu(Some(why.clone()))),
+            }
+        }
+        let (speech, runs) = match choice {
+            Choice::Cpu => (Speech::on_cpu(&file, &options, model)?, Runs::Cpu),
+            Choice::CpuInstead(why) => (
+                Speech::on_cpu(&file, &options, model)?,
+                Runs::CpuInstead(why),
+            ),
+            Choice::Gpu(device) => {
+                let gpu = gpu_name(&device);
+                match Speech::on_gpu(&file, device, &options, model) {
+                    Ok((speech, probe)) => {
+                        tracing::info!("the speech model's first run on {gpu} took {probe:?}");
+                        warm_up_left = steps_after(probe);
+                        (speech, Runs::Gpu(gpu))
+                    }
+                    Err(error) => {
+                        tracing::warn!("the speech model failed on {gpu}: {error}");
+                        let why = NoGpu::Failed {
+                            gpu,
+                            error: error.to_string(),
+                        };
+                        if model.needs_gpu() {
+                            return Err(VoiceError::NeedsGpu(Some(why)));
                         }
-                        Err(error) => {
-                            tracing::warn!("the speech model failed on {gpu}: {error}");
-                            let why = NoGpu::Failed {
-                                gpu,
-                                error: error.to_string(),
-                            };
-                            (Speech::on_cpu(&file, &options)?, Runs::CpuInstead(why))
-                        }
+                        (
+                            Speech::on_cpu(&file, &options, model)?,
+                            Runs::CpuInstead(why),
+                        )
                     }
                 }
-            };
+            }
+        };
         let silero = Model::load_with(silero_file, &cpu())?;
         Ok(Self {
             model,
@@ -175,7 +202,10 @@ impl Models {
             error: error.to_string(),
         };
         self.warm_up_left = 0;
-        self.speech = Speech::on_cpu(&self.file, &self.options)?;
+        if self.model.needs_gpu() {
+            return Err(VoiceError::NeedsGpu(Some(why)));
+        }
+        self.speech = Speech::on_cpu(&self.file, &self.options, self.model)?;
         self.runs = Runs::CpuInstead(why);
         Ok(())
     }
@@ -305,10 +335,28 @@ fn present(folder: &Path, name: &str) -> Result<PathBuf, VoiceError> {
 }
 
 impl Speech {
-    fn on_cpu(file: &Path, session: &SessionOptions) -> Result<Self, VoiceError> {
+    fn load(
+        file: &Path,
+        options: &ModelOptions,
+        session: &SessionOptions,
+        model: SpeechModel,
+    ) -> Result<Self, VoiceError> {
+        let loaded = Model::load_with(file, options)?;
+        let vocabulary = loaded.supports(Feature::Vocabulary);
         Ok(Self {
-            session: Model::load_with(file, &cpu())?.session_with(session)?,
+            session: loaded.session_with(session)?,
+            model,
+            vocabulary,
+            run: run_options(model, vocabulary, &[], Language::default()),
         })
+    }
+
+    fn on_cpu(
+        file: &Path,
+        session: &SessionOptions,
+        model: SpeechModel,
+    ) -> Result<Self, VoiceError> {
+        Self::load(file, &cpu(), session, model)
     }
 
     /// Loads the model on `gpu`, runs the probe, and returns the model with the probe's time.
@@ -316,26 +364,59 @@ impl Speech {
         file: &Path,
         gpu: Device,
         session: &SessionOptions,
+        model: SpeechModel,
     ) -> Result<(Self, Duration), VoiceError> {
         let options = ModelOptions {
             backend: Backend::Vulkan,
             device: Some(gpu),
             ..Default::default()
         };
-        let mut speech = Self {
-            session: Model::load_with(file, &options)?.session_with(session)?,
-        };
+        let mut speech = Self::load(file, &options, session, model)?;
         let started = Instant::now();
         speech.transcribe(&vec![0.0; samples(PROBE_MS)])?;
         Ok((speech, started.elapsed()))
     }
 }
 
+impl Speech {
+    /// What the next runs ask: the project's hints, and the language Whisper writes.
+    pub(crate) fn prepare(&mut self, hints: &[String], language: Language) {
+        self.run = run_options(self.model, self.vocabulary, hints, language);
+    }
+}
+
+/// The options of each run of `model`: the hints as its vocabulary when it takes one, and for
+/// Whisper, its language and a single decode. Whisper's fallback to higher temperatures decodes
+/// short segments with hints up to 6 times, so a final text takes seconds
+/// (docs/voice/investigation.md, "The GPU for the app's models, hints and languages").
+fn run_options(
+    model: SpeechModel,
+    vocabulary: bool,
+    hints: &[String],
+    language: Language,
+) -> RunOptions {
+    let mut run = RunOptions::default();
+    if vocabulary {
+        run.vocabulary = hints.to_vec();
+    }
+    // Parakeet Ultra ignores a language, so a word can still come out in another one. Parakeet
+    // unified EN knows only English.
+    if model == SpeechModel::WhisperTurbo {
+        run.language = match language {
+            Language::English => Some("en".to_owned()),
+            Language::Detect => None,
+        };
+        run.family = Some(RunExtension::Whisper(WhisperRunOptions {
+            temperature_inc: Some(0.0),
+            ..Default::default()
+        }));
+    }
+    run
+}
+
 impl Transcribe for Speech {
     fn transcribe(&mut self, pcm: &[f32]) -> Result<String, VoiceError> {
-        // Parakeet Ultra ignores a language hint, so a word can still come out in another one.
-        // Parakeet unified EN knows only English.
-        Ok(self.session.run(pcm, &RunOptions::default())?.text)
+        Ok(self.session.run(pcm, &self.run)?.text)
     }
 }
 
@@ -432,6 +513,73 @@ mod tests {
     fn only_a_probe_slowed_by_the_driver_runs_the_ladder() {
         assert_eq!(steps_after(Duration::from_millis(37)), 0);
         assert_eq!(steps_after(Duration::from_millis(1565)), LADDER_MS.len());
+    }
+
+    #[test]
+    fn the_hints_go_to_a_model_that_takes_a_vocabulary() {
+        let hints = vec!["tokio".to_owned(), "cockpit_daemon".to_owned()];
+
+        let parakeet = run_options(
+            SpeechModel::Ultra,
+            /* vocabulary */ true,
+            &hints,
+            Language::English,
+        );
+        let without = run_options(
+            SpeechModel::UnifiedEn,
+            /* vocabulary */ false,
+            &hints,
+            Language::English,
+        );
+
+        assert_eq!(parakeet.vocabulary, hints);
+        assert_eq!(
+            parakeet.language, None,
+            "Ultra picks each segment's language"
+        );
+        assert!(parakeet.family.is_none());
+        assert!(without.vocabulary.is_empty());
+    }
+
+    #[test]
+    fn whisper_writes_the_language_asked_and_decodes_once() {
+        let vocabulary = true;
+        let english = run_options(
+            SpeechModel::WhisperTurbo,
+            vocabulary,
+            &[],
+            Language::English,
+        );
+        let detect = run_options(SpeechModel::WhisperTurbo, vocabulary, &[], Language::Detect);
+
+        assert_eq!(english.language.as_deref(), Some("en"));
+        assert_eq!(detect.language, None);
+        assert!(matches!(
+            english.family,
+            Some(RunExtension::Whisper(WhisperRunOptions {
+                temperature_inc: Some(0.0),
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn a_model_that_needs_a_gpu_with_the_cpu_asked_for_leaves_the_library_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let marker = GpuMarker::new(folder.path().join("gpu-first-run"));
+
+        let loaded = Models::load(
+            folder.path(),
+            SpeechModel::WhisperTurbo,
+            Processor::Cpu,
+            1,
+            &marker,
+        );
+
+        assert!(
+            matches!(loaded, Err(VoiceError::NeedsGpu(None))),
+            "the refusal comes before the library starts, which would fail or find no model here"
+        );
     }
 
     #[test]

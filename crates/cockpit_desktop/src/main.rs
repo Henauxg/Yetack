@@ -44,6 +44,7 @@ mod update_script;
 mod voice_desk;
 #[cfg(feature = "voice")]
 mod voice_engine;
+mod voice_hints;
 #[cfg(feature = "voice")]
 mod voice_models;
 mod voice_prefs;

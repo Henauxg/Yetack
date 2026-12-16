@@ -28,6 +28,7 @@ mod session_copy;
 mod session_search;
 mod session_transfer;
 mod sessions;
+mod speech_hints;
 mod store;
 #[cfg(test)]
 #[cfg(unix)]

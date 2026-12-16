@@ -35,7 +35,7 @@ pub use live_text::LiveText;
 pub use microphone::{Microphones, microphones};
 pub use models::GPU_MEMORY;
 pub use processor::{NoGpu, Processor, Runs, gpu_built};
-pub use voice::{Event, LiveRefresh, Missing, RecordingOptions, Voice, supported};
+pub use voice::{Event, Language, LiveRefresh, Missing, RecordingOptions, Voice, supported};
 pub use voice_error::VoiceError;
 
 /// The rate of the audio the models take.

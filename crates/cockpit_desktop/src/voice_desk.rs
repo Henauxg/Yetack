@@ -9,7 +9,7 @@ use dioxus::prelude::*;
 
 use crate::app_update;
 use crate::connection::Cockpit;
-use crate::voice_prefs::DictationLanguage;
+use crate::voice_prefs::DictationModel;
 use crate::voice_state::{self, DownloadFrom, Field, FieldState, VoicePhase, VoiceState};
 
 /// What the window asks of dictation.
@@ -32,12 +32,10 @@ pub enum VoiceCommand {
     FieldChanged,
     Download(DownloadFrom),
     CancelDownload,
-    /// Removes the model of the language chosen.
-    RemoveModel,
-    /// Removes the model of the other language.
-    RemoveOtherModel,
-    /// The language changed in Settings, and with it the model.
-    LanguageChanged,
+    /// Removes this model's files.
+    RemoveModel(DictationModel),
+    /// The model changed in Settings.
+    ModelChanged,
     CloseCard,
     /// Settings' Voice tab opened: it lists the microphones.
     ListMicrophones,
@@ -70,7 +68,7 @@ impl VoiceDesk {
 
 /// Starts dictation's task, and provides the [`VoiceDesk`] to every component.
 pub fn use_voice(cockpit: Cockpit) -> VoiceDesk {
-    let state = use_signal(move || initial_state(cockpit.desktop.peek().prefs.voice.language));
+    let state = use_signal(move || initial_state(cockpit.desktop.peek().prefs.voice.model));
     let level = use_signal(|| 0.0_f32);
     let commands = use_coroutine(move |commands: UnboundedReceiver<VoiceCommand>| {
         run(cockpit, state, level, commands)
@@ -106,13 +104,13 @@ pub fn use_voice(cockpit: Cockpit) -> VoiceDesk {
 }
 
 #[cfg(feature = "voice")]
-fn initial_state(language: DictationLanguage) -> VoiceState {
-    crate::voice_engine::initial_state(language)
+fn initial_state(chosen: DictationModel) -> VoiceState {
+    crate::voice_engine::initial_state(chosen)
 }
 
 /// This build has no dictation: the window shows none.
 #[cfg(not(feature = "voice"))]
-fn initial_state(_: DictationLanguage) -> VoiceState {
+fn initial_state(_: DictationModel) -> VoiceState {
     VoiceState::default()
 }
 

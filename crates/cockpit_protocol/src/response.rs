@@ -14,6 +14,7 @@ use crate::ids::{AccountId, AgentId, ClaudeSessionId, Seq};
 use crate::machine_load::MachineLoad;
 use crate::request::Prompt;
 use crate::session_search::{SessionCount, SessionSearchEnd};
+use crate::speech_hints::SpeechHintsFile;
 use crate::task::Task;
 use crate::terminal::{
     MachineTerminalInfo, ShellChoice, TerminalCursor, TerminalExit, TerminalId, TerminalInfo,
@@ -205,6 +206,14 @@ pub enum ResponseBody {
     /// went as far as `ignored` says.
     FileNotFound {
         ignored: IgnoredSearched,
+    },
+    /// For `agent.speech_hints`.
+    SpeechHints {
+        /// The nearest hints file, `None` when there is none.
+        file: Option<SpeechHintsFile>,
+        /// Where the search stops, absolute: the top folder of the agent's git checkout, or the
+        /// agent's folder without one. A new hints file goes in its `.yetack` folder.
+        folder: PathBuf,
     },
     Directory(DirListing),
     GitFile(GitFile),

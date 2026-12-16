@@ -1,14 +1,16 @@
-//! Dictation in the composer: the mic button, the strip that shows the recording and its text,
-//! and the card for the model's download, a failure, or a microphone that gave way to the system
-//! default. A dictation into another agent shows a strip that leads back to it. A quote's
-//! comment, a question's "Other" answer and the new agent's first message have a mic and a row of
-//! words of their own.
+//! Dictation in the composer: the mic button and its menu of the agent's speech hints, the strip
+//! that shows the recording and its text, and the card for the model's download, a failure, a
+//! microphone that gave way to the system default, or the offer of speech hints. A dictation into
+//! another agent shows a strip that leads back to it. A quote's comment, a question's "Other"
+//! answer and the new agent's first message have a mic and a row of words of their own.
 
-use std::time::Instant;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use cockpit_app::format;
 use cockpit_app::keymap::Command;
-use cockpit_app::state::actions;
+use cockpit_app::state::speech_hints::{self, SpeechHints};
+use cockpit_app::state::{Popover, SettingsTab, actions, settings};
 use cockpit_protocol::{AgentId, AgentStatus};
 use dioxus::prelude::*;
 
@@ -18,7 +20,8 @@ use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::{use_agent_presence, use_presence};
 use crate::ui::{COMMENT_FIELD_ID, answer_field_id, dialog_height};
 use crate::voice_desk::{VoiceCommand, VoiceDesk};
-use crate::voice_prefs::{AfterDictation, DictationLanguage};
+use crate::voice_hints::{self, HintsTask};
+use crate::voice_prefs::{AfterDictation, DictationModel};
 use crate::voice_state::{
     self, Destination, DownloadFrom, Field, LiveWords, MicMissing, ModelStatus, VoiceCard,
     VoicePhase, VoiceState, WarmUp,
@@ -31,6 +34,8 @@ const BARS: [f32; 12] = [
 
 /// The strip's clip, whose height follows its text.
 const STRIP_CLIP_ID: &str = "voice-strip-clip";
+/// How long a copy button says "Copied".
+const COPIED_FOR: Duration = Duration::from_secs(1);
 
 /// The mic, before Send: a click starts a dictation, which runs until the next click. It is off
 /// for an exited agent, as the message field is. The card shows above it, except while the new
@@ -39,7 +44,7 @@ const STRIP_CLIP_ID: &str = "voice-strip-clip";
 pub fn MicButton(agent: AgentId, exited: bool) -> Element {
     let cockpit: Cockpit = use_context();
     let voice: VoiceDesk = use_context();
-    let (enabled, after, keys, card) = {
+    let (enabled, after, keys, card, menu) = {
         let state = cockpit.state.read();
         let voice_prefs = &cockpit.desktop.read().prefs.voice;
         (
@@ -47,6 +52,7 @@ pub fn MicButton(agent: AgentId, exited: bool) -> Element {
             voice_prefs.after,
             state.prefs.keys.shown(Command::Talk),
             !voice_state::new_agent_prompt_shown(&state),
+            state.ui.popover == Some(Popover::SpeechHints { agent }),
         )
     };
     let (available, phase, missing) = {
@@ -89,6 +95,11 @@ pub fn MicButton(agent: AgentId, exited: bool) -> Element {
                 // The message keeps the focus and its caret, where the text goes.
                 onmousedown: move |event| event.prevent_default(),
                 onclick: move |_| voice.send(VoiceCommand::Click(Field::Message)),
+                oncontextmenu: move |event| {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    cockpit.update(|state| voice_hints::toggle_menu(state, agent));
+                },
                 Icon { kind: IconKind::Mic, size: 16 }
                 if let Some(badge) = badge {
                     span {
@@ -98,29 +109,166 @@ pub fn MicButton(agent: AgentId, exited: bool) -> Element {
                 }
             }
             if card {
-                VoiceCardPopover {}
+                VoiceCardPopover { agent }
+            }
+            HintsMenu { agent, open: menu, exited }
+        }
+    }
+}
+
+/// The mic's menu, from a right-click: the agent's speech hints, and ways to have the agent write
+/// or update them.
+#[component]
+fn HintsMenu(agent: AgentId, open: bool, exited: bool) -> Element {
+    let cockpit: Cockpit = use_context();
+    let kept = use_presence(open.then_some(()));
+    let Some(shown) = kept else {
+        return rsx! {};
+    };
+    let (hints, unsupported) = {
+        let state = cockpit.state.read();
+        (
+            speech_hints::hints(&state, agent).cloned(),
+            speech_hints::unsupported(&state, agent),
+        )
+    };
+    let close = move || cockpit.update(|state| state.ui.popover = None);
+    let class = if shown.leaving {
+        "popover menu compact-menu hints-menu leaving"
+    } else {
+        "popover menu compact-menu hints-menu"
+    };
+    let ask = move |prompt: String| {
+        cockpit.change_with_drafts(|state, drafts| {
+            state.ui.popover = None;
+            voice_hints::ask(drafts, agent, &prompt);
+            Vec::new()
+        });
+    };
+    let copy = move |prompt: String| {
+        bridge::copy_to_clipboard(prompt);
+        close();
+    };
+    rsx! {
+        div {
+            class,
+            role: "menu",
+            aria_label: "Speech hints",
+            onclick: move |event| event.stop_propagation(),
+            match (hints, unsupported) {
+                (_, true) => rsx! {
+                    div { class: "menu-title",
+                        "No speech hints here"
+                        div { class: "menu-sub", "This machine's Yetack is too old to look for them." }
+                    }
+                },
+                (None, false) => rsx! {
+                    div { class: "menu-title", "Looking for speech hints…" }
+                },
+                (Some(SpeechHints { file: Some(file), folder }), false) => {
+                    let prompt = voice_hints::prompt(&file.path, HintsTask::Update);
+                    let copied = prompt.clone();
+                    let path = file.path.clone();
+                    rsx! {
+                        div { class: "menu-title",
+                            span { class: "hints-count", "{hint_count(file.terms.len())}" }
+                            div { class: "menu-sub mono", "{voice_hints::shown_path(&file.path, &folder)}" }
+                        }
+                        div { class: "menu-divider" }
+                        if !exited {
+                            button {
+                                class: "menu-item",
+                                role: "menuitem",
+                                onclick: move |_| ask(prompt.clone()),
+                                Icon { kind: IconKind::ArrowRight, size: 14 }
+                                span { class: "menu-label", "Ask the agent to update them" }
+                            }
+                        }
+                        button {
+                            class: "menu-item",
+                            role: "menuitem",
+                            onclick: move |_| copy(copied.clone()),
+                            Icon { kind: IconKind::Copy, size: 14 }
+                            span { class: "menu-label", "Copy the prompt" }
+                        }
+                        button {
+                            class: "menu-item",
+                            role: "menuitem",
+                            onclick: move |_| {
+                                let path = path.clone();
+                                cockpit.change(|state| {
+                                    state.ui.popover = None;
+                                    actions::open_file(state, agent, path, None);
+                                    Vec::new()
+                                });
+                            },
+                            Icon { kind: IconKind::File, size: 14 }
+                            span { class: "menu-label", "Show the file" }
+                        }
+                    }
+                }
+                (Some(SpeechHints { file: None, folder }), false) => {
+                    let prompt = voice_hints::prompt(&voice_hints::new_file(&folder), HintsTask::Write);
+                    let copied = prompt.clone();
+                    rsx! {
+                        div { class: "menu-title",
+                            "No speech hints here"
+                            div { class: "menu-sub",
+                                "Dictation looks for {voice_hints::hints_file()} from the agent's folder up."
+                            }
+                        }
+                        div { class: "menu-divider" }
+                        if !exited {
+                            button {
+                                class: "menu-item",
+                                role: "menuitem",
+                                onclick: move |_| ask(prompt.clone()),
+                                Icon { kind: IconKind::ArrowRight, size: 14 }
+                                span { class: "menu-label", "Ask the agent to write them" }
+                            }
+                        }
+                        button {
+                            class: "menu-item",
+                            role: "menuitem",
+                            onclick: move |_| copy(copied.clone()),
+                            Icon { kind: IconKind::Copy, size: 14 }
+                            span { class: "menu-label", "Copy the prompt" }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
-/// The card above the mic: the model's download, or why dictation stopped.
+/// "38 speech hints", "1 speech hint".
+fn hint_count(count: usize) -> String {
+    if count == 1 {
+        "1 speech hint".to_owned()
+    } else {
+        format!("{count} speech hints")
+    }
+}
+
+/// The card above the mic of `agent`'s message, or of the new agent page's first message for
+/// `None`: the model's download, why dictation stopped, or the offer of speech hints.
 #[component]
-fn VoiceCardPopover() -> Element {
+fn VoiceCardPopover(agent: Option<AgentId>) -> Element {
     let cockpit: Cockpit = use_context();
     let voice: VoiceDesk = use_context();
     let (card, model) = {
         let state = voice.state.read();
         (state.card.clone(), state.model)
     };
-    let Some(shown) = use_presence(card) else {
+    // Filtered once shown, so that a switch to another agent hides the offer at once.
+    let Some(shown) = use_presence(card).filter(|shown| shown.value.shows_above(agent)) else {
         return rsx! {};
     };
-    let (keys, language) = {
+    let (keys, chosen) = {
         let state = cockpit.state.read();
         (
             state.prefs.keys.shown(Command::Talk),
-            cockpit.desktop.read().prefs.voice.language,
+            cockpit.desktop.read().prefs.voice.model,
         )
     };
     let class = if shown.leaving {
@@ -136,9 +284,9 @@ fn VoiceCardPopover() -> Element {
                     ModelStatus::Missing => rsx! {
                         h3 { "Dictation needs a speech model" }
                         p {
-                            "{model_name(language)}, {format::bytes(model_size(language))}, downloaded once. It runs on this computer: your voice never leaves it."
-                            if language == DictationLanguage::English {
-                                " For other languages, choose {language_label(DictationLanguage::Multilingual)} in Settings."
+                            "{model_name(chosen)}, {format::bytes(model_size(chosen))}, downloaded once. It runs on this computer: your voice never leaves it."
+                            if chosen == DictationModel::ParakeetUnifiedEn {
+                                " For other languages, choose {model_name(DictationModel::ParakeetUltra)} in Settings."
                             }
                         }
                         div { class: "voice-card-actions",
@@ -193,6 +341,73 @@ fn VoiceCardPopover() -> Element {
                         button { class: "button small", onclick: close, "OK" }
                     }
                 },
+                VoiceCard::NeedsGpu(missing) => rsx! {
+                    h3 { "Whisper turbo needs a GPU" }
+                    p { "{missing.sentence()}" }
+                    div { class: "voice-card-actions",
+                        button { class: "button small", onclick: close, "Not now" }
+                        button {
+                            class: "button small primary",
+                            onclick: move |_| {
+                                cockpit.update(|state| {
+                                    settings::open(state);
+                                    settings::show_tab(state, SettingsTab::Voice);
+                                });
+                                voice.send(VoiceCommand::CloseCard);
+                            },
+                            "Open Settings"
+                        }
+                    }
+                },
+                VoiceCard::OfferHints { agent, file } => rsx! {
+                    HintsOffer { agent, file }
+                },
+            }
+        }
+    }
+}
+
+/// The card's offer of speech hints, when none were found for the agent dictated into.
+#[component]
+fn HintsOffer(agent: AgentId, file: PathBuf) -> Element {
+    let cockpit: Cockpit = use_context();
+    let voice: VoiceDesk = use_context();
+    let mut copied = use_signal(|| false);
+    let prompt = voice_hints::prompt(&file, HintsTask::Write);
+    let to_copy = prompt.clone();
+    rsx! {
+        h3 { "No speech hints in this project" }
+        p {
+            "Dictation spells the project's names better with a list of them. The agent can write one in "
+            span { class: "mono", "{voice_hints::hints_file()}" }
+            "."
+        }
+        div { class: "voice-card-actions",
+            button {
+                class: "button small",
+                onclick: move |_| voice.send(VoiceCommand::CloseCard),
+                "Not now"
+            }
+            button {
+                class: "button small",
+                onclick: move |_| {
+                    bridge::copy_to_clipboard(to_copy.clone());
+                    copied.set(true);
+                    spawn(async move {
+                        tokio::time::sleep(COPIED_FOR).await;
+                        copied.set(false);
+                    });
+                },
+                if copied() { "Copied" } else { "Copy the prompt" }
+            }
+            button {
+                class: "button small primary",
+                onclick: move |_| {
+                    let prompt = prompt.clone();
+                    cockpit.with_drafts(|_, drafts| voice_hints::ask(drafts, agent, &prompt));
+                    voice.send(VoiceCommand::CloseCard);
+                },
+                "Ask the agent"
             }
         }
     }
@@ -231,31 +446,32 @@ pub fn DownloadBar(done: u64, total: u64) -> Element {
     }
 }
 
-/// The language as Settings' choice names it.
-pub fn language_label(language: DictationLanguage) -> &'static str {
-    match language {
-        DictationLanguage::English => "English",
-        DictationLanguage::Multilingual => "25 languages",
+/// The languages `model` writes, as its row in Settings says them.
+pub fn model_languages(model: DictationModel) -> &'static str {
+    match model {
+        DictationModel::ParakeetUnifiedEn => "English",
+        DictationModel::ParakeetUltra => "25 languages",
+        DictationModel::WhisperTurbo => "99 languages",
     }
 }
 
-/// The name of the speech model that transcribes `language`.
-pub fn model_name(language: DictationLanguage) -> &'static str {
-    match language {
-        DictationLanguage::English => "Parakeet unified EN",
-        DictationLanguage::Multilingual => "Parakeet Ultra",
+pub fn model_name(model: DictationModel) -> &'static str {
+    match model {
+        DictationModel::ParakeetUnifiedEn => "Parakeet unified EN",
+        DictationModel::ParakeetUltra => "Parakeet Ultra",
+        DictationModel::WhisperTurbo => "Whisper turbo",
     }
 }
 
-/// The size of the download of the speech model that transcribes `language`.
-pub fn model_size(language: DictationLanguage) -> u64 {
+/// The size of `model`'s download.
+pub fn model_size(model: DictationModel) -> u64 {
     #[cfg(feature = "voice")]
     {
-        crate::voice_models::total_size(crate::voice_models::speech_model(language))
+        crate::voice_models::total_size(crate::voice_models::speech_model(model))
     }
     #[cfg(not(feature = "voice"))]
     {
-        let _ = language;
+        let _ = model;
         0
     }
 }
@@ -266,25 +482,23 @@ pub fn model_size(language: DictationLanguage) -> u64 {
 pub fn VoiceStrip(agent: AgentId) -> Element {
     let cockpit: Cockpit = use_context();
     let voice: VoiceDesk = use_context();
-    let (phase, heard) = {
+    let (phase, heard, hints) = {
         let state = voice.state.read();
         (
             state.phase,
             words_into(&state, Destination::Message { agent }),
+            state.hints_given,
         )
     };
     let open = heard.as_ref().map(|_| agent);
     let Some(shown) = use_agent_presence(Some(agent), open) else {
         return rsx! {};
     };
-    let hint = {
-        let state = cockpit.state.read();
-        stop_hint(
-            phase,
-            cockpit.desktop.read().prefs.voice.after,
-            &state.prefs.keys.shown(Command::Talk),
-        )
-    };
+    let hint = stop_hint(
+        phase,
+        cockpit.desktop.read().prefs.voice.after,
+        &cockpit.state.read().prefs.keys.shown(Command::Talk),
+    );
     let finishing = matches!(phase, VoicePhase::Finishing { .. });
     let listening = heard.as_ref().is_some_and(|heard| heard.listening);
     rsx! {
@@ -311,6 +525,9 @@ pub fn VoiceStrip(agent: AgentId) -> Element {
                         }
                         span { class: "spacer" }
                         span { class: "voice-hint",
+                            if hints > 0 {
+                                "{hint_count(hints)} · "
+                            }
                             "{hint}"
                             kbd { "Esc" }
                             " cancels"

@@ -55,11 +55,12 @@ use cockpit_protocol::{
     PendingId, PermissionMode, Plan, PlanUsage, Position, ProcessId, Prompt, PromptId, Question,
     QuestionAnswer, QuestionOption, RateLimitStatus, ReleaseVersion, Remote, Repository, Request,
     ResourceUse, ResponseBody, ScheduledPrompt, ScheduledPromptId, Selection, SendTrigger,
-    ServerLoad, ServerPoint, SessionUse, ShellChoice, SignIn, SignInWait, SlashCommand, Subagent,
-    SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem, TaskProgress, TaskStatus,
-    TerminalChange, TerminalId, TerminalInfo, TerminalOwner, TerminalUpdate, Timestamp, TokenUsage,
-    ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome, Upstream, UsageWindow,
-    UserMessage, WaitingPrompt, WaitingState, WindowUsage, is_pdf_name,
+    ServerLoad, ServerPoint, SessionUse, ShellChoice, SignIn, SignInWait, SlashCommand,
+    SpeechHintsFile, Subagent, SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem,
+    TaskProgress, TaskStatus, TerminalChange, TerminalId, TerminalInfo, TerminalOwner,
+    TerminalUpdate, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd,
+    TurnOutcome, Upstream, UsageWindow, UserMessage, WaitingPrompt, WaitingState, WindowUsage,
+    is_pdf_name,
 };
 use dioxus::prelude::{Signal, WritableExt};
 use serde_json::Value;
@@ -72,7 +73,7 @@ use crate::local::LocalDaemon;
 use crate::no_daemon::{self, Absence};
 use crate::reach_label::ReachLabel;
 use crate::self_update::CheckFileError;
-use crate::{command_line, local, ui};
+use crate::{command_line, local, ui, voice_hints};
 
 mod past_sessions;
 mod relocation;
@@ -2806,6 +2807,23 @@ pub fn answer_from(
     }
 }
 
+/// The parser agent's speech hints, which the demo reads as a file at its project's top. The other
+/// agents have none.
+const PARSER_HINTS: &str = "# Names a speech model mishears in this project.\ncalc-parser\nlexer.rs\nunexpected_token\nposition.rs\ncargo test\ntokio\nserde\n";
+
+fn speech_hints(state: &AppState, agent: AgentId) -> ResponseBody {
+    let folder = state
+        .agents
+        .get(&agent)
+        .map(|entry| entry.summary.folder.clone())
+        .unwrap_or_default();
+    let file = (agent == AgentId::new(TERMINAL_AGENT)).then(|| SpeechHintsFile {
+        path: voice_hints::new_file(&folder),
+        text: PARSER_HINTS.to_owned(),
+    });
+    ResponseBody::SpeechHints { file, folder }
+}
+
 /// What this computer's daemon, holding the sample, would answer.
 pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, RequestError> {
     if let Request::AgentCancelScheduled(params) = request {
@@ -2853,6 +2871,7 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
             .ok_or_else(|| refused(ErrorCode::NotFound, "No context usage in the demo.")),
         Request::AgentReadFile(params) => read_file(&params.path, params.ignored)
             .map(|body| with_edits(state, params.agent, body)),
+        Request::AgentSpeechHints(params) => Ok(speech_hints(state, params.agent)),
         Request::AgentListDir(params) => list_dir(&params.path),
         Request::AgentFindFiles(params) => Ok(find_files(&params.name)),
         Request::AgentTerminals(params) => Ok(ResponseBody::Terminals {

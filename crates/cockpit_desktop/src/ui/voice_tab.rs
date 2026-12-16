@@ -12,13 +12,14 @@ use crate::ui::app_update::SpeechFilesOffer;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::Presence;
 use crate::ui::settings::CommandRow;
-use crate::ui::voice::{DownloadBar, language_label, model_name, model_size};
+use crate::ui::voice::{DownloadBar, model_languages, model_name, model_size};
 use crate::voice_desk::{VoiceCommand, VoiceDesk};
 use crate::voice_prefs::{
-    AfterDictation, DictationLanguage, LiveTextRefresh, SpeechProcessor, VoicePrefs,
+    AfterDictation, DictationModel, LiveTextRefresh, SpeechProcessor, VoicePrefs, WhisperLanguage,
 };
 use crate::voice_state::{
-    CpuBecause, Dictation, DownloadFrom, MicrophoneList, ModelRowState, ModelStatus, RunsOn,
+    CpuBecause, Dictation, DownloadFrom, GpuMissing, MicrophoneList, ModelRowState, ModelStatus,
+    RunsOn,
 };
 
 const DICTATION_LABEL_ID: &str = "voice-dictation-label";
@@ -26,6 +27,7 @@ const AFTER_LABEL_ID: &str = "voice-after-label";
 const MICROPHONE_LABEL_ID: &str = "voice-microphone-label";
 const LIVE_LABEL_ID: &str = "voice-live-label";
 const GPU_LABEL_ID: &str = "voice-gpu-label";
+const WHISPER_LANGUAGE_LABEL_ID: &str = "voice-whisper-language-label";
 const RUNS_LABEL_ID: &str = "voice-runs-label";
 const KEEP_LABEL_ID: &str = "voice-keep-label";
 
@@ -37,6 +39,12 @@ const SYSTEM_DEFAULT: &str = "System default";
 /// The mark of a chosen microphone that is not plugged in.
 const NOT_CONNECTED: &str = "not connected";
 
+/// The classes of the dot of "Runs on": green on a GPU, amber when the GPU cannot run the model,
+/// grey otherwise.
+const DOT_OK: &str = "runs-dot ok";
+const DOT_WARN: &str = "runs-dot warn";
+const DOT_IDLE: &str = "runs-dot";
+
 fn after_label(after: AfterDictation) -> &'static str {
     match after {
         AfterDictation::Insert => "Insert the text",
@@ -44,21 +52,60 @@ fn after_label(after: AfterDictation) -> &'static str {
     }
 }
 
-/// What the list says of the model of `language`, under its name.
-fn model_help(language: DictationLanguage) -> &'static str {
-    match language {
-        DictationLanguage::English => {
+/// What the list says of `model`, under its name.
+fn model_help(model: DictationModel) -> &'static str {
+    match model {
+        DictationModel::ParakeetUnifiedEn => {
             "Trained on English alone: it never switches to another language. By NVIDIA. NVIDIA Open Model License."
         }
-        DictationLanguage::Multilingual => {
+        DictationModel::ParakeetUltra => {
             "Picks the language of each sentence: English, French, German, Spanish and 21 others. By Moondream, after NVIDIA's Parakeet. CC-BY-4.0."
+        }
+        DictationModel::WhisperTurbo => {
+            "Knows 99 languages: it detects each sentence's language, or keeps to English. By OpenAI. MIT."
         }
     }
 }
 
-/// The classes of a row's CPU and GPU tags, where the model of the language chosen runs `on`. On
-/// the chosen row the tag it runs on is brighter, and a GPU that runs no model is dimmed on every
-/// row.
+/// What a model's row shows at its right.
+#[derive(Debug, PartialEq, Eq)]
+enum RowEnd {
+    /// The download's state, and its button.
+    Download,
+    /// "Needs a GPU", for a model that needs one without it, and Remove when its files are on
+    /// this computer.
+    NeedsGpu { removable: bool },
+}
+
+/// What the row of a model with `status` shows at its right. One that is `unusable` without a
+/// GPU still shows a download that runs, and can be removed.
+fn row_end(unusable: bool, status: ModelStatus) -> RowEnd {
+    match status {
+        _ if !unusable => RowEnd::Download,
+        ModelStatus::Downloading { .. } => RowEnd::Download,
+        ModelStatus::Ready => RowEnd::NeedsGpu { removable: true },
+        ModelStatus::Missing => RowEnd::NeedsGpu { removable: false },
+    }
+}
+
+/// When `model` is the one to choose.
+fn model_best(model: DictationModel) -> &'static str {
+    match model {
+        DictationModel::ParakeetUnifiedEn => "Recommended for English without a GPU.",
+        DictationModel::ParakeetUltra => "Recommended for other languages without a GPU.",
+        DictationModel::WhisperTurbo => "Recommended with a GPU, in any language.",
+    }
+}
+
+fn whisper_language_label(language: WhisperLanguage) -> &'static str {
+    match language {
+        WhisperLanguage::English => "English",
+        WhisperLanguage::Detect => "Detect it",
+    }
+}
+
+/// The classes of a row's CPU and GPU tags, where the model chosen runs `on`. On the chosen row
+/// the tag it runs on is brighter, and a GPU that runs no model is dimmed on every row.
 fn tag_classes(chosen: bool, on: Option<&RunsOn>) -> (&'static str, &'static str) {
     const TAG: &str = "model-tag";
     const IN_USE: &str = "model-tag in-use";
@@ -72,98 +119,163 @@ fn tag_classes(chosen: bool, on: Option<&RunsOn>) -> (&'static str, &'static str
 
 /// A model in the list, with where it can run, its languages and its state. A click on it chooses
 /// it. Only the model chosen offers its download, and says why its last one failed. `on` is where
-/// the model chosen runs.
+/// the model chosen runs, and `gpu` whether a GPU can run a model: a model that needs one is
+/// greyed out without it. Whisper's row, chosen, also chooses its language.
 #[component]
 fn ModelRow(
-    language: DictationLanguage,
+    model: DictationModel,
     chosen: bool,
     status: ModelStatus,
     failed: Option<String>,
     on: Option<RunsOn>,
+    gpu: bool,
+    whisper_language: WhisperLanguage,
 ) -> Element {
+    use strum::VariantArray;
+
     let cockpit: Cockpit = use_context();
     let voice: VoiceDesk = use_context();
-    let remove = if chosen {
-        VoiceCommand::RemoveModel
-    } else {
-        VoiceCommand::RemoveOtherModel
+    let unusable = model == DictationModel::WhisperTurbo && !gpu;
+    let (cpu_tag, gpu_tag) = tag_classes(chosen, on.as_ref());
+    let class = match (chosen, unusable) {
+        (true, true) => "model-row chosen unusable",
+        (true, false) => "model-row chosen",
+        (false, true) => "model-row unusable",
+        (false, false) => "model-row",
     };
-    let (cpu, gpu) = tag_classes(chosen, on.as_ref());
     rsx! {
-        div { class: if chosen { "model-row chosen" } else { "model-row" },
+        div { class,
             button {
                 class: "model-choice",
                 role: "radio",
                 aria_checked: chosen,
+                disabled: unusable && !chosen,
                 onclick: move |_| {
                     if !chosen {
-                        cockpit.change_desktop(|desktop| desktop.prefs.voice.language = language);
-                        voice.send(VoiceCommand::LanguageChanged);
+                        cockpit.change_desktop(|desktop| desktop.prefs.voice.model = model);
+                        voice.send(VoiceCommand::ModelChanged);
                     }
                 },
                 span { class: "model-radio", aria_hidden: true }
                 span { class: "model-text",
                     span { class: "model-title",
-                        span { class: "model-name", "{model_name(language)}" }
+                        span { class: "model-name", "{model_name(model)}" }
                         span { class: "model-tags",
-                            span { class: cpu, "CPU" }
-                            span { class: gpu, "GPU" }
+                            if model != DictationModel::WhisperTurbo {
+                                span { class: cpu_tag, "CPU" }
+                            }
+                            span { class: gpu_tag, "GPU" }
                         }
                     }
                     span { class: "model-meta",
-                        "{language_label(language)} · {format::bytes(model_size(language))}"
+                        "{model_languages(model)} · {format::bytes(model_size(model))}"
                     }
-                    span { class: "model-help", "{model_help(language)}" }
+                    span { class: "model-best", "{model_best(model)}" }
+                    span { class: "model-help", "{model_help(model)}" }
                 }
             }
             div { class: "model-state",
-                match status {
-                    ModelStatus::Ready => rsx! {
-                        span { class: "voice-model-ready",
-                            span { class: "voice-ok", aria_hidden: true }
-                            "Downloaded"
-                        }
-                        button {
-                            class: "button small",
-                            onclick: move |_| voice.send(remove),
-                            "Remove"
-                        }
-                    },
-                    ModelStatus::Missing => rsx! {
-                        if let Some(why) = failed {
-                            span { class: "model-failed", title: "{why}",
-                                span { class: "model-failed-title", "Download failed" }
-                                span { class: "model-failed-why", "{why}" }
-                            }
-                        } else {
-                            span { class: "model-missing", "Not downloaded" }
-                        }
-                        if chosen {
+                match row_end(unusable, status) {
+                    RowEnd::NeedsGpu { removable } => rsx! {
+                        span { class: "model-missing", "Needs a GPU" }
+                        if removable {
                             button {
-                                class: "button small primary",
-                                onclick: move |_| voice.send(VoiceCommand::Download(DownloadFrom::Settings)),
-                                "Download"
+                                class: "button small",
+                                onclick: move |_| voice.send(VoiceCommand::RemoveModel(model)),
+                                "Remove"
                             }
                         }
                     },
-                    ModelStatus::Downloading { done, total, .. } => rsx! {
-                        div { class: "voice-model-progress",
-                            DownloadBar { done, total }
-                            div { class: "voice-card-count",
-                                span { class: "mono", "{format::bytes(done)}" }
-                                " of "
-                                span { class: "mono", "{format::bytes(total)}" }
-                                span { class: "spacer" }
-                                button {
-                                    class: "button small",
-                                    onclick: move |_| voice.send(VoiceCommand::CancelDownload),
-                                    "Cancel"
-                                }
-                            }
-                        }
+                    RowEnd::Download => rsx! {
+                        ModelState { model, chosen, status, failed }
                     },
                 }
             }
+            Presence { open: chosen && model == DictationModel::WhisperTurbo && !unusable,
+                div { class: "model-language-fold",
+                    div { class: "model-language-clip",
+                        div { class: "model-language",
+                            span { id: WHISPER_LANGUAGE_LABEL_ID, "Language" }
+                            div {
+                                class: "segmented",
+                                role: "group",
+                                aria_labelledby: WHISPER_LANGUAGE_LABEL_ID,
+                                for &language in WhisperLanguage::VARIANTS {
+                                    button {
+                                        key: "{whisper_language_label(language)}",
+                                        class: if language == whisper_language { "segment chosen" } else { "segment" },
+                                        aria_pressed: language == whisper_language,
+                                        onclick: move |_| {
+                                            cockpit.change_desktop(|desktop| desktop.prefs.voice.whisper_language = language);
+                                        },
+                                        "{whisper_language_label(language)}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A model's download: its state, and the button that downloads it, cancels its download, or
+/// removes it.
+#[component]
+fn ModelState(
+    model: DictationModel,
+    chosen: bool,
+    status: ModelStatus,
+    failed: Option<String>,
+) -> Element {
+    let voice: VoiceDesk = use_context();
+    rsx! {
+        match status {
+            ModelStatus::Ready => rsx! {
+                span { class: "voice-model-ready",
+                    span { class: "voice-ok", aria_hidden: true }
+                    "Downloaded"
+                }
+                button {
+                    class: "button small",
+                    onclick: move |_| voice.send(VoiceCommand::RemoveModel(model)),
+                    "Remove"
+                }
+            },
+            ModelStatus::Missing => rsx! {
+                if let Some(why) = failed {
+                    span { class: "model-failed", title: "{why}",
+                        span { class: "model-failed-title", "Download failed" }
+                        span { class: "model-failed-why", "{why}" }
+                    }
+                } else {
+                    span { class: "model-missing", "Not downloaded" }
+                }
+                if chosen {
+                    button {
+                        class: "button small primary",
+                        onclick: move |_| voice.send(VoiceCommand::Download(DownloadFrom::Settings)),
+                        "Download"
+                    }
+                }
+            },
+            ModelStatus::Downloading { done, total, .. } => rsx! {
+                div { class: "voice-model-progress",
+                    DownloadBar { done, total }
+                    div { class: "voice-card-count",
+                        span { class: "mono", "{format::bytes(done)}" }
+                        " of "
+                        span { class: "mono", "{format::bytes(total)}" }
+                        span { class: "spacer" }
+                        button {
+                            class: "button small",
+                            onclick: move |_| voice.send(VoiceCommand::CancelDownload),
+                            "Cancel"
+                        }
+                    }
+                }
+            },
         }
     }
 }
@@ -179,12 +291,25 @@ struct RunsStatus {
     detail: Option<String>,
 }
 
-/// Where the model runs `on`. `turned_off` says that the app turned the GPU off after it stopped
-/// the app's last run.
-fn runs_status(on: Option<&RunsOn>, turned_off: bool) -> RunsStatus {
-    const OK: &str = "runs-dot ok";
-    const WARN: &str = "runs-dot warn";
-    const IDLE: &str = "runs-dot";
+/// Where `model`, the one chosen, runs `on`. `turned_off` says that the app turned the GPU off
+/// after it stopped the app's last run. Whisper turbo runs only on a GPU: without one, it runs
+/// nowhere.
+fn runs_status(on: Option<&RunsOn>, turned_off: bool, model: DictationModel) -> RunsStatus {
+    let status = runs_status_of(on, turned_off);
+    if model != DictationModel::WhisperTurbo || on.and_then(GpuMissing::of).is_none() {
+        return status;
+    }
+    let why = status
+        .detail
+        .unwrap_or_else(|| "The GPU is off.".to_owned());
+    RunsStatus {
+        dot: Some(DOT_WARN),
+        value: "No GPU".to_owned(),
+        detail: Some(format!("Whisper turbo runs only on a GPU. {why}")),
+    }
+}
+
+fn runs_status_of(on: Option<&RunsOn>, turned_off: bool) -> RunsStatus {
     let cpu = |dot, detail: Option<String>| RunsStatus {
         dot: Some(dot),
         value: "CPU".to_owned(),
@@ -192,7 +317,7 @@ fn runs_status(on: Option<&RunsOn>, turned_off: bool) -> RunsStatus {
     };
     if turned_off {
         return cpu(
-            WARN,
+            DOT_WARN,
             Some(
                 "The app stopped while it started the GPU last time, so the GPU was turned off. Turn it on to try again."
                     .to_owned(),
@@ -206,27 +331,22 @@ fn runs_status(on: Option<&RunsOn>, turned_off: bool) -> RunsStatus {
             detail: None,
         },
         Some(RunsOn::Gpu(name)) => RunsStatus {
-            dot: Some(OK),
+            dot: Some(DOT_OK),
             value: name.clone(),
             detail: Some("Through Vulkan.".to_owned()),
         },
-        Some(RunsOn::Cpu) => cpu(IDLE, None),
-        Some(RunsOn::CpuInstead(why)) => match why {
-            CpuBecause::NotBuilt => cpu(IDLE, Some("This build has no GPU support.".to_owned())),
-            CpuBecause::NoneFound => cpu(IDLE, Some("No GPU found that can run it.".to_owned())),
-            CpuBecause::LowMemory { gpu, free, needs } => cpu(
-                WARN,
-                Some(format!(
-                    "{gpu} has only {} free, and the model needs {}.",
-                    format::bytes(*free),
-                    format::bytes(*needs)
-                )),
-            ),
-            CpuBecause::Restart => cpu(WARN, Some("Restart the app to use the GPU.".to_owned())),
-            CpuBecause::Failed { gpu, error } => cpu(WARN, Some(format!("{gpu} failed: {error}"))),
-        },
+        Some(RunsOn::Cpu) => cpu(DOT_IDLE, None),
+        Some(RunsOn::CpuInstead(why)) => {
+            let dot = match why {
+                CpuBecause::NotBuilt | CpuBecause::NoneFound => DOT_IDLE,
+                CpuBecause::LowMemory { .. } | CpuBecause::Restart | CpuBecause::Failed { .. } => {
+                    DOT_WARN
+                }
+            };
+            cpu(dot, Some(why.sentence()))
+        }
         Some(RunsOn::Unknown(why)) => RunsStatus {
-            dot: Some(WARN),
+            dot: Some(DOT_WARN),
             value: "Unknown".to_owned(),
             detail: Some(why.clone()),
         },
@@ -235,8 +355,8 @@ fn runs_status(on: Option<&RunsOn>, turned_off: bool) -> RunsStatus {
 
 /// Where the speech model runs: a GPU by its name, or the CPU, and why not the GPU.
 #[component]
-fn RunsOnRow(on: Option<RunsOn>, turned_off: bool) -> Element {
-    let RunsStatus { dot, value, detail } = runs_status(on.as_ref(), turned_off);
+fn RunsOnRow(on: Option<RunsOn>, turned_off: bool, model: DictationModel) -> Element {
+    let RunsStatus { dot, value, detail } = runs_status(on.as_ref(), turned_off, model);
     rsx! {
         div { class: "setting-row",
             div { class: "setting-text",
@@ -410,16 +530,21 @@ fn VoiceSettings(recording: Option<Command>, refused: Option<RefusedChord>) -> E
         let keys = cockpit.state.read().prefs.keys.clone();
         (cockpit.desktop.read().prefs.voice.clone(), keys)
     };
-    let language = prefs.language;
-    let (rows, microphones, on, turned_off) = {
+    let chosen_model = prefs.model;
+    let (rows, microphones, on, gpu, turned_off) = {
         let state = voice.state.read();
-        let rows: Vec<(DictationLanguage, ModelRowState)> = DictationLanguage::VARIANTS
+        let rows: Vec<(DictationModel, ModelRowState)> = DictationModel::VARIANTS
             .iter()
-            .map(|&choice| (choice, state.model_row(choice == language)))
+            .map(|&model| (model, state.model_row(model, model == chosen_model)))
             .collect();
-        let on = state.runs_on(language, prefs.processor).cloned();
+        let on = state.runs_on(chosen_model, prefs.processor).cloned();
+        // As "Runs on" shows it: Whisper loaded on a GPU takes memory that the tab's later check
+        // finds missing.
+        let gpu = state
+            .gpu_missing(DictationModel::WhisperTurbo, prefs.processor)
+            .is_none();
         let turned_off = state.gpu_turned_off && prefs.processor == SpeechProcessor::Cpu;
-        (rows, state.microphones.clone(), on, turned_off)
+        (rows, state.microphones.clone(), on, gpu, turned_off)
     };
     // The microphones and the GPU are looked for at each opening of the tab, so that a
     // microphone plugged in since then shows.
@@ -501,14 +626,16 @@ fn VoiceSettings(recording: Option<Command>, refused: Option<RefusedChord>) -> E
             h3 { class: "settings-title", "Speech model" }
             p { class: "model-intro", "Each model runs on this computer: your voice never leaves it." }
             div { class: "model-list", role: "radiogroup", aria_label: "Speech model",
-                for (choice, ModelRowState { status, failed }) in rows {
+                for (model, ModelRowState { status, failed }) in rows {
                     ModelRow {
-                        key: "{language_label(choice)}",
-                        language: choice,
-                        chosen: choice == language,
+                        key: "{model_name(model)}",
+                        model,
+                        chosen: model == chosen_model,
                         status,
                         failed,
                         on: on.clone(),
+                        gpu,
+                        whisper_language: prefs.whisper_language,
                     }
                 }
             }
@@ -535,7 +662,7 @@ fn VoiceSettings(recording: Option<Command>, refused: Option<RefusedChord>) -> E
                     }
                 }
             }
-            RunsOnRow { on, turned_off }
+            RunsOnRow { on, turned_off, model: chosen_model }
             div { class: "setting-row",
                 div { class: "setting-text",
                     span { id: KEEP_LABEL_ID, class: "setting-label", "Keep the speech model ready" }
@@ -606,9 +733,75 @@ mod tests {
         assert_eq!(tag_classes(true, None), ("model-tag", "model-tag"));
     }
 
+    /// Whisper downloaded on a GPU, then the GPU turned off: its 886 MB can still go.
+    #[test]
+    fn a_model_that_needs_a_gpu_can_still_be_removed_and_its_download_cancelled() {
+        let downloading = ModelStatus::Downloading {
+            done: 10,
+            total: 20,
+            from: DownloadFrom::Settings,
+        };
+
+        assert_eq!(
+            row_end(true, ModelStatus::Ready),
+            RowEnd::NeedsGpu { removable: true }
+        );
+        assert_eq!(
+            row_end(true, ModelStatus::Missing),
+            RowEnd::NeedsGpu { removable: false }
+        );
+        assert_eq!(row_end(true, downloading), RowEnd::Download);
+        assert_eq!(row_end(false, ModelStatus::Ready), RowEnd::Download);
+    }
+
+    #[test]
+    fn a_model_that_needs_a_gpu_runs_nowhere_without_one() {
+        let none = RunsOn::CpuInstead(CpuBecause::NoneFound);
+        let whisper = DictationModel::WhisperTurbo;
+
+        let without = runs_status(Some(&none), false, whisper);
+        let off = runs_status(Some(&RunsOn::Cpu), false, whisper);
+        let on_gpu = runs_status(
+            Some(&RunsOn::Gpu("Example GPU 7000".to_owned())),
+            false,
+            whisper,
+        );
+
+        assert_eq!(
+            without,
+            RunsStatus {
+                dot: Some("runs-dot warn"),
+                value: "No GPU".to_owned(),
+                detail: Some(
+                    "Whisper turbo runs only on a GPU. No GPU found that can run it.".to_owned()
+                ),
+            }
+        );
+        assert_eq!(
+            off.detail.as_deref(),
+            Some("Whisper turbo runs only on a GPU. The GPU is off.")
+        );
+        assert_eq!(on_gpu.value, "Example GPU 7000");
+    }
+
+    #[test]
+    fn a_model_that_needs_a_gpu_where_nobody_knows_where_it_runs_says_so() {
+        let unknown =
+            RunsOn::Unknown("The speech library found no CPU module to run on.".to_owned());
+
+        let status = runs_status(Some(&unknown), false, DictationModel::WhisperTurbo);
+
+        assert_eq!(status.value, "Unknown");
+    }
+
     #[test]
     fn runs_on_names_the_gpu_or_says_why_the_cpu_runs_it() {
-        let on_gpu = runs_status(Some(&RunsOn::Gpu("Example GPU 7000".to_owned())), false);
+        let english = DictationModel::ParakeetUnifiedEn;
+        let on_gpu = runs_status(
+            Some(&RunsOn::Gpu("Example GPU 7000".to_owned())),
+            false,
+            english,
+        );
         let short = runs_status(
             Some(&RunsOn::CpuInstead(CpuBecause::LowMemory {
                 gpu: "Example GPU 7000".to_owned(),
@@ -616,10 +809,11 @@ mod tests {
                 needs: 1_500_000_000,
             })),
             false,
+            english,
         );
-        let off = runs_status(Some(&RunsOn::Cpu), false);
-        let looking = runs_status(None, false);
-        let turned_off = runs_status(Some(&RunsOn::Cpu), true);
+        let off = runs_status(Some(&RunsOn::Cpu), false, english);
+        let looking = runs_status(None, false, english);
+        let turned_off = runs_status(Some(&RunsOn::Cpu), true, english);
 
         assert_eq!(
             on_gpu,

@@ -38,6 +38,7 @@ mod schedule;
 mod session;
 mod session_search;
 mod settings;
+mod speech_hints;
 mod stored_bool;
 mod task;
 mod terminal;
@@ -114,6 +115,10 @@ pub use session_search::{
     SessionSearchId, SessionSearchParams, SessionSearchProgress, SessionsOlderParams, Speaker,
 };
 pub use settings::Settings;
+pub use speech_hints::{
+    MAX_SPEECH_HINTS_BYTES, SPEECH_HINTS_FILE, SPEECH_HINTS_FOLDER, SpeechHintsFile,
+    SpeechHintsParams,
+};
 pub use stored_bool::{FromStoredBool, enum_or_stored_bool};
 pub use task::{
     AgentWorks, KEPT_RUNS, KeepRuns, LastRunWorks, MAX_TASK_IMAGES, MAX_TASK_IMAGES_BYTES,

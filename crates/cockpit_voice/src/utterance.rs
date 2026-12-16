@@ -395,6 +395,7 @@ mod tests {
         LevelControl::new().apply(&mut pcm);
         let model = match std::env::var("VOICE_TEST_MODEL").as_deref() {
             Ok("ultra") => SpeechModel::Ultra,
+            Ok("whisper") => SpeechModel::WhisperTurbo,
             Ok(_) | Err(_) => SpeechModel::UnifiedEn,
         };
         let processor = match std::env::var("VOICE_TEST_PROCESSOR").as_deref() {

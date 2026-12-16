@@ -63,6 +63,7 @@ pub mod settings;
 mod shortcuts;
 pub mod sidebar_keys;
 pub mod source_stop;
+pub mod speech_hints;
 pub mod stop_session;
 pub mod subagent_menu;
 pub mod tab_menu;

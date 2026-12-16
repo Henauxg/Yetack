@@ -8,7 +8,8 @@ use claude_protocol::{ControlRequest, TaskId};
 use cockpit_protocol::{
     AgentId, ErrorBody, ErrorCode, Event, FindFilesParams, FoldersListParams, HistoryParams,
     ListDirParams, MAX_LINE_BYTES, McpRemoveParams, McpToggleAction, ReadFileParams, Request,
-    ResponseBody, SessionResumeParams, Settings, SlashCommand, StopProcessParams,
+    ResponseBody, SessionResumeParams, Settings, SlashCommand, SpeechHintsParams,
+    StopProcessParams,
 };
 use tokio::time;
 
@@ -24,7 +25,7 @@ use crate::read_file::{Content, Found};
 use crate::sessions::AccountFolder;
 use crate::store::{DaemonSettings, LogName};
 use crate::transcript::{finished_edits, touched_files, words};
-use crate::{browse, git, machine_load, mcp_remove, read_file, sessions};
+use crate::{browse, git, machine_load, mcp_remove, read_file, sessions, speech_hints};
 
 /// The most JSON bytes of edits a file's answer holds.
 const MAX_EDITS_BYTES: usize = MAX_LINE_BYTES / 4;
@@ -187,6 +188,7 @@ impl Hub {
             Request::AgentReadFile(params) => self.read_file(params, reply),
             Request::AgentListDir(params) => self.list_dir(params, reply),
             Request::AgentFindFiles(params) => self.find_files(params, reply),
+            Request::AgentSpeechHints(params) => self.speech_hints(params, reply),
             Request::AgentGitFile(params) => {
                 self.git_request(params.agent, reply, |access| async move {
                     let answer = git::file(access.folder, access.touched, access.home, params.path);
@@ -440,6 +442,24 @@ impl Hub {
         });
     }
 
+    fn speech_hints(&self, params: SpeechHintsParams, reply: Reply) {
+        let folder = match self.agent(params.agent) {
+            Ok(agent) => agent.record.folder.clone(),
+            Err(error) => return agents::respond(reply, Err(error)),
+        };
+        let home = std::env::var_os(HOME_ENV).map(PathBuf::from);
+        tokio::spawn(async move {
+            let found = speech_hints::find(folder, home).await;
+            let result = match found {
+                Ok(speech_hints::Found { file, folder }) => {
+                    Ok(ResponseBody::SpeechHints { file, folder })
+                }
+                Err(error) => Err(error.to_error_body()),
+            };
+            agents::respond(reply, result);
+        });
+    }
+
     /// Answers a git request in a task of its own, with what `request` makes of the agent's file
     /// access.
     fn git_request<F>(&self, agent: AgentId, reply: Reply, request: impl FnOnce(FileAccess) -> F)
@@ -626,6 +646,73 @@ mod tests {
             panic!("an error, not {refused:?}");
         };
         assert_eq!(error.code, ErrorCode::InvalidRequest);
+    }
+
+    #[tokio::test]
+    async fn speech_hints_answer_the_agents_nearest_file_or_that_it_does_not_exist() {
+        use cockpit_protocol::{
+            AccountId, Mark, Position, ResponseResult, SPEECH_HINTS_FILE, SPEECH_HINTS_FOLDER,
+            SpeechHintsFile, Timestamp,
+        };
+        use tokio::sync::oneshot;
+
+        use crate::store::{AgentRecord, ResumeAs};
+
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs) = Hub::for_tests_with_inputs(&temp.path().join("state"));
+        let shop = read_file::canonical(temp.path()).unwrap().join("shop");
+        std::fs::create_dir_all(shop.join(read_file::GIT_ENTRY)).unwrap();
+        std::fs::create_dir_all(shop.join("src")).unwrap();
+        let hints = shop.join(SPEECH_HINTS_FOLDER).join(SPEECH_HINTS_FILE);
+        std::fs::create_dir_all(hints.parent().unwrap()).unwrap();
+        std::fs::write(&hints, "checkout_cart\n").unwrap();
+        let agent = AgentId::new(1);
+        let record = AgentRecord {
+            id: agent,
+            title: "Fix the cart".to_owned(),
+            folder: shop.join("src"),
+            session: None,
+            model: None,
+            effort: None,
+            mode: None,
+            running: false,
+            started_at: Timestamp::from_unix_millis(0),
+            past: None,
+            position: Position::default(),
+            process: None,
+            account: AccountId::DEFAULT,
+            mark: Mark::Unmarked,
+            resume_as: ResumeAs::Same,
+            task: None,
+        };
+        hub.add_agent(record, None, None);
+        let mut ask = |agent: AgentId| {
+            let (reply, answer) = oneshot::channel();
+            hub.request(
+                Request::AgentSpeechHints(SpeechHintsParams { agent }),
+                reply,
+            );
+            answer
+        };
+
+        let found = ask(agent);
+        let missing = ask(AgentId::new(9)).await.unwrap();
+        let found = hub.await_answer(&mut inputs, found).await;
+
+        assert_eq!(
+            found.unwrap(),
+            ResponseBody::SpeechHints {
+                file: Some(SpeechHintsFile {
+                    path: hints,
+                    text: "checkout_cart\n".to_owned(),
+                }),
+                folder: shop,
+            }
+        );
+        let ResponseResult::Error(error) = missing else {
+            panic!("an error, not {missing:?}");
+        };
+        assert_eq!(error.code, ErrorCode::NotFound);
     }
 
     #[test]

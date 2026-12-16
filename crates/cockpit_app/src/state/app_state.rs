@@ -33,6 +33,7 @@ use super::relocate::FormId;
 use super::resume::Resume;
 use super::sending::Sending;
 use super::server_setup::{InstallReport, ServerSetup};
+use super::speech_hints::AgentSpeechHints;
 use super::tasks::TaskListing;
 use super::terminals::AgentTerminals;
 use super::transcript::Transcript;
@@ -303,6 +304,8 @@ pub struct AgentEntry {
     pub sending: Sending,
     /// The Resume of the agent, while it has exited.
     pub resume: Resume,
+    /// The names of its project that dictation favors.
+    pub speech_hints: AgentSpeechHints,
 }
 
 /// When the agent's running turn started.
@@ -460,6 +463,7 @@ impl AgentEntry {
             git: AgentGit::default(),
             sending: Sending::default(),
             resume: Resume::default(),
+            speech_hints: AgentSpeechHints::default(),
         }
     }
 

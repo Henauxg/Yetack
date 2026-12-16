@@ -28,6 +28,16 @@ pub enum LiveRefresh {
     Off,
 }
 
+/// The language Whisper turbo writes. The Parakeet models do without: unified EN knows English
+/// alone, and Ultra picks the language of each segment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Language {
+    #[default]
+    English,
+    /// Whisper picks the language of each segment.
+    Detect,
+}
+
 /// What a recording asks for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecordingOptions {
@@ -37,6 +47,9 @@ pub struct RecordingOptions {
     pub microphone: Option<String>,
     pub model: SpeechModel,
     pub processor: Processor,
+    pub language: Language,
+    /// The project's names, which the model favors as it decodes: its speech hints.
+    pub hints: Vec<String>,
 }
 
 /// When the microphone chosen for a recording went missing.
@@ -272,6 +285,8 @@ fn work(files: &Files, commands: &Receiver<Command>) {
                     microphone: options.microphone.as_deref(),
                     model: options.model,
                     processor: options.processor,
+                    language: options.language,
+                    hints: &options.hints,
                     events: &events,
                 };
                 let mut later = None;
@@ -280,7 +295,7 @@ fn work(files: &Files, commands: &Receiver<Command>) {
                 if let Err(error) = recorded {
                     // A model that failed, as on a GPU that stopped answering, loads again at the
                     // next recording.
-                    if matches!(error, VoiceError::Model(_)) {
+                    if matches!(error, VoiceError::Model(_) | VoiceError::NeedsGpu(_)) {
                         models = None;
                     }
                     events(Event::Failed(error));
@@ -392,6 +407,8 @@ struct Recording<'a> {
     microphone: Option<&'a str>,
     model: SpeechModel,
     processor: Processor,
+    language: Language,
+    hints: &'a [String],
     events: &'a Events,
 }
 
@@ -481,6 +498,7 @@ fn record(
         events(Event::Cancelled);
         return Ok(());
     }
+    models.speech.prepare(recording.hints, recording.language);
     let mut control = LevelControl::new();
     let mut utterance = Utterance::new(&mut models.speech, &mut models.detector, recording.refresh);
     let mut reopens = 0;

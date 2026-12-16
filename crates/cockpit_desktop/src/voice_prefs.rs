@@ -6,14 +6,14 @@ use strum::{EnumString, IntoStaticStr, VariantArray};
 
 /// Dictation's settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "SavedVoicePrefs")]
 pub struct VoicePrefs {
     /// Off hides the mic button and frees the talk key.
     pub enabled: bool,
     pub after: AfterDictation,
     pub live: LiveTextRefresh,
-    /// The language picks the speech model.
-    pub language: DictationLanguage,
+    pub model: DictationModel,
+    pub whisper_language: WhisperLanguage,
     pub processor: SpeechProcessor,
     /// The speech model loads when the app starts, and stays loaded, so that a dictation starts
     /// at once. Off, it loads at the first dictation and unloads after a while without one.
@@ -32,10 +32,73 @@ impl Default for VoicePrefs {
             enabled: true,
             after: AfterDictation::default(),
             live: LiveTextRefresh::default(),
-            language: DictationLanguage::default(),
+            model: DictationModel::default(),
+            whisper_language: WhisperLanguage::default(),
             processor: SpeechProcessor::default(),
             keep_ready: false,
             microphone: None,
+        }
+    }
+}
+
+/// The settings as a file holds them, from this version or an earlier one. An earlier one kept
+/// the language, which picked the model.
+#[derive(Deserialize)]
+#[serde(default)]
+struct SavedVoicePrefs {
+    enabled: bool,
+    after: AfterDictation,
+    live: LiveTextRefresh,
+    model: Option<DictationModel>,
+    language: Option<DictationLanguage>,
+    whisper_language: WhisperLanguage,
+    processor: SpeechProcessor,
+    keep_ready: bool,
+    #[serde(deserialize_with = "lenient_name")]
+    microphone: Option<String>,
+}
+
+impl Default for SavedVoicePrefs {
+    fn default() -> Self {
+        let VoicePrefs {
+            enabled,
+            after,
+            live,
+            whisper_language,
+            processor,
+            keep_ready,
+            microphone,
+            ..
+        } = VoicePrefs::default();
+        Self {
+            enabled,
+            after,
+            live,
+            model: None,
+            language: None,
+            whisper_language,
+            processor,
+            keep_ready,
+            microphone,
+        }
+    }
+}
+
+impl From<SavedVoicePrefs> for VoicePrefs {
+    fn from(saved: SavedVoicePrefs) -> Self {
+        let from_language = saved.language.map(|language| match language {
+            DictationLanguage::English => DictationModel::ParakeetUnifiedEn,
+            DictationLanguage::Multilingual => DictationModel::ParakeetUltra,
+        });
+        Self {
+            enabled: saved.enabled,
+            after: saved.after,
+            live: saved.live,
+            model: saved.model.or(from_language).unwrap_or_default(),
+            whisper_language: saved.whisper_language,
+            processor: saved.processor,
+            keep_ready: saved.keep_ready,
+            microphone: saved.microphone,
         }
     }
 }
@@ -82,27 +145,74 @@ impl<'de> Deserialize<'de> for AfterDictation {
     }
 }
 
-/// The language the user dictates in, which picks the speech model.
+/// The language an earlier version of the app saved, which picked the speech model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, EnumString)]
+#[strum(serialize_all = "snake_case")]
+enum DictationLanguage {
+    /// Parakeet unified EN.
+    #[default]
+    English,
+    /// Parakeet Ultra.
+    Multilingual,
+}
+
+/// A word this version does not know, from another version of the app, reads as the default.
+impl<'de> Deserialize<'de> for DictationLanguage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let word = String::deserialize(deserializer)?;
+        Ok(word.parse().unwrap_or_default())
+    }
+}
+
+/// The speech model that writes the text.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumString, IntoStaticStr, VariantArray,
 )]
 #[strum(serialize_all = "snake_case")]
-pub enum DictationLanguage {
-    /// Parakeet unified EN, which knows only English and so never switches to another language.
+pub enum DictationModel {
+    /// English alone, so it never switches to another language.
     #[default]
-    English,
-    /// Parakeet Ultra, which picks the language of each segment among 25.
-    Multilingual,
+    ParakeetUnifiedEn,
+    /// Picks the language of each segment among 25.
+    ParakeetUltra,
+    /// 99 languages, or English alone. It runs only on a GPU.
+    WhisperTurbo,
 }
 
-impl Serialize for DictationLanguage {
+impl Serialize for DictationModel {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.into())
     }
 }
 
 /// A word this version does not know, from another version of the app, reads as the default.
-impl<'de> Deserialize<'de> for DictationLanguage {
+impl<'de> Deserialize<'de> for DictationModel {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let word = String::deserialize(deserializer)?;
+        Ok(word.parse().unwrap_or_default())
+    }
+}
+
+/// The language Whisper turbo writes.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumString, IntoStaticStr, VariantArray,
+)]
+#[strum(serialize_all = "snake_case")]
+pub enum WhisperLanguage {
+    #[default]
+    English,
+    /// Whisper picks the language of each segment.
+    Detect,
+}
+
+impl Serialize for WhisperLanguage {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.into())
+    }
+}
+
+/// A word this version does not know, from another version of the app, reads as the default.
+impl<'de> Deserialize<'de> for WhisperLanguage {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let word = String::deserialize(deserializer)?;
         Ok(word.parse().unwrap_or_default())
@@ -178,7 +288,11 @@ mod tests {
             .iter()
             .map(|&live| live.into())
             .collect();
-        let languages: Vec<&str> = DictationLanguage::VARIANTS
+        let models: Vec<&str> = DictationModel::VARIANTS
+            .iter()
+            .map(|&model| model.into())
+            .collect();
+        let whisper_languages: Vec<&str> = WhisperLanguage::VARIANTS
             .iter()
             .map(|&language| language.into())
             .collect();
@@ -187,18 +301,50 @@ mod tests {
             .map(|&processor| processor.into())
             .collect();
         let unknown: DesktopPrefs = serde_json::from_str(
-            r#"{"voice": {"after": "copy", "live": "always", "language": "klingon", "processor": "npu"}}"#,
+            r#"{"voice": {"after": "copy", "live": "always", "model": "klingon", "whisper_language": "latin", "processor": "npu"}}"#,
         )
         .unwrap();
 
         assert_eq!(afters, ["insert", "insert_and_send"]);
         assert_eq!(lives, ["auto", "every_second", "off"]);
-        assert_eq!(languages, ["english", "multilingual"]);
+        assert_eq!(
+            models,
+            ["parakeet_unified_en", "parakeet_ultra", "whisper_turbo"]
+        );
+        assert_eq!(whisper_languages, ["english", "detect"]);
         assert_eq!(processors, ["gpu", "cpu"]);
         assert_eq!(unknown.voice.after, AfterDictation::Insert);
         assert_eq!(unknown.voice.live, LiveTextRefresh::Auto);
-        assert_eq!(unknown.voice.language, DictationLanguage::English);
+        assert_eq!(unknown.voice.model, DictationModel::ParakeetUnifiedEn);
+        assert_eq!(unknown.voice.whisper_language, WhisperLanguage::English);
         assert_eq!(unknown.voice.processor, SpeechProcessor::Gpu);
+    }
+
+    #[test]
+    fn a_language_saved_by_an_earlier_version_reads_as_its_model() {
+        let read = |text: &str| -> DictationModel {
+            serde_json::from_str::<DesktopPrefs>(text)
+                .unwrap()
+                .voice
+                .model
+        };
+
+        assert_eq!(
+            read(r#"{"voice": {"language": "english"}}"#),
+            DictationModel::ParakeetUnifiedEn
+        );
+        assert_eq!(
+            read(r#"{"voice": {"language": "multilingual"}}"#),
+            DictationModel::ParakeetUltra
+        );
+        assert_eq!(
+            read(r#"{"voice": {"language": "multilingual", "model": "whisper_turbo"}}"#),
+            DictationModel::WhisperTurbo,
+            "the model wins over the language"
+        );
+        let written = serde_json::to_value(VoicePrefs::default()).unwrap();
+        assert_eq!(written.get("language"), None);
+        assert_eq!(written["model"], "parakeet_unified_en");
     }
 
     #[test]

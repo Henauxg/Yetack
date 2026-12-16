@@ -1,5 +1,5 @@
 //! The speech models' download: files pinned to a commit, checked by their SHA-256, and kept in
-//! the app's state folder. The language in Settings picks the model.
+//! the app's state folder. Settings picks the model.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -13,7 +13,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::config::Environment;
 use crate::prefs_file::PREFS_FOLDER;
 use crate::self_update;
-use crate::voice_prefs::DictationLanguage;
+use crate::voice_prefs::DictationModel;
 
 const MODELS_FOLDER: &str = "voice-models";
 /// In the app's state folder while the GPU runs code for the first time.
@@ -53,19 +53,12 @@ pub fn gpu_marker() -> Option<GpuMarker> {
     ))
 }
 
-/// The model that transcribes `language`.
-pub fn speech_model(language: DictationLanguage) -> SpeechModel {
-    match language {
-        DictationLanguage::English => SpeechModel::UnifiedEn,
-        DictationLanguage::Multilingual => SpeechModel::Ultra,
-    }
-}
-
-/// The model of the other language.
-pub fn other(model: SpeechModel) -> SpeechModel {
+/// The speech model of the choice in Settings.
+pub fn speech_model(model: DictationModel) -> SpeechModel {
     match model {
-        SpeechModel::UnifiedEn => SpeechModel::Ultra,
-        SpeechModel::Ultra => SpeechModel::UnifiedEn,
+        DictationModel::ParakeetUnifiedEn => SpeechModel::UnifiedEn,
+        DictationModel::ParakeetUltra => SpeechModel::Ultra,
+        DictationModel::WhisperTurbo => SpeechModel::WhisperTurbo,
     }
 }
 
@@ -284,14 +277,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn each_language_has_its_model_and_the_other_language_the_other() {
-        let english = speech_model(DictationLanguage::English);
-        let multilingual = speech_model(DictationLanguage::Multilingual);
+    fn each_choice_has_its_own_model() {
+        use strum::VariantArray;
 
-        assert_eq!(english, SpeechModel::UnifiedEn);
-        assert_eq!(multilingual, SpeechModel::Ultra);
-        assert_eq!(other(english), multilingual);
-        assert_eq!(other(multilingual), english);
+        let models: Vec<SpeechModel> = DictationModel::VARIANTS
+            .iter()
+            .map(|&model| speech_model(model))
+            .collect();
+
+        assert_eq!(models, SpeechModel::ALL);
     }
 
     #[test]

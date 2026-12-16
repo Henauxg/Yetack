@@ -45,15 +45,15 @@ use cockpit_protocol::{
     SessionMatch, SessionResumeParams, SessionSearchEnd, SessionSearchId, SessionSearchParams,
     SessionSearchProgress, SessionUse, SessionsOlderParams, SetEffortParams, SetModeParams,
     SetModelParams, Settings, ShellChoice, SignIn, SignInWait, SlashCommand, Snapshot, Speaker,
-    StartParams, StopProcessParams, StopTaskParams, Subagent, SubagentRun, SubagentStatus,
-    SubagentToolCall, Task, TaskDate, TaskId, TaskListItem, TaskParams, TaskPauseParams,
-    TaskProgress, TaskRun, TaskSaveParams, TaskSpec, TaskStatus, TaskTime, TaskZone,
-    TerminalChange, TerminalCursor, TerminalExit, TerminalId, TerminalInfo, TerminalInputParams,
-    TerminalOpenParams, TerminalOwner, TerminalParams, TerminalReadParams, TerminalRenameParams,
-    TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate,
-    TextRead, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TranscriptItem, TransferAction,
-    TransferFile, TransferId, TransferParams, TransferPart, TurnEnd, TurnOutcome, Upstream,
-    UsageWindow, UserMessage, WaitingPrompt, WaitingState, Weekday, WindowUsage,
+    SpeechHintsFile, SpeechHintsParams, StartParams, StopProcessParams, StopTaskParams, Subagent,
+    SubagentRun, SubagentStatus, SubagentToolCall, Task, TaskDate, TaskId, TaskListItem,
+    TaskParams, TaskPauseParams, TaskProgress, TaskRun, TaskSaveParams, TaskSpec, TaskStatus,
+    TaskTime, TaskZone, TerminalChange, TerminalCursor, TerminalExit, TerminalId, TerminalInfo,
+    TerminalInputParams, TerminalOpenParams, TerminalOwner, TerminalParams, TerminalReadParams,
+    TerminalRenameParams, TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt,
+    TerminalUpdate, TextRead, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TranscriptItem,
+    TransferAction, TransferFile, TransferId, TransferParams, TransferPart, TurnEnd, TurnOutcome,
+    Upstream, UsageWindow, UserMessage, WaitingPrompt, WaitingState, Weekday, WindowUsage,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -844,6 +844,7 @@ fn requests() -> Vec<Request> {
             agent,
             name: "login".to_owned(),
         }),
+        Request::AgentSpeechHints(SpeechHintsParams { agent }),
         Request::AgentGitFile(GitFileParams {
             agent,
             path: PathBuf::from("/srv/app/src/login.rs"),
@@ -1090,6 +1091,13 @@ fn tasks() -> Vec<Task> {
             image_count: 0,
         },
     ]
+}
+
+fn speech_hints_file() -> SpeechHintsFile {
+    SpeechHintsFile {
+        path: PathBuf::from("/srv/projects/shop/.yetack/speech-hints.txt"),
+        text: "# Names in the shop\ncheckout_cart\nInvoiceMaker\n".to_owned(),
+    }
 }
 
 fn dir_listing() -> DirListing {
@@ -1418,6 +1426,10 @@ fn response_bodies() -> Vec<ResponseBody> {
                 files: 2_100_000,
                 seconds: 15,
             },
+        },
+        ResponseBody::SpeechHints {
+            file: Some(speech_hints_file()),
+            folder: PathBuf::from("/srv/projects/shop"),
         },
         ResponseBody::GitFile(GitFile::Committed {
             head: git_commit(),
@@ -1833,6 +1845,7 @@ fn method_names_are_pinned() {
             "agent.read_file",
             "agent.list_dir",
             "agent.find_files",
+            "agent.speech_hints",
             "agent.git_file",
             "agent.git_blame",
             "agent.git_log",
@@ -1952,6 +1965,7 @@ fn message_and_body_tags_are_pinned() {
             "file_matches",
             "ignored_file_matches",
             "file_not_found",
+            "speech_hints",
             "git_file",
             "git_blame",
             "git_log",
@@ -2876,6 +2890,48 @@ fn a_folder_listing_on_the_wire() {
                 "completeness": "complete",
             }},
         }),
+    );
+}
+
+#[test]
+fn speech_hints_on_the_wire() {
+    let request = ClientMessage::Request {
+        id: RequestId::new(13),
+        request: Box::new(Request::AgentSpeechHints(SpeechHintsParams {
+            agent: agent(),
+        })),
+    };
+    let found = ResponseBody::SpeechHints {
+        file: Some(speech_hints_file()),
+        folder: PathBuf::from("/srv/projects/shop"),
+    };
+    let none = ResponseBody::SpeechHints {
+        file: None,
+        folder: PathBuf::from("/srv/projects/notes"),
+    };
+
+    assert_wire(
+        &request,
+        json!({
+            "type": "request",
+            "id": 13,
+            "request": {"method": "agent.speech_hints", "params": {"agent": 3}},
+        }),
+    );
+    assert_wire(
+        &found,
+        json!({
+            "type": "speech_hints",
+            "file": {
+                "path": "/srv/projects/shop/.yetack/speech-hints.txt",
+                "text": "# Names in the shop\ncheckout_cart\nInvoiceMaker\n",
+            },
+            "folder": "/srv/projects/shop",
+        }),
+    );
+    assert_wire(
+        &none,
+        json!({"type": "speech_hints", "file": null, "folder": "/srv/projects/notes"}),
     );
 }
 

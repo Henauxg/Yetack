@@ -63,6 +63,7 @@ impl Request {
             Self::AgentReadFile(params) => &mut params.agent,
             Self::AgentListDir(params) => &mut params.agent,
             Self::AgentFindFiles(params) => &mut params.agent,
+            Self::AgentSpeechHints(params) => &mut params.agent,
             Self::AgentGitFile(params)
             | Self::AgentGitBlame(params)
             | Self::AgentGitLog(params) => &mut params.agent,
@@ -156,6 +157,7 @@ impl ResponseBody {
             | Self::FileMatches { .. }
             | Self::IgnoredFileMatches { .. }
             | Self::FileNotFound { .. }
+            | Self::SpeechHints { .. }
             | Self::Directory(_)
             | Self::GitFile(_)
             | Self::GitBlame(_)

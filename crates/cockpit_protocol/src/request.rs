@@ -20,6 +20,7 @@ use crate::ids::{
 };
 use crate::session_search::{SessionLookupParams, SessionSearchParams, SessionsOlderParams};
 use crate::settings::Settings;
+use crate::speech_hints::SpeechHintsParams;
 use crate::task::{TaskParams, TaskPauseParams, TaskSaveParams};
 use crate::terminal::{
     MachineTerminalOpenParams, TerminalInputParams, TerminalOpenParams, TerminalParams,
@@ -152,6 +153,10 @@ pub enum Request {
     /// The files whose name holds a text, in the agent's folder and the checkouts it worked in.
     /// Answered by `FileMatches`.
     AgentFindFiles(FindFilesParams),
+    /// The hints file nearest to the agent's folder, for dictation: the first
+    /// `.yetack/speech-hints.txt` from the folder up to the top folder of its git checkout.
+    /// Answered by `SpeechHints`.
+    AgentSpeechHints(SpeechHintsParams),
     /// A file's text in the last commit of its checkout. Answered by `GitFile`.
     AgentGitFile(GitFileParams),
     /// Who last changed each line of a file's last committed text. Answered by `GitBlame`.
@@ -353,6 +358,8 @@ pub enum Method {
     AgentListDir,
     #[strum(serialize = "agent.find_files")]
     AgentFindFiles,
+    #[strum(serialize = "agent.speech_hints")]
+    AgentSpeechHints,
     #[strum(serialize = "agent.git_file")]
     AgentGitFile,
     #[strum(serialize = "agent.git_blame")]
@@ -880,6 +887,7 @@ impl Request {
             Self::AgentReadFile(_) => Method::AgentReadFile,
             Self::AgentListDir(_) => Method::AgentListDir,
             Self::AgentFindFiles(_) => Method::AgentFindFiles,
+            Self::AgentSpeechHints(_) => Method::AgentSpeechHints,
             Self::AgentGitFile(_) => Method::AgentGitFile,
             Self::AgentGitBlame(_) => Method::AgentGitBlame,
             Self::AgentGitLog(_) => Method::AgentGitLog,
@@ -987,6 +995,7 @@ impl Serialize for Request {
             Self::AgentReadFile(params) => tagged(method, params, serializer),
             Self::AgentListDir(params) => tagged(method, params, serializer),
             Self::AgentFindFiles(params) => tagged(method, params, serializer),
+            Self::AgentSpeechHints(params) => tagged(method, params, serializer),
             Self::AgentGitFile(params)
             | Self::AgentGitBlame(params)
             | Self::AgentGitLog(params) => tagged(method, params, serializer),
@@ -1092,6 +1101,7 @@ impl<'de> Deserialize<'de> for Request {
             Method::AgentReadFile => Self::AgentReadFile(params(raw)?),
             Method::AgentListDir => Self::AgentListDir(params(raw)?),
             Method::AgentFindFiles => Self::AgentFindFiles(params(raw)?),
+            Method::AgentSpeechHints => Self::AgentSpeechHints(params(raw)?),
             Method::AgentGitFile => Self::AgentGitFile(params(raw)?),
             Method::AgentGitBlame => Self::AgentGitBlame(params(raw)?),
             Method::AgentGitLog => Self::AgentGitLog(params(raw)?),

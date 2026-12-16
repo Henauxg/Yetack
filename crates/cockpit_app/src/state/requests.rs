@@ -33,7 +33,8 @@ use super::ui_state::{Dialog, OpenFileView, RelocateAction};
 use super::{
     account_copy, accounts, actions, chat_images, chat_reveal, claude_command, claude_defaults,
     details_updates, file_edits, file_tree, git, machine_terminals, mcp_auth_check, mcp_reconnect,
-    mcp_sign_in, page_copy, past_sessions, saved_files, send_later, tasks, terminals, transfer,
+    mcp_sign_in, page_copy, past_sessions, saved_files, send_later, speech_hints, tasks, terminals,
+    transfer,
 };
 use crate::machine::MachineId;
 use crate::path_style;
@@ -185,6 +186,10 @@ pub enum Purpose {
     ListDir {
         agent: AgentId,
         folder: PathBuf,
+    },
+    /// `agent.speech_hints`, for dictation.
+    SpeechHints {
+        agent: AgentId,
     },
     /// The project's files for the "Open file" dialog's bare name.
     FindFiles {
@@ -470,6 +475,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
             requests.extend(window_requests(state, agent));
         }
     }
+    requests.extend(speech_hints::needed_requests(state));
     let Some(agent) = state
         .ui
         .selected
@@ -1213,6 +1219,17 @@ pub fn apply_response(
             };
             past_sessions::older_answered(state, machine, account, answer);
         }
+        Purpose::SpeechHints { agent } => {
+            let answer = match result {
+                Ok(ResponseBody::SpeechHints { file, folder }) => {
+                    speech_hints::Answer::Found { file, folder }
+                }
+                Err(failure) if failure.unknown_method => speech_hints::Answer::OlderDaemon,
+                Err(failure) if failure.transient => speech_hints::Answer::Lost,
+                other => speech_hints::Answer::Failed(Failure::from_result(other).message),
+            };
+            speech_hints::answered(state, agent, answer);
+        }
         // An answer for a folder or a name the dialog no longer shows is dropped.
         Purpose::ListDir { agent, folder } => {
             if let Some(Dialog::OpenFile(view)) = &mut state.ui.dialog
@@ -1599,7 +1616,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_an_agent_asks_for_its_history_details_and_git_once() {
+    fn opening_an_agent_asks_for_its_speech_hints_history_details_and_git_once() {
         let mut state = connected_with_selection();
 
         let first = needed_requests(&mut state);
@@ -1610,6 +1627,7 @@ mod tests {
             [
                 // Once per connection, for the machine.
                 Method::TasksList,
+                Method::AgentSpeechHints,
                 Method::AgentHistory,
                 Method::AgentDetails,
                 Method::AgentGitStatus

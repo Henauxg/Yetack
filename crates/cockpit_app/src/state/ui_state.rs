@@ -70,6 +70,10 @@ pub enum Block {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Popover {
     Usage,
+    /// The menu of an agent's speech hints, from a right-click on its message's mic.
+    SpeechHints {
+        agent: AgentId,
+    },
     /// The machine's load, from the header's Load chip.
     Load,
     Model,

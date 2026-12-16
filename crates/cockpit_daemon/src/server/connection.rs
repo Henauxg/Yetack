@@ -839,8 +839,9 @@ mod tests {
     #[test]
     fn an_agents_session_takes_only_its_own_reads() {
         use cockpit_protocol::{
-            AgentParams, DaemonId, MachineTerminalOpenParams, TaskId, TaskParams, TaskPauseParams,
-            TerminalId, TerminalOwner, TerminalParams, TerminalReadParams, TerminalSize,
+            AgentParams, DaemonId, MachineTerminalOpenParams, SpeechHintsParams, TaskId,
+            TaskParams, TaskPauseParams, TerminalId, TerminalOwner, TerminalParams,
+            TerminalReadParams, TerminalSize,
         };
 
         let agent = AgentId::new(4);
@@ -904,6 +905,10 @@ mod tests {
         // A search reads the text of every past session of an account.
         let search = check_agent_request(&search_request(), agent);
         let search_cancel = check_agent_request(&Request::SessionsSearchCancel, agent);
+        let speech_hints = check_agent_request(
+            &Request::AgentSpeechHints(SpeechHintsParams { agent }),
+            agent,
+        );
 
         assert_eq!(list, Ok(()));
         assert_eq!(own, Ok(()));
@@ -929,6 +934,7 @@ mod tests {
                 .unwrap_err()
                 .contains("`sessions.search_cancel`")
         );
+        assert!(speech_hints.unwrap_err().contains("`agent.speech_hints`"));
     }
 
     /// A second app follows the first one's change, and an app that joins later reads it in the

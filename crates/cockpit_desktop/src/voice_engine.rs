@@ -6,11 +6,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use cockpit_app::state::{AppState, Drafts, actions};
+use cockpit_app::state::{AppState, Drafts, actions, speech_hints};
 use cockpit_protocol::{AgentId, ItemId, PromptDelivery};
 use cockpit_voice::{
-    Event, GpuMarker, LiveRefresh, Microphones, Missing, NoGpu, Processor, RecordingOptions, Runs,
-    SpeechModel, Voice, VoiceError,
+    Event, GpuMarker, Language, LiveRefresh, Microphones, Missing, NoGpu, Processor,
+    RecordingOptions, Runs, SpeechModel, Voice, VoiceError,
 };
 use dioxus::prelude::*;
 use tokio::sync::mpsc::{self, UnboundedReceiver as Receiver};
@@ -19,25 +19,28 @@ use crate::bridge::{self, COMPOSER_ID, Focus, NEW_AGENT_PROMPT_ID};
 use crate::connection::Cockpit;
 use crate::ui::{COMMENT_FIELD_ID, answer_field_id};
 use crate::voice_desk::VoiceCommand;
+use crate::voice_hints;
 use crate::voice_models::{self, DownloadNews};
-use crate::voice_prefs::{DictationLanguage, LiveTextRefresh, SpeechProcessor};
+use crate::voice_prefs::{
+    DictationModel, LiveTextRefresh, SpeechProcessor, VoicePrefs, WhisperLanguage,
+};
 use crate::voice_state::{
-    self, CpuBecause, Destination, Dictation, DownloadFrom, Field, Finished, Landing, LiveWords,
-    MicMissing, MicrophoneList, ModelStatus, RunsExpected, RunsKnown, RunsOn, Unavailable,
-    VoiceCard, VoiceState, WorkerOrder,
+    self, CpuBecause, Destination, Dictation, DownloadFrom, Field, Finished, GpuMissing, Landing,
+    LiveWords, MicMissing, MicrophoneList, ModelStatus, RunsExpected, RunsKnown, RunsOn,
+    Unavailable, VoiceCard, VoiceState, WorkerOrder,
 };
 
 /// Tries to delete the models this many times, while the worker lets go of them.
 const REMOVE_TRIES: u32 = 20;
 const REMOVE_WAIT: Duration = Duration::from_millis(100);
 
-pub fn initial_state(language: DictationLanguage) -> VoiceState {
+pub fn initial_state(chosen: DictationModel) -> VoiceState {
     let folder = voice_models::folder();
-    let (model, other_model) = on_disk(folder.as_deref(), voice_models::speech_model(language));
+    let (model, others_on_disk) = on_disk(folder.as_deref(), chosen);
     VoiceState {
         dictation: dictation(folder.is_some()),
         model,
-        other_model,
+        others_on_disk,
         ..VoiceState::default()
     }
 }
@@ -73,15 +76,25 @@ fn load_library() -> Result<(), Unavailable> {
     cockpit_voice::check_library().map_err(|error| Unavailable::Library(error.to_string()))
 }
 
-/// Whether `model` is in `folder`, and whether the other model is too.
-fn on_disk(folder: Option<&Path>, model: SpeechModel) -> (ModelStatus, bool) {
-    let present = |model| folder.is_some_and(|folder| voice_models::present(folder, model));
-    let status = if present(model) {
+/// Whether the model `chosen` is in `folder`, and which other models are.
+fn on_disk(folder: Option<&Path>, chosen: DictationModel) -> (ModelStatus, Vec<DictationModel>) {
+    use strum::VariantArray;
+
+    let present = |model| {
+        folder
+            .is_some_and(|folder| voice_models::present(folder, voice_models::speech_model(model)))
+    };
+    let status = if present(chosen) {
         ModelStatus::Ready
     } else {
         ModelStatus::Missing
     };
-    (status, present(voice_models::other(model)))
+    let others = DictationModel::VARIANTS
+        .iter()
+        .copied()
+        .filter(|&model| model != chosen && present(model))
+        .collect();
+    (status, others)
 }
 
 /// The task's own state.
@@ -96,12 +109,12 @@ struct Desk {
     recording: u32,
     events: mpsc::UnboundedSender<(u32, Event)>,
     /// What the current recording asked for.
-    asked: Option<(DictationLanguage, SpeechProcessor)>,
+    asked: Option<(DictationModel, SpeechProcessor)>,
     /// The number of the last request to keep the model loaded: the events of an earlier one are
     /// dropped.
     keep: u32,
     /// What the model kept loaded is for, while it is kept.
-    kept_for: Option<(DictationLanguage, SpeechProcessor)>,
+    kept_for: Option<(DictationModel, SpeechProcessor)>,
     kept_events: mpsc::UnboundedSender<(u32, Event)>,
     /// Where the worker's answers go, when asked where the model would run.
     probed: mpsc::UnboundedSender<(SpeechProcessor, Result<Runs, VoiceError>)>,
@@ -141,6 +154,7 @@ pub async fn run(
         listed,
     };
     desk.after_a_gpu_crash();
+    desk.look_for_gpu_if_needed();
     desk.keep_if_wanted();
     loop {
         tokio::select! {
@@ -180,11 +194,19 @@ impl Desk {
         let order = match command {
             VoiceCommand::Press(field) => {
                 let target = self.target(field);
-                self.state.write().press(target, now)
+                if self.refused_without_gpu(target) {
+                    WorkerOrder::Nothing
+                } else {
+                    self.state.write().press(target, now)
+                }
             }
             VoiceCommand::Click(field) => {
                 let target = self.target(field);
-                self.state.write().click(target, now)
+                if self.refused_without_gpu(target) {
+                    WorkerOrder::Nothing
+                } else {
+                    self.state.write().click(target, now)
+                }
             }
             VoiceCommand::Release => self.state.write().release(now),
             VoiceCommand::Blur => self.state.write().blur(),
@@ -206,19 +228,15 @@ impl Desk {
                 }
                 WorkerOrder::Nothing
             }
-            VoiceCommand::RemoveModel => {
-                self.remove_model(self.chosen()).await;
+            VoiceCommand::RemoveModel(model) => {
+                self.remove_model(voice_models::speech_model(model)).await;
                 WorkerOrder::Nothing
             }
-            VoiceCommand::RemoveOtherModel => {
-                self.remove_model(voice_models::other(self.chosen())).await;
-                WorkerOrder::Nothing
-            }
-            // A download of the other model stops: its progress would show in the place of
-            // this model's.
-            VoiceCommand::LanguageChanged => {
+            // A download of the model chosen before stops: its progress would show in the place
+            // of this model's.
+            VoiceCommand::ModelChanged => {
                 self.news = None;
-                self.state.write().language_changed();
+                self.state.write().model_changed();
                 self.look_at_disk();
                 self.keep_if_wanted();
                 WorkerOrder::Nothing
@@ -308,12 +326,28 @@ impl Desk {
                     let options = RecordingOptions {
                         refresh,
                         microphone: prefs.microphone.clone(),
-                        model: voice_models::speech_model(prefs.language),
+                        model: voice_models::speech_model(prefs.model),
+                        language: match prefs.whisper_language {
+                            WhisperLanguage::English => Language::English,
+                            WhisperLanguage::Detect => Language::Detect,
+                        },
+                        hints: Vec::new(),
                         processor: processor(prefs.processor),
                     };
-                    (options, (prefs.language, prefs.processor))
+                    (options, (prefs.model, prefs.processor))
                 };
                 self.asked = Some(asked);
+                let to = self.state.peek().writing().and_then(Destination::agent);
+                let mut options = options;
+                if let Some(agent) = to {
+                    options.hints = self.hints_of(agent);
+                    // Asked again for the next dictation, since the file may change.
+                    self.cockpit.change(|state| {
+                        speech_hints::ask_again(state, agent);
+                        Vec::new()
+                    });
+                }
+                self.state.write().hints_given = options.hints.len();
                 self.worker()?.start(options, move |event| {
                     // The task ends with the window: the last events have no one to go to.
                     let _ = events.send((recording, event));
@@ -334,9 +368,9 @@ impl Desk {
             Event::Level(level) => self.level.set(level),
             Event::Runs(runs) => {
                 tracing::info!("dictation: the speech model runs {runs}");
-                if let Some((language, processor)) = self.asked {
+                if let Some((model, processor)) = self.asked {
                     self.state.write().loaded_on = Some(RunsKnown {
-                        language,
+                        model,
                         processor,
                         on: runs_on(runs),
                     });
@@ -363,6 +397,9 @@ impl Desk {
                 let finished = self.state.write().done();
                 if let Some(finished) = finished {
                     insert(self.cockpit, finished, &text);
+                    if let Some(agent) = finished.to.agent() {
+                        self.offer_hints(agent);
+                    }
                 }
             }
             Event::Failed(error) => {
@@ -371,6 +408,12 @@ impl Desk {
                     state.model = ModelStatus::Missing;
                 }
                 state.failed(sentence(&error));
+                if let VoiceError::NeedsGpu(why) = error {
+                    remember_refusal(&mut state, self.asked, why.as_ref());
+                    if let Some(missing) = refused_for(why) {
+                        state.card = Some(VoiceCard::NeedsGpu(missing));
+                    }
+                }
             }
         }
     }
@@ -381,9 +424,9 @@ impl Desk {
         match event {
             Event::Runs(runs) => {
                 tracing::info!("dictation: the speech model kept ready runs {runs}");
-                if let Some((language, processor)) = self.kept_for {
+                if let Some((model, processor)) = self.kept_for {
                     self.state.write().loaded_on = Some(RunsKnown {
-                        language,
+                        model,
                         processor,
                         on: runs_on(runs),
                     });
@@ -392,6 +435,9 @@ impl Desk {
             Event::Failed(error) => {
                 if matches!(error, VoiceError::MissingModel(_)) {
                     self.state.write().model = ModelStatus::Missing;
+                }
+                if let VoiceError::NeedsGpu(why) = &error {
+                    remember_refusal(&mut self.state.write(), self.kept_for, why.as_ref());
                 }
                 tracing::warn!("dictation: the speech model to keep ready did not load: {error}");
             }
@@ -414,7 +460,50 @@ impl Desk {
                 RunsOn::Unknown(sentence(&error))
             }
         };
-        self.state.write().expected_on = Some(RunsExpected { processor, on });
+        found(&mut self.state.write(), RunsExpected { processor, on });
+    }
+
+    /// The terms of `agent`'s speech hints, as the daemon last found them.
+    fn hints_of(&self, agent: AgentId) -> Vec<String> {
+        let state = self.cockpit.state.peek();
+        speech_hints::hints(&state, agent)
+            .and_then(|hints| hints.file.as_ref())
+            .map(|file| file.terms.clone())
+            .unwrap_or_default()
+    }
+
+    /// After a dictation into `agent`, on screen, whose folder has no speech hints, the card offers
+    /// to have the agent write them.
+    fn offer_hints(&mut self, agent: AgentId) {
+        let offer = {
+            let state = self.cockpit.state.peek();
+            let folder = state
+                .agents
+                .get(&agent)
+                .filter(|_| state.ui.selected == Some(agent))
+                .map(|entry| entry.summary.folder.clone());
+            let file = speech_hints::hints(&state, agent)
+                .filter(|hints| hints.file.is_none())
+                .map(|hints| voice_hints::new_file(&hints.folder));
+            folder.zip(file)
+        };
+        if let Some((folder, file)) = offer {
+            self.state.write().offer_hints(agent, folder, file);
+        }
+    }
+
+    /// Whether the model chosen needs a GPU that, as the Voice tab shows, none can be: the card
+    /// then says so in place of a recording into `target`.
+    fn refused_without_gpu(&mut self, target: Option<Destination>) -> bool {
+        let (model, processor) = {
+            let desktop = self.cockpit.desktop.peek();
+            (desktop.prefs.voice.model, desktop.prefs.voice.processor)
+        };
+        if !voice_models::speech_model(model).needs_gpu() {
+            return false;
+        }
+        let missing = self.state.peek().gpu_missing(model, processor);
+        missing.is_some_and(|missing| self.state.write().refuse_without_gpu(target, missing))
     }
 
     /// The worker, started now unless it runs.
@@ -446,6 +535,16 @@ impl Desk {
         self.state.write().gpu_turned_off = true;
     }
 
+    /// Asks at the app's start where the models would run, when [`looks_for_gpu_at_start`] says
+    /// so, as the Voice tab does at each opening. A dictation then shows the card at once when no
+    /// GPU can run the model. It loads no model.
+    fn look_for_gpu_if_needed(&mut self) {
+        let needed = looks_for_gpu_at_start(&self.cockpit.desktop.peek().prefs.voice);
+        if needed {
+            self.probe();
+        }
+    }
+
     /// Asks the worker where the model would run on the processor chosen, for the Voice tab.
     fn probe(&mut self) {
         if !self.state.peek().available() {
@@ -462,15 +561,15 @@ impl Desk {
         self.worker_answered(asked);
     }
 
-    /// Keeps the model of the language chosen loaded while Settings asks for it and the model
-    /// can load, and lets it unload after a while unused otherwise.
+    /// Keeps the model chosen loaded while Settings asks for it and the model can load, and lets
+    /// it unload after a while unused otherwise.
     fn keep_if_wanted(&mut self) {
-        let (wanted, language, chosen) = {
+        let (wanted, model, chosen) = {
             let desktop = self.cockpit.desktop.peek();
             let prefs = &desktop.prefs.voice;
             (
                 prefs.enabled && prefs.keep_ready,
-                prefs.language,
+                prefs.model,
                 prefs.processor,
             )
         };
@@ -480,12 +579,12 @@ impl Desk {
         };
         self.keep = self.keep.wrapping_add(1);
         let asked = if wanted && can {
-            self.kept_for = Some((language, chosen));
+            self.kept_for = Some((model, chosen));
             let events = self.kept_events.clone();
             let keep = self.keep;
             self.worker().and_then(|voice| {
                 voice.keep_loaded(
-                    voice_models::speech_model(language),
+                    voice_models::speech_model(model),
                     processor(chosen),
                     move |event| {
                         // The task ends with the window: the events have no one to go to.
@@ -519,20 +618,20 @@ impl Desk {
         }
     }
 
-    /// The model of the language chosen in Settings.
-    fn chosen(&self) -> SpeechModel {
-        voice_models::speech_model(self.cockpit.desktop.peek().prefs.voice.language)
+    /// The model chosen in Settings.
+    fn chosen(&self) -> DictationModel {
+        self.cockpit.desktop.peek().prefs.voice.model
     }
 
     /// Reads again which models are on this computer.
     fn look_at_disk(&mut self) {
-        let (model, other_model) = on_disk(self.folder.as_deref(), self.chosen());
+        let (model, others_on_disk) = on_disk(self.folder.as_deref(), self.chosen());
         let mut state = self.state.write();
         // A running download says how far the model is.
         if self.news.is_none() {
             state.model = model;
         }
-        state.other_model = other_model;
+        state.others_on_disk = others_on_disk;
     }
 
     fn start_download(&mut self, from: DownloadFrom) {
@@ -542,7 +641,7 @@ impl Desk {
         let Some(folder) = self.folder.clone() else {
             return;
         };
-        let model = self.chosen();
+        let model = voice_models::speech_model(self.chosen());
         let (news, heard) = mpsc::unbounded_channel();
         self.news = Some(heard);
         self.state
@@ -622,17 +721,66 @@ fn runs_on(runs: Runs) -> RunsOn {
     }
 }
 
-/// The download of `chosen`, the model of the language chosen, ended. The Silero it brought in
-/// may complete the other model.
+/// Remembers that the worker refused the model `asked` for on its processor, since no GPU can run
+/// it, for the reason `why`. "Runs on" and the next dictation then say so without asking the
+/// worker again. `why` is `None` with the GPU off, which the switch already shows.
+fn remember_refusal(
+    state: &mut VoiceState,
+    asked: Option<(DictationModel, SpeechProcessor)>,
+    why: Option<&NoGpu>,
+) {
+    if let (Some((model, processor)), Some(why)) = (asked, why) {
+        state.loaded_on = Some(RunsKnown {
+            model,
+            processor,
+            on: runs_on(Runs::CpuInstead(why.clone())),
+        });
+    }
+}
+
+/// The worker found where models would run, `expected`, without loading one. A GPU found there
+/// takes the place of a refusal remembered on the same processor, whose memory may have freed
+/// since: the next dictation asks the worker again.
+fn found(state: &mut VoiceState, expected: RunsExpected) {
+    let refused = state.loaded_on.as_ref().is_some_and(|known| {
+        known.processor == expected.processor
+            && voice_models::speech_model(known.model).needs_gpu()
+            && GpuMissing::of(&known.on).is_some()
+    });
+    if refused && matches!(expected.on, RunsOn::Gpu(_)) {
+        state.loaded_on = None;
+    }
+    state.expected_on = Some(expected);
+}
+
+/// Whether the app looks for a GPU at its start: dictation is on, the model chosen runs only on a
+/// GPU, and the switch turns the GPU on.
+fn looks_for_gpu_at_start(prefs: &VoicePrefs) -> bool {
+    prefs.enabled
+        && prefs.processor == SpeechProcessor::Gpu
+        && voice_models::speech_model(prefs.model).needs_gpu()
+}
+
+/// Why the worker refused a model that runs only on a GPU, as the card says it. `why` is `None`
+/// when the switch in Settings keeps the GPU off.
+fn refused_for(why: Option<NoGpu>) -> Option<GpuMissing> {
+    match why {
+        None => Some(GpuMissing::Off),
+        Some(why) => GpuMissing::of(&runs_on(Runs::CpuInstead(why))),
+    }
+}
+
+/// The download of `chosen`, the model chosen, ended. The Silero it brought in may complete
+/// other models.
 fn download_finished(
     state: &mut VoiceState,
     folder: Option<&Path>,
-    chosen: SpeechModel,
+    chosen: DictationModel,
     result: Result<(), String>,
 ) {
     state.download_ended(result);
-    let (_, other_model) = on_disk(folder, chosen);
-    state.other_model = other_model;
+    let (_, others_on_disk) = on_disk(folder, chosen);
+    state.others_on_disk = others_on_disk;
 }
 
 fn remove_when_free(folder: &Path, model: SpeechModel) -> io::Result<()> {
@@ -751,7 +899,7 @@ fn sentence(error: &impl Display) -> String {
         return text;
     };
     let rest = chars.as_str();
-    let stop = if rest.ends_with(['.', '!', '?']) {
+    let stop = if rest.ends_with(voice_state::SENTENCE_ENDS) {
         ""
     } else {
         "."
@@ -891,11 +1039,14 @@ mod tests {
         download_finished(
             &mut state,
             Some(folder.path()),
-            SpeechModel::UnifiedEn,
+            DictationModel::ParakeetUnifiedEn,
             Ok(()),
         );
 
-        assert_eq!((state.model, state.other_model), (ModelStatus::Ready, true));
+        assert_eq!(
+            (state.model, state.others_on_disk),
+            (ModelStatus::Ready, vec![DictationModel::ParakeetUltra])
+        );
     }
 
     #[test]
@@ -913,6 +1064,121 @@ mod tests {
                 needs: cockpit_voice::GPU_MEMORY,
             })
         );
+    }
+
+    #[test]
+    fn whisper_refused_by_the_worker_says_why_on_the_card() {
+        let none = refused_for(Some(NoGpu::NoneFound));
+
+        assert_eq!(refused_for(None), Some(GpuMissing::Off));
+        assert_eq!(
+            none,
+            Some(GpuMissing::Elsewhere(
+                "No dedicated GPU was found on this computer.".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_refusal_for_want_of_a_gpu_is_remembered_for_the_next_dictation() {
+        let whisper = DictationModel::WhisperTurbo;
+        let mut state = VoiceState::default();
+        let mut off = VoiceState::default();
+
+        remember_refusal(
+            &mut state,
+            Some((whisper, SpeechProcessor::Gpu)),
+            Some(&NoGpu::NoneFound),
+        );
+        remember_refusal(&mut off, Some((whisper, SpeechProcessor::Cpu)), None);
+
+        assert_eq!(
+            state.gpu_missing(whisper, SpeechProcessor::Gpu),
+            Some(GpuMissing::Elsewhere(
+                "No dedicated GPU was found on this computer.".to_owned()
+            ))
+        );
+        assert_eq!(off.loaded_on, None, "the switch says it already");
+    }
+
+    /// Whisper refused while another program held the GPU's memory: once the tab finds the GPU
+    /// free again, the next dictation asks the worker again.
+    #[test]
+    fn a_gpu_found_again_takes_the_place_of_a_refusal() {
+        let whisper = DictationModel::WhisperTurbo;
+        let gpu = RunsExpected {
+            processor: SpeechProcessor::Gpu,
+            on: RunsOn::Gpu("Example GPU 7000".to_owned()),
+        };
+        let short = NoGpu::LowMemory {
+            gpu: "Example GPU 7000".to_owned(),
+            free: 900_000_000,
+        };
+        let mut state = VoiceState::default();
+        remember_refusal(
+            &mut state,
+            Some((whisper, SpeechProcessor::Gpu)),
+            Some(&short),
+        );
+
+        found(
+            &mut state,
+            RunsExpected {
+                processor: SpeechProcessor::Cpu,
+                on: RunsOn::Cpu,
+            },
+        );
+        let after_the_cpu = state.gpu_missing(whisper, SpeechProcessor::Gpu);
+        found(&mut state, gpu.clone());
+
+        assert!(
+            after_the_cpu.is_some(),
+            "an answer for the CPU says nothing of the GPU"
+        );
+        assert_eq!(state.gpu_missing(whisper, SpeechProcessor::Gpu), None);
+
+        let english = DictationModel::ParakeetUnifiedEn;
+        let on_the_cpu = runs_on(Runs::CpuInstead(short));
+        let mut parakeet = VoiceState {
+            loaded_on: Some(RunsKnown {
+                model: english,
+                processor: SpeechProcessor::Gpu,
+                on: on_the_cpu.clone(),
+            }),
+            ..VoiceState::default()
+        };
+        found(&mut parakeet, gpu);
+        assert_eq!(
+            parakeet.runs_on(english, SpeechProcessor::Gpu),
+            Some(&on_the_cpu),
+            "a model loaded on the CPU instead still runs there"
+        );
+    }
+
+    #[test]
+    fn the_start_looks_for_a_gpu_only_for_a_dictation_that_needs_one() {
+        let whisper = VoicePrefs {
+            model: DictationModel::WhisperTurbo,
+            processor: SpeechProcessor::Gpu,
+            ..VoicePrefs::default()
+        };
+
+        assert!(looks_for_gpu_at_start(&whisper));
+        assert!(
+            !looks_for_gpu_at_start(&VoicePrefs {
+                enabled: false,
+                ..whisper.clone()
+            }),
+            "dictation is off in Settings"
+        );
+        assert!(!looks_for_gpu_at_start(&VoicePrefs {
+            processor: SpeechProcessor::Cpu,
+            ..whisper.clone()
+        }));
+        assert!(!looks_for_gpu_at_start(&VoicePrefs {
+            model: DictationModel::ParakeetUltra,
+            ..whisper
+        }));
     }
 
     #[test]
