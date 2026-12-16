@@ -1412,7 +1412,6 @@ fn RowTimeView(time: RowTime, back: bool) -> Element {
 #[component]
 fn SidebarFoot() -> Element {
     let cockpit: Cockpit = use_context();
-    let settings_open = cockpit.state.read().ui.pages.settings().is_some();
     rsx! {
         div { class: "sidebar-foot",
             ReleaseNotice {}
@@ -1427,7 +1426,7 @@ fn SidebarFoot() -> Element {
                 }
                 span { class: "spacer" }
                 button {
-                    class: if settings_open { "icon-button foot-settings pressed" } else { "icon-button foot-settings" },
+                    class: "icon-button foot-settings",
                     title: "Settings",
                     aria_label: "Settings",
                     onclick: move |_| cockpit.update(settings::open),

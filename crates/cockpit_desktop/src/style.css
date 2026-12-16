@@ -9499,11 +9499,6 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   height: 30px;
 }
 
-.foot-settings.pressed {
-  background: var(--hover);
-  color: var(--text);
-}
-
 .palette {
   left: 20px;
   bottom: calc(100% - 4px);
