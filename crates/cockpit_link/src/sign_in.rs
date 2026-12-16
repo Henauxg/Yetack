@@ -5,11 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use cockpit_app::state::mcp_sign_in::{self, Effects, Listen};
+use cockpit_app::state::{AppState, Outgoing};
 use dioxus::dioxus_core::spawn_forever;
-use dioxus::prelude::ReadableExt;
+use dioxus::prelude::*;
 
-use crate::connection::Cockpit;
-use crate::{browser, sign_in_listener};
+use crate::{link, sign_in_listener};
 
 /// How often the loop looks at the sign-ins.
 const STEP: Duration = Duration::from_millis(250);
@@ -20,7 +20,13 @@ const LISTENER_CHECK: Duration = Duration::from_secs(1);
 static DRIVING: AtomicBool = AtomicBool::new(false);
 
 /// Runs the loop until no sign-in runs, unless it runs already. Call it after a sign-in starts.
-pub fn drive(cockpit: Cockpit) {
+/// `send` takes a request to its machine, as `change`'s does. `open_url` opens a sign-in page in
+/// the browser, and reports its own failure.
+pub fn drive_sign_ins<S, O>(state: Signal<AppState>, send: S, open_url: O)
+where
+    S: FnMut(Outgoing) + Clone + 'static,
+    O: Fn(String) + 'static,
+{
     if DRIVING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -29,7 +35,7 @@ pub fn drive(cockpit: Cockpit) {
             tokio::time::sleep(STEP).await;
             let now = Instant::now();
             let (running, due) = {
-                let state = cockpit.state.read();
+                let state = state.read();
                 (
                     mcp_sign_in::any_running(&state),
                     mcp_sign_in::is_due(&state, now),
@@ -38,7 +44,7 @@ pub fn drive(cockpit: Cockpit) {
             if !running {
                 DRIVING.store(false, Ordering::SeqCst);
                 // A sign-in that started meanwhile found the loop still running.
-                let started = mcp_sign_in::any_running(&cockpit.state.read());
+                let started = mcp_sign_in::any_running(&state.read());
                 if started && !DRIVING.swap(true, Ordering::SeqCst) {
                     continue;
                 }
@@ -46,46 +52,41 @@ pub fn drive(cockpit: Cockpit) {
             }
             if due {
                 let mut effects = Effects::default();
-                cockpit.change(|state| {
+                let ticked = |state: &mut AppState| {
                     let (requests, found) = mcp_sign_in::tick(state, now);
                     effects = found;
                     requests
-                });
-                apply(cockpit, effects);
+                };
+                link::change(state, ticked, send.clone());
+                for url in effects.open {
+                    open_url(url);
+                }
+                for listen in effects.listen {
+                    spawn_forever(listen_for_callback(state, send.clone(), listen));
+                }
             }
         }
     });
 }
 
-fn apply(cockpit: Cockpit, effects: Effects) {
-    for url in effects.open {
-        spawn_forever(async move {
-            if let Err(error) = browser::open(&url).await {
-                tracing::warn!("cannot open the sign-in page: {error}");
-                cockpit.update(|state| {
-                    state
-                        .ui
-                        .report(format!("Cannot open the sign-in page: {error}"));
-                });
-            }
-        });
-    }
-    for listen in effects.listen {
-        spawn_forever(listen_for_callback(cockpit, listen));
-    }
-}
-
 /// Listens until the browser comes back, or until the sign-in stops waiting for it.
-async fn listen_for_callback(cockpit: Cockpit, listen: Listen) {
+async fn listen_for_callback<S>(state: Signal<AppState>, send: S, listen: Listen)
+where
+    S: FnMut(Outgoing) + Clone + 'static,
+{
     let Listen {
         agent,
         server,
         port,
         since,
-        state,
+        state: expected,
     } = listen;
     let failed = |reason: String| {
-        cockpit.update(|state| mcp_sign_in::listen_failed(state, agent, &server, since, reason));
+        let failure = |state: &mut AppState| {
+            mcp_sign_in::listen_failed(state, agent, &server, since, reason);
+            Vec::new()
+        };
+        link::change(state, failure, send.clone());
     };
     let listener = match sign_in_listener::bind(port).await {
         Ok(listener) => listener,
@@ -96,21 +97,24 @@ async fn listen_for_callback(cockpit: Cockpit, listen: Listen) {
             return;
         }
     };
-    let callback = sign_in_listener::next_callback(&listener, port, state.as_deref());
+    let callback = sign_in_listener::next_callback(&listener, port, expected.as_deref());
     tokio::pin!(callback);
     loop {
         tokio::select! {
             result = &mut callback => {
                 match result {
-                    Ok(url) => cockpit.change(|state| {
-                        mcp_sign_in::received(state, agent, &server, since, url)
-                    }),
+                    Ok(url) => {
+                        let received = |state: &mut AppState| {
+                            mcp_sign_in::received(state, agent, &server, since, url)
+                        };
+                        link::change(state, received, send.clone());
+                    }
                     Err(error) => failed(format!("The app stopped listening on port {port}: {error}.")),
                 }
                 return;
             }
             () = tokio::time::sleep(LISTENER_CHECK) => {
-                let waiting = mcp_sign_in::still_listening(&cockpit.state.read(), agent, &server, since);
+                let waiting = mcp_sign_in::still_listening(&state.read(), agent, &server, since);
                 if !waiting {
                     return;
                 }

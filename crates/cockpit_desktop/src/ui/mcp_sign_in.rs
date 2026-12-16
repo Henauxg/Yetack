@@ -10,9 +10,9 @@ use cockpit_protocol::{AgentId, McpServerStatus};
 use dioxus::dioxus_core::spawn_forever;
 use dioxus::prelude::*;
 
+use crate::browser;
 use crate::connection::{Clock, Cockpit};
 use crate::ui::presence::use_presence;
-use crate::{browser, sign_in_tasks};
 
 /// What the box shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,7 +87,9 @@ fn SignInBody(agent: AgentId, server: String, shown: Shown, machine: String) -> 
     let start = move |_| {
         let server = start_server.clone();
         cockpit.change(|state| mcp_sign_in::start(state, agent, &server));
-        sign_in_tasks::drive(cockpit);
+        cockpit_link::drive_sign_ins(cockpit.state, cockpit.sender(), move |url| {
+            open_page(cockpit, url);
+        });
     };
     match shown {
         Shown::Checking => rsx! {
@@ -191,19 +193,7 @@ fn Waiting(agent: AgentId, server: String, url: String, finish: Finish) -> Eleme
         }
         Err(error) => paste_error.set(Some(error)),
     };
-    let open_again = move |_| {
-        let url = url.clone();
-        spawn_forever(async move {
-            if let Err(error) = browser::open(&url).await {
-                tracing::warn!("cannot open the sign-in page: {error}");
-                cockpit.update(|state| {
-                    state
-                        .ui
-                        .report(format!("Cannot open the sign-in page: {error}"));
-                });
-            }
-        });
-    };
+    let open_again = move |_| open_page(cockpit, url.clone());
     let cancel_server = server.clone();
     let mut finish_on_enter = finish_with_paste.clone();
     rsx! {
@@ -253,4 +243,18 @@ fn Waiting(agent: AgentId, server: String, url: String, finish: Finish) -> Eleme
             }
         }
     }
+}
+
+/// Opens a sign-in page in the browser, and reports a failure. The opening outlives the box.
+fn open_page(cockpit: Cockpit, url: String) {
+    spawn_forever(async move {
+        if let Err(error) = browser::open(&url).await {
+            tracing::warn!("cannot open the sign-in page: {error}");
+            cockpit.update(|state| {
+                state
+                    .ui
+                    .report(format!("Cannot open the sign-in page: {error}"));
+            });
+        }
+    });
 }

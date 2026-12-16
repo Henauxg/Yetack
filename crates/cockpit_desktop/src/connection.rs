@@ -151,10 +151,14 @@ impl Cockpit {
     /// Changes the state, then sends the requests the change returns and the ones the open views
     /// now need.
     pub fn change(&self, change: impl FnOnce(&mut AppState) -> Vec<Outgoing>) {
-        cockpit_link::change(self.state, change, |request| {
-            self.daemon.send(ToDaemon::Send(request));
-        });
+        cockpit_link::change(self.state, change, self.sender());
         follow_shared_state(self.state, self.desktop);
+    }
+
+    /// Takes a request to its machine's task, for a task of `cockpit_link` that changes the state
+    /// on its own. The window follows those changes through `use_cockpit`'s effect.
+    pub fn sender(self) -> impl FnMut(Outgoing) + Clone + 'static {
+        move |request| self.daemon.send(ToDaemon::Send(request))
     }
 
     /// Sends a terminal's keys or size without writing the state, which would render the window

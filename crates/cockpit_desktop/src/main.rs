@@ -33,8 +33,6 @@ mod server_daemon;
 #[cfg(unix)]
 mod service;
 mod service_update;
-mod sign_in_listener;
-mod sign_in_tasks;
 mod source_runs;
 #[cfg(all(windows, feature = "voice"))]
 mod speech_library;
