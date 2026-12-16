@@ -179,6 +179,13 @@ pub enum DictationModel {
     WhisperTurbo,
 }
 
+impl DictationModel {
+    /// Whether the model runs only on a GPU.
+    pub fn needs_gpu(self) -> bool {
+        matches!(self, Self::WhisperTurbo)
+    }
+}
+
 impl Serialize for DictationModel {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.into())

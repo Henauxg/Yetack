@@ -18,11 +18,11 @@ use dioxus::prelude::*;
 use crate::bridge;
 use crate::connection::{Clock, Cockpit};
 use crate::ui::icons::{Icon, IconKind};
-use crate::ui::presence::{use_agent_presence, use_presence};
+use crate::ui::presence::{LEAVING, use_agent_presence, use_presence};
 use crate::ui::{COMMENT_FIELD_ID, answer_field_id, dialog_height, prompt_field_id};
 use crate::voice_desk::{VoiceCommand, VoiceDesk};
 use crate::voice_hints::{self, HintsTask};
-use crate::voice_prefs::{AfterDictation, DictationModel};
+use crate::voice_prefs::{AfterDictation, DictationModel, VoicePrefs};
 use crate::voice_state::{
     Destination, DownloadFrom, Field, LiveWords, MicMissing, ModelStatus, VoiceCard, VoicePhase,
     VoiceState, WarmUp,
@@ -56,15 +56,15 @@ pub fn MicButton(agent: AgentId, exited: bool) -> Element {
             state.ui.popover == Some(Popover::SpeechHints { agent }),
         )
     };
-    let (available, phase, missing) = {
+    let (available, phase, note) = {
         let voice = voice.state.read();
+        let desktop = cockpit.desktop.read();
         (
             voice.available(),
             voice.phase,
-            voice.model != ModelStatus::Ready,
+            mic_note(&voice, &desktop.prefs.voice),
         )
     };
-    let badge = use_presence(missing.then_some(()));
     if !available || !enabled {
         return rsx! {};
     }
@@ -82,8 +82,10 @@ pub fn MicButton(agent: AgentId, exited: bool) -> Element {
         (true, AfterDictation::Insert) => "Stop: the text goes in the message".to_owned(),
         (true, AfterDictation::InsertAndSend) => "Stop and send the message".to_owned(),
         (false, _) if off => "Resume the agent to dictate".to_owned(),
-        (false, _) if missing => "Dictate: a click shows the speech model's download".to_owned(),
-        (false, _) => format!("Dictate: hold {keys}, or click"),
+        (false, _) => match note {
+            Some(note) => noted_title(note, None),
+            None => format!("Dictate: hold {keys}, or click"),
+        },
     };
     rsx! {
         span { class: "mic-anchor",
@@ -102,12 +104,7 @@ pub fn MicButton(agent: AgentId, exited: bool) -> Element {
                     cockpit.update(|state| voice_hints::toggle_menu(state, agent));
                 },
                 Icon { kind: IconKind::Mic, size: 16 }
-                if let Some(badge) = badge {
-                    span {
-                        class: if badge.leaving { "mic-badge leaving" } else { "mic-badge" },
-                        aria_hidden: true,
-                    }
-                }
+                MicBadge { note }
             }
             VoiceCardPopover { agent, here: card }
             HintsMenu { agent, open: menu, exited }
@@ -736,6 +733,91 @@ fn LiveText(live: LiveWords, finishing: bool) -> Element {
     }
 }
 
+/// Why a mic wears a dot: what a click shows instead of a recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MicNote {
+    /// The speech model's download.
+    Download,
+    /// Why the model chosen, which runs only on a GPU, cannot run.
+    NeedsGpu(DictationModel),
+}
+
+/// The mics' dot, if any. A model that cannot run and is not downloaded either gets the dot that
+/// says it cannot run, since a click shows that first. No dot shows while a dictation runs or
+/// finishes, since a click then stops it or does nothing.
+fn mic_note(voice: &VoiceState, prefs: &VoicePrefs) -> Option<MicNote> {
+    if voice.phase != VoicePhase::Idle {
+        None
+    } else if prefs.model.needs_gpu() && voice.gpu_missing(prefs.model, prefs.processor).is_some() {
+        Some(MicNote::NeedsGpu(prefs.model))
+    } else if voice.model != ModelStatus::Ready {
+        Some(MicNote::Download)
+    } else {
+        None
+    }
+}
+
+/// The dot on a mic: teal while the speech model is missing, amber while the model chosen cannot
+/// run, as Settings' "Runs on" marks it. A dot drawn with its mic, as when its agent comes on
+/// screen, draws at once.
+#[component]
+fn MicBadge(note: Option<MicNote>) -> Element {
+    let noted_at_mount = use_hook(|| note.is_some());
+    let Some(badge) = use_presence(note) else {
+        return rsx! {};
+    };
+    let base = match badge.value {
+        MicNote::Download => "mic-badge",
+        MicNote::NeedsGpu(_) => "mic-badge warn",
+    };
+    let class = match (badge.leaving, noted_at_mount && badge.opening == 1) {
+        (true, _) => format!("{base} {LEAVING}"),
+        (false, true) => format!("{base} instant"),
+        (false, false) => base.to_owned(),
+    };
+    rsx! {
+        span { class, aria_hidden: true }
+    }
+}
+
+/// What a click on a mic with `note` shows, as its tooltip says it. `what` names a field besides
+/// the message.
+fn noted_title(note: MicNote, what: Option<&str>) -> String {
+    match (note, what) {
+        (MicNote::Download, None) => {
+            "Dictate: a click shows the speech model's download".to_owned()
+        }
+        (MicNote::Download, Some(what)) => {
+            format!("Dictate {what}: a click shows the speech model's download")
+        }
+        (MicNote::NeedsGpu(model), _) => {
+            format!("{} needs a GPU: a click says why", model_name(model))
+        }
+    }
+}
+
+/// What a field's mic is in, for its tooltip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FieldMicState {
+    recording: bool,
+    /// The field's agent exited.
+    exited: bool,
+    note: Option<MicNote>,
+}
+
+/// The tooltip of the mic of the field `what` names: what a click does now.
+fn field_mic_title(what: &str, mic: FieldMicState, keys: &str) -> String {
+    if mic.recording {
+        format!("Stop: the text goes in {what}")
+    } else if mic.exited {
+        "Resume the agent to dictate".to_owned()
+    } else if let Some(note) = mic.note {
+        noted_title(note, Some(what))
+    } else {
+        format!("Dictate {what}: hold {keys}, or click")
+    }
+}
+
 /// The mic of a field besides the message: a quote's comment, a question's "Other" answer, or a
 /// page's prompt. A click starts a dictation into the field, which runs until the
 /// next click, and gives the field the focus, so that Enter and Esc reach it. It is off for an
@@ -758,11 +840,13 @@ pub fn FieldMic(to: Destination) -> Element {
             state.prefs.keys.shown(Command::Talk),
         )
     };
-    let (available, phase, card) = {
+    let (available, phase, note, card) = {
         let voice = voice.state.read();
+        let desktop = cockpit.desktop.read();
         (
             voice.available(),
             voice.phase,
+            mic_note(&voice, &desktop.prefs.voice),
             voice.card_prompt(&cockpit.state.read()),
         )
     };
@@ -784,13 +868,15 @@ pub fn FieldMic(to: Destination) -> Element {
         _ => format!("icon-button {size} mic-button"),
     };
     let what = field_name(to);
-    let title = if recording {
-        format!("Stop: the text goes in {what}")
-    } else if off {
-        "Resume the agent to dictate".to_owned()
-    } else {
-        format!("Dictate {what}: hold {keys}, or click")
-    };
+    let title = field_mic_title(
+        what,
+        FieldMicState {
+            recording,
+            exited,
+            note,
+        },
+        &keys,
+    );
     let field = to.field();
     let field_id = field_id(to);
     let button = rsx! {
@@ -807,6 +893,7 @@ pub fn FieldMic(to: Destination) -> Element {
                 voice.send(VoiceCommand::Click(field));
             },
             Icon { kind: IconKind::Mic, size: icon }
+            MicBadge { note }
         }
     };
     match to {
@@ -999,7 +1086,187 @@ fn RecordingTime(since: Instant) -> Element {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use dioxus::dioxus_core::{AttributeValue, Mutation, Mutations};
+
     use super::*;
+
+    thread_local! {
+        static NOTE: RefCell<Option<Signal<Option<MicNote>>>> = const { RefCell::new(None) };
+    }
+
+    const WITHOUT_GPU: Option<MicNote> = Some(MicNote::NeedsGpu(DictationModel::WhisperTurbo));
+
+    /// A mic drawn with the dot of `at_start`, which the test changes.
+    #[component]
+    fn MicOnScreen(at_start: Option<MicNote>) -> Element {
+        let note = use_signal(|| at_start);
+        NOTE.with(|slot| slot.replace(Some(note)));
+        rsx! {
+            MicBadge { note: note() }
+        }
+    }
+
+    /// A mic drawn alone, with the signal that holds its dot.
+    struct DrawnMic {
+        dom: VirtualDom,
+        note: Signal<Option<MicNote>>,
+    }
+
+    impl DrawnMic {
+        /// Draws a mic with the dot of `at_start`. Returns it with the classes of that draw.
+        fn draw(at_start: Option<MicNote>) -> (Self, Vec<String>) {
+            let mut dom = VirtualDom::new_with_props(MicOnScreen, MicOnScreenProps { at_start });
+            let drawn = classes(&dom.rebuild_to_vec());
+            let note = NOTE
+                .with(|slot| *slot.borrow())
+                .expect("the first draw keeps the signal");
+            (Self { dom, note }, drawn)
+        }
+
+        /// Gives the mic the dot of `note`. Returns the edits of that draw.
+        fn change(&mut self, note: Option<MicNote>) -> Mutations {
+            let mut signal = self.note;
+            self.dom.in_runtime(|| signal.set(note));
+            self.dom.render_immediate_to_vec()
+        }
+    }
+
+    fn classes(mutations: &Mutations) -> Vec<String> {
+        mutations
+            .edits
+            .iter()
+            .filter_map(|edit| match edit {
+                Mutation::SetAttribute {
+                    name: "class",
+                    value: AttributeValue::Text(class),
+                    ..
+                } => Some(class.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_model_that_cannot_run_wears_an_amber_dot() {
+        let (_mic, drawn) = DrawnMic::draw(WITHOUT_GPU);
+
+        assert_eq!(drawn, ["mic-badge warn instant"]);
+    }
+
+    /// A dot that turns from teal to amber or back while it shows changes its class alone: it
+    /// does not leave, and a dot drawn with its mic does not play its entry then.
+    #[test]
+    fn a_dot_changes_color_in_place() {
+        let (mut came, _) = DrawnMic::draw(None);
+        came.change(Some(MicNote::Download));
+        let came_to_amber = came.change(WITHOUT_GPU);
+        let came_to_teal = came.change(Some(MicNote::Download));
+        let (mut drawn, _) = DrawnMic::draw(Some(MicNote::Download));
+        let drawn_to_amber = drawn.change(WITHOUT_GPU);
+
+        assert_eq!(came_to_amber.edits.len(), 1, "{came_to_amber:?}");
+        assert_eq!(classes(&came_to_amber), ["mic-badge warn"]);
+        assert_eq!(came_to_teal.edits.len(), 1, "{came_to_teal:?}");
+        assert_eq!(classes(&came_to_teal), ["mic-badge"]);
+        assert_eq!(drawn_to_amber.edits.len(), 1, "{drawn_to_amber:?}");
+        assert_eq!(classes(&drawn_to_amber), ["mic-badge warn instant"]);
+    }
+
+    #[test]
+    fn a_mic_says_a_model_without_its_gpu_before_its_missing_download() {
+        use crate::voice_prefs::SpeechProcessor;
+
+        let whisper = |processor| VoicePrefs {
+            model: DictationModel::WhisperTurbo,
+            processor,
+            ..VoicePrefs::default()
+        };
+        let parakeet = VoicePrefs::default();
+        let missing = VoiceState::default();
+        let ready = VoiceState {
+            model: ModelStatus::Ready,
+            ..VoiceState::default()
+        };
+
+        assert_eq!(
+            mic_note(&missing, &whisper(SpeechProcessor::Cpu)),
+            WITHOUT_GPU
+        );
+        assert_eq!(
+            mic_note(&ready, &whisper(SpeechProcessor::Cpu)),
+            WITHOUT_GPU,
+            "a downloaded model that cannot run says so too"
+        );
+        assert_eq!(
+            mic_note(&missing, &whisper(SpeechProcessor::Gpu)),
+            Some(MicNote::Download),
+            "until the app knows the GPU, the download comes first"
+        );
+        assert_eq!(mic_note(&missing, &parakeet), Some(MicNote::Download));
+        assert_eq!(mic_note(&ready, &parakeet), None);
+        assert_eq!(
+            noted_title(
+                MicNote::NeedsGpu(DictationModel::WhisperTurbo),
+                Some("the comment")
+            ),
+            "Whisper turbo needs a GPU: a click says why"
+        );
+        assert_eq!(
+            noted_title(MicNote::Download, None),
+            "Dictate: a click shows the speech model's download"
+        );
+    }
+
+    #[test]
+    fn a_mic_wears_no_dot_while_a_dictation_runs() {
+        use crate::voice_prefs::SpeechProcessor;
+
+        let whisper = VoicePrefs {
+            model: DictationModel::WhisperTurbo,
+            processor: SpeechProcessor::Cpu,
+            ..VoicePrefs::default()
+        };
+        let to = Destination::Prompt(PromptField::NewAgent);
+        let recording = VoiceState {
+            phase: VoicePhase::Recording {
+                to,
+                since: Instant::now(),
+                latched: true,
+            },
+            ..VoiceState::default()
+        };
+        let finishing = VoiceState {
+            phase: VoicePhase::Finishing { to, covered: false },
+            ..VoiceState::default()
+        };
+
+        assert_eq!(
+            mic_note(&recording, &whisper),
+            None,
+            "a click stops the dictation"
+        );
+        assert_eq!(
+            mic_note(&recording, &VoicePrefs::default()),
+            None,
+            "a model switched to one not downloaded waits for the dictation's end too"
+        );
+        assert_eq!(mic_note(&finishing, &whisper), None);
+    }
+
+    /// A dot drawn with its mic, as when a switch shows a question's "Other" answer, shows at
+    /// once. A dot that comes while its mic is on screen plays its entry.
+    #[test]
+    fn a_mic_badge_drawn_with_its_mic_shows_at_once() {
+        let (_drawn_missing, at_mount) = DrawnMic::draw(Some(MicNote::Download));
+        let (mut on_screen, before) = DrawnMic::draw(None);
+        let later = classes(&on_screen.change(Some(MicNote::Download)));
+
+        assert_eq!(at_mount, ["mic-badge instant"]);
+        assert!(before.is_empty());
+        assert_eq!(later, ["mic-badge"]);
+    }
 
     #[test]
     fn a_dictation_shows_no_words_until_its_microphone_opens() {
@@ -1037,6 +1304,45 @@ mod tests {
         assert_eq!(
             words_into(&state, Destination::Prompt(PromptField::NewAgent)),
             None
+        );
+    }
+
+    #[test]
+    fn a_field_mic_without_its_model_says_a_click_shows_the_download() {
+        let idle = FieldMicState {
+            recording: false,
+            exited: false,
+            note: None,
+        };
+        let missing = FieldMicState {
+            note: Some(MicNote::Download),
+            ..idle
+        };
+        let exited = FieldMicState {
+            exited: true,
+            ..missing
+        };
+        // A recording into the agent still stops from its field.
+        let recording = FieldMicState {
+            recording: true,
+            ..exited
+        };
+
+        assert_eq!(
+            field_mic_title("the comment", missing, "Ctrl+Space"),
+            "Dictate the comment: a click shows the speech model's download"
+        );
+        assert_eq!(
+            field_mic_title("the comment", exited, "Ctrl+Space"),
+            "Resume the agent to dictate"
+        );
+        assert_eq!(
+            field_mic_title("the comment", idle, "Ctrl+Space"),
+            "Dictate the comment: hold Ctrl+Space, or click"
+        );
+        assert_eq!(
+            field_mic_title("the comment", recording, "Ctrl+Space"),
+            "Stop: the text goes in the comment"
         );
     }
 

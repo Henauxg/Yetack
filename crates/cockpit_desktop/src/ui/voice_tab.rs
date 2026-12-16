@@ -135,7 +135,7 @@ fn ModelRow(
 
     let cockpit: Cockpit = use_context();
     let voice: VoiceDesk = use_context();
-    let unusable = model == DictationModel::WhisperTurbo && !gpu;
+    let unusable = model.needs_gpu() && !gpu;
     let (cpu_tag, gpu_tag) = tag_classes(chosen, on.as_ref());
     let class = match (chosen, unusable) {
         (true, true) => "model-row chosen unusable",
@@ -161,7 +161,7 @@ fn ModelRow(
                     span { class: "model-title",
                         span { class: "model-name", "{model_name(model)}" }
                         span { class: "model-tags",
-                            if model != DictationModel::WhisperTurbo {
+                            if !model.needs_gpu() {
                                 span { class: cpu_tag, "CPU" }
                             }
                             span { class: gpu_tag, "GPU" }
@@ -292,11 +292,10 @@ struct RunsStatus {
 }
 
 /// Where `model`, the one chosen, runs `on`. `turned_off` says that the app turned the GPU off
-/// after it stopped the app's last run. Whisper turbo runs only on a GPU: without one, it runs
-/// nowhere.
+/// after it stopped the app's last run. A model that runs only on a GPU runs nowhere without one.
 fn runs_status(on: Option<&RunsOn>, turned_off: bool, model: DictationModel) -> RunsStatus {
     let status = runs_status_of(on, turned_off);
-    if model != DictationModel::WhisperTurbo || on.and_then(GpuMissing::of).is_none() {
+    if !model.needs_gpu() || on.and_then(GpuMissing::of).is_none() {
         return status;
     }
     let why = status
@@ -305,7 +304,7 @@ fn runs_status(on: Option<&RunsOn>, turned_off: bool, model: DictationModel) -> 
     RunsStatus {
         dot: Some(DOT_WARN),
         value: "No GPU".to_owned(),
-        detail: Some(format!("Whisper turbo runs only on a GPU. {why}")),
+        detail: Some(format!("{} runs only on a GPU. {why}", model_name(model))),
     }
 }
 

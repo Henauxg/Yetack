@@ -366,4 +366,19 @@ pub(crate) mod tests {
         assert!(remove(folder.path(), ENGLISH).is_err());
         assert!(marker(folder.path(), file).exists());
     }
+
+    /// The mics' dot reads Settings' model and a click reads its speech model: both must say
+    /// that the same models need a GPU.
+    #[test]
+    fn a_model_needs_a_gpu_in_settings_as_in_the_speech_library() {
+        use strum::VariantArray;
+
+        for &model in DictationModel::VARIANTS {
+            assert_eq!(
+                model.needs_gpu(),
+                speech_model(model).needs_gpu(),
+                "{model:?}"
+            );
+        }
+    }
 }
