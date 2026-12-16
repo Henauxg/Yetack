@@ -434,6 +434,36 @@ mod tests {
         assert!(!state.prefs.file_view.agents.is_empty());
     }
 
+    /// The daemon can update an agent the app does not hold, as after events it missed.
+    #[test]
+    fn an_agent_an_update_brings_back_opens_its_files_again() {
+        use cockpit_protocol::{Event, EventRecord, Seq};
+
+        use crate::state::Drafts;
+
+        let mut state = state();
+        actions::open_file(&mut state, agent(), PathBuf::from("notes.md"), None);
+        save(&mut state);
+        let summary = state.agents[&agent()].summary.clone();
+        let mut restarted = self::state();
+        restarted.prefs = state.prefs.clone();
+        restarted.agents.clear();
+
+        let update = EventRecord {
+            seq: Seq::new(1),
+            event: Event::AgentUpdated(summary),
+        };
+        crate::state::apply::apply(&mut restarted, &mut Drafts::default(), update, MACHINE);
+        save(&mut restarted);
+
+        assert_eq!(restarted.prefs, state.prefs, "the saved files stay");
+        let shown = restarted
+            .ui
+            .file_view(agent())
+            .map(|view| view.path.clone());
+        assert_eq!(shown, Some(PathBuf::from("notes.md")));
+    }
+
     #[test]
     fn an_agent_with_nothing_to_keep_leaves_no_entry() {
         let mut state = state();

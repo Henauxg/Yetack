@@ -358,6 +358,15 @@ impl Outgoing {
     }
 }
 
+/// What follows a change of the state: the open files go into the preferences, and the requests
+/// the change returns join the ones the open views now need. An answer already on its way drops.
+pub fn follow_up(state: &mut AppState, mut requests: Vec<Outgoing>) -> Vec<Outgoing> {
+    saved_files::save(state);
+    requests.extend(needed_requests(state));
+    keep_first_answers(state, &mut requests);
+    requests
+}
+
 /// Drops an answer to a card whose answer is on its way, as a second Enter before the daemon's
 /// update sends, and marks the others as sent.
 pub fn keep_first_answers(state: &mut AppState, requests: &mut Vec<Outgoing>) {
@@ -2626,6 +2635,28 @@ mod tests {
             state.ui.errors.first().map(|note| note.text.as_str()),
             Some("agent.commands failed: the daemon answered with an unexpected response")
         );
+    }
+
+    #[test]
+    fn what_follows_a_change_adds_the_needed_requests_and_drops_an_answer_on_its_way() {
+        let mut state = connected_with_selection();
+        let agent = AgentId::new(1);
+        let pending = PendingId::new("request-7".to_owned());
+        let allow = || actions::answer_approval(agent, pending.clone(), ApprovalDecision::Allow);
+        let answers = |requests: &[Outgoing]| {
+            let answer = |method: &Method| *method == Method::AgentAnswer;
+            methods(requests)
+                .iter()
+                .filter(|method| answer(method))
+                .count()
+        };
+
+        let first = follow_up(&mut state, allow());
+        let second = follow_up(&mut state, allow());
+
+        assert_eq!(answers(&first), 1);
+        assert!(methods(&first).contains(&Method::AgentDetails), "{first:?}");
+        assert_eq!(answers(&second), 0, "{second:?}");
     }
 
     #[test]

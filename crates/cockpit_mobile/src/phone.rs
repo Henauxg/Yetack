@@ -29,6 +29,8 @@ enum ToLinks {
     Server(MachineId, Command),
     /// Empties the known hosts file, from the screen of this server's stop.
     ForgetAllHostKeys(MachineId),
+    /// A request that follows a change of the state, for its server.
+    Send(Box<Outgoing>),
     /// The app came back in front.
     InFront,
 }
@@ -44,9 +46,16 @@ pub struct Phone {
 }
 
 impl Phone {
+    /// Changes the state, then sends the requests the open views now need.
     pub fn change(&self, change: impl FnOnce(&mut AppState, &mut PhoneState)) {
-        let (mut state, mut phone) = (self.state, self.phone);
-        change(&mut state.write(), &mut phone.write());
+        let mut phone = self.phone;
+        let changed = |state: &mut AppState| {
+            change(state, &mut phone.write());
+            Vec::new()
+        };
+        cockpit_link::change(self.state, changed, |outgoing| {
+            self.link.send(ToLinks::Send(Box::new(outgoing)));
+        });
     }
 
     /// Changes the phone's own state alone: the views that read the shared one do not render.
@@ -144,9 +153,12 @@ pub fn use_phone(startup: Startup) -> Phone {
         let storage = storage.clone();
         let platform = platform.clone();
         async move {
-            if let Some(storage) = storage {
-                let links = Links::new(state, phone, drafts, storage, platform);
-                links.run(requests).await;
+            match storage {
+                Some(storage) => {
+                    let links = Links::new(state, phone, drafts, storage, platform);
+                    links.run(requests).await;
+                }
+                None => refuse_all(state, drafts, requests).await,
             }
         }
     });
@@ -156,6 +168,22 @@ pub fn use_phone(startup: Startup) -> Phone {
         storage: stored,
         link,
     })
+}
+
+/// Answers each request with a failure: an app that saves nothing reaches no server.
+async fn refuse_all(
+    state: Signal<AppState>,
+    drafts: Signal<Drafts>,
+    mut requests: UnboundedReceiver<ToLinks>,
+) {
+    use futures_util::StreamExt;
+
+    while let Some(request) = requests.next().await {
+        if let ToLinks::Send(mut outgoing) = request {
+            let machine = outgoing.machine();
+            cockpit_link::refuse(state, drafts, machine, *outgoing);
+        }
+    }
 }
 
 /// The connections, one task per server.
@@ -221,6 +249,7 @@ impl Links {
                 ToLinks::Server(_, _) if self.key.is_none() => self.open_key().await,
                 ToLinks::Server(machine, command) => self.send(machine, command),
                 ToLinks::InFront => self.retry_lost(),
+                ToLinks::Send(outgoing) => self.route(*outgoing),
             }
         }
     }
@@ -424,4 +453,60 @@ pub fn use_clock() -> Clock {
         }
     });
     use_context_provider(|| Clock(now))
+}
+
+#[cfg(test)]
+mod tests {
+    use cockpit_app::state::Loadable;
+    use dioxus::dioxus_core::NoOpMutations;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_phone_that_reaches_nothing_refuses_what_a_change_asks() {
+        #[expect(non_snake_case, reason = "a component")]
+        fn Root(startup: Startup) -> Element {
+            let phone = use_phone(startup);
+            // `wait_for_work` returns only for a render: the root reads the state to get one.
+            let _ = phone.state.read();
+            rsx! {}
+        }
+        let (state, phone) = crate::demo::agents();
+        let agent = *state.agents.keys().next().unwrap();
+        let startup = Startup {
+            platform: Platform::new().unwrap(),
+            state,
+            phone,
+            run: Run::Still,
+        };
+        let mut dom = VirtualDom::new_with_props(Root, startup);
+        dom.rebuild_in_place();
+        let phone = dom.in_scope(ScopeId::APP, consume_context::<Phone>);
+
+        dom.in_scope(ScopeId::APP, || {
+            phone.change(|state, own| own.open_agent(state, agent));
+        });
+        let details = || phone.state.peek().agents[&agent].details.clone();
+        let asked = details();
+        let answered = async {
+            while details() == Loadable::Loading {
+                dom.wait_for_work().await;
+                dom.render_immediate(&mut NoOpMutations);
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), answered)
+            .await
+            .expect("answered within 5 seconds");
+
+        assert_eq!(
+            asked,
+            Loadable::Loading,
+            "opening the agent asks for its details"
+        );
+        assert_eq!(
+            details(),
+            Loadable::NotRequested,
+            "nothing waits for an answer"
+        );
+    }
 }

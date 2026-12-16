@@ -639,6 +639,7 @@ fn update_agent(state: &mut AppState, summary: AgentSummary) -> Option<Alert> {
         .map(|account| account.name.clone());
     let Some(entry) = state.agents.get_mut(&agent) else {
         state.agents.insert(agent, AgentEntry::new(summary));
+        saved_files::restore(state, agent);
         return None;
     };
     let before = entry.summary.status;

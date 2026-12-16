@@ -91,7 +91,9 @@ pub use apply::{
     Alert, AlertKind, apply_update, error_chain, next_finish_due, release_finishes, stop_for_user,
 };
 pub use drafts::{Draft, Drafts, QuestionDraft};
-pub use requests::{Outgoing, Purpose, apply_response, keep_first_answers, needed_requests};
+pub use requests::{
+    Outgoing, Purpose, apply_response, follow_up, keep_first_answers, needed_requests,
+};
 pub use shortcuts::{ANSWER_KEYS, KeyPress, PAGE_RELOAD_KEY, escape_under_cover, handle_key};
 pub use transcript::{HistoryState, Revision, WaitingKind, awaiting_approval};
 pub use ui_state::{

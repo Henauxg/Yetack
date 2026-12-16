@@ -151,19 +151,10 @@ impl Cockpit {
     /// Changes the state, then sends the requests the change returns and the ones the open views
     /// now need.
     pub fn change(&self, change: impl FnOnce(&mut AppState) -> Vec<Outgoing>) {
-        let mut signal = self.state;
-        let requests = {
-            let mut state = signal.write();
-            let mut requests = change(&mut state);
-            state::saved_files::save(&mut state);
-            requests.extend(state::needed_requests(&mut state));
-            state::keep_first_answers(&mut state, &mut requests);
-            requests
-        };
-        follow_shared_state(self.state, self.desktop);
-        for request in requests {
+        cockpit_link::change(self.state, change, |request| {
             self.daemon.send(ToDaemon::Send(request));
-        }
+        });
+        follow_shared_state(self.state, self.desktop);
     }
 
     /// Sends a terminal's keys or size without writing the state, which would render the window
@@ -1980,7 +1971,7 @@ async fn run_demo(
                         result,
                         machine,
                     );
-                    queue.extend(state::needed_requests(&mut state));
+                    queue.extend(state::follow_up(&mut state, Vec::new()));
                 }
             }
             _ = ticks.tick() => {

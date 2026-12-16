@@ -126,7 +126,7 @@ pub async fn serve<S: Shell, M: LinkMessage>(
                     let alerts =
                         state::apply_update(&mut state, &mut drafts, update, Instant::now(), machine);
                     shell.applied(&mut state, connected);
-                    (alerts, state::needed_requests(&mut state))
+                    (alerts, state::follow_up(&mut state, Vec::new()))
                 };
                 perf::event(applying.elapsed());
                 link.send_all(&requester, follow_up);
@@ -155,7 +155,7 @@ pub async fn serve<S: Shell, M: LinkMessage>(
                 let follow_up = {
                     let mut state = state.write();
                     actions::select_agent(&mut state, agent);
-                    state::needed_requests(&mut state)
+                    state::follow_up(&mut state, Vec::new())
                 };
                 link.send_all(&requester, follow_up);
             }

@@ -8,7 +8,7 @@ mod message;
 mod serve;
 mod shell;
 
-pub use link::{Link, Router, refuse};
+pub use link::{Link, Router, change, refuse};
 pub use message::{LinkMessage, ToLink};
 pub use serve::{Ended, serve};
 pub use shell::{Shell, TerminalOutput};

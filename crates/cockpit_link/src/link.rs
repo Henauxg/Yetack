@@ -74,7 +74,7 @@ impl Link {
                     result,
                     link.machine,
                 );
-                state::needed_requests(&mut state)
+                state::follow_up(&mut state, Vec::new())
             };
             perf::applied(method, applying.elapsed());
             link.send_all(&requester, follow_up);
@@ -106,6 +106,21 @@ impl Link {
             }
         }
     }
+}
+
+/// Changes the state, then hands `send` the requests the change returns and the ones that follow
+/// it. Each app's `send` takes a request to its machine.
+pub fn change(
+    mut state: Signal<AppState>,
+    change: impl FnOnce(&mut AppState) -> Vec<Outgoing>,
+    send: impl FnMut(Outgoing),
+) {
+    let requests = {
+        let mut state = state.write();
+        let requests = change(&mut state);
+        state::follow_up(&mut state, requests)
+    };
+    requests.into_iter().for_each(send);
 }
 
 /// Answers a request for `machine` with a failure, since no daemon takes it.
@@ -150,10 +165,46 @@ fn split_by_machine(machine: MachineId, requests: Vec<Outgoing>) -> (Vec<Outgoin
 mod tests {
     use cockpit_app::daemon_label::DaemonLabel;
     use cockpit_app::state::fixtures::{MACHINE, state_with, summary, the_machine_mut};
-    use cockpit_app::state::{AgentEntry, ConnectionState, MachineState};
-    use cockpit_protocol::{AgentId, AgentStatus, Method};
+    use cockpit_app::state::{AgentEntry, ConnectionState, MachineState, actions};
+    use cockpit_protocol::{AgentId, AgentStatus, ApprovalDecision, Method, PendingId};
 
     use super::*;
+
+    #[test]
+    fn a_change_sends_what_it_returns_and_what_follows_it_with_each_answer_once() {
+        fn root() -> Element {
+            rsx! {}
+        }
+        let mut dom = VirtualDom::new(root);
+        dom.rebuild_in_place();
+        let agent = AgentId::new(1);
+        let pending = PendingId::new("request-7".to_owned());
+        let allow = || actions::answer_approval(agent, pending.clone(), ApprovalDecision::Allow);
+
+        let sent = dom.in_scope(ScopeId::ROOT, || {
+            let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+            the_machine_mut(&mut state).connection = ConnectionState::Connected;
+            let state = Signal::new_in_scope(state, ScopeId::ROOT);
+            let mut sent = Vec::new();
+            let opened = |state: &mut AppState| {
+                actions::select_agent(state, agent);
+                allow()
+            };
+            change(state, opened, |outgoing| {
+                sent.push(outgoing.request.method())
+            });
+            change(
+                state,
+                |_| allow(),
+                |outgoing| sent.push(outgoing.request.method()),
+            );
+            sent
+        });
+
+        let answers = sent.iter().filter(|method| **method == Method::AgentAnswer);
+        assert_eq!(answers.count(), 1, "{sent:?}");
+        assert!(sent.contains(&Method::AgentDetails), "{sent:?}");
+    }
 
     #[test]
     fn a_task_hands_the_requests_for_another_machine_to_the_router() {
