@@ -8,8 +8,10 @@ pub mod agent_map;
 mod app_state;
 mod apply;
 pub mod blocks_view;
+pub mod call_stage;
 pub mod chat_images;
 pub mod chat_reveal;
+pub mod chat_rows;
 pub mod claude_code_version;
 pub mod claude_command;
 pub mod claude_defaults;
@@ -76,6 +78,7 @@ pub mod terminal_tab_menu;
 pub mod terminals;
 pub mod title_emoji;
 pub mod to_handle;
+pub mod tool_shape;
 mod transcript;
 pub mod transfer;
 mod ui_state;
@@ -83,6 +86,7 @@ pub mod unread;
 pub mod update_offer;
 pub mod update_plan;
 mod utf16_offset;
+pub mod work_runs;
 
 pub use app_state::{
     AgentEntry, AppState, CARD_EXIT, ConnectionState, FileFreshness, FileRead, FileUpdate,

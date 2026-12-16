@@ -1,182 +1,20 @@
-//! Rows of the main conversation that stand for more than one item: a skill's call with the
-//! instructions that follow it, and a run of reads and searches folded into one line.
+//! The views of the rows that stand for more than one item (`chat_rows::Row`): a skill's call
+//! with the instructions that follow it, and a run of reads and searches folded into one line.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use cockpit_app::format;
-use cockpit_app::render::SearchTool;
-use cockpit_app::state::file_edits;
+use cockpit_app::state::call_stage::CallStage;
+use cockpit_app::state::{chat_rows, file_edits};
 use cockpit_protocol::{AgentId, ItemBody, ItemId, ToolCall, TranscriptItem};
 use dioxus::prelude::*;
-use serde_json::Value;
 
 use crate::ui::find_folds::{FoldChip, FoldKey};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::kept_folds::use_kept_fold;
 use crate::ui::markdown::MarkdownView;
-use crate::ui::transcript::{self, CallStage, CompactItem, RunningMeta};
-
-/// Claude Code's tool that starts a skill, and its input fields.
-const SKILL_TOOL: &str = "Skill";
-const SKILL_FIELD: &str = "skill";
-const ARGS_FIELD: &str = "args";
-
-/// A run of reads and searches shorter than this shows each call on its own row.
-const MIN_EXPLORED: usize = 2;
-
-/// A row of the main conversation, over the items it shows.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Row<'item> {
-    Item(&'item TranscriptItem),
-    /// A skill's call, with the notice of its instructions once that notice came.
-    Skill {
-        call: &'item TranscriptItem,
-        instructions: Option<&'item TranscriptItem>,
-    },
-    /// Reads and searches in a row, under the same parent.
-    Explored {
-        first: &'item TranscriptItem,
-        rest: Vec<&'item TranscriptItem>,
-    },
-}
-
-impl<'item> Row<'item> {
-    /// The item the row starts with, which names it.
-    pub fn first(&self) -> &'item TranscriptItem {
-        match self {
-            Self::Item(item)
-            | Self::Skill { call: item, .. }
-            | Self::Explored { first: item, .. } => item,
-        }
-    }
-
-    /// Every item the row shows, in order.
-    pub fn items(&self) -> Vec<&'item TranscriptItem> {
-        match self {
-            Self::Item(item) => vec![item],
-            Self::Skill { call, instructions } => {
-                let mut items = vec![*call];
-                items.extend(instructions);
-                items
-            }
-            Self::Explored { first, rest } => {
-                let mut items = vec![*first];
-                items.extend(rest);
-                items
-            }
-        }
-    }
-}
-
-/// The rows of the main conversation's items, in order. A skill's call takes the notice of its
-/// instructions right after it. Two reads or searches in a row or more, under the same parent,
-/// take one row. A call that waits for approval stays on its own row, beside its card. A run ends
-/// before `divider`, the first new item, so that the "New" divider stays above new items only.
-pub fn rows<'item>(
-    items: &[&'item TranscriptItem],
-    awaiting: &BTreeSet<ItemId>,
-    divider: Option<ItemId>,
-) -> Vec<Row<'item>> {
-    let mut rows = Vec::new();
-    let mut rest = items;
-    while let Some((&item, after)) = rest.split_first() {
-        if let Some(call) = skill_call(item) {
-            let instructions = after
-                .first()
-                .copied()
-                .filter(|next| is_instructions_of(next, item, call));
-            rest = after
-                .get(usize::from(instructions.is_some())..)
-                .unwrap_or_default();
-            rows.push(Row::Skill {
-                call: item,
-                instructions,
-            });
-            continue;
-        }
-        let run: Vec<&TranscriptItem> = rest
-            .iter()
-            .copied()
-            .enumerate()
-            .take_while(|&(at, next)| {
-                explores(next, awaiting)
-                    && next.parent == item.parent
-                    && (at == 0 || Some(next.id) != divider)
-            })
-            .map(|(_, next)| next)
-            .collect();
-        if run.len() >= MIN_EXPLORED {
-            rest = rest.get(run.len()..).unwrap_or_default();
-            rows.push(Row::Explored {
-                first: item,
-                rest: run.into_iter().skip(1).collect(),
-            });
-            continue;
-        }
-        rest = after;
-        rows.push(Row::Item(item));
-    }
-    rows
-}
-
-fn skill_call(item: &TranscriptItem) -> Option<&ToolCall> {
-    match &item.body {
-        ItemBody::ToolCall(call) if is_skill(call) => Some(call),
-        _ => None,
-    }
-}
-
-pub fn is_skill(call: &ToolCall) -> bool {
-    call.tool == SKILL_TOOL
-}
-
-/// The notice Claude Code adds after a skill's call, which holds the skill's instructions.
-fn is_instructions_of(next: &TranscriptItem, item: &TranscriptItem, call: &ToolCall) -> bool {
-    let ItemBody::Notice {
-        text,
-        detail: Some(_),
-        ..
-    } = &next.body
-    else {
-        return false;
-    };
-    next.parent == item.parent
-        && *text == cockpit_protocol::skill_instructions_title(&skill_name(call))
-}
-
-/// A read or a search that does not wait for approval.
-fn explores(item: &TranscriptItem, awaiting: &BTreeSet<ItemId>) -> bool {
-    let ItemBody::ToolCall(call) = &item.body else {
-        return false;
-    };
-    only_looks(call) && !awaiting.contains(&item.id)
-}
-
-/// A read or a search: a call that only looks at the agent's files.
-fn only_looks(call: &ToolCall) -> bool {
-    let looks = call.tool == file_edits::READ_TOOL || call.tool.parse::<SearchTool>().is_ok();
-    looks && call.edit.is_none()
-}
-
-/// Whether a call can show in a row with other items: a skill's call, a read or a search.
-pub fn shares_a_row(call: &ToolCall) -> bool {
-    is_skill(call) || only_looks(call)
-}
-
-/// The skill a call starts, without its slash.
-fn skill_name(call: &ToolCall) -> String {
-    text_field(&call.input, SKILL_FIELD).unwrap_or_else(|| call.summary.clone())
-}
-
-fn text_field(input: &Value, name: &str) -> Option<String> {
-    input
-        .get(name)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned)
-}
+use crate::ui::transcript::{self, CompactItem, RunningMeta};
 
 /// A skill's call on one line: the skill and its arguments. A click shows its instructions.
 #[component]
@@ -190,8 +28,8 @@ pub fn SkillView(
 ) -> Element {
     let decided = use_kept_fold(agent, FoldKey::Item(id));
     let open = decided.decided().unwrap_or(false) && instructions.is_some();
-    let skill = skill_name(&call);
-    let args = text_field(&call.input, ARGS_FIELD);
+    let skill = chat_rows::skill_name(&call);
+    let args = chat_rows::skill_args(&call);
     let meta = transcript::tool_meta(&call, stage);
     let head = rsx! {
         span { class: "tool-name", "{call.tool}" }
@@ -206,7 +44,7 @@ pub fn SkillView(
         }
     };
     rsx! {
-        div { class: stage.class(),
+        div { class: transcript::stage_class(stage),
             match instructions {
                 Some(markdown) => rsx! {
                     button {
@@ -236,8 +74,11 @@ pub fn SkillView(
 
 /// The words of a skill's line, as `SkillView` shows them, for the find to count.
 pub fn skill_line(call: &ToolCall, stage: CallStage) -> Vec<String> {
-    let mut words = vec![call.tool.clone(), format!("/{}", skill_name(call))];
-    words.extend(text_field(&call.input, ARGS_FIELD));
+    let mut words = vec![
+        call.tool.clone(),
+        format!("/{}", chat_rows::skill_name(call)),
+    ];
+    words.extend(chat_rows::skill_args(call));
     // A running call's time changes every second, and the find leaves it out.
     if stage != CallStage::Running {
         words.push(transcript::tool_meta(call, stage));
@@ -270,7 +111,7 @@ pub fn ExploredView(
     let summary = ExploredSummary::of(&calls);
     let title = summary.title();
     rsx! {
-        div { class: summary.stage().class(),
+        div { class: transcript::stage_class(summary.stage()),
             button {
                 class: "fold-button tool-head",
                 aria_expanded: open,
@@ -374,7 +215,7 @@ impl ExploredSummary {
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{NoticeKind, ToolCallStatus};
+    use cockpit_protocol::ToolCallStatus;
     use serde_json::json;
 
     use super::*;
@@ -397,115 +238,6 @@ mod tests {
 
     fn read(id: u32, path: &str) -> TranscriptItem {
         call(id, "Read", path, ToolCallStatus::Done)
-    }
-
-    fn text(id: u32) -> TranscriptItem {
-        TranscriptItem {
-            id: ItemId::new(id),
-            parent: None,
-            body: ItemBody::AssistantText {
-                markdown: "Now the lexer.".to_owned(),
-                sent_at: None,
-            },
-        }
-    }
-
-    fn skill(id: u32, name: &str) -> TranscriptItem {
-        let mut item = call(id, "Skill", name, ToolCallStatus::Done);
-        if let ItemBody::ToolCall(call) = &mut item.body {
-            call.input = json!({ "skill": name, "args": "fix" });
-        }
-        item
-    }
-
-    fn notice(id: u32, text: &str) -> TranscriptItem {
-        TranscriptItem {
-            id: ItemId::new(id),
-            parent: None,
-            body: ItemBody::Notice {
-                text: text.to_owned(),
-                detail: Some("Check that the code works.".to_owned()),
-                kind: NoticeKind::Plain,
-            },
-        }
-    }
-
-    fn ids(row: &Row<'_>) -> Vec<u32> {
-        row.items().iter().map(|item| item.id.get()).collect()
-    }
-
-    #[test]
-    fn reads_and_searches_in_a_row_take_one_row() {
-        let items = [
-            read(1, "src/lexer.rs"),
-            call(2, "Grep", "column", ToolCallStatus::Done),
-            read(3, "src/position.rs"),
-            text(4),
-            read(5, "src/error.rs"),
-            call(6, "Bash", "cargo test", ToolCallStatus::Done),
-        ];
-        let refs: Vec<&TranscriptItem> = items.iter().collect();
-
-        let rows = rows(&refs, &BTreeSet::new(), None);
-
-        let shapes: Vec<Vec<u32>> = rows.iter().map(ids).collect();
-        assert_eq!(shapes, [vec![1, 2, 3], vec![4], vec![5], vec![6]]);
-        assert!(matches!(rows.first(), Some(Row::Explored { .. })));
-        assert!(matches!(rows.get(2), Some(Row::Item(_))));
-    }
-
-    #[test]
-    fn a_run_ends_where_the_new_items_start() {
-        let items = [
-            read(1, "src/a.rs"),
-            read(2, "src/b.rs"),
-            read(3, "src/c.rs"),
-            read(4, "src/d.rs"),
-        ];
-        let refs: Vec<&TranscriptItem> = items.iter().collect();
-
-        let shapes: Vec<Vec<u32>> = rows(&refs, &BTreeSet::new(), Some(ItemId::new(3)))
-            .iter()
-            .map(ids)
-            .collect();
-
-        assert_eq!(shapes, [vec![1, 2], vec![3, 4]]);
-    }
-
-    #[test]
-    fn a_read_that_waits_for_approval_or_has_another_parent_breaks_the_run() {
-        let mut nested = read(3, "src/c.rs");
-        nested.parent = Some(ItemId::new(9));
-        let items = [
-            read(1, "src/a.rs"),
-            read(2, "src/b.rs"),
-            nested,
-            read(4, "src/d.rs"),
-            read(5, "src/e.rs"),
-        ];
-        let refs: Vec<&TranscriptItem> = items.iter().collect();
-        let awaiting = BTreeSet::from([ItemId::new(4)]);
-
-        let shapes: Vec<Vec<u32>> = rows(&refs, &awaiting, None).iter().map(ids).collect();
-
-        assert_eq!(shapes, [vec![1, 2], vec![3], vec![4], vec![5]]);
-    }
-
-    #[test]
-    fn a_skill_takes_the_notice_of_its_own_instructions() {
-        let items = [
-            skill(1, "review"),
-            notice(2, "Skill instructions: /review"),
-            skill(3, "review"),
-            notice(4, "Skill instructions: /simplify"),
-            skill(5, "review"),
-        ];
-        let refs: Vec<&TranscriptItem> = items.iter().collect();
-
-        let rows = rows(&refs, &BTreeSet::new(), None);
-
-        let shapes: Vec<Vec<u32>> = rows.iter().map(ids).collect();
-        assert_eq!(shapes, [vec![1, 2], vec![3], vec![4], vec![5]]);
     }
 
     #[test]

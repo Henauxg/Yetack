@@ -209,31 +209,16 @@ pub fn chat_at_bottom(state: &mut AppState, agent: AgentId, at_bottom: bool) {
     let Some(last_seen) = state.ui.chat_scrolled_up.remove(&agent) else {
         return;
     };
-    if let Some(first) = new_entries(entry, last_seen).first {
+    if let Some(first) = first_new_entry(entry, last_seen) {
         state.ui.chat_new_from.insert(agent, first);
     }
 }
 
-/// The entries that arrived while an agent's chat was scrolled up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct NewEntries {
-    pub count: usize,
-    pub first: Option<ItemId>,
-}
-
-/// The entries after `last_seen` that a reader counts: messages, Claude's text, tool calls and
-/// cards, not notices, thinking or a turn's end.
-pub fn new_entries(entry: &AgentEntry, last_seen: Option<ItemId>) -> NewEntries {
-    let counted = entry
-        .transcript
-        .items_after(last_seen)
-        .filter(|item| is_counted(item));
-    let mut news = NewEntries::default();
-    for item in counted {
-        news.first = news.first.or(Some(item.id));
-        news.count += 1;
-    }
-    news
+/// The first entry after `last_seen` that a reader counts: a message, Claude's text, a tool call
+/// or a card, not a notice, thinking or a turn's end.
+pub fn first_new_entry(entry: &AgentEntry, last_seen: Option<ItemId>) -> Option<ItemId> {
+    let mut items = entry.transcript.items_after(last_seen);
+    items.find(|item| is_counted(item)).map(|item| item.id)
 }
 
 /// Whether a reader counts the item among the new entries: a top-level message, Claude's text, a
@@ -257,7 +242,7 @@ pub fn is_counted(item: &TranscriptItem) -> bool {
 pub fn new_divider(state: &AppState, agent: AgentId) -> Option<ItemId> {
     let entry = state.agents.get(&agent)?;
     let scrolled_up = state.ui.chat_scrolled_up.get(&agent);
-    let waiting = scrolled_up.and_then(|&last_seen| new_entries(entry, last_seen).first);
+    let waiting = scrolled_up.and_then(|&last_seen| first_new_entry(entry, last_seen));
     waiting.or_else(|| state.ui.chat_new_from.get(&agent).copied())
 }
 
@@ -3551,11 +3536,11 @@ mod tests {
     use crate::state::fixtures::{
         MACHINE, ids, placed, state_with, summary, the_machine, the_machine_mut,
     };
-    use crate::state::git;
     use crate::state::grouping::GroupKey;
     use crate::state::requests::{apply_response, needed_requests};
     use crate::state::transcript::KEPT_ITEMS_AWAY;
     use crate::state::ui_state::{BranchCard, ClosedAgent, MAX_FILE_HISTORY, NoteKind};
+    use crate::state::{chat_rows, git, work_runs};
 
     const AGENT: u32 = 1;
 
@@ -3811,15 +3796,12 @@ mod tests {
         );
 
         let last_seen = state.ui.chat_scrolled_up[&agent()];
-        let news = new_entries(&state.agents[&agent()], last_seen);
+        let entry = &state.agents[&agent()];
+        let chat = chat_rows::chat_units(&state, entry);
+        let count = work_runs::waiting_units(&state, entry, &chat.rows, &chat.units);
 
-        assert_eq!(
-            news,
-            NewEntries {
-                count: 3,
-                first: Some(ItemId::new(3)),
-            }
-        );
+        assert_eq!(first_new_entry(entry, last_seen), Some(ItemId::new(3)));
+        assert_eq!(count, 3);
     }
 
     #[test]

@@ -8,8 +8,9 @@ use std::time::{Duration, SystemTime};
 use cockpit_app::format;
 use cockpit_app::keymap::Command;
 use cockpit_app::state::agent_map::{self, MapRow, MapTab, MapView, OutlineRow, RowKind, StopKind};
+use cockpit_app::state::call_stage::CallStage;
 use cockpit_app::state::pages::{self, PageKey};
-use cockpit_app::state::{self, actions, subagent_menu};
+use cockpit_app::state::{self, actions, chat_rows, subagent_menu};
 use cockpit_protocol::{
     AgentId, AgentStatus, ItemBody, ItemId, Subagent, SubagentRun, SubagentStatus, Timestamp,
     ToolCall, TranscriptItem,
@@ -24,7 +25,7 @@ use crate::ui::markdown::MarkdownView;
 use crate::ui::question_card::{CardPlace, QuestionCard};
 use crate::ui::stop_button::StopButton;
 use crate::ui::subagent_menu::MapSubagentMenu;
-use crate::ui::transcript::{self, CallStage, CompactItem, ItemView, StatusMark};
+use crate::ui::transcript::{self, CompactItem, ItemView, StatusMark};
 
 /// One level of the outline's indent, in pixels. The stylesheet draws its guide lines at the
 /// same step.
@@ -95,7 +96,7 @@ fn waiting_by_subagent<'item>(
 ) -> BTreeMap<ItemId, String> {
     let mut waiting = BTreeMap::new();
     for item in items {
-        let Some(parent) = item.parent.filter(|_| transcript::waits_for_answer(item)) else {
+        let Some(parent) = item.parent.filter(|_| chat_rows::waits_for_answer(item)) else {
             continue;
         };
         let what = match &item.body {
@@ -732,16 +733,16 @@ fn call_stage(body: &ItemBody, awaits_approval: bool) -> &'static str {
         ItemBody::ToolCall(call) => CallStage::new(call, awaits_approval),
         _ => CallStage::Done,
     };
-    stage.name()
+    transcript::stage_name(stage)
 }
 
 /// The class of a tool line that stands for a subagent: its dot's color.
 fn subagent_line_class(status: SubagentStatus) -> String {
     match status {
-        SubagentStatus::Running => CallStage::Running.class(),
-        SubagentStatus::NeedsYou => CallStage::AwaitsApproval.class(),
-        SubagentStatus::Done => CallStage::Done.class(),
-        SubagentStatus::Failed => CallStage::Failed.class(),
+        SubagentStatus::Running => transcript::stage_class(CallStage::Running),
+        SubagentStatus::NeedsYou => transcript::stage_class(CallStage::AwaitsApproval),
+        SubagentStatus::Done => transcript::stage_class(CallStage::Done),
+        SubagentStatus::Failed => transcript::stage_class(CallStage::Failed),
         SubagentStatus::Stopped => "tool stopped".to_owned(),
     }
 }
@@ -785,7 +786,7 @@ fn SubagentDetails(
         .collect();
     let waiting: Vec<TranscriptItem> = direct
         .iter()
-        .filter(|nested_item| transcript::waits_for_answer(nested_item))
+        .filter(|nested_item| chat_rows::waits_for_answer(nested_item))
         .map(|nested_item| (*nested_item).clone())
         .collect();
     let calls: Vec<&TranscriptItem> = direct
@@ -816,7 +817,7 @@ fn SubagentDetails(
         MapTab::Transcript => {
             let entries: Vec<(TranscriptItem, Vec<TranscriptItem>, bool)> = direct
                 .iter()
-                .filter(|nested_item| !transcript::waits_for_answer(nested_item))
+                .filter(|nested_item| !chat_rows::waits_for_answer(nested_item))
                 .map(|nested_item| {
                     (
                         (*nested_item).clone(),

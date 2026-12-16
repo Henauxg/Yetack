@@ -9,13 +9,13 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::PathBuf;
 
-use cockpit_app::format;
-use cockpit_app::render::SearchTool;
-use cockpit_app::state::{actions, file_edits};
 use cockpit_protocol::{ItemBody, ItemId, NoticeKind, ToolCall, TranscriptItem};
 
-use crate::ui::tool_rows::Row;
-use crate::ui::transcript::CallStage;
+use super::call_stage::CallStage;
+use super::chat_rows::Row;
+use super::{AgentEntry, AppState, actions, file_edits};
+use crate::format;
+use crate::render::SearchTool;
 
 /// A run shorter than this shows its rows as they are.
 const MIN_RUN: usize = 2;
@@ -136,6 +136,32 @@ pub fn new_units(rows: &[Row<'_>], units: &[Unit], first_new: Option<ItemId>) ->
             })
         })
         .count()
+}
+
+/// The count the chat's jump button shows: the units that hold the entries that came while the
+/// chat was scrolled up. A run counts once, as it shows.
+pub fn waiting_units(
+    state: &AppState,
+    entry: &AgentEntry,
+    rows: &[Row<'_>],
+    units: &[Unit],
+) -> usize {
+    let scrolled_up = state.ui.chat_scrolled_up.get(&entry.id());
+    scrolled_up.map_or(0, |&last_seen| {
+        new_units(rows, units, actions::first_new_entry(entry, last_seen))
+    })
+}
+
+/// Whether a run of `items` shows its rows until a click decides: while a call of it runs, while
+/// it `ends_working_turn`, and while a quote being written holds a passage of it, which the quote
+/// finds on the page only.
+pub fn opens_by_default(
+    summary: &WorkSummary,
+    items: &[&TranscriptItem],
+    ends_working_turn: bool,
+    quoted: impl Fn(ItemId) -> bool,
+) -> bool {
+    summary.running || ends_working_turn || items.iter().any(|item| quoted(item.id))
 }
 
 /// What a run did, for its line.
@@ -335,7 +361,7 @@ mod tests {
     use cockpit_protocol::{EditTexts, FileEdit, ToolCallStatus};
     use serde_json::json;
 
-    use crate::ui::tool_rows;
+    use crate::state::chat_rows;
 
     use super::*;
 
@@ -455,7 +481,7 @@ mod tests {
         );
         let items = [bash(1), skill, instructions];
         let refs: Vec<&TranscriptItem> = items.iter().collect();
-        let rows = tool_rows::rows(&refs, &BTreeSet::new(), None);
+        let rows = chat_rows::rows(&refs, &BTreeSet::new(), None);
 
         assert_eq!(WorkSummary::of(&rows).words(), "Ran 1 command, used 1 tool");
     }
@@ -595,7 +621,7 @@ mod tests {
         let items = [read(1), text(2), read(3), read(4), read(5)];
         let refs: Vec<&TranscriptItem> = items.iter().collect();
         let first_new = Some(ItemId::new(2));
-        let rows = tool_rows::rows(&refs, &BTreeSet::new(), first_new);
+        let rows = chat_rows::rows(&refs, &BTreeSet::new(), first_new);
         let units = units(&rows, &BTreeSet::new(), first_new);
 
         assert_eq!(new_units(&rows, &units, first_new), 2);
@@ -678,5 +704,24 @@ mod tests {
             WorkSummary::of(&rows).words(),
             "Running 1 command, reading 1 file, searching once, editing 1 file, using 1 tool, thought once"
         );
+    }
+
+    #[test]
+    fn a_run_opens_while_it_runs_ends_a_working_turn_or_holds_a_quote() {
+        let bash = |id, status| call(id, "Bash", "cargo test", status);
+        let (done, other) = (bash(1, ToolCallStatus::Done), bash(2, ToolCallStatus::Done));
+        let running = bash(3, ToolCallStatus::Running);
+        let items = [&done, &other];
+        let opens = |items: &[&TranscriptItem], ends_turn, quoted: Option<u32>| {
+            let rows: Vec<Row<'_>> = items.iter().copied().map(Row::Item).collect();
+            opens_by_default(&WorkSummary::of(&rows), items, ends_turn, |item| {
+                quoted.is_some_and(|quoted| item.get() == quoted)
+            })
+        };
+
+        assert!(!opens(&items, false, None));
+        assert!(opens(&items, true, None));
+        assert!(opens(&items, false, Some(2)));
+        assert!(opens(&[&done, &running], false, None));
     }
 }

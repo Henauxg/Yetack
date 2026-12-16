@@ -11,8 +11,12 @@ use cockpit_app::keymap::Command;
 use cockpit_app::perf::{self, Timed};
 use cockpit_app::prefs::ToolCallDetail;
 use cockpit_app::render::{self, Diff, Found, Language, OutputPart, SearchTool, diff_lines};
+use cockpit_app::state::call_stage::{CallStage, StepState};
+use cockpit_app::state::chat_rows::{self, CardLeaves, Row, TopItems, waits_for_answer};
 use cockpit_app::state::send_later::LimitStop;
 use cockpit_app::state::sending::{SendingPlace, SendingPrompt};
+use cockpit_app::state::tool_shape::ToolShape;
+use cockpit_app::state::work_runs::{self, Unit, WorkSummary};
 use cockpit_app::state::{
     self, AgentEntry, AppState, CARD_EXIT, ChatReveal, HistoryState, Revision, TurnStart, accounts,
     actions, chat_images, file_edits, send_later,
@@ -26,7 +30,6 @@ use cockpit_protocol::{
 use dioxus::prelude::*;
 use jiff::civil::Date;
 use serde::Serialize;
-use serde_json::Value;
 
 use crate::bridge;
 use crate::connection::{Clock, Cockpit, Today};
@@ -47,8 +50,7 @@ use crate::ui::presence::{Shown, use_presence};
 use crate::ui::question_card::{CardPlace, QuestionCard};
 use crate::ui::send_later::LimitStopActions;
 use crate::ui::stop_button::{StopButton, StopPlace};
-use crate::ui::tool_rows::{self, ExploredView, Row, SkillView};
-use crate::ui::work_runs::{self, Unit, WorkSummary};
+use crate::ui::tool_rows::{ExploredView, SkillView};
 
 /// What a call's line says while it runs, before its time or its count of calls.
 const RUNNING_WORD: &str = "running";
@@ -267,17 +269,6 @@ pub(super) const EDIT_PREVIEW_ROWS: usize = 8;
 
 /// Unchanged lines kept around each change of an inline edit.
 pub(super) const EDIT_CONTEXT_LINES: usize = 2;
-
-/// The prefix and separator of an MCP tool's name, as in `mcp__server__tool`.
-const MCP_TOOL_PREFIX: &str = "mcp__";
-const MCP_TOOL_SEPARATOR: &str = "__";
-
-/// The input fields of a shell command, as Claude Code's `Bash` tool sends them.
-const COMMAND_FIELD: &str = "command";
-const DESCRIPTION_FIELD: &str = "description";
-
-/// The input field of the line `Read` starts at.
-const OFFSET_FIELD: &str = "offset";
 
 /// The tags Claude Code puts around a tool's error.
 const TOOL_ERROR_OPEN: &str = "<tool_use_error>";
@@ -579,7 +570,7 @@ impl ChatView {
             leaving,
         } = TopItems::of(&items, &loaded, sign_in_notice, &entry.cards_leaving_ids());
         let divider = actions::new_divider(state, agent);
-        let top_rows = tool_rows::rows(&top_items, &awaiting, divider);
+        let top_rows = chat_rows::rows(&top_items, &awaiting, divider);
         let started: Option<String> = top_items
             .first()
             .and_then(|item| match &item.body {
@@ -690,7 +681,7 @@ impl ChatView {
                     above: links.get(range.start).is_some_and(|links| links.above),
                     below: links.get(last).is_some_and(|links| links.below),
                 },
-                open_by_default: opens_by_default(
+                open_by_default: work_runs::opens_by_default(
                     &summary,
                     &items,
                     working && at == last_unit,
@@ -707,13 +698,7 @@ impl ChatView {
             ShownRows::Skeleton => false,
         };
         // A run of new reads or of work counts once, as it shows.
-        let waiting = scrolled_up.map_or(0, |last_seen| {
-            work_runs::new_units(
-                &top_rows,
-                &units,
-                actions::new_entries(entry, last_seen).first,
-            )
-        });
+        let waiting = work_runs::waiting_units(state, entry, &top_rows, &units);
         let early_count = top
             .iter()
             .take_while(|unit| loaded_from.is_some_and(|from| unit.id() < from))
@@ -1150,18 +1135,6 @@ struct TopRun {
     rows: Vec<TopRow>,
 }
 
-/// Whether a run of `items` shows its rows until a click decides: while a call of it runs, while
-/// it `ends_working_turn`, and while a quote being written holds a passage of it, which the quote
-/// finds on the page only.
-fn opens_by_default(
-    summary: &WorkSummary,
-    items: &[&TranscriptItem],
-    ends_working_turn: bool,
-    quoted: impl Fn(ItemId) -> bool,
-) -> bool {
-    summary.running || ends_working_turn || items.iter().any(|item| quoted(item.id))
-}
-
 /// What a row of the main conversation needs, as `TranscriptRow` takes it.
 #[derive(Debug, Clone, PartialEq)]
 struct TopRow {
@@ -1235,75 +1208,29 @@ impl RowView {
     }
 }
 
-/// Where a step of a turn stands, as its dot's color says it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StepState {
-    /// Text and thinking, which neither succeed nor fail.
-    Plain,
-    Running,
-    Done,
-    Failed,
-    /// A tool call, an approval, a question or a plan waits for an answer.
-    Waiting,
+/// The class of a step's dot.
+fn step_class(state: StepState) -> &'static str {
+    match state {
+        StepState::Plain => "step-plain",
+        StepState::Running => "step-running",
+        StepState::Done => "step-done",
+        StepState::Failed => "step-failed",
+        StepState::Waiting => "step-waiting",
+    }
 }
 
-impl StepState {
-    /// `None` for what is not a step of the agent's turn: a user message, a notice, a turn's end.
-    fn new(item: &TranscriptItem, awaits_approval: bool) -> Option<Self> {
-        let state = match &item.body {
-            ItemBody::AssistantText { .. } | ItemBody::Thinking { .. } => Self::Plain,
-            ItemBody::ToolCall(call) => Self::from_stage(CallStage::new(call, awaits_approval)),
-            ItemBody::Subagent(call) => Self::from_stage(CallStage::new(call, false)),
-            ItemBody::Approval(_) | ItemBody::Question(_) | ItemBody::Plan(_) => {
-                if waits_for_answer(item) {
-                    Self::Waiting
-                } else {
-                    Self::Plain
-                }
-            }
-            ItemBody::UserMessage(_) | ItemBody::TurnEnd(_) | ItemBody::Notice { .. } => {
-                return None;
-            }
-        };
-        Some(state)
+/// A call's stage as a class alone. A tool line's class adds it to "tool".
+pub(crate) fn stage_name(stage: CallStage) -> &'static str {
+    match stage {
+        CallStage::AwaitsApproval => "waiting",
+        CallStage::Running => "running",
+        CallStage::Done => "done",
+        CallStage::Failed => "failed",
     }
+}
 
-    /// A run of reads and searches, or of the agent's work: running while a call runs, failed when
-    /// one failed. Thinking alone neither succeeds nor fails.
-    fn of_run(items: &[&TranscriptItem]) -> Self {
-        let stages: Vec<Self> = items
-            .iter()
-            .filter_map(|item| Self::new(item, false))
-            .collect();
-        if stages.contains(&Self::Running) {
-            Self::Running
-        } else if stages.contains(&Self::Failed) {
-            Self::Failed
-        } else if stages.iter().all(|stage| *stage == Self::Plain) {
-            Self::Plain
-        } else {
-            Self::Done
-        }
-    }
-
-    fn from_stage(stage: CallStage) -> Self {
-        match stage {
-            CallStage::AwaitsApproval => Self::Waiting,
-            CallStage::Running => Self::Running,
-            CallStage::Done => Self::Done,
-            CallStage::Failed => Self::Failed,
-        }
-    }
-
-    fn class(self) -> &'static str {
-        match self {
-            Self::Plain => "step-plain",
-            Self::Running => "step-running",
-            Self::Done => "step-done",
-            Self::Failed => "step-failed",
-            Self::Waiting => "step-waiting",
-        }
-    }
+pub(crate) fn stage_class(stage: CallStage) -> String {
+    format!("tool {}", stage_name(stage))
 }
 
 /// Whether the line that links a turn's steps comes down to a step's dot, and goes on below it.
@@ -1355,7 +1282,7 @@ impl Step {
     }
 
     fn class(self) -> String {
-        let mut class = format!("step {}", self.state.class());
+        let mut class = format!("step {}", step_class(self.state));
         match self.look {
             StepLook::Call => class.push_str(" step-call"),
             StepLook::Says => class.push_str(" agent-says"),
@@ -1449,74 +1376,6 @@ fn quiet_text(quiet_since: Timestamp, now: SystemTime) -> String {
     format!("no output for {quiet}")
 }
 
-/// The items the chat shows at its top level, in order.
-pub(super) fn top_items<'item>(
-    items: &[&'item TranscriptItem],
-    loaded: &BTreeSet<ItemId>,
-    sign_in_notice: Option<ItemId>,
-) -> Vec<&'item TranscriptItem> {
-    TopItems::of(items, loaded, sign_in_notice, &BTreeSet::new()).items
-}
-
-/// What takes the place of a request's card while it shrinks away.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CardLeaves {
-    /// Nothing: its call's line says you allowed it, or it shows in its subagent.
-    Nothing,
-    /// The request's line, which unfolds as the card shrinks.
-    Line,
-}
-
-/// The items the chat shows at its top level. A request you allowed shows on its call's line, not
-/// on its own.
-struct TopItems<'item> {
-    /// In order.
-    items: Vec<&'item TranscriptItem>,
-    /// The calls among them whose line says you allowed them.
-    allowed: BTreeSet<ItemId>,
-    /// The requests among them whose card is leaving, with what takes its place.
-    leaving: BTreeMap<ItemId, CardLeaves>,
-}
-
-impl<'item> TopItems<'item> {
-    /// `leaving` holds the requests whose card is leaving: they keep their row until it left.
-    fn of(
-        items: &[&'item TranscriptItem],
-        loaded: &BTreeSet<ItemId>,
-        sign_in_notice: Option<ItemId>,
-        leaving: &BTreeSet<ItemId>,
-    ) -> Self {
-        let mut top: Vec<&TranscriptItem> = items
-            .iter()
-            .copied()
-            .filter(|item| {
-                (shows_at_top(item, loaded) || leaving.contains(&item.id))
-                    && Some(item.id) != sign_in_notice
-            })
-            .collect();
-        let allowed = allowed_calls(&top);
-        let leaving: BTreeMap<ItemId, CardLeaves> = top
-            .iter()
-            .filter(|item| leaving.contains(&item.id))
-            .map(|item| {
-                let line = shows_at_top(item, loaded) && !answered_on_its_call(item, &allowed);
-                let leaves = if line {
-                    CardLeaves::Line
-                } else {
-                    CardLeaves::Nothing
-                };
-                (item.id, leaves)
-            })
-            .collect();
-        top.retain(|item| leaving.contains_key(&item.id) || !answered_on_its_call(item, &allowed));
-        Self {
-            items: top,
-            allowed,
-            leaving,
-        }
-    }
-}
-
 /// Where an item shows in the chat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ChatPlace {
@@ -1535,39 +1394,25 @@ pub(crate) fn chat_place(state: &AppState, agent: AgentId, item: ItemId) -> Chat
     let Some(entry) = state.agents.get(&agent) else {
         return alone;
     };
-    let items: Vec<&TranscriptItem> = entry.transcript.items().collect();
-    let loaded: BTreeSet<ItemId> = items.iter().map(|item| item.id).collect();
-    let awaiting = state::awaiting_approval(&items);
-    let sign_in_notice = accounts::sign_in_turn(entry).and_then(|turn| turn.notice);
-    let top = top_items(&items, &loaded, sign_in_notice);
-    let divider = actions::new_divider(state, agent);
-    let rows = tool_rows::rows(&top, &awaiting, divider);
-    let Some((index, row)) = rows
+    let chat = chat_rows::chat_units(state, entry);
+    let Some((index, row)) = chat
+        .rows
         .iter()
         .enumerate()
         .find(|(_, row)| row.items().iter().any(|shown| shown.id == item))
     else {
         return alone;
     };
-    let run = work_runs::units(&rows, &awaiting, divider)
-        .into_iter()
-        .find_map(|unit| match unit {
-            Unit::Run(range) if range.contains(&index) => {
-                rows.get(range.start).map(|first| first.first().id)
-            }
-            Unit::Row(_) | Unit::Run(_) => None,
-        });
+    let run = chat.units.iter().find_map(|unit| match unit {
+        Unit::Run(range) if range.contains(&index) => {
+            chat.rows.get(range.start).map(|first| first.first().id)
+        }
+        Unit::Row(_) | Unit::Run(_) => None,
+    });
     ChatPlace {
         entry: row.first().id,
         run,
     }
-}
-
-/// Top-level items, the cards still waiting for an answer, even a subagent's, which a folded
-/// subagent must not hide, and the items whose parent sits in older messages the window has not
-/// loaded, which would show nowhere else.
-fn shows_at_top(item: &TranscriptItem, loaded: &BTreeSet<ItemId>) -> bool {
-    item.parent.is_none_or(|parent| !loaded.contains(&parent)) || waits_for_answer(item)
 }
 
 /// For each top item, whether a note goes above it: the item starts a run of items whose parent,
@@ -1581,15 +1426,6 @@ fn older_step_notes(top_items: &[&TranscriptItem], loaded: &BTreeSet<ItemId>) ->
         run = unloaded_parent;
     }
     notes
-}
-
-pub(crate) fn waits_for_answer(item: &TranscriptItem) -> bool {
-    match &item.body {
-        ItemBody::Approval(approval) => approval.answer == AnswerState::Waiting,
-        ItemBody::Question(question) => question.answer == AnswerState::Waiting,
-        ItemBody::Plan(plan) => plan.answer == AnswerState::Waiting,
-        _ => false,
-    }
 }
 
 /// Each item's direct children. Built once per render, so that the subtrees cost one pass over
@@ -2157,130 +1993,6 @@ fn ThinkingView(agent: AgentId, id: ItemId, text: String) -> Element {
     }
 }
 
-/// Where a tool call stands, as its line says it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CallStage {
-    /// Claude Code asked whether the call may run, and nobody answered yet.
-    AwaitsApproval,
-    Running,
-    Done,
-    Failed,
-}
-
-impl CallStage {
-    pub(crate) fn new(call: &ToolCall, awaits_approval: bool) -> Self {
-        match call.status {
-            ToolCallStatus::Running if awaits_approval => Self::AwaitsApproval,
-            ToolCallStatus::Running => Self::Running,
-            ToolCallStatus::Done => Self::Done,
-            ToolCallStatus::Failed => Self::Failed,
-        }
-    }
-
-    /// The stage's class alone. A tool line's class adds it to "tool".
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::AwaitsApproval => "waiting",
-            Self::Running => "running",
-            Self::Done => "done",
-            Self::Failed => "failed",
-        }
-    }
-
-    pub(crate) fn class(self) -> String {
-        format!("tool {}", self.name())
-    }
-}
-
-/// What a tool call's title line and its IN block show, by the kind of tool.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ToolShape {
-    /// A shell command: the description Claude Code sends with it on the title line, the command
-    /// in the IN block.
-    Command {
-        description: Option<String>,
-        command: String,
-    },
-    /// An MCP tool, as "Search [find_pages]": its server and its name on the title line, its
-    /// input as JSON in the IN block.
-    Mcp {
-        server: String,
-        tool: String,
-        input: Option<String>,
-    },
-    /// A tool that names a file, such as `Read`: its summary opens the file view, at the line
-    /// the call starts at.
-    File { path: PathBuf, line: Option<u32> },
-    /// Any other tool: its name and summary (a path, a pattern, a URL) on the title line.
-    Other,
-}
-
-impl ToolShape {
-    pub(super) fn new(call: &ToolCall) -> Self {
-        if let Some((server, tool)) = mcp_parts(&call.tool) {
-            let input = match &call.input {
-                Value::Object(fields) if !fields.is_empty() => {
-                    serde_json::to_string_pretty(&call.input).ok()
-                }
-                _ => None,
-            };
-            return Self::Mcp {
-                server: capitalized(server),
-                tool: tool.to_owned(),
-                input,
-            };
-        }
-        let field = |name: &str| {
-            call.input
-                .get(name)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .map(str::to_owned)
-        };
-        let command = field(COMMAND_FIELD).or_else(|| {
-            (call.tool == file_edits::BASH_TOOL && !call.summary.is_empty())
-                .then(|| call.summary.clone())
-        });
-        if let Some(command) = command {
-            return Self::Command {
-                description: field(DESCRIPTION_FIELD),
-                command,
-            };
-        }
-        match file_edits::FILE_FIELDS.iter().find_map(|name| field(name)) {
-            Some(path) => Self::File {
-                path: PathBuf::from(path),
-                line: call
-                    .input
-                    .get(OFFSET_FIELD)
-                    .and_then(Value::as_u64)
-                    .and_then(|line| u32::try_from(line).ok())
-                    .filter(|&line| line > 0),
-            },
-            None => Self::Other,
-        }
-    }
-
-    /// The text of the IN block.
-    pub(super) fn input(&self) -> Option<&str> {
-        match self {
-            Self::Command { command, .. } => Some(command),
-            Self::Mcp { input, .. } => input.as_deref(),
-            Self::File { .. } | Self::Other => None,
-        }
-    }
-}
-
-/// "search" reads "Search".
-fn capitalized(word: &str) -> String {
-    let mut chars = word.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
-}
-
 /// Where a tool call's title line shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TitleLayout {
@@ -2337,49 +2049,6 @@ fn tool_title(
             }
         },
     }
-}
-
-/// The calls among `items` you allowed when Claude Code asked, which show the answer on their
-/// line: a call on its own row. A read, a search or a skill can share its row, and its request
-/// keeps its own line.
-fn allowed_calls(items: &[&TranscriptItem]) -> BTreeSet<ItemId> {
-    let alone: BTreeSet<ItemId> = items
-        .iter()
-        .filter(
-            |item| matches!(&item.body, ItemBody::ToolCall(call) if !tool_rows::shares_a_row(call)),
-        )
-        .map(|item| item.id)
-        .collect();
-    items
-        .iter()
-        .filter_map(|item| match &item.body {
-            ItemBody::Approval(Approval {
-                answer:
-                    AnswerState::Answered(ApprovalAnswer {
-                        decision: ApprovalDecision::Allow,
-                        ..
-                    }),
-                tool_call: Some(call),
-                ..
-            }) if alone.contains(call) => Some(*call),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Whether the item is a request you allowed whose call shows the answer on its line.
-fn answered_on_its_call(item: &TranscriptItem, allowed: &BTreeSet<ItemId>) -> bool {
-    matches!(
-        &item.body,
-        ItemBody::Approval(Approval {
-            answer: AnswerState::Answered(ApprovalAnswer {
-                decision: ApprovalDecision::Allow,
-                ..
-            }),
-            tool_call: Some(call),
-            ..
-        }) if allowed.contains(call)
-    )
 }
 
 /// What became of a request, as its tag says it.
@@ -2789,25 +2458,13 @@ pub(crate) fn StatusMark(agent: AgentId, calls: Vec<ItemId>, dot_class: &'static
     }
 }
 
-/// A call's name as a message's row says it: `Bash`, or an MCP tool's server, as `Tickets`.
-pub(crate) fn call_name(tool: &str) -> String {
-    mcp_parts(tool).map_or_else(|| tool.to_owned(), |(server, _)| capitalized(server))
-}
-
-/// The server and the tool of an MCP tool's name, as `tickets` and `list` in
-/// `mcp__tickets__list`.
-fn mcp_parts(tool: &str) -> Option<(&str, &str)> {
-    let name = tool.strip_prefix(MCP_TOOL_PREFIX)?;
-    Some(name.split_once(MCP_TOOL_SEPARATOR).unwrap_or((name, "")))
-}
-
 pub(crate) fn tool_meta(call: &ToolCall, stage: CallStage) -> String {
     match (stage, call.exit_code) {
         (CallStage::AwaitsApproval, _) => "waiting for approval".to_owned(),
         (CallStage::Running, _) => RUNNING_WORD.to_owned(),
         (_, Some(code)) => format!("exit {code}"),
         (CallStage::Failed, None)
-            if call.tool == file_edits::READ_TOOL || tool_rows::is_skill(call) =>
+            if call.tool == file_edits::READ_TOOL || chat_rows::is_skill(call) =>
         {
             call.output
                 .as_deref()
@@ -2982,7 +2639,7 @@ fn ToolView(
         ""
     };
     rsx! {
-        div { class: stage.class(),
+        div { class: stage_class(stage),
             div {
                 class: if framed { "tool-head {CALL_LINE_CLASS}" } else { "tool-head" },
                 onclick: move |_| {
@@ -3081,7 +2738,7 @@ fn EditView(
         ""
     };
     rsx! {
-        div { class: stage.class(),
+        div { class: stage_class(stage),
             div {
                 class: if foldable { "tool-head {CALL_LINE_CLASS}" } else { "tool-head" },
                 onclick: move |_| {
@@ -3181,7 +2838,7 @@ fn SubagentView(
         })
         .collect();
     rsx! {
-        div { class: CallStage::new(&call, false).class(),
+        div { class: stage_class(CallStage::new(&call, false)),
             button {
                 class: "fold-button tool-head",
                 aria_expanded: open,
@@ -3274,7 +2931,7 @@ pub(crate) fn CompactItem(
                 return rsx! {
                     div { class: "compact-search",
                         button {
-                            class: "fold-button compact-tool {stage.class()}",
+                            class: "fold-button compact-tool {stage_class(stage)}",
                             aria_expanded: open,
                             onclick: move |_| decided.set(!open),
                             span { class: "tool-dot", aria_hidden: true }
@@ -3313,7 +2970,7 @@ pub(crate) fn CompactItem(
                 ),
             };
             rsx! {
-                div { class: "compact-tool {stage.class()}",
+                div { class: "compact-tool {stage_class(stage)}",
                     StatusMark { agent, calls: vec![item.id], dot_class: "tool-dot" }
                     {title}
                     if stage == CallStage::Running {
@@ -3380,6 +3037,7 @@ mod tests {
         Approval, ApprovalAnswer, ApprovalDecision, CostUsd, EditTexts, FileEdit, NoticeKind,
         PendingId, Timestamp, TokenUsage,
     };
+    use serde_json::Value;
 
     use super::*;
 
@@ -3449,137 +3107,6 @@ mod tests {
             (None, "A background task ended")
         );
         assert_eq!(task_label(" \"Fix\" ended"), (None, " \"Fix\" ended"));
-    }
-
-    fn request(id: u32, answer: AnswerState<ApprovalAnswer>, call: Option<u32>) -> TranscriptItem {
-        TranscriptItem {
-            id: ItemId::new(id),
-            parent: None,
-            body: ItemBody::Approval(Approval {
-                pending: PendingId::new(format!("request-{id}")),
-                tool: "Bash".to_owned(),
-                summary: "cargo test".to_owned(),
-                input: Value::Null,
-                edit: None,
-                reason: None,
-                answer,
-                tool_call: call.map(ItemId::new),
-            }),
-        }
-    }
-
-    fn answered(decision: ApprovalDecision) -> AnswerState<ApprovalAnswer> {
-        AnswerState::Answered(ApprovalAnswer {
-            decision,
-            message: None,
-        })
-    }
-
-    #[test]
-    fn a_request_you_allowed_shows_on_its_call_when_the_call_is_held() {
-        let command = item(
-            1,
-            None,
-            ItemBody::ToolCall(call("Bash", "cargo test", ToolCallStatus::Done)),
-        );
-        let allowed_held = request(2, answered(ApprovalDecision::Allow), Some(1));
-        let allowed_away = request(4, answered(ApprovalDecision::Allow), Some(3));
-        let denied = request(5, answered(ApprovalDecision::Deny), Some(1));
-        let waiting = request(6, AnswerState::Waiting, Some(1));
-        let items = [&command, &allowed_held, &allowed_away, &denied, &waiting];
-
-        let allowed = allowed_calls(&items);
-
-        assert_eq!(allowed, BTreeSet::from([ItemId::new(1)]));
-        assert!(answered_on_its_call(&allowed_held, &allowed));
-        assert!(
-            !answered_on_its_call(&allowed_away, &allowed),
-            "its call is not held"
-        );
-        assert!(!answered_on_its_call(&denied, &allowed));
-        assert!(!answered_on_its_call(&waiting, &allowed));
-    }
-
-    /// A read joins the reads around it, a skill's call its instructions, and a subagent shows its
-    /// own line: none of them shows the tag, so their requests keep their own line.
-    #[test]
-    fn a_request_you_allowed_keeps_its_line_when_its_call_shares_a_row() {
-        let first_read = item(
-            1,
-            None,
-            ItemBody::ToolCall(call("Read", "src/a.rs", ToolCallStatus::Done)),
-        );
-        let read = item(
-            2,
-            None,
-            ItemBody::ToolCall(call("Read", "src/b.rs", ToolCallStatus::Done)),
-        );
-        let skill = item(
-            4,
-            None,
-            ItemBody::ToolCall(call("Skill", "review", ToolCallStatus::Done)),
-        );
-        let subagent = item(
-            6,
-            None,
-            ItemBody::Subagent(call("Agent", "Explore", ToolCallStatus::Running)),
-        );
-        let command = item(
-            8,
-            None,
-            ItemBody::ToolCall(call("Bash", "cargo test", ToolCallStatus::Running)),
-        );
-        let allow = |id: u32, call: u32| request(id, answered(ApprovalDecision::Allow), Some(call));
-        let requests = [allow(3, 2), allow(5, 4), allow(7, 6), allow(9, 8)];
-        let mut items = vec![&first_read, &read, &skill, &subagent, &command];
-        items.extend(requests.iter());
-
-        assert_eq!(allowed_calls(&items), BTreeSet::from([ItemId::new(8)]));
-    }
-
-    /// A subagent's request shows at the top while it waits: answered, its card leaves from there.
-    /// A denied request's line takes the place of its card.
-    #[test]
-    fn a_request_answered_a_moment_ago_keeps_its_row_until_its_card_left() {
-        let command = item(
-            1,
-            None,
-            ItemBody::ToolCall(call("Bash", "cargo test", ToolCallStatus::Running)),
-        );
-        let allowed = request(2, answered(ApprovalDecision::Allow), Some(1));
-        let subagent = item(
-            3,
-            None,
-            ItemBody::Subagent(call("Agent", "Explore", ToolCallStatus::Running)),
-        );
-        let nested = TranscriptItem {
-            parent: Some(ItemId::new(3)),
-            ..request(4, answered(ApprovalDecision::Allow), None)
-        };
-        let denied = request(5, answered(ApprovalDecision::Deny), Some(1));
-        let items = [&command, &allowed, &subagent, &nested, &denied];
-        let loaded: BTreeSet<ItemId> = items.iter().map(|item| item.id).collect();
-        let top = |leaving: &[u32]| {
-            let leaving: BTreeSet<ItemId> = leaving.iter().copied().map(ItemId::new).collect();
-            let top = TopItems::of(&items, &loaded, None, &leaving);
-            let ids: Vec<u32> = top.items.iter().map(|item| item.id.get()).collect();
-            (ids, top.leaving)
-        };
-
-        let (ids, leaving) = top(&[2, 4, 5]);
-        let (ids_after, leaving_after) = top(&[]);
-
-        assert_eq!(ids, [1, 2, 3, 4, 5]);
-        assert_eq!(
-            leaving,
-            BTreeMap::from([
-                (ItemId::new(2), CardLeaves::Nothing),
-                (ItemId::new(4), CardLeaves::Nothing),
-                (ItemId::new(5), CardLeaves::Line),
-            ])
-        );
-        assert_eq!(ids_after, [1, 3, 5]);
-        assert!(leaving_after.is_empty());
     }
 
     #[test]
@@ -3665,13 +3192,6 @@ mod tests {
                 said: None,
             }
         );
-    }
-
-    #[test]
-    fn a_call_is_named_by_its_tool_or_its_mcp_server() {
-        assert_eq!(call_name("Bash"), "Bash");
-        assert_eq!(call_name("mcp__tickets__list_tickets"), "Tickets");
-        assert_eq!(call_name("mcp__notes"), "Notes");
     }
 
     #[test]
@@ -3922,101 +3442,6 @@ mod tests {
         assert_eq!(step_links(&[true], 1, true), [none]);
     }
 
-    #[test]
-    fn a_command_shows_its_description_and_its_command() {
-        let with_input = |input: serde_json::Value| ToolCall {
-            input,
-            ..call("Bash", "cargo test", ToolCallStatus::Done)
-        };
-
-        assert_eq!(
-            ToolShape::new(&with_input(serde_json::json!({
-                "command": "cargo test\n--quiet",
-                "description": "Run the tests",
-            }))),
-            ToolShape::Command {
-                description: Some("Run the tests".to_owned()),
-                command: "cargo test\n--quiet".to_owned(),
-            }
-        );
-        assert_eq!(
-            ToolShape::new(&with_input(serde_json::Value::Null)),
-            ToolShape::Command {
-                description: None,
-                command: "cargo test".to_owned(),
-            }
-        );
-        assert_eq!(
-            ToolShape::new(&call("Read", "src/main.rs", ToolCallStatus::Done)),
-            ToolShape::Other
-        );
-    }
-
-    #[test]
-    fn a_tool_that_names_a_file_links_to_it_at_its_first_line() {
-        let read = |input: Value| {
-            ToolShape::new(&ToolCall {
-                input,
-                ..call("Read", "src/main.rs", ToolCallStatus::Done)
-            })
-        };
-
-        assert_eq!(
-            read(serde_json::json!({"file_path": "/work/src/main.rs", "offset": 40})),
-            ToolShape::File {
-                path: PathBuf::from("/work/src/main.rs"),
-                line: Some(40),
-            }
-        );
-        assert_eq!(
-            read(serde_json::json!({"file_path": "/work/src/main.rs", "offset": 0})),
-            ToolShape::File {
-                path: PathBuf::from("/work/src/main.rs"),
-                line: None,
-            }
-        );
-        assert_eq!(
-            read(serde_json::json!({"notebook_path": "/work/plot.ipynb"})),
-            ToolShape::File {
-                path: PathBuf::from("/work/plot.ipynb"),
-                line: None,
-            }
-        );
-        assert_eq!(
-            read(serde_json::json!({"file_path": "/work/shots/sheet05.JPG"})),
-            ToolShape::File {
-                path: PathBuf::from("/work/shots/sheet05.JPG"),
-                line: None,
-            }
-        );
-    }
-
-    #[test]
-    fn an_mcp_tool_shows_its_server_its_name_and_its_input() {
-        let search = ToolCall {
-            input: serde_json::json!({"query": "columns"}),
-            ..call("mcp__search__find_pages", "columns", ToolCallStatus::Done)
-        };
-        let bare = call("mcp__search__list", "", ToolCallStatus::Done);
-
-        assert_eq!(
-            ToolShape::new(&search),
-            ToolShape::Mcp {
-                server: "Search".to_owned(),
-                tool: "find_pages".to_owned(),
-                input: Some("{\n  \"query\": \"columns\"\n}".to_owned()),
-            }
-        );
-        assert_eq!(
-            ToolShape::new(&bare),
-            ToolShape::Mcp {
-                server: "Search".to_owned(),
-                tool: "list".to_owned(),
-                input: None,
-            }
-        );
-    }
-
     fn call(tool: &str, summary: &str, status: ToolCallStatus) -> ToolCall {
         ToolCall {
             tool: tool.to_owned(),
@@ -4041,16 +3466,10 @@ mod tests {
         }
     }
 
-    fn approval(tool: &str, summary: &str, answer: AnswerState<ApprovalAnswer>) -> ItemBody {
-        ItemBody::Approval(Approval {
-            pending: PendingId::new("request-1".to_owned()),
-            tool: tool.to_owned(),
-            summary: summary.to_owned(),
-            input: serde_json::Value::Null,
-            edit: None,
-            reason: None,
-            answer,
-            tool_call: None,
+    fn answered(decision: ApprovalDecision) -> AnswerState<ApprovalAnswer> {
+        AnswerState::Answered(ApprovalAnswer {
+            decision,
+            message: None,
         })
     }
 
@@ -4330,7 +3749,7 @@ mod tests {
         let top: Vec<&TranscriptItem> = refs
             .iter()
             .copied()
-            .filter(|item| shows_at_top(item, &loaded))
+            .filter(|item| chat_rows::shows_at_top(item, &loaded))
             .collect();
         let ids: Vec<u32> = top.iter().map(|item| item.id.get()).collect();
 
@@ -4388,112 +3807,6 @@ mod tests {
             "step step-done step-call subagent-step"
         );
         assert_eq!(class(&Row::Item(&text)), "step step-done agent-says");
-    }
-
-    #[test]
-    fn a_step_takes_its_dot_from_its_call_or_its_answer() {
-        let step =
-            |body: ItemBody, awaits_approval| StepState::new(&item(1, None, body), awaits_approval);
-        let bash = |status| ItemBody::ToolCall(call("Bash", "cargo test", status));
-        let allowed = AnswerState::Answered(ApprovalAnswer {
-            decision: ApprovalDecision::Allow,
-            message: None,
-        });
-        let message = ItemBody::UserMessage(UserMessage {
-            text: "Run the tests".to_owned(),
-            images: Vec::new(),
-            sent_at: None,
-        });
-
-        assert_eq!(
-            step(bash(ToolCallStatus::Running), true),
-            Some(StepState::Waiting)
-        );
-        assert_eq!(
-            step(bash(ToolCallStatus::Running), false),
-            Some(StepState::Running)
-        );
-        assert_eq!(
-            step(bash(ToolCallStatus::Failed), false),
-            Some(StepState::Failed)
-        );
-        assert_eq!(
-            step(approval("Bash", "ls", AnswerState::Waiting), false),
-            Some(StepState::Waiting)
-        );
-        assert_eq!(
-            step(approval("Bash", "ls", allowed), false),
-            Some(StepState::Plain)
-        );
-        assert_eq!(
-            step(
-                ItemBody::AssistantText {
-                    markdown: "Done.".to_owned(),
-                    sent_at: None,
-                },
-                false
-            ),
-            Some(StepState::Plain)
-        );
-        assert_eq!(step(message, false), None);
-        assert_eq!(
-            step(
-                ItemBody::Notice {
-                    text: String::new(),
-                    detail: None,
-                    kind: NoticeKind::Plain,
-                },
-                false
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn a_run_of_thinking_only_takes_the_plain_dot() {
-        let thinking = |id| {
-            item(
-                id,
-                None,
-                ItemBody::Thinking {
-                    text: "The lexer counts from 0.".to_owned(),
-                },
-            )
-        };
-        let (first, second) = (thinking(1), thinking(2));
-        let bash = item(
-            3,
-            None,
-            ItemBody::ToolCall(call("Bash", "cargo test", ToolCallStatus::Done)),
-        );
-
-        assert_eq!(StepState::of_run(&[&first, &second]), StepState::Plain);
-        assert_eq!(StepState::of_run(&[&first, &bash]), StepState::Done);
-    }
-
-    #[test]
-    fn a_run_opens_while_it_runs_ends_a_working_turn_or_holds_a_quote() {
-        let bash = |id, status| {
-            item(
-                id,
-                None,
-                ItemBody::ToolCall(call("Bash", "cargo test", status)),
-            )
-        };
-        let (done, other) = (bash(1, ToolCallStatus::Done), bash(2, ToolCallStatus::Done));
-        let running = bash(3, ToolCallStatus::Running);
-        let items = [&done, &other];
-        let opens = |items: &[&TranscriptItem], ends_turn, quoted: Option<u32>| {
-            let rows: Vec<Row<'_>> = items.iter().copied().map(Row::Item).collect();
-            opens_by_default(&WorkSummary::of(&rows), items, ends_turn, |item| {
-                quoted.is_some_and(|quoted| item.get() == quoted)
-            })
-        };
-
-        assert!(!opens(&items, false, None));
-        assert!(opens(&items, true, None));
-        assert!(opens(&items, false, Some(2)));
-        assert!(opens(&[&done, &running], false, None));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use cockpit_app::format;
 use cockpit_app::state::sending::{self, SendingPrompt};
-use cockpit_app::state::{MessageHold, RevealPlace, actions, chat_images, send_later};
+use cockpit_app::state::{MessageHold, RevealPlace, actions, chat_images, send_later, tool_shape};
 use cockpit_protocol::{
     AgentId, COMMAND_PREFIX, Image, PromptId, ScheduledPrompt, WaitingPrompt, WaitingState,
 };
@@ -146,8 +146,8 @@ fn WaitingRow(
                 .since
                 .map(|since| format::duration(Duration::from_secs(since.elapsed().as_secs())));
             let name = match call.others {
-                0 => transcript::call_name(&call.tool),
-                others => format!("{} +{others}", transcript::call_name(&call.tool)),
+                0 => tool_shape::call_name(&call.tool),
+                others => format!("{} +{others}", tool_shape::call_name(&call.tool)),
             };
             (call.item, name, elapsed)
         }

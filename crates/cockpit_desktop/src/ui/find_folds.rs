@@ -14,7 +14,11 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use cockpit_app::render::{self, DiffRow, SearchTool};
+use cockpit_app::state::call_stage::CallStage;
+use cockpit_app::state::chat_rows::{self, Row, top_items, waits_for_answer};
 use cockpit_app::state::find::{FindPane, Needle};
+use cockpit_app::state::tool_shape::ToolShape;
+use cockpit_app::state::work_runs::{self, Unit};
 use cockpit_app::state::{AgentEntry, Revision, accounts, actions, awaiting_approval};
 use cockpit_protocol::{
     AgentId, EditTexts, ItemBody, ItemId, ToolCall, ToolCallStatus, TranscriptItem,
@@ -24,13 +28,11 @@ use dioxus::prelude::*;
 use crate::connection::Cockpit;
 use crate::ui::code::TOO_LARGE_TO_SHOW;
 use crate::ui::icons::{Icon, IconKind};
-use crate::ui::tool_rows::{self, Row};
+use crate::ui::tool_rows;
 use crate::ui::transcript::{
-    CallStage, Children, EDIT_CONTEXT_LINES, EDIT_PREVIEW_ROWS, RequestDetail, SUBAGENT_NAME,
-    THINKING_LABEL, ToolShape, children_by_parent, compact_line, hides_output, top_items,
-    waits_for_answer,
+    Children, EDIT_CONTEXT_LINES, EDIT_PREVIEW_ROWS, RequestDetail, SUBAGENT_NAME, THINKING_LABEL,
+    children_by_parent, compact_line, hides_output,
 };
-use crate::ui::work_runs::{self, Unit};
 
 /// What closes over hidden matches: an item's own fold, a run of reads and searches, or a run of
 /// the agent's work, which its first item names.
@@ -160,7 +162,7 @@ fn chat_fold_texts(
     let loaded: BTreeSet<ItemId> = items.iter().map(|item| item.id).collect();
     let top = top_items(&items, &loaded, gathered.sign_in_notice);
     let awaiting = awaiting_approval(&items);
-    let rows = tool_rows::rows(&top, &awaiting, gathered.divider);
+    let rows = chat_rows::rows(&top, &awaiting, gathered.divider);
     let children = children_by_parent(&items);
     FoldTexts::gather(
         &rows,
@@ -531,7 +533,7 @@ mod tests {
         let loaded: BTreeSet<ItemId> = refs.iter().map(|item| item.id).collect();
         let top = top_items(&refs, &loaded, None);
         let awaiting = awaiting_approval(&refs);
-        let rows = tool_rows::rows(&top, &awaiting, divider.map(ItemId::new));
+        let rows = chat_rows::rows(&top, &awaiting, divider.map(ItemId::new));
         let children = children_by_parent(&refs);
         FoldTexts::gather(
             &rows,
@@ -885,7 +887,7 @@ mod tests {
         let mut gather = |items: &[TranscriptItem]| {
             let refs: Vec<&TranscriptItem> = items.iter().collect();
             let awaiting = BTreeSet::new();
-            let rows = tool_rows::rows(&refs, &awaiting, None);
+            let rows = chat_rows::rows(&refs, &awaiting, None);
             FoldTexts::gather(
                 &rows,
                 &children_by_parent(&refs),
