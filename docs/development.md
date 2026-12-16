@@ -18,6 +18,8 @@ The recipes run cargo with quiet flags, so the output stays short.
 For a quick build without the tests, run `cargo check -q --workspace --all-targets`.
 The coding standard's settings apply on their own: the workspace lints and `.cargo/config.toml` set clippy, and the root `rustfmt.toml` sets rustfmt, which must be the dev shell's nightly one.
 
+On Wayland, the desktop finds the window's icon through a desktop entry, which a build from source does not install, so KWin and the taskbar show a generic icon. `just desktop-entry` installs one for your user in `~/.local/share`, kept out of the app menu, with the icon. Restart the app to see it. Delete both files before you install a packaged Yetack, whose menu entry this one would hide: `rm ~/.local/share/applications/yetack-desktop.desktop ~/.local/share/icons/hicolor/scalable/apps/yetack.svg`.
+
 Without Nix, install the packages that [install-from-source.md](./install-from-source.md) lists, then `cargo run --release -p cockpit_desktop`.
 
 Dictation's crate, `cockpit_voice`, builds transcribe.cpp from C++ with cmake, which adds a minute or two to a first build. `cargo build -p cockpit_desktop --no-default-features` builds the app without it.

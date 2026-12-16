@@ -15,6 +15,27 @@ run: linux-daemon speech-dlls
 run-gpu: linux-daemon (speech-dlls "release" "gpu")
     cargo run --release -p cockpit_desktop --features gpu
 
+# On Wayland, the desktop finds a window's icon through a desktop entry named after the app ID:
+# GTK 3 cannot send the icon itself, and a build from source installs no entry. The entry stays
+# out of the app menu, since a build from source puts no `yetack-desktop` on the PATH. It gives
+# the icon's path: KWin does not find the icon by name in the user's folder.
+
+# Gives a build from source its window icon on Wayland: a desktop entry, out of the app menu, and the icon.
+[linux]
+desktop-entry:
+    #!/usr/bin/env sh
+    set -eu
+    data="${XDG_DATA_HOME:-$HOME/.local/share}"
+    icon="$data/icons/hicolor/scalable/apps/yetack.svg"
+    install -Dm644 crates/cockpit_desktop/assets/yetack.svg "$icon"
+    mkdir -p "$data/applications"
+    {
+        grep -v '^Icon=' contrib/yetack-desktop.desktop
+        printf 'Icon=%s\n' "$icon"
+        echo NoDisplay=true
+    } > "$data/applications/yetack-desktop.desktop"
+    echo "installed $data/applications/yetack-desktop.desktop: restart the app to see its icon"
+
 # The Rust toolchain's own linker builds the static Linux daemons on any host, Windows included.
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER := "rust-lld"
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER := "rust-lld"
