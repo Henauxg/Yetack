@@ -18,7 +18,7 @@ use dioxus::prelude::*;
 use crate::bridge;
 use crate::connection::{Clock, Cockpit};
 use crate::ui::icons::{Icon, IconKind};
-use crate::ui::presence::{LEAVING, use_agent_presence, use_presence};
+use crate::ui::presence::{LEAVING, use_agent_presence, use_presence, use_screen_presence};
 use crate::ui::{COMMENT_FIELD_ID, answer_field_id, dialog_height, prompt_field_id};
 use crate::voice_desk::{VoiceCommand, VoiceDesk};
 use crate::voice_hints::{self, HintsTask};
@@ -62,7 +62,7 @@ pub fn MicButton(agent: AgentId, exited: bool) -> Element {
         (
             voice.available(),
             voice.phase,
-            mic_note(&voice, &desktop.prefs.voice),
+            mic_note(&voice, &desktop.prefs.voice, exited),
         )
     };
     if !available || !enabled {
@@ -104,7 +104,7 @@ pub fn MicButton(agent: AgentId, exited: bool) -> Element {
                     cockpit.update(|state| voice_hints::toggle_menu(state, agent));
                 },
                 Icon { kind: IconKind::Mic, size: 16 }
-                MicBadge { note }
+                MicBadge { note, agent }
             }
             VoiceCardPopover { agent, here: card }
             HintsMenu { agent, open: menu, exited }
@@ -743,10 +743,11 @@ enum MicNote {
 }
 
 /// The mics' dot, if any. A model that cannot run and is not downloaded either gets the dot that
-/// says it cannot run, since a click shows that first. No dot shows while a dictation runs or
-/// finishes, since a click then stops it or does nothing.
-fn mic_note(voice: &VoiceState, prefs: &VoicePrefs) -> Option<MicNote> {
-    if voice.phase != VoicePhase::Idle {
+/// says it cannot run, since a click shows that first. No dot shows on the mic of an `exited`
+/// agent, which is off. No dot shows either while a dictation runs or finishes, since a click then
+/// stops it or does nothing.
+fn mic_note(voice: &VoiceState, prefs: &VoicePrefs, exited: bool) -> Option<MicNote> {
+    if exited || voice.phase != VoicePhase::Idle {
         None
     } else if prefs.model.needs_gpu() && voice.gpu_missing(prefs.model, prefs.processor).is_some() {
         Some(MicNote::NeedsGpu(prefs.model))
@@ -758,19 +759,18 @@ fn mic_note(voice: &VoiceState, prefs: &VoicePrefs) -> Option<MicNote> {
 }
 
 /// The dot on a mic: teal while the speech model is missing, amber while the model chosen cannot
-/// run, as Settings' "Runs on" marks it. A dot drawn with its mic, as when its agent comes on
-/// screen, draws at once.
+/// run, as Settings' "Runs on" marks it. The mic writes into a field of `agent`, if any. A dot
+/// drawn with its mic or its agent, as after a switch, draws at once.
 #[component]
-fn MicBadge(note: Option<MicNote>) -> Element {
-    let noted_at_mount = use_hook(|| note.is_some());
-    let Some(badge) = use_presence(note) else {
+fn MicBadge(note: Option<MicNote>, agent: Option<AgentId>) -> Element {
+    let Some(badge) = use_screen_presence(agent, note) else {
         return rsx! {};
     };
     let base = match badge.value {
         MicNote::Download => "mic-badge",
         MicNote::NeedsGpu(_) => "mic-badge warn",
     };
-    let class = match (badge.leaving, noted_at_mount && badge.opening == 1) {
+    let class = match (badge.leaving, badge.instant) {
         (true, _) => format!("{base} {LEAVING}"),
         (false, true) => format!("{base} instant"),
         (false, false) => base.to_owned(),
@@ -846,7 +846,7 @@ pub fn FieldMic(to: Destination) -> Element {
         (
             voice.available(),
             voice.phase,
-            mic_note(&voice, &desktop.prefs.voice),
+            mic_note(&voice, &desktop.prefs.voice, exited),
             voice.card_prompt(&cockpit.state.read()),
         )
     };
@@ -893,7 +893,7 @@ pub fn FieldMic(to: Destination) -> Element {
                 voice.send(VoiceCommand::Click(field));
             },
             Icon { kind: IconKind::Mic, size: icon }
-            MicBadge { note }
+            MicBadge { note, agent: to.agent() }
         }
     };
     match to {
@@ -1093,25 +1093,36 @@ mod tests {
     use super::*;
 
     thread_local! {
-        static NOTE: RefCell<Option<Signal<Option<MicNote>>>> = const { RefCell::new(None) };
+        static MIC: RefCell<Option<Signal<Mic>>> = const { RefCell::new(None) };
     }
 
     const WITHOUT_GPU: Option<MicNote> = Some(MicNote::NeedsGpu(DictationModel::WhisperTurbo));
 
-    /// A mic drawn with the dot of `at_start`, which the test changes.
+    /// The agent whose mic a test draws, and the mic's dot.
+    #[derive(Clone, Copy)]
+    struct Mic {
+        agent: AgentId,
+        note: Option<MicNote>,
+    }
+
+    /// A mic of the first agent drawn with the dot of `at_start`, which the test changes.
     #[component]
     fn MicOnScreen(at_start: Option<MicNote>) -> Element {
-        let note = use_signal(|| at_start);
-        NOTE.with(|slot| slot.replace(Some(note)));
+        let mic = use_signal(|| Mic {
+            agent: AgentId::new(1),
+            note: at_start,
+        });
+        MIC.with(|slot| slot.replace(Some(mic)));
+        let Mic { agent, note } = mic();
         rsx! {
-            MicBadge { note: note() }
+            MicBadge { note, agent }
         }
     }
 
-    /// A mic drawn alone, with the signal that holds its dot.
+    /// A mic drawn alone, with the signal that holds its agent and its dot.
     struct DrawnMic {
         dom: VirtualDom,
-        note: Signal<Option<MicNote>>,
+        mic: Signal<Mic>,
     }
 
     impl DrawnMic {
@@ -1119,18 +1130,33 @@ mod tests {
         fn draw(at_start: Option<MicNote>) -> (Self, Vec<String>) {
             let mut dom = VirtualDom::new_with_props(MicOnScreen, MicOnScreenProps { at_start });
             let drawn = classes(&dom.rebuild_to_vec());
-            let note = NOTE
+            let mic = MIC
                 .with(|slot| *slot.borrow())
                 .expect("the first draw keeps the signal");
-            (Self { dom, note }, drawn)
+            (Self { dom, mic }, drawn)
         }
 
         /// Gives the mic the dot of `note`. Returns the edits of that draw.
         fn change(&mut self, note: Option<MicNote>) -> Mutations {
-            let mut signal = self.note;
-            self.dom.in_runtime(|| signal.set(note));
+            let agent = self.mic.peek().agent;
+            self.switch(agent, note)
+        }
+
+        /// Draws the mic of `agent`, with the dot of `note`, as a switch to that agent does.
+        /// Returns the edits of that draw.
+        fn switch(&mut self, agent: AgentId, note: Option<MicNote>) -> Mutations {
+            let mut signal = self.mic;
+            self.dom.in_runtime(|| signal.set(Mic { agent, note }));
             self.dom.render_immediate_to_vec()
         }
+    }
+
+    /// Whether the draw took an element off the page.
+    fn removes(mutations: &Mutations) -> bool {
+        mutations
+            .edits
+            .iter()
+            .any(|edit| matches!(edit, Mutation::ReplaceWith { .. } | Mutation::Remove { .. }))
     }
 
     fn classes(mutations: &Mutations) -> Vec<String> {
@@ -1191,21 +1217,24 @@ mod tests {
         };
 
         assert_eq!(
-            mic_note(&missing, &whisper(SpeechProcessor::Cpu)),
+            mic_note(&missing, &whisper(SpeechProcessor::Cpu), false),
             WITHOUT_GPU
         );
         assert_eq!(
-            mic_note(&ready, &whisper(SpeechProcessor::Cpu)),
+            mic_note(&ready, &whisper(SpeechProcessor::Cpu), false),
             WITHOUT_GPU,
             "a downloaded model that cannot run says so too"
         );
         assert_eq!(
-            mic_note(&missing, &whisper(SpeechProcessor::Gpu)),
+            mic_note(&missing, &whisper(SpeechProcessor::Gpu), false),
             Some(MicNote::Download),
             "until the app knows the GPU, the download comes first"
         );
-        assert_eq!(mic_note(&missing, &parakeet), Some(MicNote::Download));
-        assert_eq!(mic_note(&ready, &parakeet), None);
+        assert_eq!(
+            mic_note(&missing, &parakeet, false),
+            Some(MicNote::Download)
+        );
+        assert_eq!(mic_note(&ready, &parakeet, false), None);
         assert_eq!(
             noted_title(
                 MicNote::NeedsGpu(DictationModel::WhisperTurbo),
@@ -1217,6 +1246,25 @@ mod tests {
             noted_title(MicNote::Download, None),
             "Dictate: a click shows the speech model's download"
         );
+    }
+
+    #[test]
+    fn an_exited_agents_mic_wears_no_dot() {
+        use crate::voice_prefs::SpeechProcessor;
+
+        let whisper = VoicePrefs {
+            model: DictationModel::WhisperTurbo,
+            processor: SpeechProcessor::Cpu,
+            ..VoicePrefs::default()
+        };
+        let missing = VoiceState::default();
+
+        assert_eq!(
+            mic_note(&missing, &VoicePrefs::default(), true),
+            None,
+            "a click does nothing"
+        );
+        assert_eq!(mic_note(&missing, &whisper, true), None);
     }
 
     #[test]
@@ -1243,16 +1291,16 @@ mod tests {
         };
 
         assert_eq!(
-            mic_note(&recording, &whisper),
+            mic_note(&recording, &whisper, false),
             None,
             "a click stops the dictation"
         );
         assert_eq!(
-            mic_note(&recording, &VoicePrefs::default()),
+            mic_note(&recording, &VoicePrefs::default(), false),
             None,
             "a model switched to one not downloaded waits for the dictation's end too"
         );
-        assert_eq!(mic_note(&finishing, &whisper), None);
+        assert_eq!(mic_note(&finishing, &whisper, false), None);
     }
 
     /// A dot drawn with its mic, as when a switch shows a question's "Other" answer, shows at
@@ -1266,6 +1314,24 @@ mod tests {
         assert_eq!(at_mount, ["mic-badge instant"]);
         assert!(before.is_empty());
         assert_eq!(later, ["mic-badge"]);
+    }
+
+    /// A switch between an agent whose mic wears the dot and an exited one, whose mic wears none,
+    /// draws the other agent's mic at once. The agent on screen that exits sees its dot leave.
+    // The dot's exit waits on a Tokio timer.
+    #[tokio::test]
+    async fn a_switch_draws_the_other_agents_dot_at_once() {
+        let (mut mic, _) = DrawnMic::draw(Some(MicNote::Download));
+        let to_exited = mic.switch(AgentId::new(2), None);
+        let back = classes(&mic.switch(AgentId::new(1), Some(MicNote::Download)));
+        let to_live = mic.switch(AgentId::new(3), Some(MicNote::Download));
+        let exits = classes(&mic.change(None));
+
+        assert!(classes(&to_exited).is_empty(), "{to_exited:?}");
+        assert!(removes(&to_exited), "{to_exited:?}");
+        assert_eq!(back, ["mic-badge instant"]);
+        assert!(to_live.edits.is_empty(), "{to_live:?}");
+        assert_eq!(exits, ["mic-badge leaving"]);
     }
 
     #[test]

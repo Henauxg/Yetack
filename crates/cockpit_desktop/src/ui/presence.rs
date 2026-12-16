@@ -149,6 +149,34 @@ pub fn use_agent_presence(on_screen: Option<AgentId>, open: Option<AgentId>) -> 
     })
 }
 
+/// What to draw of a value the window shows for the agent on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenShown<T> {
+    pub value: T,
+    /// Closed: the element plays its exit animation and takes no input.
+    pub leaving: bool,
+    /// It opened as its agent came on screen, as [`AgentShown::instant`] says.
+    pub instant: bool,
+}
+
+/// `current`, a value the window shows for the agent `on_screen` or for no agent, while it is
+/// `Some`, then its last value, leaving, for `EXIT`. As [`use_agent_presence`] does, a switch
+/// shows the other agent's value at once, and only the agent on screen sees its value leave.
+pub fn use_screen_presence<T: Clone + 'static>(
+    on_screen: Option<AgentId>,
+    current: Option<T>,
+) -> Option<ScreenShown<T>> {
+    let mut openings = use_hook(|| CopyValue::new(SwitchOpenings::default()));
+    let shown = use_presence(current.map(|value| (on_screen, value)));
+    let instant = openings.with_mut(|openings| openings.update(on_screen, shown.as_ref()));
+    let shown = shown.filter(|shown| !shown.leaving || shown.value.0 == on_screen)?;
+    Some(ScreenShown {
+        value: shown.value.1,
+        leaving: shown.leaving,
+        instant,
+    })
+}
+
 /// Whether an agent's element opened as its agent came on screen.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct SwitchOpenings {
@@ -162,7 +190,7 @@ struct SwitchOpenings {
 impl SwitchOpenings {
     /// Follows a render that draws `on_screen` and shows `shown`. True when `shown` is open and
     /// opened with its agent, the first render included.
-    fn update(&mut self, on_screen: Option<AgentId>, shown: Option<&Shown<AgentId>>) -> bool {
+    fn update<T>(&mut self, on_screen: Option<AgentId>, shown: Option<&Shown<T>>) -> bool {
         let switched = self.drawn != Some(on_screen);
         self.drawn = Some(on_screen);
         let Some(shown) = shown.filter(|shown| !shown.leaving) else {
@@ -333,11 +361,12 @@ mod tests {
             leaving: false,
             opening,
         };
+        let hidden: Option<&Shown<AgentId>> = None;
 
-        let closed = openings.update(first, None);
+        let closed = openings.update(first, hidden);
         let on_switch = openings.update(second, Some(&open(1)));
         let later = openings.update(second, Some(&open(1)));
-        let closing = openings.update(second, None);
+        let closing = openings.update(second, hidden);
         let reopened = openings.update(second, Some(&open(2)));
 
         assert!(!closed);
