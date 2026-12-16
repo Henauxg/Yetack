@@ -17,11 +17,11 @@ use cockpit_protocol::{
 use super::account_copy::CopyAccountsForm;
 use super::actions::Direction;
 use super::app_state::{AgentEntry, AppState, MachineState};
-use super::claude_defaults;
 use super::drafts::Drafts;
 use super::pages::{self, Page, PageKey};
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::NewAgentForm;
+use super::{claude_defaults, sign_in_card};
 use crate::format;
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
@@ -580,7 +580,7 @@ pub fn sign_in_line(state: &AppState, entry: &AgentEntry) -> Option<SignInLine> 
     }
     let line = match account(state, MachineId::of(entry.id()), entry.summary.account) {
         Some(account) => format!("{} is not signed in", account.name),
-        None => "Not signed in".to_owned(),
+        None => sign_in_card::NOT_SIGNED_IN.to_owned(),
     };
     Some(SignInLine::NotSignedIn(line))
 }

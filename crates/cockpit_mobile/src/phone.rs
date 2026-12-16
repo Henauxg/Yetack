@@ -714,4 +714,75 @@ mod tests {
             .map(|draft| draft.text.clone());
         assert_eq!(back.as_deref(), Some("Also the March night."));
     }
+
+    #[tokio::test]
+    async fn the_slash_menu_loads_the_agents_commands() {
+        let (state, phone) = crate::demo::agents();
+        let agent = *state.agents.keys().next().unwrap();
+        let startup = Startup {
+            platform: Platform::new().unwrap(),
+            run: Run::Demo(crate::demo::samples(&state)),
+            state,
+            phone,
+        };
+        let mut dom = VirtualDom::new_with_props(Root, startup);
+        dom.rebuild_in_place();
+        let phone = dom.in_scope(ScopeId::APP, consume_context::<Phone>);
+
+        dom.in_scope(ScopeId::APP, || {
+            phone.change_with_drafts(|state, drafts| actions::start_menu(state, drafts, agent));
+        });
+        let asked = phone.state.peek().agents[&agent].commands_loading();
+        run_until(&mut dom, || {
+            !phone.state.peek().agents[&agent].commands.is_empty()
+        })
+        .await;
+
+        assert!(asked, "the menu asks for the commands");
+        assert_eq!(
+            phone.state.peek().agents[&agent].commands,
+            sample::commands()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_resume_the_server_does_not_get_offers_resume_again() {
+        use cockpit_app::state::resume::{self, Resume};
+        use cockpit_protocol::AgentStatus;
+
+        let (state, phone) = crate::demo::agents();
+        let agent = state
+            .agents
+            .values()
+            .find(|entry| entry.summary.status == AgentStatus::Exited)
+            .map(|entry| entry.id())
+            .unwrap();
+        let startup = Startup {
+            platform: Platform::new().unwrap(),
+            run: Run::Still,
+            state,
+            phone,
+        };
+        let mut dom = VirtualDom::new_with_props(Root, startup);
+        dom.rebuild_in_place();
+        let phone = dom.in_scope(ScopeId::APP, consume_context::<Phone>);
+
+        dom.in_scope(ScopeId::APP, || {
+            phone.change(|state, _| resume::send(state, agent));
+        });
+        let sent = phone.state.peek().agents[&agent].resume.clone();
+        run_until(&mut dom, || {
+            phone.state.peek().agents[&agent].resume != Resume::Sending
+        })
+        .await;
+
+        assert_eq!(sent, Resume::Sending);
+        assert_eq!(
+            phone.state.peek().agents[&agent].resume,
+            Resume::NotAsked,
+            "the bar offers Resume again"
+        );
+        let note = phone.state.peek().ui.errors[0].text.clone();
+        assert!(note.contains("failed"), "{note}");
+    }
 }

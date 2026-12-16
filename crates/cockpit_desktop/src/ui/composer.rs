@@ -172,8 +172,8 @@ pub fn Composer() -> Element {
                     tools_start: rsx! {
                         button {
                             class: if popover == Some(Popover::Palette(PaletteOrigin::Button)) { "icon-button small active" } else { "icon-button small" },
-                            aria_label: "Actions, commands and skills",
-                            title: "Actions, commands and skills",
+                            aria_label: actions::MENU_NAME,
+                            title: actions::MENU_NAME,
                             onclick: move |_| cockpit.change_with_drafts(|state, drafts| actions::toggle_palette(state, drafts, agent)),
                             Icon { kind: IconKind::Slash, size: 16 }
                         }

@@ -42,6 +42,8 @@ pub enum Picker {
     Model(AgentId),
     /// The agent's permission mode.
     Mode(AgentId),
+    /// The slash button's menu: actions on the conversation, then the agent's commands.
+    Commands(AgentId),
 }
 
 /// How the agents list groups its rows.
@@ -178,7 +180,9 @@ impl PhoneState {
     /// The menu, unless it is about an agent the state no longer holds.
     pub fn shown_picker(&self, state: &AppState) -> Option<Picker> {
         self.picker.filter(|picker| match picker {
-            Picker::Model(agent) | Picker::Mode(agent) => state.agents.contains_key(agent),
+            Picker::Model(agent) | Picker::Mode(agent) | Picker::Commands(agent) => {
+                state.agents.contains_key(agent)
+            }
             Picker::Project | Picker::Machine | Picker::Grouping => true,
         })
     }

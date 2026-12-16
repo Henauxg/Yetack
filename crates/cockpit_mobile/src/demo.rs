@@ -6,6 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 use cockpit_app::machine::MachineId;
 use cockpit_app::prefs::{AccountColor, Project, ProjectId, ProjectRule};
 use cockpit_app::sample::{self, SampleAgent};
+use cockpit_app::state::accounts::SignIns;
 use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::update_offer::{GapKind, ProgramBuild, VersionGap};
@@ -14,10 +15,10 @@ use cockpit_client::ssh_key::public::{EcdsaPublicKey, Ed25519PublicKey, KeyData}
 use cockpit_client::ssh_key::{HashAlg, PublicKey, Signature};
 use cockpit_client::{SignError, SignFuture, SshSigner};
 use cockpit_protocol::{
-    Account, AccountId, AgentId, AgentStatus, AgentSummary, Cores, CostUsd, CredentialSource,
-    EffortSource, LoadHistory, MachineLoad, Mark, PROTOCOL_VERSION, PermissionMode, Position,
-    ReleaseVersion, Repository, ResourceUse, ServerLoad, SessionUse, SignInWait, TaskProgress,
-    Timestamp,
+    Account, AccountId, AccountState, AgentId, AgentStatus, AgentSummary, ClaudeRoute, Cores,
+    CostUsd, CredentialSource, EffortSource, LoadHistory, MachineLoad, Mark, PROTOCOL_VERSION,
+    PermissionMode, Position, ReleaseVersion, Repository, ResourceUse, ServerLoad, SessionUse,
+    SignIn, SignInWait, TaskProgress, Timestamp,
 };
 use p256::ecdsa::VerifyingKey;
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -284,12 +285,36 @@ fn server(name: &str, user: &str, host: &str) -> Server {
     }
 }
 
+/// Personal is signed in, and Work is not.
 fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, load: MachineLoad) {
+    let accounts = vec![account(0, "Personal"), account(1, "Work")];
+    let states = accounts.iter().map(|account| {
+        let state = AccountState {
+            account: account.clone(),
+            sign_in: if account.id == AccountId::DEFAULT {
+                SignIn::SignedIn
+            } else {
+                SignIn::NotSignedIn
+            },
+            sign_in_command: format!(
+                "CLAUDE_CONFIG_DIR='{}' claude auth login",
+                account.folder.display()
+            ),
+            route: ClaudeRoute::Anthropic,
+        };
+        (account.id, state)
+    });
+    let sign_ins = SignIns {
+        states: states.collect(),
+        checked_at: Some(SystemTime::now()),
+        ..SignIns::default()
+    };
     if let Some(known) = state.machines.get_mut(machine) {
         *known = MachineState {
             connection: ConnectionState::Connected,
             daemon_version: Some(ReleaseVersion::new("0.5.0".to_owned())),
-            accounts: vec![account(0, "Personal"), account(1, "Work")],
+            accounts,
+            sign_ins,
             ..known.clone()
         };
     }
@@ -502,6 +527,12 @@ fn sample() -> Vec<AgentSummary> {
             ),
             15,
         ),
+        // Its place in the list pairs it with the sample whose turn found no login.
+        AgentSummary {
+            pending_count: 0,
+            sign_in_wait: SignInWait::Waiting,
+            ..agent(ATLAS, 6, LEDGERS, "Invoice export", NeedsYou, 5 * 60)
+        },
         says(
             agent(MOTH, 1, ORCHARD, "Train the ranking model", Working, 250),
             "Running epoch 3 of 10",
@@ -548,6 +579,22 @@ mod tests {
             "{}",
             key.line()
         );
+    }
+
+    #[test]
+    fn the_agent_that_waits_for_its_sign_in_has_the_turn_that_found_no_login() {
+        use cockpit_app::state::accounts;
+
+        let (state, _) = agents();
+        let agent = ATLAS.app_agent(AgentId::new(6));
+        let sample = &samples(&state)[&agent];
+        let mut entry = AgentEntry::new(sample.summary.clone());
+        for item in sample.items.clone() {
+            entry.transcript.append(item);
+        }
+
+        assert!(accounts::sign_in_turn(&entry).is_some());
+        assert_eq!(entry.summary.sign_in_wait, SignInWait::Waiting);
     }
 
     #[test]

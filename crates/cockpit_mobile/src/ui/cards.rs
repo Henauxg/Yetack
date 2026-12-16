@@ -1,12 +1,13 @@
-//! The cards that wait for your answer in the chat: an approval, a plan and Claude's questions,
-//! and the line of a request once answered.
+//! The cards that wait for your answer in the chat: an approval, a plan, Claude's questions and
+//! the sign-in of an account, and the line of a request once answered.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use cockpit_app::render::{self, DiffRow, LineKind};
 use cockpit_app::state::cards::{self, RequestAnswer};
-use cockpit_app::state::{QuestionDraft, actions};
+use cockpit_app::state::sign_in_card::{self, Emphasis, StatusTone, TextPart};
+use cockpit_app::state::{QuestionDraft, accounts, actions};
 use cockpit_protocol::{
     AgentId, AnswerState, ApprovalDecision, ItemId, PlanDecision, Question, Selection,
 };
@@ -14,9 +15,9 @@ use dioxus::prelude::*;
 
 use super::icons::{Icon, IconKind};
 use super::markdown::Markdown;
-use super::parts::Fold;
+use super::parts::{CommandBox, Fold};
 use crate::chat_view::{ApprovalStep, ApprovalView, CardState, EditDiff, PlanView, RequestLine};
-use crate::phone::Phone;
+use crate::phone::{Clock, Phone};
 
 /// For this long after a pick shows the next question, the options take no tap: a quick second
 /// tap would land on an option of a question not yet read. The panel's fade lasts about as long.
@@ -575,6 +576,99 @@ fn EndedQuestion(question: Question) -> Element {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// The card of an agent whose turn found no login: how to sign in, whether the account is signed
+/// in now, and the message to send again.
+#[component]
+pub fn SignInCard(agent: AgentId) -> Element {
+    let phone: Phone = use_context();
+    let Clock(now) = use_context();
+    let (card, status) = {
+        let state = phone.state.read();
+        let Some(card) = sign_in_card::card(&state, agent) else {
+            return rsx! {};
+        };
+        let status = sign_in_card::status(&state, card.machine, card.account, now());
+        (card, status)
+    };
+    let machine = card.machine;
+    let sends = card.sends;
+    rsx! {
+        div { class: card_class("signin-card", card.waits),
+            div { class: "card-head",
+                Icon { kind: IconKind::Person, size: 18 }
+                span { class: "card-title", "{card.heading()}" }
+            }
+            span { class: "card-note", TextParts { parts: card.intro() } }
+            span { class: "card-note", TextParts { parts: card.how_to() } }
+            if !card.refused && let Some(command) = card.command.clone() {
+                CommandBox { command }
+            }
+            if card.waits {
+                if let Some(status) = status {
+                    div {
+                        class: match status.tone {
+                            StatusTone::Signed => "signin-status signed",
+                            StatusTone::Missing => "signin-status missing",
+                            StatusTone::Plain => "signin-status",
+                        },
+                        span { class: "status-dot", aria_hidden: true }
+                        span { class: "signin-words",
+                            span { class: "signin-state", "{status.word}" }
+                            if !status.detail.is_empty() {
+                                span { class: "signin-detail", "{status.detail}" }
+                            }
+                        }
+                        button {
+                            class: "button",
+                            r#type: "button",
+                            disabled: status.checking,
+                            onclick: move |_| phone.update(|state, _| accounts::check_again(state, machine)),
+                            if status.checking {
+                                span { class: "spinner", aria_hidden: true }
+                            } else {
+                                Icon { kind: IconKind::Reconnect, size: 17 }
+                            }
+                            "{sign_in_card::CHECK_AGAIN}"
+                        }
+                    }
+                }
+            } else {
+                div { class: "signin-status signed",
+                    span { class: "status-dot", aria_hidden: true }
+                    span { class: "signin-words",
+                        span { class: "signin-state", "{sign_in_card::SIGNED_IN}" }
+                        span { class: "signin-detail", "{card.signed_in_detail()}" }
+                    }
+                }
+            }
+            button {
+                class: if sends { "button primary" } else { "button" },
+                r#type: "button",
+                disabled: !sends,
+                onclick: move |_| phone.change(|state, _| accounts::send_again(state, agent)),
+                "{sign_in_card::SEND_AGAIN}"
+            }
+            if let Some(note) = card.others_note() {
+                span { class: "card-note", "{note}" }
+            }
+        }
+    }
+}
+
+/// A sentence whose names stand out.
+#[component]
+fn TextParts(parts: Vec<TextPart>) -> Element {
+    rsx! {
+        for (at, part) in parts.into_iter().enumerate() {
+            match part.emphasis {
+                Emphasis::Plain => rsx! { span { key: "{at}", "{part.text}" } },
+                Emphasis::Strong => rsx! { b { key: "{at}", "{part.text}" } },
+                Emphasis::Code => rsx! { code { key: "{at}", class: "card-path", "{part.text}" } },
             }
         }
     }

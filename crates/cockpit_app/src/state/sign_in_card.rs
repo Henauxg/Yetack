@@ -1,0 +1,413 @@
+//! The card in the chat of an agent whose turn found no login: its words, and whether the
+//! account is signed in now, as both apps draw them.
+
+use std::time::{Duration, SystemTime};
+
+use cockpit_protocol::{AccountId, AgentId, ClaudeRoute, SignIn, SignInWait};
+
+use super::accounts;
+use super::app_state::AppState;
+use crate::machine::MachineId;
+use crate::{format, path_style};
+
+pub const SEND_AGAIN: &str = "Send the message again";
+pub const CHECK_AGAIN: &str = "Check again";
+pub const SIGNED_IN: &str = "Signed in";
+pub const NOT_SIGNED_IN: &str = "Not signed in";
+/// The daemon cannot see the login, as one in the macOS Keychain.
+pub const CANNOT_TELL: &str = "Cannot tell";
+/// The daemon has not answered yet.
+pub const CHECKING: &str = "Checking";
+/// What to do when Claude Code refused the key or token of the daemon's environment. The
+/// desktop's tests check the names against the daemon's.
+pub const REFUSED_HELP: &str = "Check the daemon's ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN, or turn them off for this account in Accounts and sign in.";
+
+/// How a part of a sentence shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Emphasis {
+    Plain,
+    /// A name to find at a glance: the account, the machine.
+    Strong,
+    /// A path.
+    Code,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextPart {
+    pub text: String,
+    pub emphasis: Emphasis,
+}
+
+fn part(text: impl Into<String>, emphasis: Emphasis) -> TextPart {
+    TextPart {
+        text: text.into(),
+        emphasis,
+    }
+}
+
+/// What the card shows of the agent's account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInCard {
+    pub machine: MachineId,
+    pub account: AccountId,
+    /// The account's name, or "its account" before the app knows it.
+    pub name: String,
+    pub folder: Option<String>,
+    /// The daemon's machine, where the command runs.
+    pub machine_name: String,
+    /// The command that signs in, once the daemon said it.
+    pub command: Option<String>,
+    /// Claude Code refused the key or token of the daemon's environment: no login helps.
+    pub refused: bool,
+    /// The agent waits for the sign-in.
+    pub waits: bool,
+    /// "Send the message again" sends.
+    pub sends: bool,
+    /// The other agents of the machine that wait for the same sign-in.
+    pub others: usize,
+}
+
+/// The card of `agent`, whose last turn found no login, else `None`.
+pub fn card(state: &AppState, agent: AgentId) -> Option<SignInCard> {
+    let entry = state.agents.get(&agent)?;
+    accounts::sign_in_turn(entry)?;
+    let id = entry.summary.account;
+    let machine = MachineId::of(agent);
+    let known = state.machines.get(machine);
+    // `accounts::account` falls back to the first machine, whose account of this id is another.
+    let account = known.and_then(|_| accounts::account(state, machine, id));
+    Some(SignInCard {
+        machine,
+        account: id,
+        name: account.map_or_else(|| "its account".to_owned(), |account| account.name.clone()),
+        folder: account.map(|account| path_style::shown(&account.folder)),
+        machine_name: known.map_or_else(
+            || "the daemon's machine".to_owned(),
+            |known| known.daemon.machine.clone(),
+        ),
+        command: known.and_then(|known| known.sign_ins.command(id).map(str::to_owned)),
+        refused: accounts::credentials_refused(state, machine, id),
+        waits: entry.summary.sign_in_wait == SignInWait::Waiting,
+        sends: accounts::sends_again(state, agent),
+        others: accounts::others_waiting(state, agent, id),
+    })
+}
+
+impl SignInCard {
+    pub fn heading(&self) -> String {
+        if self.refused {
+            format!("Claude Code refused the API key or token of {}", self.name)
+        } else {
+            format!("The account {} is not signed in", self.name)
+        }
+    }
+
+    /// "This agent runs with Work (~/.claude-work). Claude Code did not send your message."
+    pub fn intro(&self) -> Vec<TextPart> {
+        let mut parts = vec![
+            part("This agent runs with ", Emphasis::Plain),
+            part(self.name.clone(), Emphasis::Strong),
+        ];
+        if let Some(folder) = &self.folder {
+            parts.push(part(" (", Emphasis::Plain));
+            parts.push(part(folder.clone(), Emphasis::Code));
+            parts.push(part(")", Emphasis::Plain));
+        }
+        parts.push(part(
+            ". Claude Code did not send your message.",
+            Emphasis::Plain,
+        ));
+        parts
+    }
+
+    /// Where and how to sign in, above the command.
+    pub fn how_to(&self) -> Vec<TextPart> {
+        if self.refused {
+            return vec![part(REFUSED_HELP, Emphasis::Plain)];
+        }
+        vec![
+            part(
+                format!("Sign in to {} in a terminal on ", self.name),
+                Emphasis::Plain,
+            ),
+            part(self.machine_name.clone(), Emphasis::Strong),
+            part(
+                " with this command. It exits once you are signed in.",
+                Emphasis::Plain,
+            ),
+        ]
+    }
+
+    /// What the card says once the agent no longer waits.
+    pub fn signed_in_detail(&self) -> String {
+        format!("{} can run agents again.", self.name)
+    }
+
+    pub fn others_note(&self) -> Option<String> {
+        let name = &self.name;
+        match self.others {
+            0 => None,
+            1 => Some(format!(
+                "One other agent of {name} waits for the same sign-in."
+            )),
+            count => Some(format!(
+                "{count} other agents of {name} wait for the same sign-in."
+            )),
+        }
+    }
+}
+
+/// How the sign-in state reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusTone {
+    /// The app cannot tell, or the daemon has not answered yet.
+    Plain,
+    Signed,
+    Missing,
+}
+
+/// Whether an account is signed in, as the daemon last saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInStatus {
+    pub tone: StatusTone,
+    /// "Signed in", "Not signed in".
+    pub word: &'static str,
+    /// When the daemon looked, or why the app cannot tell.
+    pub detail: String,
+    /// The daemon is asked again: "Check again" waits.
+    pub checking: bool,
+}
+
+/// The sign-in of `account` on `machine` at `now`. An account on another provider needs no
+/// Claude login: the status names the provider instead.
+pub fn status(
+    state: &AppState,
+    machine: MachineId,
+    account: AccountId,
+    now: SystemTime,
+) -> Option<SignInStatus> {
+    let sign_ins = &state.machines.get(machine)?.sign_ins;
+    let provider = sign_ins
+        .route(account)
+        .filter(|route| *route != ClaudeRoute::Anthropic);
+    let (tone, word, detail) = match (provider, sign_ins.sign_in(account)) {
+        (Some(route), _) => (
+            StatusTone::Signed,
+            format::route_short_label(route),
+            "Its settings.json chooses it: no Claude login needed".to_owned(),
+        ),
+        (None, Some(SignIn::SignedIn)) => (StatusTone::Signed, SIGNED_IN, String::new()),
+        (None, Some(SignIn::NotSignedIn)) => (
+            StatusTone::Missing,
+            NOT_SIGNED_IN,
+            checked_text(sign_ins.checked_at, now),
+        ),
+        (None, Some(SignIn::Unknown)) => (
+            StatusTone::Plain,
+            CANNOT_TELL,
+            "The login may be in the macOS Keychain".to_owned(),
+        ),
+        (None, None) => (StatusTone::Plain, CHECKING, String::new()),
+    };
+    Some(SignInStatus {
+        tone,
+        word,
+        detail,
+        checking: sign_ins.checking,
+    })
+}
+
+/// "Checked 20 s ago", from the daemon's last answer.
+pub fn checked_text(checked_at: Option<SystemTime>, now: SystemTime) -> String {
+    match checked_at.and_then(|checked| now.duration_since(checked).ok()) {
+        Some(age) if age < Duration::from_secs(5) => "Checked just now".to_owned(),
+        Some(age) => format!("Checked {} ago", format::elapsed(age)),
+        None => CHECKING.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use cockpit_protocol::{
+        Account, AccountState, AgentStatus, CostUsd, CredentialSource, EnvironmentCredentials,
+        ItemBody, ItemId, TokenUsage, TranscriptItem, TurnEnd, TurnOutcome, UserMessage,
+    };
+
+    use super::*;
+    use crate::state::fixtures::{MACHINE, state_with, summary, the_machine_mut};
+
+    fn work() -> AccountId {
+        AccountId::new(1)
+    }
+
+    fn item(id: u32, body: ItemBody) -> TranscriptItem {
+        TranscriptItem {
+            id: ItemId::new(id),
+            parent: None,
+            body,
+        }
+    }
+
+    /// Agents 1 and 2 of the Work account wait for its sign-in, and agent 1's turn found no login.
+    fn waiting() -> AppState {
+        let waits = |id| {
+            let mut waits = summary(id, AgentStatus::NeedsYou);
+            waits.account = work();
+            waits.sign_in_wait = SignInWait::Waiting;
+            waits
+        };
+        let mut state = state_with(vec![waits(1), waits(2)]);
+        the_machine_mut(&mut state).accounts = vec![Account {
+            id: work(),
+            name: "Work".to_owned(),
+            folder: PathBuf::from("/home/sam/.claude-work"),
+            credentials: CredentialSource::SignIn,
+        }];
+        let entry = state.agents.get_mut(&AgentId::new(1)).unwrap();
+        entry.transcript.append(item(
+            1,
+            ItemBody::UserMessage(UserMessage {
+                text: "Export the invoices".to_owned(),
+                images: Vec::new(),
+                sent_at: None,
+                origin: None,
+            }),
+        ));
+        entry.transcript.append(item(
+            2,
+            ItemBody::TurnEnd(TurnEnd {
+                duration: Duration::from_millis(900),
+                cost: CostUsd::new(0.0),
+                usage: TokenUsage::default(),
+                outcome: TurnOutcome::NotSignedIn,
+                error: None,
+                ended_at: None,
+            }),
+        ));
+        state
+    }
+
+    fn signed(state: &mut AppState, sign_in: SignIn) {
+        let account = accounts::account(state, MACHINE, work()).cloned().unwrap();
+        the_machine_mut(state).sign_ins.states.insert(
+            work(),
+            AccountState {
+                account,
+                sign_in,
+                sign_in_command: "claude auth login".to_owned(),
+                route: ClaudeRoute::Anthropic,
+            },
+        );
+    }
+
+    fn words(parts: &[TextPart]) -> String {
+        parts.iter().map(|part| part.text.as_str()).collect()
+    }
+
+    #[test]
+    fn the_card_names_the_account_its_folder_and_where_to_sign_in() {
+        let mut state = waiting();
+        signed(&mut state, SignIn::NotSignedIn);
+
+        let card = card(&state, AgentId::new(1)).unwrap();
+
+        assert_eq!(card.heading(), "The account Work is not signed in");
+        assert_eq!(
+            words(&card.intro()),
+            "This agent runs with Work (/home/sam/.claude-work). Claude Code did not send your message."
+        );
+        assert_eq!(
+            words(&card.how_to()),
+            "Sign in to Work in a terminal on build-box with this command. It exits once you are signed in."
+        );
+        assert_eq!(card.command.as_deref(), Some("claude auth login"));
+        assert!(card.waits);
+        assert!(!card.sends, "the account is not signed in yet");
+        assert_eq!(
+            card.others_note().as_deref(),
+            Some("One other agent of Work waits for the same sign-in.")
+        );
+    }
+
+    #[test]
+    fn the_message_goes_again_once_the_wait_ends() {
+        let mut state = waiting();
+        let entry = state.agents.get_mut(&AgentId::new(1)).unwrap();
+        entry.summary.sign_in_wait = SignInWait::NotWaiting;
+
+        let card = card(&state, AgentId::new(1)).unwrap();
+
+        assert!(!card.waits);
+        assert!(card.sends);
+        assert_eq!(card.signed_in_detail(), "Work can run agents again.");
+    }
+
+    #[test]
+    fn a_refused_key_says_to_check_the_environment_instead() {
+        let mut state = waiting();
+        the_machine_mut(&mut state).accounts[0].credentials = CredentialSource::Environment;
+        the_machine_mut(&mut state).sign_ins.environment_credentials = EnvironmentCredentials::Set;
+
+        let card = card(&state, AgentId::new(1)).unwrap();
+
+        assert_eq!(
+            card.heading(),
+            "Claude Code refused the API key or token of Work"
+        );
+        assert_eq!(words(&card.how_to()), REFUSED_HELP);
+    }
+
+    #[test]
+    fn an_agent_of_a_machine_the_app_does_not_know_names_no_account() {
+        let mut state = waiting();
+        let mut entry = state.agents.remove(&AgentId::new(1)).unwrap();
+        let elsewhere = MachineId::new(5).app_agent(AgentId::new(1));
+        entry.summary.id = elsewhere;
+        state.agents.insert(elsewhere, entry);
+
+        let card = card(&state, elsewhere).unwrap();
+
+        assert_eq!(card.name, "its account");
+        assert_eq!(card.folder, None);
+        assert_eq!(card.machine_name, "the daemon's machine");
+    }
+
+    #[test]
+    fn an_agent_whose_turn_ran_has_no_card() {
+        let state = waiting();
+
+        assert_eq!(card(&state, AgentId::new(2)), None);
+    }
+
+    #[test]
+    fn the_status_says_when_the_daemon_looked() {
+        let mut state = waiting();
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let before = status(&state, MACHINE, work(), now).unwrap();
+        signed(&mut state, SignIn::NotSignedIn);
+        the_machine_mut(&mut state).sign_ins.checked_at = Some(now - Duration::from_secs(20));
+
+        let missing = status(&state, MACHINE, work(), now).unwrap();
+        signed(&mut state, SignIn::SignedIn);
+        let after = status(&state, MACHINE, work(), now).unwrap();
+
+        assert_eq!((before.tone, before.word), (StatusTone::Plain, "Checking"));
+        assert_eq!(missing.tone, StatusTone::Missing);
+        assert_eq!(missing.detail, "Checked 20 s ago");
+        assert_eq!((after.tone, after.word), (StatusTone::Signed, SIGNED_IN));
+    }
+
+    #[test]
+    fn the_check_says_how_long_ago_it_ran() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+
+        assert_eq!(checked_text(Some(now), now), "Checked just now");
+        assert_eq!(
+            checked_text(Some(now - Duration::from_secs(20)), now),
+            "Checked 20 s ago"
+        );
+        assert_eq!(checked_text(None, now), "Checking");
+    }
+}

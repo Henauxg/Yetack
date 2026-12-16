@@ -1,5 +1,5 @@
-//! The composer under an agent's chat: the message, when Claude reads it, the model and the
-//! mode, and Send or Stop.
+//! The composer under an agent's chat: the message, when Claude reads it, the slash button's
+//! menu, the model and the mode, and Send or Stop.
 
 use cockpit_app::format;
 use cockpit_app::state::actions;
@@ -24,6 +24,35 @@ if (field && field.value !== text) {
 }
 "#;
 
+/// Gives the field it receives the focus, which opens the keyboard. The page under a menu stays
+/// inert until the render that closes the menu. An inert field takes no focus, so the script
+/// waits up to ten frames.
+const FOCUS_SCRIPT: &str = r#"
+const id = await dioxus.recv();
+const focus = (frames) => {
+  const field = document.getElementById(id);
+  if (!field) return;
+  if (field.closest("[inert]")) {
+    if (frames > 0) requestAnimationFrame(() => focus(frames - 1));
+    return;
+  }
+  field.focus();
+};
+focus(10);
+"#;
+
+/// The id of `agent`'s message field.
+fn field_id(agent: AgentId) -> String {
+    format!("composer-{}", agent.get())
+}
+
+/// Puts the caret in `agent`'s message, for what follows a command the menu wrote there.
+pub fn focus_message(agent: AgentId) {
+    if let Err(error) = document::eval(FOCUS_SCRIPT).send(field_id(agent)) {
+        tracing::warn!("cannot focus the message field: {error}");
+    }
+}
+
 #[component]
 pub fn Composer(agent: AgentId) -> Element {
     let phone: Phone = use_context();
@@ -32,7 +61,7 @@ pub fn Composer(agent: AgentId) -> Element {
     // does not cut a later send's rest short.
     let mut just_sent = use_signal(|| None::<u32>);
     let mut sends = use_signal(|| 0_u32);
-    let field_id = format!("composer-{}", agent.get());
+    let field_id = field_id(agent);
     // The field follows the draft only when the app writes it, as a send does: a render that lags
     // behind typing would put an older text back.
     let writes = use_memo(move || phone.drafts.read().composer_writes(agent));
@@ -92,6 +121,10 @@ pub fn Composer(agent: AgentId) -> Element {
         });
     };
     let pick = move |picker: Picker| phone.change_phone(move |own| own.picker = Some(picker));
+    let open_menu = move |_| {
+        phone.change_with_drafts(|state, drafts| actions::start_menu(state, drafts, agent));
+        pick(Picker::Commands(agent));
+    };
     let mode_label = format::mode_label(mode);
     rsx! {
         div { class: "composer-wrap",
@@ -130,6 +163,13 @@ pub fn Composer(agent: AgentId) -> Element {
                     }
                 }
                 div { class: "composer-tools",
+                    button {
+                        class: "tap",
+                        r#type: "button",
+                        aria_label: actions::MENU_NAME,
+                        onclick: open_menu,
+                        Icon { kind: IconKind::Slash, size: 20 }
+                    }
                     button {
                         class: "menu-button model",
                         r#type: "button",

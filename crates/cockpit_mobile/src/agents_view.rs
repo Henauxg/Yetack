@@ -580,13 +580,14 @@ mod tests {
                 "Ledger".to_owned(),
                 vec![
                     "Deploy preview".to_owned(),
-                    "Migrate the invoices table".to_owned()
+                    "Migrate the invoices table".to_owned(),
+                    "Invoice export".to_owned()
                 ]
             )]
         );
         assert_eq!(filtered.project.unwrap().chosen.as_deref(), Some("Ledger"));
         let all = filtered.chips.iter().find(|chip| chip.label() == "All");
-        assert_eq!(all.map(|chip| chip.count), Some(9));
+        assert_eq!(all.map(|chip| chip.count), Some(10));
     }
 
     /// The chips keep one choice in the shared filter, which hides statuses, and read it back.

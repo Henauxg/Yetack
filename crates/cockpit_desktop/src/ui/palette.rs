@@ -110,14 +110,6 @@ fn rows(entry: &AgentEntry, query: &str, how: CommandMatch, origin: PaletteOrigi
     rows
 }
 
-fn section_title(section: MenuSection) -> &'static str {
-    match section {
-        MenuSection::Context => "Context",
-        MenuSection::Model => "Model",
-        MenuSection::Commands => "Commands and skills",
-    }
-}
-
 /// Acts on the entry at `index`, or on the highlighted one, then does what only the window can.
 fn act(cockpit: Cockpit, agent: AgentId, index: Option<usize>) {
     let mut window = None;
@@ -300,7 +292,7 @@ pub fn Palette(agent: AgentId, origin: PaletteOrigin) -> Element {
         div {
             class: if menu { "popover palette palette-menu" } else { "popover palette" },
             role: "dialog",
-            aria_label: if menu { "Actions, commands and skills" } else { "Commands and skills" },
+            aria_label: if menu { actions::MENU_NAME } else { MenuSection::Commands.title() },
             div { class: "palette-head",
                 if menu {
                     Icon { kind: IconKind::Search, size: 14 }
@@ -313,13 +305,13 @@ pub fn Palette(agent: AgentId, origin: PaletteOrigin) -> Element {
             div { class: "palette-list scroll",
                 if rows.is_empty() {
                     span { class: "palette-empty",
-                        if menu { "Nothing matches." } else { "No command or skill matches." }
+                        if menu { "{actions::NOTHING_MATCHES}" } else { "No command or skill matches." }
                     }
                 }
                 for row in rows {
                     match row {
                         Row::Section(section) => rsx! {
-                            span { key: "{section_title(section)}", class: "palette-section", "{section_title(section)}" }
+                            span { key: "{section.title()}", class: "palette-section", "{section.title()}" }
                         },
                         Row::CommandsLoading => rsx! {
                             CommandsLoading { key: "{LOADING_KEY}" }
@@ -381,8 +373,8 @@ fn MenuFilter(agent: AgentId) -> Element {
             id: PALETTE_FILTER_ID,
             class: "palette-input",
             r#type: "text",
-            aria_label: "Filter actions, commands and skills",
-            placeholder: "Filter actions…",
+            aria_label: actions::MENU_FILTER_NAME,
+            placeholder: actions::MENU_FILTER_PLACEHOLDER,
             // Follows the keyboard alone: a render that lags behind typing would put an older
             // filter back.
             initial_value: "",
@@ -484,8 +476,8 @@ fn CommandsLoading() -> Element {
     rsx! {
         div {
             span { class: "palette-section",
-                "{section_title(MenuSection::Commands)}"
-                span { class: "spinner", role: "status", aria_label: "Loading the commands and skills" }
+                "{MenuSection::Commands.title()}"
+                span { class: "spinner", role: "status", aria_label: actions::COMMANDS_LOADING }
             }
             for (row, (name_width, description_width)) in LOADING_ROWS.into_iter().enumerate() {
                 div { key: "{row}", class: "palette-skeleton", aria_hidden: true,
@@ -494,13 +486,6 @@ fn CommandsLoading() -> Element {
                 }
             }
         }
-    }
-}
-
-fn kind_label(kind: CommandKind) -> &'static str {
-    match kind {
-        CommandKind::Skill => "skill",
-        CommandKind::Command => "command",
     }
 }
 
@@ -522,7 +507,7 @@ fn CommandRow(
             onclick: move |_| pick(cockpit, host, Some(index)),
             span { class: "palette-item-head",
                 span { class: "mono palette-name", "/{command.name}" }
-                span { class: "palette-kind", {kind_label(command.kind)} }
+                span { class: "palette-kind", {actions::kind_label(command.kind)} }
             }
             if !command.description.is_empty() {
                 span { class: "palette-description", "{command.description}" }
@@ -552,7 +537,7 @@ fn ReloadRow(
             onclick: move |_| act(cockpit, agent, Some(index)),
             span { class: "palette-item-head",
                 span { class: "mono palette-name", "/{reload.name()}" }
-                span { class: "palette-kind", {kind_label(CommandKind::Command)} }
+                span { class: "palette-kind", {actions::kind_label(CommandKind::Command)} }
             }
             span { class: "palette-description", "{reload.description()}" }
         }

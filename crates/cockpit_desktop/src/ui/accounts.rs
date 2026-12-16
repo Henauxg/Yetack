@@ -2,7 +2,7 @@
 //! account picker, the "Accounts" and "Add an account" pages, the plan card's accounts, and the
 //! card of an agent whose account is not signed in.
 
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
@@ -13,11 +13,11 @@ use cockpit_app::state::accounts::{
     ChoiceDetail, RemoveBlock,
 };
 use cockpit_app::state::pages::{self, PageKey};
+use cockpit_app::state::sign_in_card::{self, Emphasis, StatusTone, TextPart};
 use cockpit_app::state::{AppState, account_copy, actions, machine_picker};
 use cockpit_daemon::{API_KEY_ENV, AUTH_TOKEN_ENV, CLAUDE_CONFIG_DIR_ENV};
 use cockpit_protocol::{
-    AccountId, AgentId, ClaudeRoute, CredentialSource, EnvironmentCredentials, SignIn, SignInWait,
-    UsageWindow, WindowUsage,
+    AccountId, AgentId, CredentialSource, EnvironmentCredentials, SignIn, UsageWindow, WindowUsage,
 };
 use dioxus::prelude::*;
 
@@ -123,63 +123,27 @@ pub fn CommandBox(command: String) -> Element {
     }
 }
 
-/// "Checked 20 s ago", from the daemon's last answer.
-fn checked_text(checked_at: Option<SystemTime>, now: SystemTime) -> String {
-    match checked_at.and_then(|checked| now.duration_since(checked).ok()) {
-        Some(age) if age < Duration::from_secs(5) => "Checked just now".to_owned(),
-        Some(age) => format!("Checked {} ago", format::elapsed(age)),
-        None => "Checking".to_owned(),
-    }
-}
-
 /// Whether the account is signed in, as the daemon last saw it, with "Check again". An account
 /// on another provider needs no Claude login: the row names the provider instead.
 #[component]
 pub fn SignInStatus(machine: MachineId, account: AccountId) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
-    let (sign_in, route, checked_at, checking) = {
-        let state = cockpit.state.read();
-        let Some(known) = state.machines.get(machine) else {
-            return rsx! {};
-        };
-        let sign_ins = &known.sign_ins;
-        (
-            sign_ins.sign_in(account),
-            sign_ins.route(account),
-            sign_ins.checked_at,
-            sign_ins.checking,
-        )
+    let Some(status) = sign_in_card::status(&cockpit.state.read(), machine, account, now()) else {
+        return rsx! {};
     };
-    let provider = route.filter(|route| *route != ClaudeRoute::Anthropic);
-    let (class, word, detail) = match (provider, sign_in) {
-        (Some(route), _) => (
-            "signin-status signed ok",
-            format::route_short_label(route),
-            "Its settings.json chooses it: no Claude login needed".to_owned(),
-        ),
-        (None, sign_in) => match sign_in {
-            Some(SignIn::SignedIn) => ("signin-status signed ok", "Signed in", String::new()),
-            Some(SignIn::NotSignedIn) => (
-                "signin-status missing",
-                "Not signed in",
-                checked_text(checked_at, now()),
-            ),
-            Some(SignIn::Unknown) => (
-                "signin-status",
-                "Cannot tell",
-                "The login may be in the macOS Keychain".to_owned(),
-            ),
-            None => ("signin-status", "Checking", String::new()),
-        },
+    let class = match status.tone {
+        StatusTone::Signed => "signin-status signed ok",
+        StatusTone::Missing => "signin-status missing",
+        StatusTone::Plain => "signin-status",
     };
     rsx! {
         div { class,
             span { class: "status-dot", aria_hidden: true }
-            span { class: "signin-state", "{word}" }
-            span { class: "signin-detail", "{detail}" }
+            span { class: "signin-state", "{status.word}" }
+            span { class: "signin-detail", "{status.detail}" }
             span { class: "spacer" }
-            CheckAgain { machine, checking }
+            CheckAgain { machine, checking: status.checking }
         }
     }
 }
@@ -197,7 +161,7 @@ fn CheckAgain(machine: MachineId, checking: bool) -> Element {
             } else {
                 Icon { kind: IconKind::Reconnect, size: 14 }
             }
-            "Check again"
+            "{sign_in_card::CHECK_AGAIN}"
         }
     }
 }
@@ -343,7 +307,7 @@ fn choice_detail(detail: ChoiceDetail) -> Element {
             rsx! { "API key or token from the environment, no plan limits" }
         }
         ChoiceDetail::NotSignedIn => rsx! {
-            span { class: "warn", "Not signed in" }
+            span { class: "warn", "{sign_in_card::NOT_SIGNED_IN}" }
         },
         ChoiceDetail::Provider(route) => rsx! {
             "{format::route_label(route)}, no Claude login needed"
@@ -423,7 +387,7 @@ fn PlanAccount(machine: MachineId, account: AccountId, current: bool) -> Element
                 span { class: "kind",
                     match billing {
                         Billing::Environment => rsx! { "API key or token from the environment" },
-                        Billing::NotSignedIn => rsx! { span { class: "warning", "Not signed in" } },
+                        Billing::NotSignedIn => rsx! { span { class: "warning", "{sign_in_card::NOT_SIGNED_IN}" } },
                         Billing::Plan => match &updated {
                             // The windows below say it is a subscription.
                             Some(updated) => rsx! { "Updated {updated}" },
@@ -685,10 +649,10 @@ fn AccountCard(machine: MachineId, account: AccountId, open: bool) -> Element {
     let (state_class, state_text) = match (data.billing, data.sign_in) {
         (Billing::Environment, _) => ("acct-card-state key", "API key"),
         (Billing::Provider(route), _) => ("acct-card-state key", format::route_short_label(route)),
-        (_, Some(SignIn::NotSignedIn)) => ("acct-card-state missing", "Not signed in"),
-        (_, Some(SignIn::SignedIn)) => ("acct-card-state ok", "Signed in"),
-        (_, Some(SignIn::Unknown)) => ("acct-card-state", "Cannot tell"),
-        (_, None) => ("acct-card-state", "Checking"),
+        (_, Some(SignIn::NotSignedIn)) => ("acct-card-state missing", sign_in_card::NOT_SIGNED_IN),
+        (_, Some(SignIn::SignedIn)) => ("acct-card-state ok", sign_in_card::SIGNED_IN),
+        (_, Some(SignIn::Unknown)) => ("acct-card-state", sign_in_card::CANNOT_TELL),
+        (_, None) => ("acct-card-state", sign_in_card::CHECKING),
     };
     let name = data.label.name.clone();
     rsx! {
@@ -1032,80 +996,28 @@ pub fn AddAccountPage(form: AddAccountForm) -> Element {
 #[component]
 pub fn SignInCard(agent: AgentId) -> Element {
     let cockpit: Cockpit = use_context();
-    let card = {
-        let state = cockpit.state.read();
-        let Some(entry) = state.agents.get(&agent) else {
-            return rsx! {};
-        };
-        let id = entry.summary.account;
-        let machine = MachineId::of(agent);
-        let data = card_data(&state, machine, id);
-        let others = accounts::others_waiting(&state, agent, id);
-        let waits = entry.summary.sign_in_wait == SignInWait::Waiting;
-        let sends = accounts::sends_again(&state, agent);
-        let refused = accounts::credentials_refused(&state, machine, id);
-        (id, data, others, waits, sends, refused)
+    let Some(card) = sign_in_card::card(&cockpit.state.read(), agent) else {
+        return rsx! {};
     };
-    let (id, data, others, waits, sends, refused) = card;
-    let name = data
-        .as_ref()
-        .map_or_else(|| "its account".to_owned(), |data| data.label.name.clone());
-    let folder = data.as_ref().map(|data| data.folder.clone());
-    let machine = data.as_ref().map_or_else(
-        || "the daemon's machine".to_owned(),
-        |data| data.machine.clone(),
-    );
-    let command = data.and_then(|data| data.command);
-    let others_note = match others {
-        0 => None,
-        1 => Some(format!(
-            "One other agent of {name} waits for the same sign-in."
-        )),
-        count => Some(format!(
-            "{count} other agents of {name} wait for the same sign-in."
-        )),
-    };
+    let sends = card.sends;
     rsx! {
-        div { class: if waits { "card waiting signin-card" } else { "card signin-card" },
+        div { class: if card.waits { "card waiting signin-card" } else { "card signin-card" },
             div { class: "card-head",
                 Icon { kind: IconKind::Warning, size: 16 }
-                if refused {
-                    span { "Claude Code refused the API key or token of {name}" }
-                } else {
-                    span { "The account {name} is not signed in" }
-                }
+                span { "{card.heading()}" }
             }
-            span { class: "card-note",
-                "This agent runs with "
-                b { "{name}" }
-                if let Some(folder) = folder {
-                    " ("
-                    span { class: "mono", "{folder}" }
-                    ")"
-                }
-                ". Claude Code did not send your message."
+            span { class: "card-note", TextParts { parts: card.intro() } }
+            span { class: "card-note", TextParts { parts: card.how_to() } }
+            if !card.refused && let Some(command) = card.command.clone() {
+                CommandBox { command }
             }
-            if refused {
-                span { class: "card-note",
-                    "Check the daemon's {API_KEY_ENV} and {AUTH_TOKEN_ENV}, or turn them off for this account in Accounts and sign in."
-                }
-            } else {
-                span { class: "card-note",
-                    "Sign in to {name} in a terminal on "
-                    b { "{machine}" }
-                    " with this command. It exits once you are signed in."
-                }
-                if let Some(command) = command {
-                    CommandBox { command }
-                }
-            }
-            if waits {
-                SignInStatus { machine: MachineId::of(agent), account: id }
+            if card.waits {
+                SignInStatus { machine: card.machine, account: card.account }
             } else {
                 div { class: "signin-status signed ok",
                     span { class: "status-dot", aria_hidden: true }
-                    span { class: "signin-state", "Signed in" }
-                    span { class: "signin-detail", "{name} can run agents again." }
+                    span { class: "signin-state", "{sign_in_card::SIGNED_IN}" }
+                    span { class: "signin-detail", "{card.signed_in_detail()}" }
                 }
             }
             div { class: "card-actions",
@@ -1116,11 +1028,25 @@ pub fn SignInCard(agent: AgentId) -> Element {
                     if sends {
                         span { class: "key-hint", "Enter" }
                     }
-                    "Send the message again"
+                    "{sign_in_card::SEND_AGAIN}"
                 }
-                if let Some(note) = others_note {
+                if let Some(note) = card.others_note() {
                     span { class: "card-note", "{note}" }
                 }
+            }
+        }
+    }
+}
+
+/// A sentence whose names stand out.
+#[component]
+fn TextParts(parts: Vec<TextPart>) -> Element {
+    rsx! {
+        for (at, part) in parts.into_iter().enumerate() {
+            match part.emphasis {
+                Emphasis::Plain => rsx! { span { key: "{at}", "{part.text}" } },
+                Emphasis::Strong => rsx! { b { key: "{at}", "{part.text}" } },
+                Emphasis::Code => rsx! { span { key: "{at}", class: "mono", "{part.text}" } },
             }
         }
     }
@@ -1156,14 +1082,8 @@ mod tests {
     }
 
     #[test]
-    fn the_check_says_how_long_ago_it_ran() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-
-        assert_eq!(checked_text(Some(now), now), "Checked just now");
-        assert_eq!(
-            checked_text(Some(now - Duration::from_secs(20)), now),
-            "Checked 20 s ago"
-        );
-        assert_eq!(checked_text(None, now), "Checking");
+    fn the_shared_help_names_the_daemons_variables() {
+        assert!(sign_in_card::REFUSED_HELP.contains(API_KEY_ENV));
+        assert!(sign_in_card::REFUSED_HELP.contains(AUTH_TOKEN_ENV));
     }
 }

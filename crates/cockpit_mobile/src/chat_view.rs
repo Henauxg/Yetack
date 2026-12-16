@@ -14,12 +14,12 @@ use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::tool_shape::{self, ToolShape};
 use cockpit_app::state::work_runs::{self, Unit, WorkSummary};
 use cockpit_app::state::{
-    AgentEntry, AppState, HistoryState, Revision, actions, cards, file_edits,
+    AgentEntry, AppState, HistoryState, Revision, accounts, actions, cards, file_edits,
 };
 use cockpit_app::{format, path_style, render};
 use cockpit_protocol::{
     AgentId, AgentStatus, AgentSummary, Approval, EditTexts, ItemBody, ItemId, NoticeKind,
-    PendingId, Question, ToolCall, ToolCallStatus, TranscriptItem, TurnOutcome,
+    PendingId, Question, SignInWait, ToolCall, ToolCallStatus, TranscriptItem, TurnOutcome,
 };
 
 /// The most lines of a call's output its open line shows.
@@ -147,6 +147,11 @@ pub enum StepShape {
     TurnEnd {
         text: String,
         failed: bool,
+    },
+    /// The end of the last turn, which found no login: the sign-in card, which reads the
+    /// account's state itself. `waits`: the agent waits for the sign-in.
+    SignIn {
+        waits: bool,
     },
 }
 
@@ -282,6 +287,7 @@ pub fn view(
     let working = summary.status == AgentStatus::Working;
     let mut chat = Chat {
         entry,
+        sign_in_end: accounts::sign_in_turn(entry).map(|turn| turn.turn_end),
         awaiting: &units.awaiting,
         allowed: &units.allowed,
         leaving: &units.leaving,
@@ -326,6 +332,8 @@ fn history_line(history: &HistoryState) -> HistoryLine {
 /// What each step of one chat reads.
 struct Chat<'chat> {
     entry: &'chat AgentEntry,
+    /// The end of the turn that found no login, which the sign-in card takes the place of.
+    sign_in_end: Option<ItemId>,
     awaiting: &'chat BTreeSet<ItemId>,
     allowed: &'chat BTreeSet<ItemId>,
     leaving: &'chat BTreeMap<ItemId, CardLeaves>,
@@ -443,6 +451,9 @@ impl Chat<'_> {
             ItemBody::Question(question) => StepShape::Question {
                 question: question.clone(),
                 sent: self.entry.answers_sent.contains(&question.pending),
+            },
+            ItemBody::TurnEnd(_) if self.sign_in_end == Some(item.id) => StepShape::SignIn {
+                waits: self.entry.summary.sign_in_wait == SignInWait::Waiting,
             },
             ItemBody::TurnEnd(end) => {
                 let ended = end
@@ -1115,6 +1126,72 @@ mod tests {
             CardState::Ended {
                 outcome: "You approved the plan. Claude asks before each edit.".to_owned()
             }
+        );
+    }
+
+    #[test]
+    fn the_turn_that_found_no_login_ends_with_the_sign_in_card() {
+        let failed = |id| {
+            item(
+                id,
+                None,
+                ItemBody::TurnEnd(TurnEnd {
+                    duration: Duration::from_millis(900),
+                    cost: CostUsd::new(0.0),
+                    usage: TokenUsage::default(),
+                    outcome: TurnOutcome::NotSignedIn,
+                    error: None,
+                    ended_at: None,
+                }),
+            )
+        };
+        let notice = ItemBody::Notice {
+            text: "The account Work is not signed in.".to_owned(),
+            detail: None,
+            kind: NoticeKind::Plain,
+        };
+        let mut state = state(
+            AgentStatus::NeedsYou,
+            vec![
+                item(1, None, sample::user("Export the invoices.")),
+                item(2, None, notice),
+                failed(3),
+            ],
+        );
+        let entry = state.agents.get_mut(&AgentId::new(AGENT)).unwrap();
+        entry.summary.sign_in_wait = SignInWait::Waiting;
+
+        let shapes = |state: &AppState| -> Vec<StepShape> {
+            let shown = view(
+                state,
+                AgentId::new(AGENT),
+                SystemTime::now(),
+                &mut CountedEdits::new(),
+            )
+            .unwrap();
+            shown.steps.into_iter().map(|step| step.shape).collect()
+        };
+        let waiting = shapes(&state);
+
+        assert!(
+            matches!(
+                waiting[..],
+                [StepShape::User { .. }, StepShape::SignIn { waits: true }]
+            ),
+            "{waiting:?}"
+        );
+        let entry = state.agents.get_mut(&AgentId::new(AGENT)).unwrap();
+        entry
+            .transcript
+            .append(item(4, None, sample::user("Export the invoices.")));
+        entry.transcript.append(failed(5));
+        let earlier = shapes(&state);
+        assert!(
+            matches!(
+                earlier.get(2),
+                Some(StepShape::TurnEnd { failed: true, .. })
+            ),
+            "only the last turn's end is a card: {earlier:?}"
         );
     }
 

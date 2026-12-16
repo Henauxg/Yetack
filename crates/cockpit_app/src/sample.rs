@@ -769,8 +769,8 @@ pub fn live_history(before: Option<ItemId>) -> HistoryPage {
     }
 }
 
-/// What a daemon holding `samples`, by the app's agent ids, answers to an agent's history and
-/// details. `None` for any other request.
+/// What a daemon holding `samples`, by the app's agent ids, answers to an agent's history,
+/// details and commands. `None` for any other request.
 pub fn answer(
     samples: &BTreeMap<AgentId, SampleAgent>,
     request: &Request,
@@ -793,6 +793,9 @@ pub fn answer(
                 last_seq: None,
             })
         }
+        Request::AgentCommands(params) => sample(&params.agent).map(|_| ResponseBody::Commands {
+            commands: commands(),
+        }),
         _ => return None,
     };
     Some(answer)
@@ -2243,7 +2246,7 @@ mod tests {
     }
 
     #[test]
-    fn the_samples_answer_an_agents_history_and_details_and_nothing_else() {
+    fn the_samples_answer_an_agents_history_details_and_commands_and_nothing_else() {
         use cockpit_protocol::{AgentParams, HistoryParams};
 
         let parser = agents(SystemTime::UNIX_EPOCH).swap_remove(0);
@@ -2262,6 +2265,10 @@ mod tests {
             &samples,
             &Request::AgentDetails(AgentParams { agent: known }),
         );
+        let commands = answer(
+            &samples,
+            &Request::AgentCommands(AgentParams { agent: known }),
+        );
         let unknown = answer(&samples, &history_of(AgentId::new(99)));
 
         assert!(
@@ -2269,6 +2276,9 @@ mod tests {
         );
         assert!(
             matches!(details, Some(Ok(ResponseBody::Details { details, .. })) if details == parser.details)
+        );
+        assert!(
+            matches!(commands, Some(Ok(ResponseBody::Commands { commands: listed })) if listed == super::commands())
         );
         assert!(
             matches!(unknown, Some(Err(RequestError::Failed(body))) if body.code == ErrorCode::NotFound)

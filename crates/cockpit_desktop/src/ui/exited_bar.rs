@@ -7,8 +7,8 @@
 
 use cockpit_app::format;
 use cockpit_app::state::resume::{self, FolderState, Resume};
-use cockpit_app::state::{RelocateAction, move_progress, relocate};
-use cockpit_protocol::{AgentId, AgentStatus};
+use cockpit_app::state::{RelocateAction, relocate};
+use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
 use crate::connection::{Clock, Cockpit};
@@ -24,14 +24,7 @@ pub(super) fn ExitedBar() -> Element {
     let cockpit: Cockpit = use_context();
     let state = cockpit.state.read();
     let selected = state.ui.selected;
-    // A move stops the agent on its way: the bar of the move says what happens meanwhile.
-    let exited = selected.filter(|agent| {
-        let stopped = state
-            .agents
-            .get(agent)
-            .is_some_and(|entry| entry.summary.status == AgentStatus::Exited);
-        stopped && !move_progress::moving(&state, *agent)
-    });
+    let exited = selected.filter(|&agent| resume::shows_bar(&state, agent));
     drop(state);
     let Some(shown) = use_agent_presence(selected, exited) else {
         return rsx! {};
@@ -60,7 +53,7 @@ fn BarContent(agent: AgentId, resuming: bool) -> Element {
         rsx! {
             button {
                 class,
-                title: "Starts its claude again on the same conversation.",
+                title: resume::RESUME_DOES,
                 onclick: move |_| cockpit.change(|state| resume::send(state, agent)),
                 "{label}"
             }
@@ -71,9 +64,9 @@ fn BarContent(agent: AgentId, resuming: bool) -> Element {
         let folder_gone = refusal.folder_state == FolderState::Gone
             && relocate::blocked(&state, agent, RelocateAction::Move).is_none();
         return rsx! {
-            span { class: "exited-state refused", "Cannot start" }
+            span { class: "exited-state refused", "{resume::CANNOT_START}" }
             span { class: "exited-text", title: "{reason}", "{reason}" }
-            {resume_button(if folder_gone { SECONDARY } else { PRIMARY }, "Try again")}
+            {resume_button(if folder_gone { SECONDARY } else { PRIMARY }, resume::TRY_AGAIN)}
             if folder_gone {
                 button {
                     class: PRIMARY,
@@ -91,12 +84,12 @@ fn BarContent(agent: AgentId, resuming: bool) -> Element {
     };
     let sending = resuming || entry.resume == Resume::Sending;
     rsx! {
-        span { class: "exited-state", "Exited" }
+        span { class: "exited-state", "{resume::EXITED}" }
         span { class: "exited-text", "{text}" }
         if sending {
-            button { class: PRIMARY, disabled: true, "Resuming…" }
+            button { class: PRIMARY, disabled: true, "{resume::RESUMING}" }
         } else {
-            {resume_button(PRIMARY, "Resume")}
+            {resume_button(PRIMARY, resume::RESUME)}
         }
     }
 }

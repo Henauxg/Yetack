@@ -9,14 +9,14 @@ use std::time::{Instant, SystemTime};
 use cockpit_client::RequestError;
 use cockpit_protocol::{
     AccountId, AgentId, AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState,
-    ApprovalAnswer, ApprovalDecision, BackgroundTaskId, COMMAND_PREFIX, ClaudeSessionId, Effort,
-    EffortSource, IgnoredSearch, Image, ItemBody, ItemId, MAX_PROMPT_IMAGE_BYTES,
-    MAX_PROMPT_IMAGES_BYTES, McpRemoveParams, McpScope, McpToggleAction, McpToggleParams,
-    MoveParams, PastSession, PendingId, PermissionMode, Placed, PlanAnswer, PlanDecision, Prompt,
-    PromptDelivery, PromptId, PromptParams, Question, QuestionAnswer, QueuedPromptParams,
-    ReadFileParams, RenameParams, Request, Selection, SessionResumeParams, SetEffortParams,
-    SetModeParams, SetModelParams, SlashCommand, StartParams, StopTaskParams, Timestamp,
-    TranscriptItem,
+    ApprovalAnswer, ApprovalDecision, BackgroundTaskId, COMMAND_PREFIX, ClaudeSessionId,
+    CommandKind, Effort, EffortSource, IgnoredSearch, Image, ItemBody, ItemId,
+    MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES_BYTES, McpRemoveParams, McpScope, McpToggleAction,
+    McpToggleParams, MoveParams, PastSession, PendingId, PermissionMode, Placed, PlanAnswer,
+    PlanDecision, Prompt, PromptDelivery, PromptId, PromptParams, Question, QuestionAnswer,
+    QueuedPromptParams, ReadFileParams, RenameParams, Request, Selection, SessionResumeParams,
+    SetEffortParams, SetModeParams, SetModelParams, SlashCommand, StartParams, StopTaskParams,
+    Timestamp, TranscriptItem,
 };
 use strum::VariantArray;
 
@@ -360,8 +360,15 @@ pub fn toggle_palette(state: &mut AppState, drafts: &mut Drafts, agent: AgentId)
         state.ui.popover = None;
         return Vec::new();
     }
+    state.ui.popover = Some(Popover::Palette(PaletteOrigin::Button));
+    start_menu(state, drafts, agent)
+}
+
+/// A menu of the slash button opens: its filter starts empty, and the agent is asked for its
+/// commands when it reported none yet.
+pub fn start_menu(state: &mut AppState, drafts: &mut Drafts, agent: AgentId) -> Vec<Outgoing> {
     drafts.palette = Palette::default();
-    open_palette(state, agent, PaletteOrigin::Button)
+    commands_request(state, agent).into_iter().collect()
 }
 
 /// Opening the palette asks for the commands when the agent reported none yet.
@@ -516,6 +523,35 @@ pub enum MenuSection {
     Commands,
 }
 
+/// The slash button's menu, as a screen reader names it.
+pub const MENU_NAME: &str = "Actions, commands and skills";
+/// The menu's filter, as a screen reader names it.
+pub const MENU_FILTER_NAME: &str = "Filter actions, commands and skills";
+/// The filter of the slash button's menu, before anything is typed.
+pub const MENU_FILTER_PLACEHOLDER: &str = "Filter actions…";
+/// The commands section while the agent's commands are on their way.
+pub const COMMANDS_LOADING: &str = "Loading the commands and skills";
+/// The slash button's menu, when the filter matches nothing.
+pub const NOTHING_MATCHES: &str = "Nothing matches.";
+
+impl MenuSection {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Context => "Context",
+            Self::Model => "Model",
+            Self::Commands => "Commands and skills",
+        }
+    }
+}
+
+/// "skill" or "command", beside a command's name.
+pub fn kind_label(kind: CommandKind) -> &'static str {
+    match kind {
+        CommandKind::Skill => "skill",
+        CommandKind::Command => "command",
+    }
+}
+
 impl MenuAction {
     pub fn label(self) -> &'static str {
         match self {
@@ -643,13 +679,33 @@ pub fn palette_entries<'command>(
 ) -> Vec<PaletteEntry<'command>> {
     let mut entries = Vec::new();
     if origin == PaletteOrigin::Button {
-        let query = query.trim().to_lowercase();
-        let actions = MenuAction::VARIANTS
-            .iter()
-            .copied()
-            .filter(|action| action.matches(&query));
-        entries.extend(actions.map(PaletteEntry::Action));
+        entries.extend(matching_actions(MenuAction::VARIANTS, query));
     }
+    entries.extend(command_entries(commands, query, how));
+    entries
+}
+
+/// The actions among `actions` that match the menu's `query`, in their order.
+pub fn matching_actions<'command>(
+    actions: &[MenuAction],
+    query: &str,
+) -> Vec<PaletteEntry<'command>> {
+    let query = query.trim().to_lowercase();
+    actions
+        .iter()
+        .copied()
+        .filter(|action| action.matches(&query))
+        .map(PaletteEntry::Action)
+        .collect()
+}
+
+/// The commands and reloads that match `query`, best match first, each rank in the list's order,
+/// and the reloads last in their rank.
+pub fn command_entries<'command>(
+    commands: &'command [SlashCommand],
+    query: &str,
+    how: CommandMatch,
+) -> Vec<PaletteEntry<'command>> {
     let query = command_query(query);
     // A command of Claude Code's named as a reload would only send a prompt it ignores.
     let mut ranked: Vec<(CommandRank, PaletteEntry)> = ranked_commands(commands, &query, how)
@@ -663,8 +719,7 @@ pub fn palette_entries<'command>(
     });
     ranked.extend(reloads);
     ranked.sort_by_key(|(rank, _)| *rank);
-    entries.extend(ranked.into_iter().map(|(_, entry)| entry));
-    entries
+    ranked.into_iter().map(|(_, entry)| entry).collect()
 }
 
 /// The open palette's entries.
@@ -741,13 +796,42 @@ pub fn palette_pick(
     index: Option<usize>,
 ) -> Picked {
     let index = index.unwrap_or(drafts.palette.highlighted);
-    let action = match open_palette_entries(state, drafts, agent)
-        .get(index)
-        .copied()
-    {
-        None => return Picked::default(),
-        Some(PaletteEntry::Action(action)) => action,
-        Some(PaletteEntry::Reload(reload)) => {
+    let entries = open_palette_entries(state, drafts, agent);
+    let Some(entry) = entries.get(index).copied().map(MenuPick::from) else {
+        return Picked::default();
+    };
+    pick_entry(state, drafts, agent, entry)
+}
+
+/// An entry of the palette, apart from the agent's list of commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuPick {
+    Action(MenuAction),
+    /// A command's name.
+    Command(String),
+    Reload(Reload),
+}
+
+impl From<PaletteEntry<'_>> for MenuPick {
+    fn from(entry: PaletteEntry<'_>) -> Self {
+        match entry {
+            PaletteEntry::Action(action) => Self::Action(action),
+            PaletteEntry::Command(command) => Self::Command(command.name.clone()),
+            PaletteEntry::Reload(reload) => Self::Reload(reload),
+        }
+    }
+}
+
+/// Acts on a palette's entry, as `palette_pick` does.
+pub fn pick_entry(
+    state: &mut AppState,
+    drafts: &mut Drafts,
+    agent: AgentId,
+    entry: MenuPick,
+) -> Picked {
+    let action = match entry {
+        MenuPick::Action(action) => action,
+        MenuPick::Reload(reload) => {
             let requests: Vec<Outgoing> = reload::start(state, agent, reload).into_iter().collect();
             // The request stands in for the "/" word typed; the rest of the message stays.
             let word = drafts.palette.word.filter(|_| !requests.is_empty());
@@ -762,10 +846,7 @@ pub fn palette_pick(
                 window: Some(WindowAction::FocusComposer),
             };
         }
-        Some(PaletteEntry::Command(command)) => {
-            let name = command.name.clone();
-            return insert_command(state, drafts, agent, &name);
-        }
+        MenuPick::Command(name) => return insert_command(state, drafts, agent, &name),
     };
     let Some(entry) = state.agents.get(&agent) else {
         return Picked::default();

@@ -70,6 +70,7 @@ pub mod server_setup;
 pub mod settings;
 mod shortcuts;
 pub mod sidebar_keys;
+pub mod sign_in_card;
 pub mod source_stop;
 pub mod speech_hints;
 pub mod stop_session;

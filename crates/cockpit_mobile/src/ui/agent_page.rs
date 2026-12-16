@@ -1,4 +1,4 @@
-//! An agent's page: its chat, and the composer under it.
+//! An agent's page: its chat, and the composer under it, with the bar of an agent that exited.
 
 use std::collections::BTreeMap;
 
@@ -9,8 +9,9 @@ use cockpit_app::state::cards::RequestAnswer;
 use cockpit_protocol::{AgentId, AnswerState, NoticeKind};
 use dioxus::prelude::*;
 
-use super::cards::{ApprovalStepView, PlanCard, QuestionCard};
+use super::cards::{ApprovalStepView, PlanCard, QuestionCard, SignInCard};
 use super::composer::Composer;
+use super::exited_bar::ExitedBarView;
 use super::icons::{Icon, IconKind};
 use super::markdown::Markdown;
 use super::parts::{AppBar, Empty, Fold, Lead};
@@ -86,6 +87,7 @@ pub fn AgentPage(agent: AgentId) -> Element {
                 }
             }
         }
+        ExitedBarView { agent }
         Composer { agent }
     }
 }
@@ -240,6 +242,15 @@ fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
                 div { class: "{class}{linked}",
                     span { class: "step-dot", aria_hidden: true }
                     QuestionCard { agent, item: id, question, sent }
+                }
+            }
+        }
+        StepShape::SignIn { waits } => {
+            let class = card_step_class(waits);
+            rsx! {
+                div { class: "{class}{linked}",
+                    span { class: "step-dot", aria_hidden: true }
+                    SignInCard { agent }
                 }
             }
         }

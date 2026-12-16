@@ -6,11 +6,33 @@ use std::path::PathBuf;
 
 use cockpit_protocol::{AccountId, AgentId, AgentParams, AgentStatus, ClaudeSessionId, Request};
 
-use super::actions;
 use super::app_state::{self, AgentEntry, AppState};
 use super::pages::{self, PageKey};
 use super::requests::{Outgoing, Purpose};
+use super::{actions, move_progress};
 use crate::machine::MachineId;
+
+/// The bar's chip while the agent has exited.
+pub const EXITED: &str = "Exited";
+/// The bar's chip once the daemon refused the Resume.
+pub const CANNOT_START: &str = "Cannot start";
+pub const RESUME: &str = "Resume";
+/// The Resume button while its request is on its way.
+pub const RESUMING: &str = "Resuming…";
+/// Resume, once refused.
+pub const TRY_AGAIN: &str = "Try again";
+/// What Resume does.
+pub const RESUME_DOES: &str = "Starts its claude again on the same conversation.";
+
+/// Whether the bar shows above the agent's composer: it exited, and this app is not moving it,
+/// since the bar of the move says what happens meanwhile.
+pub fn shows_bar(state: &AppState, agent: AgentId) -> bool {
+    let exited = state
+        .agents
+        .get(&agent)
+        .is_some_and(|entry| entry.summary.status == AgentStatus::Exited);
+    exited && !move_progress::moving(state, agent)
+}
 
 /// Where the agent's Resume stands, while the agent has exited.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -177,6 +199,19 @@ mod tests {
         ));
         assert!(second.is_empty(), "a second click sends nothing");
         assert_eq!(state.agents[&agent()].resume, Resume::Sending);
+    }
+
+    #[test]
+    fn only_an_exited_agent_shows_the_bar() {
+        let exited = state();
+        let running = state_with(vec![summary(1, AgentStatus::Idle)]);
+
+        assert!(shows_bar(&exited, agent()));
+        assert!(!shows_bar(&running, agent()));
+        assert!(
+            !shows_bar(&exited, AgentId::new(2)),
+            "an agent the app does not hold"
+        );
     }
 
     #[test]

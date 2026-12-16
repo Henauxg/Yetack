@@ -914,7 +914,7 @@ b { color: var(--text); font-weight: 600; }
   .button:hover { background: var(--hover); }
   .button.primary:hover { background: var(--text-soft); }
   .button.danger:hover { background: var(--red-fill-strong); }
-  .choice:hover { background: var(--hover); }
+  .choice:enabled:hover { background: var(--hover); }
   .link-button:hover { color: var(--text-bright); }
   .menu-button:hover { background: var(--hover); }
   .segment:not(.chosen):hover { background: var(--hover); color: var(--text); }
@@ -1343,6 +1343,83 @@ button.option-row:enabled:active { background: var(--pressed); }
 .question-tag { flex: 0 1 auto; min-width: 0; max-width: 40%; overflow-wrap: anywhere; color: var(--dim); }
 
 .answer-tag { flex: none; display: inline-flex; align-items: center; gap: 3px; color: var(--dim); }
+
+/* The sign-in card: the account, the command, whether it is signed in now. */
+
+.card-path { font-family: var(--mono); font-size: 12.5px; color: var(--text-soft); overflow-wrap: anywhere; }
+
+/* As tall with Check again as without, so that the card keeps its height once signed in. */
+.signin-status {
+  --status-fill: var(--dim);
+  --status-ring: var(--dim);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  font-size: 13px;
+}
+
+.signin-status.signed { --status-fill: var(--green); --status-ring: var(--green); }
+.signin-status.missing { --status-fill: var(--amber); --status-ring: var(--amber); }
+.signin-status .status-dot { width: 8px; height: 8px; border-width: 0; }
+.signin-words { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; column-gap: 6px; }
+.signin-state { color: var(--text-soft); font-weight: 500; }
+.signin-detail { color: var(--dim); }
+.signin-status > .button { flex: none; }
+.signin-card > .button { min-height: 40px; }
+.signin-card > .button:disabled { opacity: 1; color: var(--dim); }
+
+/* The bar of an agent that exited, above the composer. */
+
+.exited-fold { flex: none; background: var(--bg); }
+.exited-bar { display: flex; align-items: center; gap: 10px; padding: 6px 8px 2px 16px; }
+.exited-state { flex: none; padding: 1px 8px; border-radius: 999px; background: var(--soft-fill); color: var(--dim); font-size: 11.5px; }
+.exited-state.refused { background: var(--red-fill); color: var(--red-text); }
+.exited-text { flex: 1 1 auto; min-width: 0; color: var(--muted); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.exited-bar > .button { flex: none; }
+
+/* The slash button's menu: a filter, then the actions and the commands. */
+
+.sheet-filter {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 12px 2px;
+  padding: 0 12px;
+  border: 1px solid var(--line-control);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--dim);
+  transition:
+    border-color var(--motion-hover) var(--ease),
+    box-shadow var(--motion-hover) var(--ease);
+}
+
+.sheet-filter:focus-within { border-color: var(--focus-ring); box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.14); }
+
+.sheet-filter-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 38px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 14.5px;
+  caret-color: var(--teal);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.sheet-filter-input::placeholder { color: var(--dim); }
+.sheet-empty { display: flex; align-items: center; gap: 10px; padding: 12px 16px; color: var(--dim); font-size: 13.5px; }
+.choice:disabled { color: var(--faint); }
+.choice:disabled .choice-mark,
+.choice:disabled .choice-sub,
+.choice:disabled .command-kind { color: var(--faint); }
+.command-name { font-family: var(--mono); font-size: 14px; }
+.command-kind { flex: none; color: var(--dim); font-size: 12px; }
 
 /* After the rules it turns off. */
 @media (prefers-reduced-motion: reduce) {

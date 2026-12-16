@@ -1,16 +1,17 @@
-//! The menus that slide up from the bottom: the agents list's, and the agent page's model and
-//! mode.
+//! The menus that slide up from the bottom: the agents list's, and the agent page's model, mode
+//! and slash button.
 
 use cockpit_app::format::{self, MODE_CHOICES, MODEL_CHOICES};
 use cockpit_app::prefs::AccountColor;
-use cockpit_app::state::actions;
-use cockpit_protocol::{AgentId, Effort};
+use cockpit_app::state::actions::{self, MenuAction, MenuPick};
+use cockpit_protocol::{AgentId, CommandKind, Effort};
 use dioxus::prelude::*;
 
 use super::composer;
 use super::icons::{Icon, IconKind};
 use super::presence::use_presence;
 use crate::agents_view;
+use crate::composer_view::{self, MenuRow};
 use crate::phone::Phone;
 use crate::phone_state::{Grouping, Picker};
 
@@ -27,6 +28,7 @@ pub fn PickerSheet() -> Element {
         Picker::Grouping => "Group the agents",
         Picker::Model(_) => "Model",
         Picker::Mode(_) => "Permission mode",
+        Picker::Commands(_) => actions::MENU_NAME,
     };
     rsx! {
         div {
@@ -41,15 +43,21 @@ pub fn PickerSheet() -> Element {
             }
             div { class: "sheet", role: "dialog", aria_label: title,
                 div { class: "sheet-grip", aria_hidden: true }
-                h2 { class: "sheet-title", "{title}" }
-                div { class: "sheet-items",
-                    match shown.value {
-                        Picker::Project => rsx! { ProjectChoices {} },
-                        Picker::Machine => rsx! { MachineChoices {} },
-                        Picker::Grouping => rsx! { GroupingChoices {} },
-                        Picker::Model(agent) => rsx! { ModelChoices { agent } },
-                        Picker::Mode(agent) => rsx! { ModeChoices { agent } },
-                    }
+                match shown.value {
+                    Picker::Commands(agent) => rsx! { CommandMenu { agent } },
+                    picker => rsx! {
+                        h2 { class: "sheet-title", "{title}" }
+                        div { class: "sheet-items",
+                            match picker {
+                                Picker::Project => rsx! { ProjectChoices {} },
+                                Picker::Machine => rsx! { MachineChoices {} },
+                                Picker::Grouping => rsx! { GroupingChoices {} },
+                                Picker::Model(agent) => rsx! { ModelChoices { agent } },
+                                Picker::Mode(agent) => rsx! { ModeChoices { agent } },
+                                Picker::Commands(_) => rsx! {},
+                            }
+                        }
+                    },
                 }
             }
         }
@@ -200,6 +208,148 @@ fn ModeChoices(agent: AgentId) -> Element {
                 }),
             }
         }
+    }
+}
+
+/// The slash button's menu: a filter, Compact and Clear, then the agent's commands and skills. A
+/// command goes at the start of the message, ready for what follows it; the others go at once.
+#[component]
+fn CommandMenu(agent: AgentId) -> Element {
+    let phone: Phone = use_context();
+    let Some(rows) = composer_view::menu_rows(&phone.state.read(), &phone.drafts.read(), agent)
+    else {
+        return rsx! {};
+    };
+    rsx! {
+        label { class: "sheet-filter",
+            Icon { kind: IconKind::Search, size: 18 }
+            input {
+                class: "sheet-filter-input",
+                r#type: "text",
+                aria_label: actions::MENU_FILTER_NAME,
+                placeholder: actions::MENU_FILTER_PLACEHOLDER,
+                // Follows the keyboard alone: a render that lags behind typing would put an older
+                // filter back.
+                initial_value: "",
+                oninput: move |event: FormEvent| {
+                    let mut drafts = phone.drafts;
+                    actions::palette_filter(&mut drafts.write(), event.value());
+                },
+            }
+        }
+        div { class: "sheet-items",
+            if rows.is_empty() {
+                div { class: "sheet-empty", "{actions::NOTHING_MATCHES}" }
+            }
+            // Keyed by position: Claude Code may list two commands under one name.
+            for (at, row) in rows.into_iter().enumerate() {
+                CommandMenuRow { key: "{at}", agent, row }
+            }
+        }
+    }
+}
+
+/// Acts on a row of the slash button's menu, and closes the menu.
+fn pick_entry(phone: Phone, agent: AgentId, entry: MenuPick) {
+    let command = matches!(entry, MenuPick::Command(_));
+    phone.change_with_drafts(|state, drafts| {
+        actions::pick_entry(state, drafts, agent, entry).requests
+    });
+    phone.change_phone(|own| own.picker = None);
+    if command {
+        composer::focus_message(agent);
+    }
+}
+
+#[component]
+fn CommandMenuRow(agent: AgentId, row: MenuRow) -> Element {
+    let phone: Phone = use_context();
+    let pick = row.pick();
+    let onclick = move |_| {
+        if let Some(entry) = pick.clone() {
+            pick_entry(phone, agent, entry);
+        }
+    };
+    match row {
+        MenuRow::Section(section) => rsx! {
+            h2 { class: "sheet-title", "{section.title()}" }
+        },
+        MenuRow::Action { action, disabled } => rsx! {
+            button { class: "choice", r#type: "button", disabled, onclick,
+                span { class: "choice-mark",
+                    Icon { kind: action_icon(action), size: 20 }
+                }
+                span { class: "choice-name", "{action.label()}" }
+            }
+        },
+        MenuRow::Command {
+            name,
+            description,
+            kind,
+        } => rsx! {
+            CommandChoice { name, description, kind: actions::kind_label(kind), disabled: false, onclick }
+        },
+        MenuRow::Reload { reload, disabled } => rsx! {
+            CommandChoice {
+                name: reload.name(),
+                description: reload.description(),
+                kind: actions::kind_label(CommandKind::Command),
+                disabled,
+                onclick,
+            }
+        },
+        MenuRow::Loading => rsx! {
+            div { class: "sheet-empty", role: "status",
+                span { class: "spinner", aria_hidden: true }
+                "{actions::COMMANDS_LOADING}…"
+            }
+        },
+    }
+}
+
+/// A command's row: its name, what it does, and whether it is a skill.
+#[component]
+fn CommandChoice(
+    name: String,
+    description: String,
+    kind: &'static str,
+    disabled: bool,
+    onclick: EventHandler<MouseEvent>,
+) -> Element {
+    rsx! {
+        button {
+            class: "choice command-choice",
+            r#type: "button",
+            disabled,
+            onclick: move |event| onclick.call(event),
+            span { class: "choice-text",
+                span { class: "choice-name command-name", title: "/{name}", "/{name}" }
+                if !description.is_empty() {
+                    span { class: "choice-sub", "{description}" }
+                }
+            }
+            span { class: "command-kind", "{kind}" }
+        }
+    }
+}
+
+/// The icon of an action of the slash button's menu, as the mockups draw it. The phone lists
+/// Compact and Clear alone.
+fn action_icon(action: MenuAction) -> IconKind {
+    match action {
+        MenuAction::ClearConversation => IconKind::Undo,
+        MenuAction::CompactConversation => IconKind::Collapse,
+        MenuAction::AttachImage
+        | MenuAction::ExportConversation
+        | MenuAction::Rename
+        | MenuAction::SetEmoji
+        | MenuAction::SendLater
+        | MenuAction::OpenFile
+        | MenuAction::CloseAgent
+        | MenuAction::PerformanceInfo
+        | MenuAction::Model
+        | MenuAction::Effort
+        | MenuAction::Mode => IconKind::List,
     }
 }
 

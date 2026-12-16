@@ -6,6 +6,7 @@ mod agents;
 mod app;
 mod cards;
 mod composer;
+mod exited_bar;
 mod host_key;
 mod icons;
 mod machines;

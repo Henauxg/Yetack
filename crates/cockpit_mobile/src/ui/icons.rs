@@ -11,6 +11,7 @@ pub enum IconKind {
     ChevronDown,
     ChevronRight,
     Close,
+    Collapse,
     Copy,
     Flag,
     Info,
@@ -18,9 +19,14 @@ pub enum IconKind {
     List,
     Lock,
     Pencil,
+    Person,
     Plus,
+    Reconnect,
+    Search,
     Server,
     Shield,
+    Slash,
+    Undo,
     Warning,
 }
 
@@ -35,6 +41,7 @@ impl IconKind {
             Self::ChevronDown => r#"<path d="M6 9l6 6 6-6"></path>"#,
             Self::ChevronRight => r#"<path d="M9 6l6 6-6 6"></path>"#,
             Self::Close => r#"<path d="M6 6l12 12"></path><path d="M18 6L6 18"></path>"#,
+            Self::Collapse => r#"<path d="M7 4l5 5 5-5"></path><path d="M7 20l5-5 5 5"></path>"#,
             Self::Copy => {
                 r#"<rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15V6a2 2 0 0 1 2-2h9"></path>"#
             }
@@ -56,11 +63,26 @@ impl IconKind {
             Self::Pencil => {
                 r#"<path d="M4 20h4L19 9l-4-4L4 16z"></path><path d="M13 7l4 4"></path>"#
             }
+            Self::Person => {
+                r#"<circle cx="12" cy="8" r="4"></circle><path d="M5 21a7 7 0 0 1 14 0"></path>"#
+            }
             Self::Plus => r#"<path d="M12 5v14"></path><path d="M5 12h14"></path>"#,
+            Self::Reconnect => {
+                r#"<path d="M20 11a8 8 0 1 0-2.3 5.7"></path><path d="M20 4v7h-7"></path>"#
+            }
+            Self::Search => {
+                r#"<circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path>"#
+            }
             Self::Server => {
                 r#"<rect x="3" y="4" width="18" height="7" rx="2"></rect><rect x="3" y="13" width="18" height="7" rx="2"></rect><path d="M7 7.5h.01M7 16.5h.01"></path>"#
             }
             Self::Shield => r#"<path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z"></path>"#,
+            Self::Slash => {
+                r#"<rect x="4" y="4" width="16" height="16" rx="3"></rect><path d="M14 8l-4 8"></path>"#
+            }
+            Self::Undo => {
+                r#"<path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path>"#
+            }
             Self::Warning => {
                 r#"<path d="M12 3l9 16H3z"></path><path d="M12 10v4"></path><path d="M12 17h.01"></path>"#
             }
