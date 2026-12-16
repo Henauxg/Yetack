@@ -867,9 +867,22 @@ pub enum TitlePlace {
     Sidebar,
 }
 
+/// How the selected agent follows the agents, as the app chooses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SelectionRule {
+    /// An agent always shows: with none selected, the sidebar's first row, which it reads.
+    #[default]
+    FirstRow,
+    /// Only the user selects an agent. One that goes leaves none selected.
+    Explicit,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiState {
     pub selected: Option<AgentId>,
+    pub selection: SelectionRule,
+    /// The app dictates: it asks the agents for the words they use, for the speech model.
+    pub dictates: bool,
     /// The docks whose terminals show while their agent is selected. It outlives a reconnection,
     /// which makes the agents' entries again.
     pub terminal_docks: BTreeSet<(AgentId, Dock)>,
@@ -992,6 +1005,8 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             selected: None,
+            selection: SelectionRule::default(),
+            dictates: true,
             terminal_docks: BTreeSet::new(),
             side_terminal: BTreeMap::new(),
             window_terminal: BTreeMap::new(),

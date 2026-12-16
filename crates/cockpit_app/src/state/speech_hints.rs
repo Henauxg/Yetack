@@ -126,6 +126,9 @@ pub fn unsupported(state: &AppState, agent: AgentId) -> bool {
 /// `agent.speech_hints` for the selected agent when never asked, and for each agent to ask
 /// again, on a connected machine.
 pub(super) fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
+    if !state.ui.dictates {
+        return Vec::new();
+    }
     let selected = state.ui.selected;
     let reached: Vec<AgentId> = state
         .agents

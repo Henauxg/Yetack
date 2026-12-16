@@ -8,7 +8,7 @@ use cockpit_app::machine::MachineId;
 use cockpit_app::prefs::{GroupBy, ProjectSplit};
 use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::projects::ProjectKey;
-use cockpit_app::state::{AppState, grouping};
+use cockpit_app::state::{AppState, SelectionRule, actions, grouping};
 use cockpit_protocol::AgentId;
 use strum::VariantArray;
 
@@ -126,7 +126,10 @@ pub struct PhoneState {
 impl PhoneState {
     /// The phone that reaches `servers`, and their machines in the shared state. Numbers start at
     /// 1, as the desktop's servers do.
+    /// The phone selects an agent only when the user opens it, and does not dictate.
     pub fn with_servers(state: &mut AppState, servers: Vec<Server>) -> Self {
+        state.ui.selection = SelectionRule::Explicit;
+        state.ui.dictates = false;
         let mut phone = Self::default();
         for server in servers {
             phone.insert(state, server);
@@ -156,9 +159,16 @@ impl PhoneState {
         self.open(Screen::AddServer);
     }
 
-    pub fn open_agent(&mut self, agent: AgentId) {
+    /// Opens the agent's page, and selects the agent, which reads it.
+    pub fn open_agent(&mut self, state: &mut AppState, agent: AgentId) {
         self.opened = Some(agent);
         self.open(Screen::Agent(agent));
+        actions::select_agent(state, agent);
+    }
+
+    /// Whether `back` leaves an agent's page.
+    pub fn leaves_agent(&self) -> bool {
+        self.picker.is_none() && matches!(self.screens.last(), Some(Screen::Agent(_)))
     }
 
     /// Closes the menu, else the top screen.
@@ -376,6 +386,22 @@ mod tests {
         phone.back();
         phone.stopped(lark, unknown_key());
         assert_eq!(phone.screens, [Screen::Machines], "it asks by itself once");
+    }
+
+    #[test]
+    fn an_opened_agent_is_selected_and_read_and_nothing_else_is() {
+        let (mut state, mut phone) = crate::demo::agents();
+        let agent = state.agents.keys().copied().next().unwrap();
+        state.ui.unread.insert(agent);
+        state.fix_selection();
+        let at_start = state.ui.selected;
+
+        phone.open_agent(&mut state, agent);
+
+        assert_eq!(at_start, None, "the phone selects no agent by itself");
+        assert_eq!(state.ui.selected, Some(agent));
+        assert!(!state.is_unread(agent));
+        assert!(phone.leaves_agent());
     }
 
     #[test]

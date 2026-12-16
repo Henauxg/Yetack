@@ -1,12 +1,9 @@
 //! What the phone adds to the updates a server's session applies to the shared state.
 
-use std::collections::BTreeSet;
-
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::update_offer::{OlderDaemon, VersionGap};
 use cockpit_app::state::{self, AppState, daemon_update, update_offer};
 use cockpit_client::SessionError;
-use cockpit_protocol::AgentId;
 
 /// A failed attempt to connect, which the state keeps once it took the failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,22 +30,14 @@ pub fn stopped(state: &mut AppState, machine: MachineId, error: &SessionError) {
 }
 
 /// What the phone does once the state took an update of `machine`: it keeps what a failed
-/// attempt said, and, having no selected agent, leaves the one the shared state selects unread as
-/// it was in `unread_before`.
+/// attempt said.
 pub fn after_update(
     state: &mut AppState,
     machine: MachineId,
     failed_attempt: Option<FailedAttempt>,
-    unread_before: &BTreeSet<AgentId>,
 ) {
     if let Some(failed) = failed_attempt {
         daemon_update::attempt_failed(state, machine, failed.gap);
-    }
-    if let Some(selected) = state.ui.selected.take()
-        && unread_before.contains(&selected)
-        && state.agents.contains_key(&selected)
-    {
-        state.ui.unread.insert(selected);
     }
 }
 
@@ -58,7 +47,9 @@ mod tests {
 
     use cockpit_app::daemon_label::DaemonLabel;
     use cockpit_app::state::update_offer::GapKind;
-    use cockpit_app::state::{ConnectionState, Drafts, MachineState, connected_update, summary};
+    use cockpit_app::state::{
+        ConnectionState, Drafts, MachineState, SelectionRule, connected_update, summary,
+    };
     use cockpit_client::{ConnectError, SessionUpdate};
     use cockpit_protocol::{
         AgentId, AgentStatus, AgentSummary, Catchup, Event, EventRecord, PROTOCOL_VERSION,
@@ -80,9 +71,8 @@ mod tests {
             SessionUpdate::Disconnected { error, .. } => failed_attempt(error),
             _ => None,
         };
-        let unread = state.ui.unread.clone();
         state::apply_update(state, drafts, update, now, machine);
-        after_update(state, machine, failed, &unread);
+        after_update(state, machine, failed);
     }
 
     const ATLAS: MachineId = MachineId::new(1);
@@ -96,6 +86,7 @@ mod tests {
     impl Feed {
         fn new() -> Self {
             let mut state = AppState::new();
+            state.ui.selection = SelectionRule::Explicit;
             state.machines.insert(
                 ATLAS,
                 MachineState::new(DaemonLabel::ssh("atlas".to_owned())),

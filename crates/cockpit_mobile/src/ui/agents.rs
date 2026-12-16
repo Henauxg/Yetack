@@ -311,7 +311,7 @@ fn AgentRowView(row: AgentRow) -> Element {
         }
     }
     rsx! {
-        button { class, onclick: move |_| phone.change_phone(|own| own.open_agent(agent)),
+        button { class, onclick: move |_| phone.change(|state, own| own.open_agent(state, agent)),
             span { class: "status-dot", aria_hidden: true }
             span { class: "row-main",
                 span { class: "row-line",

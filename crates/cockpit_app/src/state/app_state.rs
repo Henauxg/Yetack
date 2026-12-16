@@ -38,7 +38,7 @@ use super::tasks::TaskListing;
 use super::terminals::AgentTerminals;
 use super::transcript::Transcript;
 use super::transfer::{RunId, TransferRun};
-use super::ui_state::{Popover, UiState};
+use super::ui_state::{Popover, SelectionRule, UiState};
 use super::update_offer::{ProgramBuild, VersionGap};
 use super::update_plan::UpdatePlan;
 use super::{file_edits, grouping, machine_status, projects};
@@ -1030,8 +1030,9 @@ impl AppState {
         self.ui.unread.contains(&agent)
     }
 
-    /// Keeps the selection on an agent that exists, or picks the sidebar's first row, which it
-    /// marks read. When the filter hides every agent, it picks the first of the whole order.
+    /// Keeps the selection on an agent that exists. Else, with `SelectionRule::FirstRow`, it
+    /// selects the sidebar's first row and marks it read. When the filter hides every agent, it
+    /// takes the first of the whole order. With `SelectionRule::Explicit`, it selects none.
     pub fn fix_selection(&mut self) {
         let valid = self
             .ui
@@ -1040,6 +1041,10 @@ impl AppState {
         if !valid {
             // What is open belonged to the agent that is gone, such as its typed palette.
             self.ui.leave_agent();
+            if self.ui.selection == SelectionRule::Explicit {
+                self.ui.selected = None;
+                return;
+            }
             let first_row = self.sidebar_agents().first().map(|entry| entry.id());
             let first =
                 first_row.or_else(|| self.agents_in_order().first().map(|entry| entry.id()));
@@ -1117,7 +1122,7 @@ impl AppState {
 mod tests {
     use cockpit_protocol::{
         AnswerState, Approval, ApprovalAnswer, ApprovalDecision, BackgroundTaskId,
-        BackgroundTaskKind, Mark, PendingId,
+        BackgroundTaskKind, Mark, PendingId, Request,
     };
 
     use super::*;
@@ -1447,6 +1452,47 @@ mod tests {
 
         assert_eq!(shown, Some(AgentId::new(1)));
         assert_eq!(state.ui.selected, Some(AgentId::new(2)));
+    }
+
+    #[test]
+    fn with_the_explicit_rule_only_the_user_selects_and_a_gone_agent_leaves_none() {
+        use crate::state::{Drafts, actions};
+
+        let mut state = state_with(vec![
+            placed(1, AgentStatus::Idle, 1024),
+            placed(2, AgentStatus::Working, 2048),
+        ]);
+        state.ui.selection = SelectionRule::Explicit;
+        state.ui.unread.insert(AgentId::new(1));
+
+        state.fix_selection();
+        let at_start = state.ui.selected;
+        actions::select_agent(&mut state, AgentId::new(2));
+        actions::close_agent(&mut state, &mut Drafts::default(), AgentId::new(2));
+
+        assert_eq!(at_start, None);
+        assert_eq!(state.ui.selected, None, "no neighbour takes its place");
+        assert!(
+            state.is_unread(AgentId::new(1)),
+            "nothing reads an agent by itself"
+        );
+    }
+
+    #[test]
+    fn an_app_that_does_not_dictate_asks_for_no_speech_hints() {
+        let mut state = state_with(vec![placed(1, AgentStatus::Idle, 1024)]);
+        state.machines.get_mut(MACHINE).unwrap().connection = ConnectionState::Connected;
+        state.ui.dictates = false;
+        state.ui.selected = Some(AgentId::new(1));
+
+        let asked = crate::state::needed_requests(&mut state);
+
+        assert!(
+            !asked
+                .iter()
+                .any(|outgoing| matches!(outgoing.request, Request::AgentSpeechHints(_))),
+            "{asked:?}"
+        );
     }
 
     #[test]

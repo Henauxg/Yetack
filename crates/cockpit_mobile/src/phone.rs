@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::machine::MachineId;
-use cockpit_app::state::{self, AppState, ConnectionState, Drafts, Outgoing};
+use cockpit_app::state::{self, AppState, ConnectionState, Drafts, Outgoing, actions};
 use cockpit_client::ssh_key::{HashAlg, PublicKey};
 use cockpit_client::{Backoff, Transport};
 use cockpit_link::{Link, Router};
@@ -59,8 +59,16 @@ impl Phone {
         self.change_phone(|phone| phone.open(screen));
     }
 
+    /// Closes the menu, else the top screen. Leaving an agent's page selects no agent.
     pub fn back(&self) {
-        self.change_phone(PhoneState::back);
+        if !self.phone.peek().leaves_agent() {
+            self.change_phone(PhoneState::back);
+            return;
+        }
+        self.change(|state, phone| {
+            phone.back();
+            actions::select_none(state);
+        });
     }
 
     /// Adds the server the form names, and connects to it.

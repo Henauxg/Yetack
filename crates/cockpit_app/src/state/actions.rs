@@ -35,7 +35,7 @@ use super::requests::{Outgoing, Purpose, Shift, history_request};
 use super::transcript::HistoryState;
 use super::ui_state::{
     Block, Dialog, FileView, FormMenu, NewAgentForm, NewAgentTab, PaletteOrigin, Popout, Popover,
-    Reopening, TitleEdit, TitlePlace, Travel, ViewMode, WindowSpot, is_markdown,
+    Reopening, SelectionRule, TitleEdit, TitlePlace, Travel, ViewMode, WindowSpot, is_markdown,
 };
 use super::utf16_offset::Utf16Offset;
 use super::{
@@ -141,6 +141,17 @@ pub fn select_agent(state: &mut AppState, agent: AgentId) {
             entry.git.refresh();
         }
     }
+}
+
+/// Selects no agent. The agent left keeps no more items than any other agent not looked at.
+pub fn select_none(state: &mut AppState) {
+    if let Some(left) = state.ui.selected.take()
+        && let Some(entry) = state.agents.get_mut(&left)
+    {
+        entry.transcript.trim(state.ui.kept_items_away(left));
+    }
+    state.ui.chat_new_from.clear();
+    state.ui.leave_agent();
 }
 
 /// The chat's script says the agent's chat reached its bottom, or left it. Leaving it marks the
@@ -2968,7 +2979,7 @@ pub fn close_agent(state: &mut AppState, drafts: &mut Drafts, agent: AgentId) ->
     state.ui.closing.insert(agent);
     state.ui.note_closed(&entry.summary, before, project);
     if state.ui.selected == Some(agent) {
-        match neighbour {
+        match neighbour.filter(|_| state.ui.selection == SelectionRule::FirstRow) {
             Some(next) => select_agent(state, next),
             None => {
                 state.ui.leave_agent();
@@ -5330,6 +5341,17 @@ mod tests {
         assert_eq!(left.items().count(), KEPT_ITEMS_AWAY);
         assert_eq!(left.first_id(), Some(ItemId::new(6)));
         assert_eq!(left.history(), &HistoryState::Loaded { has_older: true });
+    }
+
+    #[test]
+    fn an_agent_left_for_no_agent_keeps_as_many_items_as_any_agent_away() {
+        let mut state = agent_holding_more_than_kept_away();
+
+        select_none(&mut state);
+
+        assert_eq!(state.ui.selected, None);
+        let left = &state.agents[&agent()].transcript;
+        assert_eq!(left.items().count(), KEPT_ITEMS_AWAY);
     }
 
     /// The chat goes back to the place of an agent left scrolled up, which can be among its

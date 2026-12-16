@@ -147,7 +147,7 @@ pub fn scene(scene: Scene) -> (AppState, PhoneState) {
             phone.key = KeyState::Failed(error.clone());
             stop(&mut state, &mut phone, NeedsUser::NoKey(error));
         }
-        Scene::Agent => phone.open_agent(ATLAS.app_agent(AgentId::new(2))),
+        Scene::Agent => phone.open_agent(&mut state, ATLAS.app_agent(AgentId::new(2))),
         Scene::Problem => {
             phone.problem = Some("cannot understand servers.json: expected value".to_owned());
         }

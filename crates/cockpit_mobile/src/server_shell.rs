@@ -1,7 +1,6 @@
 //! What the phone does around a server's session: it stops where the user must act, keeps when it
 //! last saw the server, and shows the server's load on the Machines screen.
 
-use std::collections::BTreeSet;
 use std::time::SystemTime;
 
 use cockpit_app::machine::MachineId;
@@ -9,7 +8,6 @@ use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::{AppState, MachineState};
 use cockpit_client::SessionError;
 use cockpit_link::Shell;
-use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
 use crate::needs_user::{self, Stop};
@@ -23,8 +21,6 @@ pub struct ServerShell {
     /// What the last failed attempt says of the daemon's protocol, for the state once it took the
     /// failure.
     failed_attempt: Option<FailedAttempt>,
-    /// The unread agents before an update.
-    unread: BTreeSet<AgentId>,
 }
 
 impl ServerShell {
@@ -34,7 +30,6 @@ impl ServerShell {
             state,
             phone,
             failed_attempt: None,
-            unread: BTreeSet::new(),
         }
     }
 }
@@ -66,16 +61,12 @@ impl Shell for ServerShell {
         self.failed_attempt = server_feed::failed_attempt(error);
     }
 
-    fn applying(&mut self, state: &AppState) {
-        self.unread.clone_from(&state.ui.unread);
-    }
-
     fn applied(&mut self, state: &mut AppState, new_connection: bool) {
         if new_connection {
             self.phone.write().connected(self.machine);
         }
         let failed = self.failed_attempt.take();
-        server_feed::after_update(state, self.machine, failed, &self.unread);
+        server_feed::after_update(state, self.machine, failed);
     }
 
     /// The Machines screen shows each server's load.
