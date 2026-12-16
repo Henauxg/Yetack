@@ -746,6 +746,47 @@ const hideReplied = () => {
 };
 const inside = (rect, point, margin) => point.x >= rect.left - margin && point.x <= rect.right + margin
   && point.y >= rect.top - margin && point.y <= rect.bottom + margin;
+const debugLog = [];
+const debugBox = () => {
+  let box = document.getElementById("replied-debug");
+  if (box === null) {
+    box = document.createElement("pre");
+    box.id = "replied-debug";
+    box.style.cssText = "position:fixed;left:8px;bottom:8px;z-index:99999;background:#ffeb3b;color:#000;font:11px monospace;margin:0;padding:6px;max-width:70vw;max-height:50vh;overflow:hidden;white-space:pre-wrap;pointer-events:none";
+    document.body.appendChild(box);
+  }
+  return box;
+};
+const debug = (line) => {
+  if (debugLog[debugLog.length - 1] === line) {
+    return;
+  }
+  debugLog.push(line);
+  if (debugLog.length > 6) {
+    debugLog.shift();
+  }
+  debugBox().textContent = debugLog.join("\n");
+};
+const describe = (node) => {
+  const element = node instanceof Element ? node : node?.parentElement;
+  if (element === null || element === undefined) {
+    return "null";
+  }
+  const entry = entryOf(element);
+  return `${element.tagName.toLowerCase()}.${Array.from(element.classList).join(".")}${entry === null ? "" : " in " + entry.id}`;
+};
+const box4 = (rect) => `[${rect.left | 0},${rect.top | 0} ${rect.width | 0}x${rect.height | 0}]`;
+const details = (candidate, rect, under, view) => {
+  const entry = entryOf(candidate.root);
+  const start = candidate.range.startContainer;
+  const startElement = start instanceof Element ? start : start.parentElement;
+  const rects = lineRects(candidate.range);
+  return `ptr ${pointer.x | 0},${pointer.y | 0} view ${view.top | 0}-${view.bottom | 0} rect ${box4(rect)}
+  under ${describe(under)}
+  passage entry ${entry?.id} box ${entry === null ? "-" : box4(entry.getBoundingClientRect())} visible ${startElement?.checkVisibility?.({ contentVisibilityAuto: true })}
+  start ${describe(start)} connected ${start.isConnected} rects ${rects.length} first ${rects.length > 0 ? box4(rects[0]) : "-"}
+  text "${candidate.range.toString().slice(0, 50)}"`;
+};
 const hover = () => {
   const host = document.getElementById(settings.replied_host_id);
   const area = layer()?.getBoundingClientRect();
@@ -765,10 +806,14 @@ const hover = () => {
   let hit = null;
   let hitRect = null;
   for (const candidate of sent) {
-    if (under === null || !candidate.root.contains(under) || !candidate.range.intersectsNode(under)) {
+    const rect = lineRects(candidate.range).find((line) => inside(line, pointer, 1));
+    const holds = under !== null && candidate.root.contains(under) && candidate.range.intersectsNode(under);
+    if (rect !== undefined && !holds) {
+      debug(`REJECTED ${details(candidate, rect, under, view)}`);
+    }
+    if (!holds) {
       continue;
     }
-    const rect = lineRects(candidate.range).find((line) => inside(line, pointer, 1));
     if (rect !== undefined) {
       hit = candidate;
       hitRect = rect;
@@ -787,6 +832,7 @@ const hover = () => {
     return;
   }
   replied = hit;
+  debug(`opened ${details(hit, hitRect, under, view)}`);
   const shown = repliedCard(hit);
   host.replaceChildren(shown);
   const x = Math.min(hitRect.left, area.right - shown.offsetWidth - 8);
