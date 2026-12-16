@@ -954,7 +954,7 @@ The paths are in `crates/cockpit_mobile/src/`.
 - `agents_view` and `machines_view` make what the screens draw from the two states, with the shared grouping, filters, statuses and formats. `ui/` draws it.
 - `key` holds the `KeyStore` trait. On Android the key is ECDSA P-256, made in the Keystore (`android_key_store.rs`): in StrongBox when the phone has it, else where the Keystore puts it, and the key's screen says where. The app reaches the Keystore through JNI, without Java code of its own: the process holds the public key and the signatures, and `der.rs` turns both from DER into SSH's forms. In the window the key is an Ed25519 file of the app's folder, with mode 600.
 - `storage` keeps `servers.json` in the app's own folder, with mode 600 in a folder of mode 700, beside the `known_hosts` file that `cockpit_client` writes. The folder is the app's files folder on Android, and `$XDG_DATA_HOME/yetack-mobile` (`%LOCALAPPDATA%\yetack-mobile` on Windows) for the window, unless `--data` names another. A servers file that does not read is an error the app shows, and it saves nothing over it.
-- `platform` has what else differs: the folder, the clipboard and the launch.
+- `platform` has what else differs: the folder, the clipboard, opening a link and the launch. A link opens only when it is a web address (`render::is_web_url`): another scheme can start any app. On Android, a view intent limited to browsable apps opens it.
 - The system's back gesture presses the top screen's own way out, or an open menu's: `MainActivity.kt` runs `yetackBack` in the page, and puts the app behind when nothing is left to close. The app never ends its activity, since the renderer does not start twice in a process.
 
 ### Building

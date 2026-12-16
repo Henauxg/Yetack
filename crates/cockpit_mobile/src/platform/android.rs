@@ -7,6 +7,8 @@ use dioxus::LaunchBuilder;
 use jni::objects::{GlobalRef, JObject, JThrowable, JValue};
 use jni::{JNIEnv, JavaVM};
 
+use cockpit_app::render;
+
 use crate::app::{self, BACKGROUND};
 use crate::key::AndroidKeyStore;
 use crate::startup::Startup;
@@ -17,6 +19,12 @@ const LOCAL_REFERENCES: i32 = 64;
 
 /// The name Android's clipboard gives the copied text.
 const CLIP_LABEL: &str = "Yetack";
+
+const ACTION_VIEW: &str = "android.intent.action.VIEW";
+/// Limits the apps that may take a link to those that open links from a browser.
+const CATEGORY_BROWSABLE: &str = "android.intent.category.BROWSABLE";
+/// The app's context is no activity: what it starts needs a task of its own.
+const FLAG_ACTIVITY_NEW_TASK: i32 = 0x1000_0000;
 
 /// The Java machine, and the app's context in it.
 pub struct Android {
@@ -147,6 +155,46 @@ impl Android {
             Ok(())
         })
     }
+
+    fn open_url(&self, url: &str) -> Result<(), JavaError> {
+        self.call(|env, context| {
+            let url = env.new_string(url)?;
+            let uri = env
+                .call_static_method(
+                    "android/net/Uri",
+                    "parse",
+                    "(Ljava/lang/String;)Landroid/net/Uri;",
+                    &[JValue::Object(&url)],
+                )?
+                .l()?;
+            let action = env.new_string(ACTION_VIEW)?;
+            let intent = env.new_object(
+                "android/content/Intent",
+                "(Ljava/lang/String;Landroid/net/Uri;)V",
+                &[JValue::Object(&action), JValue::Object(&uri)],
+            )?;
+            let category = env.new_string(CATEGORY_BROWSABLE)?;
+            env.call_method(
+                &intent,
+                "addCategory",
+                "(Ljava/lang/String;)Landroid/content/Intent;",
+                &[JValue::Object(&category)],
+            )?;
+            env.call_method(
+                &intent,
+                "addFlags",
+                "(I)Landroid/content/Intent;",
+                &[JValue::Int(FLAG_ACTIVITY_NEW_TASK)],
+            )?;
+            env.call_method(
+                context,
+                "startActivity",
+                "(Landroid/content/Intent;)V",
+                &[JValue::Object(&intent)],
+            )?;
+            Ok(())
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -178,6 +226,16 @@ impl Platform {
                 false
             }
         }
+    }
+
+    /// Opens `url` in the browser. Only a web address opens: another can start any app.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the chat's links open through it")
+    )]
+    pub fn open_url(&self, url: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(render::is_web_url(url), "only web addresses open");
+        Ok(self.android.open_url(url)?)
     }
 }
 

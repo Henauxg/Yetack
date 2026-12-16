@@ -1,5 +1,5 @@
 //! What differs between the phone and the phone-sized window of a computer: the app's folder, the
-//! key's store, the clipboard and the launch.
+//! key's store, the clipboard, opening a link and the launch.
 
 #[cfg(target_os = "android")]
 mod android;

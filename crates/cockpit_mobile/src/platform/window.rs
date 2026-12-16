@@ -4,6 +4,7 @@ use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use cockpit_app::render;
 use dioxus::desktop::{LogicalSize, WindowBuilder};
 use dioxus::{LaunchBuilder, document};
 
@@ -78,6 +79,16 @@ impl Platform {
             }
         }
     }
+
+    /// Opens `url` in the browser. Only a web address opens: another can start any program.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the chat's links open through it")
+    )]
+    pub fn open_url(&self, url: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(render::is_web_url(url), "only web addresses open");
+        Ok(webbrowser::open(url)?)
+    }
 }
 
 /// The app's folder in `data_home`, or in its default place under `home`. A relative path is no
@@ -107,11 +118,24 @@ pub fn launch(startup: Startup) {
 }
 
 #[cfg(test)]
-#[cfg(unix)]
 mod tests {
     use super::*;
 
     #[test]
+    fn only_a_web_address_opens() {
+        let platform = Platform::new().unwrap();
+
+        for url in [
+            "file:///etc/hosts",
+            "javascript:alert(1)",
+            "intent://scan#Intent;end",
+        ] {
+            assert!(platform.open_url(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn the_folder_is_in_the_data_home_else_under_home() {
         let home = || Some(OsString::from("/home/dev"));
         let in_data_home = data_folder(Some("/data".into()), home());
