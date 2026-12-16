@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use cockpit_app::format;
 use cockpit_app::render::{blocks_plain_text, parse_markdown};
-use cockpit_app::state::{RevealPlace, send_later};
+use cockpit_app::state::{RevealPlace, message_origin, send_later};
 use cockpit_protocol::{AgentId, ItemId, ScheduledPrompt, Timestamp, WaitingPrompt};
 use dioxus::prelude::*;
 
@@ -27,6 +27,8 @@ struct SentRow {
     item: ItemId,
     text: String,
     sent_at: Option<Timestamp>,
+    /// What sent it in the user's place: "From Deps update", "Sent later". `None` for the user.
+    origin: Option<String>,
 }
 
 /// The rows of an agent's sent messages.
@@ -57,6 +59,7 @@ fn use_sent_rows(cockpit: Cockpit) -> Memo<Option<SentRows>> {
                 item,
                 text: shown_text(&message.text, message.images.len(), folder).unwrap_or_default(),
                 sent_at: message.sent_at,
+                origin: message.origin.as_ref().map(message_origin::meta),
             })
             .collect();
         Some(SentRows { agent, rows })
@@ -138,14 +141,15 @@ pub fn MessagesBody(
                 {
                     let here = marked == Some(row.item);
                     let item = row.item;
-                    let who = if here { "You · in view" } else { "You" };
+                    let sender = row.origin.clone().unwrap_or_else(|| "You".to_owned());
+                    let who = if here { format!("{sender} · in view") } else { sender };
                     let ago = row.sent_at.map(|sent_at| format::ago(sent_at, now));
                     rsx! {
                         div { key: "{item.get()}", class: if here { "message-row in-view" } else { "message-row" }, role: "listitem",
                             button {
                                 class: "message-entry message-link",
                                 aria_current: if here { "location" } else { "false" },
-                                title: message_title(&row.text),
+                                title: message_title(row.origin.as_deref(), &row.text),
                                 onclick: move |_| cockpit.update(|state| {
                                     state.ui.reveal_in_chat(agent, item, RevealPlace::Top);
                                 }),
@@ -186,9 +190,13 @@ fn shown_text(text: &str, image_count: usize, folder: &Path) -> Option<String> {
     (image_count > 0).then(|| format::count(image_count, "image", "images"))
 }
 
-/// A sent message's tooltip: the text its row holds, then what a click does.
-fn message_title(text: &str) -> String {
-    format!("{text}\nClick to show it in the chat.")
+/// A sent message's tooltip: what sent it in the user's place, the text its row holds, then what a
+/// click does.
+fn message_title(origin: Option<&str>, text: &str) -> String {
+    match origin {
+        Some(origin) => format!("{origin}\n{text}\nClick to show it in the chat."),
+        None => format!("{text}\nClick to show it in the chat."),
+    }
 }
 
 #[cfg(test)]
@@ -198,8 +206,12 @@ mod tests {
     #[test]
     fn a_message_tooltip_gives_its_text_then_what_a_click_does() {
         assert_eq!(
-            message_title("Fix the parser"),
+            message_title(None, "Fix the parser"),
             "Fix the parser\nClick to show it in the chat."
+        );
+        assert_eq!(
+            message_title(Some("From Deps update"), "Update the dependencies"),
+            "From Deps update\nUpdate the dependencies\nClick to show it in the chat."
         );
     }
 

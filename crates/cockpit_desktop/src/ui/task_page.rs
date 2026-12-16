@@ -1,5 +1,7 @@
-//! A scheduled task's page: its prompt, where its runs go, when it runs, and its rules. The
-//! prompt is the shared prompt box, and the pickers are the new agent page's.
+//! A scheduled task's page: a head with the task's state and its actions, then two tabs. Settings
+//! holds its prompt, where its runs go, when it runs, and its rules, each a label and its control
+//! in one grid. Runs lists its last runs. The prompt is the shared prompt box, and the pickers are
+//! the new agent page's.
 
 use cockpit_app::format;
 use cockpit_app::state::accounts;
@@ -8,12 +10,14 @@ use cockpit_app::state::folder_field::FieldOwner;
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::prompt_box::PromptField;
+use cockpit_app::state::task_runs::{self, HeadStatus, RunNowDialog, RunRowOutcome, TaskHead};
 use cockpit_app::state::tasks::{
-    self, AfterSave, AgentChoice, FormImages, Place, TaskForm, TaskMenu, TaskTab, WhenKind,
+    self, AfterSave, AgentChoice, FormImages, Place, TaskForm, TaskKey, TaskMenu, TaskSection,
+    TaskTab, WhenKind,
 };
 use cockpit_protocol::{
-    AgentId, AgentWorks, KeepRuns, LastRunWorks, MAX_EVERY_HOURS, MAX_TASK_NAME_CHARS, MissedRun,
-    Weekday,
+    AgentId, AgentWorks, KeepRuns, LastRunWorks, MAX_EVERY_HOURS, MAX_RUN_HISTORY,
+    MAX_TASK_NAME_CHARS, MissedRun, Weekday,
 };
 use dioxus::prelude::*;
 use strum::VariantArray;
@@ -54,9 +58,6 @@ pub fn TaskPage(form: TaskForm) -> Element {
     let id = |base: &str| bridge::page_element_id(base, PageKey::Task(tab));
     let (name_id, machine_id) = (id(NAME_ID), id(MACHINE_ID));
     let prompt_id = prompt_field_id(PromptField::Task(tab));
-    let focus_name = name_id.clone();
-    // The fields start from the drafts, then follow the keyboard alone.
-    let name_seed = use_hook(|| cockpit.drafts.peek().task(tab).name.clone());
     let editing = form.task.is_some();
     let menu_open = form.menu.is_some();
     let heading = if editing {
@@ -64,7 +65,7 @@ pub fn TaskPage(form: TaskForm) -> Element {
     } else {
         "New scheduled task"
     };
-    let (machines, account, machine_name, preview, choices) = {
+    let (machines, account, machine_name, preview, choices, head) = {
         let state = cockpit.state.read();
         let account = accounts::shows_labels(&state, form.machine)
             .then(|| tasks::form_account(&state, &form));
@@ -74,15 +75,21 @@ pub fn TaskPage(form: TaskForm) -> Element {
             MachineName::of(&state, form.machine),
             tasks::preview(&state, &form, now()),
             tasks::agent_choices(&state, form.machine),
+            task_runs::head(&state, &form),
         )
     };
     let picked = form
         .agent
         .and_then(|agent| choices.iter().find(|choice| choice.agent == agent).cloned());
     let off_label = if machine_name.local {
-        "When this computer was off at that time".to_owned()
+        "If this computer was off".to_owned()
     } else {
-        format!("When {} was off at that time", machine_name.name)
+        format!("If {} was off", machine_name.name)
+    };
+    let where_label = if machines.is_empty() {
+        "Account"
+    } else {
+        "Machine"
     };
     // Hooks keep the menus' handlers: a callback made in each render, as the clock ticks, stays
     // allocated until the page closes.
@@ -121,6 +128,22 @@ pub fn TaskPage(form: TaskForm) -> Element {
     };
     let submit = use_callback(move |()| save(AfterSave::Close));
     let saving = form.saving;
+    let section = form.section;
+    let section_tab = move |shown: TaskSection, label: &'static str, count: Option<usize>| {
+        let selected = section == shown;
+        rsx! {
+            button {
+                class: if selected { "section-tab selected" } else { "section-tab" },
+                role: "tab",
+                aria_selected: selected,
+                onclick: move |_| cockpit.update(|state| tasks::show_section(state, tab, shown)),
+                "{label}"
+                if let Some(count) = count {
+                    span { class: "tab-count", "{count}" }
+                }
+            }
+        }
+    };
     rsx! {
         div {
             class: "page-form task-form",
@@ -131,195 +154,433 @@ pub fn TaskPage(form: TaskForm) -> Element {
                     cockpit.update(|state| tasks::with_form(state, tab, |form| form.menu = None));
                 }
             },
-            div { class: "page-body task-body",
-                div { class: "field-group",
-                    label { class: "field-label", r#for: "{name_id}", "Name" }
-                    input {
-                        id: "{name_id}",
-                        class: "text-field",
-                        r#type: "text",
-                        maxlength: "{MAX_TASK_NAME_CHARS}",
-                        placeholder: "What the task does, such as Deps update",
-                        initial_value: "{name_seed}",
-                        onmounted: move |_| {
-                            if !editing {
-                                bridge::focus_field_at_end(&focus_name);
+            TaskHeadView { form: form.clone(), head: head.clone(), on_save: save }
+            if editing {
+                div { class: "section-tabs task-tabs", role: "tablist", aria_label: "Task",
+                    {section_tab(TaskSection::Settings, "Settings", None)}
+                    {section_tab(TaskSection::Runs, "Runs", Some(head.runs))}
+                }
+            }
+            if section == TaskSection::Runs && editing {
+                TaskRuns { form: form.clone() }
+            } else {
+                div { class: "page-body task-body",
+                    section { class: "task-section", aria_label: "Prompt",
+                        h3 { class: "task-section-title", "Prompt" }
+                        div { class: "task-grid",
+                            label { class: "task-label", r#for: "{name_id}", "Name" }
+                            TaskName { tab, id: name_id.clone(), focus: !editing }
+                            label { class: "task-label", r#for: "{prompt_id}", "Prompt" }
+                            div { class: "task-control",
+                                PromptBox {
+                                    target: PromptTarget::Field(PromptField::Task(tab)),
+                                    placeholder: "What should each run do?",
+                                    rows: 3,
+                                    submit: SubmitKey::CommandEnter,
+                                    on_submit: submit,
+                                    attach_busy: saving.is_some(),
+                                    numbered_after: usize::try_from(unloaded_images(&form.images)).unwrap_or_default(),
+                                    head: rsx! { TaskImages { images: form.images.clone(), tab } },
+                                    model: ModelPick::Form {
+                                        model: form.model.clone(),
+                                        effort: form.effort,
+                                        defaults: PageDefaults { effort: Lookup::Nothing, model: None },
+                                        open: form.menu == Some(TaskMenu::Model),
+                                        on_toggle: toggle_model,
+                                        on_model: pick_model,
+                                        on_effort: pick_effort,
+                                    },
+                                    mode: ModePick::Form {
+                                        mode: form.mode,
+                                        open: form.menu == Some(TaskMenu::Mode),
+                                        on_toggle: toggle_mode,
+                                        on_mode: pick_mode,
+                                    },
+                                }
+                                span { class: "task-help", "{tasks::PROMPT_HELP}" }
                             }
-                        },
-                        oninput: move |event: FormEvent| cockpit.with_drafts(|_, drafts| drafts.task_mut(tab).name = event.value()),
+                        }
                     }
-                }
-                div { class: "field-group",
-                    label { class: "field-label", r#for: "{prompt_id}", "Prompt" }
-                    PromptBox {
-                        target: PromptTarget::Field(PromptField::Task(tab)),
-                        placeholder: "What should each run do?",
-                        rows: 3,
-                        submit: SubmitKey::CommandEnter,
-                        on_submit: submit,
-                        attach_busy: saving.is_some(),
-                        numbered_after: usize::try_from(unloaded_images(&form.images)).unwrap_or_default(),
-                        head: rsx! { TaskImages { images: form.images.clone(), tab } },
-                        model: ModelPick::Form {
-                            model: form.model.clone(),
-                            effort: form.effort,
-                            defaults: PageDefaults { effort: Lookup::Nothing, model: None },
-                            open: form.menu == Some(TaskMenu::Model),
-                            on_toggle: toggle_model,
-                            on_model: pick_model,
-                            on_effort: pick_effort,
-                        },
-                        mode: ModePick::Form {
-                            mode: form.mode,
-                            open: form.menu == Some(TaskMenu::Mode),
-                            on_toggle: toggle_mode,
-                            on_mode: pick_mode,
-                        },
-                    }
-                    span { class: "task-help", "{tasks::PROMPT_HELP}" }
-                }
-                div { class: "field-group",
-                    span { class: "field-label", "Runs in" }
-                    Segmented {
-                        label: "Runs in",
-                        options: vec!["A new agent each run", "An existing agent"],
-                        chosen: usize::from(form.place == Place::Agent),
-                        on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, tab, |form| {
-                            form.place = if index == 0 { Place::NewAgent } else { Place::Agent };
-                            form.menu = None;
-                        })),
-                    }
-                    if form.place == Place::NewAgent {
-                        div { class: "task-line",
-                            if !machines.is_empty() {
-                                MachinePicker {
-                                    id: machine_id.clone(),
-                                    options: machines.clone(),
-                                    picked: Some(form.machine),
-                                    open: form.menu == Some(TaskMenu::Machine),
-                                    on_toggle: move |()| cockpit.update(|state| tasks::toggle_menu(state, tab, TaskMenu::Machine)),
-                                    on_pick: move |machine| cockpit.update(|state| tasks::pick_machine(state, tab, machine)),
+                    section { class: "task-section", aria_label: "Where it runs",
+                        h3 { class: "task-section-title", "Where it runs" }
+                        div { class: "task-grid",
+                            span { class: "task-label", "Runs in" }
+                            Segmented {
+                                label: "Runs in",
+                                options: vec!["A new agent each run", "An existing agent"],
+                                chosen: usize::from(form.place == Place::Agent),
+                                on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, tab, |form| {
+                                    form.place = if index == 0 { Place::NewAgent } else { Place::Agent };
+                                    form.menu = None;
+                                })),
+                            }
+                            if form.place == Place::NewAgent {
+                                if !machines.is_empty() || account.is_some() {
+                                    span { class: "task-label", "{where_label}" }
+                                    div { class: "task-line",
+                                        if !machines.is_empty() {
+                                            MachinePicker {
+                                                id: machine_id.clone(),
+                                                options: machines.clone(),
+                                                picked: Some(form.machine),
+                                                open: form.menu == Some(TaskMenu::Machine),
+                                                on_toggle: move |()| cockpit.update(|state| tasks::toggle_menu(state, tab, TaskMenu::Machine)),
+                                                on_pick: move |machine| cockpit.update(|state| tasks::pick_machine(state, tab, machine)),
+                                            }
+                                        }
+                                        if let Some(account) = account {
+                                            AccountPicker {
+                                                machine: form.machine,
+                                                account,
+                                                open: form.menu == Some(TaskMenu::Account),
+                                                title: "Account each run's agent runs with".to_owned(),
+                                                manage: false,
+                                                on_toggle: move |()| cockpit.update(|state| tasks::toggle_menu(state, tab, TaskMenu::Account)),
+                                                on_pick: move |id| cockpit.update(|state| tasks::pick_account(state, tab, id)),
+                                            }
+                                        }
+                                    }
+                                }
+                                span { class: "task-label", "Folder" }
+                                div { class: "task-control",
+                                    TaskFolder { machine: machine_name.name.clone(), tab }
+                                    if let Some(list) = form.folders.clone() {
+                                        FolderRows { list, owner: FieldOwner::Task(tab), escape: "Esc to close the list" }
+                                    }
+                                }
+                                span { class: "task-label", "If the last run works" }
+                                Rule {
+                                    help: Some("Its agent may still be busy, or wait for you."),
+                                    options: vec!["Skip this run", "Run anyway"],
+                                    chosen: usize::from(form.if_last_run_works == LastRunWorks::RunAnyway),
+                                    on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, tab, |form| {
+                                        form.if_last_run_works = if index == 0 { LastRunWorks::Skip } else { LastRunWorks::RunAnyway };
+                                    })),
+                                }
+                                span { class: "task-label", "Agents of past runs" }
+                                Rule {
+                                    help: Some("A run that needs you, works, or that you marked stays."),
+                                    options: vec!["Keep all", "Keep the last 5"],
+                                    chosen: usize::from(form.keep == KeepRuns::LastFive),
+                                    on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, tab, |form| {
+                                        form.keep = if index == 0 { KeepRuns::All } else { KeepRuns::LastFive };
+                                    })),
+                                }
+                            } else {
+                                span { class: "task-label", "Agent" }
+                                div { class: "task-control",
+                                    div { class: "task-line",
+                                        AgentPicker {
+                                            tab,
+                                            machine: machine_name.name.clone(),
+                                            picked: picked.clone(),
+                                            total: choices.len(),
+                                            open: form.menu == Some(TaskMenu::Agent),
+                                        }
+                                    }
+                                    span { class: "task-help", "{EXISTING_AGENT_HELP}" }
+                                }
+                                span { class: "task-label", "If the agent works" }
+                                Rule {
+                                    help: None,
+                                    options: vec!["Send after its turn", "Skip this run"],
+                                    chosen: usize::from(form.if_agent_works == AgentWorks::Skip),
+                                    on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, tab, |form| {
+                                        form.if_agent_works = if index == 0 { AgentWorks::SendAfterTurn } else { AgentWorks::Skip };
+                                    })),
                                 }
                             }
-                            if let Some(account) = account {
-                                AccountPicker {
-                                    machine: form.machine,
-                                    account,
-                                    open: form.menu == Some(TaskMenu::Account),
-                                    title: "Account each run's agent runs with".to_owned(),
-                                    manage: false,
-                                    on_toggle: move |()| cockpit.update(|state| tasks::toggle_menu(state, tab, TaskMenu::Account)),
-                                    on_pick: move |id| cockpit.update(|state| tasks::pick_account(state, tab, id)),
-                                }
+                        }
+                    }
+                    section { class: "task-section", aria_label: "When",
+                        h3 { class: "task-section-title", "When" }
+                        div { class: "task-grid",
+                            span { class: "task-label", "Repeat" }
+                            Segmented {
+                                label: "Repeat",
+                                options: WhenKind::VARIANTS.iter().map(|kind| kind.label()).collect::<Vec<_>>(),
+                                chosen: WhenKind::VARIANTS.iter().position(|kind| *kind == form.when).unwrap_or(0),
+                                on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, tab, |form| {
+                                    form.when = WhenKind::VARIANTS.get(index).copied().unwrap_or_default();
+                                })),
                             }
-                            TaskFolder { machine: machine_name.name.clone(), tab }
-                        }
-                        if let Some(list) = form.folders.clone() {
-                            FolderRows { list, owner: FieldOwner::Task(tab), escape: "Esc to close the list" }
-                        }
-                    } else {
-                        div { class: "task-line",
-                            AgentPicker {
-                                tab,
-                                machine: machine_name.name.clone(),
-                                picked: picked.clone(),
-                                total: choices.len(),
-                                open: form.menu == Some(TaskMenu::Agent),
+                            span { class: "task-label", "{when_label(form.when)}" }
+                            WhenFields { form: form.clone() }
+                            span { class: "task-label empty", aria_hidden: true }
+                            span { class: WHEN_HELP_CLASS, "{preview}" }
+                            span { class: "task-label", "{off_label}" }
+                            Rule {
+                                help: None,
+                                options: vec!["Run once when it is back", "Skip"],
+                                chosen: usize::from(form.if_missed == MissedRun::Skip),
+                                on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, tab, |form| {
+                                    form.if_missed = if index == 0 { MissedRun::RunOnce } else { MissedRun::Skip };
+                                })),
                             }
                         }
-                        span { class: "task-help", "{EXISTING_AGENT_HELP}" }
-                        SettingRow {
-                            label: "When the agent works at that time".to_owned(),
-                            help: None,
-                            options: vec!["Send after its turn", "Skip this run"],
-                            chosen: usize::from(form.if_agent_works == AgentWorks::Skip),
-                            on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, tab, |form| {
-                                form.if_agent_works = if index == 0 { AgentWorks::SendAfterTurn } else { AgentWorks::Skip };
-                            })),
+                    }
+                }
+                div { class: "task-foot",
+                    if let Some(error) = &form.error {
+                        span { class: "form-error", role: "alert", "{error}" }
+                    }
+                    div { class: "page-actions",
+                        button {
+                            class: "button",
+                            onclick: move |_| cockpit.update(|state| pages::close(state, PageKey::Task(tab))),
+                            "Cancel"
                         }
-                    }
-                }
-                div { class: "field-group",
-                    span { class: "field-label", "When" }
-                    Segmented {
-                        label: "When",
-                        options: WhenKind::VARIANTS.iter().map(|kind| kind.label()).collect::<Vec<_>>(),
-                        chosen: WhenKind::VARIANTS.iter().position(|kind| *kind == form.when).unwrap_or(0),
-                        on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, tab, |form| {
-                            form.when = WhenKind::VARIANTS.get(index).copied().unwrap_or_default();
-                        })),
-                    }
-                    WhenFields { form: form.clone() }
-                    span { class: WHEN_HELP_CLASS, "{preview}" }
-                }
-                div { class: "task-divider" }
-                if form.place == Place::NewAgent {
-                    SettingRow {
-                        label: "When the last run still works".to_owned(),
-                        help: Some("Its agent may still be busy, or wait for you.".to_owned()),
-                        options: vec!["Skip this run", "Run anyway"],
-                        chosen: usize::from(form.if_last_run_works == LastRunWorks::RunAnyway),
-                        on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, tab, |form| {
-                            form.if_last_run_works = if index == 0 { LastRunWorks::Skip } else { LastRunWorks::RunAnyway };
-                        })),
-                    }
-                }
-                SettingRow {
-                    label: off_label,
-                    help: None,
-                    options: vec!["Run once when it is back", "Skip"],
-                    chosen: usize::from(form.if_missed == MissedRun::Skip),
-                    on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, tab, |form| {
-                        form.if_missed = if index == 0 { MissedRun::RunOnce } else { MissedRun::Skip };
-                    })),
-                }
-                if form.place == Place::NewAgent {
-                    SettingRow {
-                        label: "Agents of past runs".to_owned(),
-                        help: Some("A run that needs you, works, or that you marked stays.".to_owned()),
-                        options: vec!["Keep all", "Keep the last 5"],
-                        chosen: usize::from(form.keep == KeepRuns::LastFive),
-                        on_pick: move |index: usize| cockpit.update(|state| tasks::with_form(state, tab, |form| {
-                            form.keep = if index == 0 { KeepRuns::All } else { KeepRuns::LastFive };
-                        })),
+                        button {
+                            class: if saving.is_some() { "button primary disabled" } else { "button primary" },
+                            disabled: saving.is_some(),
+                            aria_busy: saving == Some(AfterSave::Close),
+                            onclick: move |_| save(AfterSave::Close),
+                            if saving == Some(AfterSave::Close) {
+                                span { class: "spinner", aria_hidden: true }
+                                "Saving"
+                            } else {
+                                "Save the task"
+                            }
+                        }
                     }
                 }
             }
-            div { class: "task-foot",
-                if let Some(error) = &form.error {
-                    span { class: "form-error", role: "alert", "{error}" }
+        }
+    }
+}
+
+/// The label of the row that sets the chosen "When".
+fn when_label(when: WhenKind) -> &'static str {
+    match when {
+        WhenKind::Once => "On",
+        WhenKind::EveryDay => "At",
+        WhenKind::SomeDays => "Days",
+        WhenKind::EveryFewHours => "Every",
+    }
+}
+
+/// The task's name. It starts from the draft each time the Settings tab shows it, then follows the
+/// keyboard alone.
+#[component]
+fn TaskName(tab: TaskTab, id: String, focus: bool) -> Element {
+    let cockpit: Cockpit = use_context();
+    let seed = use_hook(|| cockpit.drafts.peek().task(tab).name.clone());
+    let focused = id.clone();
+    rsx! {
+        input {
+            id: "{id}",
+            class: "text-field task-name",
+            r#type: "text",
+            maxlength: "{MAX_TASK_NAME_CHARS}",
+            placeholder: "What the task does, such as Deps update",
+            initial_value: "{seed}",
+            onmounted: move |_| {
+                if focus {
+                    bridge::focus_field_at_end(&focused);
                 }
-                div { class: "page-actions",
-                    button {
-                        class: if saving.is_some() { "button disabled" } else { "button" },
-                        disabled: saving.is_some(),
-                        aria_busy: saving == Some(AfterSave::RunNow),
-                        title: if editing { "Save the task, then run it now" } else { "Save the task, then run it now, whatever its time" },
-                        onclick: move |_| save(AfterSave::RunNow),
-                        if saving == Some(AfterSave::RunNow) {
-                            span { class: "spinner", aria_hidden: true }
-                        } else {
-                            Icon { kind: IconKind::RunNow, size: 12 }
-                        }
-                        "Run now"
+            },
+            oninput: move |event: FormEvent| cockpit.with_drafts(|_, drafts| drafts.task_mut(tab).name = event.value()),
+        }
+    }
+}
+
+/// The page's head: the task's name and state, then Run now and Pause or Resume. A new task's Run
+/// now saves it first.
+#[component]
+fn TaskHeadView(form: TaskForm, head: TaskHead, on_save: EventHandler<AfterSave>) -> Element {
+    let cockpit: Cockpit = use_context();
+    let key = form.task.map(|task| TaskKey {
+        machine: form.machine,
+        task,
+    });
+    let voice: VoiceDesk = use_context();
+    let dictated = Destination::Prompt(PromptField::Task(form.tab()));
+    let paused = head.status.as_ref().is_some_and(HeadStatus::is_paused);
+    let running = form.saving == Some(AfterSave::RunNow) || (key.is_some() && head.busy);
+    let busy = head.busy || form.saving.is_some();
+    rsx! {
+        div { class: "task-head",
+            div { class: "task-head-text",
+                h2 { class: "task-title", title: "{head.name}", "{head.name}" }
+                if let Some(status) = &head.status {
+                    span { class: if paused { "task-status paused" } else { "task-status" },
+                        span { class: "task-status-dot", aria_hidden: true }
+                        span { class: "task-status-text", title: "{status.text()}", "{status.text()}" }
                     }
-                    span { class: "spacer" }
-                    button {
-                        class: "button",
-                        onclick: move |_| cockpit.update(|state| pages::close(state, PageKey::Task(tab))),
-                        "Cancel"
+                }
+            }
+            div { class: "task-head-actions",
+                button {
+                    class: if busy { "button disabled" } else { "button" },
+                    disabled: busy,
+                    aria_busy: running,
+                    title: if key.is_some() { "Run the saved task now, whatever its time" } else { "Save the task, then run it now, whatever its time" },
+                    onclick: move |_| match key {
+                        Some(_) if stop_dictation_first(voice, |to| to == dictated) => {}
+                        Some(key) => cockpit.change_with_drafts(|state, drafts| task_runs::run_now(state, drafts, key).into_iter().collect()),
+                        None => on_save.call(AfterSave::RunNow),
+                    },
+                    if running {
+                        span { class: "spinner", aria_hidden: true }
+                    } else {
+                        Icon { kind: IconKind::RunNow, size: 12 }
                     }
+                    "Run now"
+                }
+                if let Some(key) = key {
                     button {
-                        class: if saving.is_some() { "button primary disabled" } else { "button primary" },
-                        disabled: saving.is_some(),
-                        aria_busy: saving == Some(AfterSave::Close),
-                        onclick: move |_| save(AfterSave::Close),
-                        if saving == Some(AfterSave::Close) {
-                            span { class: "spinner", aria_hidden: true }
-                            "Saving"
-                        } else {
-                            "Save the task"
+                        class: if busy { "button disabled" } else { "button" },
+                        disabled: busy,
+                        title: if paused { "Resume: the next run is the first after now" } else { "Pause: no run until you resume it" },
+                        onclick: move |_| cockpit.change(|state| tasks::set_paused(state, key, !paused).into_iter().collect()),
+                        Icon { kind: if paused { IconKind::Play } else { IconKind::Pause }, size: 12 }
+                        if paused { "Resume" } else { "Pause" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The Runs tab: the task's last runs, newest first, each with "Show" while its agent exists.
+#[component]
+fn TaskRuns(form: TaskForm) -> Element {
+    let cockpit: Cockpit = use_context();
+    let Some(task) = form.task else {
+        return rsx! {};
+    };
+    let key = TaskKey {
+        machine: form.machine,
+        task,
+    };
+    let rows = task_runs::run_rows(&cockpit.state.read(), key);
+    rsx! {
+        div { class: "page-body task-runs",
+            if rows.is_empty() {
+                p { class: "task-runs-empty",
+                    "This task has not run yet. Its last {MAX_RUN_HISTORY} runs show here."
+                }
+            } else {
+                div { class: "task-run-list", role: "list",
+                    for (index, row) in rows.into_iter().enumerate() {
+                        div { key: "{index}", class: "task-run", role: "listitem",
+                            span { class: "task-run-when", "{row.when}" }
+                            {run_outcome(&row.outcome)}
+                            if row.show.is_some() {
+                                button {
+                                    class: "task-run-show",
+                                    title: "Open the run's agent",
+                                    onclick: move |_| cockpit.update(|state| task_runs::show_run(state, key, index)),
+                                    "Show"
+                                }
+                            } else {
+                                span {}
+                            }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn run_outcome(outcome: &RunRowOutcome) -> Element {
+    let text = outcome.text();
+    let (class, mark) = match outcome {
+        RunRowOutcome::Sent { .. } | RunRowOutcome::Started { .. } => {
+            ("task-run-outcome", Some("\u{2713}"))
+        }
+        RunRowOutcome::Skipped { .. } => ("task-run-outcome skipped", None),
+        RunRowOutcome::NotSent { .. } => ("task-run-outcome failed", Some("\u{2715}")),
+    };
+    rsx! {
+        span { class, title: "{text}",
+            if let Some(mark) = mark {
+                span { class: "task-run-mark", aria_hidden: true, "{mark}" }
+            }
+            "{text}"
+        }
+    }
+}
+
+/// Asks what "Run now" runs while the saved task's page holds changes not saved. "Save and run" is
+/// the default, and is greyed with the reason when the changes cannot be saved.
+#[component]
+pub fn RunTaskNowDialog(task: TaskKey) -> Element {
+    let key = task;
+    let cockpit: Cockpit = use_context();
+    let Clock(now) = use_context::<Clock>();
+    let voice: VoiceDesk = use_context();
+    let dictated = Destination::Prompt(PromptField::Task(TaskTab::Saved(key)));
+    // A kept save closes the page while the dialog plays its exit: it shows its last view then.
+    let mut last = use_hook(|| CopyValue::new(None::<RunNowDialog>));
+    let dialog = {
+        let state = cockpit.state.read();
+        let drafts = cockpit.drafts.read();
+        task_runs::run_now_dialog(&state, &drafts, key, *now.peek())
+    };
+    if dialog.is_some() {
+        last.set(dialog.clone());
+    } else {
+        // Its page or its task is gone: nothing is left to ask.
+        spawn(async move { cockpit.update(|state| state.ui.close_dialog()) });
+    }
+    let Some(RunNowDialog { title, refusal }) = dialog.or_else(|| last.cloned()) else {
+        return rsx! {};
+    };
+    let close = move |_| cockpit.update(|state| state.ui.close_dialog());
+    let refused = refusal.is_some();
+    let focus = move |event: MountedEvent| async move {
+        // The dialog may have closed already: nothing to focus then.
+        let _ = event.data().set_focus(true).await;
+    };
+    rsx! {
+        div {
+            class: "dialog confirm-update",
+            role: "alertdialog",
+            aria_label: "{title}",
+            onclick: move |event| event.stop_propagation(),
+            div { class: "dialog-head",
+                h2 { "{title}" }
+                button { class: "icon-button small", aria_label: "Close", onclick: close,
+                    Icon { kind: IconKind::Close, size: 14 }
+                }
+            }
+            p { class: "dialog-text", "This task has changes you have not saved." }
+            if let Some(refusal) = &refusal {
+                p { class: "dialog-text dialog-refusal", role: "alert", "They cannot be saved. {refusal}" }
+            }
+            div { class: "dialog-actions",
+                if refused {
+                    button { class: "button", onmounted: focus, onclick: close, "Cancel" }
+                } else {
+                    button { class: "button", onclick: close, "Cancel" }
+                }
+                button {
+                    class: "button",
+                    onclick: move |_| cockpit.change(|state| task_runs::run_saved(state, key).into_iter().collect()),
+                    "Run the saved version"
+                }
+                if refused {
+                    button {
+                        class: "button primary disabled",
+                        disabled: true,
+                        title: "Fix what the message says, or run the saved version",
+                        "Save and run"
+                    }
+                } else {
+                    button {
+                        class: "button primary",
+                        onmounted: focus,
+                        onclick: move |_| {
+                            if stop_dictation_first(voice, |to| to == dictated) {
+                                return;
+                            }
+                            cockpit.change_with_drafts(|state, drafts| {
+                                task_runs::save_and_run(state, drafts, key, *now.peek()).into_iter().collect()
+                            });
+                        },
+                        "Save and run"
                     }
                 }
             }
@@ -359,7 +620,6 @@ fn WhenFields(form: TaskForm) -> Element {
                     {time_field}
                 },
                 WhenKind::EveryDay => rsx! {
-                    span { class: "task-word", "At" }
                     {time_field}
                 },
                 WhenKind::SomeDays => rsx! {
@@ -383,7 +643,6 @@ fn WhenFields(form: TaskForm) -> Element {
                     {time_field}
                 },
                 WhenKind::EveryFewHours => rsx! {
-                    span { class: "task-word", "Every" }
                     input {
                         class: "text-field task-every",
                         r#type: "number",
@@ -615,24 +874,20 @@ fn Segmented(
     }
 }
 
-/// A rule of the task: its question, a help line that stays visible, and its choices.
+/// A rule's choices, with a help line under them that stays visible.
 #[component]
-fn SettingRow(
-    label: String,
-    help: Option<String>,
+fn Rule(
+    help: Option<&'static str>,
     options: Vec<&'static str>,
     chosen: usize,
     on_pick: EventHandler<usize>,
 ) -> Element {
     rsx! {
-        div { class: "setting-row",
-            div { class: "setting-text",
-                span { class: "setting-label", "{label}" }
-                if let Some(help) = &help {
-                    span { class: "setting-help", "{help}" }
-                }
-            }
+        div { class: "task-control",
             Segmented { label: "Choices", options, chosen, on_pick }
+            if let Some(help) = help {
+                span { class: "task-help", "{help}" }
+            }
         }
     }
 }
@@ -715,6 +970,8 @@ fn TaskImages(images: FormImages, tab: TaskTab) -> Element {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
 
     /// The When line is one line for a refusal and two for the next runs: the page below it
@@ -739,5 +996,55 @@ mod tests {
 
         assert!(WHEN_HELP_CLASS.starts_with("task-help "));
         assert_eq!(reserved, line.map(|line| 2.0 * line));
+    }
+
+    thread_local! {
+        static NAME_WINDOW: Cell<Option<(Cockpit, Signal<bool>)>> =
+            const { Cell::new(None) };
+    }
+
+    /// A window that shows the name field while its signal says so, as the Settings tab does.
+    #[component]
+    fn NameWindow() -> Element {
+        let cockpit =
+            crate::connection::use_test_cockpit(|| cockpit_app::state::state_with(Vec::new()));
+        let shown = use_signal(|| true);
+        NAME_WINDOW.with(|slot| slot.set(Some((cockpit, shown))));
+        rsx! {
+            if shown() {
+                TaskName { tab: TaskTab::New, id: NAME_ID.to_owned(), focus: false }
+            }
+        }
+    }
+
+    /// The name field shows the name typed before the Runs tab hid it, not the one the page opened
+    /// with.
+    #[test]
+    fn the_name_field_shows_the_typed_name_after_the_runs_tab() {
+        use dioxus::dioxus_core::{AttributeValue, Mutation, NoOpMutations};
+
+        let mut dom = VirtualDom::new(NameWindow);
+        dom.rebuild_in_place();
+        let (cockpit, mut shown) = NAME_WINDOW
+            .with(Cell::get)
+            .expect("the window gives its signals");
+
+        dom.in_runtime(|| {
+            cockpit.drafts.clone().write().task_mut(TaskTab::New).name = "Deps update".to_owned();
+            shown.set(false);
+        });
+        dom.render_immediate(&mut NoOpMutations);
+        dom.in_runtime(|| shown.set(true));
+        let edits = dom.render_immediate_to_vec().edits;
+
+        let seeded = edits.iter().find_map(|edit| match edit {
+            Mutation::SetAttribute {
+                name: "initial_value",
+                value: AttributeValue::Text(value),
+                ..
+            } => Some(value.as_str()),
+            _ => None,
+        });
+        assert_eq!(seeded, Some("Deps update"));
     }
 }

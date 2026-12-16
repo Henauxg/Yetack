@@ -2153,6 +2153,7 @@ mod tests {
             text: text.to_owned(),
             images: Vec::new(),
             sent_at: None,
+            origin: None,
         })
     }
 
@@ -2226,6 +2227,7 @@ mod tests {
                     text: "Export the invoices".to_owned(),
                     images: Vec::new(),
                     sent_at: None,
+                    origin: None,
                 }),
             })
         );

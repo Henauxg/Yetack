@@ -10,9 +10,9 @@ use claude_protocol::{ControlRequest, InputLine, OutputLine};
 use cockpit_protocol::{
     AccountId, AgentId, AgentStatus, AgentSummary, AnswerParams, COMMAND_PREFIX, ClaudeSessionId,
     CostUsd, EffortSource, ErrorBody, ErrorCode, Event, MAX_TITLE_CHARS, Mark, MarkParams,
-    PermissionMode, Position, Prompt, PromptDelivery, PromptId, QueuedPromptParams, RenameParams,
-    Repository, ResponseBody, ResponseResult, SessionUse, SetEffortParams, SignInWait, StartParams,
-    TaskId, Timestamp, TranscriptItem, WaitingState,
+    MessageOrigin, PermissionMode, Position, Prompt, PromptDelivery, PromptId, QueuedPromptParams,
+    RenameParams, Repository, ResponseBody, ResponseResult, SessionUse, SetEffortParams,
+    SignInWait, StartParams, TaskId, Timestamp, TranscriptItem, WaitingState,
 };
 use tokio::runtime::Handle;
 use tokio::time;
@@ -83,6 +83,7 @@ impl Hub {
         params: StartParams,
         folder: PathBuf,
         task: Option<TaskId>,
+        origin: Option<MessageOrigin>,
         reply: Reply,
     ) {
         let account = match self.account(params.account) {
@@ -119,6 +120,7 @@ impl Hub {
         let opening = Opening::Start {
             named,
             prompt: params.prompt,
+            origin,
         };
         self.start_new_agent(record, None, opening, reply);
     }
@@ -191,7 +193,11 @@ impl Hub {
     /// What a new agent does once it is listed, before its request's answer.
     pub(super) fn open_agent(&mut self, id: AgentId, opening: Opening) -> Result<(), ErrorBody> {
         match opening {
-            Opening::Start { named, prompt } => {
+            Opening::Start {
+                named,
+                prompt,
+                origin,
+            } => {
                 // Before the first message: the session has the name even if the agent stops
                 // before its first turn ends.
                 if named && let Some(started) = self.agents.get_mut(&id) {
@@ -199,7 +205,7 @@ impl Hub {
                     send_quiet_prompt(started, text);
                 }
                 if let Some(prompt) = prompt {
-                    self.prompt(id, prompt, PromptDelivery::Steer)?;
+                    self.prompt_from(id, prompt, PromptDelivery::Steer, origin)?;
                 }
             }
             Opening::Session => {
@@ -425,6 +431,17 @@ impl Hub {
         prompt: Prompt,
         delivery: PromptDelivery,
     ) -> Result<ResponseBody, ErrorBody> {
+        self.prompt_from(id, prompt, delivery, None)
+    }
+
+    /// [`Hub::prompt`] for a prompt that `origin` sent in the user's place, which its item names.
+    pub(super) fn prompt_from(
+        &mut self,
+        id: AgentId,
+        prompt: Prompt,
+        delivery: PromptDelivery,
+        origin: Option<MessageOrigin>,
+    ) -> Result<ResponseBody, ErrorBody> {
         let agent = self
             .agents
             .get_mut(&id)
@@ -446,20 +463,26 @@ impl Hub {
         let steers = delivery == PromptDelivery::Steer && !is_slash_command(&prompt.text);
         match process {
             Some(process) if !busy => {
-                agent.view.add_prompt(&prompt, state::now());
+                agent.view.add_prompt_from(&prompt, origin, state::now());
                 process.write(line);
                 record_changed |= record_typed_setting(agent, &prompt.text);
             }
             Some(process) if steers => {
-                agent
-                    .view
-                    .add_waiting_prompt(&prompt, WaitingState::Sent, state::now());
+                agent.view.add_waiting_prompt_from(
+                    &prompt,
+                    WaitingState::Sent,
+                    origin,
+                    state::now(),
+                );
                 process.write(line);
             }
             Some(_) | None => {
-                let id = agent
-                    .view
-                    .add_waiting_prompt(&prompt, WaitingState::Queued, state::now());
+                let id = agent.view.add_waiting_prompt_from(
+                    &prompt,
+                    WaitingState::Queued,
+                    origin,
+                    state::now(),
+                );
                 agent.queue.push_back(QueuedPrompt {
                     id: Some(id),
                     line,

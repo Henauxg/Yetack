@@ -60,7 +60,7 @@ impl Hub {
         }
         agent
             .scheduled
-            .add(prompt, at, trigger, now)
+            .add(prompt, at, trigger, now, None)
             .ok_or_else(|| errors::internal("no scheduled prompt id is left".to_owned()))?;
         self.scheduled_changed(id);
         self.send_due_of(id, now);
@@ -169,7 +169,13 @@ impl Hub {
             else {
                 continue;
             };
-            if let Err(error) = self.prompt(id, stored.prompt.clone(), PromptDelivery::Queue) {
+            let sent = self.prompt_from(
+                id,
+                stored.prompt.clone(),
+                PromptDelivery::Queue,
+                Some(stored.origin()),
+            );
+            if let Err(error) = sent {
                 tracing::warn!(
                     agent = id.get(),
                     error = %error.message,
@@ -284,7 +290,7 @@ mod tests {
         AccountId, Base64, ClaudeSessionId, Image, ImageMediaType, Mark, Position, SendTrigger,
     };
     #[cfg(unix)]
-    use cockpit_protocol::{ItemBody, Request, StartParams};
+    use cockpit_protocol::{ItemBody, MessageOrigin, Request, StartParams};
     #[cfg(unix)]
     use tokio::sync::mpsc;
 
@@ -429,6 +435,19 @@ mod tests {
             .collect()
     }
 
+    #[cfg(unix)]
+    fn origins(hub: &Hub, agent: AgentId) -> Vec<Option<MessageOrigin>> {
+        hub.agents[&agent]
+            .view
+            .items()
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::UserMessage(message) => Some(message.origin.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn scheduled_texts(hub: &Hub, agent: AgentId) -> Vec<String> {
         hub.agents[&agent]
             .view
@@ -462,6 +481,33 @@ mod tests {
             claude_read(temp.path(), "continue").await,
             "claude got the prompt"
         );
+    }
+
+    /// The message says Send later sent it, when the user set it and for what, and keeps saying
+    /// so after a restart: the event log holds it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sent_later_message_says_so_through_a_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs) = recording_hub(temp.path());
+        let agent = started(&mut hub, &mut inputs, temp.path()).await;
+        let params = ScheduleParams {
+            trigger: SendTrigger::LimitReset,
+            ..schedule(agent, text("continue"), at(NOON + HOUR))
+        };
+        hub.schedule_prompt_at(params, at(NOON)).unwrap();
+
+        hub.send_due_scheduled(at(NOON + HOUR));
+        let live = origins(&hub, agent);
+        drop(hub);
+        let restarted = Hub::for_tests(&temp.path().join("state"));
+
+        let origin = MessageOrigin::SendLater {
+            set_at: at(NOON),
+            trigger: SendTrigger::LimitReset,
+        };
+        assert_eq!(live, [Some(origin.clone())]);
+        assert_eq!(origins(&restarted, agent), [Some(origin)]);
     }
 
     /// The file keeps the prompts, their images and the next id through a restart.

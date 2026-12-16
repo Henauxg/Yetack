@@ -3555,8 +3555,10 @@ html.reordering * {
   margin-left: -20px;
 }
 
-/* An entry the chat scrolled to, from the agent map or the Messages block, for a moment. */
-.chat-revealed {
+/* An entry the chat scrolled to, from the agent map or the Messages block, for a moment, and a
+   message to send later that the agent's schedules showed. */
+.chat-revealed,
+.waiting-row.scheduled.chat-revealed {
   border-radius: 8px;
   animation: revealed 2s var(--ease) both;
 }
@@ -3750,6 +3752,63 @@ html.reordering * {
 
 .user-message:hover .message-time {
   color: var(--muted);
+}
+
+/* The time line of a message that a task or Send later sent: what sent it, then its time. The
+   task's name opens its page. */
+.message-time.message-origin {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  color: var(--dim);
+}
+
+.origin-lead,
+.origin-time {
+  flex: none;
+}
+
+.message-origin > .icon {
+  margin-right: 4px;
+}
+
+.origin-task,
+.origin-time {
+  margin-left: 0.3em;
+}
+
+.origin-task {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition:
+    color var(--motion-hover) var(--ease),
+    transform var(--motion-hover) var(--ease);
+}
+
+.origin-task:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.origin-task:active {
+  transform: scale(var(--press-scale));
+}
+
+/* The trigger gives way first when the line has no room. */
+.origin-trigger {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* The bubble's own color is the inline code's elsewhere. */
@@ -6037,6 +6096,18 @@ html.reordering * {
   font-size: 11px;
   color: var(--dim);
   font-variant-numeric: tabular-nums;
+}
+
+/* Who sent it gives way to when: a task's name can be long. */
+.message-meta > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.message-meta > :last-child:not(:first-child) {
+  flex: none;
 }
 
 .message-row.in-view .message-meta {
@@ -12818,6 +12889,12 @@ html.splitting * {
   overflow-wrap: anywhere;
 }
 
+/* Why the changes of a task cannot be saved, in the dialog of its Run now. */
+.dialog-text.dialog-refusal {
+  margin-top: -10px;
+  color: var(--red);
+}
+
 .dialog.close-agent .dialog-actions,
 .dialog.stop-agent .dialog-actions,
 .dialog.stop-session .dialog-actions,
@@ -17329,20 +17406,6 @@ html.splitting .sidebar {
   transform: scale(var(--press-scale));
 }
 
-.task-divider {
-  flex: none;
-  height: 1px;
-  background: var(--line-divider);
-}
-
-.task-body .setting-text {
-  min-width: 0;
-}
-
-.task-body .setting-label {
-  overflow-wrap: anywhere;
-}
-
 .task-agent {
   min-width: 0;
   max-width: 100%;
@@ -17563,6 +17626,357 @@ html.splitting .sidebar {
   overflow-wrap: anywhere;
 }
 
+/* The task page's head: the task's name and state, then Run now and Pause. */
+.task-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 20px 12px;
+}
+
+.task-head-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.task-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.task-status-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--teal);
+}
+
+.task-status.paused .task-status-dot {
+  background: var(--dim);
+}
+
+.task-status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-head-actions {
+  flex: none;
+  display: flex;
+  gap: 8px;
+}
+
+.task-tabs {
+  flex: none;
+  padding: 0 20px;
+}
+
+.tab-count {
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--line-divider);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+/* The Settings tab: sections of rows, each a label and its control in one grid. */
+.page-body.task-body {
+  gap: 0;
+  padding: 0;
+}
+
+.task-section {
+  padding: 14px 20px;
+  border-top: 1px solid var(--line-divider);
+}
+
+.task-section:first-child {
+  border-top: 0;
+}
+
+.task-section-title {
+  margin: 0 0 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+.task-grid {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px 16px;
+}
+
+/* A label faces the first line of its control, whatever the help under it. */
+.task-label {
+  min-width: 0;
+  padding-top: 8px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* A control starts at its column's left, at its own width. */
+.task-control {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.task-grid > .segmented,
+.task-grid > .task-line {
+  justify-self: start;
+}
+
+.task-control > .prompt-box,
+.task-control > .folder-field.task-folder,
+.task-control > .field-group {
+  align-self: stretch;
+}
+
+/* The Runs tab: the task's last runs, newest first. */
+.page-body.task-runs {
+  gap: 0;
+  padding: 6px 20px 16px;
+}
+
+.task-run {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 36px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line-divider);
+  font-size: 13px;
+}
+
+.task-run:last-child {
+  border-bottom: 0;
+}
+
+.task-run-when {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.task-run-outcome {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-soft);
+}
+
+.task-run-outcome.skipped {
+  color: var(--dim);
+}
+
+.task-run-mark {
+  margin-right: 6px;
+  color: var(--teal);
+}
+
+.task-run-outcome.failed .task-run-mark {
+  color: var(--red);
+}
+
+.task-run-show {
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 12.5px;
+  transition:
+    background var(--motion-hover) var(--ease),
+    color var(--motion-hover) var(--ease),
+    transform var(--motion-hover) var(--ease);
+}
+
+.task-run-show:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.task-run-show:active {
+  transform: scale(var(--press-scale));
+}
+
+.task-runs-empty {
+  margin: 12px 0;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+/* The header's chips of an agent's schedules (`ui/agent_schedules.rs`). They shorten in steps by
+   the header's width, and their tooltip gives the whole text. */
+.header-tag {
+  flex: 0 100 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 30px;
+  max-width: 240px;
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-soft);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  transition:
+    background var(--motion-hover) var(--ease),
+    color var(--motion-hover) var(--ease),
+    transform var(--motion-hover) var(--ease);
+}
+
+.header-tag:hover,
+.header-tag.open {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.header-tag:active {
+  transform: scale(var(--press-scale));
+}
+
+/* The status and the account shrink first, so that a step of these chips shows whole. */
+.title-line .schedule-anchor {
+  flex: 0 100 auto;
+}
+
+.schedule-anchor > .header-tag {
+  max-width: 100%;
+}
+
+.run-tag .tag-name {
+  color: var(--text);
+}
+
+.tag-full,
+.tag-medium,
+.tag-narrow {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tag-medium,
+.tag-narrow {
+  display: none;
+}
+
+/* A switch to another agent draws its chip at once. */
+.presence.instant > .tag-anchor {
+  animation: none;
+}
+
+/* The steps come before the title line runs out of room: the chips on the right still take their
+   full width down to 620 px. */
+@container header (max-width: 1080px) {
+  .tag-full {
+    display: none;
+  }
+
+  .tag-medium {
+    display: block;
+  }
+}
+
+@container header (max-width: 1000px) {
+  .tag-medium {
+    display: none;
+  }
+
+  .tag-narrow {
+    display: block;
+  }
+
+  .header-tag {
+    padding: 0 7px;
+  }
+}
+
+/* The popover of the agent's schedules: its tasks open their page, its messages show their row
+   above the composer. */
+.schedules-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scheduled-row.schedules-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.scheduled-row.schedules-row:hover {
+  background: var(--hover);
+}
+
+.scheduled-row.schedules-row:active {
+  background: var(--pressed);
+}
+
+.scheduled-row.schedules-row:focus-visible {
+  outline-offset: -2px;
+}
+
+.schedules-action {
+  justify-self: end;
+  font-size: 12px;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
+.schedules-row:hover .schedules-action {
+  color: var(--text);
+}
+
+.scheduled-how.failed {
+  color: var(--red);
+}
+
 /* Pages: the forms the user works in, as tabs of the docks (`ui/pages.rs`). */
 
 /* The app pages' tabs come first in a dock's strip, in a row of their own, which keeps its
@@ -17665,6 +18079,34 @@ html.splitting .sidebar {
 
 /* In a narrow dock, each control goes under its label. */
 @container (max-width: 520px) {
+  /* The task page's labels go above their controls. */
+  .task-grid {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 6px;
+  }
+
+  .task-label {
+    padding-top: 6px;
+  }
+
+  .task-label.empty {
+    display: none;
+  }
+
+  .task-head {
+    flex-wrap: wrap;
+  }
+
+  .task-run {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 2px;
+  }
+
+  .task-run-when {
+    grid-column: 1 / -1;
+    font-size: 12px;
+  }
+
   .setting-row {
     flex-direction: column;
     align-items: stretch;

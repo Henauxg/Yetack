@@ -27,6 +27,7 @@ use crate::ui::no_daemon::NoDaemonCard;
 use crate::ui::open_file::OpenFileDialog;
 use crate::ui::presence::{Shown, use_presence};
 use crate::ui::stop_session::{StopIdleDialog, StopSessionDialog};
+use crate::ui::task_page::RunTaskNowDialog;
 
 use crate::ui::folder_field::{FolderRows, folder_key, type_folder};
 
@@ -151,6 +152,9 @@ fn shared_dialog(dialog: Dialog) -> Element {
         },
         Dialog::TerminalFolder(form) => rsx! {
             TerminalFolderDialog { form }
+        },
+        Dialog::RunTaskNow(task) => rsx! {
+            RunTaskNowDialog { task }
         },
     }
 }

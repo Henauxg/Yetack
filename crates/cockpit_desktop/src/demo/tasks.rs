@@ -1,6 +1,8 @@
 //! The demo's scheduled tasks: a nightly task on the server whose last run needs you, a task that
-//! sends its prompt to an existing agent, a paused one, and one on this computer. The daemons
-//! would keep them: the demo answers their requests from the state.
+//! sends its prompt to an existing agent, a paused one, and two on this computer, one of which
+//! sends to the selected agent. Their runs went, were skipped and failed. The messages they sent,
+//! and one sent later, show in the chat. The daemons would keep them: the demo answers their
+//! requests from the state.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -12,9 +14,9 @@ use cockpit_app::state::{AgentEntry, AppState};
 use cockpit_client::RequestError;
 use cockpit_protocol::{
     AccountId, AgentId, AgentStatus, AgentWorks, AnswerState, Approval, Base64, ErrorCode,
-    HistoryPage, Image, ImageMediaType, ItemBody, KeepRuns, LastRunWorks, MissedRun, OlderItems,
-    PendingId, Position, Request, ResponseBody, RunOutcome, RunsIn, Schedule, Task, TaskId,
-    TaskRun, TaskSpec, TaskTime, Timestamp, Weekday,
+    HistoryPage, Image, ImageMediaType, ItemBody, KeepRuns, LastRunWorks, MAX_RUN_HISTORY,
+    MessageOrigin, MissedRun, OlderItems, PendingId, Position, Request, ResponseBody, RunOutcome,
+    RunsIn, Schedule, SendTrigger, Task, TaskId, TaskRun, TaskSpec, TaskTime, Timestamp, Weekday,
 };
 use jiff::tz::TimeZone;
 use serde_json::Value;
@@ -28,6 +30,10 @@ const RUN_AGENTS: [u32; 2] = [4, 5];
 const CERTIFICATES_AGENT: u32 = 3;
 /// The server's agent the paused task watches.
 const WATCHED_AGENT: u32 = 1;
+/// The server's agent that got a message sent later.
+const SENT_LATER_AGENT: u32 = 2;
+/// This computer's agent the demo selects, which a task of this computer sends to.
+const SELECTED_AGENT: u32 = 1;
 const DAY: u64 = 24 * 60 * 60;
 
 /// Adds the tasks, and the agents the nightly task's runs started on the server.
@@ -42,6 +48,7 @@ pub fn add(state: &mut AppState, now: SystemTime) {
             paused: false,
             paused_because: None,
             next_run,
+            runs: last_run.iter().cloned().collect(),
             last_run,
             image_count: 0,
         }
@@ -75,6 +82,18 @@ pub fn add(state: &mut AppState, now: SystemTime) {
             outcome: RunOutcome::Started { agent },
         })
     };
+    let skipped = |reason: &str, seconds_ago: u64| TaskRun {
+        at: sample::at(now, seconds_ago),
+        outcome: RunOutcome::Skipped {
+            reason: reason.to_owned(),
+        },
+    };
+    let failed = |reason: &str, seconds_ago: u64| TaskRun {
+        at: sample::at(now, seconds_ago),
+        outcome: RunOutcome::Failed {
+            reason: reason.to_owned(),
+        },
+    };
     let mut nightly = task(
         1,
         spec(
@@ -95,6 +114,14 @@ pub fn add(state: &mut AppState, now: SystemTime) {
         started(server(RUN_AGENTS[0]), DAY),
     );
     nightly.image_count = 1;
+    nightly.runs.extend([
+        skipped("the last run still works", 2 * DAY),
+        failed(
+            "the folder /home/dev/services/invoices did not answer",
+            3 * DAY,
+        ),
+    ]);
+    nightly.runs.extend(started(server(RUN_AGENTS[1]), 4 * DAY));
     let certificates = task(
         2,
         spec(
@@ -107,6 +134,14 @@ pub fn add(state: &mut AppState, now: SystemTime) {
         ),
         started(server(CERTIFICATES_AGENT), DAY),
     );
+    let mut certificates = certificates;
+    certificates
+        .runs
+        .extend(started(server(CERTIFICATES_AGENT), 2 * DAY));
+    certificates.runs.extend([
+        skipped("the machine was off at that time", 3 * DAY),
+        failed("the agent did not start", 4 * DAY),
+    ]);
     let mut watch = task(
         3,
         spec(
@@ -139,10 +174,94 @@ pub fn add(state: &mut AppState, now: SystemTime) {
     if let Some(known) = state.machines.get_mut(SERVER) {
         known.tasks = TaskListing::Listed(vec![nightly, certificates, watch]);
     }
+    let ci = task(
+        2,
+        spec(
+            "Check the CI of PR 412",
+            "Look at the CI of PR 412. When a job failed, find why and fix it on the branch.",
+            existing(AgentId::new(SELECTED_AGENT)),
+            Schedule::Hourly {
+                every: 1,
+                from: TaskTime::new(0, 0),
+            },
+        ),
+        started(AgentId::new(SELECTED_AGENT), 40 * 60),
+    );
     if let Some(known) = state.machines.get_mut(local::THIS) {
-        known.tasks = TaskListing::Listed(vec![sweep]);
+        known.tasks = TaskListing::Listed(vec![sweep, ci]);
     }
     add_runs(state, now);
+    add_sent_messages(state, now);
+}
+
+/// The messages the certificate task sent to its agent, and one sent later.
+fn add_sent_messages(state: &mut AppState, now: SystemTime) {
+    let from_task = |text: &str, seconds_ago: u64| {
+        let mut body = sample::user(text);
+        if let ItemBody::UserMessage(message) = &mut body {
+            message.sent_at = Some(sample::at(now, seconds_ago));
+            message.origin = Some(MessageOrigin::Task {
+                task: TaskId::new(2),
+                name: "Check the staging certificates".to_owned(),
+            });
+        }
+        body
+    };
+    let certificates = state
+        .agents
+        .get_mut(&SERVER.app_agent(AgentId::new(CERTIFICATES_AGENT)));
+    if let Some(entry) = certificates {
+        // The agent's own conversation came days before the task's runs.
+        let mut asked = sample::user("Renew the staging certificates before Friday.");
+        if let ItemBody::UserMessage(message) = &mut asked {
+            message.sent_at = Some(sample::at(now, 5 * DAY));
+        }
+        entry.transcript.change(sample::item(1, None, asked));
+        entry.transcript.change(sample::item(
+            2,
+            None,
+            ItemBody::AssistantText {
+                markdown: "Renewed. They now expire on 9 February.".to_owned(),
+                sent_at: Some(sample::at(now, 5 * DAY - 40)),
+            },
+        ));
+        let check = "Check when the staging certificates expire, and renew any that expires within 2 weeks.";
+        entry.transcript.merge_page(HistoryPage {
+            items: vec![
+                sample::item(3, None, from_task(check, 2 * DAY)),
+                sample::item(4, None, sample::text("None expires within 2 weeks: the first goes on 9 February.")),
+                sample::item(5, None, from_task(check, DAY)),
+                sample::item(6, None, sample::text("Still nothing to renew. The next to expire is `api.staging`, on 9 February.")),
+            ],
+            older_items: OlderItems::None,
+            ancestors: Vec::new(),
+        });
+    }
+    let slow_query = state
+        .agents
+        .get_mut(&SERVER.app_agent(AgentId::new(SENT_LATER_AGENT)));
+    if let Some(entry) = slow_query {
+        let mut later = sample::user("Run the invoice tests again once the index is in.");
+        if let ItemBody::UserMessage(message) = &mut later {
+            message.sent_at = Some(sample::at(now, 2 * 60));
+            message.origin = Some(MessageOrigin::SendLater {
+                set_at: sample::at(now, 3 * 60 * 60),
+                trigger: SendTrigger::LimitReset,
+            });
+        }
+        entry.transcript.merge_page(HistoryPage {
+            items: vec![
+                sample::item(3, None, later),
+                sample::item(
+                    4,
+                    None,
+                    sample::text("The index is in, and the invoice tests pass."),
+                ),
+            ],
+            older_items: OlderItems::None,
+            ancestors: Vec::new(),
+        });
+    }
 }
 
 /// Two runs of the nightly task on the server, below its own agents: yesterday's, on top, waits for
@@ -313,6 +432,7 @@ fn saved(state: &AppState, machine: MachineId, request: &Request) -> Option<Task
         paused_because: before.and_then(|task| task.paused_because.clone()),
         next_run,
         last_run: before.and_then(|task| task.last_run.clone()),
+        runs: before.map(|task| task.runs.clone()).unwrap_or_default(),
         image_count: params.images.as_ref().map_or_else(
             || before.map_or(0, |task| task.image_count),
             |images| u32::try_from(images.len()).unwrap_or(u32::MAX),
@@ -356,12 +476,15 @@ pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
             if let (Some(task), Some(now)) =
                 (listed.iter_mut().find(|task| task.id == params.task), now)
             {
-                task.last_run = Some(TaskRun {
+                let run = TaskRun {
                     at: now,
                     outcome: RunOutcome::Failed {
                         reason: "the demo starts no agent".to_owned(),
                     },
-                });
+                };
+                task.runs.insert(0, run.clone());
+                task.runs.truncate(MAX_RUN_HISTORY);
+                task.last_run = Some(run);
             }
         }
         _ => {}

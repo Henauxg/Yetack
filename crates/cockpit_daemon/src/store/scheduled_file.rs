@@ -4,7 +4,9 @@
 use std::io;
 use std::path::Path;
 
-use cockpit_protocol::{Prompt, ScheduledPrompt, ScheduledPromptId, SendTrigger, Timestamp};
+use cockpit_protocol::{
+    MessageOrigin, Prompt, RunOf, ScheduledPrompt, ScheduledPromptId, SendTrigger, Timestamp,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::store::atomic_file;
@@ -28,6 +30,9 @@ pub(crate) struct StoredPrompt {
     /// Why it could not go at its time. The tick leaves it then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) failed: Option<String>,
+    /// The task whose run sent it. `None` for a prompt of Send later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) task: Option<RunOf>,
 }
 
 impl Default for ScheduledFile {
@@ -40,6 +45,20 @@ impl Default for ScheduledFile {
 }
 
 impl StoredPrompt {
+    /// What its message says sent it.
+    pub(crate) fn origin(&self) -> MessageOrigin {
+        match &self.task {
+            Some(run) => MessageOrigin::Task {
+                task: run.task,
+                name: run.name.clone(),
+            },
+            None => MessageOrigin::SendLater {
+                set_at: self.created_at,
+                trigger: self.trigger,
+            },
+        }
+    }
+
     /// What the details show of it: its images stay in the daemon.
     pub(crate) fn summary(&self) -> ScheduledPrompt {
         ScheduledPrompt {
@@ -50,6 +69,7 @@ impl StoredPrompt {
             trigger: self.trigger,
             created_at: self.created_at,
             failed: self.failed.clone(),
+            task: self.task.clone(),
         }
     }
 }
@@ -86,6 +106,7 @@ impl ScheduledFile {
         at: Timestamp,
         trigger: SendTrigger,
         created_at: Timestamp,
+        task: Option<RunOf>,
     ) -> Option<ScheduledPromptId> {
         let id = self.next_id;
         self.next_id = id.next()?;
@@ -101,6 +122,7 @@ impl ScheduledFile {
                 trigger,
                 created_at,
                 failed: None,
+                task,
             },
         );
         Some(id)
@@ -148,7 +170,7 @@ impl ScheduledFile {
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{Base64, Image, ImageMediaType};
+    use cockpit_protocol::{Base64, Image, ImageMediaType, TaskId};
 
     use super::*;
 
@@ -172,6 +194,20 @@ mod tests {
       "trigger": "limit_reset",
       "created_at": 1700000200000,
       "failed": "cannot start claude: the folder is gone"
+    },
+    {
+      "id": 2,
+      "prompt": {
+        "text": "Check the staging certificates.",
+        "images": []
+      },
+      "at": 1700010120000,
+      "trigger": "time",
+      "created_at": 1700010120000,
+      "task": {
+        "task": 5,
+        "name": "Certificates"
+      }
     }
   ]
 }
@@ -180,20 +216,38 @@ mod tests {
     fn sample() -> ScheduledFile {
         ScheduledFile {
             next_id: ScheduledPromptId::new(4),
-            prompts: vec![StoredPrompt {
-                id: ScheduledPromptId::new(3),
-                prompt: Prompt {
-                    text: "continue".to_owned(),
-                    images: vec![Image {
-                        media_type: ImageMediaType::Png,
-                        data: Base64::new("iVBORw0KGgo=".to_owned()),
-                    }],
+            prompts: vec![
+                StoredPrompt {
+                    id: ScheduledPromptId::new(3),
+                    prompt: Prompt {
+                        text: "continue".to_owned(),
+                        images: vec![Image {
+                            media_type: ImageMediaType::Png,
+                            data: Base64::new("iVBORw0KGgo=".to_owned()),
+                        }],
+                    },
+                    at: Timestamp::from_unix_millis(1_700_010_060_000),
+                    trigger: SendTrigger::LimitReset,
+                    created_at: Timestamp::from_unix_millis(1_700_000_200_000),
+                    failed: Some("cannot start claude: the folder is gone".to_owned()),
+                    task: None,
                 },
-                at: Timestamp::from_unix_millis(1_700_010_060_000),
-                trigger: SendTrigger::LimitReset,
-                created_at: Timestamp::from_unix_millis(1_700_000_200_000),
-                failed: Some("cannot start claude: the folder is gone".to_owned()),
-            }],
+                StoredPrompt {
+                    id: ScheduledPromptId::new(2),
+                    prompt: Prompt {
+                        text: "Check the staging certificates.".to_owned(),
+                        images: Vec::new(),
+                    },
+                    at: Timestamp::from_unix_millis(1_700_010_120_000),
+                    trigger: SendTrigger::Time,
+                    created_at: Timestamp::from_unix_millis(1_700_010_120_000),
+                    failed: None,
+                    task: Some(RunOf {
+                        task: TaskId::new(5),
+                        name: "Certificates".to_owned(),
+                    }),
+                },
+            ],
         }
     }
 
@@ -206,6 +260,29 @@ mod tests {
         let file = ScheduledFile::load(&path).unwrap();
 
         assert_eq!(file, sample());
+    }
+
+    /// The details name the task that put a prompt there, and Send later's prompts name none.
+    #[test]
+    fn the_details_name_the_task_of_a_prompt() {
+        let file = sample();
+
+        let tasks: Vec<Option<RunOf>> = file
+            .prompts
+            .iter()
+            .map(|stored| stored.summary().task)
+            .collect();
+
+        assert_eq!(
+            tasks,
+            [
+                None,
+                Some(RunOf {
+                    task: TaskId::new(5),
+                    name: "Certificates".to_owned(),
+                }),
+            ]
+        );
     }
 
     #[test]
@@ -227,11 +304,11 @@ mod tests {
         };
         let at = Timestamp::from_unix_millis;
 
-        let late = file.add(prompt("late"), at(3_000), SendTrigger::Time, at(0));
-        let early = file.add(prompt("early"), at(1_000), SendTrigger::Time, at(0));
-        let tied = file.add(prompt("tied"), at(1_000), SendTrigger::Time, at(0));
+        let late = file.add(prompt("late"), at(3_000), SendTrigger::Time, at(0), None);
+        let early = file.add(prompt("early"), at(1_000), SendTrigger::Time, at(0), None);
+        let tied = file.add(prompt("tied"), at(1_000), SendTrigger::Time, at(0), None);
         file.take(early.unwrap());
-        let again = file.add(prompt("again"), at(2_000), SendTrigger::Time, at(0));
+        let again = file.add(prompt("again"), at(2_000), SendTrigger::Time, at(0), None);
 
         let order: Vec<&str> = file
             .prompts
@@ -254,10 +331,10 @@ mod tests {
             images: Vec::new(),
         };
         let failed = file
-            .add(prompt.clone(), at(1_000), SendTrigger::Time, at(0))
+            .add(prompt.clone(), at(1_000), SendTrigger::Time, at(0), None)
             .unwrap();
         let later = file
-            .add(prompt, at(2_000), SendTrigger::Time, at(0))
+            .add(prompt, at(2_000), SendTrigger::Time, at(0), None)
             .unwrap();
         file.set_failed(failed, Some("cannot start claude".to_owned()));
 
@@ -274,6 +351,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("2.json");
         let mut file = sample();
+        file.prompts.truncate(1);
         let mut early = file.prompts[0].clone();
         early.failed = None;
         early.id = ScheduledPromptId::new(2);
@@ -288,6 +366,7 @@ mod tests {
             Timestamp::from_unix_millis(1_700_020_000_000),
             SendTrigger::Time,
             Timestamp::from_unix_millis(1_700_000_400_000),
+            None,
         );
 
         let ids: Vec<u32> = loaded

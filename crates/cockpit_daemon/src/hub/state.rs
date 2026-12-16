@@ -1350,6 +1350,7 @@ mod tests {
             trigger: SendTrigger::LimitReset,
             created_at: Timestamp::from_unix_millis(1_000),
             failed: None,
+            task: None,
         };
         let both = AgentDetails {
             scheduled_prompts: vec![scheduled.clone()],

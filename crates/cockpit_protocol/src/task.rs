@@ -25,6 +25,8 @@ pub const MAX_ZONE_NAME_CHARS: usize = 64;
 pub const MAX_TASK_IMAGES: usize = 10;
 /// How many run agents "Keep the last 5" keeps.
 pub const KEPT_RUNS: usize = 5;
+/// How many of its latest runs a task keeps, for its page.
+pub const MAX_RUN_HISTORY: usize = 10;
 
 /// A task as the daemon keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,7 +42,12 @@ pub struct Task {
     /// When the task runs next, on the daemon's clock. `None` while paused, and for a single run
     /// whose time came.
     pub next_run: Option<Timestamp>,
+    /// The first of `runs`, for an app that predates them.
     pub last_run: Option<TaskRun>,
+    /// The latest runs, newest first, at most [`MAX_RUN_HISTORY`]. Empty when missing, as from a
+    /// daemon that predates them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<TaskRun>,
     /// How many images the prompt holds. The daemon keeps them apart, since every change sends
     /// every task: `tasks.images` answers them. 0 when missing, as from a daemon that predates
     /// them.
@@ -136,7 +143,15 @@ pub enum KeepRuns {
     LastFive,
 }
 
-/// A task's latest run.
+/// The task a run comes from, named as it was when the run went, so that what the run sent still
+/// names a task deleted or renamed since.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunOf {
+    pub task: TaskId,
+    pub name: String,
+}
+
+/// A run of a task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskRun {
     /// When the run was due, or asked for with `tasks.run_now`.
@@ -266,12 +281,10 @@ impl Task {
     /// Replaces each agent id the task carries with `map` of it.
     pub fn map_agents(&mut self, map: impl Fn(AgentId) -> AgentId) {
         self.spec.map_agents(&map);
-        if let Some(TaskRun {
-            outcome: RunOutcome::Started { agent },
-            ..
-        }) = &mut self.last_run
-        {
-            *agent = map(*agent);
+        for run in self.last_run.iter_mut().chain(&mut self.runs) {
+            if let RunOutcome::Started { agent } = &mut run.outcome {
+                *agent = map(*agent);
+            }
         }
     }
 }

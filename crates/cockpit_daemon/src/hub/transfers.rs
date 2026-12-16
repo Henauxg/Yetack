@@ -855,8 +855,8 @@ mod tests {
     use std::path::Path;
 
     use cockpit_protocol::{
-        AgentParams, AgentStatus, PlaceParams, Request, SessionResumeParams, StartParams,
-        TransferFile, TransferParams, TransferPart,
+        AgentParams, AgentStatus, ItemBody, MessageOrigin, PlaceParams, Request,
+        SessionResumeParams, StartParams, TaskId, TransferFile, TransferParams, TransferPart,
     };
     use tokio::sync::oneshot;
     use tokio::time;
@@ -1107,6 +1107,38 @@ done
         assert_eq!(record.title, "Fix the cart (fork)");
         assert!(here.hub.agents[&agent].process.is_some());
         assert!(here.file().is_file());
+    }
+
+    /// A task's id belongs to its daemon: a run's agent that moves or forks to another machine is
+    /// no run of a task there, and its messages name no task of that machine.
+    #[tokio::test]
+    async fn a_run_of_a_task_names_no_task_on_another_machine() {
+        for action in [TransferAction::Move, TransferAction::Fork] {
+            let temp = tempfile::tempdir().unwrap();
+            let (mut here, mut there, agent) = two_machines(temp.path()).await;
+            if let Some(run) = here.hub.agents.get_mut(&agent) {
+                run.record.task = Some(TaskId::new(3));
+            }
+            let (from, conversation) = export(&mut here, agent, action).await;
+            let to = import(&mut there, &conversation, action).await.unwrap();
+            carry(&mut here, &mut there, from, to, &conversation).await;
+
+            let Ok(ResponseBody::AgentStarted { agent: arrived }) = there.ask(finish(to)).await
+            else {
+                panic!("the conversation did not arrive");
+            };
+
+            let arrived = &there.hub.agents[&arrived];
+            assert_eq!(arrived.record.task, None, "{action:?}");
+            let named_tasks = arrived.view.items().iter().filter(|item| {
+                matches!(
+                    &item.body,
+                    ItemBody::UserMessage(message)
+                        if matches!(message.origin, Some(MessageOrigin::Task { .. }))
+                )
+            });
+            assert_eq!(named_tasks.count(), 0, "{action:?}");
+        }
     }
 
     #[tokio::test]

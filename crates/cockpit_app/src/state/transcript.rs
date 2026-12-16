@@ -734,6 +734,7 @@ mod tests {
                     text: text.to_owned(),
                     images: Vec::new(),
                     sent_at: None,
+                    origin: None,
                 }),
             )
         };
@@ -766,6 +767,7 @@ mod tests {
                     text: text.to_owned(),
                     images: Vec::new(),
                     sent_at: None,
+                    origin: None,
                 }),
             )
         };
@@ -796,6 +798,7 @@ mod tests {
                 text: "Go on".to_owned(),
                 images: Vec::new(),
                 sent_at: None,
+                origin: None,
             }),
         ));
         transcript.append(item(3, None, running("Bash")));

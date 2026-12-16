@@ -2440,6 +2440,7 @@ pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
                     trigger: params.trigger,
                     created_at: sample::at(SystemTime::now(), 0),
                     failed: None,
+                    task: None,
                 };
                 change_scheduled(entry, |scheduled| {
                     scheduled.push(prompt);
@@ -2502,6 +2503,7 @@ fn scheduled_prompt(now: SystemTime, id: u32, text: &str, minutes: u64) -> Sched
         trigger: SendTrigger::Time,
         created_at: sample::at(now, 600),
         failed: None,
+        task: None,
     }
 }
 
@@ -2540,6 +2542,7 @@ fn echo_prompt(entry: &mut AgentEntry, prompt: &Prompt) {
             text: prompt.text.clone(),
             images: prompt.images.clone(),
             sent_at: Some(sample::at(SystemTime::now(), 0)),
+            origin: None,
         }),
     };
     sending::item_appended(entry, &item);

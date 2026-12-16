@@ -18,10 +18,10 @@ use cockpit_protocol::{
     AccountId, AgentDetails, AgentId, AgentStatus, AgentSummary, Answer, AnswerState, Approval,
     BackgroundTask, BackgroundTaskId, BackgroundTaskStatus, Base64, ClaudeCodeVersion,
     ClaudeSessionId, CommandChanges, ContextUsage, CostUsd, Effort, EffortSource, Event, Image,
-    ItemBody, ItemId, Mark, McpServer, NoticeKind, PendingId, PermissionMode, Plan, Position,
-    Prompt, PromptId, Question, Repository, ScheduledPrompt, SessionUse, SignInWait, SlashCommand,
-    SubagentRun, SubagentStatus, SubagentToolCall, Timestamp, TokenUsage, ToolCall, ToolCallStatus,
-    TranscriptItem, TurnEnd, TurnOutcome, UserMessage, WaitingPrompt, WaitingState,
+    ItemBody, ItemId, Mark, McpServer, MessageOrigin, NoticeKind, PendingId, PermissionMode, Plan,
+    Position, Prompt, PromptId, Question, Repository, ScheduledPrompt, SessionUse, SignInWait,
+    SlashCommand, SubagentRun, SubagentStatus, SubagentToolCall, Timestamp, TokenUsage, ToolCall,
+    ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome, UserMessage, WaitingPrompt, WaitingState,
 };
 use serde_json::{Map, Value};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -165,6 +165,13 @@ struct Pending {
     input: Map<String, Value>,
 }
 
+/// The first of the sent prompts an echo shows.
+struct UnreadPrompt {
+    sent_at: Option<Timestamp>,
+    /// What sent it in the user's place.
+    origin: Option<MessageOrigin>,
+}
+
 /// The transcript, the details and the summary of one agent.
 ///
 /// Each method changes the view and records what changed; [`AgentView::take_events`] turns those
@@ -212,6 +219,8 @@ pub(crate) struct AgentView {
     /// The name Claude Code restated as the process started, until it answers `initialize`.
     restated_title: Option<String>,
     awaited_echoes: VecDeque<String>,
+    /// What sent each waiting prompt in the user's place, for its item once Claude reads it.
+    origins: HashMap<PromptId, MessageOrigin>,
     /// The prompts the hub sent without an item, such as `/rename`, whose `result` has not come,
     /// oldest first.
     hidden_prompts: VecDeque<HiddenOutput>,
@@ -250,6 +259,7 @@ impl AgentView {
             sign_in_failed: false,
             sign_in_failed_at: None,
             awaited_echoes: VecDeque::new(),
+            origins: HashMap::new(),
             hidden_prompts: VecDeque::new(),
             next_prompt: PromptId::new(1),
             tool_counts: HashMap::new(),
@@ -533,16 +543,37 @@ impl AgentView {
     }
 
     /// A prompt the hub sent to an idle agent: it starts a turn, so it shows at once.
+    #[cfg(test)]
     pub(crate) fn add_prompt(&mut self, prompt: &Prompt, now: Timestamp) -> ItemId {
-        self.start_prompt(prompt, now, now)
+        self.add_prompt_from(prompt, None, now)
+    }
+
+    /// A prompt the hub sent to an idle agent, which `origin` may have sent in the user's place: it
+    /// starts a turn, so it shows at once.
+    pub(crate) fn add_prompt_from(
+        &mut self,
+        prompt: &Prompt,
+        origin: Option<MessageOrigin>,
+        now: Timestamp,
+    ) -> ItemId {
+        self.start_prompt(prompt, origin, now, now)
     }
 
     /// A prompt the user sent at `sent_at` that starts a turn at `now`.
-    fn start_prompt(&mut self, prompt: &Prompt, sent_at: Timestamp, now: Timestamp) -> ItemId {
-        let item = self.push_item(
-            None,
-            user_message(prompt.text.clone(), prompt.images.clone(), Some(sent_at)),
+    fn start_prompt(
+        &mut self,
+        prompt: &Prompt,
+        origin: Option<MessageOrigin>,
+        sent_at: Timestamp,
+        now: Timestamp,
+    ) -> ItemId {
+        let body = user_message(
+            prompt.text.clone(),
+            prompt.images.clone(),
+            Some(sent_at),
+            origin,
         );
+        let item = self.push_item(None, body);
         self.expect_echo(prompt.text.clone());
         self.start_turn(now);
         item
@@ -550,14 +581,31 @@ impl AgentView {
 
     /// A prompt for a working agent. It joins the transcript where Claude reads it: when `claude`
     /// echoes a sent one, or when the hub sends a queued one at the end of a turn.
+    #[cfg(test)]
     pub(crate) fn add_waiting_prompt(
         &mut self,
         prompt: &Prompt,
         state: WaitingState,
         now: Timestamp,
     ) -> PromptId {
+        self.add_waiting_prompt_from(prompt, state, None, now)
+    }
+
+    /// A prompt for a working agent, which `origin` may have sent in the user's place. It joins the
+    /// transcript where Claude reads it: when `claude` echoes a sent one, or when the hub sends a
+    /// queued one at the end of a turn.
+    pub(crate) fn add_waiting_prompt_from(
+        &mut self,
+        prompt: &Prompt,
+        state: WaitingState,
+        origin: Option<MessageOrigin>,
+        now: Timestamp,
+    ) -> PromptId {
         let id = self.next_prompt;
         self.next_prompt = id.next();
+        if let Some(origin) = origin {
+            self.origins.insert(id, origin);
+        }
         self.details.waiting_prompts.push(WaitingPrompt {
             id,
             text: prompt.text.clone(),
@@ -577,8 +625,9 @@ impl AgentView {
             .iter()
             .find(|waiting| waiting.id == id)
             .and_then(|waiting| waiting.sent_at);
+        let origin = self.origins.remove(&id);
         self.remove_waiting_prompt(id);
-        self.start_prompt(prompt, sent_at.unwrap_or(now), now);
+        self.start_prompt(prompt, origin, sent_at.unwrap_or(now), now);
     }
 
     /// The hub sent a queued prompt during the turn, for Claude to read at its next step.
@@ -596,6 +645,7 @@ impl AgentView {
 
     /// A queued prompt that will not be sent.
     pub(crate) fn remove_waiting_prompt(&mut self, id: PromptId) {
+        self.origins.remove(&id);
         let before = self.details.waiting_prompts.len();
         self.details
             .waiting_prompts
@@ -849,6 +899,7 @@ impl AgentView {
     /// its text.
     pub(crate) fn drop_waiting_prompts(&mut self) {
         let waiting = std::mem::take(&mut self.details.waiting_prompts);
+        self.origins.clear();
         if waiting.is_empty() {
             return;
         }
@@ -1370,7 +1421,7 @@ impl AgentView {
                     kind: NoticeKind::Plain,
                 }
             } else {
-                user_message(text, images, line_time)
+                user_message(text, images, line_time, None)
             };
             self.push_item(parent, body);
             return;
@@ -1385,12 +1436,18 @@ impl AgentView {
             }
             // A sent prompt, which Claude reads now, or one typed elsewhere. A line Claude Code
             // wrote without a time is one it just wrote.
-            let sent_at = self.take_unread_prompt(&text).or(line_time).or(Some(now));
+            let unread = self.take_unread_prompt(&text);
+            let unread_at = unread.as_ref().and_then(|unread| unread.sent_at);
+            let sent_at = unread_at.or(line_time).or(Some(now));
+            let origin = unread.and_then(|unread| unread.origin);
             self.begin_work(now);
-            self.push_item(parent, user_message(text, images, sent_at));
+            self.push_item(parent, user_message(text, images, sent_at, origin));
         } else if parent.is_some() {
             // A subagent's prompt, which the agent just wrote.
-            self.push_item(parent, user_message(text, images, line_time.or(Some(now))));
+            self.push_item(
+                parent,
+                user_message(text, images, line_time.or(Some(now)), None),
+            );
         } else {
             // Claude Code's own lines.
             self.push_item(
@@ -1905,8 +1962,8 @@ impl AgentView {
 
     /// Removes the sent prompts an echo shows: the one with its text, else the ones whose texts it
     /// joins, else the oldest, since Claude Code echoes the prompts in the order it got them.
-    /// Returns when the user sent the first one.
-    fn take_unread_prompt(&mut self, text: &str) -> Option<Timestamp> {
+    /// Returns the first one, `None` when no sent prompt waits.
+    fn take_unread_prompt(&mut self, text: &str) -> Option<UnreadPrompt> {
         let prompts = &mut self.details.waiting_prompts;
         let exact = prompts
             .iter()
@@ -1921,14 +1978,14 @@ impl AgentView {
             })?,
         };
         self.details_changed = true;
-        let sent_at = taken
-            .first()
-            .and_then(|&first| prompts.get(first))
-            .and_then(|prompt| prompt.sent_at);
+        let first = taken.first().and_then(|&first| prompts.get(first));
+        let sent_at = first.and_then(|prompt| prompt.sent_at);
+        let origin = first.and_then(|prompt| self.origins.get(&prompt.id).cloned());
         for &index in taken.iter().rev() {
-            prompts.remove(index);
+            let removed = prompts.remove(index);
+            self.origins.remove(&removed.id);
         }
-        sent_at
+        Some(UnreadPrompt { sent_at, origin })
     }
 
     /// Claude Code answers a stop with the prompts it still holds. With none and no turn running,
@@ -1946,6 +2003,9 @@ impl AgentView {
         self.details.waiting_prompts = kept;
         if sent.is_empty() {
             return false;
+        }
+        for prompt in &sent {
+            self.origins.remove(&prompt.id);
         }
         self.details_changed = true;
         for prompt in sent {
@@ -2167,11 +2227,17 @@ fn written_at(timestamp: Option<&str>, source: LineSource, now: Timestamp) -> Op
     })
 }
 
-fn user_message(text: String, images: Vec<Image>, sent_at: Option<Timestamp>) -> ItemBody {
+fn user_message(
+    text: String,
+    images: Vec<Image>,
+    sent_at: Option<Timestamp>,
+    origin: Option<MessageOrigin>,
+) -> ItemBody {
     ItemBody::UserMessage(UserMessage {
         text,
         images,
         sent_at,
+        origin,
     })
 }
 
@@ -2307,7 +2373,7 @@ mod tests {
     use cockpit_protocol::{
         AgentId, ApprovalAnswer, ApprovalDecision, BackgroundTaskKind, CommandKind, EditTexts,
         FileEdit, ImageMediaType, McpServerStatus, PlanAnswer, PlanDecision, QuestionAnswer,
-        Subagent, TaskProgress, TaskStatus,
+        Subagent, TaskId, TaskProgress, TaskStatus,
     };
     use serde_json::json;
 
@@ -2432,7 +2498,8 @@ mod tests {
             [&user_message(
                 "What is on this screen?".to_owned(),
                 vec![image],
-                Some(now())
+                Some(now()),
+                None
             )]
         );
     }
@@ -2502,7 +2569,12 @@ mod tests {
         assert_eq!(
             bodies(&view),
             [
-                &user_message("Fix the cart total".to_owned(), Vec::new(), Some(now())),
+                &user_message(
+                    "Fix the cart total".to_owned(),
+                    Vec::new(),
+                    Some(now()),
+                    None
+                ),
                 &ItemBody::AssistantText {
                     markdown: "The total is fixed.".to_owned(),
                     sent_at: Some(now()),
@@ -4229,6 +4301,54 @@ mod tests {
         assert!(view.is_busy());
     }
 
+    /// A run of a task sends its prompt to a working agent: the message names the task where
+    /// Claude reads it, whether the queue sends it after the turn or Claude reads it during it.
+    #[test]
+    fn a_waiting_prompt_keeps_what_sent_it_until_claude_reads_it() {
+        let mut view = view();
+        let task = |name: &str| MessageOrigin::Task {
+            task: TaskId::new(4),
+            name: name.to_owned(),
+        };
+        view.add_prompt(&prompt("First"), now());
+        let queued = view.add_waiting_prompt_from(
+            &prompt("Queued"),
+            WaitingState::Queued,
+            Some(task("Queued run")),
+            now(),
+        );
+        view.add_waiting_prompt_from(
+            &prompt("Steered"),
+            WaitingState::Sent,
+            Some(task("Steered run")),
+            now(),
+        );
+
+        apply(&mut view, echo("Steered"));
+        apply(&mut view, result(0.1));
+        view.queued_prompt_started(queued, &prompt("Queued"), now());
+
+        let origins: Vec<(&str, Option<&MessageOrigin>)> = view
+            .items()
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::UserMessage(message) => {
+                    Some((message.text.as_str(), message.origin.as_ref()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            origins,
+            [
+                ("First", None),
+                ("Steered", Some(&task("Steered run"))),
+                ("Queued", Some(&task("Queued run"))),
+            ]
+        );
+        assert!(view.origins.is_empty());
+    }
+
     #[test]
     fn a_steered_queued_prompt_waits_for_its_echo() {
         let mut view = view();
@@ -4548,8 +4668,8 @@ mod tests {
         assert_eq!(
             bodies(&view),
             [
-                &user_message("/greet world".to_owned(), Vec::new(), Some(now())),
-                &user_message("/review".to_owned(), Vec::new(), Some(now())),
+                &user_message("/greet world".to_owned(), Vec::new(), Some(now()), None),
+                &user_message("/review".to_owned(), Vec::new(), Some(now()), None),
             ]
         );
     }
@@ -4776,7 +4896,7 @@ mod tests {
             bodies[1..],
             [
                 &notice("Skill instructions: /greet", Some(GREET)),
-                &user_message("Hello there".to_owned(), Vec::new(), Some(now())),
+                &user_message("Hello there".to_owned(), Vec::new(), Some(now()), None),
             ]
         );
     }
@@ -4898,7 +5018,12 @@ mod tests {
                     detail: None,
                     kind: NoticeKind::TaskStopped,
                 },
-                &user_message("Typed in another app".to_owned(), Vec::new(), Some(now())),
+                &user_message(
+                    "Typed in another app".to_owned(),
+                    Vec::new(),
+                    Some(now()),
+                    None
+                ),
             ]
         );
     }

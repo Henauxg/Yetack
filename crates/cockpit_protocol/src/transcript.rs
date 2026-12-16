@@ -8,7 +8,8 @@ use serde_json::Value;
 use strum::VariantArray;
 
 use crate::base64_bytes::Base64;
-use crate::ids::{ItemId, PendingId};
+use crate::details::SendTrigger;
+use crate::ids::{ItemId, PendingId, TaskId};
 use crate::stored_bool::{FromStoredBool, enum_or_stored_bool};
 use crate::time::Timestamp;
 use crate::usage::{CostUsd, TokenUsage};
@@ -99,6 +100,24 @@ pub struct UserMessage {
     /// daemon, and in an event log it wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<Timestamp>,
+    /// What sent it in the user's place, as a scheduled task. `None` for a message the user sent,
+    /// from an older daemon, and in an event log it wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<MessageOrigin>,
+}
+
+/// What sent a user message in the user's place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MessageOrigin {
+    /// A run of the scheduled task `task`. `name` is the task's name when the run went, so the
+    /// message still names a task deleted since.
+    Task { task: TaskId, name: String },
+    /// Send later: the user scheduled it at `set_at`, for the time `trigger` says.
+    SendLater {
+        set_at: Timestamp,
+        trigger: SendTrigger,
+    },
 }
 
 /// The largest image file a prompt takes. Claude counts its own per-image limit on the base64 text,

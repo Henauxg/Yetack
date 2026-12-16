@@ -182,6 +182,7 @@ mod tests {
                 text: text.to_owned(),
                 images: Vec::new(),
                 sent_at: None,
+                origin: None,
             })
         };
         let notice = |text: &str| ItemBody::Notice {

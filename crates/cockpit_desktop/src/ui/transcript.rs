@@ -13,13 +13,14 @@ use cockpit_app::prefs::ToolCallDetail;
 use cockpit_app::render::{self, Diff, Found, Language, OutputPart, SearchTool, diff_lines};
 use cockpit_app::state::call_stage::{CallStage, StepState};
 use cockpit_app::state::chat_rows::{self, CardLeaves, Row, TopItems, waits_for_answer};
+use cockpit_app::state::message_origin::OriginLine;
 use cockpit_app::state::send_later::LimitStop;
 use cockpit_app::state::sending::{SendingPlace, SendingPrompt};
 use cockpit_app::state::tool_shape::ToolShape;
 use cockpit_app::state::work_runs::{self, Unit, WorkSummary};
 use cockpit_app::state::{
     self, AgentEntry, AppState, CARD_EXIT, ChatReveal, HistoryState, Revision, TurnStart, accounts,
-    actions, chat_images, file_edits, send_later,
+    actions, chat_images, file_edits, message_origin, send_later,
 };
 use cockpit_app::{format, path_style};
 use cockpit_protocol::{
@@ -1012,6 +1013,7 @@ pub fn TranscriptView(in_view: Signal<Option<InView>>) -> Element {
                                     text: prompt.text,
                                     images: prompt.images,
                                     sent_at: prompt.sent_at,
+                                    origin: None,
                                 },
                             }
                         }
@@ -1788,15 +1790,20 @@ fn UserBubble(
     let mut unfolded = use_signal(|| false);
     let open = unfolded();
     let state = if open { " unfolded" } else { "" };
+    let Clock(clock) = use_context::<Clock>();
     let UserMessage {
         text,
         images,
         sent_at,
+        origin,
     } = message;
     let time = sent_at.filter(|_| !untimed).and_then(|sent_at| {
         let shown = format::message_time(sent_at, today())?;
         Some((shown, format::full_time(sent_at).unwrap_or_default()))
     });
+    let origin = origin
+        .filter(|_| !untimed)
+        .map(|origin| OriginLine::new(&origin, today()));
     let images = images.into_iter().map(Arc::new);
     rsx! {
         div { class: "user-message",
@@ -1831,7 +1838,14 @@ fn UserBubble(
                     }
                 }
             }
-            if let Some((shown, full)) = time {
+            if let Some(line) = origin {
+                OriginTimeLine {
+                    agent,
+                    line,
+                    time: time.unwrap_or_default(),
+                    now: clock,
+                }
+            } else if let Some((shown, full)) = time {
                 span {
                     class: if hides_time { "message-time folded" } else { "message-time" },
                     title: "{full}",
@@ -1843,14 +1857,69 @@ fn UserBubble(
     }
 }
 
+/// The time line of a message that a task or Send later sent: what sent it, then its time. A
+/// task's name opens the task's page.
+#[component]
+fn OriginTimeLine(
+    agent: AgentId,
+    line: OriginLine,
+    /// The time to the minute, and the whole moment.
+    time: (String, String),
+    now: Signal<SystemTime>,
+) -> Element {
+    let cockpit: Cockpit = use_context();
+    let (shown, full) = time;
+    let title = line.title(&full);
+    let icon = match line {
+        OriginLine::Task { .. } => IconKind::CalendarClock,
+        OriginLine::SendLater { .. } => IconKind::Clock,
+    };
+    rsx! {
+        span { class: "message-time message-origin", title: "{title}",
+            Icon { kind: icon, size: 11 }
+            match &line {
+                OriginLine::Task { task, name } => {
+                    let (task, name) = (*task, name.clone());
+                    rsx! {
+                        span { class: "origin-lead", "{line.lead()}" }
+                        button {
+                            class: "origin-task",
+                            title: "Open the task {name}",
+                            onclick: move |_| {
+                                let name = name.clone();
+                                cockpit.update_with_drafts(move |state, drafts| {
+                                    message_origin::open_task(state, drafts, agent, task, Some(&name), now());
+                                });
+                            },
+                            "{name}"
+                        }
+                    }
+                }
+                OriginLine::SendLater { trigger, .. } => rsx! {
+                    span { class: "origin-lead", "{line.lead()}" }
+                    if let Some(trigger) = trigger {
+                        span { class: "origin-trigger", ", {trigger}" }
+                    }
+                },
+            }
+            if !shown.is_empty() {
+                span { class: "origin-time", "\u{b7} {shown}" }
+            }
+        }
+    }
+}
+
 /// The user's messages whose time the next row shows: a message right before another one sent at
 /// the same minute. A run of messages sent together then reads as one, with its time under the
 /// last.
 fn grouped_times(firsts: &[&TranscriptItem], today: Date) -> BTreeSet<ItemId> {
+    // A message that a task or Send later sent keeps its line: it says more than the time.
     let time = |item: &TranscriptItem| match &item.body {
-        ItemBody::UserMessage(message) if item.parent.is_none() => message
-            .sent_at
-            .and_then(|sent_at| format::message_time(sent_at, today)),
+        ItemBody::UserMessage(message) if item.parent.is_none() && message.origin.is_none() => {
+            message
+                .sent_at
+                .and_then(|sent_at| format::message_time(sent_at, today))
+        }
         _ => None,
     };
     firsts
@@ -3008,8 +3077,8 @@ mod tests {
     use std::time::UNIX_EPOCH;
 
     use cockpit_protocol::{
-        Approval, ApprovalAnswer, ApprovalDecision, CostUsd, EditTexts, FileEdit, NoticeKind,
-        PendingId, Timestamp, TokenUsage,
+        Approval, ApprovalAnswer, ApprovalDecision, CostUsd, EditTexts, FileEdit, MessageOrigin,
+        NoticeKind, PendingId, TaskId, Timestamp, TokenUsage,
     };
     use serde_json::Value;
 
@@ -3429,6 +3498,7 @@ mod tests {
                     text: format!("Message {id}"),
                     images: Vec::new(),
                     sent_at: Some(Timestamp::from_unix_millis(minute + millis)),
+                    origin: None,
                 }),
             )
         };
@@ -3455,6 +3525,43 @@ mod tests {
         assert_eq!(grouped, BTreeSet::from([ItemId::new(1)]));
     }
 
+    /// A message a task sent keeps its line, which says what sent it, and leaves the message
+    /// before it its own time.
+    #[test]
+    fn a_message_a_task_sent_neither_folds_its_time_nor_takes_one() {
+        let minute = 1_794_480_000_000_u64;
+        let message = |id: u32, millis: u64, origin: Option<MessageOrigin>| {
+            item(
+                id,
+                None,
+                ItemBody::UserMessage(UserMessage {
+                    text: format!("Message {id}"),
+                    images: Vec::new(),
+                    sent_at: Some(Timestamp::from_unix_millis(minute + millis)),
+                    origin,
+                }),
+            )
+        };
+        let from_task = || {
+            Some(MessageOrigin::Task {
+                task: TaskId::new(2),
+                name: "Deps update".to_owned(),
+            })
+        };
+        let items = [
+            message(1, 5_000, None),
+            message(2, 10_000, from_task()),
+            message(3, 20_000, from_task()),
+            message(4, 30_000, None),
+        ];
+        let firsts: Vec<&TranscriptItem> = items.iter().collect();
+        let today = format::local_day(UNIX_EPOCH + Duration::from_millis(minute));
+
+        let grouped = grouped_times(&firsts, today);
+
+        assert!(grouped.is_empty());
+    }
+
     /// A subagent whose call is in older messages shows its prompt at the top, after the user's
     /// message of the same minute. The prompt shows no time, so the message keeps its own.
     #[test]
@@ -3468,6 +3575,7 @@ mod tests {
                     text: format!("Message {id}"),
                     images: Vec::new(),
                     sent_at: Some(Timestamp::from_unix_millis(minute + millis)),
+                    origin: None,
                 }),
             )
         };

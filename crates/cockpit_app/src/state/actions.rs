@@ -3787,6 +3787,7 @@ mod tests {
                 text: "Also the docs".to_owned(),
                 images: Vec::new(),
                 sent_at: None,
+                origin: None,
             }),
         );
         append(

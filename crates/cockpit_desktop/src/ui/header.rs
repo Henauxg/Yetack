@@ -23,6 +23,7 @@ use strum::{EnumString, IntoStaticStr, VariantArray};
 use crate::bridge;
 use crate::connection::{Clock, Cockpit};
 use crate::ui::accounts::{AccountDot, AccountTag, PlanAccounts};
+use crate::ui::agent_schedules::{RunOfChip, SchedulesChip};
 use crate::ui::branch_card::CardHover;
 use crate::ui::emoji_picker::EmojiPicker;
 use crate::ui::icons::{Icon, IconKind};
@@ -282,6 +283,8 @@ pub fn Header() -> Element {
                     if let Some(label) = account_label.clone() {
                         AccountTag { label }
                     }
+                    SchedulesChip { agent }
+                    RunOfChip { agent }
                     AgentNotificationTag { agent }
                 }
                 span {

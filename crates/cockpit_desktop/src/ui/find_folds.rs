@@ -639,6 +639,7 @@ mod tests {
                     text: "Look for the column".to_owned(),
                     images: Vec::new(),
                     sent_at: None,
+                    origin: None,
                 }),
             ),
             item(

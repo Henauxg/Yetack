@@ -515,6 +515,7 @@ mod tests {
                 text: text.to_owned(),
                 images,
                 sent_at: None,
+                origin: None,
             }),
         }
     }

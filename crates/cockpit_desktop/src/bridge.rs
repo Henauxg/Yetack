@@ -581,6 +581,19 @@ const field_id = await dioxus.recv();
 document.getElementById(field_id)?.focus();
 "#;
 
+/// Scrolls the element whose id it receives into view, and plays the chat's reveal on it again.
+const REVEAL_ELEMENT_SCRIPT: &str = r#"
+const [id, revealed] = await dioxus.recv();
+const element = document.getElementById(id);
+if (element !== null) {
+  element.scrollIntoView({ block: "nearest" });
+  element.classList.remove(revealed);
+  void element.offsetWidth;
+  element.classList.add(revealed);
+  element.addEventListener("animationend", () => element.classList.remove(revealed), { once: true });
+}
+"#;
+
 const FOCUS_SELECTOR_SCRIPT: &str = r#"
 const selector = await dioxus.recv();
 document.querySelector(selector)?.focus();
@@ -1324,6 +1337,15 @@ pub fn focus_field(field_id: &str) {
     let script = document::eval(FOCUS_SCRIPT);
     if let Err(error) = script.send(field_id) {
         tracing::warn!("cannot focus the field {field_id}: {error}");
+    }
+}
+
+/// Scrolls the element `id` into view and highlights it for a moment, as the chat does an entry it
+/// scrolls to.
+pub fn reveal_element(id: &str) {
+    let script = document::eval(REVEAL_ELEMENT_SCRIPT);
+    if let Err(error) = script.send((id, crate::ui::REVEALED_CLASS)) {
+        tracing::warn!("cannot show the element {id}: {error}");
     }
 }
 

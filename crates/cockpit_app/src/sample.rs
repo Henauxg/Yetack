@@ -387,6 +387,7 @@ pub fn user(text: &str) -> ItemBody {
         text: text.to_owned(),
         images: Vec::new(),
         sent_at: None,
+        origin: None,
     })
 }
 
@@ -399,6 +400,7 @@ fn user_with_image(text: &str, png: &[u8]) -> ItemBody {
             data: Base64::encode(png),
         }],
         sent_at: None,
+        origin: None,
     })
 }
 

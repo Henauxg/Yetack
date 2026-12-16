@@ -1839,6 +1839,7 @@ mod tests {
             trigger: SendTrigger::Time,
             created_at: Timestamp::from_unix_millis(0),
             failed: None,
+            task: None,
         };
         state.agents.get_mut(&agent).unwrap().details = Loadable::Loaded(AgentDetails {
             scheduled_prompts: vec![prompt(1), prompt(2)],

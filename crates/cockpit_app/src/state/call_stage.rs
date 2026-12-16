@@ -144,6 +144,7 @@ mod tests {
             text: "Run the tests".to_owned(),
             images: Vec::new(),
             sent_at: None,
+            origin: None,
         });
 
         assert_eq!(

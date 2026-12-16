@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use claude_protocol::ControlRequest;
 use cockpit_protocol::{
-    AccountId, AgentId, ErrorBody, ErrorCode, ImportStartParams, Prompt, ResponseBody,
-    ScheduledPromptId, StartParams, TranscriptItem,
+    AccountId, AgentId, ErrorBody, ErrorCode, ImportStartParams, MessageOrigin, Prompt,
+    ResponseBody, ScheduledPromptId, StartParams, TranscriptItem,
 };
 use tokio::sync::mpsc;
 use tokio::time;
@@ -101,8 +101,13 @@ pub(crate) struct NewAgent {
 
 /// What a new agent does once it is listed.
 pub(crate) enum Opening {
-    /// `agent.start`: the name the client gave goes into the session, then the first prompt.
-    Start { named: bool, prompt: Option<Prompt> },
+    /// `agent.start`: the name the client gave goes into the session, then the first prompt, which
+    /// `origin` may have sent in the user's place.
+    Start {
+        named: bool,
+        prompt: Option<Prompt>,
+        origin: Option<MessageOrigin>,
+    },
     /// `sessions.resume`: the choices kept from an agent closed with the session are used up.
     Session,
     /// `agent.fork`, with the copy it made of the session.
@@ -154,14 +159,15 @@ impl Hub {
             Err(error) => return respond(reply, Err(error)),
         };
         match request {
-            FolderRequest::Start(params) => self.start_agent_in(params, folder, None, reply),
+            FolderRequest::Start(params) => self.start_agent_in(params, folder, None, None, reply),
             FolderRequest::Fork(target) => self.fork_to(target, folder, reply),
             FolderRequest::Move(target) => self.move_to(target, folder, reply),
             FolderRequest::Import(params) => self.import_to(*params, folder, reply),
             FolderRequest::SaveTask(save) => self.task_folder_resolved(*save, folder, reply),
             FolderRequest::TaskRun(run) => {
-                let TaskStart { task, params } = *run;
-                self.start_agent_in(params, folder, Some(task), reply);
+                let TaskStart { task, name, params } = *run;
+                let origin = MessageOrigin::Task { task, name };
+                self.start_agent_in(params, folder, Some(task), Some(origin), reply);
             }
         }
     }

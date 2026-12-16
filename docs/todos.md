@@ -53,6 +53,8 @@ Ideas and fixes noted for later. None of them is planned yet.
 - **Cloud sessions in the app.** Sessions on claude.ai/code cannot show in the app: there is no public API, and the terms forbid handling the user's claude.ai credentials. The supported route is `claude --teleport` into a local session, then "Resume a session". The user said not now.
 - **Tabs in the middle area.** The chat's tab stays fixed, first and always in sight, so that the way back to the chat is always at the same place, and pages, files and images open as tabs beside it in the middle area too.
 - **WebKitGTK's missing DPI.** GTK 3 on Wayland without the `org.gnome.desktop.interface` schema has no DPI, and WebKitGTK zooms the page by -1/96: `SystemSettingsManagerProxy::xftDPI()` returns `gdk_screen_get_resolution() * 1024` unchecked. The app works around it (`webview_settings::set_missing_dpi`). WebKit tracks it as [bug 332681](https://bugs.webkit.org/show_bug.cgi?id=332681). Drop the workaround once fixed WebKitGTK releases are common.
+- **Message origins across machines.** A conversation moved or forked to another machine rebuilds its history there from Claude Code's session file, which does not keep where a message came from. So on the new machine, a message a task or Send later sent reads as one the user typed. Keeping it would mean carrying the daemon's event log, or the origins alone, along with the session.
+- **The origin of joined messages.** When Claude Code joins two sent messages into one echo, the transcript's message takes the first one's origin, so a task's message joined after a typed one reads as typed, and the other way round.
 
 ## Not checked yet
 

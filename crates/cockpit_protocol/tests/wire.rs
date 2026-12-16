@@ -33,27 +33,28 @@ use cockpit_protocol::{
     KeepRuns, LastRunWorks, LineCounts, ListDirParams, LoadAverage, LoadHistory, LogEntry,
     MachineLoad, MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams, MatchedLine,
     McpCallbackParams, McpRemoveParams, McpScope, McpServer, McpServerParams, McpServerStatus,
-    McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpTransport, MemoryCopy, Method,
-    MissedRun, MoveParams, MoveProgress, MoveStep, Notes, NoticeKind, OlderItems, OnRemote,
+    McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpTransport, MemoryCopy, MessageOrigin,
+    Method, MissedRun, MoveParams, MoveProgress, MoveStep, Notes, NoticeKind, OlderItems, OnRemote,
     PROTOCOL_VERSION, PastSession, PendingId, PermissionMode, PlaceParams, Plan, PlanAnswer,
     PlanDecision, PlanUsage, Position, ProcessId, Prompt, PromptDelivery, PromptId, PromptParams,
     Question, QuestionAnswer, QuestionOption, QueuedPromptParams, RateLimitStatus, ReadFileParams,
     ReleaseVersion, Remote, RenameParams, Repository, Request, RequestId, ResourceUse,
-    ResponseBody, ResponseResult, RunOutcome, RunsIn, Schedule, ScheduleParams, ScheduledPrompt,
-    ScheduledPromptId, ScheduledPromptParams, SearchOutcome, SearchScope, Selection, SendTrigger,
-    Seq, ServerLoad, ServerMessage, ServerPoint, SessionCount, SessionCursor, SessionLookupParams,
-    SessionMatch, SessionResumeParams, SessionSearchEnd, SessionSearchId, SessionSearchParams,
-    SessionSearchProgress, SessionUse, SessionsOlderParams, SetEffortParams, SetModeParams,
-    SetModelParams, Settings, ShellChoice, SignIn, SignInWait, SlashCommand, Snapshot, Speaker,
-    SpeechHintsFile, SpeechHintsParams, StartParams, StopProcessParams, StopTaskParams, Subagent,
-    SubagentRun, SubagentStatus, SubagentToolCall, Task, TaskDate, TaskId, TaskListItem,
-    TaskParams, TaskPauseParams, TaskProgress, TaskRun, TaskSaveParams, TaskSpec, TaskStatus,
-    TaskTime, TaskZone, TerminalChange, TerminalCursor, TerminalExit, TerminalId, TerminalInfo,
-    TerminalInputParams, TerminalOpenParams, TerminalOwner, TerminalParams, TerminalReadParams,
-    TerminalRenameParams, TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt,
-    TerminalUpdate, TextRead, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TranscriptItem,
-    TransferAction, TransferFile, TransferId, TransferParams, TransferPart, TurnEnd, TurnOutcome,
-    Upstream, UsageWindow, UserMessage, WaitingPrompt, WaitingState, Weekday, WindowUsage,
+    ResponseBody, ResponseResult, RunOf, RunOutcome, RunsIn, Schedule, ScheduleParams,
+    ScheduledPrompt, ScheduledPromptId, ScheduledPromptParams, SearchOutcome, SearchScope,
+    Selection, SendTrigger, Seq, ServerLoad, ServerMessage, ServerPoint, SessionCount,
+    SessionCursor, SessionLookupParams, SessionMatch, SessionResumeParams, SessionSearchEnd,
+    SessionSearchId, SessionSearchParams, SessionSearchProgress, SessionUse, SessionsOlderParams,
+    SetEffortParams, SetModeParams, SetModelParams, Settings, ShellChoice, SignIn, SignInWait,
+    SlashCommand, Snapshot, Speaker, SpeechHintsFile, SpeechHintsParams, StartParams,
+    StopProcessParams, StopTaskParams, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
+    Task, TaskDate, TaskId, TaskListItem, TaskParams, TaskPauseParams, TaskProgress, TaskRun,
+    TaskSaveParams, TaskSpec, TaskStatus, TaskTime, TaskZone, TerminalChange, TerminalCursor,
+    TerminalExit, TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalOwner,
+    TerminalParams, TerminalReadParams, TerminalRenameParams, TerminalResizeParams,
+    TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate, TextRead, Timestamp,
+    TokenUsage, ToolCall, ToolCallStatus, TranscriptItem, TransferAction, TransferFile, TransferId,
+    TransferParams, TransferPart, TurnEnd, TurnOutcome, Upstream, UsageWindow, UserMessage,
+    WaitingPrompt, WaitingState, Weekday, WindowUsage,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -291,6 +292,32 @@ fn plan_answer() -> PlanAnswer {
     }
 }
 
+/// A message a run of a task sent.
+fn task_message() -> UserMessage {
+    UserMessage {
+        text: "Check the staging certificates.".to_owned(),
+        images: Vec::new(),
+        sent_at: Some(at(1_700_000_060_000)),
+        origin: Some(MessageOrigin::Task {
+            task: TaskId::new(5),
+            name: "Certificates".to_owned(),
+        }),
+    }
+}
+
+/// A message Send later sent at a plan window's reset.
+fn sent_later_message() -> UserMessage {
+    UserMessage {
+        text: "continue".to_owned(),
+        images: Vec::new(),
+        sent_at: Some(at(1_700_000_120_000)),
+        origin: Some(MessageOrigin::SendLater {
+            set_at: at(1_699_990_000_000),
+            trigger: SendTrigger::LimitReset,
+        }),
+    }
+}
+
 /// One item of every kind, and every answer state.
 fn bodies() -> Vec<ItemBody> {
     vec![
@@ -298,7 +325,10 @@ fn bodies() -> Vec<ItemBody> {
             text: prompt().text,
             images: vec![image()],
             sent_at: Some(at(1_700_000_000_000)),
+            origin: None,
         }),
+        ItemBody::UserMessage(task_message()),
+        ItemBody::UserMessage(sent_later_message()),
         ItemBody::AssistantText {
             markdown: "The regex rejects `+` in the local part.".to_owned(),
             sent_at: Some(at(1_700_000_030_000)),
@@ -546,6 +576,7 @@ fn scheduled_prompt() -> ScheduledPrompt {
         trigger: SendTrigger::LimitReset,
         created_at: at(1_700_000_200_000),
         failed: None,
+        task: None,
     }
 }
 
@@ -1051,6 +1082,18 @@ fn tasks() -> Vec<Task> {
                 at: at(1_700_000_000_000),
                 outcome: RunOutcome::Started { agent: agent() },
             }),
+            runs: vec![
+                TaskRun {
+                    at: at(1_700_000_000_000),
+                    outcome: RunOutcome::Started { agent: agent() },
+                },
+                TaskRun {
+                    at: at(1_699_913_600_000),
+                    outcome: RunOutcome::Failed {
+                        reason: "the agent did not start".to_owned(),
+                    },
+                },
+            ],
             image_count: 0,
         },
         Task {
@@ -1065,6 +1108,7 @@ fn tasks() -> Vec<Task> {
                     reason: "the agent was working".to_owned(),
                 },
             }),
+            runs: Vec::new(),
             image_count: 2,
         },
         Task {
@@ -1079,6 +1123,7 @@ fn tasks() -> Vec<Task> {
                     reason: "the folder /srv/projects/shop no longer exists".to_owned(),
                 },
             }),
+            runs: Vec::new(),
             image_count: 0,
         },
         Task {
@@ -1088,6 +1133,7 @@ fn tasks() -> Vec<Task> {
             paused_because: None,
             next_run: Some(at(1_700_010_060_000)),
             last_run: None,
+            runs: Vec::new(),
             image_count: 0,
         },
     ]
@@ -2393,6 +2439,31 @@ fn scheduled_prompts_and_their_requests_on_the_wire() {
     assert_eq!(
         serde_json::to_value(&failed).unwrap()["failed"],
         json!("cannot start claude")
+    );
+    let from_task = ScheduledPrompt {
+        task: Some(RunOf {
+            task: TaskId::new(5),
+            name: "Deps update".to_owned(),
+        }),
+        ..scheduled_prompt()
+    };
+    assert_eq!(
+        serde_json::to_value(&from_task).unwrap()["task"],
+        json!({"task": 5, "name": "Deps update"})
+    );
+    assert_eq!(
+        serde_json::from_value::<ScheduledPrompt>(json!({
+            "id": 2,
+            "text": "continue",
+            "image_count": 1,
+            "at": 1_700_010_060_000_u64,
+            "trigger": "limit_reset",
+            "created_at": 1_700_000_200_000_u64,
+            "task": {"task": 5, "name": "Deps update"},
+        }))
+        .unwrap(),
+        from_task,
+        "an app reads the task of a waiting prompt"
     );
     assert_wire(
         &schedule,
@@ -4289,6 +4360,50 @@ fn an_agent_message_on_the_wire_with_and_without_its_time() {
     );
 }
 
+/// An older app reads a message without the origin it does not know, and an older daemon's
+/// message reads as one the user sent.
+#[test]
+fn a_messages_origin_on_the_wire_and_one_without_it() {
+    let sent = UserMessage {
+        origin: None,
+        ..task_message()
+    };
+
+    assert_wire(
+        &ItemBody::UserMessage(task_message()),
+        json!({
+            "type": "user_message",
+            "text": "Check the staging certificates.",
+            "images": [],
+            "sent_at": 1_700_000_060_000_u64,
+            "origin": {"kind": "task", "task": 5, "name": "Certificates"},
+        }),
+    );
+    assert_wire(
+        &ItemBody::UserMessage(sent_later_message()),
+        json!({
+            "type": "user_message",
+            "text": "continue",
+            "images": [],
+            "sent_at": 1_700_000_120_000_u64,
+            "origin": {
+                "kind": "send_later",
+                "set_at": 1_699_990_000_000_u64,
+                "trigger": "limit_reset",
+            },
+        }),
+    );
+    assert_wire(
+        &ItemBody::UserMessage(sent),
+        json!({
+            "type": "user_message",
+            "text": "Check the staging certificates.",
+            "images": [],
+            "sent_at": 1_700_000_060_000_u64,
+        }),
+    );
+}
+
 #[test]
 fn a_turn_end_saved_without_its_end_time_still_loads() {
     let saved = r#"{"type":"turn_end","duration_ms":6100,"cost":0.01,"usage":{"input":0,"output":0,"cache_creation":0,"cache_read":0},"outcome":"completed","error":null}"#;
@@ -4347,6 +4462,7 @@ fn fields_saved_as_bools_still_load() {
         text: "hello".to_owned(),
         images: Vec::new(),
         sent_at: None,
+        origin: None,
     });
     let selection = |multi_select: bool| {
         let question = format!(
@@ -4406,6 +4522,7 @@ fn transcript_pages_and_mcp_toggles_on_the_wire() {
                 text: "Run the tests".to_owned(),
                 images: Vec::new(),
                 sent_at: Some(at(1_700_000_000_000)),
+                origin: None,
             }),
         }],
         older_items: OlderItems::None,
@@ -5315,6 +5432,13 @@ fn a_task_and_its_requests_on_the_wire() {
                 "at": 1_700_000_000_000_u64,
                 "outcome": {"kind": "started", "agent": 3},
             },
+            "runs": [
+                {"at": 1_700_000_000_000_u64, "outcome": {"kind": "started", "agent": 3}},
+                {
+                    "at": 1_699_913_600_000_u64,
+                    "outcome": {"kind": "failed", "reason": "the agent did not start"},
+                },
+            ],
         }),
     );
     assert_wire(
@@ -5362,6 +5486,9 @@ fn a_task_and_its_requests_on_the_wire() {
         ["started", "skipped", "failed"]
     );
     assert_eq!(kinds[1]["paused"], json!(true));
+    assert_eq!(kinds[1].get("runs"), None, "no run leaves them out");
+    let older: Task = serde_json::from_value(kinds[1].clone()).unwrap();
+    assert!(older.runs.is_empty());
     assert_eq!(
         kinds[0].get("paused"),
         None,

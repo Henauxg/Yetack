@@ -3,6 +3,7 @@
 mod account_copy;
 mod accounts;
 mod agent_map;
+mod agent_schedules;
 mod app;
 mod app_update;
 mod attachments;
@@ -87,6 +88,7 @@ mod waiting_prompts;
 mod zoom;
 
 pub use app::App;
+pub use chat_scroll::REVEALED_CLASS;
 pub use find::{FIND_FIELD_IDS, focus_after_find};
 pub use prompt_box::{
     PromptTarget, add_image as add_prompt_image, dictating_prompt_shown, pasted_into,

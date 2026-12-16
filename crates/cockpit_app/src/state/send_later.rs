@@ -678,6 +678,7 @@ mod tests {
                     text: "Fix the parser".to_owned(),
                     images: Vec::new(),
                     sent_at: None,
+                    origin: None,
                 }),
             ),
             item(
@@ -1079,6 +1080,7 @@ mod tests {
                     text: "Try again".to_owned(),
                     images: Vec::new(),
                     sent_at: None,
+                    origin: None,
                 }),
             )],
         );
@@ -1152,6 +1154,7 @@ mod tests {
             trigger,
             created_at: Timestamp::from_unix_millis(NOW_MILLIS),
             failed: None,
+            task: None,
         };
         let time = format::scheduled_time(Timestamp::from_unix_millis(NOW_MILLIS), now()).unwrap();
 
@@ -1189,6 +1192,7 @@ mod tests {
             trigger: SendTrigger::Time,
             created_at: after(0),
             failed: None,
+            task: None,
         };
         state.agents.get_mut(&agent).unwrap().details = Loadable::Loaded(AgentDetails {
             scheduled_prompts: vec![prompt.clone()],

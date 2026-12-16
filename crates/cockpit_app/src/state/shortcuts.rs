@@ -1905,6 +1905,7 @@ mod tests {
                 text: "Export the invoices".to_owned(),
                 images: Vec::new(),
                 sent_at: None,
+                origin: None,
             }),
             ItemBody::TurnEnd(TurnEnd {
                 duration: Duration::from_millis(900),

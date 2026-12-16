@@ -301,6 +301,7 @@ mod tests {
             text: text.to_owned(),
             images: vec![image; images],
             sent_at: None,
+            origin: None,
         })
     }
 

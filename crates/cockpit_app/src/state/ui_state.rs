@@ -28,7 +28,7 @@ use super::projects::{ProjectKey, RuleKind};
 use super::relocate::{FormId, SizeFor};
 use super::send_later::{Pending, SendLaterForm};
 use super::stop_session::StopIdleView;
-use super::tasks::TasksUi;
+use super::tasks::{TaskKey, TasksUi};
 use super::terminal_menu::MenuSpot;
 use super::terminals::{DockedTerminal, Screen};
 use super::transcript::{KEPT_ITEMS_AWAY, KEPT_ITEMS_SCROLLED_UP};
@@ -123,6 +123,8 @@ pub enum Popover {
     },
     /// The selected agent's notification levels, from its header tag.
     AgentNotifications,
+    /// The selected agent's schedules, from its header chip.
+    AgentSchedules,
     /// The app's notification levels, from the sidebar's bell.
     AppNotifications,
     /// A terminal's right-click menu, which `UiState::terminal_menu` describes.
@@ -214,6 +216,8 @@ pub enum Dialog {
     ConfirmStop(MachineId),
     /// The folder a terminal of another machine starts in, from the shell menu's "Change…".
     TerminalFolder(TerminalFolderForm),
+    /// Asks what "Run now" runs when the page of the saved task holds changes not saved.
+    RunTaskNow(TaskKey),
 }
 
 /// The Settings page: its tab, and the shortcut it records.
@@ -429,6 +433,7 @@ impl Dialog {
             | Self::OpenFile(_)
             | Self::ConfirmUpdate(_)
             | Self::ConfirmStop(_)
+            | Self::RunTaskNow(_)
             | Self::StopIdle(_) => None,
         }
     }

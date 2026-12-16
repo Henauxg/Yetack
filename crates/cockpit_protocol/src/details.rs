@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
 use crate::ids::{BackgroundTaskId, ItemId, PromptId, ScheduledPromptId};
+use crate::task::RunOf;
 use crate::time::Timestamp;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -71,6 +72,10 @@ pub struct ScheduledPrompt {
     /// daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
+    /// The task whose run put it there. `None` for a prompt of Send later, and from an older
+    /// daemon, which an older app ignores.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<RunOf>,
 }
 
 /// Why a scheduled prompt has its time, for the app to say. The daemon sends it at `at` either

@@ -525,6 +525,25 @@ impl Cockpit {
     }
 }
 
+/// Provides a window's signals over `state`, with no daemon behind them, for a component's test.
+#[cfg(test)]
+pub fn use_test_cockpit(state: impl FnOnce() -> AppState) -> Cockpit {
+    let state = use_signal(state);
+    let desktop = use_signal(DesktopState::default);
+    let drafts = use_signal(Drafts::default);
+    let load = use_signal(ShownLoad::default);
+    let daemon = use_coroutine(|_: UnboundedReceiver<ToDaemon>| async {});
+    let search_pause = use_search_pause();
+    use_context_provider(|| Cockpit {
+        state,
+        desktop,
+        drafts,
+        load,
+        daemon,
+        search_pause,
+    })
+}
+
 /// Times the pause after each keystroke in the "Resume a session" tab's search, in the main
 /// window. The field may leave and come back, with the tab, before the pause ends, and the page
 /// may leave a pop-out window, whose tasks end as it closes.

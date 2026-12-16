@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use cockpit_protocol::{Task, TaskId};
+use cockpit_protocol::{MAX_RUN_HISTORY, Task, TaskId};
 use serde::{Deserialize, Serialize};
 
 use crate::store::atomic_file;
@@ -27,10 +27,17 @@ impl Default for TasksFile {
 
 impl TasksFile {
     /// The file at `path`, or no task when it does not exist. A file edited by hand gets its
-    /// tasks by id, and a `next_id` above each of their ids.
+    /// tasks by id, a `next_id` above each of their ids, and its [`MAX_RUN_HISTORY`] newest runs. A
+    /// file of a daemon that kept the last run alone starts each task's runs with it.
     pub(crate) fn load(path: &Path) -> Result<Self, StoreError> {
         let mut file: Self = atomic_file::read_json(path)?;
         file.tasks.sort_by_key(|task| task.id);
+        for task in &mut file.tasks {
+            if task.runs.is_empty() {
+                task.runs.extend(task.last_run.clone());
+            }
+            task.runs.truncate(MAX_RUN_HISTORY);
+        }
         let ids: Vec<TaskId> = file.tasks.iter().map(|task| task.id).collect();
         file.number_above(ids);
         Ok(file)
@@ -122,6 +129,29 @@ mod tests {
           "agent": 7
         }
       },
+      "runs": [
+        {
+          "at": 1700000000000,
+          "outcome": {
+            "kind": "started",
+            "agent": 7
+          }
+        },
+        {
+          "at": 1699913600000,
+          "outcome": {
+            "kind": "skipped",
+            "reason": "the last run still works"
+          }
+        },
+        {
+          "at": 1699827200000,
+          "outcome": {
+            "kind": "failed",
+            "reason": "the folder /srv/shop no longer exists"
+          }
+        }
+      ],
       "image_count": 2
     }
   ]
@@ -129,6 +159,12 @@ mod tests {
 "#;
 
     fn sample() -> TasksFile {
+        let started = TaskRun {
+            at: Timestamp::from_unix_millis(1_700_000_000_000),
+            outcome: RunOutcome::Started {
+                agent: AgentId::new(7),
+            },
+        };
         TasksFile {
             next_id: TaskId::new(4),
             tasks: vec![Task {
@@ -158,12 +194,22 @@ mod tests {
                 paused: true,
                 paused_because: Some("its agent was closed".to_owned()),
                 next_run: Some(Timestamp::from_unix_millis(1_700_010_060_000)),
-                last_run: Some(TaskRun {
-                    at: Timestamp::from_unix_millis(1_700_000_000_000),
-                    outcome: RunOutcome::Started {
-                        agent: AgentId::new(7),
+                last_run: Some(started.clone()),
+                runs: vec![
+                    started,
+                    TaskRun {
+                        at: Timestamp::from_unix_millis(1_699_913_600_000),
+                        outcome: RunOutcome::Skipped {
+                            reason: "the last run still works".to_owned(),
+                        },
                     },
-                }),
+                    TaskRun {
+                        at: Timestamp::from_unix_millis(1_699_827_200_000),
+                        outcome: RunOutcome::Failed {
+                            reason: "the folder /srv/shop no longer exists".to_owned(),
+                        },
+                    },
+                ],
                 image_count: 2,
             }],
         }
@@ -201,6 +247,44 @@ mod tests {
 
         assert_eq!(loaded.take_id(), Some(TaskId::new(4)));
         assert_eq!(loaded.take_id(), Some(TaskId::new(5)));
+    }
+
+    /// A daemon that kept the last run alone wrote no `runs`.
+    #[test]
+    fn a_file_without_runs_starts_them_with_the_last_run() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("tasks.json");
+        let mut older = sample();
+        older.tasks[0].runs.clear();
+        older.save(&path).unwrap();
+
+        let loaded = TasksFile::load(&path).unwrap();
+
+        assert_eq!(loaded.tasks[0].runs, older.tasks[0].last_run.as_slice());
+    }
+
+    /// A file edited by hand, with more runs than a task keeps.
+    #[test]
+    fn a_file_with_too_many_runs_keeps_the_newest() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("tasks.json");
+        let mut edited = sample();
+        let newest = edited.tasks[0].runs[0].clone();
+        edited.tasks[0].runs = (0_u64..)
+            .take(MAX_RUN_HISTORY + 5)
+            .map(|days_before| TaskRun {
+                at: Timestamp::from_unix_millis(newest.at.unix_millis() - 86_400_000 * days_before),
+                ..newest.clone()
+            })
+            .collect();
+        edited.save(&path).unwrap();
+
+        let loaded = TasksFile::load(&path).unwrap();
+
+        assert_eq!(
+            loaded.tasks[0].runs,
+            edited.tasks[0].runs[..MAX_RUN_HISTORY]
+        );
     }
 
     #[test]

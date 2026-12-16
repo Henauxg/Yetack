@@ -920,6 +920,7 @@ mod tests {
             trigger: SendTrigger::LimitReset,
             created_at: Timestamp::from_unix_millis(1_700_000_000_000),
             failed: None,
+            task: None,
         };
         (listed, prompt)
     }

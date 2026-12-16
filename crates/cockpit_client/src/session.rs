@@ -632,6 +632,7 @@ mod tests {
             paused_because: None,
             next_run: None,
             last_run: None,
+            runs: Vec::new(),
             image_count: 0,
         }];
 

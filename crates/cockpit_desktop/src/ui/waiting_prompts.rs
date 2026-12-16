@@ -14,6 +14,7 @@ use dioxus::prelude::*;
 
 use crate::bridge;
 use crate::connection::{Clock, Cockpit};
+use crate::ui::agent_schedules::scheduled_row_id;
 use crate::ui::find_folds::FoldKey;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::kept_folds::KeptFolds;
@@ -273,7 +274,10 @@ fn ScheduledRow(agent: AgentId, prompt: ScheduledPrompt) -> Element {
         format!("The server sends it {until}, even with this app closed")
     };
     rsx! {
-        div { class: if failed { "waiting-row scheduled failed" } else { "waiting-row scheduled" }, role: "listitem",
+        div {
+            id: scheduled_row_id(agent, id),
+            class: if failed { "waiting-row scheduled failed" } else { "waiting-row scheduled" },
+            role: "listitem",
             span { class: "waiting-state", title: "{state_title}",
                 Icon { kind: if failed { IconKind::Warning } else { IconKind::Clock }, size: 11 }
                 span { class: "waiting-state-text", "{label}" }

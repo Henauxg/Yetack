@@ -3,6 +3,7 @@
 //! run, so the app only shows them, and asks it to change them.
 
 use std::collections::BTreeSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -522,6 +523,14 @@ pub enum TaskMenu {
     Mode,
 }
 
+/// The task page's tabs: a saved task's settings, and its last runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TaskSection {
+    #[default]
+    Settings,
+    Runs,
+}
+
 /// What the page does once the daemon saved the task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterSave {
@@ -561,6 +570,8 @@ pub struct TaskForm {
     pub images: FormImages,
     /// Why the form or the daemon refused the task.
     pub error: Option<String>,
+    /// The tab the page shows. A new task has its settings alone.
+    pub section: TaskSection,
 }
 
 impl TaskForm {
@@ -576,11 +587,37 @@ impl TaskForm {
     }
 }
 
+/// What a list of images holds, to tell the page's images from the task's without keeping a copy
+/// of their bytes in the form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImagesPrint {
+    sizes: Vec<usize>,
+    hash: u64,
+}
+
+impl ImagesPrint {
+    pub fn of(images: &[Image]) -> Self {
+        let mut hasher = DefaultHasher::new();
+        for image in images {
+            image.media_type.hash(&mut hasher);
+            image.data.as_str().hash(&mut hasher);
+        }
+        Self {
+            sizes: images
+                .iter()
+                .map(|image| image.data.as_str().len())
+                .collect(),
+            hash: hasher.finish(),
+        }
+    }
+}
+
 /// Where the page's images stand against the task's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormImages {
-    /// The draft holds every image. A save sends them for a new task, or once they `changed`.
-    InDraft { changed: bool },
+    /// The draft holds every image. A save sends them once they differ from the task's, `saved`,
+    /// which a new task has none of.
+    InDraft { saved: ImagesPrint },
     /// The task's `count` images stay with the daemon until `tasks.images` answers, which is
     /// `asked`. A save meanwhile keeps them.
     Fetching { count: u32, asked: bool },
@@ -649,7 +686,10 @@ pub fn open_new(state: &mut AppState, drafts: &mut Drafts, now: SystemTime) {
         folders: None,
         saving: None,
         error: None,
-        images: FormImages::InDraft { changed: false },
+        images: FormImages::InDraft {
+            saved: ImagesPrint::of(&[]),
+        },
+        section: TaskSection::Settings,
     };
     *drafts.task_mut(TaskTab::New) = TaskDraft::default();
     *drafts.folder_mut(FieldOwner::Task(TaskTab::New)) = FolderDraft {
@@ -657,6 +697,23 @@ pub fn open_new(state: &mut AppState, drafts: &mut Drafts, now: SystemTime) {
         highlighted: None,
     };
     pages::open(state, Page::Task(Box::new(form)));
+}
+
+/// Opens the task page for a new task whose runs go to `agent`, from the agent's schedules.
+pub fn open_new_for_agent(
+    state: &mut AppState,
+    drafts: &mut Drafts,
+    agent: AgentId,
+    now: SystemTime,
+) {
+    open_new(state, drafts, now);
+    with_form(state, TaskTab::New, |form| {
+        form.machine = MachineId::of(agent);
+        form.place = Place::Agent;
+        form.agent = Some(agent);
+        form.menu = None;
+        form.folders = None;
+    });
 }
 
 /// Opens the task page on a task of the list.
@@ -693,13 +750,16 @@ pub fn open_task(state: &mut AppState, drafts: &mut Drafts, key: TaskKey, now: S
         saving: None,
         error: None,
         images: if task.image_count == 0 {
-            FormImages::InDraft { changed: false }
+            FormImages::InDraft {
+                saved: ImagesPrint::of(&[]),
+            }
         } else {
             FormImages::Fetching {
                 count: task.image_count,
                 asked: false,
             }
         },
+        section: TaskSection::Settings,
     };
     let mut folder = PathBuf::new();
     match spec.runs_in {
@@ -790,6 +850,18 @@ pub fn with_form(state: &mut AppState, tab: TaskTab, change: impl FnOnce(&mut Ta
 /// The form of the task page `tab`, while it is open.
 pub fn form(state: &AppState, tab: TaskTab) -> Option<&TaskForm> {
     state.ui.pages.task(tab)
+}
+
+/// Shows the page's settings or its runs. A new task has no runs to show.
+pub fn show_section(state: &mut AppState, tab: TaskTab, section: TaskSection) {
+    if let Some(form) = state.ui.pages.task_mut(tab) {
+        form.section = if form.task.is_some() {
+            section
+        } else {
+            TaskSection::Settings
+        };
+        form.menu = None;
+    }
 }
 
 /// Opens `menu`, or closes it when it is open.
@@ -1035,11 +1107,82 @@ pub fn save(
     })
 }
 
+/// Why a save of the form would be refused, before it goes: its images, or what the daemon would
+/// refuse too. `None` when it can be saved.
+pub fn save_refusal(
+    state: &AppState,
+    drafts: &Drafts,
+    form: &TaskForm,
+    now: SystemTime,
+) -> Option<String> {
+    images_to_send(form, drafts)
+        .err()
+        .or_else(|| spec(state, drafts, form, now).err())
+}
+
+/// Whether the page of a saved task holds changes its task does not: its name, prompt, images,
+/// model, effort, mode, where it runs, its schedule or its rules. A page of a new task, or of a task
+/// its machine no longer lists, holds none.
+pub fn form_differs(state: &AppState, drafts: &Drafts, form: &TaskForm) -> bool {
+    let Some(task) = form.task.and_then(|task| {
+        self::task(
+            state,
+            TaskKey {
+                machine: form.machine,
+                task,
+            },
+        )
+    }) else {
+        return false;
+    };
+    let saved = &task.spec;
+    let draft = drafts.task(form.tab());
+    let runs_in_differs = match (&saved.runs_in, form.place) {
+        (
+            RunsIn::NewAgent {
+                account,
+                folder,
+                if_last_run_works,
+                keep,
+            },
+            Place::NewAgent,
+        ) => {
+            let typed = drafts.folder(FieldOwner::Task(form.tab())).trim();
+            *account != form.account
+                || typed != shown_folder(folder)
+                || *if_last_run_works != form.if_last_run_works
+                || *keep != form.keep
+        }
+        (
+            RunsIn::Agent {
+                agent,
+                if_agent_works,
+            },
+            Place::Agent,
+        ) => Some(*agent) != form.agent || *if_agent_works != form.if_agent_works,
+        (RunsIn::NewAgent { .. }, Place::Agent) | (RunsIn::Agent { .. }, Place::NewAgent) => true,
+    };
+    draft.name.trim() != saved.name
+        || draft.prompt.text != saved.prompt
+        || match &form.images {
+            FormImages::InDraft { saved } => ImagesPrint::of(&draft.prompt.images) != *saved,
+            FormImages::Fetching { .. } | FormImages::NotLoaded { .. } => {
+                !draft.prompt.images.is_empty()
+            }
+        }
+        || form.model != saved.model
+        || form.effort != saved.effort
+        || form.mode != saved.mode
+        || runs_in_differs
+        || schedule(form).ok().as_ref() != Some(&saved.when)
+        || form.if_missed != saved.if_missed
+}
+
 /// The images a save sends: `None` keeps the task's own.
 fn images_to_send(form: &TaskForm, drafts: &Drafts) -> Result<Option<Vec<Image>>, String> {
     let images = &drafts.task(form.tab()).prompt.images;
     // A save sends a task's whole list: the images added meanwhile cannot go without its own.
-    let send = match form.images {
+    let send = match &form.images {
         FormImages::Fetching { .. } if !images.is_empty() => {
             return Err("Wait for the task's images to load, then save.".to_owned());
         }
@@ -1050,7 +1193,7 @@ fn images_to_send(form: &TaskForm, drafts: &Drafts) -> Result<Option<Vec<Image>>
             );
         }
         FormImages::Fetching { .. } | FormImages::NotLoaded { .. } => false,
-        FormImages::InDraft { changed } => changed || (form.task.is_none() && !images.is_empty()),
+        FormImages::InDraft { saved } => ImagesPrint::of(images) != *saved,
     };
     if !send {
         return Ok(None);
@@ -1072,11 +1215,7 @@ pub fn add_image(
         return Ok(());
     }
     drafts.task_mut(tab).prompt.images.push(image);
-    with_form(state, tab, |form| {
-        if let FormImages::InDraft { changed } = &mut form.images {
-            *changed = true;
-        }
-    });
+    with_form(state, tab, |_| {});
     Ok(())
 }
 
@@ -1087,11 +1226,7 @@ pub fn remove_image(state: &mut AppState, drafts: &mut Drafts, tab: TaskTab, ind
         return;
     }
     drafts.task_mut(tab).prompt.images.remove(index);
-    with_form(state, tab, |form| {
-        if let FormImages::InDraft { changed } = &mut form.images {
-            *changed = true;
-        }
-    });
+    with_form(state, tab, |_| {});
 }
 
 /// `tasks.images` for each task page that opened a task with images, once.
@@ -1152,10 +1287,10 @@ pub fn images_answered(
         ImagesAnswer::Images(mut images) => {
             let draft = drafts.task_mut(tab);
             let added = std::mem::take(&mut draft.prompt.images);
-            let changed = !added.is_empty();
+            let saved = ImagesPrint::of(&images);
             images.extend(added);
             draft.prompt.images = images;
-            form.images = FormImages::InDraft { changed };
+            form.images = FormImages::InDraft { saved };
         }
         ImagesAnswer::Lost => {
             if let FormImages::Fetching { asked, .. } = &mut form.images {
@@ -1193,8 +1328,8 @@ pub enum SaveAnswer {
     Refused(String),
 }
 
-/// The daemon kept the task, and the page closes, or it refused it, and the page says why. A
-/// page closed and opened again since the save takes no part in it.
+/// The daemon kept the task, and the page closes, or it refused it, and the page's Settings tab
+/// says why. A page closed and opened again since the save takes no part in it.
 pub fn saved(
     state: &mut AppState,
     machine: MachineId,
@@ -1230,6 +1365,7 @@ pub fn saved(
     if let Some(form) = state.ui.pages.task_mut(tab) {
         form.saving = None;
         form.error = Some(error);
+        form.section = TaskSection::Settings;
     }
 }
 
@@ -1449,6 +1585,7 @@ mod tests {
             paused_because: None,
             next_run: Some(at(MONDAY + 3_600_000)),
             last_run: None,
+            runs: Vec::new(),
             image_count: 0,
         }
     }
@@ -1511,6 +1648,25 @@ mod tests {
             }),
             "Once, Tue 15 Dec at 09:00"
         );
+    }
+
+    /// The agent's schedules open a new task that sends its prompt to the agent, on its machine.
+    #[test]
+    fn a_new_task_for_an_agent_sends_its_runs_to_that_agent() {
+        let mut state = state_with(vec![
+            summary(1, AgentStatus::Idle),
+            summary(2, AgentStatus::Idle),
+        ]);
+        state.ui.selected = Some(AgentId::new(2));
+        let mut drafts = Drafts::default();
+
+        open_new_for_agent(&mut state, &mut drafts, AgentId::new(1), now());
+
+        let form = form(&state, TaskTab::New).unwrap();
+        assert_eq!(form.place, Place::Agent);
+        assert_eq!(form.agent, Some(AgentId::new(1)));
+        assert_eq!(form.machine, MACHINE);
+        assert_eq!(form.section, TaskSection::Settings);
     }
 
     #[test]

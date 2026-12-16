@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 
 use cockpit_protocol::{
     AgentId, AgentStatus, AgentWorks, ErrorBody, ErrorCode, Image, KEPT_RUNS, KeepRuns,
-    LastRunWorks, MAX_SCHEDULED_PROMPTS, MAX_TASKS, MissedRun, Prompt, ResponseBody,
-    ResponseResult, RunOutcome, RunsIn, SendTrigger, ServerMessage, StartParams, Task, TaskId,
-    TaskParams, TaskPauseParams, TaskRun, TaskSaveParams, TaskZone, Timestamp, check_task_images,
+    LastRunWorks, MAX_RUN_HISTORY, MAX_SCHEDULED_PROMPTS, MAX_TASKS, MissedRun, Prompt,
+    ResponseBody, ResponseResult, RunOf, RunOutcome, RunsIn, SendTrigger, ServerMessage,
+    StartParams, Task, TaskId, TaskParams, TaskPauseParams, TaskRun, TaskSaveParams, TaskZone,
+    Timestamp, check_task_images,
 };
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
@@ -43,6 +44,8 @@ pub(crate) struct TaskSave {
 /// A run's new agent, whose folder resolves off the hub.
 pub(crate) struct TaskStart {
     pub(super) task: TaskId,
+    /// The task's name as the run starts, which the agent's first message names.
+    pub(super) name: String,
     pub(super) params: StartParams,
 }
 
@@ -162,6 +165,7 @@ impl Hub {
                     paused: false,
                     paused_because: None,
                     last_run: None,
+                    runs: Vec::new(),
                     image_count,
                 };
                 self.tasks.tasks.push(task.clone());
@@ -266,12 +270,13 @@ impl Hub {
                 .filter(|time| *time <= now);
             let at = if late(at) { on_time.unwrap_or(at) } else { at };
             if late(at) && task.spec.if_missed == MissedRun::Skip {
-                task.last_run = Some(TaskRun {
-                    at,
-                    outcome: RunOutcome::Skipped {
-                        reason: MACHINE_WAS_OFF.to_owned(),
+                record_run(
+                    task,
+                    TaskRun {
+                        at,
+                        outcome: skipped(MACHINE_WAS_OFF),
                     },
-                });
+                );
             } else {
                 self.run_task(id, at, now, Asked::BySchedule, None);
             }
@@ -315,7 +320,7 @@ impl Hub {
                     }),
                     account,
                 };
-                self.start_run(id, at, params, reply);
+                self.start_run(id, spec.name, at, params, reply);
             }
             RunsIn::Agent {
                 agent,
@@ -325,7 +330,11 @@ impl Hub {
                     text: spec.prompt,
                     images: self.run_images(id),
                 };
-                self.send_run_to(id, at, now, agent, if_agent_works, prompt, asked, reply);
+                let run = RunOf {
+                    task: id,
+                    name: spec.name,
+                };
+                self.send_run_to(run, at, now, agent, if_agent_works, prompt, asked, reply);
             }
         }
     }
@@ -338,7 +347,7 @@ impl Hub {
     )]
     fn send_run_to(
         &mut self,
-        id: TaskId,
+        run: RunOf,
         at: Timestamp,
         now: Timestamp,
         agent: AgentId,
@@ -347,6 +356,7 @@ impl Hub {
         asked: Asked,
         reply: Option<Reply>,
     ) {
+        let id = run.task;
         let Some(found) = self.agents.get_mut(&agent) else {
             if let Some(task) = self.tasks.get_mut(id) {
                 pause(task, AGENT_GONE);
@@ -369,7 +379,7 @@ impl Hub {
         }
         if found
             .scheduled
-            .add(prompt, now, SendTrigger::Time, now)
+            .add(prompt, now, SendTrigger::Time, now, Some(run))
             .is_none()
         {
             return self.ran(id, at, failed("no scheduled prompt id is left"), reply);
@@ -381,7 +391,14 @@ impl Hub {
 
     /// Starts the run's new agent as `agent.start` does, and hears back in
     /// [`Hub::task_run_started`].
-    fn start_run(&mut self, id: TaskId, at: Timestamp, params: StartParams, reply: Option<Reply>) {
+    fn start_run(
+        &mut self,
+        id: TaskId,
+        name: String,
+        at: Timestamp,
+        params: StartParams,
+        reply: Option<Reply>,
+    ) {
         let title = params
             .title
             .as_deref()
@@ -420,7 +437,11 @@ impl Hub {
         });
         self.task_runs_starting.insert(id);
         let folder = params.folder.clone();
-        let start = TaskStart { task: id, params };
+        let start = TaskStart {
+            task: id,
+            name,
+            params,
+        };
         self.resolve_folder(folder, FolderRequest::TaskRun(Box::new(start)), start_reply);
     }
 
@@ -457,7 +478,7 @@ impl Hub {
             tracing::warn!(task = id.get(), %reason, "a task's run did not start");
         }
         if let Some(task) = self.tasks.get_mut(id) {
-            task.last_run = Some(TaskRun { at, outcome });
+            record_run(task, TaskRun { at, outcome });
         }
         self.tasks_changed();
         if let Some(reply) = reply {
@@ -644,6 +665,13 @@ fn run_title(name: &str, zone: &TaskZone, at: Timestamp) -> String {
     }
 }
 
+/// Keeps `run` as the task's newest, and its last [`MAX_RUN_HISTORY`] runs.
+fn record_run(task: &mut Task, run: TaskRun) {
+    task.runs.insert(0, run.clone());
+    task.runs.truncate(MAX_RUN_HISTORY);
+    task.last_run = Some(run);
+}
+
 fn pause(task: &mut Task, reason: &str) {
     task.paused = true;
     task.paused_because = Some(reason.to_owned());
@@ -676,7 +704,7 @@ mod tests {
         MissedRun, Position, Schedule, TaskDate, TaskSpec, TaskTime, TaskZone, Weekday,
     };
     #[cfg(unix)]
-    use cockpit_protocol::{ItemBody, PromptDelivery, Request};
+    use cockpit_protocol::{ItemBody, MessageOrigin, PromptDelivery, Request};
     use tokio::sync::mpsc;
 
     use crate::hub::folders::{MoveStage, PendingMove};
@@ -743,7 +771,6 @@ mod tests {
     }
 
     /// Adds a task as the file would hold it, due at `next_run`.
-    #[cfg(unix)]
     fn put_task(hub: &mut Hub, spec: TaskSpec, next_run: Timestamp) -> TaskId {
         let id = hub.tasks.take_id().unwrap();
         hub.tasks.tasks.push(Task {
@@ -753,6 +780,7 @@ mod tests {
             paused_because: None,
             next_run: Some(next_run),
             last_run: None,
+            runs: Vec::new(),
             image_count: 0,
         });
         id
@@ -767,6 +795,7 @@ mod tests {
             paused_because: None,
             next_run: Some(nine_on(0)),
             last_run: None,
+            runs: Vec::new(),
             image_count: 0,
         };
         TasksFile {
@@ -812,6 +841,19 @@ mod tests {
             .values()
             .filter(|agent| agent.record.task == Some(id))
             .map(|agent| agent.record.id)
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn origins(hub: &Hub, agent: AgentId) -> Vec<Option<MessageOrigin>> {
+        hub.agents[&agent]
+            .view
+            .items()
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::UserMessage(message) => Some(message.origin.clone()),
+                _ => None,
+            })
             .collect()
     }
 
@@ -962,6 +1004,98 @@ mod tests {
         );
     }
 
+    /// The run agent's first message names the task as it was named when the run went, through a
+    /// rename and a restart: the event log holds it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_agents_first_message_names_its_task_through_a_rename_and_a_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs) = recording_hub(temp.path());
+        let runs_in = new_agent(temp.path(), LastRunWorks::Skip, KeepRuns::All);
+        let id = put_task(&mut hub, spec(runs_in), nine_on(0));
+        hub.run_due_tasks(nine_on(0));
+        until(&mut hub, &mut inputs, |hub| {
+            task(hub, id).last_run.is_some()
+        })
+        .await;
+        let runs = runs_of(&hub, id);
+        let [run] = runs.as_slice() else {
+            panic!("one run agent, got {runs:?}");
+        };
+
+        if let Some(task) = hub.tasks.get_mut(id) {
+            task.spec.name = "Nightly deps".to_owned();
+        }
+        let live = origins(&hub, *run);
+        drop(hub);
+        let restarted = Hub::for_tests(&temp.path().join("state"));
+
+        let origin = MessageOrigin::Task {
+            task: id,
+            name: "Deps update".to_owned(),
+        };
+        assert_eq!(live, [Some(origin.clone())]);
+        assert_eq!(origins(&restarted, *run), [Some(origin)]);
+    }
+
+    /// An idle agent gets the run's prompt at once, through its scheduled prompts.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_to_an_existing_agent_names_its_task_on_the_message() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs) = recording_hub(temp.path());
+        let agent = started(&mut hub, &mut inputs, temp.path()).await;
+        let id = put_task(
+            &mut hub,
+            spec(existing_agent(agent, AgentWorks::SendAfterTurn)),
+            nine_on(0),
+        );
+
+        hub.run_due_tasks(nine_on(0));
+
+        assert_eq!(outcome(&hub, id), Some(RunOutcome::Started { agent }));
+        assert_eq!(
+            origins(&hub, agent),
+            [Some(MessageOrigin::Task {
+                task: id,
+                name: "Deps update".to_owned(),
+            })]
+        );
+        assert!(hub.agents[&agent].scheduled.prompts.is_empty());
+    }
+
+    /// Each run's outcome joins the task's runs, newest first, which keep the last 10.
+    #[test]
+    fn a_task_keeps_its_last_ten_runs_newest_first() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut hub = Hub::for_tests(&temp.path().join("state"));
+        let skips = TaskSpec {
+            if_missed: MissedRun::Skip,
+            ..spec(new_agent(temp.path(), LastRunWorks::Skip, KeepRuns::All))
+        };
+        let id = put_task(&mut hub, skips, nine_on(0));
+
+        for day in 0..12 {
+            if let Some(task) = hub.tasks.get_mut(id) {
+                task.next_run = Some(nine_on(day));
+            }
+            hub.run_due_tasks(at(nine_on(day).unix_millis() + 2 * HOUR));
+        }
+
+        let task = task(&hub, id);
+        let days: Vec<Timestamp> = task.runs.iter().map(|run| run.at).collect();
+        let expected: Vec<Timestamp> = (2..12).rev().map(nine_on).collect();
+        assert_eq!(days, expected);
+        assert_eq!(task.last_run.as_ref(), task.runs.first());
+        assert!(
+            task.runs
+                .iter()
+                .all(|run| run.outcome == skipped(MACHINE_WAS_OFF))
+        );
+        let saved = TasksFile::load(&temp.path().join("state").join("tasks.json")).unwrap();
+        assert_eq!(saved.tasks[0].runs, task.runs);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_run_skips_while_the_last_run_works_unless_the_task_runs_anyway() {
@@ -1084,7 +1218,13 @@ mod tests {
         let scheduled = &mut hub.agents.get_mut(&agent).unwrap().scheduled;
         for _ in 0..MAX_SCHEDULED_PROMPTS {
             scheduled
-                .add(later.clone(), nine_on(9), SendTrigger::Time, at(MIDNIGHT))
+                .add(
+                    later.clone(),
+                    nine_on(9),
+                    SendTrigger::Time,
+                    at(MIDNIGHT),
+                    None,
+                )
                 .unwrap();
         }
         let id = put_task(
@@ -1330,7 +1470,13 @@ mod tests {
         for agent in [1, 2] {
             let scheduled = &mut hub.agents.get_mut(&AgentId::new(agent)).unwrap().scheduled;
             let prompt = scheduled
-                .add(later.clone(), nine_on(1), SendTrigger::Time, at(MIDNIGHT))
+                .add(
+                    later.clone(),
+                    nine_on(1),
+                    SendTrigger::Time,
+                    at(MIDNIGHT),
+                    None,
+                )
                 .unwrap();
             if agent == 2 {
                 scheduled.set_failed(prompt, Some("claude did not start".to_owned()));
