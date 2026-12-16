@@ -25,7 +25,7 @@ use crate::path_style::PathStyle;
 use crate::state::{AppState, claude_code_version};
 
 /// The image of a message the approval agent got: the app's icon.
-const ICON_PNG: &[u8] = include_bytes!("../../cockpit_desktop/assets/yetack-256.png");
+const ICON_PNG: &[u8] = include_bytes!("../assets/sample-icon.png");
 
 /// The agent that asks which changes go in the release notes.
 pub const QUESTION_AGENT: u32 = 2;
@@ -717,17 +717,35 @@ pub fn agents(now: SystemTime) -> Vec<SampleAgent> {
     agents
 }
 
-/// A conversation as a daemon pages it: the items before `before`, or all of them. A sample holds
-/// fewer items than a page.
-pub fn history(items: &[TranscriptItem], before: Option<ItemId>) -> HistoryPage {
+/// A conversation as a daemon pages it: the last `limit` items before `before`, or the latest
+/// ones, with the calls they run under from older pages. `items` are in id order.
+pub fn history(items: &[TranscriptItem], before: Option<ItemId>, limit: u16) -> HistoryPage {
+    let end = before.map_or(items.len(), |before| {
+        items.partition_point(|item| item.id < before)
+    });
+    let start = end.saturating_sub(usize::from(limit));
+    let older = items.get(..start).unwrap_or_default();
+    let page = items.get(start..end).unwrap_or_default().to_vec();
+    let mut ancestors: Vec<TranscriptItem> = Vec::new();
+    let mut wanted: Vec<ItemId> = page.iter().filter_map(|item| item.parent).collect();
+    while let Some(id) = wanted.pop() {
+        let found = older.iter().find(|item| item.id == id);
+        if let Some(found) = found
+            && !ancestors.contains(found)
+        {
+            wanted.extend(found.parent);
+            ancestors.push(found.clone());
+        }
+    }
+    ancestors.sort_by_key(|item| item.id);
     HistoryPage {
-        items: items
-            .iter()
-            .filter(|item| before.is_none_or(|before| item.id < before))
-            .cloned()
-            .collect(),
-        older_items: OlderItems::None,
-        ancestors: Vec::new(),
+        items: page,
+        older_items: if start > 0 {
+            OlderItems::Exist
+        } else {
+            OlderItems::None
+        },
+        ancestors,
     }
 }
 
@@ -764,8 +782,9 @@ pub fn answer(
         })
     };
     let answer = match request {
-        Request::AgentHistory(params) => sample(&params.agent)
-            .map(|sample| ResponseBody::History(history(&sample.items, params.before))),
+        Request::AgentHistory(params) => sample(&params.agent).map(|sample| {
+            ResponseBody::History(history(&sample.items, params.before, params.limit))
+        }),
         Request::AgentDetails(params) => {
             sample(&params.agent).map(|sample| ResponseBody::Details {
                 details: sample.details.clone(),
@@ -2189,14 +2208,36 @@ mod tests {
     #[test]
     fn a_conversation_pages_the_items_before_the_one_asked() {
         let items: Vec<TranscriptItem> = (1..=4).map(|id| item(id, None, text("a step"))).collect();
+        let ids = |page: &HistoryPage| -> Vec<u32> {
+            page.items.iter().map(|item| item.id.get()).collect()
+        };
 
-        let all = history(&items, None);
-        let older = history(&items, Some(ItemId::new(3)));
+        let all = history(&items, None, 100);
+        let latest = history(&items, None, 2);
+        let older = history(&items, Some(ItemId::new(3)), 2);
 
         assert_eq!(all.items, items);
-        let older_ids: Vec<ItemId> = older.items.iter().map(|item| item.id).collect();
-        assert_eq!(older_ids, [ItemId::new(1), ItemId::new(2)]);
+        assert_eq!(all.older_items, OlderItems::None);
+        assert_eq!(ids(&latest), [3, 4]);
+        assert_eq!(latest.older_items, OlderItems::Exist);
+        assert_eq!(ids(&older), [1, 2]);
         assert_eq!(older.older_items, OlderItems::None);
+    }
+
+    /// A page that starts inside a subagent's work brings the call it runs under, as a daemon's.
+    #[test]
+    fn a_page_brings_the_calls_its_items_run_under() {
+        let items = vec![
+            item(1, None, text("the call")),
+            item(2, Some(1), text("its step")),
+            item(3, Some(2), text("a nested step")),
+            item(4, None, text("after it")),
+        ];
+
+        let page = history(&items, None, 2);
+
+        let ancestors: Vec<u32> = page.ancestors.iter().map(|item| item.id.get()).collect();
+        assert_eq!(ancestors, [1, 2]);
     }
 
     #[test]
