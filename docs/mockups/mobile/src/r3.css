@@ -1,0 +1,146 @@
+/* Round 3: a control is drawn at about the desktop's size (28 to 36 px). Its touch area reaches 48 px
+   where nothing else is in the way; lib.js's areas() computes it and the check lists what stays smaller. */
+.tap, .composer-tools .tap { width: 36px; height: 36px; margin: 0 6px; border-radius: 9px; }
+.appbar { min-height: 52px; padding: 0 2px; }
+.appbar-title .t { font-size: 15.5px; }
+.appbar-title .s { font-size: 12px; }
+.status-pill { min-height: 18px; font-size: 11.5px; padding: 0 7px; }
+.tap .badge-dot { top: 4px; right: 4px; }
+.button, .button.small { min-height: 36px; padding: 0 14px; border-radius: 8px; font-size: 14px; }
+.button.sm { min-height: 32px; padding: 0 12px; font-size: 13px; }
+.card-actions.stretch { gap: 8px; }
+.card-actions.column { gap: 12px; }
+.card-actions.column > .button { width: 100%; }
+.card { gap: 10px; padding: 12px; }
+.card.waiting { padding-left: 11px; }
+.approval-command { padding: 8px 10px; font-size: 12.5px; }
+
+.hit { min-height: 28px; min-width: 48px; }
+.hit > .pill { height: 28px; padding: 0 10px; border-radius: 7px; font-size: 12.5px; }
+.hit > .pill.stop { height: 24px; padding: 0 8px; font-size: 12px; border-radius: 6px; }
+.chips { padding: 6px 8px 0; gap: 5px; }
+.filter-chip { height: 28px; min-width: 48px; }
+.filter-chip > .fc { height: 28px; min-width: 48px; padding: 0 8px; border-radius: 7px; font-size: 12.5px; gap: 5px; }
+.filter-row { padding: 20px 8px 10px; gap: 5px; }
+.filter-row.one { padding: 6px 8px; }
+.segmented { padding: 2px; border-radius: 8px; overflow: visible; }
+.segment, .segment.chosen { min-height: 28px; min-width: 48px; padding: 0 11px; border-radius: 6px; font-size: 12.5px; }
+.readonly-chip { height: 22px; font-size: 11.5px; padding: 0 8px; }
+.question-tab { min-height: 34px; padding: 0 10px; font-size: 13px; }
+.option-row { min-height: 48px; padding: 7px 10px; gap: 10px; }
+.option-row:has(.option-description) { min-height: 50px; }
+.option-mark { width: 16px; height: 16px; margin-top: 2px; }
+.picked > .option-mark.box::after { left: 4px; top: 0.5px; }
+.option-label { font-size: 14px; line-height: 20px; }
+.option-description { font-size: 12.5px; line-height: 16px; }
+.stop-button { width: 32px; height: 32px; border-radius: 8px; margin: 0 8px; }
+.top-tab { min-height: 40px; font-size: 13.5px; }
+.tabx { min-height: 38px; font-size: 13px; }
+.tabstrip { min-height: 38px; }
+.text-field { min-height: 40px; border-radius: 9px; font-size: 14.5px; padding: 0 12px; }
+
+/* Agents. */
+.project-head { min-height: 36px; font-size: 13.5px; }
+.machine-line { min-height: 26px; padding-top: 2px; }
+.agent-row { min-height: 52px; padding: 6px 10px; }
+.agent-row > .status-dot { margin-top: 5px; }
+.row-title { font-size: 14.5px; line-height: 19px; }
+.row-activity { font-size: 12.5px; line-height: 17px; }
+.agent-list { gap: 8px; }
+
+/* Chat. */
+.tool-head { min-height: 36px; }
+.step-call { --dot-top: 18px; }
+.step-call > .step-dot { top: 16px; }
+.step.step-call.work-run > .step-dot { top: 15px; }
+.step.step-call.linked-below::after { top: 25px; }
+.working-line { min-height: 28px; }
+.notice-line, .answered { min-height: 36px; }
+.jump { width: 36px; height: 36px; right: 16px; }
+.waiting-row { min-height: 36px; border-radius: 10px; }
+.quote-row { min-height: 42px; padding: 2px 0 2px 8px; }
+.composer-wrap { padding: 4px 8px 6px; }
+.composer { padding: 4px 6px 5px; border-radius: 14px; gap: 2px; }
+.composer-input { min-height: 34px; padding: 6px 8px 2px; }
+.send-button { width: 36px; height: 36px; margin: 0 6px 0 6px; border-radius: 10px; }
+.menu-button { min-height: 32px; min-width: 48px; font-size: 13px; }
+.composer-tools { min-height: 36px; }
+.selb { position: absolute; z-index: 9; display: inline-flex; align-items: center; height: 36px; padding: 2px; border-radius: 10px; background: var(--raised); border: 1px solid var(--line-strong); box-shadow: 0 4px 12px rgba(0,0,0,.4); white-space: nowrap; }
+.selb > b { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 48px; height: 30px; padding: 0 12px; border-radius: 7px; font-weight: 500; font-size: 13.5px; color: var(--text-soft); }
+.selb > b.hl { color: var(--teal); font-weight: 600; }
+.selb > b + b { box-shadow: -1px 0 0 var(--line-strong); border-radius: 0 7px 7px 0; }
+
+/* Sheets and menus: the one-line row is Material's 48 px menu item, the two-line one 52 px. */
+.sheet-grip { padding: 8px 0 4px; }
+.sheet { border-radius: 18px 18px 0 0; padding-bottom: 4px; }
+.mi { min-height: 48px; padding: 4px 16px; font-size: 14.5px; gap: 14px; }
+.mi:has(.ms) { min-height: 52px; }
+.mi .ms { font-size: 12px; line-height: 15px; }
+.mt { padding: 6px 16px 2px; font-size: 12px; }
+.mdiv { margin: 2px 16px; }
+.effort-row { padding: 4px 12px 12px; gap: 2px; }
+.effort { min-height: 32px; border-radius: 6px; font-size: 13px; }
+.modelrow { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 4px 12px 10px; }
+
+/* Lists and forms. */
+.section-title { padding: 12px 20px 4px; font-size: 11.5px; }
+.list-row { min-height: 50px; padding: 5px 12px 5px 18px; gap: 14px; }
+.list-row .lr-label { font-size: 14.5px; line-height: 19px; }
+.list-row .lr-help { font-size: 12.5px; line-height: 16px; }
+.block-head { min-height: 36px !important; }
+.block-title { font-size: 14px; }
+.background-task { min-height: 44px; padding: 2px 0; }
+.task-icon { width: 28px; height: 28px; border-radius: 7px; }
+.task { min-height: 28px; padding: 3px 0; font-size: 14px; }
+.mc-head { min-height: 50px; padding: 6px 2px 4px 14px; }
+.mc-icon { width: 32px; height: 32px; }
+.mc-foot { min-height: 48px; }
+.acct-card-head { min-height: 52px; }
+.form { gap: 10px; }
+.fl { gap: 4px; }
+.checkrow { min-height: 40px; }
+.command-box { min-height: 40px; }
+.swatches .hit { width: 48px; min-height: 32px; }
+.footnote { min-height: 44px; }
+
+/* Files: --row sets the tree's density. */
+.tree-row { min-height: 0; height: var(--row, 36px); font-size: 13.5px; gap: 6px; padding: 0 12px 0 calc(var(--ind, 0) * 14px + 6px); }
+.tree-row .chev { width: 18px; }
+.git-letter { font-size: 12px; }
+
+.term-keys { padding: 3px 4px; gap: 3px; }
+.term-keys span.tk, .tk { min-height: 38px; }
+.tabs-icon { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 5px; border: 2px solid currentColor; font-size: 11px; font-weight: 700; line-height: 1; }
+.tagp { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px; background: rgba(245,165,36,.16); color: var(--amber); font-size: 11.5px; font-weight: 600; }
+.tabcard { min-height: 132px; border-radius: 10px; }
+.tabcard .th { min-height: 38px; padding-left: 10px; font-size: 13px; }
+.tabcard .tbdy { font-size: 10.5px; }
+.gridcards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.ba { width: 1700px; border-collapse: collapse; }
+.ba th { text-align: left; color: #a8a8a8; font-size: 13.5px; font-weight: 600; padding: 8px 14px; }
+.ba td { padding: 14px; border-top: 1px solid #2b2b2b; vertical-align: middle; }
+.ba .nm { width: 250px; color: #ddd; font-size: 14px; }
+.ba .nm span { display: block; color: #939393; font-size: 12.5px; margin-top: 3px; }
+.ba .box { width: 412px; background: #181818; border-radius: 10px; }
+.touchbox { position: absolute; border: 1px dashed #2dd4bf; border-radius: 4px; background: rgba(45,212,191,.08); pointer-events: none; z-index: 99; }
+.touchbox.small { border-color: #f5a524; background: rgba(245,165,36,.1); }
+.question-tabs { margin: 0 -12px 0 -11px; padding: 0 10px; }
+.composer-tools > .menu-button { margin: 0 6px; padding: 0; gap: 4px; }
+.composer-tools > .menu-button + .spacer { min-width: 0; }
+.filter-row.one { padding: 8px 8px 7px; }
+.block-body .hit { min-height: 36px; }
+.composer .when { padding: 7px 4px 8px; }
+.composer-line { display: flex; align-items: center; min-height: 44px; padding: 0; border-radius: 22px; border: 1px solid var(--line-strong); background: var(--panel); color: var(--dim); }
+.composer-line .ph { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.statusline { flex: none; display: flex; align-items: center; gap: 8px; height: 22px; padding: 0 16px; font-size: 12px; color: var(--dim); border-bottom: 1px solid var(--line-soft); }
+
+/* A box that hides its overflow would cut its controls' touch areas. */
+.chips, .filter-row, .tool-head { overflow: visible; }
+.chips { padding-top: 12px; }
+
+.tap.later::after { top: 3px; right: 4px; }
+.option-row:not(:has(.option-description)):not(.other.picked) { align-items: center; }
+.option-row:not(:has(.option-description)):not(.other.picked) .option-mark { margin-top: 0; }
+
+.card-head { font-size: 14.5px; gap: 6px; }
+.waiting-pill { font-size: 11.5px; gap: 5px; padding: 0 7px 0 6px; white-space: nowrap; }

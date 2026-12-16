@@ -1,0 +1,14 @@
+PROBLEMS 0
+
+TOUCH: 190 controls, 154 reach 48x48, 36 do not:
+  pill plain | drawn 36x28 | touch 48x37 | frames 7
+  pill plain | drawn 62x28 | touch 62x37 | frames 7
+  pill plain | drawn 77x28 | touch 77x43 | frames 13
+  pill plain | drawn 83x28 | touch 83x37 | frames 7
+  pill plain | drawn 90x28 | touch 90x45 | frames 1 2
+  pill plain | drawn 99x28 | touch 99x45 | frames 1
+  pill plain | drawn wide x28 | touch wide x45 | frames 1 2
+  project-head | drawn wide x36 | touch wide x40 | frames 2
+  project-head | drawn wide x36 | touch wide x44 | frames 1
+  tool-head | drawn wide x36 | touch wide x36 | frames 3 8 14 15
+  tree-row | drawn wide x36 | touch wide x36 | frames 7

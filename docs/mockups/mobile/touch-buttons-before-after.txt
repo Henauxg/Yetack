@@ -1,0 +1,4 @@
+PROBLEMS 0
+
+TOUCH: 0 controls, 0 reach 48x48, 0 do not:
+

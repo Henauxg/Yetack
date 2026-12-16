@@ -1,0 +1,80 @@
+# The Android app: handoff
+
+This branch, `docs/mobile-handoff`, carries what an agent on another computer needs to go on with the Android app. It is not for `main`: the repository keeps mockups out of `main` (AGENTS.md, step 2 and step 6). Take what you need from it on your own branch, and leave this branch as it is.
+
+Read first, from `main`: [AGENTS.md](../../AGENTS.md) (how to work), [docs/architecture.md](../architecture.md) ("How the apps share the work" and "Mobile app"), [docs/development.md](../development.md) ("The mobile app", "Driving the app on Windows").
+
+## What is on `main`
+
+The phone app is the crate `crates/cockpit_mobile`. It shares the state with the desktop app through `cockpit_app` and the sessions through `cockpit_link`.
+
+- The first slice: the agents list, the machines, adding a server, the host key questions, the phone's SSH key, the demo, the APK build.
+- The shared-state work:
+  - Machine 0, the config file and `local::THIS` moved to the desktop.
+  - `cockpit_link` runs every session of both apps.
+  - The architecture review's findings are done: `ui.selection`, `ui.shown`, `state::follow_up`, the chat's row model in `cockpit_app`, the `sample` feature, the MCP sign-in loop.
+- The chat, in slices:
+  1. Reading an agent's chat (`chat_view.rs`, `ui/agent_page.rs`): messages, Claude's Markdown, call lines that open on their input and output, runs of work folded into one line, turn ends, the working line, older messages.
+  2. The composer (`composer_view.rs`, `ui/composer.rs`): Send or Stop, when Claude reads a message sent during a turn, the model, effort and mode sheets, the notes over every screen.
+  3. The cards (`ui/cards.rs`): approvals (an edit shows its change before Allow), plans, questions, and an answered request as one line.
+  4. The exited bar with Resume, the sign-in card, and the slash menu.
+
+The words and rules both apps show live in `cockpit_app` (`state::composer`, `state::cards`, `state::resume`, `state::sign_in_card`, `render`'s diff words), and the desktop uses them. Keep it so: a sentence the phone needs that the desktop already writes moves there, with its test.
+
+## Decisions the maintainer took
+
+- Navigation: no bottom bar. A tap on an agent opens its chat. The chat's top bar has back, the title, a tabs icon and a menu.
+- The phone selects an agent only while its page is open (`SelectionRule::Explicit`).
+- The phone shows no git, terminals or dictation yet (`ui.shown`).
+- `cockpit_link` depends on Dioxus. `MIN_DAEMON_PROTOCOL` is the first release that ships the phone app.
+- Machine 0's "no daemon answers" is `Disconnected { retry_at: None }`. "Retry now" stays on an older daemon's card.
+- The window build opens links with the `webbrowser` crate, which Dioxus desktop already brings.
+- Step 9 of the shared-state work (the service restart out of `daemon_update`) is deferred.
+- Taken from reviews and reported to the maintainer, who did not undo them:
+  - An edit approval shows at most 40 rows of its change.
+  - The phone's "Next" on a question goes to the next unanswered one. The desktop's is unchanged.
+  - The sign-in card has the desktop's status row.
+  - The slash menu's command rows show their description.
+
+## What is left, in order
+
+1. The chat's remaining mockups (see [the mockups](#the-mockups)):
+   - images in a message and the composer's + (common-screens 36);
+   - quotes (33 to 35);
+   - the tabs view with the files, a file, a diff and terminals (nav-4-focus 05 to 09, common-screens 20 to 26 and 48 to 50);
+   - the blocks (37), the MCP block (38), dictation (43).
+
+   "Open a terminal" on the sign-in card, "Attach an image" and "Open file" in the slash menu wait for these.
+2. Smaller gaps:
+   - Typing "/" in the composer does not open the list of mockup 46. Only the slash button does.
+   - A refused Resume offers "Try again" only, not "Move to another folder…".
+   - An answered approval's card can vanish mid-fold when its call has its own line and an event comes 120 to 160 ms after the answer: the phone has no timer that prunes `cards_leaving`, as the desktop has.
+3. A test against a real server. The chat has only been driven in the demo, which reaches no server and refuses every send. On a server you own, send a message, stop a turn, answer an approval, a question and a plan, and resume an agent. Keep screenshots of a real server out of the repository.
+
+## How each slice was done
+
+1. A worktree and a branch from `origin/main` (AGENTS.md, step 1).
+2. The approved mockup is the design: no new mockup is needed while a screen has one.
+3. A pure view model with its tests (like `chat_view.rs`), then the components, then the CSS from the mockup's `src/`.
+4. A look in the phone window: `--demo agents`, a phone's size set through the debugging port, taps through `Input.dispatchMouseEvent` (a script's `.click()` skips focus and `inert`).
+5. Format, Clippy with the standard's lints, and the tests of `cockpit_app`, `cockpit_desktop` and `cockpit_mobile --features app`.
+6. A review by a separate agent, in report mode, with the `review` and `review-standard` skills and crates/cockpit_desktop/AGENTS.md. Then the fixes, and another pass on them, until a pass finds nothing that matters.
+7. CI with `gh workflow run ci.yml --ref <branch>`, then a squash merge once it is green.
+
+## Traps found on the way
+
+- This Dioxus fork writes a `bool` attribute as the text "true" or "false", except for names it knows: write `inert` as `x.then_some(true)`.
+- A `key` on an element nested in an `rsx!` template is dropped. To mount an element afresh, put it in a `for` over a list of one.
+- `initial_value` sets only the default value: a field the user typed in keeps its text. The composer writes its field through `document::eval` when the app writes the draft.
+- In tests, `VirtualDom::wait_for_work` returns only for a render: make the test's root read the signal it waits on.
+- A tap on a button takes the focus off a text field, and Android closes the keyboard: the composer's buttons prevent the mouse down.
+- On Windows: `cargo +nightly fmt --all -- --config-path docs/standards/rust/rustfmt.toml` (rustfmt.toml is a symlink), `CLIPPY_CONF_DIR=docs/standards/rust` for Clippy, and two daemon tests that make symlinks fail with OS error 1314. Python scripts that edit files must keep each file's line endings.
+- The APK build ends with Gradle's daemon, which keeps the output pipe open: a script that waits on that pipe never ends. Check for the APK instead.
+
+## The mockups
+
+`docs/mockups/mobile/` holds round 3 of the mockups, which the maintainer approved: `index.html` lists them, `frames/` has one picture per screen, `src/` is what builds them (`build.py` inlines it into the pages, `shoot.py` takes the pictures). Their agents, servers and paths are made up.
+
+## Background notes
+
+`docs/mobile/notes/` holds the notes written along the way: the shared-state design and its step table, the protocol versions' design, and the test plan of the first slice. They say what was true when written: check them against the code.
