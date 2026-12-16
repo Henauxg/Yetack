@@ -654,7 +654,7 @@ const scanSent = (box) => {
         const root = shownOf(entries[back]);
         const range = root === null ? null : findNormalized(root, wanted);
         if (range !== null) {
-          hit = { range, entry, comment: commentAfter(quote) };
+          hit = { range, root, entry, comment: commentAfter(quote) };
           sentFound.set(quote, hit);
         }
       }
@@ -759,9 +759,15 @@ const hover = () => {
     hideTimer = null;
     return;
   }
+  // A passage's rects can lie under other elements, as when it is scrolled out of the chat: the
+  // element under the pointer must hold some of the passage.
+  const under = document.elementFromPoint(pointer.x, pointer.y);
   let hit = null;
   let hitRect = null;
   for (const candidate of sent) {
+    if (under === null || !candidate.root.contains(under) || !candidate.range.intersectsNode(under)) {
+      continue;
+    }
     const rect = lineRects(candidate.range).find((line) => inside(line, pointer, 1));
     if (rect !== undefined) {
       hit = candidate;
