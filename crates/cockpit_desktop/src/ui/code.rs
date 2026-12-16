@@ -3,7 +3,6 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use cockpit_app::format;
 use cockpit_app::render::{self, DiffLine, DiffRow, Language, LineKind, MAX_RENDERED_LINES};
 use dioxus::html::ScrollBehavior;
 use dioxus::prelude::*;
@@ -133,22 +132,16 @@ pub fn lines_not_shown(more: usize) -> Element {
     if more == 0 {
         return rsx! {};
     }
-    let text = format!(
-        "{} not shown",
-        format::count(more, "more line", "more lines")
-    );
+    let text = render::lines_not_shown(more);
     rsx! {
         div { class: "lines-not-shown", "{text}" }
     }
 }
 
-/// What a diff shows in place of its rows when the daemon left the edit's texts out.
-pub const TOO_LARGE_TO_SHOW: &str = "Too large to show";
-
 /// The one row of a diff whose edit is too large to show.
 pub fn too_large_to_show() -> Element {
     rsx! {
-        div { class: "lines-not-shown", "{TOO_LARGE_TO_SHOW}" }
+        div { class: "lines-not-shown", "{render::TOO_LARGE_TO_SHOW}" }
     }
 }
 
@@ -156,11 +149,7 @@ pub fn too_large_to_show() -> Element {
 pub fn diff_row(row: &DiffRow, numbers: LineNumbers, marks: LineMarks<'_>) -> Element {
     let line = match row {
         DiffRow::Folded { lines } => {
-            let text = if *lines == 1 {
-                "1 unchanged line".to_owned()
-            } else {
-                format!("{lines} unchanged lines")
-            };
+            let text = render::unchanged_lines(*lines);
             return rsx! {
                 div { class: "diff-row folded",
                     span { class: "line-gutter",

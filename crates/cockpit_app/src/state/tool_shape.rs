@@ -12,7 +12,7 @@ const MCP_TOOL_PREFIX: &str = "mcp__";
 const MCP_TOOL_SEPARATOR: &str = "__";
 
 /// The input fields of a shell command, as Claude Code's `Bash` tool sends them.
-const COMMAND_FIELD: &str = "command";
+pub(super) const COMMAND_FIELD: &str = "command";
 const DESCRIPTION_FIELD: &str = "description";
 
 /// The input field of the line `Read` starts at.

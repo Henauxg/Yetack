@@ -1,0 +1,581 @@
+//! The cards that wait for your answer in the chat: an approval, a plan and Claude's questions,
+//! and the line of a request once answered.
+
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+use cockpit_app::render::{self, DiffRow, LineKind};
+use cockpit_app::state::cards::{self, RequestAnswer};
+use cockpit_app::state::{QuestionDraft, actions};
+use cockpit_protocol::{
+    AgentId, AnswerState, ApprovalDecision, ItemId, PlanDecision, Question, Selection,
+};
+use dioxus::prelude::*;
+
+use super::icons::{Icon, IconKind};
+use super::markdown::Markdown;
+use super::parts::Fold;
+use crate::chat_view::{ApprovalStep, ApprovalView, CardState, EditDiff, PlanView, RequestLine};
+use crate::phone::Phone;
+
+/// For this long after a pick shows the next question, the options take no tap: a quick second
+/// tap would land on an option of a question not yet read. The panel's fade lasts about as long.
+const NEXT_QUESTION_GUARD: Duration = Duration::from_millis(350);
+
+/// The amber pill of a card that waits for you. It fades once the answer went.
+#[component]
+fn WaitingPill(shown: bool) -> Element {
+    rsx! {
+        span {
+            class: if shown { "waiting-pill" } else { "waiting-pill gone" },
+            aria_hidden: !shown,
+            "{cards::WAITING}"
+        }
+    }
+}
+
+fn card_class(kind: &str, waiting: bool) -> String {
+    if waiting {
+        format!("card {kind} waiting")
+    } else {
+        format!("card {kind}")
+    }
+}
+
+#[component]
+pub fn ApprovalCard(agent: AgentId, approval: ApprovalView) -> Element {
+    let phone: Phone = use_context();
+    let ApprovalView {
+        pending,
+        heading,
+        asked,
+        input,
+        edit,
+        reason,
+        sent,
+    } = approval;
+    let answer = move |decision: ApprovalDecision| {
+        let pending = pending.clone();
+        move |_| {
+            let pending = pending.clone();
+            phone.change(|_, _| actions::answer_approval(agent, pending, decision));
+        }
+    };
+    rsx! {
+        div { class: card_class("approval-card", true),
+            div { class: "card-head",
+                Icon { kind: IconKind::Warning, size: 16 }
+                span { class: "card-title", "{heading}" }
+                WaitingPill { shown: !sent }
+            }
+            if !asked.is_empty() {
+                code { class: "approval-command", "{asked}" }
+            }
+            if let Some(input) = input {
+                pre { class: "approval-input", "{input}" }
+            }
+            // What is allowed shows before it is allowed.
+            if let Some(edit) = edit {
+                div { class: "approval-edit",
+                    span { class: "path-link", title: "{edit.name}", "{edit.name}" }
+                    match edit.diff {
+                        EditDiff::Rows { rows, more } => rsx! {
+                            div { class: "diff-box",
+                                if rows.is_empty() && more == 0 {
+                                    div { class: "lines-not-shown", "{cards::NO_CHANGE}" }
+                                }
+                                for (at , row) in rows.into_iter().enumerate() {
+                                    DiffRowView { key: "{at}", row }
+                                }
+                                if more > 0 {
+                                    div { class: "lines-not-shown", "{render::lines_not_shown(more)}" }
+                                }
+                            }
+                        },
+                        EditDiff::TooLarge => rsx! {
+                            div { class: "diff-box",
+                                div { class: "lines-not-shown", "{render::TOO_LARGE_TO_SHOW}" }
+                            }
+                        },
+                    }
+                }
+            }
+            if let Some(reason) = reason {
+                span { class: "card-note", "{reason}" }
+            }
+            div { class: "card-actions stretch",
+                button {
+                    class: "button primary",
+                    r#type: "button",
+                    disabled: sent,
+                    onclick: answer(ApprovalDecision::Allow),
+                    "{cards::ALLOW_ONCE}"
+                }
+                button {
+                    class: "button",
+                    r#type: "button",
+                    disabled: sent,
+                    onclick: answer(ApprovalDecision::Deny),
+                    "{cards::DENY}"
+                }
+            }
+        }
+    }
+}
+
+/// An approval's step: its card while it waits, which folds away once answered, and its line,
+/// drawn in the same place whatever the step was, so that it never mounts twice.
+#[component]
+pub fn ApprovalStepView(agent: AgentId, step: ApprovalStep, linked: &'static str) -> Element {
+    // A line that takes the place of a card fades in; one drawn answered shows at once.
+    let drawn_with_card = use_hook(|| !matches!(step, ApprovalStep::Answered(_)));
+    let line = step.line().cloned();
+    let (card, open) = match step {
+        ApprovalStep::Waiting(card) => (Some(card), true),
+        ApprovalStep::Leaving { card, .. } => (Some(card), false),
+        ApprovalStep::Answered(_) => (None, false),
+    };
+    // The state may let the leaving card go before its fold has closed: the fold keeps the card
+    // it last drew.
+    let mut last_card = use_hook(|| CopyValue::new(None::<ApprovalView>));
+    if let Some(card) = &card {
+        last_card.set(Some(card.clone()));
+    }
+    let card = card.or_else(|| last_card.peek().clone());
+    rsx! {
+        Fold { open, instant: true,
+            if let Some(card) = card {
+                div { class: "step step-waiting card-step{linked}",
+                    span { class: "step-dot", aria_hidden: true }
+                    ApprovalCard { agent, approval: card }
+                }
+            }
+        }
+        if let Some(request) = line {
+            RequestLineView { request, linked, arriving: drawn_with_card }
+        }
+    }
+}
+
+/// One row of an edit's diff: a line, or the unchanged lines left out.
+#[component]
+fn DiffRowView(row: DiffRow) -> Element {
+    match row {
+        DiffRow::Folded { lines } => {
+            let text = render::unchanged_lines(lines);
+            rsx! {
+                div { class: "diff-row folded", "{text}" }
+            }
+        }
+        DiffRow::Line(line) => {
+            let (class, sign) = match line.kind {
+                LineKind::Context => ("diff-row", " "),
+                LineKind::Added => ("diff-row added", "+"),
+                LineKind::Removed => ("diff-row removed", "-"),
+            };
+            let text: String = line
+                .segments
+                .iter()
+                .map(|segment| segment.text.as_str())
+                .collect();
+            rsx! {
+                div { class,
+                    span { class: "diff-sign", aria_hidden: true, "{sign}" }
+                    span { class: "diff-text", "{text}" }
+                }
+            }
+        }
+    }
+}
+
+/// A request Claude Code no longer waits on: its tool, what became of it, and what it asked, which
+/// a tap shows whole. `arriving`: it takes the place of a card answered a moment ago.
+#[component]
+fn RequestLineView(request: RequestLine, linked: &'static str, arriving: bool) -> Element {
+    let mut open = use_signal(|| false);
+    let RequestLine {
+        tool,
+        answer,
+        detail,
+    } = request;
+    let foldable = !detail.asked.is_empty() || detail.said.is_some();
+    let shown = open() && foldable;
+    let (state, sign) = match answer {
+        RequestAnswer::Allowed => ("step-done", Some(IconKind::Check)),
+        RequestAnswer::Denied => ("step-failed", Some(IconKind::Close)),
+        RequestAnswer::Withdrawn => ("step-plain", None),
+    };
+    rsx! {
+        div { class: if arriving { "step {state} step-call{linked} appear" } else { "step {state} step-call{linked}" },
+            span { class: "step-dot", aria_hidden: true }
+            button {
+                class: "tool-head",
+                r#type: "button",
+                disabled: !foldable,
+                aria_expanded: foldable.then_some(shown),
+                onclick: move |_| open.toggle(),
+                span { class: "tool-name", title: "{tool}", "{tool}" }
+                span { class: "answer-tag", title: answer.title(),
+                    if let Some(sign) = sign {
+                        Icon { kind: sign, size: 13 }
+                    }
+                    "{answer.word()}"
+                }
+                span { class: "call-description", "{detail.line}" }
+                if foldable {
+                    span { class: if shown { "chev open" } else { "chev" },
+                        Icon { kind: IconKind::ChevronRight, size: 16 }
+                    }
+                }
+            }
+            Fold { open: shown,
+                div { class: "io",
+                    if !detail.asked.is_empty() {
+                        div {
+                            span { class: "k", "IN" }
+                            span { class: "v", "{detail.asked}" }
+                        }
+                    }
+                    if let Some(said) = detail.said {
+                        div {
+                            span { class: "k" }
+                            span { class: "v", "{said}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn PlanCard(agent: AgentId, plan: PlanView) -> Element {
+    let phone: Phone = use_context();
+    let PlanView {
+        pending,
+        markdown,
+        folder,
+        state,
+    } = plan;
+    let waiting = state.waiting();
+    let sent = matches!(state, CardState::Waiting { sent: true });
+    let outcome = match state {
+        CardState::Ended { outcome } => Some(outcome),
+        CardState::Waiting { .. } => None,
+    };
+    let decide = move |decision: PlanDecision| {
+        let pending = pending.clone();
+        move |_| {
+            let pending = pending.clone();
+            phone.change(|_, _| actions::answer_plan(agent, pending, decision));
+        }
+    };
+    rsx! {
+        div { class: card_class("plan-card", waiting),
+            div { class: "card-head",
+                Icon { kind: IconKind::List, size: 16 }
+                span { class: "card-title", "{cards::PLAN_HEADING}" }
+                WaitingPill { shown: waiting && !sent }
+            }
+            Markdown { markdown, folder }
+            Fold { open: waiting, instant: true,
+                div { class: "card-actions column",
+                    for (decision , class) in [
+                        (PlanDecision::AcceptEdits, "button primary"),
+                        (PlanDecision::AskBeforeEdits, "button"),
+                        (PlanDecision::KeepPlanning, "button quiet"),
+                    ]
+                    {
+                        button {
+                            key: "{cards::plan_choice(decision)}",
+                            class,
+                            r#type: "button",
+                            disabled: sent,
+                            onclick: decide(decision),
+                            "{cards::plan_choice(decision)}"
+                        }
+                    }
+                }
+            }
+            if let Some(outcome) = outcome {
+                span { class: "card-note appear", "{outcome}" }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn QuestionCard(agent: AgentId, item: ItemId, question: Question, sent: bool) -> Element {
+    let waiting = question.answer == AnswerState::Waiting;
+    // Only a card answered while on screen folds into its line: one drawn answered shows at once.
+    let drawn_waiting = use_hook(|| waiting);
+    rsx! {
+        Fold { open: waiting, instant: true,
+            WaitingQuestion { agent, item, question: question.clone(), sent }
+        }
+        Fold { open: !waiting, instant: !drawn_waiting,
+            EndedQuestion { question }
+        }
+    }
+}
+
+/// A question that waits: one tab per question, its options, an "Other" field, and the buttons.
+/// The questions' panels share one place, so the card keeps the height of the tallest.
+#[component]
+fn WaitingQuestion(agent: AgentId, item: ItemId, question: Question, sent: bool) -> Element {
+    let phone: Phone = use_context();
+    let pending = question.pending.clone();
+    // Its own draft alone: typing elsewhere leaves the card as it is.
+    let draft = use_memo(move || phone.drafts.read().questions.get(&pending).cloned());
+    // Once answered, the card folds shut as it was: the state has let its draft go.
+    let mut last = use_hook(|| CopyValue::new((None::<QuestionDraft>, false)));
+    let (draft, sent) = if question.answer == AnswerState::Waiting {
+        let live = (draft(), sent);
+        last.set(live.clone());
+        live
+    } else {
+        last.peek().clone()
+    };
+    let moved_at = use_signal(|| None::<Instant>);
+    let count = question.questions.len();
+    let shown = actions::shown_question(&question, draft.as_ref());
+    let has_answer = |asked: usize| draft.as_ref().is_some_and(|draft| draft.has_answer(asked));
+    let answered = (0..count).filter(|&asked| has_answer(asked)).count();
+    let complete = count == 0 || actions::question_answers(&question, draft.as_ref()).is_some();
+    let next = actions::next_unanswered(&question, draft.as_ref())
+        .filter(|_| !complete)
+        .and_then(|next| {
+            let asked = question.questions.get(next)?;
+            Some((next, cards::tab_label(asked, next)))
+        });
+    let send_label = if sent {
+        cards::SENDING
+    } else {
+        cards::send_answers_label(count)
+    };
+    let for_tabs = question.clone();
+    let for_next = question.clone();
+    rsx! {
+        div { class: "card question-card waiting",
+            div { class: "card-head",
+                Icon { kind: IconKind::Info, size: 16 }
+                span { class: "card-title", "{cards::question_heading(&question)}" }
+                if count > 1 {
+                    span { class: "question-count", "{answered} of {count} answered" }
+                }
+            }
+            if count > 1 {
+                div { class: "question-tabs", role: "tablist",
+                    for (index , tab) in question.questions.iter().enumerate() {
+                        {
+                            let done = has_answer(index);
+                            let question = for_tabs.clone();
+                            let label = cards::tab_label(tab, index);
+                            rsx! {
+                                button {
+                                    key: "{index}",
+                                    class: if index == shown { "question-tab current" } else { "question-tab" },
+                                    r#type: "button",
+                                    role: "tab",
+                                    aria_selected: index == shown,
+                                    onclick: move |_| {
+                                        let mut drafts = phone.drafts;
+                                        actions::show_question(&mut drafts.write(), &question, index);
+                                    },
+                                    span { class: "tab-label", title: "{label}", "{label}" }
+                                    span { class: if done { "tab-marks done" } else { "tab-marks" },
+                                        span { class: "tab-dot", aria_hidden: true }
+                                        span { class: "tab-check",
+                                            Icon { kind: IconKind::Check, size: 13 }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "question-panels",
+                for (index , asked) in question.questions.iter().enumerate() {
+                    QuestionPanel {
+                        key: "{index}",
+                        question: question.clone(),
+                        index,
+                        shown: index == shown,
+                        picks: draft.as_ref().and_then(|draft| draft.picks.get(index).cloned()).unwrap_or_default(),
+                        other: draft.as_ref().and_then(|draft| draft.other.get(index).cloned()).unwrap_or_default(),
+                        multiple: asked.selection == Selection::Multiple,
+                        sent,
+                        moved_at,
+                    }
+                }
+            }
+            div { class: "card-actions stretch",
+                if count > 1 {
+                    button {
+                        class: "button",
+                        r#type: "button",
+                        disabled: next.is_none() || sent,
+                        onclick: move |_| {
+                            if let Some((next, _)) = next {
+                                let mut drafts = phone.drafts;
+                                actions::show_question(&mut drafts.write(), &for_next, next);
+                            }
+                        },
+                        match &next {
+                            Some((_, label)) => rsx! { "Next: {label}" },
+                            None => rsx! { "Next" },
+                        }
+                    }
+                }
+                button {
+                    class: if complete { "button primary" } else { "button" },
+                    r#type: "button",
+                    disabled: !complete || sent,
+                    onclick: move |_| {
+                        phone.change_with_drafts(|state, drafts| {
+                            actions::submit_question(state, drafts, agent, item)
+                        });
+                    },
+                    "{send_label}"
+                }
+            }
+        }
+    }
+}
+
+/// One question's text and options. Every panel stays in the page, one over the other, and only
+/// the shown one is seen and takes taps.
+#[component]
+fn QuestionPanel(
+    question: Question,
+    index: usize,
+    shown: bool,
+    picks: BTreeSet<usize>,
+    other: String,
+    multiple: bool,
+    sent: bool,
+    moved_at: Signal<Option<Instant>>,
+) -> Element {
+    let phone: Phone = use_context();
+    let Some(asked) = question.questions.get(index).cloned() else {
+        return rsx! {};
+    };
+    let mark = if multiple {
+        "option-mark box"
+    } else {
+        "option-mark"
+    };
+    // A single choice sends the pick alone: the "Other" text counts only without one.
+    let other_counts = !other.trim().is_empty() && (multiple || picks.is_empty());
+    let for_other = question.clone();
+    rsx! {
+        div {
+            class: if shown { "question-panel shown" } else { "question-panel" },
+            inert: (!shown).then_some(true),
+            aria_hidden: !shown,
+            p { class: "question-text",
+                "{asked.text}"
+                if multiple {
+                    span { class: "question-kind", " {cards::PICK_ANY}" }
+                }
+            }
+            div { class: "option-list", role: if multiple { "group" } else { "radiogroup" },
+                for (option_index , option) in asked.options.iter().enumerate() {
+                    {
+                        let picked = picks.contains(&option_index);
+                        let question = question.clone();
+                        rsx! {
+                            button {
+                                key: "{option_index}",
+                                class: if picked { "option-row picked" } else { "option-row" },
+                                r#type: "button",
+                                role: if multiple { "checkbox" } else { "radio" },
+                                aria_checked: picked,
+                                disabled: sent,
+                                onclick: move |_| {
+                                    let guarded = moved_at
+                                        .peek()
+                                        .is_some_and(|at| at.elapsed() < NEXT_QUESTION_GUARD);
+                                    if guarded {
+                                        return;
+                                    }
+                                    let mut drafts = phone.drafts;
+                                    let mut drafts = drafts.write();
+                                    actions::pick_option(&mut drafts, &question, index, option_index);
+                                    let now_shown = actions::shown_question(
+                                        &question,
+                                        drafts.questions.get(&question.pending),
+                                    );
+                                    if now_shown != index {
+                                        moved_at.set(Some(Instant::now()));
+                                    }
+                                },
+                                span { class: mark, aria_hidden: true }
+                                span { class: "option-text",
+                                    span { class: "option-label", "{option.label}" }
+                                    if !option.description.is_empty() {
+                                        span { class: "option-description", "{option.description}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                label { class: if other_counts { "option-row other picked" } else { "option-row other" },
+                    span { class: mark, aria_hidden: true }
+                    input {
+                        class: "option-other",
+                        r#type: "text",
+                        aria_label: cards::OTHER_ANSWER,
+                        placeholder: cards::OTHER_PLACEHOLDER,
+                        disabled: sent,
+                        initial_value: "{other}",
+                        oninput: move |event: FormEvent| {
+                            let mut drafts = phone.drafts;
+                            actions::set_other_answer(&mut drafts.write(), &for_other, index, event.value());
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A question once answered or withdrawn: one line, and a tap shows each answer.
+#[component]
+fn EndedQuestion(question: Question) -> Element {
+    let mut open = use_signal(|| false);
+    let answers = match &question.answer {
+        AnswerState::Answered(answers) => answers.clone(),
+        AnswerState::Waiting | AnswerState::Cancelled => Vec::new(),
+    };
+    let shown = open();
+    rsx! {
+        div { class: "question-ended",
+            button {
+                class: "tool-head",
+                r#type: "button",
+                aria_expanded: shown,
+                disabled: answers.is_empty(),
+                onclick: move |_| open.toggle(),
+                span { class: "tool-meta", "{cards::question_outcome(&question)}" }
+                if !answers.is_empty() {
+                    span { class: if shown { "chev open" } else { "chev" },
+                        Icon { kind: IconKind::ChevronRight, size: 16 }
+                    }
+                }
+            }
+            Fold { open: shown,
+                div { class: "question-answers",
+                    for (index , (asked , answer)) in question.questions.iter().zip(&answers).enumerate() {
+                        div { key: "{index}", class: "question-answer",
+                            span { class: "question-tag", "{cards::tab_label(asked, index)}" }
+                            span { "{cards::answer_words(answer)}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

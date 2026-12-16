@@ -15,6 +15,7 @@ use std::path::Path;
 
 use cockpit_app::render::{self, DiffRow, SearchTool};
 use cockpit_app::state::call_stage::CallStage;
+use cockpit_app::state::cards::RequestDetail;
 use cockpit_app::state::chat_rows::{self, Row, top_items, waits_for_answer};
 use cockpit_app::state::find::{FindPane, Needle};
 use cockpit_app::state::tool_shape::ToolShape;
@@ -26,11 +27,10 @@ use cockpit_protocol::{
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
-use crate::ui::code::TOO_LARGE_TO_SHOW;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::tool_rows;
 use crate::ui::transcript::{
-    Children, EDIT_CONTEXT_LINES, EDIT_PREVIEW_ROWS, RequestDetail, SUBAGENT_NAME, THINKING_LABEL,
+    Children, EDIT_CONTEXT_LINES, EDIT_PREVIEW_ROWS, SUBAGENT_NAME, THINKING_LABEL,
     children_by_parent, compact_line, hides_output,
 };
 
@@ -362,7 +362,7 @@ impl Gatherer<'_, '_> {
         };
         match edit.texts {
             EditTexts::Kept => self.preview(id, &edit.old_text, &edit.new_text),
-            EditTexts::TooLarge => self.add(TOO_LARGE_TO_SHOW),
+            EditTexts::TooLarge => self.add(render::TOO_LARGE_TO_SHOW),
         }
         if call.status == ToolCallStatus::Failed {
             self.add(call.output.as_deref().unwrap_or_default());

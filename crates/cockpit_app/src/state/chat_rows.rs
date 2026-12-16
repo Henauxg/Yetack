@@ -298,6 +298,10 @@ pub struct ChatUnits<'item> {
     pub awaiting: BTreeSet<ItemId>,
     /// The first new item, which the "New" divider stays above.
     pub divider: Option<ItemId>,
+    /// The calls whose line says you allowed them.
+    pub allowed: BTreeSet<ItemId>,
+    /// The requests answered a moment ago, whose card is leaving, with what takes its place.
+    pub leaving: BTreeMap<ItemId, CardLeaves>,
 }
 
 /// The rows of `entry`'s chat and their units, as `state` shows them.
@@ -306,7 +310,11 @@ pub fn chat_units<'item>(state: &AppState, entry: &'item AgentEntry) -> ChatUnit
     let loaded: BTreeSet<ItemId> = items.iter().map(|item| item.id).collect();
     let awaiting = awaiting_approval(&items);
     let sign_in_notice = accounts::sign_in_turn(entry).and_then(|turn| turn.notice);
-    let top = top_items(&items, &loaded, sign_in_notice);
+    let TopItems {
+        items: top,
+        allowed,
+        leaving,
+    } = TopItems::of(&items, &loaded, sign_in_notice, &entry.cards_leaving_ids());
     let divider = actions::new_divider(state, entry.id());
     let rows = rows(&top, &awaiting, divider);
     let units = work_runs::units(&rows, &awaiting, divider);
@@ -315,6 +323,8 @@ pub fn chat_units<'item>(state: &AppState, entry: &'item AgentEntry) -> ChatUnit
         units,
         awaiting,
         divider,
+        allowed,
+        leaving,
     }
 }
 

@@ -6,16 +6,20 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use cockpit_app::machine::MachineId;
+use cockpit_app::render::{DiffRow, Language};
 use cockpit_app::state::call_stage::{CallStage, StepState};
-use cockpit_app::state::chat_rows::{self, Row};
+use cockpit_app::state::cards::{RequestAnswer, RequestDetail};
+use cockpit_app::state::chat_rows::{self, CardLeaves, Row};
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::tool_shape::{self, ToolShape};
 use cockpit_app::state::work_runs::{self, Unit, WorkSummary};
-use cockpit_app::state::{AgentEntry, AppState, HistoryState, Revision, actions, file_edits};
+use cockpit_app::state::{
+    AgentEntry, AppState, HistoryState, Revision, actions, cards, file_edits,
+};
 use cockpit_app::{format, path_style, render};
 use cockpit_protocol::{
-    AgentId, AgentStatus, AgentSummary, ItemBody, ItemId, NoticeKind, ToolCall, ToolCallStatus,
-    TranscriptItem, TurnOutcome,
+    AgentId, AgentStatus, AgentSummary, Approval, EditTexts, ItemBody, ItemId, NoticeKind,
+    PendingId, Question, ToolCall, ToolCallStatus, TranscriptItem, TurnOutcome,
 };
 
 /// The most lines of a call's output its open line shows.
@@ -43,6 +47,8 @@ pub struct ChatSource {
     summary: AgentSummary,
     history: HistoryState,
     divider: Option<ItemId>,
+    /// The cards whose answer is on its way, whose buttons take no second tap.
+    answers_sent: BTreeSet<PendingId>,
     /// Today, which the messages' times name or leave out.
     day: String,
 }
@@ -55,6 +61,7 @@ pub fn source(state: &AppState, agent: AgentId, now: SystemTime) -> Option<ChatS
         summary: entry.summary.clone(),
         history: entry.transcript.history().clone(),
         divider: actions::new_divider(state, agent),
+        answers_sent: entry.answers_sent.clone(),
         day: format::local_day(now).to_string(),
     })
 }
@@ -128,8 +135,14 @@ pub enum StepShape {
         text: String,
         kind: NoticeKind,
     },
-    /// A card the phone does not draw yet, as a line.
-    Card(CardState),
+    Approval(ApprovalStep),
+    Plan(PlanView),
+    /// A question, whose picks the card reads from the drafts.
+    Question {
+        question: Question,
+        /// Its answers are on their way.
+        sent: bool,
+    },
     /// The line under a turn: "Turn done at 15:12, in 6 min 12 s, $0.62 at API prices".
     TurnEnd {
         text: String,
@@ -137,10 +150,96 @@ pub enum StepShape {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The most rows of an edit an approval shows: what is allowed must show before it is allowed,
+/// and past this a line says how many more lines there are.
+const APPROVAL_ROWS: usize = 40;
+
+/// Where a card stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CardState {
-    Waiting,
-    Answered,
+    /// `sent`: the answer is on its way, and the card takes no second tap.
+    Waiting { sent: bool },
+    /// What the answer was, or that Claude Code withdrew the card.
+    Ended { outcome: String },
+}
+
+impl CardState {
+    pub fn waiting(&self) -> bool {
+        matches!(self, Self::Waiting { .. })
+    }
+}
+
+/// An approval that waits, as its card shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalView {
+    pub pending: PendingId,
+    /// "Claude asks to run a command".
+    pub heading: String,
+    /// The command in full, or the daemon's summary. Empty for an edit.
+    pub asked: String,
+    /// The whole input of another tool, as indented JSON.
+    pub input: Option<String>,
+    pub edit: Option<EditShown>,
+    /// Why Claude Code asks, when it says.
+    pub reason: Option<String>,
+    /// The answer is on its way: the buttons take no second tap.
+    pub sent: bool,
+}
+
+/// The change an edit's approval asks to make.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditShown {
+    /// The file's name.
+    pub name: String,
+    pub diff: EditDiff,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditDiff {
+    /// The first rows, and how many lines follow them.
+    Rows { rows: Vec<DiffRow>, more: usize },
+    /// The daemon did not keep the texts.
+    TooLarge,
+}
+
+/// A request Claude Code no longer waits on: one line, which opens on what it asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestLine {
+    pub tool: String,
+    pub answer: RequestAnswer,
+    pub detail: RequestDetail,
+}
+
+/// An approval: its card while it waits, then its line once answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalStep {
+    Waiting(ApprovalView),
+    /// Answered a moment ago: the card folds away as its line, if any, takes its place.
+    Leaving {
+        card: ApprovalView,
+        then: Option<RequestLine>,
+    },
+    Answered(RequestLine),
+}
+
+impl ApprovalStep {
+    /// The line that stands for the request once answered.
+    pub fn line(&self) -> Option<&RequestLine> {
+        match self {
+            Self::Waiting(_) => None,
+            Self::Leaving { then, .. } => then.as_ref(),
+            Self::Answered(line) => Some(line),
+        }
+    }
+}
+
+/// A plan, as its card shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanView {
+    pub pending: PendingId,
+    pub markdown: String,
+    pub folder: PathBuf,
+    pub state: CardState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,6 +251,8 @@ pub struct CallLine {
     pub file: Option<String>,
     pub changes: Option<LineChanges>,
     pub stage: CallStage,
+    /// You allowed it when Claude Code asked: its line says so.
+    pub allowed: bool,
     pub input: Option<String>,
     pub output: Option<String>,
 }
@@ -182,6 +283,8 @@ pub fn view(
     let mut chat = Chat {
         entry,
         awaiting: &units.awaiting,
+        allowed: &units.allowed,
+        leaving: &units.leaving,
         now,
         counted,
     };
@@ -224,6 +327,8 @@ fn history_line(history: &HistoryState) -> HistoryLine {
 struct Chat<'chat> {
     entry: &'chat AgentEntry,
     awaiting: &'chat BTreeSet<ItemId>,
+    allowed: &'chat BTreeSet<ItemId>,
+    leaving: &'chat BTreeMap<ItemId, CardLeaves>,
     now: SystemTime,
     counted: &'chat mut CountedEdits,
 }
@@ -309,13 +414,36 @@ impl Chat<'_> {
                 text: text.clone(),
                 kind: *kind,
             },
-            ItemBody::Approval(_) | ItemBody::Question(_) | ItemBody::Plan(_) => {
-                if chat_rows::waits_for_answer(item) {
-                    StepShape::Card(CardState::Waiting)
-                } else {
-                    StepShape::Card(CardState::Answered)
-                }
+            ItemBody::Approval(approval) => {
+                let line = RequestAnswer::of(&approval.answer).map(|answer| RequestLine {
+                    tool: approval.tool.clone(),
+                    answer,
+                    detail: RequestDetail::of(&self.entry.summary.folder, approval),
+                });
+                let step = match (self.leaving.get(&item.id), line) {
+                    (Some(leaves), line) => ApprovalStep::Leaving {
+                        // It keeps the look it had once its answer went.
+                        card: ApprovalView {
+                            sent: true,
+                            ..self.approval(approval)
+                        },
+                        then: line.filter(|_| *leaves == CardLeaves::Line),
+                    },
+                    (None, Some(line)) => ApprovalStep::Answered(line),
+                    (None, None) => ApprovalStep::Waiting(self.approval(approval)),
+                };
+                StepShape::Approval(step)
             }
+            ItemBody::Plan(plan) => StepShape::Plan(PlanView {
+                pending: plan.pending.clone(),
+                markdown: plan.markdown.clone(),
+                folder: self.entry.summary.folder.clone(),
+                state: self.card_state(&plan.pending, cards::plan_outcome(&plan.answer)),
+            }),
+            ItemBody::Question(question) => StepShape::Question {
+                question: question.clone(),
+                sent: self.entry.answers_sent.contains(&question.pending),
+            },
             ItemBody::TurnEnd(end) => {
                 let ended = end
                     .ended_at
@@ -331,6 +459,52 @@ impl Chat<'_> {
             shape,
             linked_below: false,
         })
+    }
+
+    fn approval(&self, approval: &Approval) -> ApprovalView {
+        let folder = &self.entry.summary.folder;
+        let edit = approval.edit.as_ref().map(|edit| EditShown {
+            name: file_edits::call_path(folder, &edit.path).name,
+            diff: if edit.texts == EditTexts::Kept {
+                let diff = render::diff_lines(
+                    &edit.old_text,
+                    &edit.new_text,
+                    Language::from_path(&edit.path),
+                    2,
+                    1,
+                    APPROVAL_ROWS,
+                );
+                EditDiff::Rows {
+                    rows: diff.rows,
+                    more: diff.more,
+                }
+            } else {
+                EditDiff::TooLarge
+            },
+        });
+        ApprovalView {
+            pending: approval.pending.clone(),
+            heading: cards::approval_heading(approval, folder),
+            asked: if edit.is_some() {
+                String::new()
+            } else {
+                cards::approval_text(approval)
+            },
+            input: cards::approval_input(approval),
+            edit,
+            reason: approval.reason.clone(),
+            sent: self.entry.answers_sent.contains(&approval.pending),
+        }
+    }
+
+    /// `outcome`: what the card's answer was, `None` while it waits.
+    fn card_state(&self, pending: &PendingId, outcome: Option<String>) -> CardState {
+        match outcome {
+            Some(outcome) => CardState::Ended { outcome },
+            None => CardState::Waiting {
+                sent: self.entry.answers_sent.contains(pending),
+            },
+        }
     }
 
     fn call_line(&mut self, id: ItemId, call: &ToolCall, awaits_approval: bool) -> CallLine {
@@ -355,27 +529,31 @@ impl Chat<'_> {
         let file = file.or_else(|| edit.map(|edit| file_edits::call_path(folder, &edit.path).name));
         // The file's name says what the summary would.
         let meta = meta.filter(|_| file.is_none());
-        let changes = edit.map(|edit| {
-            let ended = call.status != ToolCallStatus::Running;
-            if ended && let Some(known) = self.counted.get(&id) {
-                return *known;
-            }
-            let diff = render::diff_lines(&edit.old_text, &edit.new_text, None, 0, 1, 0);
-            let counted = LineChanges {
-                added: diff.added,
-                removed: diff.removed,
-            };
-            if ended {
-                self.counted.insert(id, counted);
-            }
-            counted
-        });
+        // An edit too large to keep holds no texts, so it has no counts to show.
+        let changes = edit
+            .filter(|edit| edit.texts == EditTexts::Kept)
+            .map(|edit| {
+                let ended = call.status != ToolCallStatus::Running;
+                if ended && let Some(known) = self.counted.get(&id) {
+                    return *known;
+                }
+                let diff = render::diff_lines(&edit.old_text, &edit.new_text, None, 0, 1, 0);
+                let counted = LineChanges {
+                    added: diff.added,
+                    removed: diff.removed,
+                };
+                if ended {
+                    self.counted.insert(id, counted);
+                }
+                counted
+            });
         CallLine {
             name: tool_shape::call_name(&call.tool),
             meta,
             file,
             changes,
             stage: CallStage::new(call, awaits_approval),
+            allowed: self.allowed.contains(&id),
             input: shape.input().map(str::to_owned),
             output: call.output.as_deref().map(last_lines),
         }
@@ -423,7 +601,9 @@ mod tests {
 
     use cockpit_app::sample::{self, item};
     use cockpit_app::state::fixtures::{state_with, summary};
-    use cockpit_protocol::{CostUsd, ItemBody, TokenUsage, TurnEnd};
+    use cockpit_protocol::{
+        AnswerState, ApprovalAnswer, ApprovalDecision, CostUsd, ItemBody, TokenUsage, TurnEnd,
+    };
 
     use super::*;
 
@@ -741,6 +921,201 @@ mod tests {
 
         assert_ne!(today, tomorrow);
         assert_eq!(today, source(&state, agent, now));
+    }
+
+    fn approval(answer: AnswerState<ApprovalAnswer>) -> Approval {
+        Approval {
+            pending: PendingId::new("request-1".to_owned()),
+            tool: "Bash".to_owned(),
+            summary: "git push".to_owned(),
+            input: serde_json::json!({"command": "git push -u origin fix-links"}),
+            edit: None,
+            reason: Some("Push the branch.".to_owned()),
+            answer,
+            tool_call: None,
+        }
+    }
+
+    fn first_shape(state: &AppState) -> StepShape {
+        let built = view(
+            state,
+            AgentId::new(AGENT),
+            SystemTime::now(),
+            &mut CountedEdits::new(),
+        );
+        let first = built.unwrap().steps.into_iter().next();
+        first.map(|step| step.shape).unwrap()
+    }
+
+    #[test]
+    fn a_waiting_approval_shows_its_command_and_takes_no_second_answer_once_sent() {
+        let pending = PendingId::new("request-1".to_owned());
+        let item = item(1, None, ItemBody::Approval(approval(AnswerState::Waiting)));
+        let mut state = state(AgentStatus::NeedsYou, vec![item]);
+        let shown = |state: &AppState| match first_shape(state) {
+            StepShape::Approval(ApprovalStep::Waiting(card)) => card,
+            other => panic!("{other:?}"),
+        };
+
+        let before = shown(&state);
+        let entry = state.agents.get_mut(&AgentId::new(AGENT)).unwrap();
+        entry.answers_sent.insert(pending);
+        let after = shown(&state);
+
+        assert_eq!(before.heading, "Claude asks to run a command");
+        assert_eq!(before.asked, "git push -u origin fix-links");
+        assert_eq!(before.reason.as_deref(), Some("Push the branch."));
+        assert!(!before.sent);
+        assert!(after.sent, "the answer is on its way");
+    }
+
+    #[test]
+    fn an_answered_approval_is_one_line_with_what_became_of_it() {
+        let denied = AnswerState::Answered(ApprovalAnswer {
+            decision: ApprovalDecision::Deny,
+            message: Some("Not yet.".to_owned()),
+        });
+        let state = state(
+            AgentStatus::Idle,
+            vec![item(1, None, ItemBody::Approval(approval(denied)))],
+        );
+
+        let StepShape::Approval(ApprovalStep::Answered(line)) = first_shape(&state) else {
+            panic!("an answered approval is a line");
+        };
+        assert_eq!(line.answer, RequestAnswer::Denied);
+        assert_eq!(line.detail.line, "git push -u origin fix-links");
+        assert_eq!(line.detail.said.as_deref(), Some("You said: Not yet."));
+    }
+
+    /// The card of an approval answered a moment ago folds away as its line takes its place; an
+    /// approval allowed on its call's line leaves only that line, which says so.
+    #[test]
+    fn an_answered_card_leaves_for_its_line_or_its_calls() {
+        use std::time::Instant;
+
+        let allowed = AnswerState::Answered(ApprovalAnswer {
+            decision: ApprovalDecision::Allow,
+            message: None,
+        });
+        let mut on_its_call = approval(allowed.clone());
+        let call = bash(1, ToolCallStatus::Running);
+        on_its_call.tool_call = Some(call.id);
+        let mut state = state(
+            AgentStatus::Working,
+            vec![
+                call,
+                item(2, None, ItemBody::Approval(on_its_call)),
+                item(3, None, ItemBody::Approval(approval(allowed))),
+            ],
+        );
+        let entry = state.agents.get_mut(&AgentId::new(AGENT)).unwrap();
+        entry.cards_leaving.insert(ItemId::new(3), Instant::now());
+
+        let built = view(
+            &state,
+            AgentId::new(AGENT),
+            SystemTime::now(),
+            &mut CountedEdits::new(),
+        );
+        let shapes: Vec<StepShape> = built
+            .unwrap()
+            .steps
+            .into_iter()
+            .map(|step| step.shape)
+            .collect();
+
+        let [
+            StepShape::Call(call),
+            StepShape::Approval(ApprovalStep::Leaving { card, then }),
+        ] = shapes.as_slice()
+        else {
+            panic!("{shapes:?}");
+        };
+        assert!(call.allowed, "the call's line says you allowed it");
+        assert!(
+            card.sent,
+            "a leaving card keeps the look it had once its answer went"
+        );
+        assert!(
+            then.as_ref()
+                .is_some_and(|line| line.answer == RequestAnswer::Allowed)
+        );
+    }
+
+    #[test]
+    fn an_edit_too_large_to_keep_shows_no_change_and_no_counts() {
+        use cockpit_protocol::{EditTexts, FileEdit};
+
+        let too_large = FileEdit {
+            path: "/home/dev/tides/src/tz.rs".into(),
+            old_text: String::new(),
+            new_text: String::new(),
+            texts: EditTexts::TooLarge,
+        };
+        let mut asked = approval(AnswerState::Waiting);
+        asked.tool = "Edit".to_owned();
+        asked.edit = Some(too_large.clone());
+        let mut call = sample::bash("", "", ToolCallStatus::Done, None);
+        call.tool = "Edit".to_owned();
+        call.edit = Some(too_large);
+        let state = state(
+            AgentStatus::NeedsYou,
+            vec![
+                item(1, None, ItemBody::ToolCall(call)),
+                item(2, None, ItemBody::Approval(asked)),
+            ],
+        );
+
+        let built = view(
+            &state,
+            AgentId::new(AGENT),
+            SystemTime::now(),
+            &mut CountedEdits::new(),
+        );
+        let shapes: Vec<StepShape> = built
+            .unwrap()
+            .steps
+            .into_iter()
+            .map(|step| step.shape)
+            .collect();
+        let [
+            StepShape::Call(line),
+            StepShape::Approval(ApprovalStep::Waiting(approval)),
+        ] = shapes.as_slice()
+        else {
+            panic!("{shapes:?}");
+        };
+        assert_eq!(line.changes, None, "no counts to show");
+        let edit = approval.edit.as_ref().unwrap();
+        assert_eq!(edit.name, "tz.rs");
+        assert_eq!(edit.diff, EditDiff::TooLarge);
+    }
+
+    #[test]
+    fn an_answered_plan_says_what_was_chosen() {
+        use cockpit_protocol::{Plan, PlanAnswer, PlanDecision};
+
+        let plan = Plan {
+            pending: PendingId::new("request-2".to_owned()),
+            markdown: "Add a cache.".to_owned(),
+            answer: AnswerState::Answered(PlanAnswer {
+                decision: PlanDecision::AskBeforeEdits,
+                message: None,
+            }),
+        };
+
+        let shown = chat(AgentStatus::Idle, vec![item(1, None, ItemBody::Plan(plan))]);
+
+        let Some(StepShape::Plan(plan)) = shown.steps.first().map(|step| &step.shape) else {
+            panic!("{:?}", shown.steps);
+        };
+        assert_eq!(
+            plan.state,
+            CardState::Ended {
+                outcome: "You approved the plan. Claude asks before each edit.".to_owned()
+            }
+        );
     }
 
     #[test]

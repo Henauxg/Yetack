@@ -5,15 +5,17 @@ use std::collections::BTreeMap;
 use cockpit_app::format;
 use cockpit_app::state::actions;
 use cockpit_app::state::call_stage::{CallStage, StepState};
-use cockpit_protocol::{AgentId, NoticeKind};
+use cockpit_app::state::cards::RequestAnswer;
+use cockpit_protocol::{AgentId, AnswerState, NoticeKind};
 use dioxus::prelude::*;
 
+use super::cards::{ApprovalStepView, PlanCard, QuestionCard};
 use super::composer::Composer;
 use super::icons::{Icon, IconKind};
 use super::markdown::Markdown;
 use super::parts::{AppBar, Empty, Fold, Lead};
 use crate::chat_view::{
-    self, CallLine, CardState, ChatView, CountedEdits, FoldKey, HistoryLine, Step, StepShape,
+    self, CallLine, ChatView, CountedEdits, FoldKey, HistoryLine, Step, StepShape,
 };
 use crate::phone::{Clock, Phone};
 
@@ -77,7 +79,7 @@ pub fn AgentPage(agent: AgentId) -> Element {
             div { class: "chat",
                 HistoryView { agent, history }
                 for step in steps {
-                    StepView { key: "{step.id.get()}", step, decided }
+                    StepView { key: "{step.id.get()}", agent, step, decided }
                 }
                 if working {
                     WorkingLine { agent }
@@ -140,7 +142,7 @@ fn HistoryView(agent: AgentId, history: HistoryLine) -> Element {
 }
 
 #[component]
-fn StepView(step: Step, decided: Decided) -> Element {
+fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
     let Step {
         id,
         shape,
@@ -202,7 +204,7 @@ fn StepView(step: Step, decided: Decided) -> Element {
                     Fold { open,
                         div { class: "run-steps",
                             for step in steps {
-                                StepView { key: "{step.id.get()}", step, decided }
+                                StepView { key: "{step.id.get()}", agent, step, decided }
                             }
                         }
                     }
@@ -220,16 +222,25 @@ fn StepView(step: Step, decided: Decided) -> Element {
                 }
             }
         }
-        StepShape::Card(card) => {
-            let (state, words) = match card {
-                CardState::Waiting => (
-                    StepState::Waiting,
-                    "Waits for an answer. Answer it in Yetack on a computer.",
-                ),
-                CardState::Answered => (StepState::Plain, "Answered."),
-            };
+        StepShape::Approval(step) => rsx! {
+            ApprovalStepView { agent, step, linked }
+        },
+        StepShape::Plan(plan) => {
+            let class = card_step_class(plan.state.waiting());
             rsx! {
-                LineStep { state, linked, words }
+                div { class: "{class}{linked}",
+                    span { class: "step-dot", aria_hidden: true }
+                    PlanCard { agent, plan }
+                }
+            }
+        }
+        StepShape::Question { question, sent } => {
+            let class = card_step_class(question.answer == AnswerState::Waiting);
+            rsx! {
+                div { class: "{class}{linked}",
+                    span { class: "step-dot", aria_hidden: true }
+                    QuestionCard { agent, item: id, question, sent }
+                }
             }
         }
         StepShape::TurnEnd { text, failed } => {
@@ -267,6 +278,7 @@ fn CallView(fold: FoldKey, call: CallLine, linked: &'static str, decided: Decide
         file,
         changes,
         stage,
+        allowed,
         input,
         output,
     } = call;
@@ -297,6 +309,14 @@ fn CallView(fold: FoldKey, call: CallLine, linked: &'static str, decided: Decide
                 }
                 if let Some(meta) = meta {
                     span { class: "call-description", "{meta}" }
+                }
+                if allowed {
+                    span {
+                        class: "answer-tag",
+                        title: RequestAnswer::Allowed.title(),
+                        Icon { kind: IconKind::Check, size: 13 }
+                        "{RequestAnswer::Allowed.word()}"
+                    }
                 }
                 if stage == CallStage::Running {
                     span { class: "running-word", "running" }
@@ -331,6 +351,15 @@ fn Chevron(open: bool) -> Element {
     let class = if open { "chev open" } else { "chev" };
     rsx! {
         span { class, Icon { kind: IconKind::ChevronRight, size: 16 } }
+    }
+}
+
+/// A card's step: its dot waits in amber until the card is answered.
+fn card_step_class(waiting: bool) -> &'static str {
+    if waiting {
+        "step step-waiting card-step"
+    } else {
+        "step step-plain card-step"
     }
 }
 

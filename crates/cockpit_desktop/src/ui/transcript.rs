@@ -12,6 +12,7 @@ use cockpit_app::perf::{self, Timed};
 use cockpit_app::prefs::ToolCallDetail;
 use cockpit_app::render::{self, Diff, Found, Language, OutputPart, SearchTool, diff_lines};
 use cockpit_app::state::call_stage::{CallStage, StepState};
+use cockpit_app::state::cards::{RequestAnswer, RequestDetail};
 use cockpit_app::state::chat_rows::{self, CardLeaves, Row, TopItems, waits_for_answer};
 use cockpit_app::state::message_origin::OriginLine;
 use cockpit_app::state::send_later::LimitStop;
@@ -24,9 +25,9 @@ use cockpit_app::state::{
 };
 use cockpit_app::{format, path_style};
 use cockpit_protocol::{
-    AgentId, AgentStatus, AnswerState, Approval, ApprovalAnswer, ApprovalDecision, EditTexts,
-    ItemBody, ItemId, NoticeKind, SignInWait, Timestamp, ToolCall, ToolCallStatus, TranscriptItem,
-    TurnEnd, TurnOutcome, UserMessage,
+    AgentId, AgentStatus, AnswerState, Approval, EditTexts, ItemBody, ItemId, NoticeKind,
+    SignInWait, Timestamp, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome,
+    UserMessage,
 };
 use dioxus::prelude::*;
 use jiff::civil::Date;
@@ -36,7 +37,7 @@ use crate::bridge;
 use crate::connection::{Clock, Cockpit, Today};
 use crate::perf_box::{self, ChatStage};
 use crate::ui::accounts::SignInCard;
-use crate::ui::cards::{self, ApprovalCard, PlanCard};
+use crate::ui::cards::{ApprovalCard, PlanCard};
 use crate::ui::chat_scroll::{
     self, CHAT_SCROLL_ID, ENTRY_CLASS, FOLD_BUTTON_CLASS, InView, JumpToLatest, NewDivider,
 };
@@ -2120,56 +2121,16 @@ fn tool_title(
     }
 }
 
-/// What became of a request, as its tag says it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Answer {
-    Allowed,
-    Denied,
-    /// Claude Code withdrew the request, after an interrupt or when its process ended.
-    Withdrawn,
-}
-
-impl Answer {
-    fn of(answer: &AnswerState<ApprovalAnswer>) -> Option<Self> {
-        match answer {
-            AnswerState::Waiting => None,
-            AnswerState::Answered(ApprovalAnswer {
-                decision: ApprovalDecision::Allow,
-                ..
-            }) => Some(Self::Allowed),
-            AnswerState::Answered(ApprovalAnswer {
-                decision: ApprovalDecision::Deny,
-                ..
-            }) => Some(Self::Denied),
-            AnswerState::Cancelled => Some(Self::Withdrawn),
-        }
-    }
-}
-
 /// A grey word on a call's line, after a green check or a red cross: whether you allowed or denied
 /// what Claude Code asked.
 #[component]
-fn AnswerTag(answer: Answer) -> Element {
-    let (class, sign, text, title) = match answer {
-        Answer::Allowed => (
-            "answer-tag allowed",
-            Some(IconKind::Check),
-            "allowed",
-            "You allowed it when Claude Code asked",
-        ),
-        Answer::Denied => (
-            "answer-tag denied",
-            Some(IconKind::Close),
-            "denied",
-            "You denied it when Claude Code asked",
-        ),
-        Answer::Withdrawn => (
-            "answer-tag",
-            None,
-            "withdrawn",
-            "Claude Code stopped asking before you answered",
-        ),
+fn AnswerTag(answer: RequestAnswer) -> Element {
+    let (class, sign) = match answer {
+        RequestAnswer::Allowed => ("answer-tag allowed", Some(IconKind::Check)),
+        RequestAnswer::Denied => ("answer-tag denied", Some(IconKind::Close)),
+        RequestAnswer::Withdrawn => ("answer-tag", None),
     };
+    let (text, title) = (answer.word(), answer.title());
     rsx! {
         span { class, title,
             if let Some(sign) = sign {
@@ -2185,7 +2146,7 @@ fn AnswerTag(answer: Answer) -> Element {
 #[component]
 fn ApprovalLine(agent: AgentId, id: ItemId, folder: PathBuf, approval: Approval) -> Element {
     let (open, decided) = use_call_fold(agent, id);
-    let Some(answer) = Answer::of(&approval.answer) else {
+    let Some(answer) = RequestAnswer::of(&approval.answer) else {
         return rsx! {};
     };
     let RequestDetail { line, asked, said } = RequestDetail::of(&folder, &approval);
@@ -2225,41 +2186,6 @@ fn ApprovalLine(agent: AgentId, id: ItemId, folder: PathBuf, approval: Approval)
                 }
             }
         }
-    }
-}
-
-/// What an answered request's line shows, and what it shows unfolded.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct RequestDetail {
-    /// After the tag: an edit's file name, or the first line of a command or a summary.
-    pub line: String,
-    /// What it asked, whole: a command, an edit's file, or a tool's whole input.
-    pub asked: String,
-    /// What you said when you denied it.
-    pub said: Option<String>,
-}
-
-impl RequestDetail {
-    pub(super) fn of(folder: &Path, approval: &Approval) -> Self {
-        let text = cards::approval_text(approval);
-        let (line, asked) = match &approval.edit {
-            Some(edit) => (
-                file_edits::call_path(folder, &edit.path).name,
-                file_edits::shown_path(folder, &edit.path),
-            ),
-            None => (
-                text.lines().next().unwrap_or_default().to_owned(),
-                cards::approval_input(approval).unwrap_or(text),
-            ),
-        };
-        let said = match &approval.answer {
-            AnswerState::Answered(ApprovalAnswer {
-                message: Some(message),
-                ..
-            }) => Some(format!("You said: {message}")),
-            AnswerState::Answered(_) | AnswerState::Waiting | AnswerState::Cancelled => None,
-        };
-        Self { line, asked, said }
     }
 }
 
@@ -2718,7 +2644,7 @@ fn ToolView(
                 },
                 {tool_title(agent, &folder, &call, &shape, layout)}
                 if allowed {
-                    AnswerTag { answer: Answer::Allowed }
+                    AnswerTag { answer: RequestAnswer::Allowed }
                 }
                 if stage == CallStage::Running {
                     RunningMeta { agent, item: id }
@@ -2819,7 +2745,7 @@ fn EditView(
                 button { class: "path-link mono", onclick: open_file, "{shown.name}" }
                 {call_folder(&shown.folder, &edit.path)}
                 if allowed {
-                    AnswerTag { answer: Answer::Allowed }
+                    AnswerTag { answer: RequestAnswer::Allowed }
                 }
                 match meta {
                     EditMeta::Stage(words) => rsx! {
@@ -3077,10 +3003,8 @@ mod tests {
     use std::time::UNIX_EPOCH;
 
     use cockpit_protocol::{
-        Approval, ApprovalAnswer, ApprovalDecision, CostUsd, EditTexts, FileEdit, MessageOrigin,
-        NoticeKind, PendingId, TaskId, Timestamp, TokenUsage,
+        CostUsd, EditTexts, FileEdit, MessageOrigin, NoticeKind, TaskId, Timestamp, TokenUsage,
     };
-    use serde_json::Value;
 
     use super::*;
 
@@ -3110,91 +3034,6 @@ mod tests {
             (None, "A background task ended")
         );
         assert_eq!(task_label(" \"Fix\" ended"), (None, " \"Fix\" ended"));
-    }
-
-    #[test]
-    fn a_request_is_tagged_with_what_became_of_it() {
-        assert_eq!(Answer::of(&AnswerState::Waiting), None);
-        assert_eq!(
-            Answer::of(&answered(ApprovalDecision::Allow)),
-            Some(Answer::Allowed)
-        );
-        assert_eq!(
-            Answer::of(&answered(ApprovalDecision::Deny)),
-            Some(Answer::Denied)
-        );
-        assert_eq!(Answer::of(&AnswerState::Cancelled), Some(Answer::Withdrawn));
-    }
-
-    /// The daemon's summary keeps a command's first line, and may be empty for an MCP tool.
-    #[test]
-    fn an_answered_request_unfolds_to_what_it_asked_whole() {
-        let folder = Path::new("/work/app");
-        let with = |tool: &str, summary: &str, input: Value, answer| Approval {
-            pending: PendingId::new("request-1".to_owned()),
-            tool: tool.to_owned(),
-            summary: summary.to_owned(),
-            input,
-            edit: None,
-            reason: None,
-            answer,
-            tool_call: None,
-        };
-        let command = with(
-            "Bash",
-            "cargo clean",
-            serde_json::json!({ "command": "cargo clean\ncargo build" }),
-            AnswerState::Answered(ApprovalAnswer {
-                decision: ApprovalDecision::Deny,
-                message: Some("Keep the cache.".to_owned()),
-            }),
-        );
-        let mcp = with(
-            "mcp__notes__search",
-            "",
-            serde_json::json!({ "query": "release" }),
-            AnswerState::Cancelled,
-        );
-        let edit = Approval {
-            edit: Some(FileEdit {
-                path: PathBuf::from("/work/app/src/grid.rs"),
-                old_text: "a".to_owned(),
-                new_text: "b".to_owned(),
-                texts: EditTexts::Kept,
-            }),
-            ..with(
-                "Edit",
-                "src/grid.rs",
-                Value::Null,
-                answered(ApprovalDecision::Allow),
-            )
-        };
-
-        assert_eq!(
-            RequestDetail::of(folder, &command),
-            RequestDetail {
-                line: "cargo clean".to_owned(),
-                asked: "cargo clean\ncargo build".to_owned(),
-                said: Some("You said: Keep the cache.".to_owned()),
-            }
-        );
-        assert_eq!(
-            RequestDetail::of(folder, &mcp),
-            RequestDetail {
-                line: String::new(),
-                asked: "{\n  \"query\": \"release\"\n}".to_owned(),
-                said: None,
-            },
-            "the line does not show the input's first line"
-        );
-        assert_eq!(
-            RequestDetail::of(folder, &edit),
-            RequestDetail {
-                line: "grid.rs".to_owned(),
-                asked: "src/grid.rs".to_owned(),
-                said: None,
-            }
-        );
     }
 
     #[test]
@@ -3467,13 +3306,6 @@ mod tests {
             }),
             ..call("Write", "notes.txt", status)
         }
-    }
-
-    fn answered(decision: ApprovalDecision) -> AnswerState<ApprovalAnswer> {
-        AnswerState::Answered(ApprovalAnswer {
-            decision,
-            message: None,
-        })
     }
 
     fn item(id: u32, parent: Option<u32>, body: ItemBody) -> TranscriptItem {

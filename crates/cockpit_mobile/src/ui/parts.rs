@@ -205,13 +205,17 @@ pub fn Empty(icon: IconKind, title: String, text: String, children: Element) -> 
 }
 
 /// What opens below a line, or above the tools: it unfolds, and folds away before it leaves the page.
+/// `instant`: open as the page draws it, it shows at once the first time, as a card drawn answered
+/// does.
 #[component]
-pub fn Fold(open: bool, children: Element) -> Element {
+pub fn Fold(open: bool, #[props(default)] instant: bool, children: Element) -> Element {
     let Some(shown) = use_presence(open.then_some(())) else {
         return rsx! {};
     };
     let class = if shown.leaving {
         "chat-fold leaving"
+    } else if instant && shown.opening == 1 {
+        "chat-fold instant"
     } else {
         "chat-fold"
     };

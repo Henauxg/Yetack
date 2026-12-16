@@ -9,6 +9,7 @@ use similar::{ChangeTag, DiffOp, TextDiff};
 
 use super::capped::{self, Capped};
 use super::syntax::{self, Language, Span, TokenClass};
+use crate::format;
 
 /// How long a diff may take before similar approximates it, so a huge file cannot freeze the UI.
 const DIFF_TIMEOUT: Duration = Duration::from_millis(300);
@@ -43,6 +44,26 @@ pub enum DiffRow {
     Folded {
         lines: u32,
     },
+}
+
+/// What a diff shows in place of its rows when the daemon left the edit's texts out.
+pub const TOO_LARGE_TO_SHOW: &str = "Too large to show";
+
+/// The last row of a diff or a view cut short: "3 more lines not shown".
+pub fn lines_not_shown(more: usize) -> String {
+    format!(
+        "{} not shown",
+        format::count(more, "more line", "more lines")
+    )
+}
+
+/// The row of a diff that stands for the unchanged lines it leaves out: "4 unchanged lines".
+pub fn unchanged_lines(lines: u32) -> String {
+    if lines == 1 {
+        "1 unchanged line".to_owned()
+    } else {
+        format!("{lines} unchanged lines")
+    }
 }
 
 /// The first rows of a diff, and its line counts.

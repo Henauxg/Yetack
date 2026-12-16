@@ -4,6 +4,7 @@ mod add_server;
 mod agent_page;
 mod agents;
 mod app;
+mod cards;
 mod composer;
 mod host_key;
 mod icons;

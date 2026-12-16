@@ -2,7 +2,7 @@
 //! tabs. Once answered or withdrawn, it folds to one line, and a click on the line shows every
 //! question with its answer.
 
-use cockpit_app::state::{QuestionDraft, actions};
+use cockpit_app::state::{QuestionDraft, actions, cards};
 use cockpit_protocol::{
     AgentId, AnswerState, AskedQuestion, ItemId, Question, QuestionAnswer, QuestionOption,
     Selection,
@@ -77,15 +77,6 @@ pub fn QuestionCard(agent: AgentId, item: ItemId, question: Question, place: Car
     }
 }
 
-/// A tab's label: the question's header, or its place when Claude gave none.
-fn tab_label(asked: &AskedQuestion, index: usize) -> String {
-    if asked.header.is_empty() {
-        format!("Question {}", index + 1)
-    } else {
-        asked.header.clone()
-    }
-}
-
 /// A question that waits for an answer. `leaving` is true while it folds shut after the answer.
 #[component]
 fn WaitingQuestion(
@@ -138,15 +129,11 @@ fn WaitingQuestion(
         live_sent
     };
     let answered = (0..count).filter(|&asked| draft.has_answer(asked)).count();
-    let title = if count == 1 {
-        "Claude asks a question".to_owned()
-    } else {
-        format!("Claude asks {count} questions")
-    };
+    let title = cards::question_heading(&question);
     let next = question
         .questions
         .get(shown + 1)
-        .map(|asked| tab_label(asked, shown + 1));
+        .map(|asked| cards::tab_label(asked, shown + 1));
     let options = question
         .questions
         .get(shown)
@@ -158,11 +145,7 @@ fn WaitingQuestion(
     } else {
         actions::next_unanswered(&question, Some(&draft)).is_some()
     };
-    let send_label = if count == 1 {
-        "Send the answer"
-    } else {
-        "Send the answers"
-    };
+    let send_label = cards::send_answers_label(count);
     let next_question = question.clone();
     rsx! {
         div {
@@ -186,7 +169,7 @@ fn WaitingQuestion(
                             let question = question.clone();
                             let current = asked_index == shown;
                             let done = draft.has_answer(asked_index);
-                            let label = tab_label(asked, asked_index);
+                            let label = cards::tab_label(asked, asked_index);
                             rsx! {
                                 button {
                                     key: "{asked_index}",
@@ -257,7 +240,7 @@ fn WaitingQuestion(
                     },
                     span { class: "send-labels",
                         span { class: if sent { "off" }, aria_hidden: sent, "{send_label}" }
-                        span { class: if !sent { "off" }, aria_hidden: !sent, "Sending…" }
+                        span { class: if !sent { "off" }, aria_hidden: !sent, "{cards::SENDING}" }
                     }
                 }
                 if place == CardPlace::Chat {
@@ -334,7 +317,7 @@ fn QuestionPanel(
             span { class: "question-text",
                 "{asked.text}"
                 if multiple {
-                    span { class: "question-kind", "Pick any" }
+                    span { class: "question-kind", "{cards::PICK_ANY}" }
                 }
             }
             div { class: "option-list", role: if multiple { "group" } else { "radiogroup" },
@@ -372,11 +355,11 @@ fn QuestionPanel(
                         id: dictates.then(|| answer_field_id(agent, item, asked_index)),
                         class: "other-field",
                         rows: "1",
-                        aria_label: "Other answer",
+                        aria_label: cards::OTHER_ANSWER,
                         // The talk key dictates here, and the script names the field by them.
                         "data-answer-item": dictates.then(|| item.get().to_string()),
                         "data-answer-asked": dictates.then(|| asked_index.to_string()),
-                        placeholder: "Other: type your own…",
+                        placeholder: cards::OTHER_PLACEHOLDER,
                         initial_value: "{other_seed}",
                         oninput: {
                             let question = other_question.clone();
@@ -410,15 +393,6 @@ fn enter_answers(key: &Key, modifiers: Modifiers, composing: bool) -> bool {
     *key == Key::Enter && !modifiers.shift() && !modifiers.alt() && !composing
 }
 
-/// An answer in words: the picked labels, then the "Other" text in quotes.
-fn answer_words(answer: &QuestionAnswer) -> String {
-    let mut words = answer.selected.clone();
-    if let Some(other) = &answer.other {
-        words.push(format!("“{other}”"));
-    }
-    words.join(", ")
-}
-
 /// A question once answered or withdrawn: one line, and a click on it shows every question.
 #[component]
 fn EndedQuestion(question: Question) -> Element {
@@ -428,12 +402,7 @@ fn EndedQuestion(question: Question) -> Element {
         AnswerState::Waiting | AnswerState::Cancelled => &[],
     };
     let answered = matches!(question.answer, AnswerState::Answered(_));
-    let count = question.questions.len();
-    let what = match (answered, count) {
-        (false, _) => "Withdrawn before an answer".to_owned(),
-        (true, 1) => "You answered".to_owned(),
-        (true, count) => format!("You answered {count} questions"),
-    };
+    let what = cards::question_outcome(&question);
     let is_open = open();
     rsx! {
         div { class: if is_open { "question-ended open" } else { "question-ended" },
@@ -456,7 +425,7 @@ fn EndedQuestion(question: Question) -> Element {
                                 span { class: "ended-header", "{asked.header}" }
                             }
                             if let Some(answer) = answers.get(asked_index) {
-                                "{answer_words(answer)}"
+                                "{cards::answer_words(answer)}"
                             }
                         }
                     }
@@ -504,12 +473,12 @@ fn EndedPart(asked: AskedQuestion, index: usize, answer: Option<QuestionAnswer>)
     let other = answer.as_ref().and_then(|answer| answer.other.as_deref());
     rsx! {
         div { class: "ended-question",
-            span { class: "question-tag", title: "{tab_label(&asked, index)}", "{tab_label(&asked, index)}" }
+            span { class: "question-tag", title: "{cards::tab_label(&asked, index)}", "{cards::tab_label(&asked, index)}" }
             div { class: "ended-question-body",
                 span { class: "question-text",
                     "{asked.text}"
                     if asked.selection == Selection::Multiple {
-                        span { class: "question-kind", "Pick any" }
+                        span { class: "question-kind", "{cards::PICK_ANY}" }
                     }
                 }
                 for option in picked {

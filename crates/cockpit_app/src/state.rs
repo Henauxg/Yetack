@@ -10,6 +10,7 @@ mod app_state;
 mod apply;
 pub mod blocks_view;
 pub mod call_stage;
+pub mod cards;
 pub mod chat_images;
 pub mod chat_reveal;
 pub mod chat_rows;
