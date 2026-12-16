@@ -166,7 +166,9 @@ pub fn App() -> Element {
         };
     }
     let closes_on_click = state.ui.popover_closes_on_click();
-    let disconnected = machine_line::lost_connection(state.selected_machine_state());
+    let disconnected = state
+        .selected_machine_state()
+        .is_some_and(machine_line::lost_connection);
     let share = state.prefs.file_view.share();
     let sidebar_width = state.prefs.sidebar.width();
     let files_width = state.prefs.files_pane.width();

@@ -10,8 +10,8 @@ use cockpit_app::machine::MachineId;
 use cockpit_app::state::accounts::{self, Billing, PlanChip};
 use cockpit_app::state::file_tree::LineTotals;
 use cockpit_app::state::{
-    AgentEntry, Loadable, Popover, TitlePlace, actions, claude_code_version, file_tree, git,
-    terminals, title_emoji,
+    AgentEntry, Loadable, MachineState, Popover, TitlePlace, actions, claude_code_version,
+    file_tree, git, terminals, title_emoji,
 };
 use cockpit_app::{format, path_style};
 use cockpit_protocol::{
@@ -449,7 +449,9 @@ fn UsageCard() -> Element {
         .map(|moment| format::ago_in_sentence(moment, now));
     let billed_to_key = accounts::billing(&state, machine, agent_account) == Billing::Environment;
     // Before the connection, the plan's windows are unknown, not missing.
-    let plan_loading = !state.selected_machine_state().is_connected();
+    let plan_loading = !state
+        .selected_machine_state()
+        .is_some_and(MachineState::is_connected);
     let summary = &entry.summary;
     let context_loading = entry.context_loading
         || matches!(entry.details, Loadable::NotRequested | Loadable::Loading);

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_protocol::{
@@ -705,13 +705,6 @@ impl MachineState {
         }
         self.connection = ConnectionState::Connecting { attempt };
     }
-
-    /// What the app knows of a machine it does not reach: nothing.
-    pub fn unknown() -> &'static Self {
-        static UNKNOWN: LazyLock<MachineState> =
-            LazyLock::new(|| MachineState::new(DaemonLabel::ssh(String::new())));
-        &UNKNOWN
-    }
 }
 
 /// The machines the app reaches, by number.
@@ -766,10 +759,10 @@ impl Machines {
             .map(|(machine, known)| (*machine, known))
     }
 
-    /// The machine a choice that names none takes: the first one. `MachineId::default()` while
-    /// the app knows none.
-    pub fn first(&self) -> MachineId {
-        self.known.keys().next().copied().unwrap_or_default()
+    /// The machine a choice that names none takes: the first one. `None` while the app knows
+    /// none.
+    pub fn first(&self) -> Option<MachineId> {
+        self.known.keys().next().copied()
     }
 
     pub fn len(&self) -> usize {
@@ -910,18 +903,18 @@ impl AppState {
         }
     }
 
-    /// The machine of the selected agent, else the first one.
-    pub fn selected_machine(&self) -> MachineId {
+    /// The machine of the selected agent, else the first one. `None` while the app knows no
+    /// machine.
+    pub fn selected_machine(&self) -> Option<MachineId> {
         self.ui
             .selected
-            .map_or_else(|| self.machines.first(), MachineId::of)
+            .map(MachineId::of)
+            .or_else(|| self.machines.first())
     }
 
-    /// What the app knows of the selected agent's machine.
-    pub fn selected_machine_state(&self) -> &MachineState {
-        self.machines
-            .get_or_first(self.selected_machine())
-            .unwrap_or_else(|| MachineState::unknown())
+    /// What the app knows of the selected agent's machine, else of the first one.
+    pub fn selected_machine_state(&self) -> Option<&MachineState> {
+        self.machines.get_or_first(self.selected_machine()?)
     }
 
     /// The name of the daemon machine `agent` is on, which keys the agent's preferences. `None`
@@ -1163,6 +1156,25 @@ mod tests {
                 tool_call: Some(ItemId::new(CALL)),
             }),
         }
+    }
+
+    #[test]
+    fn an_app_without_a_machine_makes_none_up() {
+        use crate::state::pages::PageKey;
+        use crate::state::{Drafts, accounts, actions};
+
+        let mut state = AppState::new();
+        actions::open_new_agent(&mut state, &mut Drafts::default());
+
+        assert_eq!(state.machines.first(), None);
+        assert_eq!(state.selected_machine(), None);
+        assert!(state.selected_machine_state().is_none());
+        assert!(!accounts::shows_labels(&state, MachineId::new(0)));
+        assert!(accounts::ordered_ids(&state, MachineId::new(0)).is_empty());
+        assert!(
+            state.ui.pages.dock_of(&PageKey::NewAgent).is_none(),
+            "no machine can start an agent"
+        );
     }
 
     #[test]

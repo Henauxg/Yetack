@@ -1868,9 +1868,10 @@ async fn run_demo(
     loop {
         tokio::select! {
             _ = load_ticks.tick() => {
-                let machine = state.peek().selected_machine();
-                let answer = demo::answer_from(&state.peek(), machine, &Request::MachineLoad);
-                show_load(load, machine, LoadView::from_result(answer));
+                if let Some(machine) = state.peek().selected_machine() {
+                    let answer = demo::answer_from(&state.peek(), machine, &Request::MachineLoad);
+                    show_load(load, machine, LoadView::from_result(answer));
+                }
             }
             outgoing = requests.next() => {
                 let outgoing = match outgoing {
@@ -2368,7 +2369,7 @@ impl Shell for DesktopShell {
 
     /// The load shows the selected agent's machine.
     fn wants_load(&self, state: &AppState) -> bool {
-        state.selected_machine() == self.task.machine
+        state.selected_machine() == Some(self.task.machine)
     }
 
     fn show_load(&mut self, view: LoadView) {

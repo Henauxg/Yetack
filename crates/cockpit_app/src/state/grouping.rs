@@ -176,7 +176,7 @@ pub fn machine_on_project_head(state: &AppState, project: &ProjectKey) -> Option
     if !state.machines.several() {
         return None;
     }
-    project_machine(state, project).filter(|&machine| machine != state.machines.first())
+    project_machine(state, project).filter(|&machine| Some(machine) != state.machines.first())
 }
 
 /// The machine a row names, when nothing above it says it: with several machines, for an agent
@@ -184,7 +184,7 @@ pub fn machine_on_project_head(state: &AppState, project: &ProjectKey) -> Option
 /// no line per machine. `None` otherwise.
 pub fn machine_shown_on_row(state: &AppState, agent: AgentId) -> Option<MachineId> {
     let machine = MachineId::of(agent);
-    if !state.machines.several() || machine == state.machines.first() {
+    if !state.machines.several() || Some(machine) == state.machines.first() {
         return None;
     }
     let shown = match state.prefs.sidebar.group_by {
@@ -213,7 +213,7 @@ pub fn machine_tag(state: &AppState, machine: MachineId) -> Option<String> {
     let others: Vec<&str> = state
         .machines
         .all()
-        .filter(|&(other, _)| other != machine && other != first)
+        .filter(|&(other, _)| other != machine && Some(other) != first)
         .map(|(_, other)| other.daemon.machine.as_str())
         .collect();
     let tag = (TAG_MIN_CHARS..name.chars().count())

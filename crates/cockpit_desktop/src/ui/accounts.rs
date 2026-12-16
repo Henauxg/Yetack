@@ -209,7 +209,7 @@ pub fn AccountsButton() -> Element {
     let dots: Vec<AccountColor> = {
         let state = cockpit.state.read();
         let machine = state.selected_machine();
-        if accounts::shows_labels(&state, machine) {
+        if let Some(machine) = machine.filter(|&machine| accounts::shows_labels(&state, machine)) {
             let labels = accounts::labels(&state, machine).into_iter();
             labels.map(|label| label.color).collect()
         } else {

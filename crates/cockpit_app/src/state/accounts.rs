@@ -75,32 +75,30 @@ pub struct AccountLabel {
     pub color: AccountColor,
 }
 
-/// What the app knows of `machine`, whose daemon has the accounts. Each machine numbers its own
-/// accounts, so an account id means something only with its machine.
-pub(super) fn known(state: &AppState, machine: MachineId) -> &MachineState {
-    state
-        .machines
-        .get_or_first(machine)
-        .unwrap_or_else(|| MachineState::unknown())
+/// What the app knows of `machine`, whose daemon has the accounts, else of the first machine.
+/// Each machine numbers its own accounts, so an account id means something only with its machine.
+/// `None` while the app knows no machine.
+pub(super) fn known(state: &AppState, machine: MachineId) -> Option<&MachineState> {
+    state.machines.get_or_first(machine)
 }
 
 /// Labels show once there is a choice: two accounts or more on the machine.
 pub fn shows_labels(state: &AppState, machine: MachineId) -> bool {
-    known(state, machine).accounts.len() >= 2
+    known(state, machine).is_some_and(|known| known.accounts.len() >= 2)
 }
 
 pub fn account(state: &AppState, machine: MachineId, id: AccountId) -> Option<&Account> {
-    known(state, machine)
+    known(state, machine)?
         .accounts
         .iter()
         .find(|account| account.id == id)
 }
 
 pub fn color(state: &AppState, machine: MachineId, id: AccountId) -> AccountColor {
-    state
-        .prefs
-        .accounts
-        .color(&known(state, machine).daemon.machine, id)
+    match known(state, machine) {
+        Some(known) => state.prefs.accounts.color(&known.daemon.machine, id),
+        None => AccountColor::for_id(id),
+    }
 }
 
 /// The account's label, whatever the number of accounts.
@@ -130,7 +128,9 @@ pub fn labels(state: &AppState, machine: MachineId) -> Vec<AccountLabel> {
 
 /// The machine's accounts in the order chosen in the Accounts page, else the daemon's.
 pub fn ordered_ids(state: &AppState, machine: MachineId) -> Vec<AccountId> {
-    let known = known(state, machine);
+    let Some(known) = known(state, machine) else {
+        return Vec::new();
+    };
     let ids: Vec<AccountId> = known.accounts.iter().map(|account| account.id).collect();
     state.prefs.accounts.ordered(&known.daemon.machine, &ids)
 }
@@ -177,7 +177,9 @@ pub fn step_account(
 }
 
 pub(super) fn save_order(state: &mut AppState, machine: MachineId, order: Vec<AccountId>) {
-    let name = known(state, machine).daemon.machine.clone();
+    let Some(name) = known(state, machine).map(|known| known.daemon.machine.clone()) else {
+        return;
+    };
     state.prefs.accounts.set_order(&name, order);
 }
 
@@ -196,9 +198,9 @@ pub enum Billing {
 }
 
 pub fn billing(state: &AppState, machine: MachineId, id: AccountId) -> Billing {
-    let sign_ins = &known(state, machine).sign_ins;
+    let sign_ins = known(state, machine).map(|known| &known.sign_ins);
     if let Some(route) = sign_ins
-        .route(id)
+        .and_then(|sign_ins| sign_ins.route(id))
         .filter(|route| *route != ClaudeRoute::Anthropic)
     {
         return Billing::Provider(route);
@@ -208,7 +210,7 @@ pub fn billing(state: &AppState, machine: MachineId, id: AccountId) -> Billing {
     {
         return Billing::Environment;
     }
-    match sign_ins.sign_in(id) {
+    match sign_ins.and_then(|sign_ins| sign_ins.sign_in(id)) {
         Some(SignIn::NotSignedIn) => Billing::NotSignedIn,
         Some(SignIn::SignedIn | SignIn::Unknown) | None => Billing::Plan,
     }
@@ -216,7 +218,7 @@ pub fn billing(state: &AppState, machine: MachineId, id: AccountId) -> Billing {
 
 /// The account's plan usage: the default account's comes apart from the others'.
 pub fn plan_usage(state: &AppState, machine: MachineId, id: AccountId) -> Option<&PlanUsage> {
-    let known = known(state, machine);
+    let known = known(state, machine)?;
     if id.is_default() {
         return Some(&known.plan_usage);
     }
@@ -468,7 +470,8 @@ pub fn sign_in_turn(entry: &AgentEntry) -> Option<SignInTurn> {
 /// Whether Claude Code refused the API key or token the account takes from the daemon's
 /// environment. With neither variable set, Claude Code used the folder's login instead.
 pub fn credentials_refused(state: &AppState, machine: MachineId, id: AccountId) -> bool {
-    known(state, machine).sign_ins.environment_credentials == EnvironmentCredentials::Set
+    known(state, machine)
+        .is_some_and(|known| known.sign_ins.environment_credentials == EnvironmentCredentials::Set)
         && account(state, machine, id)
             .is_some_and(|account| account.credentials == CredentialSource::Environment)
 }
@@ -482,7 +485,7 @@ pub fn credentials_refused(state: &AppState, machine: MachineId, id: AccountId) 
 pub fn can_send_again(state: &AppState, entry: &AgentEntry, turn: &SignInTurn) -> bool {
     let id = entry.summary.account;
     let machine = MachineId::of(entry.id());
-    let checked = known(state, machine).sign_ins.sign_in(id);
+    let checked = known(state, machine).and_then(|known| known.sign_ins.sign_in(id));
     let cannot_tell = checked == Some(SignIn::Unknown)
         || account(state, machine, id)
             .is_some_and(|account| account.credentials == CredentialSource::Environment);
@@ -683,7 +686,11 @@ pub fn open_accounts(state: &mut AppState, expanded: Option<AccountId>) {
         Some(page) => page.machine(),
         None => match (state.ui.pages.focused(), state.ui.pages.new_agent()) {
             (Some(PageKey::NewAgent), Some(form)) => form.machine,
-            _ => state.selected_machine(),
+            _ => match state.selected_machine() {
+                Some(machine) => machine,
+                // No machine has accounts to list.
+                None => return,
+            },
         },
     };
     pages::replace(
@@ -731,7 +738,9 @@ pub fn toggle_account(state: &mut AppState, id: AccountId) {
 }
 
 pub fn set_color(state: &mut AppState, machine: MachineId, id: AccountId, color: AccountColor) {
-    let name = known(state, machine).daemon.machine.clone();
+    let Some(name) = known(state, machine).map(|known| known.daemon.machine.clone()) else {
+        return;
+    };
     state.prefs.accounts.set_color(&name, id, color);
 }
 
@@ -831,11 +840,15 @@ pub struct AddAccountForm {
 }
 
 pub fn open_add_account(state: &mut AppState, drafts: &mut Drafts) {
-    let machine = state
+    let Some(machine) = state
         .ui
         .pages
         .accounts()
-        .map_or_else(|| state.selected_machine(), AccountsPage::machine);
+        .map(AccountsPage::machine)
+        .or_else(|| state.selected_machine())
+    else {
+        return;
+    };
     state.ui.popover = None;
     state
         .ui
@@ -855,7 +868,7 @@ pub fn open_add_account(state: &mut AppState, drafts: &mut Drafts) {
 pub fn free_color(state: &AppState, machine: MachineId) -> AccountColor {
     use strum::VariantArray;
 
-    let accounts = &known(state, machine).accounts;
+    let accounts = known(state, machine).map_or(&[][..], |known| known.accounts.as_slice());
     let taken: Vec<AccountColor> = accounts
         .iter()
         .map(|account| color(state, machine, account.id))
@@ -894,7 +907,9 @@ pub(super) fn proposed_folder_after(
     let home = style.parent(&text)?;
     let folder_name = account_folder_name(name);
     let taken = |folder: &str| {
-        let mut folders = known(state, machine).accounts.iter();
+        let mut folders = known(state, machine)
+            .into_iter()
+            .flat_map(|known| &known.accounts);
         folders.any(|account| style.same_path(&account.folder.to_string_lossy(), folder))
             || added.iter().any(|other| style.same_path(other, folder))
     };
@@ -916,7 +931,7 @@ pub fn type_account_name(state: &AppState, drafts: &mut Drafts, name: String) ->
     }
     let machine = match state.ui.pages.accounts() {
         Some(AccountsPage::Add(form)) => form.machine,
-        _ => state.selected_machine(),
+        _ => state.selected_machine()?,
     };
     let folder = proposed_folder(state, machine, &draft.name).unwrap_or_default();
     draft.folder.clone_from(&folder);

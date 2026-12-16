@@ -1365,7 +1365,7 @@ mod tests {
         with_cloud_machine(&mut state, 1, "a1");
         let machine = MachineId::new(1);
         state.machines.get_mut(machine).unwrap().connection = ConnectionState::Connected;
-        let here = state.machines.first();
+        let here = state.machines.first().unwrap();
         state.machines.get_mut(here).unwrap().connection = ConnectionState::Connected;
         let mut drafts = Drafts::default();
         actions::open_new_agent(&mut state, &mut drafts);

@@ -773,10 +773,10 @@ fn id_section(state: &AppState, form: &NewAgentForm, lookup: &SessionLookup) -> 
         }
         return IdSection::Found(session.clone());
     }
-    let daemon = &accounts::known(state, machine).daemon;
-    let place = match daemon.place {
-        DaemonPlace::Here { .. } => "this computer".to_owned(),
-        DaemonPlace::Ssh => daemon.machine.clone(),
+    let place = match accounts::known(state, machine).map(|known| &known.daemon) {
+        Some(daemon) if daemon.place != DaemonPlace::Ssh => "this computer".to_owned(),
+        Some(daemon) => daemon.machine.clone(),
+        None => String::new(),
     };
     let name = |id: AccountId| {
         accounts::label_of(state, machine, id)

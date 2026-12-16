@@ -612,10 +612,14 @@ pub fn open_new(state: &mut AppState, drafts: &mut Drafts, now: SystemTime) {
                 entry.summary.folder.clone(),
             )
         });
-    let machine = selected.as_ref().map_or_else(
-        || state.machines.first(),
-        |(agent, ..)| MachineId::of(*agent),
-    );
+    let machine = selected
+        .as_ref()
+        .map(|(agent, ..)| MachineId::of(*agent))
+        .or_else(|| state.machines.first());
+    // No machine can run a task.
+    let Some(machine) = machine else {
+        return;
+    };
     let (account, folder) = selected.map_or(
         (AccountId::DEFAULT, PathBuf::new()),
         |(_, account, folder)| (account, folder),

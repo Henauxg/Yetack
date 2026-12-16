@@ -322,9 +322,10 @@ fn what_for(
 /// Whether the machine's daemon answered that it has neither `ANTHROPIC_API_KEY` nor
 /// `ANTHROPIC_AUTH_TOKEN`. Before its answer, nobody knows.
 fn lacks_key(state: &AppState, machine: MachineId) -> bool {
-    let sign_ins = &accounts::known(state, machine).sign_ins;
-    sign_ins.checked_at.is_some()
-        && sign_ins.environment_credentials == EnvironmentCredentials::Unset
+    accounts::known(state, machine).is_some_and(|known| {
+        known.sign_ins.checked_at.is_some()
+            && known.sign_ins.environment_credentials == EnvironmentCredentials::Unset
+    })
 }
 
 /// The accounts the target does not have: the page ticks them as it opens. It leaves the

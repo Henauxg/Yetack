@@ -2650,7 +2650,9 @@ pub fn mcp_remove(agent: AgentId, server: String, scope: McpScope) -> Vec<Outgoi
 /// Hides a server from every agent's view, or shows it again. The daemon keeps the setting.
 /// The setting is the selected agent's machine's.
 pub fn set_mcp_hidden(state: &mut AppState, server: &str, hidden: bool) -> Vec<Outgoing> {
-    let machine = state.selected_machine();
+    let Some(machine) = state.selected_machine() else {
+        return Vec::new();
+    };
     let Some(known) = state.machines.get_mut(machine) else {
         return Vec::new();
     };
@@ -3107,7 +3109,11 @@ pub fn open_new_agent(state: &mut AppState, drafts: &mut Drafts) {
                 .get(*machine)
                 .is_some_and(MachineState::is_connected)
         })
-        .unwrap_or_else(|| state.machines.first());
+        .or_else(|| state.machines.first());
+    // No machine can start an agent.
+    let Some(machine) = machine else {
+        return;
+    };
     let folder = opening_folder(state, selected, machine);
     // A project picked by hand, which the folder alone would not give again.
     let project = copied
@@ -3355,7 +3361,11 @@ pub fn resumable_sessions<'state>(
         .ui
         .pages
         .new_agent()
-        .map_or_else(|| state.machines.first(), |form| form.machine);
+        .map(|form| form.machine)
+        .or_else(|| state.machines.first());
+    let Some(machine) = machine else {
+        return Vec::new();
+    };
     let account = account.filter(|&id| accounts::account(state, machine, id).is_some());
     let query = query.to_lowercase();
     let running: BTreeSet<&ClaudeSessionId> = state
@@ -3447,9 +3457,12 @@ pub fn resume_session(
             return Vec::new();
         }
         form.starting = true;
-        machine = form.machine;
+        machine = Some(form.machine);
         project = form.project.clone();
     }
+    let Some(machine) = machine else {
+        return Vec::new();
+    };
     vec![Outgoing {
         request: Request::SessionsResume(SessionResumeParams {
             session: session.clone(),

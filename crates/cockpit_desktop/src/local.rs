@@ -2,6 +2,8 @@
 //! desktop keeps of its daemon beside it. `main` adds the machine before the window opens, and no
 //! change removes it.
 
+use std::sync::LazyLock;
+
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::update_offer::OlderDaemon;
 use cockpit_app::state::update_plan::UpdatePlan;
@@ -60,12 +62,12 @@ pub fn new_state(daemon: &ReachLabel) -> AppState {
     state
 }
 
-/// What the app knows of this computer.
+/// What the app knows of this computer. `main` adds it before the window opens and nothing
+/// removes it, so the fallback, a socket not reached yet, never shows.
 pub fn this(state: &AppState) -> &MachineState {
-    state
-        .machines
-        .get(THIS)
-        .unwrap_or_else(|| MachineState::unknown())
+    static NOT_ADDED: LazyLock<MachineState> =
+        LazyLock::new(|| MachineState::new(ReachLabel::socket().shared()));
+    state.machines.get(THIS).unwrap_or(&NOT_ADDED)
 }
 
 /// What the app knows of this computer, to change.

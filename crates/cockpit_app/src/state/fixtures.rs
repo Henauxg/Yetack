@@ -110,12 +110,16 @@ pub fn state_on(daemon: DaemonLabel) -> AppState {
     state
 }
 
-/// What the app knows of [`MACHINE`].
+/// What the app knows of [`MACHINE`], which `state_with` and `state_on` give it.
+#[expect(
+    clippy::expect_used,
+    reason = "a test fails at once on a state without the machine it was built with"
+)]
 pub fn the_machine(state: &AppState) -> &MachineState {
     state
         .machines
         .get(MACHINE)
-        .unwrap_or_else(|| MachineState::unknown())
+        .expect("the state has the fixtures' machine")
 }
 
 /// What the app knows of [`MACHINE`], to change. A state without it gets one, as `state_with`

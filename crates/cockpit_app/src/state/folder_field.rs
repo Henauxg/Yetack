@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use cockpit_protocol::{AgentId, DirEntry, EntryKind};
 
 use super::actions::Direction;
-use super::app_state::{AppState, MachineState};
+use super::app_state::AppState;
 use super::drafts::Drafts;
 use super::pages::TaskTab;
 use super::ui_state::{Dialog, FolderList};
@@ -47,15 +47,13 @@ pub fn listed_folder(style: PathStyle, text: &str) -> Option<PathBuf> {
         .then(|| PathBuf::from(folder_part))
 }
 
-/// The rules of the paths the field names: those of the machine its form is about.
+/// The rules of the paths the field names: those of the machine its form is about. Without any
+/// machine, a server's.
 pub fn style(state: &AppState, owner: FieldOwner) -> PathStyle {
-    let machine = machine(state, owner).unwrap_or_else(|| state.machines.first());
-    state
-        .machines
-        .get_or_first(machine)
-        .unwrap_or_else(|| MachineState::unknown())
-        .daemon
-        .path_style()
+    machine(state, owner)
+        .or_else(|| state.machines.first())
+        .and_then(|machine| state.machines.get_or_first(machine))
+        .map_or(PathStyle::Unix, |known| known.daemon.path_style())
 }
 
 /// The rows for `text`: ".." while the last segment is empty, then the listed folders the segment
