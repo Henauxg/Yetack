@@ -10,12 +10,13 @@ use cockpit_client::RequestError;
 use cockpit_protocol::{
     AccountId, AgentId, AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState,
     ApprovalAnswer, ApprovalDecision, BackgroundTaskId, COMMAND_PREFIX, ClaudeSessionId, Effort,
-    EffortSource, IgnoredSearch, Image, ItemBody, ItemId, MAX_PROMPT_IMAGE_BYTES, McpRemoveParams,
-    McpScope, McpToggleAction, McpToggleParams, MoveParams, PastSession, PendingId, PermissionMode,
-    Placed, PlanAnswer, PlanDecision, Prompt, PromptDelivery, PromptId, PromptParams, Question,
-    QuestionAnswer, QueuedPromptParams, ReadFileParams, RenameParams, Request, Selection,
-    SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams, SlashCommand, StartParams,
-    StopTaskParams, Timestamp, TranscriptItem,
+    EffortSource, IgnoredSearch, Image, ItemBody, ItemId, MAX_PROMPT_IMAGE_BYTES,
+    MAX_PROMPT_IMAGES_BYTES, McpRemoveParams, McpScope, McpToggleAction, McpToggleParams,
+    MoveParams, PastSession, PendingId, PermissionMode, Placed, PlanAnswer, PlanDecision, Prompt,
+    PromptDelivery, PromptId, PromptParams, Question, QuestionAnswer, QueuedPromptParams,
+    ReadFileParams, RenameParams, Request, Selection, SessionResumeParams, SetEffortParams,
+    SetModeParams, SetModelParams, SlashCommand, StartParams, StopTaskParams, Timestamp,
+    TranscriptItem,
 };
 use strum::VariantArray;
 
@@ -40,8 +41,8 @@ use super::ui_state::{
 use super::utf16_offset::Utf16Offset;
 use super::{
     accounts, blocks_view, claude_defaults, docks, export, file_edits, file_reread, file_tree,
-    folder_field, grouping, machine_sources, open_file, past_sessions, projects, quotes,
-    send_later, sending, stop_session, terminals, title_emoji,
+    folder_field, grouping, list_search, machine_sources, open_file, past_sessions, projects,
+    quotes, send_later, sending, stop_session, terminals, title_emoji,
 };
 use crate::format::{self, MODE_CHOICES, MODEL_CHOICES};
 use crate::machine::MachineId;
@@ -64,18 +65,38 @@ const DEFAULT_EFFORT: Effort = Effort::High;
 /// The largest image file a prompt takes, in megabytes.
 const MAX_IMAGE_MEGABYTES: usize = MAX_PROMPT_IMAGE_BYTES / MEGABYTE;
 
-/// An image Claude refuses for its size, which the draft does not take.
+/// The most base64 text of a prompt's images together, in megabytes.
+const MAX_IMAGES_MEGABYTES: usize = MAX_PROMPT_IMAGES_BYTES / MEGABYTE;
+
+/// An image a prompt refuses for its size, which the draft does not take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("it is {} MB, and Claude reads images up to {MAX_IMAGE_MEGABYTES} MB", megabytes(*.bytes))]
-pub struct ImageTooLarge {
-    pub bytes: usize,
+pub enum ImageTooLarge {
+    /// The image file is over the size Claude reads.
+    #[error("it is {} MB, and Claude reads images up to {MAX_IMAGE_MEGABYTES} MB", megabytes(*.bytes))]
+    Alone { bytes: usize },
+    /// With it, the prompt's images would come to `bytes` of base64, over what a request carries.
+    #[error(
+        "the images would come to {} MB, and a message takes at most {MAX_IMAGES_MEGABYTES} MB of images",
+        megabytes(*.bytes)
+    )]
+    Together { bytes: usize },
 }
 
 impl ImageTooLarge {
     /// `bytes` is the image file's size.
     pub fn check(bytes: usize) -> Result<(), Self> {
         if bytes > MAX_PROMPT_IMAGE_BYTES {
-            return Err(Self { bytes });
+            return Err(Self::Alone { bytes });
+        }
+        Ok(())
+    }
+
+    /// Checks `image`, and the prompt's `images` with it.
+    pub fn check_added(images: &[Image], image: &Image) -> Result<(), Self> {
+        Self::check(image.data.decoded_len())?;
+        let bytes = images_bytes(images) + image.data.as_str().len();
+        if bytes > MAX_PROMPT_IMAGES_BYTES {
+            return Err(Self::Together { bytes });
         }
         Ok(())
     }
@@ -84,6 +105,25 @@ impl ImageTooLarge {
     pub fn note(&self, name: &str) -> String {
         format!("{name} was not attached: {self}.")
     }
+}
+
+/// The base64 text of `images` together.
+fn images_bytes(images: &[Image]) -> usize {
+    images.iter().map(|image| image.data.as_str().len()).sum()
+}
+
+/// Refuses a prompt whose images are over what a request carries, with the note the window
+/// shows: they come from a draft that grew without [`ImageTooLarge::check_added`], such as a
+/// scheduled prompt taken back to the composer.
+pub fn check_images(images: &[Image]) -> Result<(), String> {
+    let bytes = images_bytes(images);
+    if bytes > MAX_PROMPT_IMAGES_BYTES {
+        return Err(format!(
+            "The images come to {} MB, and a message takes at most {MAX_IMAGES_MEGABYTES} MB of images. Remove one to send.",
+            megabytes(bytes)
+        ));
+    }
+    Ok(())
 }
 
 /// `bytes` in megabytes with one decimal, rounded up so that a size over the limit never reads
@@ -1202,7 +1242,10 @@ pub(super) fn moved(index: usize, count: usize, direction: Direction) -> usize {
 
 /// Adds the image to the draft, unless Claude would refuse it for its size.
 pub fn add_image(drafts: &mut Drafts, agent: AgentId, image: Image) -> Result<(), ImageTooLarge> {
-    ImageTooLarge::check(image.data.decoded_len())?;
+    let images = drafts
+        .draft(agent)
+        .map_or(&[][..], |draft| draft.images.as_slice());
+    ImageTooLarge::check_added(images, &image)?;
     drafts.draft_mut(agent).images.push(image);
     Ok(())
 }
@@ -1257,6 +1300,10 @@ pub fn send_prompt(
         draft.text = typed;
     }
     if draft.is_empty() {
+        return Vec::new();
+    }
+    if let Err(note) = check_images(&draft.images) {
+        state.ui.report(note);
         return Vec::new();
     }
     let draft = std::mem::take(draft);
@@ -3203,7 +3250,12 @@ pub fn start_agent(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
     let account = accounts::new_agent_account(state, form);
     let machine = form.machine;
     let project = form.project.clone();
-    let prompt = drafts.new_agent.prompt.trim();
+    let prompt = &drafts.new_agent.prompt;
+    if let Err(note) = check_images(&prompt.images) {
+        state.ui.report(note);
+        return Vec::new();
+    }
+    let text = prompt.text.trim();
     let name = drafts.new_agent.name.trim();
     let params = StartParams {
         folder: PathBuf::from(folder),
@@ -3211,9 +3263,9 @@ pub fn start_agent(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
         model: form.model.clone(),
         effort: form.effort,
         mode: form.mode,
-        prompt: (!prompt.is_empty()).then(|| Prompt {
-            text: prompt.to_owned(),
-            images: Vec::new(),
+        prompt: (!text.is_empty() || !prompt.images.is_empty()).then(|| Prompt {
+            text: text.to_owned(),
+            images: prompt.images.clone(),
         }),
         account,
     };
@@ -3378,7 +3430,6 @@ pub fn resumable_sessions<'state>(
         return Vec::new();
     };
     let account = account.filter(|&id| accounts::account(state, machine, id).is_some());
-    let query = query.to_lowercase();
     let running: BTreeSet<&ClaudeSessionId> = state
         .agents
         .values()
@@ -3393,12 +3444,7 @@ pub fn resumable_sessions<'state>(
         .filter(|session| !running.contains(&session.id))
         .filter(|session| account.is_none_or(|id| session.account == id))
         .filter(|session| {
-            session.title.to_lowercase().contains(&query)
-                || session
-                    .folder
-                    .to_string_lossy()
-                    .to_lowercase()
-                    .contains(&query)
+            list_search::matches(query, &[&session.title, &session.folder.to_string_lossy()])
         })
         .collect();
     sessions.sort_by_key(|session| Reverse(session.last_activity));
@@ -3408,9 +3454,8 @@ pub fn resumable_sessions<'state>(
 /// Only the drafts change, so that typing a search does not render the transcript again.
 /// `past_sessions::typed` follows when the state must change too.
 pub fn session_query(drafts: &mut Drafts, query: String, now: Instant) {
-    drafts.new_agent.session_query = query;
+    drafts.new_agent.sessions.type_query(query);
     drafts.new_agent.session_typed_at = Some(now);
-    drafts.new_agent.session_highlighted = 0;
 }
 
 /// The sessions the "Resume a session" tab lists: those of the page's account that its search
@@ -3420,22 +3465,20 @@ pub fn listed_sessions<'state>(
     drafts: &Drafts,
 ) -> Vec<&'state PastSession> {
     let account = accounts::resume_account(state);
-    resumable_sessions(state, &drafts.new_agent.session_query, account)
+    resumable_sessions(state, &drafts.new_agent.sessions.query, account)
 }
 
 pub fn session_move(state: &AppState, drafts: &mut Drafts, direction: Direction) {
     let count = past_sessions::view(state, drafts).rows().len();
-    let new_agent = &mut drafts.new_agent;
-    new_agent.session_highlighted = moved(new_agent.session_highlighted, count, direction);
+    drafts.new_agent.sessions.step(count, direction);
 }
 
 /// The pointer moved onto the session at `index` of the listed ones: it takes the highlight, so
 /// that one row only shows its Resume button. A row of a list the query has since narrowed
 /// changes nothing.
 pub fn session_point(state: &AppState, drafts: &mut Drafts, index: usize) {
-    if index < past_sessions::view(state, drafts).rows().len() {
-        drafts.new_agent.session_highlighted = index;
-    }
+    let count = past_sessions::view(state, drafts).rows().len();
+    drafts.new_agent.sessions.point(index, count);
 }
 
 /// Resumes the session at `index` of the listed ones, or the highlighted one.
@@ -3443,7 +3486,7 @@ pub fn session_pick(state: &mut AppState, drafts: &Drafts, index: Option<usize>)
     if state.ui.pages.new_agent().is_none() {
         return Vec::new();
     }
-    let index = index.unwrap_or(drafts.new_agent.session_highlighted);
+    let index = index.unwrap_or(drafts.new_agent.sessions.highlighted);
     let view = past_sessions::view(state, drafts);
     let Some((session, account)) = view
         .rows()
@@ -5692,7 +5735,7 @@ mod tests {
         let over = add_image(&mut drafts, agent(), png(limit + 1));
 
         assert_eq!(at_limit, Ok(()));
-        assert_eq!(over, Err(ImageTooLarge { bytes: limit + 1 }));
+        assert_eq!(over, Err(ImageTooLarge::Alone { bytes: limit + 1 }));
         assert_eq!(
             ImageTooLarge::check(7_654_321).map_err(|too_large| too_large.note("shot.png")),
             Err(
@@ -5702,6 +5745,78 @@ mod tests {
         );
         let images = drafts.draft(agent()).map(|draft| draft.images.len());
         assert_eq!(images, Some(1));
+    }
+
+    /// An image of 6 MiB of base64, under the 5 MiB a file may be.
+    fn heavy_image() -> Image {
+        Image {
+            media_type: ImageMediaType::Png,
+            data: Base64::new("A".repeat(6 * MEGABYTE)),
+        }
+    }
+
+    /// Two such images fit a message; a third would pass the 12 MiB a request carries.
+    #[test]
+    fn images_over_twelve_megabytes_together_are_refused_with_a_note() {
+        let mut drafts = Drafts::default();
+
+        let first = add_image(&mut drafts, agent(), heavy_image());
+        let second = add_image(&mut drafts, agent(), heavy_image());
+        let third = add_image(&mut drafts, agent(), heavy_image());
+
+        assert_eq!((first, second), (Ok(()), Ok(())));
+        assert_eq!(
+            third.map_err(|too_large| too_large.note("shot.png")),
+            Err("shot.png was not attached: the images would come to 18.0 MB, and a message takes at most 12 MB of images.".to_owned())
+        );
+        let images = drafts.draft(agent()).map(|draft| draft.images.len());
+        assert_eq!(images, Some(2));
+    }
+
+    /// A draft can grow past the limit without an add, as a scheduled prompt taken back does: the
+    /// send refuses it, says why, and keeps the draft.
+    #[test]
+    fn a_message_with_too_many_images_is_not_sent() {
+        let mut state = state(AgentStatus::Idle);
+        let mut drafts = Drafts::default();
+        drafts.draft_mut(agent()).images = vec![heavy_image(), heavy_image(), heavy_image()];
+
+        let sent = send_prompt(
+            &mut state,
+            &mut drafts,
+            agent(),
+            None,
+            PromptDelivery::Steer,
+        );
+
+        assert!(sent.is_empty());
+        assert_eq!(
+            drafts.draft(agent()).map(|draft| draft.images.len()),
+            Some(3)
+        );
+        assert_eq!(
+            state.ui.errors.last().map(|note| note.text.as_str()),
+            Some(
+                "The images come to 18.0 MB, and a message takes at most 12 MB of images. Remove one to send."
+            )
+        );
+    }
+
+    #[test]
+    fn a_first_message_with_too_many_images_starts_nothing() {
+        let mut state = state(AgentStatus::Idle);
+        let mut drafts = Drafts::default();
+        open_new_agent(&mut state, &mut drafts);
+        drafts.new_agent.prompt.images = vec![heavy_image(), heavy_image(), heavy_image()];
+
+        let started = start_agent(&mut state, &drafts);
+
+        assert!(started.is_empty());
+        assert_eq!(
+            state.ui.pages.new_agent().map(|form| form.starting),
+            Some(false)
+        );
+        assert!(!state.ui.errors.is_empty());
     }
 
     #[test]
@@ -7598,7 +7713,7 @@ mod tests {
         let mut state = state(AgentStatus::Idle);
         let mut drafts = Drafts::default();
         open_new_agent(&mut state, &mut drafts);
-        drafts.new_agent.prompt = "Fix the flaky test".to_owned();
+        drafts.new_agent.prompt.text = "Fix the flaky test".to_owned();
         with_new_agent_form(&mut state, |form| form.mode = Some(PermissionMode::Plan));
 
         let first = start_agent(&mut state, &drafts);
@@ -7618,6 +7733,35 @@ mod tests {
             Some("Fix the flaky test")
         );
         assert!(second.is_empty());
+    }
+
+    /// A first message of images alone still goes, as the composer's would.
+    #[test]
+    fn the_first_message_carries_its_images() {
+        let mut state = state(AgentStatus::Idle);
+        let mut drafts = Drafts::default();
+        open_new_agent(&mut state, &mut drafts);
+        let image = Image {
+            media_type: ImageMediaType::Png,
+            data: Base64::encode(b"screenshot"),
+        };
+        drafts.new_agent.prompt.images = vec![image.clone()];
+
+        let started = start_agent(&mut state, &drafts);
+
+        let prompt = started
+            .first()
+            .and_then(|outgoing| match &outgoing.request {
+                Request::AgentStart(params) => params.prompt.clone(),
+                _ => None,
+            });
+        assert_eq!(
+            prompt,
+            Some(Prompt {
+                text: String::new(),
+                images: vec![image]
+            })
+        );
     }
 
     #[test]
@@ -7718,12 +7862,12 @@ mod tests {
         let mut state = state(AgentStatus::Idle);
         let mut drafts = Drafts::default();
         open_new_agent(&mut state, &mut drafts);
-        drafts.new_agent.prompt = "Fix the flaky test".to_owned();
+        drafts.new_agent.prompt.text = "Fix the flaky test".to_owned();
         with_new_agent_form(&mut state, |form| form.effort = Some(Effort::Max));
 
         open_new_agent(&mut state, &mut drafts);
 
-        assert_eq!(drafts.new_agent.prompt, "Fix the flaky test");
+        assert_eq!(drafts.new_agent.prompt.text, "Fix the flaky test");
         assert!(matches!(
             state.ui.pages.new_agent(),
             Some(form) if form.effort == Some(Effort::Max)
@@ -7775,7 +7919,7 @@ mod tests {
         let mut drafts = Drafts::default();
         open_new_agent(&mut state, &mut drafts);
         drafts.folder_mut(FieldOwner::NewAgent).text = "/work/calc".to_owned();
-        drafts.new_agent.prompt = "Fix the flaky test".to_owned();
+        drafts.new_agent.prompt.text = "Fix the flaky test".to_owned();
 
         toggle_switcher(&mut state, &mut drafts);
         open_new_agent(&mut state, &mut drafts);
@@ -7784,7 +7928,7 @@ mod tests {
         assert_eq!(
             (
                 drafts.folder(FieldOwner::NewAgent),
-                drafts.new_agent.prompt.as_str()
+                drafts.new_agent.prompt.text.as_str()
             ),
             ("/work/calc", "Fix the flaky test")
         );
@@ -7891,7 +8035,7 @@ mod tests {
             }))
         );
         session_query(&mut drafts, "nothing like it".to_owned(), Instant::now());
-        assert_eq!(drafts.new_agent.session_highlighted, 0);
+        assert_eq!(drafts.new_agent.sessions.highlighted, 0);
     }
 
     #[test]
@@ -7906,15 +8050,15 @@ mod tests {
         ]);
 
         session_point(&state, &mut drafts, 2);
-        assert_eq!(drafts.new_agent.session_highlighted, 2);
+        assert_eq!(drafts.new_agent.sessions.highlighted, 2);
         session_move(&state, &mut drafts, Direction::Up);
-        assert_eq!(drafts.new_agent.session_highlighted, 1);
+        assert_eq!(drafts.new_agent.sessions.highlighted, 1);
 
         // A row the narrowed list no longer has: the pointer was on the old list.
         session_query(&mut drafts, "parser".to_owned(), Instant::now());
         session_point(&state, &mut drafts, 1);
         session_point(&state, &mut drafts, 2);
-        assert_eq!(drafts.new_agent.session_highlighted, 1);
+        assert_eq!(drafts.new_agent.sessions.highlighted, 1);
 
         let requests = session_pick(&mut state, &drafts, None);
         assert_eq!(

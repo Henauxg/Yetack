@@ -6,6 +6,7 @@ use cockpit_app::keymap::{Command, Reach};
 use cockpit_app::state::field_palette::Field as PaletteField;
 use cockpit_app::state::folder_field::FieldOwner;
 use cockpit_app::state::pages::{KEY_SEPARATOR, MAP_PAGE_PREFIX, PageKey};
+use cockpit_app::state::prompt_box::PromptField;
 use cockpit_app::state::sidebar_keys::{self, SidebarItem};
 use cockpit_app::state::{
     ANSWER_KEYS, AppState, KeyPress, PAGE_RELOAD_KEY, PaletteOrigin, Popover, Travel, Utf16Offset,
@@ -19,11 +20,11 @@ use serde::{Deserialize, Serialize};
 use crate::connection::Cockpit;
 use crate::desktop_state::DesktopState;
 use crate::ui::{
-    COMMENT_FIELD_ID, FILE_VIEW_ATTRIBUTE, FILES_PANE_ID, FIND_FIELD_IDS, ImageTarget,
-    add_prompt_image, focus_after_find, sidebar_item_id,
+    COMMENT_FIELD_ID, FILE_VIEW_ATTRIBUTE, FILES_PANE_ID, FIND_FIELD_IDS, PromptTarget,
+    add_prompt_image, dictating_prompt_shown, focus_after_find, pasted_into, sidebar_item_id,
 };
 use crate::voice_desk::{VoiceCommand, VoiceDesk};
-use crate::voice_state::{self, Destination, Field, VoicePhase, VoiceState, dictation_target};
+use crate::voice_state::{Destination, Field, VoicePhase, VoiceState, dictation_target};
 
 /// The composer's text area, whose keys the script treats apart.
 pub const COMPOSER_ID: &str = "composer";
@@ -76,8 +77,11 @@ pub const OWN_KEYS_ATTRIBUTE: &str = "data-own-keys";
 /// page, the script leaves Esc to it, so that Esc closes nothing else and never stops an agent.
 pub const TAKES_ESCAPE_ATTRIBUTE: &str = "data-takes-escape";
 
-/// The new agent page's first message.
-pub const NEW_AGENT_PROMPT_ID: &str = "new-agent-prompt";
+/// On a page's prompt with a "/" palette: the script sends its text with the caret, and its page.
+pub const PROMPT_ATTRIBUTE: &str = "data-prompt";
+
+/// On a page's prompt that takes dictation: the talk key dictates there.
+pub const DICTATES_ATTRIBUTE: &str = "data-dictates";
 
 /// The hidden file input the composer's attach button opens.
 pub const ATTACH_INPUT_ID: &str = "attach-input";
@@ -135,7 +139,7 @@ const sidebarItem = (element) => {
   return null;
 };
 // The field besides the message that has the focus and takes dictation, as the app names it: a
-// quote's comment, the new agent's first message, or a question's "Other" answer.
+// quote's comment, a page's prompt, or a question's "Other" answer.
 const dictationField = (element) => {
   if (element === null) {
     return null;
@@ -143,8 +147,9 @@ const dictationField = (element) => {
   if (element.id === settings.comment_field_id) {
     return "comment";
   }
-  if (element.id === settings.new_agent_prompt_id) {
-    return "new_agent";
+  if (element instanceof Element && element.hasAttribute(settings.dictates_attribute)) {
+    const page = pageOf(element);
+    return page === null ? null : { prompt: page };
   }
   const data = element.dataset;
   if (data?.answerItem !== undefined) {
@@ -329,16 +334,16 @@ document.addEventListener("keydown", (event) => {
   const button = target !== null && target.matches('button, [role="button"]');
   const answer = mode.enter_stops?.answer;
   // Enter stops the dictation, as the talk key does, and the next one sends the message, adds the
-  // quote, answers or starts the agent. On the page, a button keeps its Enter. Ctrl+Enter stops a
-  // dictation into the first message too, since it would start the agent. A dictation into an
+  // quote, answers or submits the page's prompt. On the page, a button keeps its Enter. Ctrl+Enter
+  // stops a dictation into a page's prompt too, since it would submit it. A dictation into an
   // answer stops with any Enter on its card, except Shift+Enter in a field, which adds a line. It
   // stops with Enter in the composer or on the page too.
   const stops = mode.enter_stops === "message"
     ? !covered && plain && !event.shiftKey && (composer || (where === "page" && !button))
     : mode.enter_stops === "comment"
       ? plain && !event.shiftKey && into === "comment"
-      : mode.enter_stops === "new_agent"
-        ? !event.altKey && !event.shiftKey && into === "new_agent"
+      : mode.enter_stops?.prompt !== undefined
+        ? !event.altKey && !event.shiftKey && into?.prompt === mode.enter_stops.prompt
         : answer !== undefined && !covered && target !== null
           && ((target.closest(`[data-question-item="${answer.item}"]`) !== null && !(event.shiftKey && field))
             || (plain && !event.shiftKey && (composer || (where === "page" && !button))));
@@ -484,15 +489,18 @@ document.addEventListener("keyup", (event) => {
   }
 }, true);
 // The composer's text goes to the app with the caret, which tells the "/" word being typed, and
-// so do the new agent page's first message and a quote's comment.
+// so do a page's prompt, with its page, and a quote's comment.
 document.addEventListener("input", (event) => {
   const target = event.target;
   if (target === null) {
     return;
   }
   const caret = target.selectionStart ?? target.value.length;
-  if (target.id === settings.new_agent_prompt_id) {
-    send({ type: "new_agent_prompt_input", text: target.value, caret });
+  if (target instanceof Element && target.hasAttribute(settings.prompt_attribute)) {
+    const page = pageOf(target);
+    if (page !== null) {
+      send({ type: "prompt_input", page, text: target.value, caret });
+    }
     return;
   }
   if (target.id === settings.comment_field_id) {
@@ -877,9 +885,11 @@ struct Settings {
     composer_id: &'static str,
     /// A quote's comment field, where the talk key dictates too.
     comment_field_id: &'static str,
-    /// Its text goes to the app with the caret, as the composer's does, for its "/" palette. The
-    /// talk key dictates there too.
-    new_agent_prompt_id: &'static str,
+    /// On a page's prompt whose text goes to the app with the caret, as the composer's does, for
+    /// its "/" palette.
+    prompt_attribute: &'static str,
+    /// On a page's prompt where the talk key dictates.
+    dictates_attribute: &'static str,
     /// On the fields where Backspace at the end of the text goes up a folder.
     path_field_attribute: &'static str,
     /// On a page of a dock, its key.
@@ -997,9 +1007,7 @@ impl KeyMode {
             writing && !matches!(voice.phase, VoicePhase::Finishing { covered: true, .. });
         let talks = voice.available()
             && desktop.prefs.voice.enabled
-            && (writing
-                || dictation_target(state).is_some()
-                || voice_state::new_agent_prompt_shown(state));
+            && (writing || dictation_target(state).is_some() || dictating_prompt_shown(state));
         Self {
             answer_letters: matches!(waiting, Some(WaitingKind::Approval | WaitingKind::Plan)),
             map_answers,
@@ -1064,8 +1072,9 @@ enum BridgeMessage {
         text: String,
         caret: Utf16Offset,
     },
-    /// The new agent page's first message, with the caret.
-    NewAgentPromptInput {
+    /// A page's prompt, with the caret.
+    PromptInput {
+        page: PromptField,
         text: String,
         caret: Utf16Offset,
     },
@@ -1123,7 +1132,8 @@ pub fn use_bridge(cockpit: Cockpit, voice: VoiceDesk) {
         if let Err(error) = script.send(Settings {
             composer_id: COMPOSER_ID,
             comment_field_id: COMMENT_FIELD_ID,
-            new_agent_prompt_id: NEW_AGENT_PROMPT_ID,
+            prompt_attribute: PROMPT_ATTRIBUTE,
+            dictates_attribute: DICTATES_ATTRIBUTE,
             path_field_attribute: PATH_FIELD_ATTRIBUTE,
             page_attribute: PAGE_ATTRIBUTE,
             map_page_prefix: MAP_PAGE_PREFIX,
@@ -1220,8 +1230,8 @@ fn receive(cockpit: Cockpit, voice: VoiceDesk, message: BridgeMessage) {
         BridgeMessage::ComposerInput { agent, text, caret } => {
             cockpit.type_in_composer(agent, text, caret);
         }
-        BridgeMessage::NewAgentPromptInput { text, caret } => {
-            cockpit.type_in_field(PaletteField::NewAgent, &text, caret);
+        BridgeMessage::PromptInput { page, text, caret } => {
+            cockpit.type_in_field(PaletteField::Prompt(page), &text, caret);
         }
         BridgeMessage::CommentInput { text, caret } => {
             cockpit.type_in_field(PaletteField::Comment, &text, caret);
@@ -1251,11 +1261,10 @@ fn receive(cockpit: Cockpit, voice: VoiceDesk, message: BridgeMessage) {
                 media_type,
                 data: Base64::new(data),
             };
-            // A paste in a task's page goes to its prompt, and none in another page goes anywhere.
-            let target = match page.as_deref().map(PageKey::from_page) {
-                Some(Some(PageKey::Task(tab))) => Some(ImageTarget::Task(tab)),
-                Some(_) => None,
-                None => cockpit.state.peek().ui.selected.map(ImageTarget::Composer),
+            // A paste in a page goes to its prompt, when it takes images.
+            let target = match page.as_deref() {
+                Some(page) => pasted_into(page),
+                None => cockpit.state.peek().ui.selected.map(PromptTarget::Composer),
             };
             let added = target.map(|target| add_prompt_image(cockpit, target, image));
             if let Some(Err(too_large)) = added {
@@ -1518,7 +1527,7 @@ mod tests {
     use cockpit_app::machine::MachineId;
     use cockpit_app::state::agent_map::{MapRow, MapView};
     use cockpit_app::state::find::FindPane;
-    use cockpit_app::state::pages::{self, Page};
+    use cockpit_app::state::pages::{self, Page, TaskTab};
     use cockpit_app::state::projects::ProjectKey;
     use cockpit_app::state::quotes::Opening;
     use cockpit_app::state::{NewAgentForm, state_with, summary};
@@ -1530,7 +1539,7 @@ mod tests {
 
     use super::*;
     use crate::local;
-    use crate::voice_state::VoicePhase;
+    use crate::voice_state::{self, VoicePhase};
 
     #[test]
     fn the_files_pane_scrolls_its_own_highlighted_row() {
@@ -1728,15 +1737,18 @@ mod tests {
         assert_eq!(enter_stops(&state, &recording(comment)), None);
         assert_eq!(enter_stops(&state, &recording(answer)), None);
         assert_eq!(
-            enter_stops(&state, &recording(Destination::NewAgent)),
-            Some(Field::NewAgent)
+            enter_stops(
+                &state,
+                &recording(Destination::Prompt(PromptField::NewAgent))
+            ),
+            Some(Field::Prompt(PromptField::NewAgent))
         );
         // Esc cancels a dictation for no agent too, rather than close the page.
         assert!(
             KeyMode::new(
                 &state,
                 &DesktopState::default(),
-                &recording(Destination::NewAgent)
+                &recording(Destination::Prompt(PromptField::NewAgent))
             )
             .dictating
         );
@@ -1854,7 +1866,8 @@ mod tests {
         let settings = Settings {
             composer_id: COMPOSER_ID,
             comment_field_id: COMMENT_FIELD_ID,
-            new_agent_prompt_id: NEW_AGENT_PROMPT_ID,
+            prompt_attribute: PROMPT_ATTRIBUTE,
+            dictates_attribute: DICTATES_ATTRIBUTE,
             path_field_attribute: PATH_FIELD_ATTRIBUTE,
             page_attribute: PAGE_ATTRIBUTE,
             map_page_prefix: MAP_PAGE_PREFIX,
@@ -1904,14 +1917,16 @@ mod tests {
             caret: Some(Utf16Offset::new(4)),
         };
         let input = r#"{"type":"composer_input","agent":3,"text":"please run /rev","caret":15}"#;
-        let prompt_input = r#"{"type":"new_agent_prompt_input","text":"/re","caret":3}"#;
+        let prompt_input =
+            r#"{"type":"prompt_input","page":"page:task-new","text":"/re","caret":3}"#;
 
         assert_eq!(
             serde_json::to_value(settings).unwrap(),
             json!({
                 "composer_id": "composer",
                 "comment_field_id": "quote-comment",
-                "new_agent_prompt_id": "new-agent-prompt",
+                "prompt_attribute": "data-prompt",
+                "dictates_attribute": "data-dictates",
                 "path_field_attribute": "data-path-field",
                 "page_attribute": "data-page",
                 "map_page_prefix": "page:map:",
@@ -1975,7 +1990,14 @@ mod tests {
         for (field, expected) in [
             (r#""message""#, Field::Message),
             (r#""comment""#, Field::Comment),
-            (r#""new_agent""#, Field::NewAgent),
+            (
+                r#"{"prompt":"page:new-agent"}"#,
+                Field::Prompt(PromptField::NewAgent),
+            ),
+            (
+                r#"{"prompt":"page:task-new"}"#,
+                Field::Prompt(PromptField::Task(TaskTab::New)),
+            ),
             (
                 r#"{"answer":{"item":9,"asked":1}}"#,
                 Field::Answer {
@@ -2016,8 +2038,8 @@ mod tests {
         ));
         assert!(matches!(
             serde_json::from_str::<BridgeMessage>(prompt_input).unwrap(),
-            BridgeMessage::NewAgentPromptInput { text, caret }
-                if text == "/re" && caret == Utf16Offset::new(3)
+            BridgeMessage::PromptInput { page, text, caret }
+                if page == PromptField::Task(TaskTab::New) && text == "/re" && caret == Utf16Offset::new(3)
         ));
     }
 

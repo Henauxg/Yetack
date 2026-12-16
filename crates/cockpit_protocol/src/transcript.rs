@@ -105,6 +105,10 @@ pub struct UserMessage {
 /// a third larger than the file.
 pub const MAX_PROMPT_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 
+/// The most base64 text a prompt's images hold together, so that the request that carries them (a
+/// message, a start, a task's save or run) stays under a frame's limit.
+pub const MAX_PROMPT_IMAGES_BYTES: usize = 12 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Image {
     pub media_type: ImageMediaType,

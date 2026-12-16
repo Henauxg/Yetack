@@ -19,6 +19,7 @@ use cockpit_app::state::docks::{self, Dock, PopoutId};
 use cockpit_app::state::field_palette::Field as PaletteField;
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::pages::{self, PageKey};
+use cockpit_app::state::prompt_box::PromptField;
 use cockpit_app::state::{AppState, KeyPress, Utf16Offset, actions, file_reread, find, handle_key};
 use cockpit_app::{format, path_style};
 use cockpit_protocol::{AgentId, Base64, Image};
@@ -38,7 +39,7 @@ use crate::ui::tab_drag_relay::TabDragRelay;
 use crate::ui::tab_menu::TabMenu;
 use crate::ui::tooltip::use_tooltips;
 use crate::ui::zoom::KeptZooms;
-use crate::ui::{ImageTarget, add_prompt_image};
+use crate::ui::{add_prompt_image, pasted_into};
 use crate::voice_desk::VoiceDesk;
 use crate::{APP_NAME, bridge};
 
@@ -485,8 +486,8 @@ pub fn AwayChip(agent: AgentId, dock: Dock) -> Element {
 
 /// Passes on the keys, presses, pastes and typing of the window's pages, as the main window's page
 /// script does: Esc anywhere, the agent map's keys in its page, a press that may close a page's
-/// menu, an image pasted into a task's page, and the new agent page's first message. Field names
-/// are serde's for `PageSettings` and `FromPage`.
+/// menu, an image pasted into a page's prompt, and the text of a page's prompt. Field names are
+/// serde's for `PageSettings` and `FromPage`.
 const PAGE_SCRIPT: &str = r#"
 const settings = await dioxus.recv();
 const pageOf = (element) => {
@@ -535,12 +536,13 @@ document.addEventListener("keydown", (event) => {
   }
   dioxus.send({ type: "key", key, ctrl: event.ctrlKey, shift: event.shiftKey, alt: event.altKey, meta: event.metaKey, target: field ? "field" : "page", page });
 });
-// The new agent page's first message goes to the app with the caret, which tells the "/" word
-// being typed.
+// A page's prompt goes to the app with the caret, which tells the "/" word being typed, and its
+// page.
 document.addEventListener("input", (event) => {
   const target = event.target;
-  if (target instanceof HTMLTextAreaElement && target.id === settings.new_agent_prompt_id) {
-    dioxus.send({ type: "new_agent_prompt_input", text: target.value, caret: target.selectionStart ?? target.value.length });
+  const page = pageOf(target);
+  if (target instanceof HTMLTextAreaElement && target.hasAttribute(settings.prompt_attribute) && page !== null) {
+    dioxus.send({ type: "prompt_input", page, text: target.value, caret: target.selectionStart ?? target.value.length });
   }
 });
 document.addEventListener("pointerdown", (event) => {
@@ -578,7 +580,7 @@ struct PageSettings {
     records_keys_attribute: &'static str,
     own_keys_attribute: &'static str,
     takes_escape_attribute: &'static str,
-    new_agent_prompt_id: &'static str,
+    prompt_attribute: &'static str,
     page_reload_key: &'static str,
 }
 
@@ -593,7 +595,7 @@ impl PageSettings {
             records_keys_attribute: bridge::RECORDS_KEYS_ATTRIBUTE,
             own_keys_attribute: bridge::OWN_KEYS_ATTRIBUTE,
             takes_escape_attribute: bridge::TAKES_ESCAPE_ATTRIBUTE,
-            new_agent_prompt_id: bridge::NEW_AGENT_PROMPT_ID,
+            prompt_attribute: bridge::PROMPT_ATTRIBUTE,
             page_reload_key: cockpit_app::state::PAGE_RELOAD_KEY,
         }
     }
@@ -607,8 +609,9 @@ enum FromPage {
     Press {
         page: Option<String>,
     },
-    /// The new agent page's first message, with the caret.
-    NewAgentPromptInput {
+    /// A page's prompt, with the caret.
+    PromptInput {
+        page: PromptField,
         text: String,
         caret: Utf16Offset,
     },
@@ -650,15 +653,15 @@ fn heard(cockpit: Cockpit, id: PopoutId, message: FromPage) {
                 cockpit.update(|state| state.ui.pages.close_menus(inside));
             }
         }
-        FromPage::NewAgentPromptInput { text, caret } => {
-            cockpit.type_in_field(PaletteField::NewAgent, &text, caret);
+        FromPage::PromptInput { page, text, caret } => {
+            cockpit.type_in_field(PaletteField::Prompt(page), &text, caret);
         }
         FromPage::Image {
             media_type,
             data,
             page,
         } => {
-            let Some(PageKey::Task(tab)) = page.as_deref().and_then(PageKey::from_page) else {
+            let Some(target) = page.as_deref().and_then(pasted_into) else {
                 return;
             };
             let Some(media_type) = bridge::image_media_type(&media_type) else {
@@ -668,7 +671,7 @@ fn heard(cockpit: Cockpit, id: PopoutId, message: FromPage) {
                 media_type,
                 data: Base64::new(data),
             };
-            if let Err(too_large) = add_prompt_image(cockpit, ImageTarget::Task(tab), image) {
+            if let Err(too_large) = add_prompt_image(cockpit, target, image) {
                 cockpit.update(|state| state.ui.report(too_large.note(bridge::PASTED_IMAGE)));
             }
         }
@@ -732,16 +735,16 @@ mod tests {
                 "records_keys_attribute": "data-records-keys",
                 "own_keys_attribute": "data-own-keys",
                 "takes_escape_attribute": "data-takes-escape",
-                "new_agent_prompt_id": "new-agent-prompt",
+                "prompt_attribute": "data-prompt",
                 "page_reload_key": "F5",
             })
         );
         let typed: FromPage = serde_json::from_value(json!({
-            "type": "new_agent_prompt_input", "text": "/rev", "caret": 4,
+            "type": "prompt_input", "page": "page:new-agent", "text": "/rev", "caret": 4,
         }))
         .unwrap();
         assert!(
-            matches!(typed, FromPage::NewAgentPromptInput { text, caret } if text == "/rev" && caret == Utf16Offset::new(4))
+            matches!(typed, FromPage::PromptInput { page: PromptField::NewAgent, text, caret } if text == "/rev" && caret == Utf16Offset::new(4))
         );
         let key: FromPage = serde_json::from_value(json!({
             "type": "key", "key": "Escape", "ctrl": false, "shift": false, "alt": false,

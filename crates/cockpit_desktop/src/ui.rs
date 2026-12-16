@@ -53,6 +53,8 @@ mod prefs_saver;
 mod presence;
 mod project_menu;
 mod projects_tab;
+mod prompt_box;
+mod prompt_menus;
 mod question_card;
 mod quotes;
 mod relocate_page;
@@ -60,6 +62,7 @@ mod reorder;
 mod resume_tab;
 mod row_menu;
 mod scheduled;
+mod search_field;
 mod send_later;
 mod settings;
 mod shell_menu;
@@ -85,8 +88,11 @@ mod work_runs;
 mod zoom;
 
 pub use app::App;
-pub use attachments::{ImageTarget, add_image as add_prompt_image};
 pub use find::{FIND_FIELD_IDS, focus_after_find};
+pub use prompt_box::{
+    PromptTarget, add_image as add_prompt_image, dictating_prompt_shown, pasted_into,
+    prompt_field_id,
+};
 pub use question_card::answer_field_id;
 pub use quotes::COMMENT_FIELD_ID;
 pub use sidebar::item_id as sidebar_item_id;

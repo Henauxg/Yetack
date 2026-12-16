@@ -1,60 +1,21 @@
-//! The images of a prompt, the composer's and the task page's: the attach button and its file
-//! input, the row of thumbnails, and where an attached or pasted image goes.
+//! The images of a prompt box: the attach button and its file input, and the row of thumbnails.
 
-use cockpit_app::state::actions::{self, ImageTooLarge};
-use cockpit_app::state::tasks::{self, TaskTab};
-use cockpit_protocol::{AgentId, Base64, Image, ImageMediaType};
+use cockpit_app::state::actions::ImageTooLarge;
+use cockpit_protocol::{Base64, Image, ImageMediaType};
 use dioxus::html::FileData;
 use dioxus::prelude::*;
 
 use crate::bridge;
 use crate::connection::Cockpit;
 use crate::ui::icons::{Icon, IconKind};
-
-/// The prompt an image goes to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ImageTarget {
-    /// The agent's draft, in the composer.
-    Composer(AgentId),
-    /// The prompt of the task page of that tab.
-    Task(TaskTab),
-}
-
-/// Adds `image` to the prompt of `target`, unless it is over a prompt's limit.
-pub fn add_image(cockpit: Cockpit, target: ImageTarget, image: Image) -> Result<(), ImageTooLarge> {
-    match target {
-        ImageTarget::Composer(agent) => {
-            cockpit.with_drafts(|_, drafts| actions::add_image(drafts, agent, image))
-        }
-        ImageTarget::Task(tab) => {
-            let mut added = Ok(());
-            cockpit.update_with_drafts(|state, drafts| {
-                added = tasks::add_image(state, drafts, tab, image);
-            });
-            added
-        }
-    }
-}
-
-fn remove_image(cockpit: Cockpit, target: ImageTarget, index: usize) {
-    match target {
-        ImageTarget::Composer(agent) => {
-            cockpit.with_drafts(|_, drafts| actions::remove_image(drafts, agent, index));
-        }
-        ImageTarget::Task(tab) => {
-            cockpit.update_with_drafts(|state, drafts| {
-                tasks::remove_image(state, drafts, tab, index);
-            });
-        }
-    }
-}
+use crate::ui::prompt_box::{self, PromptTarget};
 
 /// The "+" that attaches images, with its hidden file input `input_id`. It takes no click while
 /// `busy`.
 #[component]
 pub fn AttachButton(
     #[props(into)] input_id: String,
-    target: ImageTarget,
+    target: PromptTarget,
     #[props(default)] busy: bool,
 ) -> Element {
     let cockpit: Cockpit = use_context();
@@ -85,7 +46,7 @@ pub fn AttachButton(
 #[component]
 pub fn Attachments(
     images: Vec<Image>,
-    target: ImageTarget,
+    target: PromptTarget,
     on_open: Option<EventHandler<usize>>,
     #[props(default)] numbered_after: usize,
 ) -> Element {
@@ -112,7 +73,7 @@ pub fn Attachments(
                     button {
                         class: "icon-button tiny",
                         aria_label: "Remove the image",
-                        onclick: move |_| remove_image(cockpit, target, index),
+                        onclick: move |_| prompt_box::remove_image(cockpit, target, index),
                         Icon { kind: IconKind::Close, size: 12 }
                     }
                 }
@@ -132,7 +93,7 @@ fn accepted_images() -> String {
     types.join(",")
 }
 
-async fn attach(cockpit: Cockpit, target: ImageTarget, files: Vec<FileData>) {
+async fn attach(cockpit: Cockpit, target: PromptTarget, files: Vec<FileData>) {
     for file in files {
         let name = file.name();
         let media_type = file
@@ -160,7 +121,7 @@ async fn attach(cockpit: Cockpit, target: ImageTarget, files: Vec<FileData>) {
                     media_type,
                     data: Base64::encode(&bytes),
                 };
-                if let Err(too_large) = add_image(cockpit, target, image) {
+                if let Err(too_large) = prompt_box::add_image(cockpit, target, image) {
                     cockpit.update(|state| state.ui.report(too_large.note(&name)));
                 }
             }

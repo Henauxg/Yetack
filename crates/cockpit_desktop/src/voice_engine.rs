@@ -15,9 +15,9 @@ use cockpit_voice::{
 use dioxus::prelude::*;
 use tokio::sync::mpsc::{self, UnboundedReceiver as Receiver};
 
-use crate::bridge::{self, COMPOSER_ID, Focus, NEW_AGENT_PROMPT_ID};
+use crate::bridge::{self, COMPOSER_ID, Focus};
 use crate::connection::Cockpit;
-use crate::ui::{COMMENT_FIELD_ID, answer_field_id};
+use crate::ui::{COMMENT_FIELD_ID, answer_field_id, prompt_field_id};
 use crate::voice_desk::VoiceCommand;
 use crate::voice_hints;
 use crate::voice_models::{self, DownloadNews};
@@ -827,14 +827,16 @@ fn insert(cockpit: Cockpit, finished: Finished, text: &str) {
         Landing::AnswerCaret { agent, item, asked } => {
             bridge::insert_at_caret(&answer_field_id(agent, item, asked), text, focus);
         }
-        Landing::NewAgentCaret => bridge::insert_at_caret(NEW_AGENT_PROMPT_ID, text, Focus::Take),
+        Landing::PromptCaret(field) => {
+            bridge::insert_at_caret(&prompt_field_id(field), text, Focus::Take);
+        }
         Landing::MessageEnd(agent) => cockpit.with_drafts(|_, drafts| append(drafts, agent, text)),
         Landing::CommentEnd => cockpit.with_drafts(|_, drafts| append_to_comment(drafts, text)),
         Landing::AnswerEnd { agent, item, asked } => cockpit.with_drafts(|state, drafts| {
             append_to_answer(state, drafts, agent, item, asked, text);
         }),
-        Landing::NewAgentEnd => cockpit.with_drafts(|_, drafts| {
-            append_to(&mut drafts.new_agent.prompt, text);
+        Landing::PromptEnd(field) => cockpit.with_drafts(|_, drafts| {
+            append_to(&mut drafts.prompt_mut(field).text, text);
         }),
         Landing::MessageEndAndSend(agent) => cockpit.change_with_drafts(|state, drafts| {
             append(drafts, agent, text);

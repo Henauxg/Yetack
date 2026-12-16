@@ -1,44 +1,32 @@
-//! The composer: attachments, the prompt, the slash button, the prompt cache timer, the model,
-//! effort and permission mode menus, and Send and Stop.
+//! The composer: the shared prompt box (`ui/prompt_box.rs`) for the selected agent, with what only
+//! the chat has around it: the quotes, the waiting and scheduled prompts, the slash button, the
+//! agent map, the prompt cache timer, Send later, and Send and Stop.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use cockpit_app::format::{self, MODE_CHOICES, MODEL_CHOICES};
+use cockpit_app::format;
 use cockpit_app::keymap::Command;
 use cockpit_app::state::send_later::{self, SEND_LATER};
 use cockpit_app::state::sending::{SendingPlace, SendingPrompt};
-use cockpit_app::state::{
-    Draft, PaletteOrigin, Popover, accounts, actions, agent_map, chat_images,
-};
-use cockpit_protocol::{
-    AgentId, AgentStatus, Effort, Image, PermissionMode, PromptDelivery, PromptId, SubagentStatus,
-};
+use cockpit_app::state::{Draft, PaletteOrigin, Popover, accounts, actions, agent_map};
+use cockpit_protocol::{AgentId, AgentStatus, Image, PromptDelivery, PromptId, SubagentStatus};
 use dioxus::prelude::*;
 
-use crate::bridge::{self, ATTACH_INPUT_ID, COMPOSER_ID};
+use crate::bridge::{self, COMPOSER_ID};
 use crate::connection::{Clock, Cockpit};
-use crate::ui::attachments::{AttachButton, Attachments, ImageTarget};
 use crate::ui::exited_bar::ExitedBar;
 use crate::ui::header::cache_left;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::move_bar::MoveBar;
 use crate::ui::palette::Palette;
 use crate::ui::presence::Presence;
+use crate::ui::prompt_box::{PromptBox, PromptTarget};
+use crate::ui::prompt_menus::{AgentModeMenu, AgentModelMenu, ModePick, ModelPick};
 use crate::ui::quotes::{QuoteRows, chat_is_wide};
 use crate::ui::send_later::SendLaterMenu;
-use crate::ui::voice::{AwayStrip, MicButton, VoiceStrip};
 use crate::ui::waiting_prompts::WaitingPrompts;
-
-pub fn mode_icon(mode: PermissionMode) -> IconKind {
-    match mode {
-        PermissionMode::Default | PermissionMode::DontAsk => IconKind::Shield,
-        PermissionMode::AcceptEdits => IconKind::Pencil,
-        PermissionMode::Plan => IconKind::List,
-        PermissionMode::Auto | PermissionMode::BypassPermissions => IconKind::Bolt,
-    }
-}
 
 fn placeholder(status: AgentStatus) -> &'static str {
     match status {
@@ -101,24 +89,6 @@ pub fn Composer() -> Element {
     // that the timer of an earlier send does not cut a later send's second short.
     let mut just_sent = use_signal(|| None::<(AgentId, u32)>);
     let mut sends = use_signal(|| 0_u32);
-    // The text area is not bound to the draft, whose renders can lag behind typing: it takes the
-    // draft's text only when another agent opens or the app changes the draft.
-    let shown = use_memo(move || {
-        let selected = cockpit.state.read().ui.selected;
-        let writes = selected.map(|agent| cockpit.drafts.read().composer_writes(agent));
-        (selected, writes)
-    });
-    use_effect(move || {
-        let (agent, _) = shown();
-        let (text, caret) = agent
-            .and_then(|agent| {
-                let drafts = cockpit.drafts.peek();
-                let caret = drafts.written_caret(agent);
-                drafts.draft(agent).map(|draft| (draft.text.clone(), caret))
-            })
-            .unwrap_or_default();
-        bridge::set_field_text_at(COMPOSER_ID, text, caret);
-    });
     // The "Send later" menu gives the focus back to the message as it closes, after a pick or Esc.
     let later_shown = use_memo(move || {
         matches!(
@@ -163,13 +133,8 @@ pub fn Composer() -> Element {
         None => "cold".to_owned(),
     };
     let model = summary.model.clone();
-    let model_label = model
-        .as_deref()
-        .map_or_else(|| "Default model".to_owned(), format::model_label);
     let effort = summary.effort;
-    let effort_label = effort.map(format::effort_label).unwrap_or_default();
     let mode = summary.mode;
-    let mode_label = format::mode_label(mode);
     let can_send = !exited && !draft.is_empty();
     let title = summary.title.clone();
     let map_status = entry.details.loaded().and_then(agent_map::live_status);
@@ -204,10 +169,10 @@ pub fn Composer() -> Element {
                     Palette { agent, origin }
                 }
                 Presence { open: popover == Some(Popover::Model),
-                    ModelMenu { agent, model, effort }
+                    AgentModelMenu { agent, model: model.clone(), effort }
                 }
                 Presence { open: popover == Some(Popover::Mode),
-                    ModeMenu { agent, mode }
+                    AgentModeMenu { agent, mode }
                 }
                 Presence { open: later_open,
                     SendLaterMenu { agent }
@@ -215,36 +180,20 @@ pub fn Composer() -> Element {
                 MoveBar {}
                 ExitedBar {}
                 WaitingPrompts { agent, prompts: waiting, sending, scheduled, hold, images: waiting_images }
-                div { class: "composer",
-                    if !draft.quotes.is_empty() {
-                        QuoteRows { agent, quotes: draft.quotes.clone(), wide: chat_is_wide(&state, agent) }
-                    }
-                    Attachments {
-                        images: draft.images.clone(),
-                        target: ImageTarget::Composer(agent),
-                        // The image is copied at the click alone: the composer renders each second.
-                        on_open: move |index| cockpit.update_with_drafts(|state, drafts| {
-                            let image = drafts.draft(agent).and_then(|draft| draft.images.get(index)).cloned();
-                            if let Some(image) = image {
-                                chat_images::open_attached_image(state, agent, Arc::new(image));
-                            }
-                        }),
-                    }
-                    VoiceStrip { agent }
-                    AwayStrip { agent }
-                    textarea {
-                        id: COMPOSER_ID,
-                        class: "composer-input",
-                        // The page's script sends the text with this agent, and keeps one undo
-                        // history per agent.
-                        "data-agent": "{agent.get()}",
-                        rows: "2",
-                        aria_label: "Message {title}",
-                        placeholder: placeholder(status),
-                        disabled: exited,
-                    }
-                    div { class: "composer-tools",
-                        AttachButton { input_id: ATTACH_INPUT_ID, target: ImageTarget::Composer(agent) }
+                PromptBox {
+                    target: PromptTarget::Composer(agent),
+                    placeholder: placeholder(status),
+                    aria_label: format!("Message {title}"),
+                    rows: 2,
+                    disabled: exited,
+                    model: ModelPick::Agent { model, effort },
+                    mode: ModePick::Agent { mode },
+                    head: rsx! {
+                        if !draft.quotes.is_empty() {
+                            QuoteRows { agent, quotes: draft.quotes.clone(), wide: chat_is_wide(&state, agent) }
+                        }
+                    },
+                    tools_start: rsx! {
                         button {
                             class: if popover == Some(Popover::Palette(PaletteOrigin::Button)) { "icon-button small active" } else { "icon-button small" },
                             aria_label: "Actions, commands and skills",
@@ -268,28 +217,8 @@ pub fn Composer() -> Element {
                             Icon { kind: IconKind::Clock, size: 14 }
                             span { "{cache_short}" }
                         }
-                        button {
-                            class: "menu-button raised model-button",
-                            title: format!("Model and effort: {model_label} {effort_label}").trim_end().to_owned(),
-                            onclick: move |_| cockpit.update(|state| state.ui.toggle_popover(Popover::Model)),
-                            span { class: "menu-button-label",
-                                "{model_label}"
-                                if !effort_label.is_empty() {
-                                    span { class: "muted", " {effort_label}" }
-                                }
-                            }
-                            Icon { kind: IconKind::ChevronDown, size: 12 }
-                        }
-                        span { class: "spacer" }
-                        button {
-                            class: "menu-button mode-button",
-                            title: "Permission mode",
-                            onclick: move |_| cockpit.update(|state| state.ui.toggle_popover(Popover::Mode)),
-                            Icon { kind: mode_icon(mode), size: 14 }
-                            span { class: "menu-button-label", "{mode_label}" }
-                            Icon { kind: IconKind::ChevronDown, size: 12 }
-                        }
-                        MicButton { agent, exited }
+                    },
+                    tools_end: rsx! {
                         button {
                             class: if later_open { "icon-button later-chevron active" } else { "icon-button later-chevron" },
                             aria_label: SEND_LATER,
@@ -340,85 +269,7 @@ pub fn Composer() -> Element {
                                 Icon { kind: IconKind::Send, size: 16 }
                             }
                         }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn ModelMenu(agent: AgentId, model: Option<String>, effort: Option<Effort>) -> Element {
-    use strum::VariantArray;
-
-    let cockpit: Cockpit = use_context();
-    let current = model
-        .as_deref()
-        .map(format::model_label)
-        .unwrap_or_default();
-    rsx! {
-        div { class: "popover menu compact-menu model-menu",
-            span { class: "menu-title", "Model" }
-            for choice in MODEL_CHOICES {
-                {
-                    let chosen = current.starts_with(choice.label);
-                    rsx! {
-                        button {
-                            key: "{choice.alias}",
-                            class: if chosen { "menu-item chosen" } else { "menu-item" },
-                            aria_pressed: chosen,
-                            onclick: move |_| {
-                                cockpit.change(|state| {
-                                    state.ui.popover = None;
-                                    actions::set_model(agent, choice.alias.to_owned())
-                                });
-                            },
-                            span { class: "menu-label", "{choice.label}" }
-                            if chosen {
-                                Icon { kind: IconKind::Check, size: 14 }
-                            }
-                        }
-                    }
-                }
-            }
-            div { class: "menu-divider" }
-            span { class: "menu-title", "Effort" }
-            div { class: "effort-row", role: "group", aria_label: "Effort",
-                for level in Effort::VARIANTS.iter().copied() {
-                    button {
-                        key: "{format::effort_short_label(level)}",
-                        class: if effort == Some(level) { "effort chosen" } else { "effort" },
-                        aria_pressed: effort == Some(level),
-                        title: format::effort_label(level),
-                        onclick: move |_| cockpit.change(|_| actions::set_effort(agent, level)),
-                        "{format::effort_short_label(level)}"
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn ModeMenu(agent: AgentId, mode: PermissionMode) -> Element {
-    let cockpit: Cockpit = use_context();
-    let mut modes: Vec<PermissionMode> = MODE_CHOICES.to_vec();
-    if !modes.contains(&mode) {
-        modes.push(mode);
-    }
-    rsx! {
-        div { class: "popover menu compact-menu mode-menu",
-            for choice in modes {
-                button {
-                    key: "{format::mode_label(choice)}",
-                    class: if choice == mode { "menu-item two-lines chosen" } else { "menu-item two-lines" },
-                    aria_pressed: choice == mode,
-                    onclick: move |_| cockpit.change(|state| {
-                        state.ui.popover = None;
-                        actions::set_mode(agent, choice)
-                    }),
-                    span { class: "menu-label", "{format::mode_label(choice)}" }
-                    span { class: "menu-sub", "{format::mode_description(choice)}" }
+                    },
                 }
             }
         }

@@ -2,28 +2,30 @@
 //! filtered by the composer's text. The slash button opens it as a menu: actions on the
 //! conversation, the model settings, then the commands, filtered by a field of its own.
 //!
-//! The new agent page's first message has one too, on the commands of another agent, and so does
-//! a quote's comment, on its agent's ([`field_palette`]).
+//! A page's prompt has one too (the new agent page's first message, a task's prompt), on the
+//! commands of another agent, and so does a quote's comment, on its agent's ([`field_palette`]).
 
 use cockpit_app::path_style::{self, PathStyle};
 use cockpit_app::state::actions::{
     self, CommandMatch, Direction, MenuAction, MenuSection, PaletteEntry, SettingChoice, Step,
     WindowAction,
 };
-use cockpit_app::state::field_palette::{self, Field, PaletteKey, SourcePlace, Written};
+use cockpit_app::state::field_palette::{self, Field, KeyResult, PaletteKey, SourcePlace, Written};
+use cockpit_app::state::prompt_box::PromptField;
 use cockpit_app::state::reload::Reload;
-use cockpit_app::state::{AgentEntry, Drafts, PaletteOrigin};
+use cockpit_app::state::tasks::{self, Place};
+use cockpit_app::state::{AgentEntry, Drafts, PaletteOrigin, Utf16Offset};
 use cockpit_protocol::{AgentId, AgentStatus, CommandKind, SlashCommand};
 use dioxus::prelude::*;
 
 use crate::bridge::{
-    self, ATTACH_INPUT_ID, COMPOSER_ID, HIGHLIGHTED_CLASS, HIGHLIGHTED_ENTRY_ID,
-    NEW_AGENT_PROMPT_ID, PALETTE_FILTER_ID,
+    self, ATTACH_INPUT_ID, COMPOSER_ID, HIGHLIGHTED_CLASS, HIGHLIGHTED_ENTRY_ID, PALETTE_FILTER_ID,
 };
 use crate::connection::Cockpit;
 use crate::ui::COMMENT_FIELD_ID;
 use crate::ui::dialogs::{PointerMoves, use_pointer_moves};
 use crate::ui::icons::{Icon, IconKind};
+use crate::ui::prompt_box::prompt_field_id;
 
 /// The key of the placeholder rows, apart from the entries' numbers and the sections' titles.
 const LOADING_KEY: &str = "loading";
@@ -36,7 +38,7 @@ const LOADING_ROWS: [(&str, &str); 3] = [("34%", "72%"), ("48%", "60%"), ("28%",
 enum PaletteHost {
     /// The agent's composer.
     Agent(AgentId),
-    /// The new agent page's first message, or a quote's comment.
+    /// A page's prompt, or a quote's comment.
     Field(Field),
 }
 
@@ -157,10 +159,41 @@ pub fn palette_key_of(event: &KeyboardEvent) -> Option<PaletteKey> {
 }
 
 /// The text field `field` names.
-fn field_id(field: Field) -> &'static str {
+fn field_id(field: Field) -> String {
     match field {
-        Field::NewAgent => NEW_AGENT_PROMPT_ID,
-        Field::Comment => COMMENT_FIELD_ID,
+        Field::Prompt(prompt) => prompt_field_id(prompt),
+        Field::Comment => COMMENT_FIELD_ID.to_owned(),
+    }
+}
+
+/// Opens `field`'s palette on a "/" word typed just before a key: the page script's message for
+/// the word may come after the key.
+pub fn open_on_typed_word(cockpit: Cockpit, field: Field) {
+    let opened = cockpit.with_drafts(|state, drafts| {
+        if field_palette::open(drafts, field).is_some() {
+            return None;
+        }
+        let text = field_palette::text(drafts, field)?.to_owned();
+        field_palette::typed(state, drafts, field, &text, Utf16Offset::end_of(&text))
+    });
+    if let Some(agent) = opened {
+        cockpit.change(|state| field_palette::ask_commands(state, agent));
+    }
+}
+
+/// A key pressed in the field `field_id` while `field`'s palette is open: it moves the highlight,
+/// puts the command in the field, or closes the palette. True when Enter has no command to pick,
+/// and the field does what Enter does there.
+pub fn press_in_palette(cockpit: Cockpit, field: Field, key: PaletteKey, field_id: &str) -> bool {
+    let result =
+        cockpit.with_drafts(|state, drafts| field_palette::press(state, drafts, field, key));
+    match result {
+        KeyResult::Taken => false,
+        KeyResult::Written(Written { text, caret }) => {
+            bridge::set_field_text_at(field_id, text, Some(caret));
+            false
+        }
+        KeyResult::Submit => true,
     }
 }
 
@@ -172,8 +205,9 @@ fn pick_in_field(cockpit: Cockpit, field: Field, index: Option<usize>) -> bool {
     let Some(Written { text, caret }) = written else {
         return false;
     };
-    bridge::set_field_text_at(field_id(field), text, Some(caret));
-    bridge::focus_field(field_id(field));
+    let id = field_id(field);
+    bridge::set_field_text_at(&id, text, Some(caret));
+    bridge::focus_field(&id);
     true
 }
 
@@ -273,7 +307,7 @@ pub fn Palette(agent: AgentId, origin: PaletteOrigin) -> Element {
                     MenuFilter { agent }
                 } else {
                     span { class: "mono muted", "/" }
-                    TypedFilter { query, field: COMPOSER_ID }
+                    TypedFilter { query, field: COMPOSER_ID.to_owned() }
                 }
             }
             div { class: "palette-list scroll",
@@ -323,7 +357,7 @@ pub fn Palette(agent: AgentId, origin: PaletteOrigin) -> Element {
 /// that field, whose text filters it: this field only mirrors it, and gives the focus back, since a
 /// field the app writes as you type would lose keystrokes.
 #[component]
-fn TypedFilter(query: String, field: &'static str) -> Element {
+fn TypedFilter(query: String, field: String) -> Element {
     rsx! {
         input {
             class: "palette-input",
@@ -333,7 +367,7 @@ fn TypedFilter(query: String, field: &'static str) -> Element {
             readonly: true,
             tabindex: "-1",
             value: "{query}",
-            onfocus: move |_| bridge::focus_field(field),
+            onfocus: move |_| bridge::focus_field(&field),
         }
     }
 }
@@ -525,9 +559,9 @@ fn ReloadRow(
     }
 }
 
-/// The "/" palette of a text field: over the new agent page's first message, whose commands are
-/// another agent's (when that agent runs in another folder, the foot says whose, since the new
-/// agent's own list may differ), or under a quote's comment, inside its card.
+/// The "/" palette of a text field: over a page's prompt, whose commands may be another agent's
+/// (when that agent runs in another folder, the foot says whose, since the new agent's own list
+/// may differ), or under a quote's comment, inside its card.
 #[component]
 pub fn FieldPalette(field: Field) -> Element {
     let cockpit: Cockpit = use_context();
@@ -555,6 +589,13 @@ pub fn FieldPalette(field: Field) -> Element {
         .cloned()
         .collect();
     let loading = field_palette::loading(&state, &drafts, field);
+    // A task that runs in an existing agent lists that agent's commands, once picked.
+    let awaits_agent = match field {
+        Field::Prompt(PromptField::Task(tab)) => {
+            tasks::form(&state, tab).is_some_and(|form| form.place == Place::Agent)
+        }
+        Field::Prompt(PromptField::NewAgent) | Field::Comment => false,
+    };
     let elsewhere = source
         .filter(|source| source.place == SourcePlace::OtherFolder)
         .and_then(|source| state.agents.get(&source.agent))
@@ -563,7 +604,7 @@ pub fn FieldPalette(field: Field) -> Element {
     rsx! {
         div {
             class: match field {
-                Field::NewAgent => "popover palette in-dialog",
+                Field::Prompt(_) => "popover palette in-dialog",
                 Field::Comment => "palette in-comment",
             },
             role: "dialog",
@@ -577,7 +618,9 @@ pub fn FieldPalette(field: Field) -> Element {
                 TypedFilter { query, field: field_id(field) }
             }
             div { class: "palette-list scroll",
-                if source.is_none() {
+                if source.is_none() && awaits_agent {
+                    span { class: "palette-empty", "Pick the agent first: the list shows its commands." }
+                } else if source.is_none() {
                     span { class: "palette-empty",
                         "No agent of this account has run on this machine yet, so there is no list of commands. A command you type still works once the agent starts."
                     }

@@ -248,7 +248,7 @@ fn plan_typed(state: &AppState, drafts: &Drafts, change: &mut ResumeChange) {
     let Some(form) = form(state) else {
         return;
     };
-    let query = drafts.new_agent.session_query.trim();
+    let query = drafts.new_agent.sessions.query.trim();
     // After a failure, a keystroke lets the same query settle again and search again.
     if form
         .resume
@@ -278,7 +278,7 @@ pub fn pause_ended(state: &AppState, drafts: &Drafts, now: Instant) -> bool {
     let still = draft
         .session_typed_at
         .is_none_or(|typed| now.saturating_duration_since(typed) >= SEARCH_PAUSE);
-    let query = searchable(&draft.session_query);
+    let query = searchable(&draft.sessions.query);
     still && query.is_some() && form.resume.settled.as_deref() != query
 }
 
@@ -288,7 +288,7 @@ pub fn settle(state: &mut AppState, drafts: &Drafts, now: Instant) {
     if !pause_ended(state, drafts, now) {
         return;
     }
-    let query = searchable(&drafts.new_agent.session_query).map(str::to_owned);
+    let query = searchable(&drafts.new_agent.sessions.query).map(str::to_owned);
     let Some(form) = form_mut(state) else {
         return;
     };
@@ -314,7 +314,7 @@ fn search_failed(state: &AppState, machine: MachineId) -> bool {
 
 /// "Include Claude's answers" was ticked or unticked: the search runs again at once.
 pub fn toggle_answers(state: &mut AppState, drafts: &Drafts) {
-    let query = searchable(&drafts.new_agent.session_query).map(str::to_owned);
+    let query = searchable(&drafts.new_agent.sessions.query).map(str::to_owned);
     if let Some(form) = form_mut(state) {
         form.resume.include_answers = !form.resume.include_answers;
         form.resume.settled = query;
@@ -694,7 +694,7 @@ pub fn view(state: &AppState, drafts: &Drafts) -> ResumeView {
     };
     let known = state.machines.get(form.machine);
     let supported = known.and_then(supports) == Some(true);
-    let query = &drafts.new_agent.session_query;
+    let query = &drafts.new_agent.sessions.query;
     if supported && let Some(lookup) = &form.resume.lookup {
         return ResumeView::Id(id_section(state, form, lookup));
     }
@@ -1326,7 +1326,7 @@ mod tests {
         actions::session_move(&state, &mut drafts, actions::Direction::Down);
         let requests = actions::session_pick(&mut state, &drafts, None);
 
-        assert_eq!(drafts.new_agent.session_highlighted, 1);
+        assert_eq!(drafts.new_agent.sessions.highlighted, 1);
         assert_eq!(
             requests.first().map(|outgoing| &outgoing.request),
             Some(&Request::SessionsResume(SessionResumeParams {

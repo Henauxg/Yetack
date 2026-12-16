@@ -17,14 +17,16 @@ use jiff::tz::TimeZone;
 use strum::VariantArray;
 
 use super::accounts;
-use super::actions::ImageTooLarge;
+use super::actions::{Direction, ImageTooLarge};
 use super::app_state::AppState;
 use super::drafts::{Drafts, FolderDraft};
 use super::folder_field::FieldOwner;
+use super::list_search::{self, ListSearch};
 use super::machine_picker::{self, MachineOption};
 use super::machines::MachineName;
 pub use super::pages::TaskTab;
 use super::pages::{self, Page, PageKey};
+use super::prompt_box::PromptDraft;
 use super::requests::{Outgoing, Purpose};
 use super::send_later::Pending;
 use super::ui_state::{FolderList, Popover};
@@ -591,8 +593,9 @@ pub enum FormImages {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TaskDraft {
     pub name: String,
-    pub prompt: String,
-    pub images: Vec<Image>,
+    pub prompt: PromptDraft,
+    /// The existing agent menu's search, while it is open.
+    pub agents: ListSearch,
 }
 
 /// Opens the task page for a new task, on the selected agent's machine, account and folder.
@@ -743,8 +746,11 @@ pub fn open_task(state: &mut AppState, drafts: &mut Drafts, key: TaskKey, now: S
     }
     *drafts.task_mut(tab) = TaskDraft {
         name: spec.name,
-        prompt: spec.prompt,
-        images: Vec::new(),
+        prompt: PromptDraft {
+            text: spec.prompt,
+            ..PromptDraft::default()
+        },
+        agents: ListSearch::default(),
     };
     *drafts.folder_mut(FieldOwner::Task(tab)) = FolderDraft {
         text: shown_folder(&folder),
@@ -970,7 +976,7 @@ pub fn spec(
     };
     let spec = TaskSpec {
         name: drafts.task(form.tab()).name.trim().to_owned(),
-        prompt: drafts.task(form.tab()).prompt.clone(),
+        prompt: drafts.task(form.tab()).prompt.text.clone(),
         model: form.model.clone(),
         effort: form.effort,
         mode: form.mode,
@@ -1031,7 +1037,7 @@ pub fn save(
 
 /// The images a save sends: `None` keeps the task's own.
 fn images_to_send(form: &TaskForm, drafts: &Drafts) -> Result<Option<Vec<Image>>, String> {
-    let images = &drafts.task(form.tab()).images;
+    let images = &drafts.task(form.tab()).prompt.images;
     // A save sends a task's whole list: the images added meanwhile cannot go without its own.
     let send = match form.images {
         FormImages::Fetching { .. } if !images.is_empty() => {
@@ -1065,7 +1071,7 @@ pub fn add_image(
     if form(state, tab).is_none_or(|form| form.saving.is_some()) {
         return Ok(());
     }
-    drafts.task_mut(tab).images.push(image);
+    drafts.task_mut(tab).prompt.images.push(image);
     with_form(state, tab, |form| {
         if let FormImages::InDraft { changed } = &mut form.images {
             *changed = true;
@@ -1077,10 +1083,10 @@ pub fn add_image(
 /// Takes the image at `index` out of the page's prompt. While the task's own images load, the
 /// draft holds only the images added meanwhile.
 pub fn remove_image(state: &mut AppState, drafts: &mut Drafts, tab: TaskTab, index: usize) {
-    if form(state, tab).is_none() || index >= drafts.task(tab).images.len() {
+    if form(state, tab).is_none() || index >= drafts.task(tab).prompt.images.len() {
         return;
     }
-    drafts.task_mut(tab).images.remove(index);
+    drafts.task_mut(tab).prompt.images.remove(index);
     with_form(state, tab, |form| {
         if let FormImages::InDraft { changed } = &mut form.images {
             *changed = true;
@@ -1145,10 +1151,10 @@ pub fn images_answered(
     match answer {
         ImagesAnswer::Images(mut images) => {
             let draft = drafts.task_mut(tab);
-            let added = std::mem::take(&mut draft.images);
+            let added = std::mem::take(&mut draft.prompt.images);
             let changed = !added.is_empty();
             images.extend(added);
-            draft.images = images;
+            draft.prompt.images = images;
             form.images = FormImages::InDraft { changed };
         }
         ImagesAnswer::Lost => {
@@ -1233,6 +1239,26 @@ pub struct AgentChoice {
     pub agent: AgentId,
     pub title: String,
     pub status: AgentStatus,
+    /// Its folder, as the machine writes paths.
+    pub folder: String,
+    pub last_activity: Option<Timestamp>,
+    /// The scheduled task whose run started it, for its calendar mark.
+    pub run_of: Option<String>,
+}
+
+impl AgentChoice {
+    /// What its row says on its right: the state of a busy agent, else how long it has been
+    /// still.
+    pub fn state_text(&self, now: SystemTime) -> String {
+        match self.status {
+            AgentStatus::Working => "working".to_owned(),
+            AgentStatus::NeedsYou => "needs you".to_owned(),
+            AgentStatus::Idle | AgentStatus::Exited => self
+                .last_activity
+                .map(|moment| format::elapsed(format::since(moment, now)))
+                .unwrap_or_default(),
+        }
+    }
 }
 
 /// The agents of `machine`, by title.
@@ -1245,10 +1271,70 @@ pub fn agent_choices(state: &AppState, machine: MachineId) -> Vec<AgentChoice> {
             agent: entry.id(),
             title: entry.summary.title.clone(),
             status: entry.summary.status,
+            folder: shown_folder(&entry.summary.folder),
+            last_activity: entry.summary.last_activity_at,
+            run_of: run_mark(state, entry.id()),
         })
         .collect();
     choices.sort_by(|left, right| left.title.cmp(&right.title));
     choices
+}
+
+/// The agents the existing agent menu of the page `tab` lists: those of its machine whose title,
+/// folder or machine holds the search.
+pub fn agent_rows(state: &AppState, drafts: &Drafts, tab: TaskTab) -> Vec<AgentChoice> {
+    let Some(form) = form(state, tab) else {
+        return Vec::new();
+    };
+    let machine = MachineName::of(state, form.machine).name;
+    let query = &drafts.task(tab).agents.query;
+    agent_choices(state, form.machine)
+        .into_iter()
+        .filter(|choice| list_search::matches(query, &[&choice.title, &choice.folder, &machine]))
+        .collect()
+}
+
+/// Opens the existing agent menu with an empty search on the picked agent, or closes it.
+pub fn toggle_agent_menu(state: &mut AppState, drafts: &mut Drafts, tab: TaskTab) {
+    toggle_menu(state, tab, TaskMenu::Agent);
+    let Some(form) = form(state, tab).filter(|form| form.menu == Some(TaskMenu::Agent)) else {
+        return;
+    };
+    let picked = form.agent;
+    let highlighted = agent_choices(state, form.machine)
+        .iter()
+        .position(|choice| Some(choice.agent) == picked)
+        .unwrap_or_default();
+    drafts.task_mut(tab).agents = ListSearch {
+        query: String::new(),
+        highlighted,
+    };
+}
+
+/// Typing in the existing agent menu's search changes the drafts alone.
+pub fn type_agent_query(drafts: &mut Drafts, tab: TaskTab, query: String) {
+    drafts.task_mut(tab).agents.type_query(query);
+}
+
+pub fn agent_step(state: &AppState, drafts: &mut Drafts, tab: TaskTab, direction: Direction) {
+    let count = agent_rows(state, drafts, tab).len();
+    drafts.task_mut(tab).agents.step(count, direction);
+}
+
+/// The pointer moved onto the row at `index`. Returns whether the highlight moved.
+pub fn agent_point(state: &AppState, drafts: &mut Drafts, tab: TaskTab, index: usize) -> bool {
+    let count = agent_rows(state, drafts, tab).len();
+    drafts.task_mut(tab).agents.point(index, count)
+}
+
+/// Picks the agent at `index` of the rows, or the highlighted one, which closes the menu.
+pub fn agent_pick(state: &mut AppState, drafts: &Drafts, tab: TaskTab, index: Option<usize>) {
+    let rows = agent_rows(state, drafts, tab);
+    let search = &drafts.task(tab).agents;
+    let index = index.or_else(|| search.picked(rows.len()));
+    if let Some(choice) = index.and_then(|index| rows.get(index)) {
+        pick_agent(state, tab, choice.agent);
+    }
 }
 
 /// The machines the page can pick, those whose daemon predates tasks greyed. A saved task
@@ -1501,7 +1587,7 @@ mod tests {
         open_new(state, drafts, now());
         let draft = drafts.task_mut(NEW);
         draft.name = "Deps update".to_owned();
-        draft.prompt = "Update the dependencies.".to_owned();
+        draft.prompt.text = "Update the dependencies.".to_owned();
         drafts.folder_mut(FieldOwner::Task(NEW)).text = "/srv/shop".to_owned();
     }
 
@@ -1953,7 +2039,7 @@ mod tests {
             key,
             ImagesAnswer::Images(vec![png("AAAA"), png("BBBB")]),
         );
-        let loaded = drafts.task(tab).images.clone();
+        let loaded = drafts.task(tab).prompt.images.clone();
         let unchanged = sent_images(save(&mut state, &drafts, tab, AfterSave::Close, now()));
         with_form(&mut state, tab, |form| form.saving = None);
         remove_image(&mut state, &mut drafts, tab, 1);
@@ -2036,7 +2122,7 @@ mod tests {
         remove_image(&mut state, &mut drafts, tab, 0);
         let sent = sent_images(save(&mut state, &drafts, tab, AfterSave::Close, now()));
 
-        assert!(drafts.task(tab).images.is_empty());
+        assert!(drafts.task(tab).prompt.images.is_empty());
         assert_eq!(sent, None, "a save keeps the task's images");
     }
 
@@ -2096,7 +2182,7 @@ mod tests {
         );
         assert_eq!(without_added, None, "a save keeps the task's images");
         assert_eq!(asked_on_retry.len(), 1);
-        assert_eq!(drafts.task(tab).images, [png("OLD0"), png("OLD1")]);
+        assert_eq!(drafts.task(tab).prompt.images, [png("OLD0"), png("OLD1")]);
     }
 
     #[test]
@@ -2111,6 +2197,122 @@ mod tests {
         add_image(&mut state, &mut drafts, tab, png("BBBB")).unwrap();
 
         assert_eq!(sent, Some(vec![png("AAAA")]));
-        assert_eq!(drafts.task(tab).images, [png("AAAA")]);
+        assert_eq!(drafts.task(tab).prompt.images, [png("AAAA")]);
+    }
+
+    /// Three agents of the machine "build-box", and the new task page open on it.
+    fn agent_search_state(drafts: &mut Drafts) -> AppState {
+        let mut cart = summary(1, AgentStatus::Idle);
+        cart.title = "Fix the cart".to_owned();
+        cart.folder = PathBuf::from("/work/shop");
+        let mut blog = summary(2, AgentStatus::Working);
+        blog.title = "Write the post".to_owned();
+        blog.folder = PathBuf::from("/work/blog");
+        let mut deps = summary(3, AgentStatus::Idle);
+        deps.title = "Review deps".to_owned();
+        deps.folder = PathBuf::from("/srv/tools");
+        let mut state = state_with(vec![cart, blog, deps]);
+        open_new(&mut state, drafts, now());
+        with_form(&mut state, TaskTab::New, |form| form.place = Place::Agent);
+        state
+    }
+
+    fn agents_listed(state: &AppState, drafts: &Drafts) -> Vec<u32> {
+        agent_rows(state, drafts, TaskTab::New)
+            .iter()
+            .map(|choice| choice.agent.get())
+            .collect()
+    }
+
+    #[test]
+    fn the_agent_search_filters_by_title_folder_and_machine() {
+        let mut drafts = Drafts::default();
+        let state = agent_search_state(&mut drafts);
+
+        let all = agents_listed(&state, &drafts);
+        type_agent_query(&mut drafts, TaskTab::New, "shop".to_owned());
+        let by_folder = agents_listed(&state, &drafts);
+        type_agent_query(&mut drafts, TaskTab::New, "POST".to_owned());
+        let by_title = agents_listed(&state, &drafts);
+        type_agent_query(&mut drafts, TaskTab::New, "build-box".to_owned());
+        let by_machine = agents_listed(&state, &drafts);
+        type_agent_query(&mut drafts, TaskTab::New, "nothing".to_owned());
+        let none = agents_listed(&state, &drafts);
+
+        assert_eq!(all, [1, 3, 2], "by title");
+        assert_eq!(by_folder, [1]);
+        assert_eq!(by_title, [2]);
+        assert_eq!(by_machine, [1, 3, 2]);
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn the_keys_move_through_the_agents_and_enter_picks_one() {
+        let mut drafts = Drafts::default();
+        let mut state = agent_search_state(&mut drafts);
+        toggle_agent_menu(&mut state, &mut drafts, TaskTab::New);
+
+        agent_step(&state, &mut drafts, TaskTab::New, Direction::Down);
+        agent_step(&state, &mut drafts, TaskTab::New, Direction::Down);
+        agent_step(&state, &mut drafts, TaskTab::New, Direction::Down);
+        let bottom = drafts.task(TaskTab::New).agents.highlighted;
+        let pointed_out = agent_point(&state, &mut drafts, TaskTab::New, 7);
+        agent_pick(&mut state, &drafts, TaskTab::New, None);
+
+        let form = form(&state, TaskTab::New);
+        assert_eq!(bottom, 2, "the highlight stops at the last row");
+        assert!(!pointed_out);
+        assert_eq!(form.and_then(|form| form.agent), Some(AgentId::new(2)));
+        assert_eq!(
+            form.and_then(|form| form.menu),
+            None,
+            "a pick closes the menu"
+        );
+    }
+
+    /// The menu opens on an empty search, with the picked agent highlighted.
+    #[test]
+    fn the_agent_menu_opens_on_the_picked_agent() {
+        let mut drafts = Drafts::default();
+        let mut state = agent_search_state(&mut drafts);
+        pick_agent(&mut state, TaskTab::New, AgentId::new(3));
+        drafts.task_mut(TaskTab::New).agents.query = "shop".to_owned();
+
+        toggle_agent_menu(&mut state, &mut drafts, TaskTab::New);
+        let opened = drafts.task(TaskTab::New).agents.clone();
+        toggle_agent_menu(&mut state, &mut drafts, TaskTab::New);
+
+        assert_eq!(
+            opened,
+            ListSearch {
+                query: String::new(),
+                highlighted: 1
+            }
+        );
+        assert_eq!(form(&state, TaskTab::New).and_then(|form| form.menu), None);
+    }
+
+    /// A busy agent says its state, a still one how long it has been still, and a run's agent
+    /// carries its task.
+    #[test]
+    fn an_agent_row_says_its_state_or_how_long_it_has_been_still() {
+        let mut drafts = Drafts::default();
+        let mut state = agent_search_state(&mut drafts);
+        if let Some(entry) = state.agents.get_mut(&AgentId::new(3)) {
+            entry.summary.last_activity_at = Some(at(MONDAY - 11 * 60_000));
+            entry.summary.task = Some(TaskId::new(1));
+        }
+        changed(
+            &mut state,
+            MACHINE,
+            vec![a_task(1, new_agent("/srv/tools"), daily())],
+        );
+
+        let rows = agent_rows(&state, &drafts, TaskTab::New);
+        let texts: Vec<String> = rows.iter().map(|row| row.state_text(now())).collect();
+        let runs: Vec<Option<String>> = rows.iter().map(|row| row.run_of.clone()).collect();
+
+        assert_eq!(texts, ["", "11 min", "working"]);
+        assert_eq!(runs, [None, Some("Run of Task 1".to_owned()), None]);
     }
 }

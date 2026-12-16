@@ -3,9 +3,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use cockpit_app::format;
-use cockpit_app::state::pages::{self, PageKey};
+use cockpit_app::state::prompt_box::PromptField;
 use cockpit_app::state::quotes::Opening;
-use cockpit_app::state::{AgentEntry, AppState, Drafts, NewAgentTab, actions};
+use cockpit_app::state::{AgentEntry, AppState, Drafts, NewAgentTab, actions, pages};
 use cockpit_protocol::{AgentId, AgentStatus, ItemId};
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +31,8 @@ pub struct VoiceState {
     pub download_failed: Option<String>,
     /// The card above the mic button.
     pub card: Option<VoiceCard>,
+    /// The field the last dictation started in: its mic shows the card.
+    pub card_above: Option<Destination>,
     /// The microphones Settings lists, once listed.
     pub microphones: Option<MicrophoneList>,
     /// The agents' folders where the card offered speech hints since the app started: it offers
@@ -261,8 +263,8 @@ pub enum Field {
     Comment,
     /// The "Other" field of question `asked` on the card of the question `item`.
     Answer { item: ItemId, asked: usize },
-    /// The first message of the new agent page.
-    NewAgent,
+    /// A page's prompt: the new agent page's first message, or a task's prompt.
+    Prompt(PromptField),
 }
 
 /// Where a dictation's text goes.
@@ -282,8 +284,8 @@ pub enum Destination {
         item: ItemId,
         asked: usize,
     },
-    /// The first message of the new agent page, while the page stays open.
-    NewAgent,
+    /// A page's prompt, while its page stays open.
+    Prompt(PromptField),
 }
 
 impl Destination {
@@ -292,17 +294,17 @@ impl Destination {
             Self::Message { .. } => Field::Message,
             Self::Comment { .. } => Field::Comment,
             Self::Answer { item, asked, .. } => Field::Answer { item, asked },
-            Self::NewAgent => Field::NewAgent,
+            Self::Prompt(prompt) => Field::Prompt(prompt),
         }
     }
 
-    /// The agent the text is for. The new agent page's agent does not exist yet.
+    /// The agent the text is for. A page's prompt is for no agent yet.
     pub fn agent(self) -> Option<AgentId> {
         match self {
             Self::Message { agent } | Self::Comment { agent, .. } | Self::Answer { agent, .. } => {
                 Some(agent)
             }
-            Self::NewAgent => None,
+            Self::Prompt(_) => None,
         }
     }
 }
@@ -314,11 +316,11 @@ pub enum FieldState {
     /// A dialog covers the chat the field is in: the recording stops, and its text still goes in
     /// the field, never sent.
     Covered,
-    /// The comment closed or gave way, the question no longer waits, or the new agent page shows
-    /// its other tab or gave way to "Accounts": the recording stops, and its text goes where
-    /// [`landing`] says.
+    /// The comment closed or gave way, the question no longer waits, or a page's prompt is out of
+    /// sight (the new agent page shows its other tab, or another tab took the page's place): the
+    /// recording stops, and its text goes where [`landing`] says.
     Closed,
-    /// The agent is gone, or the new agent page closed: the text has nowhere to go.
+    /// The agent is gone, or the prompt's page closed: the text has nowhere to go.
     Gone,
 }
 
@@ -347,10 +349,10 @@ pub enum Landing {
         item: ItemId,
         asked: usize,
     },
-    /// At the caret of the new agent page's first message.
-    NewAgentCaret,
-    /// At the end of the first message, which the page's other tab hides.
-    NewAgentEnd,
+    /// At the caret of a page's prompt.
+    PromptCaret(PromptField),
+    /// At the end of a page's prompt, which is out of sight.
+    PromptEnd(PromptField),
 }
 
 /// The text of the recording so far.
@@ -439,12 +441,14 @@ pub fn dictation_target(state: &AppState) -> Option<AgentId> {
         .map(AgentEntry::id)
 }
 
-/// Where a dictation started in `field` writes: the new agent page's first message, or else for
+/// Where a dictation started in `field` writes: a page's prompt on screen, or else for
 /// the agent [`dictation_target`] gives, the comment field open for it, the "Other" field of its
 /// waiting question, or its message.
 pub fn target(field: Field, state: &AppState, drafts: &Drafts) -> Option<Destination> {
-    if field == Field::NewAgent && new_agent_prompt_shown(state) {
-        return Some(Destination::NewAgent);
+    if let Field::Prompt(prompt) = field
+        && prompt_shown(state, prompt)
+    {
+        return Some(Destination::Prompt(prompt));
     }
     let agent = dictation_target(state)?;
     let to = match (field, &drafts.quote_editor) {
@@ -455,25 +459,30 @@ pub fn target(field: Field, state: &AppState, drafts: &Drafts) -> Option<Destina
         (Field::Answer { item, asked }, _) if answer_waits(state, agent, item, asked) => {
             Destination::Answer { agent, item, asked }
         }
-        (Field::Message | Field::Comment | Field::Answer { .. } | Field::NewAgent, _) => {
+        (Field::Message | Field::Comment | Field::Answer { .. } | Field::Prompt(_), _) => {
             Destination::Message { agent }
         }
     };
     Some(to)
 }
 
-/// Whether the new agent page shows its first message: its tab shows, on "Start in a folder".
-pub fn new_agent_prompt_shown(state: &AppState) -> bool {
-    let start = state
-        .ui
-        .pages
-        .new_agent()
-        .is_some_and(|form| form.tab == NewAgentTab::Start);
+/// Whether the page of `prompt` shows it: its tab shows in its dock, and the new agent page is on
+/// "Start in a folder".
+pub fn prompt_shown(state: &AppState, prompt: PromptField) -> bool {
+    let start = match prompt {
+        PromptField::NewAgent => state
+            .ui
+            .pages
+            .new_agent()
+            .is_some_and(|form| form.tab == NewAgentTab::Start),
+        PromptField::Task(_) => prompt.is_open(state),
+    };
+    let page = prompt.page();
     let shows = state
         .ui
         .pages
-        .dock_of(&PageKey::NewAgent)
-        .is_some_and(|dock| pages::shown_page(state, dock) == Some(PageKey::NewAgent));
+        .dock_of(&page)
+        .is_some_and(|dock| pages::shown_page(state, dock) == Some(page));
     start && shows
 }
 
@@ -496,10 +505,10 @@ pub fn field_state(
     covered: bool,
 ) -> FieldState {
     let open = match to {
-        Destination::NewAgent => {
-            return if new_agent_prompt_shown(state) {
+        Destination::Prompt(prompt) => {
+            return if prompt_shown(state, prompt) {
                 FieldState::Open
-            } else if state.ui.pages.new_agent().is_some() {
+            } else if prompt.is_open(state) {
                 FieldState::Closed
             } else {
                 FieldState::Gone
@@ -565,8 +574,8 @@ pub fn landing(
             (true, false) => Landing::AnswerEnd { agent, item, asked },
             (false, _) => Landing::MessageEnd(agent),
         },
-        Destination::NewAgent if open => Landing::NewAgentCaret,
-        Destination::NewAgent => Landing::NewAgentEnd,
+        Destination::Prompt(prompt) if open => Landing::PromptCaret(prompt),
+        Destination::Prompt(prompt) => Landing::PromptEnd(prompt),
     };
     Some(landing)
 }
@@ -792,6 +801,7 @@ impl VoiceState {
         if !self.available() || self.phase != VoicePhase::Idle || target.is_none() {
             return false;
         }
+        self.card_above = target;
         self.card = Some(VoiceCard::NeedsGpu(missing));
         true
     }
@@ -872,6 +882,15 @@ impl VoiceState {
         )
     }
 
+    /// The page's prompt whose mic shows the card: the one the last dictation started in, while it
+    /// shows. Otherwise the composer's mic shows it, so that one card shows at a time.
+    pub fn card_prompt(&self, state: &AppState) -> Option<PromptField> {
+        match self.card_above {
+            Some(Destination::Prompt(field)) if prompt_shown(state, field) => Some(field),
+            Some(_) | None => None,
+        }
+    }
+
     /// Where the dictation that runs or finishes writes.
     pub fn writing(&self) -> Option<Destination> {
         match self.phase {
@@ -885,6 +904,7 @@ impl VoiceState {
         if !self.available() {
             return WorkerOrder::Nothing;
         }
+        self.card_above = Some(to);
         if self.model != ModelStatus::Ready {
             self.card = Some(VoiceCard::Model);
             return WorkerOrder::Nothing;
@@ -912,7 +932,7 @@ impl VoiceState {
 
 #[cfg(test)]
 mod tests {
-    use cockpit_app::state::pages::Page;
+    use cockpit_app::state::pages::{Page, PageKey};
     use cockpit_app::state::{Dialog, NewAgentForm, state_with, summary};
     use cockpit_protocol::{
         AnswerState, AskedQuestion, ItemBody, PendingId, Question, QuestionOption, Selection,
@@ -1349,24 +1369,30 @@ mod tests {
         let mut state = state_with(Vec::new());
         let drafts = Drafts::default();
 
-        assert_eq!(target(Field::NewAgent, &state, &drafts), None);
+        assert_eq!(
+            target(Field::Prompt(PromptField::NewAgent), &state, &drafts),
+            None
+        );
         new_agent_page(&mut state);
         assert_eq!(
-            target(Field::NewAgent, &state, &drafts),
-            Some(Destination::NewAgent)
+            target(Field::Prompt(PromptField::NewAgent), &state, &drafts),
+            Some(Destination::Prompt(PromptField::NewAgent))
         );
         assert_eq!(
             landing(
-                finished(Destination::NewAgent),
+                finished(Destination::Prompt(PromptField::NewAgent)),
                 AfterDictation::default(),
                 &state,
                 &drafts,
                 false
             ),
-            Some(Landing::NewAgentCaret)
+            Some(Landing::PromptCaret(PromptField::NewAgent))
         );
         let mut voice = ready();
-        voice.click(Some(Destination::NewAgent), Instant::now());
+        voice.click(
+            Some(Destination::Prompt(PromptField::NewAgent)),
+            Instant::now(),
+        );
         assert_eq!(voice.dictating(), None);
         assert_eq!(
             voice.fields_changed(&state, &drafts, false),
@@ -1383,15 +1409,18 @@ mod tests {
         );
         assert_eq!(
             landing(
-                finished(Destination::NewAgent),
+                finished(Destination::Prompt(PromptField::NewAgent)),
                 AfterDictation::default(),
                 &state,
                 &drafts,
                 false
             ),
-            Some(Landing::NewAgentEnd)
+            Some(Landing::PromptEnd(PromptField::NewAgent))
         );
-        assert_eq!(target(Field::NewAgent, &state, &drafts), None);
+        assert_eq!(
+            target(Field::Prompt(PromptField::NewAgent), &state, &drafts),
+            None
+        );
         // The page closed: the next opening starts from an empty message, so the text goes.
         state.ui.pages.close(PageKey::NewAgent);
         assert_eq!(
@@ -1399,6 +1428,103 @@ mod tests {
             WorkerOrder::Cancel
         );
         assert_eq!(voice.phase, VoicePhase::Idle);
+    }
+
+    /// A task page's prompt takes dictation while its tab shows. Another page shown in its place
+    /// keeps the text at the prompt's end, and closing the page drops it.
+    #[test]
+    fn a_dictation_into_a_task_prompt_follows_its_tab() {
+        use std::time::SystemTime;
+
+        use cockpit_app::state::pages::TaskTab;
+        use cockpit_app::state::{SettingsView, tasks};
+
+        let mut state = state_with(Vec::new());
+        let mut drafts = Drafts::default();
+        let task = PromptField::Task(TaskTab::New);
+        let lands = |state: &AppState, drafts: &Drafts| {
+            landing(
+                finished(Destination::Prompt(task)),
+                AfterDictation::default(),
+                state,
+                drafts,
+                false,
+            )
+        };
+
+        tasks::open_new(&mut state, &mut drafts, SystemTime::UNIX_EPOCH);
+        let on_screen = target(Field::Prompt(task), &state, &drafts);
+        let at_caret = lands(&state, &drafts);
+        state.ui.pages.open(Page::Settings(SettingsView::default()));
+        let hidden = field_state(Destination::Prompt(task), &state, &drafts, false);
+        let at_end = lands(&state, &drafts);
+        state.ui.pages.close(PageKey::Task(TaskTab::New));
+
+        assert_eq!(on_screen, Some(Destination::Prompt(task)));
+        assert_eq!(at_caret, Some(Landing::PromptCaret(task)));
+        assert_eq!(hidden, FieldState::Closed);
+        assert_eq!(at_end, Some(Landing::PromptEnd(task)));
+        assert_eq!(
+            field_state(Destination::Prompt(task), &state, &drafts, false),
+            FieldState::Gone
+        );
+    }
+
+    /// One card at a time: above the mic of the page's prompt the last dictation started in,
+    /// while that prompt shows, else above the composer's.
+    #[test]
+    fn the_card_shows_above_the_field_the_dictation_started_in() {
+        use std::time::SystemTime;
+
+        use cockpit_app::state::pages::TaskTab;
+        use cockpit_app::state::tasks;
+
+        let mut state = state_with(vec![summary(3, AgentStatus::Idle)]);
+        state.ui.selected = Some(agent());
+        let mut drafts = Drafts::default();
+        new_agent_page(&mut state);
+        tasks::open_new(&mut state, &mut drafts, SystemTime::UNIX_EPOCH);
+        let task = PromptField::Task(TaskTab::New);
+        let mut voice = VoiceState {
+            dictation: Dictation::Available,
+            ..VoiceState::default()
+        };
+
+        let before = voice.card_prompt(&state);
+        voice.click(Some(Destination::Prompt(task)), Instant::now());
+        let in_task = (voice.card.clone(), voice.card_prompt(&state));
+        voice.click(into_message(), Instant::now());
+        let in_message = voice.card_prompt(&state);
+        voice.click(Some(Destination::Prompt(task)), Instant::now());
+        pages::show(&mut state, PageKey::NewAgent);
+        let task_hidden = voice.card_prompt(&state);
+
+        assert_eq!(
+            before, None,
+            "the composer's mic shows a card no dictation placed"
+        );
+        assert_eq!(in_task, (Some(VoiceCard::Model), Some(task)));
+        assert_eq!(in_message, None);
+        assert_eq!(
+            task_hidden, None,
+            "the task page gave way to the new agent page"
+        );
+    }
+
+    /// The card that says no GPU runs the model shows above the mic that was clicked.
+    #[test]
+    fn the_gpu_card_shows_above_the_page_prompt_it_refused() {
+        let mut state = state_with(vec![summary(3, AgentStatus::Idle)]);
+        state.ui.selected = Some(agent());
+        new_agent_page(&mut state);
+        let mut voice = ready();
+
+        voice.refuse_without_gpu(
+            Some(Destination::Prompt(PromptField::NewAgent)),
+            GpuMissing::Off,
+        );
+
+        assert_eq!(voice.card_prompt(&state), Some(PromptField::NewAgent));
     }
 
     #[test]
@@ -1417,7 +1543,7 @@ mod tests {
                 item,
                 asked: 0,
             },
-            Destination::NewAgent,
+            Destination::Prompt(PromptField::NewAgent),
         ];
 
         let landed = gone.map(|to| {
@@ -1506,7 +1632,10 @@ mod tests {
         let drafts = Drafts::default();
         new_agent_page(&mut state);
         let mut voice = ready();
-        voice.click(Some(Destination::NewAgent), Instant::now());
+        voice.click(
+            Some(Destination::Prompt(PromptField::NewAgent)),
+            Instant::now(),
+        );
 
         accounts::open_accounts(&mut state, None);
 
@@ -1516,13 +1645,13 @@ mod tests {
         );
         assert_eq!(
             landing(
-                finished(Destination::NewAgent),
+                finished(Destination::Prompt(PromptField::NewAgent)),
                 AfterDictation::default(),
                 &state,
                 &drafts,
                 false
             ),
-            Some(Landing::NewAgentEnd)
+            Some(Landing::PromptEnd(PromptField::NewAgent))
         );
     }
 

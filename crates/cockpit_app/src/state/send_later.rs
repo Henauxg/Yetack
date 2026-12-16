@@ -18,7 +18,7 @@ use super::drafts::{Draft, Drafts};
 use super::requests::{Outgoing, Purpose};
 use super::tasks::TaskKey;
 use super::ui_state::Popover;
-use super::{accounts, quotes, sending};
+use super::{accounts, actions, quotes, sending};
 use crate::format;
 use crate::machine::MachineId;
 
@@ -407,6 +407,10 @@ pub fn schedule(
     }
     let draft = drafts.draft_mut(agent);
     if draft.is_empty() || is_pending(state, Pending::Schedule(agent)) {
+        return Vec::new();
+    }
+    if let Err(note) = actions::check_images(&draft.images) {
+        state.ui.report(note);
         return Vec::new();
     }
     let draft = std::mem::take(draft);
@@ -949,6 +953,23 @@ mod tests {
         assert!(drafts.draft(agent).unwrap().is_empty());
         assert_eq!(drafts.composer_writes(agent), 1);
         assert_eq!(state.ui.popover, None);
+    }
+
+    #[test]
+    fn a_message_with_too_many_images_is_not_scheduled() {
+        let (mut state, agent) = idle_agent_with(PlanUsage::default());
+        let mut drafts = Drafts::default();
+        let heavy = Image {
+            media_type: ImageMediaType::Png,
+            data: Base64::new("A".repeat(6 * 1024 * 1024)),
+        };
+        drafts.draft_mut(agent).images = vec![heavy.clone(), heavy.clone(), heavy];
+
+        let sent = schedule(&mut state, &mut drafts, agent, after(90), SendTrigger::Time);
+
+        assert!(sent.is_empty());
+        assert_eq!(drafts.draft(agent).map(|draft| draft.images.len()), Some(3));
+        assert_eq!(state.ui.errors.len(), 1);
     }
 
     #[test]

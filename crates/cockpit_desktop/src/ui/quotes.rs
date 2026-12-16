@@ -8,11 +8,11 @@
 //! Highlight API, which leaves the chat's own elements as Dioxus rendered them.
 
 use cockpit_app::prefs::CommentPlacement;
-use cockpit_app::state::field_palette::{self, Field, KeyResult, PaletteKey, Written};
+use cockpit_app::state::field_palette::{self, Field, PaletteKey};
 use cockpit_app::state::quotes::{
     self, EditorTarget, Passage, Quote, QuoteAnchor, QuoteEditor, QuoteId,
 };
-use cockpit_app::state::{AppState, Drafts, Utf16Offset, blocks_view};
+use cockpit_app::state::{AppState, Drafts, blocks_view};
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ use crate::ui::chat_scroll::{CHAT_SCROLL_ID, ENTRY_CLASS, REVEALED_CLASS};
 use crate::ui::dialog_height;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::markdown::MARKDOWN_CLASS;
-use crate::ui::palette::{FieldPalette, palette_key_of};
+use crate::ui::palette::{FieldPalette, open_on_typed_word, palette_key_of, press_in_palette};
 use crate::ui::presence::{LEAVING, Shown, use_presence};
 use crate::ui::transcript::USER_BUBBLE_CLASS;
 use crate::ui::voice::{FieldMic, FieldWords};
@@ -1530,24 +1530,7 @@ fn comment_key(cockpit: Cockpit, event: &KeyboardEvent) {
         if event.is_auto_repeating() {
             return;
         }
-        // A "/" word typed just before Enter opens the palette now: the page script's message
-        // for it may come after the key.
-        let opened = cockpit.with_drafts(|state, drafts| {
-            if field_palette::open(drafts, Field::Comment).is_some() {
-                return None;
-            }
-            let text = drafts.quote_editor.as_ref()?.text.clone();
-            field_palette::typed(
-                state,
-                drafts,
-                Field::Comment,
-                &text,
-                Utf16Offset::end_of(&text),
-            )
-        });
-        if let Some(agent) = opened {
-            cockpit.change(|state| field_palette::ask_commands(state, agent));
-        }
+        open_on_typed_word(cockpit, Field::Comment);
     }
     if field_palette::open(&cockpit.drafts.peek(), Field::Comment).is_none() {
         if key == PaletteKey::Enter {
@@ -1556,14 +1539,8 @@ fn comment_key(cockpit: Cockpit, event: &KeyboardEvent) {
         return;
     }
     event.prevent_default();
-    let result = cockpit
-        .with_drafts(|state, drafts| field_palette::press(state, drafts, Field::Comment, key));
-    match result {
-        KeyResult::Taken => {}
-        KeyResult::Written(Written { text, caret }) => {
-            bridge::set_field_text_at(COMMENT_FIELD_ID, text, Some(caret));
-        }
-        KeyResult::Submit => save_comment(cockpit),
+    if press_in_palette(cockpit, Field::Comment, key, COMMENT_FIELD_ID) {
+        save_comment(cockpit);
     }
 }
 

@@ -8,10 +8,11 @@ use std::time::Instant;
 
 use cockpit_protocol::{AgentId, Image, PendingId};
 
-use super::field_palette::OpenPalette;
 use super::find::Finds;
 use super::folder_field::FieldOwner;
+use super::list_search::ListSearch;
 use super::pages::TaskTab;
+use super::prompt_box::PromptDraft;
 use super::quotes::{Quote, QuoteEditor};
 use super::tasks::TaskDraft;
 use super::utf16_offset::Utf16Offset;
@@ -76,20 +77,14 @@ pub struct Palette {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NewAgentDraft {
     /// The first message.
-    pub prompt: String,
+    pub prompt: PromptDraft,
     /// The agent's name. Empty lets the daemon name it, after the first message or the folder.
     pub name: String,
-    /// What the "Resume a session" tab's search field holds.
-    pub session_query: String,
+    /// The "Resume a session" tab's search and its highlighted row.
+    pub sessions: ListSearch,
     /// When the search field last changed: the search inside the conversations waits for it to
     /// stay still.
     pub session_typed_at: Option<Instant>,
-    /// An index into the sessions the query leaves.
-    pub session_highlighted: usize,
-    /// The "/" palette over the first message, while it is open.
-    pub palette: Option<OpenPalette>,
-    /// The start of the "/" word Esc closed the palette on: it stays closed for that word.
-    pub palette_dismissed: Option<usize>,
 }
 
 static NO_FOLDER: FolderDraft = FolderDraft {
@@ -99,8 +94,11 @@ static NO_FOLDER: FolderDraft = FolderDraft {
 
 static NO_TASK: TaskDraft = TaskDraft {
     name: String::new(),
-    prompt: String::new(),
-    images: Vec::new(),
+    prompt: PromptDraft::EMPTY,
+    agents: ListSearch {
+        query: String::new(),
+        highlighted: 0,
+    },
 };
 
 /// A folder field's text, with the row of its list the keys or the pointer highlight.
@@ -167,7 +165,7 @@ pub struct Drafts {
     pub switcher: SwitcherDraft,
     pub open_file: OpenFileDraft,
     pub file_list: FileListDraft,
-    /// Each task page's name, prompt and images.
+    /// Each task page's name and prompt.
     pub tasks: BTreeMap<TaskTab, TaskDraft>,
     /// Each folder field's text.
     pub folders: BTreeMap<FieldOwner, FolderDraft>,
@@ -195,7 +193,7 @@ impl Drafts {
         self.folders.entry(owner).or_default()
     }
 
-    /// The name, prompt and images of the task page `tab`.
+    /// The name and prompt of the task page `tab`.
     pub fn task(&self, tab: TaskTab) -> &TaskDraft {
         self.tasks.get(&tab).unwrap_or(&NO_TASK)
     }

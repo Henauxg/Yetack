@@ -3,21 +3,20 @@
 //! names, and the foot that brings older sessions.
 
 use cockpit_app::format;
-use cockpit_app::state::actions::{self, Direction};
 use cockpit_app::state::past_sessions::{
     self, Foot, FoundSection, IdSection, OlderSessions, ResumeView, SearchStatus,
 };
-use cockpit_app::state::{Loadable, accounts};
+use cockpit_app::state::{Loadable, accounts, actions};
 use cockpit_protocol::{MatchedLine, PastSession, SessionMatch};
 use dioxus::prelude::*;
 
-use crate::bridge::{self, HIGHLIGHTED_CLASS, HighlightedList};
+use crate::bridge::HIGHLIGHTED_CLASS;
 use crate::connection::{Clock, Cockpit};
 use crate::local;
 use crate::ui::dialogs::{PointerMoves, use_pointer_moves};
-use crate::ui::icons::{Icon, IconKind};
 use crate::ui::new_agent_page::{FolderPath, PLACEHOLDER_WIDTHS};
 use crate::ui::presence::{LEAVING, Presence, use_presence, use_rows_presence};
+use crate::ui::search_field::SearchField;
 
 /// The tab's search field.
 const SESSION_SEARCH_ID: &str = "new-agent-session-search";
@@ -31,9 +30,7 @@ const FILTER_PLACEHOLDER: &str = "Find a session by its title or folder";
 #[component]
 pub fn ResumeTab(starting: bool) -> Element {
     let cockpit: Cockpit = use_context();
-    let query = cockpit.drafts.read().new_agent.session_query.clone();
-    // Follows the keyboard alone, as the other fields.
-    let query_seed = use_hook(|| query.clone());
+    let query_seed = use_hook(|| cockpit.drafts.peek().new_agent.sessions.query.clone());
     let (loaded, machine, of_one_account, searches) = {
         let state = cockpit.state.read();
         let form_machine = match state.ui.pages.new_agent() {
@@ -67,32 +64,17 @@ pub fn ResumeTab(starting: bool) -> Element {
     rsx! {
         div { class: "page-body",
             div { class: "resume-tools",
-                div { class: "folder-field session-search",
-                    Icon { kind: IconKind::Search, size: 16 }
-                    input {
-                        id: SESSION_SEARCH_ID,
-                        class: "folder-input",
-                        r#type: "text",
-                        spellcheck: false,
-                        aria_label: "Find a session",
-                        placeholder,
-                        initial_value: "{query_seed}",
-                        onmounted: move |_| bridge::focus_field_at_end(SESSION_SEARCH_ID),
-                        oninput: move |event: FormEvent| cockpit.type_session_query(event.value()),
-                        onkeydown: move |event: KeyboardEvent| match event.key() {
-                            Key::ArrowDown => {
-                                cockpit.with_drafts(|state, drafts| actions::session_move(state, drafts, Direction::Down));
-                                bridge::scroll_to_highlighted(HighlightedList::DialogOrPage);
-                            }
-                            Key::ArrowUp => {
-                                cockpit.with_drafts(|state, drafts| actions::session_move(state, drafts, Direction::Up));
-                                bridge::scroll_to_highlighted(HighlightedList::DialogOrPage);
-                            }
-                            Key::Enter => cockpit.change_with_drafts(|state, drafts| actions::session_pick(state, drafts, None)),
-                            _ => {}
-                        },
-                    }
-                    span { class: "key-hint", "Enter" }
+                SearchField {
+                    id: SESSION_SEARCH_ID,
+                    class: "folder-field session-search",
+                    field_class: "folder-input",
+                    aria_label: "Find a session",
+                    placeholder,
+                    seed: query_seed,
+                    hint: "Enter",
+                    on_input: move |query| cockpit.type_session_query(query),
+                    on_step: move |direction| cockpit.with_drafts(|state, drafts| actions::session_move(state, drafts, direction)),
+                    on_enter: move |()| cockpit.change_with_drafts(|state, drafts| actions::session_pick(state, drafts, None)),
                 }
             }
             if of_one_account {
@@ -134,8 +116,8 @@ fn ResumeBody(starting: bool, of_one_account: bool) -> Element {
         let state = cockpit.state.read();
         let view = past_sessions::view(&state, &drafts);
         let foot = past_sessions::foot(&state, &view);
-        let searching = !drafts.new_agent.session_query.trim().is_empty();
-        (view, foot, drafts.new_agent.session_highlighted, searching)
+        let searching = drafts.new_agent.sessions.is_searching();
+        (view, foot, drafts.new_agent.sessions.highlighted, searching)
     };
     let (titled, found, id) = match view {
         ResumeView::Plain(titled) => (titled, None, None),
@@ -386,7 +368,7 @@ fn SessionRow(
                 if let Some(index) = index
                     && pointer.moved(&event)
                     && !starting
-                    && cockpit.drafts.peek().new_agent.session_highlighted != index
+                    && cockpit.drafts.peek().new_agent.sessions.highlighted != index
                 {
                     cockpit.with_drafts(|state, drafts| actions::session_point(state, drafts, index));
                 }

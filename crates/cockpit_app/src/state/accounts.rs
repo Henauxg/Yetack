@@ -405,7 +405,7 @@ pub fn pick_new_agent_account(state: &mut AppState, drafts: &mut Drafts, id: Acc
         form.account = Some(id);
         form.menu = None;
         form.defaults_folder = claude_defaults::field_folder(drafts);
-        drafts.new_agent.session_highlighted = 0;
+        drafts.new_agent.sessions.highlighted = 0;
     }
 }
 
@@ -1661,10 +1661,10 @@ mod tests {
         };
 
         let default = listed(&state, &drafts);
-        drafts.new_agent.session_highlighted = 2;
+        drafts.new_agent.sessions.highlighted = 2;
         pick_new_agent_account(&mut state, &mut drafts, work());
         let work_only = listed(&state, &drafts);
-        let highlight = drafts.new_agent.session_highlighted;
+        let highlight = drafts.new_agent.sessions.highlighted;
         the_machine_mut(&mut state)
             .accounts
             .retain(|account| account.id.is_default());
@@ -1852,7 +1852,7 @@ mod tests {
         three_accounts(state);
         actions::open_new_agent(state, drafts);
         drafts.folder_mut(FieldOwner::NewAgent).text = "/work/app".to_owned();
-        drafts.new_agent.prompt = "Fix the parser".to_owned();
+        drafts.new_agent.prompt.text = "Fix the parser".to_owned();
         drafts.new_agent.name = "Parser fix".to_owned();
         pick_new_agent_account(state, drafts, lab());
         actions::with_new_agent_form(state, |form| {

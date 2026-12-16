@@ -3316,7 +3316,7 @@ mod tests {
                 cockpit.with_drafts(|_, drafts| {
                     drafts.folder_mut(FieldOwner::NewAgent).text = text.to_owned();
                 });
-                cockpit.with_drafts(|_, drafts| drafts.new_agent.prompt = text.to_owned());
+                cockpit.with_drafts(|_, drafts| drafts.new_agent.prompt.text = text.to_owned());
                 cockpit.with_drafts(|_, drafts| {
                     actions::session_query(drafts, text.to_owned(), Instant::now());
                 });
@@ -3376,7 +3376,7 @@ mod tests {
             let drafts = cockpit.drafts.peek();
             (
                 drafts.folder(FieldOwner::NewAgent).to_owned(),
-                drafts.new_agent.session_query.clone(),
+                drafts.new_agent.sessions.query.clone(),
                 drafts.switcher.query.clone(),
             )
         });

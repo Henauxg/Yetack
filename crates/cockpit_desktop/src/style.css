@@ -8014,6 +8014,14 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   right: -10px;
 }
 
+/* The task page's body scrolls, so the card opens downwards there, as its menus do. */
+.task-body .voice-card {
+  --enter-y: -4px;
+  top: calc(100% + 10px);
+  bottom: auto;
+  transform-origin: top right;
+}
+
 .voice-card.leaving {
   pointer-events: none;
   animation: popover-out var(--motion-out) var(--ease-in) forwards;
@@ -17209,6 +17217,18 @@ html.splitting .sidebar {
   transform-origin: top right;
 }
 
+/* The task page's body scrolls, so its prompt's palette opens downwards, as its menus do. */
+.task-body .palette.in-dialog {
+  --enter-y: -4px;
+  top: calc(100% + 4px);
+  bottom: auto;
+  transform-origin: top left;
+}
+
+.task-body .palette.in-dialog .palette-list {
+  max-height: min(340px, 50vh);
+}
+
 .task-help {
   font-size: 12px;
   line-height: 16px;
@@ -17332,23 +17352,161 @@ html.splitting .sidebar {
   color: var(--muted);
 }
 
+/* The existing agent menu: its search field, the agents, and the keys. Only the rows scroll. */
 .form-menu.agent-pick-menu {
   left: 0;
-  width: 360px;
-  max-height: 300px;
+  display: flex;
+  flex-direction: column;
+  width: 460px;
+  max-width: calc(100cqw - 40px);
+  max-height: 440px;
+  padding: 6px;
+}
+
+/* A searched list's field, which takes the focus as the list opens. */
+.picker-search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  margin-bottom: 4px;
+  padding: 0 10px;
+  border: 1px solid var(--line-control);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--dim);
+  transition: border-color var(--motion-hover) var(--ease);
+}
+
+.picker-search:focus-within {
+  border-color: rgba(45, 212, 191, 0.55);
+  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.12);
+}
+
+.picker-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+}
+
+.picker-search-input::placeholder {
+  color: var(--dim);
+}
+
+.agent-pick-rows {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
   overflow-y: auto;
 }
 
-.agent-pick-menu .menu-item {
-  gap: 8px;
+/* The pointer moves the one highlight, so a row has no hover of its own. */
+.agent-pick-row {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
 }
 
-.agent-pick-menu .menu-label {
+.agent-pick-row.highlighted {
+  background: var(--selected);
+}
+
+.agent-pick-row:active {
+  background: var(--pressed);
+}
+
+.agent-pick-row:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.agent-pick-row .status-dot {
+  flex: none;
+  margin-top: 6px;
+}
+
+.agent-pick-text {
   flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.agent-pick-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.agent-pick-title .row-run {
+  flex: none;
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.agent-pick-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A folder is cut at its start: its end tells folders apart. */
+.agent-pick-folder {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.agent-pick-meta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 1px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.agent-pick-meta svg {
+  color: var(--teal);
+}
+
+.agent-pick-menu .search-hit {
+  background: transparent;
+  color: var(--teal);
+}
+
+.picker-foot {
+  flex: none;
+  margin-top: 4px;
+  padding: 8px 8px 2px;
+  border-top: 1px solid var(--line-divider);
+  font-size: 11.5px;
+  color: var(--dim);
 }
 
 .task-foot {

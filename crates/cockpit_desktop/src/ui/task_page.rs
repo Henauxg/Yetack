@@ -1,41 +1,46 @@
 //! A scheduled task's page: its prompt, where its runs go, when it runs, and its rules. The
-//! prompt box and the pickers are the new agent page's.
+//! prompt is the shared prompt box, and the pickers are the new agent page's.
 
-use std::sync::Arc;
-
-use cockpit_app::format::{self, MODEL_CHOICES};
+use cockpit_app::format;
+use cockpit_app::state::accounts;
 use cockpit_app::state::claude_defaults::{Lookup, PageDefaults};
 use cockpit_app::state::folder_field::FieldOwner;
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::pages::{self, PageKey};
+use cockpit_app::state::prompt_box::PromptField;
 use cockpit_app::state::tasks::{
     self, AfterSave, AgentChoice, FormImages, Place, TaskForm, TaskMenu, TaskTab, WhenKind,
 };
-use cockpit_app::state::{accounts, chat_images};
 use cockpit_protocol::{
-    AgentWorks, KeepRuns, LastRunWorks, MAX_EVERY_HOURS, MAX_TASK_NAME_CHARS, MissedRun, Weekday,
+    AgentId, AgentWorks, KeepRuns, LastRunWorks, MAX_EVERY_HOURS, MAX_TASK_NAME_CHARS, MissedRun,
+    Weekday,
 };
 use dioxus::prelude::*;
 use strum::VariantArray;
 
-use crate::bridge;
+use crate::bridge::{self, HIGHLIGHTED_CLASS};
 use crate::connection::{Clock, Cockpit};
 use crate::ui::accounts::AccountPicker;
-use crate::ui::attachments::{AttachButton, Attachments, ImageTarget};
-use crate::ui::composer::mode_icon;
+use crate::ui::dialogs::use_pointer_moves;
 use crate::ui::folder_field::{FolderRows, folder_key, type_folder};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::MachinePicker;
-use crate::ui::new_agent_page::{DEFAULT_MODE, DEFAULT_MODEL, FormModeMenu, FormModelMenu};
 use crate::ui::presence::Presence;
+use crate::ui::prompt_box::{PromptBox, PromptTarget, SubmitKey, prompt_field_id};
+use crate::ui::prompt_menus::{ModePick, ModelPick};
+use crate::ui::search_field::{KeptRows, Marked, SearchField};
 use crate::ui::send_later::ClockField;
+use crate::ui::voice::stop_dictation_first;
+use crate::voice_desk::VoiceDesk;
+use crate::voice_state::Destination;
 
 /// The ids of a task page's elements, before its page's key (`bridge::page_element_id`): two task
 /// pages may show at once.
 const NAME_ID: &str = "task-name";
-const PROMPT_ID: &str = "task-prompt";
 const MACHINE_ID: &str = "task-machine";
-const ATTACH_ID: &str = "task-attach-input";
+const AGENT_BUTTON_ID: &str = "task-agent";
+const AGENT_SEARCH_ID: &str = "task-agent-search";
+const AGENT_ROWS_ID: &str = "task-agent-rows";
 /// What "An existing agent" says of its runs.
 const EXISTING_AGENT_HELP: &str = "Each run sends the prompt to this agent as a message. It keeps what it learned, but its context grows, and a run waits while you talk to it.";
 /// The When line under the schedule: the next runs, or why the schedule cannot run.
@@ -47,12 +52,11 @@ pub fn TaskPage(form: TaskForm) -> Element {
     let Clock(now) = use_context::<Clock>();
     let tab = form.tab();
     let id = |base: &str| bridge::page_element_id(base, PageKey::Task(tab));
-    let (name_id, prompt_id, machine_id, attach_id) =
-        (id(NAME_ID), id(PROMPT_ID), id(MACHINE_ID), id(ATTACH_ID));
+    let (name_id, machine_id) = (id(NAME_ID), id(MACHINE_ID));
+    let prompt_id = prompt_field_id(PromptField::Task(tab));
     let focus_name = name_id.clone();
     // The fields start from the drafts, then follow the keyboard alone.
     let name_seed = use_hook(|| cockpit.drafts.peek().task(tab).name.clone());
-    let prompt_seed = use_hook(|| cockpit.drafts.peek().task(tab).prompt.clone());
     let editing = form.task.is_some();
     let menu_open = form.menu.is_some();
     let heading = if editing {
@@ -80,28 +84,42 @@ pub fn TaskPage(form: TaskForm) -> Element {
     } else {
         format!("When {} was off at that time", machine_name.name)
     };
+    // Hooks keep the menus' handlers: a callback made in each render, as the clock ticks, stays
+    // allocated until the page closes.
+    let toggle_model = use_callback(move |()| {
+        cockpit.update(|state| tasks::toggle_menu(state, tab, TaskMenu::Model));
+    });
+    let pick_model = use_callback(move |model| {
+        cockpit.update(|state| tasks::with_form(state, tab, |form| form.model = model));
+    });
+    let pick_effort = use_callback(move |effort| {
+        cockpit.update(|state| tasks::with_form(state, tab, |form| form.effort = effort));
+    });
+    let toggle_mode = use_callback(move |()| {
+        cockpit.update(|state| tasks::toggle_menu(state, tab, TaskMenu::Mode));
+    });
+    let pick_mode = use_callback(move |mode| {
+        cockpit.update(|state| {
+            tasks::with_form(state, tab, |form| {
+                form.mode = mode;
+                form.menu = None;
+            });
+        });
+    });
+    let voice: VoiceDesk = use_context();
+    let dictated = Destination::Prompt(PromptField::Task(tab));
+    // A click stops a dictation into the prompt, and the next one saves the prompt with its words.
     let save = move |then: AfterSave| {
+        if stop_dictation_first(voice, |to| to == dictated) {
+            return;
+        }
         cockpit.change_with_drafts(|state, drafts| {
             tasks::save(state, drafts, tab, then, now())
                 .into_iter()
                 .collect()
         });
     };
-    let model_label = form
-        .model
-        .as_deref()
-        .and_then(|alias| MODEL_CHOICES.iter().find(|choice| choice.alias == alias))
-        .map_or(DEFAULT_MODEL, |choice| choice.label);
-    let effort_label = form.effort.map(format::effort_label);
-    let mode_label = form.mode.map_or(DEFAULT_MODE, format::mode_label);
-    let model_open = form.menu == Some(TaskMenu::Model);
-    let mode_open = form.menu == Some(TaskMenu::Mode);
-    let toggle = move |menu: TaskMenu| {
-        move |event: MouseEvent| {
-            event.stop_propagation();
-            cockpit.update(|state| tasks::toggle_menu(state, tab, menu));
-        }
-    };
+    let submit = use_callback(move |()| save(AfterSave::Close));
     let saving = form.saving;
     rsx! {
         div {
@@ -133,71 +151,30 @@ pub fn TaskPage(form: TaskForm) -> Element {
                 }
                 div { class: "field-group",
                     label { class: "field-label", r#for: "{prompt_id}", "Prompt" }
-                    div { class: "prompt-box",
-                        TaskImages { images: form.images.clone(), tab }
-                        textarea {
-                            id: "{prompt_id}",
-                            class: "prompt-input",
-                            rows: "3",
-                            placeholder: "What should each run do?",
-                            initial_value: "{prompt_seed}",
-                            oninput: move |event: FormEvent| cockpit.with_drafts(|_, drafts| drafts.task_mut(tab).prompt = event.value()),
-                            onkeydown: move |event: KeyboardEvent| {
-                                let command = event.modifiers().ctrl() || event.modifiers().meta();
-                                if command && event.key() == Key::Enter && !event.is_auto_repeating() {
-                                    event.prevent_default();
-                                    save(AfterSave::Close);
-                                }
-                            },
-                        }
-                        div { class: "prompt-tools",
-                            AttachButton { input_id: attach_id, target: ImageTarget::Task(tab), busy: saving.is_some() }
-                            div { class: "menu-anchor",
-                                button {
-                                    class: if model_open { "menu-button raised open" } else { "menu-button raised" },
-                                    aria_haspopup: "menu",
-                                    aria_expanded: model_open,
-                                    title: "Model and effort",
-                                    onclick: toggle(TaskMenu::Model),
-                                    "{model_label}"
-                                    if let Some(effort) = effort_label {
-                                        span { class: "muted button-level", "{effort}" }
-                                    }
-                                    Icon { kind: IconKind::ChevronDown, size: 12 }
-                                }
-                                Presence { open: model_open,
-                                    FormModelMenu {
-                                        model: form.model.clone(),
-                                        effort: form.effort,
-                                        defaults: PageDefaults { effort: Lookup::Nothing, model: None },
-                                        on_model: move |model| cockpit.update(|state| tasks::with_form(state, tab, |form| form.model = model)),
-                                        on_effort: move |effort| cockpit.update(|state| tasks::with_form(state, tab, |form| form.effort = effort)),
-                                    }
-                                }
-                            }
-                            span { class: "spacer" }
-                            div { class: "menu-anchor",
-                                button {
-                                    class: if mode_open { "menu-button open" } else { "menu-button" },
-                                    aria_haspopup: "menu",
-                                    aria_expanded: mode_open,
-                                    title: "Permission mode",
-                                    onclick: toggle(TaskMenu::Mode),
-                                    Icon { kind: mode_icon(form.mode.unwrap_or_default()), size: 14 }
-                                    "{mode_label}"
-                                    Icon { kind: IconKind::ChevronDown, size: 12 }
-                                }
-                                Presence { open: mode_open,
-                                    FormModeMenu {
-                                        mode: form.mode,
-                                        on_mode: move |mode| cockpit.update(|state| tasks::with_form(state, tab, |form| {
-                                            form.mode = mode;
-                                            form.menu = None;
-                                        })),
-                                    }
-                                }
-                            }
-                        }
+                    PromptBox {
+                        target: PromptTarget::Field(PromptField::Task(tab)),
+                        placeholder: "What should each run do?",
+                        rows: 3,
+                        submit: SubmitKey::CommandEnter,
+                        on_submit: submit,
+                        attach_busy: saving.is_some(),
+                        numbered_after: usize::try_from(unloaded_images(&form.images)).unwrap_or_default(),
+                        head: rsx! { TaskImages { images: form.images.clone(), tab } },
+                        model: ModelPick::Form {
+                            model: form.model.clone(),
+                            effort: form.effort,
+                            defaults: PageDefaults { effort: Lookup::Nothing, model: None },
+                            open: form.menu == Some(TaskMenu::Model),
+                            on_toggle: toggle_model,
+                            on_model: pick_model,
+                            on_effort: pick_effort,
+                        },
+                        mode: ModePick::Form {
+                            mode: form.mode,
+                            open: form.menu == Some(TaskMenu::Mode),
+                            on_toggle: toggle_mode,
+                            on_mode: pick_mode,
+                        },
                     }
                     span { class: "task-help", "{tasks::PROMPT_HELP}" }
                 }
@@ -246,7 +223,7 @@ pub fn TaskPage(form: TaskForm) -> Element {
                                 tab,
                                 machine: machine_name.name.clone(),
                                 picked: picked.clone(),
-                                choices: choices.clone(),
+                                total: choices.len(),
                                 open: form.menu == Some(TaskMenu::Agent),
                             }
                         }
@@ -424,27 +401,33 @@ fn WhenFields(form: TaskForm) -> Element {
     }
 }
 
-/// The agent each run sends its prompt to, and the menu of the machine's agents.
+/// The agent each run sends its prompt to, and the menu of the machine's agents with its search.
 #[component]
 fn AgentPicker(
     tab: TaskTab,
     machine: String,
     picked: Option<AgentChoice>,
-    choices: Vec<AgentChoice>,
+    /// How many agents the machine has, before the search.
+    total: usize,
     open: bool,
 ) -> Element {
     let cockpit: Cockpit = use_context();
-    let chosen = picked.as_ref().map(|choice| choice.agent);
+    let button_id = bridge::page_element_id(AGENT_BUTTON_ID, PageKey::Task(tab));
+    let back = button_id.clone();
+    // The picked agent's last activity renders the picker again: a hook keeps one handler, as the
+    // page's menus do.
+    let focus_back = use_callback(move |()| bridge::focus_field(&back));
     rsx! {
         div { class: "menu-anchor task-agent",
             button {
+                id: "{button_id}",
                 class: if open { "menu-button open" } else { "menu-button" },
-                aria_haspopup: "menu",
+                aria_haspopup: "listbox",
                 aria_expanded: open,
                 title: picked.as_ref().map_or_else(|| "Pick the agent".to_owned(), |choice| format!("{machine} · {}", choice.title)),
                 onclick: move |event| {
                     event.stop_propagation();
-                    cockpit.update(|state| tasks::toggle_menu(state, tab, TaskMenu::Agent));
+                    cockpit.update_with_drafts(|state, drafts| tasks::toggle_agent_menu(state, drafts, tab));
                 },
                 Icon { kind: IconKind::Server, size: 13 }
                 span { class: "task-agent-machine", "{machine} ·" }
@@ -460,28 +443,140 @@ fn AgentPicker(
                 Icon { kind: IconKind::ChevronDown, size: 12 }
             }
             Presence { open,
-                div {
-                    class: "popover menu form-menu agent-pick-menu scroll",
-                    onclick: move |event| event.stop_propagation(),
-                    span { class: "menu-title", "Agents on {machine}" }
-                    if choices.is_empty() {
-                        span { class: "menu-note", "No agent runs on {machine}." }
-                    }
-                    for choice in choices {
-                        {
-                            let agent = choice.agent;
-                            let on = chosen == Some(agent);
-                            rsx! {
-                                button {
-                                    key: "{agent.get()}",
-                                    class: if on { "menu-item chosen" } else { "menu-item" },
-                                    aria_pressed: on,
-                                    title: "{choice.title}",
-                                    onclick: move |_| cockpit.update(|state| tasks::pick_agent(state, tab, agent)),
-                                    span { class: "status-dot {format::status_class(choice.status)}", aria_hidden: true }
-                                    span { class: "menu-label", "{choice.title}" }
+                AgentMenu {
+                    tab,
+                    machine: machine.clone(),
+                    picked: picked.as_ref().map(|choice| choice.agent),
+                    total,
+                    on_close: focus_back,
+                }
+            }
+        }
+    }
+}
+
+/// The existing agent menu: its search field, the agents it leaves, and the keys.
+#[component]
+fn AgentMenu(
+    tab: TaskTab,
+    machine: String,
+    picked: Option<AgentId>,
+    total: usize,
+    /// A pick or Esc closed the menu: the focus goes back to its button.
+    on_close: EventHandler<()>,
+) -> Element {
+    let cockpit: Cockpit = use_context();
+    let Clock(now) = use_context::<Clock>();
+    let pointer = use_pointer_moves();
+    let (rows, search) = {
+        let state = cockpit.state.read();
+        let drafts = cockpit.drafts.read();
+        (
+            tasks::agent_rows(&state, &drafts, tab),
+            drafts.task(tab).agents.clone(),
+        )
+    };
+    let searching = search.is_searching();
+    let title = if searching {
+        format!("Agents on {machine} · {} of {total}", rows.len())
+    } else {
+        format!("Agents on {machine}")
+    };
+    let empty = if total == 0 {
+        format!("No agent runs on {machine}.")
+    } else {
+        "No agent matches.".to_owned()
+    };
+    let page = PageKey::Task(tab);
+    let now = now();
+    // The clock renders the menu each second: hooks keep the search field's handlers.
+    let on_input = use_callback(move |query| {
+        cockpit.with_drafts(|_, drafts| tasks::type_agent_query(drafts, tab, query));
+    });
+    let on_step = use_callback(move |direction| {
+        cockpit.with_drafts(|state, drafts| tasks::agent_step(state, drafts, tab, direction));
+    });
+    let on_enter = use_callback(move |()| {
+        cockpit.update_with_drafts(|state, drafts| tasks::agent_pick(state, drafts, tab, None));
+        if tasks::form(&cockpit.state.peek(), tab).is_some_and(|form| form.menu.is_none()) {
+            on_close.call(());
+        }
+    });
+    let on_escape = use_callback(move |()| on_close.call(()));
+    rsx! {
+        div {
+            class: "popover menu form-menu agent-pick-menu",
+            onclick: move |event| event.stop_propagation(),
+            SearchField {
+                id: bridge::page_element_id(AGENT_SEARCH_ID, page),
+                class: "picker-search",
+                field_class: "picker-search-input",
+                placeholder: "Find an agent by its title, folder or machine",
+                aria_label: "Find an agent",
+                seed: String::new(),
+                on_input,
+                on_step,
+                on_enter,
+                on_escape,
+            }
+            span { class: "menu-title", "{title}" }
+            KeptRows {
+                id: bridge::page_element_id(AGENT_ROWS_ID, page),
+                class: "agent-pick-rows scroll",
+                aria_label: "Agents on {machine}",
+                if rows.is_empty() {
+                    span { class: "list-empty", "{empty}" }
+                }
+                for (index, choice) in rows.into_iter().enumerate() {
+                    {
+                        let agent = choice.agent;
+                        let lit = index == search.highlighted;
+                        let on = picked == Some(agent);
+                        let state_text = choice.state_text(now);
+                        let mut class = vec!["agent-pick-row"];
+                        if lit {
+                            class.push(HIGHLIGHTED_CLASS);
+                        }
+                        rsx! {
+                            button {
+                                key: "{agent.get()}",
+                                class: class.join(" "),
+                                role: "option",
+                                tabindex: -1,
+                                aria_selected: on,
+                                title: "{choice.title}",
+                                // Writing the drafts renders their readers: only a new row does.
+                                onmousemove: move |event: MouseEvent| {
+                                    if pointer.moved(&event) && cockpit.drafts.peek().task(tab).agents.highlighted != index {
+                                        cockpit.with_drafts(|state, drafts| tasks::agent_point(state, drafts, tab, index));
+                                    }
+                                },
+                                onclick: move |_| {
+                                    cockpit.update_with_drafts(|state, drafts| tasks::agent_pick(state, drafts, tab, Some(index)));
+                                    on_close.call(());
+                                },
+                                span { class: "status-dot {format::status_class(choice.status)}", aria_hidden: true }
+                                span { class: "agent-pick-text",
+                                    span { class: "agent-pick-title",
+                                        if let Some(run_of) = &choice.run_of {
+                                            span { class: "row-run", title: "{run_of}",
+                                                Icon { kind: IconKind::CalendarClock, size: 12 }
+                                            }
+                                        }
+                                        span { class: "agent-pick-name",
+                                            Marked { text: choice.title.clone(), query: search.query.clone() }
+                                        }
+                                    }
+                                    span { class: "agent-pick-folder mono", title: "{choice.folder}",
+                                        span { dir: "ltr",
+                                            Marked { text: choice.folder.clone(), query: search.query.clone() }
+                                        }
+                                    }
+                                }
+                                span { class: "agent-pick-meta",
+                                    "{state_text}"
                                     if on {
-                                        Icon { kind: IconKind::Check, size: 14 }
+                                        Icon { kind: IconKind::Check, size: 13 }
                                     }
                                 }
                             }
@@ -489,6 +584,7 @@ fn AgentPicker(
                     }
                 }
             }
+            span { class: "picker-foot", "Up and Down to move, Enter to pick, Esc to close" }
         }
     }
 }
@@ -567,16 +663,23 @@ fn TaskFolder(machine: String, tab: TaskTab) -> Element {
     }
 }
 
-/// The prompt's images. The task's own show as placeholders until `tasks.images` answers, and stay
-/// still with a Retry when it failed.
+/// How many of the task's own images show as placeholders.
+fn unloaded_images(images: &FormImages) -> u32 {
+    match images {
+        FormImages::Fetching { count, .. } | FormImages::NotLoaded { count, .. } => *count,
+        FormImages::InDraft { .. } => 0,
+    }
+}
+
+/// The task's own images, as placeholders until `tasks.images` answers, and still with a Retry
+/// when it failed. The prompt box shows the images of the draft after them.
 #[component]
 fn TaskImages(images: FormImages, tab: TaskTab) -> Element {
     let cockpit: Cockpit = use_context();
-    let drafted = cockpit.drafts.read().task(tab).images.clone();
-    let (unloaded, failure) = match images {
-        FormImages::Fetching { count, .. } => (count, None),
-        FormImages::NotLoaded { count, why } => (count, Some(why)),
-        FormImages::InDraft { .. } => (0, None),
+    let unloaded = unloaded_images(&images);
+    let failure = match images {
+        FormImages::NotLoaded { why, .. } => Some(why),
+        FormImages::Fetching { .. } | FormImages::InDraft { .. } => None,
     };
     let thumb = if failure.is_some() {
         "attachment-thumb unloaded"
@@ -606,17 +709,6 @@ fn TaskImages(images: FormImages, tab: TaskTab) -> Element {
                     "Retry"
                 }
             }
-        }
-        Attachments {
-            images: drafted,
-            target: ImageTarget::Task(tab),
-            on_open: move |index: usize| {
-                let image = cockpit.drafts.peek().task(tab).images.get(index).cloned();
-                if let Some(image) = image {
-                    cockpit.update(|state| chat_images::open_app_image(state, Arc::new(image)));
-                }
-            },
-            numbered_after: usize::try_from(unloaded).unwrap_or_default(),
         }
     }
 }

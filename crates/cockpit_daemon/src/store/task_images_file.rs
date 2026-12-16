@@ -5,14 +5,14 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
-use cockpit_protocol::{Image, MAX_TASK_IMAGES_BYTES};
+use cockpit_protocol::{Image, MAX_PROMPT_IMAGES_BYTES};
 use serde::{Deserialize, Serialize};
 
 use crate::store::atomic_file;
 use crate::store::store_error::StoreError;
 
 /// The largest file read: the images' base64 and room for the JSON around it.
-const MAX_FILE_BYTES: usize = MAX_TASK_IMAGES_BYTES + 64 * 1024;
+const MAX_FILE_BYTES: usize = MAX_PROMPT_IMAGES_BYTES + 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub(crate) struct TaskImagesFile {

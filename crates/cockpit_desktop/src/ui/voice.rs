@@ -2,29 +2,30 @@
 //! that shows the recording and its text, and the card for the model's download, a failure, a
 //! microphone that gave way to the system default, or the offer of speech hints. A dictation into
 //! another agent shows a strip that leads back to it. A quote's comment, a question's "Other"
-//! answer and the new agent's first message have a mic and a row of words of their own.
+//! answer and a page's prompt have a mic and a row of words of their own.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use cockpit_app::format;
 use cockpit_app::keymap::Command;
+use cockpit_app::state::prompt_box::PromptField;
 use cockpit_app::state::speech_hints::{self, SpeechHints};
 use cockpit_app::state::{Popover, SettingsTab, actions, settings};
 use cockpit_protocol::{AgentId, AgentStatus};
 use dioxus::prelude::*;
 
-use crate::bridge::{self, NEW_AGENT_PROMPT_ID};
+use crate::bridge;
 use crate::connection::{Clock, Cockpit};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::{use_agent_presence, use_presence};
-use crate::ui::{COMMENT_FIELD_ID, answer_field_id, dialog_height};
+use crate::ui::{COMMENT_FIELD_ID, answer_field_id, dialog_height, prompt_field_id};
 use crate::voice_desk::{VoiceCommand, VoiceDesk};
 use crate::voice_hints::{self, HintsTask};
 use crate::voice_prefs::{AfterDictation, DictationModel};
 use crate::voice_state::{
-    self, Destination, DownloadFrom, Field, LiveWords, MicMissing, ModelStatus, VoiceCard,
-    VoicePhase, VoiceState, WarmUp,
+    Destination, DownloadFrom, Field, LiveWords, MicMissing, ModelStatus, VoiceCard, VoicePhase,
+    VoiceState, WarmUp,
 };
 
 /// How the level meter's bars stand against each other, so that one level reads as a voice.
@@ -38,8 +39,8 @@ const STRIP_CLIP_ID: &str = "voice-strip-clip";
 const COPIED_FOR: Duration = Duration::from_secs(1);
 
 /// The mic, before Send: a click starts a dictation, which runs until the next click. It is off
-/// for an exited agent, as the message field is. The card shows above it, except while the new
-/// agent page shows its first message: the page's mic then shows the card.
+/// for an exited agent, as the message field is. The card shows above it, unless the last
+/// dictation started in a page's prompt that shows: that prompt's mic then shows the card.
 #[component]
 pub fn MicButton(agent: AgentId, exited: bool) -> Element {
     let cockpit: Cockpit = use_context();
@@ -51,7 +52,7 @@ pub fn MicButton(agent: AgentId, exited: bool) -> Element {
             voice_prefs.enabled,
             voice_prefs.after,
             state.prefs.keys.shown(Command::Talk),
-            !voice_state::new_agent_prompt_shown(&state),
+            voice.state.read().card_prompt(&state).is_none(),
             state.ui.popover == Some(Popover::SpeechHints { agent }),
         )
     };
@@ -108,9 +109,7 @@ pub fn MicButton(agent: AgentId, exited: bool) -> Element {
                     }
                 }
             }
-            if card {
-                VoiceCardPopover { agent }
-            }
+            VoiceCardPopover { agent, here: card }
             HintsMenu { agent, open: menu, exited }
         }
     }
@@ -250,10 +249,10 @@ fn hint_count(count: usize) -> String {
     }
 }
 
-/// The card above the mic of `agent`'s message, or of the new agent page's first message for
-/// `None`: the model's download, why dictation stopped, or the offer of speech hints.
+/// The card above the mic of `agent`'s message, or of a page's prompt for `None`, when it shows
+/// `here`: the model's download, why dictation stopped, or the offer of speech hints.
 #[component]
-fn VoiceCardPopover(agent: Option<AgentId>) -> Element {
+fn VoiceCardPopover(agent: Option<AgentId>, here: bool) -> Element {
     let cockpit: Cockpit = use_context();
     let voice: VoiceDesk = use_context();
     let (card, model) = {
@@ -261,7 +260,8 @@ fn VoiceCardPopover(agent: Option<AgentId>) -> Element {
         (state.card.clone(), state.model)
     };
     // Filtered once shown, so that a switch to another agent hides the offer at once.
-    let Some(shown) = use_presence(card).filter(|shown| shown.value.shows_above(agent)) else {
+    let Some(shown) = use_presence(card).filter(|shown| here && shown.value.shows_above(agent))
+    else {
         return rsx! {};
     };
     let (keys, chosen) = {
@@ -736,10 +736,10 @@ fn LiveText(live: LiveWords, finishing: bool) -> Element {
     }
 }
 
-/// The mic of a field besides the message: a quote's comment, a question's "Other" answer, or the
-/// new agent's first message. A click starts a dictation into the field, which runs until the
+/// The mic of a field besides the message: a quote's comment, a question's "Other" answer, or a
+/// page's prompt. A click starts a dictation into the field, which runs until the
 /// next click, and gives the field the focus, so that Enter and Esc reach it. It is off for an
-/// exited agent, as the message's mic is. The new agent page's mic has the card above it.
+/// exited agent, as the message's mic is. A page's prompt's mic has the card above it.
 #[component]
 pub fn FieldMic(to: Destination) -> Element {
     let cockpit: Cockpit = use_context();
@@ -758,9 +758,13 @@ pub fn FieldMic(to: Destination) -> Element {
             state.prefs.keys.shown(Command::Talk),
         )
     };
-    let (available, phase) = {
+    let (available, phase, card) = {
         let voice = voice.state.read();
-        (voice.available(), voice.phase)
+        (
+            voice.available(),
+            voice.phase,
+            voice.card_prompt(&cockpit.state.read()),
+        )
     };
     if !available || !enabled {
         return rsx! {};
@@ -769,7 +773,7 @@ pub fn FieldMic(to: Destination) -> Element {
     let finishing = matches!(phase, VoicePhase::Finishing { to: into, .. } if into == to);
     let off = exited && !recording;
     let (size, icon) = match to {
-        Destination::NewAgent => ("small", 16),
+        Destination::Prompt(_) => ("small", 16),
         Destination::Message { .. } | Destination::Comment { .. } | Destination::Answer { .. } => {
             ("tiny", 13)
         }
@@ -806,10 +810,10 @@ pub fn FieldMic(to: Destination) -> Element {
         }
     };
     match to {
-        Destination::NewAgent => rsx! {
+        Destination::Prompt(prompt) => rsx! {
             span { class: "mic-anchor",
                 {button}
-                VoiceCardPopover {}
+                VoiceCardPopover { here: card == Some(prompt) }
             }
         },
         Destination::Message { .. } | Destination::Comment { .. } | Destination::Answer { .. } => {
@@ -836,7 +840,8 @@ fn field_name(to: Destination) -> &'static str {
         Destination::Message { .. } => "the message",
         Destination::Comment { .. } => "the comment",
         Destination::Answer { .. } => "the answer",
-        Destination::NewAgent => "the first message",
+        Destination::Prompt(PromptField::NewAgent) => "the first message",
+        Destination::Prompt(PromptField::Task(_)) => "the prompt",
     }
 }
 
@@ -846,7 +851,7 @@ fn field_id(to: Destination) -> String {
         Destination::Message { .. } => bridge::COMPOSER_ID.to_owned(),
         Destination::Comment { .. } => COMMENT_FIELD_ID.to_owned(),
         Destination::Answer { agent, item, asked } => answer_field_id(agent, item, asked),
-        Destination::NewAgent => NEW_AGENT_PROMPT_ID.to_owned(),
+        Destination::Prompt(field) => prompt_field_id(field),
     }
 }
 
@@ -1029,7 +1034,10 @@ mod tests {
             Some(Shown::Words),
             "a stopped dictation shows its last words"
         );
-        assert_eq!(words_into(&state, Destination::NewAgent), None);
+        assert_eq!(
+            words_into(&state, Destination::Prompt(PromptField::NewAgent)),
+            None
+        );
     }
 
     #[test]

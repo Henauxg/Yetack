@@ -1,19 +1,22 @@
-//! The "/" palette of a text field other than the composer: the new agent page's first message,
-//! and a quote's comment. A comment's palette lists its agent's commands.
+//! The "/" palette of a text field other than the composer: a page's prompt (the new agent
+//! page's first message, a scheduled task's prompt), and a quote's comment. A comment's palette
+//! lists its agent's commands, and so does a task's that runs in an existing agent.
 //!
-//! The agent of the new agent page has not started yet, so it has no list of commands: the
-//! palette lists those of an agent of the same machine and account. An agent in the page's
-//! folder has the very list the new agent will have; one in another folder may lack this folder's
-//! own commands, or have some that do not work here.
+//! The agent of the new agent page, or of a task's run in a new agent, has not started yet, so it
+//! has no list of commands: the palette lists those of an agent of the same machine and account.
+//! An agent in the page's folder has the very list the new agent will have; one in another
+//! folder may lack this folder's own commands, or have some that do not work here.
 
-use cockpit_protocol::{AgentId, SlashCommand};
+use cockpit_protocol::{AccountId, AgentId, SlashCommand};
 
 use super::actions::{self, Direction, PaletteEntry};
 use super::app_state::{AgentEntry, AppState};
 use super::drafts::{Drafts, Palette};
 use super::folder_field::FieldOwner;
+use super::prompt_box::{PromptDraft, PromptField};
 use super::quotes::QuoteEditor;
 use super::requests::Outgoing;
+use super::tasks::{self, Place};
 use super::ui_state::PaletteOrigin;
 use super::utf16_offset::Utf16Offset;
 use super::{accounts, folder_field};
@@ -22,8 +25,8 @@ use crate::machine::MachineId;
 /// The field a palette serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
-    /// The new agent page's first message.
-    NewAgent,
+    /// A page's prompt.
+    Prompt(PromptField),
     /// The open quote comment.
     Comment,
 }
@@ -37,12 +40,17 @@ struct Slots<'drafts> {
 
 fn slots(drafts: &mut Drafts, field: Field) -> Option<Slots<'_>> {
     match field {
-        Field::NewAgent => {
-            let new_agent = &mut drafts.new_agent;
+        Field::Prompt(prompt) => {
+            let PromptDraft {
+                text,
+                palette,
+                palette_dismissed,
+                ..
+            } = drafts.prompt_mut(prompt);
             Some(Slots {
-                text: &mut new_agent.prompt,
-                palette: &mut new_agent.palette,
-                dismissed: &mut new_agent.palette_dismissed,
+                text,
+                palette,
+                dismissed: palette_dismissed,
             })
         }
         Field::Comment => {
@@ -64,8 +72,19 @@ fn slots(drafts: &mut Drafts, field: Field) -> Option<Slots<'_>> {
 /// The field's open palette.
 pub fn open(drafts: &Drafts, field: Field) -> Option<&OpenPalette> {
     match field {
-        Field::NewAgent => drafts.new_agent.palette.as_ref(),
+        Field::Prompt(prompt) => drafts.prompt(prompt).palette.as_ref(),
         Field::Comment => drafts.quote_editor.as_ref()?.palette.as_ref(),
+    }
+}
+
+/// The text the field holds.
+pub fn text(drafts: &Drafts, field: Field) -> Option<&str> {
+    match field {
+        Field::Prompt(prompt) => Some(&drafts.prompt(prompt).text),
+        Field::Comment => drafts
+            .quote_editor
+            .as_ref()
+            .map(|editor| editor.text.as_str()),
     }
 }
 
@@ -85,20 +104,54 @@ pub enum SourcePlace {
 }
 
 /// The open palette. Its source is chosen as it opens, so that the list stays the same under the
-/// highlight: a change of folder, account or machine takes the focus out of the first message,
-/// which closes the palette.
+/// highlight: a change of folder, account or machine takes the focus out of the prompt, which
+/// closes the palette.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenPalette {
     pub filter: Palette,
     pub source: Option<CommandSource>,
 }
 
-/// The agent of the page's machine and account whose commands the palette lists: one in the
-/// page's `folder` first, then one whose commands the app has, then the latest one active.
-pub fn source(state: &AppState, folder: &str) -> Option<CommandSource> {
-    let form = state.ui.pages.new_agent()?;
-    let account = accounts::new_agent_account(state, form);
-    let style = folder_field::style(state, FieldOwner::NewAgent);
+/// The agent whose commands the palette of `prompt` lists, its folder field holding `folder`.
+/// A task that runs in an existing agent lists that agent's. Otherwise it is an agent of the
+/// page's machine and account: one in `folder` first, then one whose commands the app has, then
+/// the latest one active.
+pub fn source(state: &AppState, prompt: PromptField, folder: &str) -> Option<CommandSource> {
+    match prompt {
+        PromptField::NewAgent => {
+            let form = state.ui.pages.new_agent()?;
+            let account = accounts::new_agent_account(state, form);
+            among(state, form.machine, account, FieldOwner::NewAgent, folder)
+        }
+        PromptField::Task(tab) => {
+            let form = tasks::form(state, tab)?;
+            match form.place {
+                Place::Agent => form
+                    .agent
+                    .filter(|agent| state.agents.contains_key(agent))
+                    .map(|agent| CommandSource {
+                        agent,
+                        place: SourcePlace::SameFolder,
+                    }),
+                Place::NewAgent => {
+                    let account = tasks::form_account(state, form);
+                    among(state, form.machine, account, FieldOwner::Task(tab), folder)
+                }
+            }
+        }
+    }
+}
+
+/// The agent of `machine` and `account` whose commands stand for a new agent's in `folder`, which
+/// the field of `owner` holds.
+fn among(
+    state: &AppState,
+    machine: MachineId,
+    account: AccountId,
+    owner: FieldOwner,
+    folder: &str,
+) -> Option<CommandSource> {
+    let style = folder_field::style(state, owner);
     let folder = folder.trim();
     let folder = style.is_absolute(folder).then(|| style.resolve(folder, ""));
     let in_folder = |entry: &AgentEntry| {
@@ -110,9 +163,7 @@ pub fn source(state: &AppState, folder: &str) -> Option<CommandSource> {
     let best = state
         .agents
         .values()
-        .filter(|entry| {
-            MachineId::of(entry.id()) == form.machine && entry.summary.account == account
-        })
+        .filter(|entry| MachineId::of(entry.id()) == machine && entry.summary.account == account)
         .max_by_key(|entry| {
             (
                 in_folder(entry),
@@ -134,7 +185,13 @@ pub fn source(state: &AppState, folder: &str) -> Option<CommandSource> {
 /// The agent whose commands `field`'s palette lists as it opens.
 fn source_of(state: &AppState, drafts: &Drafts, field: Field) -> Option<CommandSource> {
     match field {
-        Field::NewAgent => source(state, drafts.folder(FieldOwner::NewAgent)),
+        Field::Prompt(prompt) => {
+            let owner = match prompt {
+                PromptField::NewAgent => FieldOwner::NewAgent,
+                PromptField::Task(tab) => FieldOwner::Task(tab),
+            };
+            source(state, prompt, drafts.folder(owner))
+        }
         Field::Comment => drafts.quote_editor.as_ref().map(|editor| CommandSource {
             agent: editor.agent,
             place: SourcePlace::SameFolder,
@@ -155,7 +212,9 @@ pub fn typed(
     text: &str,
     caret: Utf16Offset,
 ) -> Option<AgentId> {
-    if field == Field::NewAgent && state.ui.pages.new_agent().is_none() {
+    if let Field::Prompt(prompt) = field
+        && !prompt.is_open(state)
+    {
         return None;
     }
     let source = source_of(state, drafts, field);
@@ -379,14 +438,17 @@ pub fn press(state: &AppState, drafts: &mut Drafts, field: Field, key: PaletteKe
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::time::SystemTime;
 
     use cockpit_protocol::{AccountId, AgentDetails, AgentStatus, CommandKind, Request, Timestamp};
 
     use super::*;
     use crate::state::app_state::Loadable;
     use crate::state::fixtures::{state_with, summary};
-    use crate::state::pages::{Page, PageKey};
+    use crate::state::pages::{Page, PageKey, TaskTab};
     use crate::state::ui_state::NewAgentForm;
+
+    const NEW_AGENT: Field = Field::Prompt(PromptField::NewAgent);
 
     fn command(name: &str) -> SlashCommand {
         SlashCommand {
@@ -435,18 +497,12 @@ mod tests {
     /// Types `text` as the field does: its input event writes the draft, then the page script's
     /// message comes with the caret at the end.
     fn type_text(state: &AppState, drafts: &mut Drafts, text: &str) -> Option<AgentId> {
-        drafts.new_agent.prompt = text.to_owned();
-        typed(
-            state,
-            drafts,
-            Field::NewAgent,
-            text,
-            Utf16Offset::end_of(text),
-        )
+        drafts.new_agent.prompt.text = text.to_owned();
+        typed(state, drafts, NEW_AGENT, text, Utf16Offset::end_of(text))
     }
 
     fn listed(state: &AppState, drafts: &Drafts) -> Vec<String> {
-        entries(state, drafts, Field::NewAgent)
+        entries(state, drafts, NEW_AGENT)
             .iter()
             .map(|command| command.name.clone())
             .collect()
@@ -455,6 +511,7 @@ mod tests {
     fn highlighted(drafts: &Drafts) -> Option<usize> {
         drafts
             .new_agent
+            .prompt
             .palette
             .as_ref()
             .map(|open| open.filter.highlighted)
@@ -464,9 +521,9 @@ mod tests {
     fn the_source_is_an_agent_of_the_account_in_the_folder_else_the_latest() {
         let state = state();
 
-        let in_folder = source(&state, "/work/shop/");
-        let elsewhere = source(&state, "/work/new");
-        let untyped = source(&state, "");
+        let in_folder = source(&state, PromptField::NewAgent, "/work/shop/");
+        let elsewhere = source(&state, PromptField::NewAgent, "/work/new");
+        let untyped = source(&state, PromptField::NewAgent, "");
 
         assert_eq!(
             in_folder,
@@ -493,7 +550,7 @@ mod tests {
             entry.commands.clear();
         }
 
-        let chosen = source(&state, "/work/new").map(|source| source.agent);
+        let chosen = source(&state, PromptField::NewAgent, "/work/new").map(|source| source.agent);
 
         assert_eq!(chosen, Some(agent(1)));
     }
@@ -511,7 +568,7 @@ mod tests {
         let remote_id = remote.id;
         state.agents.insert(remote_id, AgentEntry::new(remote));
 
-        assert_eq!(source(&state, "/work/shop"), None);
+        assert_eq!(source(&state, PromptField::NewAgent, "/work/shop"), None);
     }
 
     /// A Windows daemon's folders compare whatever their case, as Windows does.
@@ -526,7 +583,7 @@ mod tests {
             entry.summary.folder = PathBuf::from(r"C:\work\shop");
         }
 
-        let chosen = source(&state, r"c:\WORK\shop");
+        let chosen = source(&state, PromptField::NewAgent, r"c:\WORK\shop");
 
         assert_eq!(
             chosen.map(|source| source.place),
@@ -542,7 +599,7 @@ mod tests {
 
         type_text(&state, &mut drafts, "please /rev");
         let shown = listed(&state, &drafts);
-        let written = pick(&state, &mut drafts, Field::NewAgent, None);
+        let written = pick(&state, &mut drafts, NEW_AGENT, None);
 
         assert_eq!(shown, ["review"]);
         assert_eq!(
@@ -552,8 +609,8 @@ mod tests {
                 caret: Utf16Offset::new(15),
             })
         );
-        assert_eq!(drafts.new_agent.prompt, "please /review ");
-        assert_eq!(drafts.new_agent.palette, None);
+        assert_eq!(drafts.new_agent.prompt.text, "please /review ");
+        assert_eq!(drafts.new_agent.prompt.palette, None);
     }
 
     /// The page script's message for the last letters comes after Enter: the pick follows the
@@ -566,22 +623,19 @@ mod tests {
         drafts.folder_mut(FieldOwner::NewAgent).text = "/work/shop".to_owned();
         type_text(&state, &mut drafts, "/re");
 
-        drafts.new_agent.prompt = "/rev".to_owned();
-        let written = pick(&state, &mut drafts, Field::NewAgent, None);
-        let late = typed(
-            &state,
-            &mut drafts,
-            Field::NewAgent,
-            "/rev",
-            Utf16Offset::new(4),
-        );
+        drafts.new_agent.prompt.text = "/rev".to_owned();
+        let written = pick(&state, &mut drafts, NEW_AGENT, None);
+        let late = typed(&state, &mut drafts, NEW_AGENT, "/rev", Utf16Offset::new(4));
 
         assert_eq!(
             written.map(|written| written.text),
             Some("/review ".to_owned())
         );
         assert_eq!(late, None);
-        assert_eq!(drafts.new_agent.palette, None, "the late message is stale");
+        assert_eq!(
+            drafts.new_agent.prompt.palette, None,
+            "the late message is stale"
+        );
     }
 
     #[test]
@@ -591,15 +645,9 @@ mod tests {
         let mut drafts = Drafts::default();
         drafts.folder_mut(FieldOwner::NewAgent).text = "/work/shop".to_owned();
         type_text(&state, &mut drafts, "/re");
-        move_highlight(&state, &mut drafts, Field::NewAgent, Direction::Down);
+        move_highlight(&state, &mut drafts, NEW_AGENT, Direction::Down);
 
-        typed(
-            &state,
-            &mut drafts,
-            Field::NewAgent,
-            "/re",
-            Utf16Offset::new(3),
-        );
+        typed(&state, &mut drafts, NEW_AGENT, "/re", Utf16Offset::new(3));
         let kept = highlighted(&drafts);
         type_text(&state, &mut drafts, "/reb");
         let filtered_again = highlighted(&drafts);
@@ -634,18 +682,21 @@ mod tests {
         let mut drafts = Drafts::default();
 
         type_text(&state, &mut drafts, "/re");
-        let dismissed = dismiss(&mut drafts, Field::NewAgent);
+        let dismissed = dismiss(&mut drafts, NEW_AGENT);
         type_text(&state, &mut drafts, "/rev");
-        let after_escape = drafts.new_agent.palette.is_some();
+        let after_escape = drafts.new_agent.prompt.palette.is_some();
         type_text(&state, &mut drafts, "/rev and ");
         type_text(&state, &mut drafts, "/rev and /re");
-        let next_word = drafts.new_agent.palette.is_some();
+        let next_word = drafts.new_agent.prompt.palette.is_some();
         type_text(&state, &mut drafts, "/rev and /re then");
 
         assert!(dismissed);
         assert!(!after_escape, "Esc keeps it closed for its word");
         assert!(next_word, "another word opens it");
-        assert_eq!(drafts.new_agent.palette, None, "the caret left the word");
+        assert_eq!(
+            drafts.new_agent.prompt.palette, None,
+            "the caret left the word"
+        );
     }
 
     #[test]
@@ -671,7 +722,7 @@ mod tests {
         ));
         assert_eq!(filtered, None, "only the opening names the source");
         assert!(asked_again.is_empty(), "once");
-        assert!(loading(&state, &drafts, Field::NewAgent));
+        assert!(loading(&state, &drafts, NEW_AGENT));
     }
 
     #[test]
@@ -682,9 +733,9 @@ mod tests {
         drafts.folder_mut(FieldOwner::NewAgent).text = "/work/shop".to_owned();
         type_text(&state, &mut drafts, "/re");
 
-        let pressed = press(&state, &mut drafts, Field::NewAgent, PaletteKey::Down);
+        let pressed = press(&state, &mut drafts, NEW_AGENT, PaletteKey::Down);
         let moved = highlighted(&drafts);
-        point(&state, &mut drafts, Field::NewAgent, 5);
+        point(&state, &mut drafts, NEW_AGENT, 5);
         let pointed_out = highlighted(&drafts);
 
         assert_eq!(pressed, KeyResult::Taken);
@@ -703,18 +754,18 @@ mod tests {
         drafts.folder_mut(FieldOwner::NewAgent).text = "/work/shop".to_owned();
 
         type_text(&state, &mut drafts, "/re");
-        let entered = press(&state, &mut drafts, Field::NewAgent, PaletteKey::Enter);
+        let entered = press(&state, &mut drafts, NEW_AGENT, PaletteKey::Enter);
         type_text(&state, &mut drafts, "/review and /re");
-        let tabbed = press(&state, &mut drafts, Field::NewAgent, PaletteKey::Tab);
+        let tabbed = press(&state, &mut drafts, NEW_AGENT, PaletteKey::Tab);
         type_text(&state, &mut drafts, "/review and /review /re");
-        let escaped = press(&state, &mut drafts, Field::NewAgent, PaletteKey::Escape);
+        let escaped = press(&state, &mut drafts, NEW_AGENT, PaletteKey::Escape);
 
         assert!(matches!(entered, KeyResult::Written(Written { text, .. }) if text == "/review "));
         assert!(
             matches!(tabbed, KeyResult::Written(Written { text, .. }) if text == "/review and /review ")
         );
         assert_eq!(escaped, KeyResult::Taken);
-        assert_eq!(drafts.new_agent.palette, None);
+        assert_eq!(drafts.new_agent.prompt.palette, None);
     }
 
     /// With no command to pick, Enter starts the agent as typed, but not while the commands are
@@ -726,15 +777,15 @@ mod tests {
         drafts.folder_mut(FieldOwner::NewAgent).text = "/work/shop".to_owned();
 
         type_text(&state, &mut drafts, "/zz");
-        let tab = press(&state, &mut drafts, Field::NewAgent, PaletteKey::Tab);
-        let enter = press(&state, &mut drafts, Field::NewAgent, PaletteKey::Enter);
+        let tab = press(&state, &mut drafts, NEW_AGENT, PaletteKey::Tab);
+        let enter = press(&state, &mut drafts, NEW_AGENT, PaletteKey::Enter);
         if let Some(entry) = state.agents.get_mut(&agent(1)) {
             entry.commands.clear();
             entry.commands_requested = true;
         }
         type_text(&state, &mut drafts, "/zz ");
         type_text(&state, &mut drafts, "/zz /re");
-        let while_loading = press(&state, &mut drafts, Field::NewAgent, PaletteKey::Enter);
+        let while_loading = press(&state, &mut drafts, NEW_AGENT, PaletteKey::Enter);
 
         assert_eq!(tab, KeyResult::Taken);
         assert_eq!(enter, KeyResult::Submit);
@@ -747,12 +798,15 @@ mod tests {
         let mut drafts = Drafts::default();
 
         type_text(&state, &mut drafts, "/re");
-        close(&mut drafts, Field::NewAgent);
-        let closed = drafts.new_agent.palette.is_none();
+        close(&mut drafts, NEW_AGENT);
+        let closed = drafts.new_agent.prompt.palette.is_none();
         type_text(&state, &mut drafts, "/rev");
 
         assert!(closed);
-        assert!(drafts.new_agent.palette.is_some(), "a blur is no Esc");
+        assert!(
+            drafts.new_agent.prompt.palette.is_some(),
+            "a blur is no Esc"
+        );
     }
 
     /// A comment on agent 2's message: its palette lists agent 2's own commands.
@@ -810,7 +864,7 @@ mod tests {
         );
         assert_eq!(open(&drafts, Field::Comment), None);
         assert_eq!(
-            drafts.new_agent.palette, None,
+            drafts.new_agent.prompt.palette, None,
             "the new agent page's palette stays apart"
         );
     }
@@ -845,8 +899,91 @@ mod tests {
         assert!(!same_word);
         assert!(open(&drafts, Field::Comment).is_some());
         assert_eq!(
-            drafts.new_agent.palette_dismissed, None,
+            drafts.new_agent.prompt.palette_dismissed, None,
             "the new agent page's word stays apart"
         );
+    }
+
+    /// The new task page, opened with agent 2 selected: on its machine, account and folder.
+    fn task_page(state: &mut AppState, drafts: &mut Drafts) -> Field {
+        state.ui.selected = Some(agent(2));
+        tasks::open_new(state, drafts, SystemTime::UNIX_EPOCH);
+        Field::Prompt(PromptField::Task(TaskTab::New))
+    }
+
+    /// A task's run starts a new agent: its palette lists the commands of an agent in its folder,
+    /// as the new agent page's does, and the two pages keep their own palettes.
+    #[test]
+    fn a_task_prompt_lists_the_commands_of_an_agent_in_its_folder() {
+        let mut state = state();
+        let mut drafts = Drafts::default();
+        let task = task_page(&mut state, &mut drafts);
+        drafts.folder_mut(FieldOwner::Task(TaskTab::New)).text = "/work/shop".to_owned();
+        drafts.prompt_mut(PromptField::Task(TaskTab::New)).text = "run /re".to_owned();
+
+        let asked = typed(&state, &mut drafts, task, "run /re", Utf16Offset::new(7));
+        let shown: Vec<String> = entries(&state, &drafts, task)
+            .iter()
+            .map(|command| command.name.clone())
+            .collect();
+        let written = press(&state, &mut drafts, task, PaletteKey::Enter);
+
+        assert_eq!(asked, Some(agent(1)));
+        assert_eq!(shown, ["review"]);
+        assert!(
+            matches!(written, KeyResult::Written(Written { ref text, .. }) if text == "run /review ")
+        );
+        assert_eq!(
+            drafts.task(TaskTab::New).prompt.text,
+            "run /review ",
+            "the pick goes in the task's draft"
+        );
+        assert_eq!(
+            drafts.new_agent.prompt.text, "",
+            "the new agent page's stays"
+        );
+    }
+
+    /// A task that sends its runs to an existing agent lists that agent's own commands.
+    #[test]
+    fn a_task_in_an_existing_agent_lists_that_agents_commands() {
+        let mut state = state();
+        let mut drafts = Drafts::default();
+        let task = task_page(&mut state, &mut drafts);
+        drafts.folder_mut(FieldOwner::Task(TaskTab::New)).text = "/work/shop".to_owned();
+        tasks::with_form(&mut state, TaskTab::New, |form| form.place = Place::Agent);
+        tasks::pick_agent(&mut state, TaskTab::New, agent(2));
+
+        let found = source(&state, PromptField::Task(TaskTab::New), "/work/shop");
+        drafts.prompt_mut(PromptField::Task(TaskTab::New)).text = "/re".to_owned();
+        typed(&state, &mut drafts, task, "/re", Utf16Offset::new(3));
+        let shown: Vec<String> = entries(&state, &drafts, task)
+            .iter()
+            .map(|command| command.name.clone())
+            .collect();
+
+        assert_eq!(
+            found,
+            Some(CommandSource {
+                agent: agent(2),
+                place: SourcePlace::SameFolder
+            })
+        );
+        assert_eq!(shown, ["release-notes"]);
+    }
+
+    /// A closed task page takes no late message from the page script.
+    #[test]
+    fn a_closed_task_page_opens_no_palette() {
+        let mut state = state();
+        let mut drafts = Drafts::default();
+        let task = task_page(&mut state, &mut drafts);
+        state.ui.pages.close(PageKey::Task(TaskTab::New));
+        drafts.prompt_mut(PromptField::Task(TaskTab::New)).text = "/re".to_owned();
+
+        let opened = typed(&state, &mut drafts, task, "/re", Utf16Offset::new(3));
+
+        assert_eq!(opened, None);
+        assert_eq!(open(&drafts, task), None);
     }
 }

@@ -11,7 +11,7 @@ use crate::agent::{Effort, PermissionMode};
 use crate::ids::{AccountId, AgentId, TaskId};
 use crate::schedule::{Schedule, ScheduleError, TaskZone};
 use crate::time::Timestamp;
-use crate::transcript::{Image, MAX_PROMPT_IMAGE_BYTES};
+use crate::transcript::{Image, MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES_BYTES};
 
 /// The most tasks a daemon keeps: every change sends them all.
 pub const MAX_TASKS: usize = 50;
@@ -23,9 +23,6 @@ pub const MAX_TASK_PROMPT_BYTES: usize = 32 * 1024;
 pub const MAX_ZONE_NAME_CHARS: usize = 64;
 /// The most images a task's prompt holds.
 pub const MAX_TASK_IMAGES: usize = 10;
-/// The most base64 text a task's images hold together, so that `tasks.save` and a run's first
-/// message stay under a frame's limit.
-pub const MAX_TASK_IMAGES_BYTES: usize = 12 * 1024 * 1024;
 /// How many run agents "Keep the last 5" keeps.
 pub const KEPT_RUNS: usize = 5;
 
@@ -180,7 +177,7 @@ pub enum TaskError {
     ManyImages(usize),
     #[error("image {number} is larger than {} MiB, the most Claude reads", MAX_PROMPT_IMAGE_BYTES / (1024 * 1024))]
     LargeImage { number: usize },
-    #[error("the images are larger than {} MiB together", MAX_TASK_IMAGES_BYTES / (1024 * 1024))]
+    #[error("the images are larger than {} MiB together", MAX_PROMPT_IMAGES_BYTES / (1024 * 1024))]
     HeavyImages,
 }
 
@@ -243,7 +240,7 @@ pub struct TaskPauseParams {
 }
 
 /// Refuses more than [`MAX_TASK_IMAGES`] images, an image over [`MAX_PROMPT_IMAGE_BYTES`], and
-/// images over [`MAX_TASK_IMAGES_BYTES`] of base64 together.
+/// images over [`MAX_PROMPT_IMAGES_BYTES`] of base64 together.
 pub fn check_task_images(images: &[Image]) -> Result<(), TaskError> {
     if images.len() > MAX_TASK_IMAGES {
         return Err(TaskError::ManyImages(images.len()));
@@ -255,7 +252,7 @@ pub fn check_task_images(images: &[Image]) -> Result<(), TaskError> {
         return Err(TaskError::LargeImage { number: index + 1 });
     }
     let total: usize = images.iter().map(|image| image.data.as_str().len()).sum();
-    if total > MAX_TASK_IMAGES_BYTES {
+    if total > MAX_PROMPT_IMAGES_BYTES {
         return Err(TaskError::HeavyImages);
     }
     Ok(())

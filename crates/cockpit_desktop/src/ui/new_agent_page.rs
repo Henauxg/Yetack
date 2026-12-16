@@ -1,50 +1,44 @@
 //! The new agent page (Ctrl+N), a tab of the docks (`ui/pages.rs`): the machine, account and
-//! project, then a folder to start in or a session to resume. Its model and mode menus serve the
-//! task page too.
+//! project, then a folder to start in or a session to resume.
 
 use std::path::{Path, PathBuf};
 
 use cockpit_app::daemon_label::DaemonPlace;
-use cockpit_app::format::{self, MODE_CHOICES, MODEL_CHOICES};
+use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::path_style::{self, PathStyle};
 use cockpit_app::prefs::AccountColor;
 use cockpit_app::state::accounts::{self, AccountLabel};
 use cockpit_app::state::actions::{self, StartField};
-use cockpit_app::state::claude_defaults::{self, Lookup, PageDefaults};
-use cockpit_app::state::field_palette::{self, Field, KeyResult, PaletteKey, Written};
 use cockpit_app::state::folder_field::{self, FieldOwner};
 use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::projects::{self, ProjectKey};
+use cockpit_app::state::prompt_box::PromptField;
 use cockpit_app::state::{
-    AppState, FormMenu, Loadable, NewAgentForm, NewAgentTab, Utf16Offset, machine_picker,
+    AppState, FormMenu, Loadable, NewAgentForm, NewAgentTab, claude_defaults, machine_picker,
 };
-use cockpit_protocol::{Effort, MAX_TITLE_CHARS, PermissionMode, Timestamp};
+use cockpit_protocol::{MAX_TITLE_CHARS, Timestamp};
 use dioxus::prelude::*;
 use rfd::AsyncFileDialog;
 
-use crate::bridge::{self, FOLDER_FIELD_ID, HIGHLIGHTED_CLASS, NEW_AGENT_PROMPT_ID};
+use crate::bridge::{self, FOLDER_FIELD_ID, HIGHLIGHTED_CLASS};
 use crate::connection::{Clock, Cockpit};
 use crate::local;
 use crate::ui::accounts::{AccountMini, AccountPicker};
-use crate::ui::composer::mode_icon;
+use crate::ui::folder_field::{FolderRows, folder_key, type_folder};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::MachinePicker;
-use crate::ui::palette::{FieldPalette, palette_key_of};
-use crate::ui::presence::{Presence, use_presence};
+use crate::ui::presence::Presence;
 use crate::ui::projects_tab;
+use crate::ui::prompt_box::{PromptBox, PromptTarget};
+use crate::ui::prompt_menus::{ModePick, ModelPick};
 use crate::ui::resume_tab::ResumeTab;
-use crate::ui::voice::{FieldMic, FieldWordsRow, stop_dictation_first};
+use crate::ui::voice::stop_dictation_first;
 use crate::voice_desk::VoiceDesk;
 use crate::voice_state::Destination;
 
-use crate::ui::folder_field::{FolderRows, folder_key, type_folder};
-
 /// Recent folders the new agent page offers.
 const RECENT_FOLDERS: usize = 6;
-
-/// The clip of a dictation's words under the first message.
-const NEW_AGENT_VOICE_ID: &str = "new-agent-voice";
 
 /// The widths of the rows that stand for folders and sessions on their way.
 pub(super) const PLACEHOLDER_WIDTHS: [&str; RECENT_FOLDERS] =
@@ -55,10 +49,6 @@ const AUTOMATIC: &str = "Automatic";
 
 const NAME_FIELD_ID: &str = "new-agent-name";
 const NEW_AGENT_MACHINE_ID: &str = "new-agent-machine";
-
-/// What the menu buttons say when the form keeps Claude Code's default.
-pub(super) const DEFAULT_MODEL: &str = "Default model";
-pub(super) const DEFAULT_MODE: &str = "Default mode";
 
 /// The new agent page: the machine, account and project, then a folder to start in or a session
 /// to resume.
@@ -272,18 +262,16 @@ pub(super) fn FolderPath(folder: PathBuf) -> Element {
 fn StartForm(form: NewAgentForm) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
-    let (typed_folder, typed_prompt, palette_open) = {
+    let (typed_folder, typed_prompt) = {
         let drafts = cockpit.drafts.read();
         (
             drafts.folder(FieldOwner::NewAgent).to_owned(),
-            drafts.new_agent.prompt.clone(),
-            drafts.new_agent.palette.is_some(),
+            drafts.new_agent.prompt.text.clone(),
         )
     };
-    // The folder and the first message start from the drafts, then follow the keyboard alone: a
-    // render that lags behind typing would put an older text back.
+    // The folder starts from the drafts, then follows the keyboard alone: a render that lags
+    // behind typing would put an older text back.
     let folder_seed = use_hook(|| typed_folder.clone());
-    let prompt_seed = use_hook(|| typed_prompt.clone());
     let name_seed = use_hook(|| cockpit.drafts.peek().new_agent.name.clone());
     // Without a name, the daemon names the agent after its first message, else its folder.
     let typed_folder_path = typed_folder.trim();
@@ -341,11 +329,12 @@ fn StartForm(form: NewAgentForm) -> Element {
     let can_start = !typed_folder.trim().is_empty() && !form.starting;
     let voice: VoiceDesk = use_context();
     let start = move || {
-        if stop_dictation_first(voice, |to| to == Destination::NewAgent) {
+        if stop_dictation_first(voice, |to| to == Destination::Prompt(PromptField::NewAgent)) {
             return;
         }
         cockpit.change_with_drafts(|state, drafts| actions::start_agent(state, drafts));
     };
+    let submit = use_callback(move |()| start());
     // A held Enter's repeats start nothing: the press may have stopped a dictation, whose words
     // come in while the key is still down.
     let start_by_key = move |event: &KeyboardEvent| {
@@ -368,71 +357,26 @@ fn StartForm(form: NewAgentForm) -> Element {
             start_by_key(&event);
         }
     };
-    // While the "/" palette is open, the keys move in it, Enter and Tab insert its command, and Esc
-    // closes it alone.
-    let prompt_key = move |event: KeyboardEvent| {
-        let Some(key) = palette_key_of(&event) else {
-            return start_on_enter(event);
-        };
-        if event.is_composing() {
-            return;
-        }
-        // A "/" word typed just before the key opens the palette now: the page script's message
-        // for it may come after the key. Esc never opens it.
-        let opened = cockpit.with_drafts(|state, drafts| {
-            if drafts.new_agent.palette.is_some() || key == PaletteKey::Escape {
-                return None;
-            }
-            let text = drafts.new_agent.prompt.clone();
-            field_palette::typed(
-                state,
-                drafts,
-                Field::NewAgent,
-                &text,
-                Utf16Offset::end_of(&text),
-            )
-        });
-        if let Some(agent) = opened {
-            cockpit.change(|state| field_palette::ask_commands(state, agent));
-        }
-        if cockpit.drafts.peek().new_agent.palette.is_none() {
-            return start_on_enter(event);
-        }
-        event.prevent_default();
-        let result = cockpit
-            .with_drafts(|state, drafts| field_palette::press(state, drafts, Field::NewAgent, key));
-        match result {
-            KeyResult::Taken => {}
-            KeyResult::Written(Written { text, caret }) => {
-                bridge::set_field_text_at(NEW_AGENT_PROMPT_ID, text, Some(caret));
-            }
-            KeyResult::Submit => start(),
-        }
-    };
     let toggle_menu = move |menu: FormMenu| {
-        move |event: MouseEvent| {
-            event.stop_propagation();
-            cockpit.update(|state| {
-                actions::toggle_new_agent_menu(state, &cockpit.drafts.peek(), menu);
-            });
-        }
+        cockpit.update(|state| {
+            actions::toggle_new_agent_menu(state, &cockpit.drafts.peek(), menu);
+        });
     };
+    // Hooks keep the menus' handlers: a callback made in each render, as the clock ticks, stays
+    // allocated until the page closes.
+    let toggle_model = use_callback(move |()| toggle_menu(FormMenu::Model));
+    let pick_model = use_callback(move |model| {
+        cockpit.update(|state| actions::pick_new_agent_model(state, &cockpit.drafts.peek(), model));
+    });
+    let pick_effort = use_callback(move |effort| change_form(cockpit, |form| form.effort = effort));
+    let toggle_mode = use_callback(move |()| toggle_menu(FormMenu::Mode));
+    let pick_mode = use_callback(move |mode| {
+        change_form(cockpit, |form| {
+            form.mode = mode;
+            form.menu = None;
+        });
+    });
     let defaults = claude_defaults::shown(&cockpit.state.read(), &form);
-    let model_label = form
-        .model
-        .as_deref()
-        .and_then(|alias| MODEL_CHOICES.iter().find(|choice| choice.alias == alias))
-        .map_or(DEFAULT_MODEL, |choice| choice.label);
-    // Left to Claude Code, the effort shows as a chosen one does once the daemon said it.
-    let default_effort = match &defaults.effort {
-        Lookup::Known(known) => Some(known.effort),
-        Lookup::Asking | Lookup::Nothing => None,
-    };
-    let effort_label = use_presence(form.effort.or(default_effort).map(format::effort_label));
-    let mode_label = form.mode.map_or(DEFAULT_MODE, format::mode_label);
-    let mode_icon = mode_icon(form.mode.unwrap_or_default());
-    let model_open = form.menu == Some(FormMenu::Model);
-    let mode_open = form.menu == Some(FormMenu::Mode);
     rsx! {
         div { class: "page-body",
             div { class: "field-group",
@@ -588,81 +532,29 @@ fn StartForm(form: NewAgentForm) -> Element {
                 }
                 span { class: "field-note", "optional" }
             }
-            div { class: "prompt-box",
-                textarea {
-                    id: NEW_AGENT_PROMPT_ID,
-                    class: "prompt-input",
-                    rows: "3",
-                    aria_label: "First message",
-                    placeholder: "What should the agent do? Optional: it can wait for your first message.",
-                    initial_value: "{prompt_seed}",
-                    onmounted: move |_| {
-                        if focus == StartField::Message {
-                            bridge::focus_field_at_end(NEW_AGENT_PROMPT_ID);
-                        }
-                    },
-                    oninput: move |event: FormEvent| cockpit.with_drafts(|_, drafts| drafts.new_agent.prompt = event.value()),
-                    onkeydown: prompt_key,
-                    onblur: move |_| cockpit.with_drafts(|_, drafts| field_palette::close(drafts, Field::NewAgent)),
-                }
-                // After the field, so that Shift+Tab goes back to the name rather than to a row.
-                if palette_open {
-                    FieldPalette { field: Field::NewAgent }
-                }
-                FieldWordsRow { to: Destination::NewAgent, clip_id: NEW_AGENT_VOICE_ID.to_owned() }
-                div { class: "prompt-tools",
-                    div { class: "menu-anchor",
-                        button {
-                            class: if model_open { "menu-button raised open" } else { "menu-button raised" },
-                            aria_haspopup: "menu",
-                            aria_expanded: model_open,
-                            title: "Model and effort",
-                            onclick: toggle_menu(FormMenu::Model),
-                            "{model_label}"
-                            if let Some(effort) = effort_label {
-                                span {
-                                    class: if effort.leaving { "muted button-level leaving" } else { "muted button-level" },
-                                    "{effort.value}"
-                                }
-                            }
-                            Icon { kind: IconKind::ChevronDown, size: 12 }
-                        }
-                        Presence { open: model_open,
-                            FormModelMenu {
-                                model: form.model.clone(),
-                                effort: form.effort,
-                                defaults,
-                                on_model: move |model| cockpit.update(|state| {
-                                    actions::pick_new_agent_model(state, &cockpit.drafts.peek(), model);
-                                }),
-                                on_effort: move |effort| change_form(cockpit, |form| form.effort = effort),
-                            }
-                        }
-                    }
-                    span { class: "spacer" }
-                    div { class: "menu-anchor",
-                        button {
-                            class: if mode_open { "menu-button open" } else { "menu-button" },
-                            aria_haspopup: "menu",
-                            aria_expanded: mode_open,
-                            title: "Permission mode",
-                            onclick: toggle_menu(FormMenu::Mode),
-                            Icon { kind: mode_icon, size: 14 }
-                            "{mode_label}"
-                            Icon { kind: IconKind::ChevronDown, size: 12 }
-                        }
-                        Presence { open: mode_open,
-                            FormModeMenu {
-                                mode: form.mode,
-                                on_mode: move |mode| change_form(cockpit, |form| {
-                                    form.mode = mode;
-                                    form.menu = None;
-                                }),
-                            }
-                        }
-                    }
-                    FieldMic { to: Destination::NewAgent }
-                }
+            PromptBox {
+                target: PromptTarget::Field(PromptField::NewAgent),
+                placeholder: "What should the agent do? Optional: it can wait for your first message.",
+                aria_label: "First message",
+                rows: 3,
+                focus: focus == StartField::Message,
+                attach_busy: form.starting,
+                on_submit: submit,
+                model: ModelPick::Form {
+                    model: form.model.clone(),
+                    effort: form.effort,
+                    defaults,
+                    open: form.menu == Some(FormMenu::Model),
+                    on_toggle: toggle_model,
+                    on_model: pick_model,
+                    on_effort: pick_effort,
+                },
+                mode: ModePick::Form {
+                    mode: form.mode,
+                    open: form.menu == Some(FormMenu::Mode),
+                    on_toggle: toggle_mode,
+                    on_mode: pick_mode,
+                },
             }
             div { class: "page-actions",
                 button {
@@ -695,99 +587,6 @@ fn pick_machine(cockpit: Cockpit, machine: MachineId) {
     });
     if let Some(text) = new_text {
         bridge::set_field_text(FOLDER_FIELD_ID, text);
-    }
-}
-
-/// The composer's model menu, for the form: with "Default", and without a running agent.
-/// `defaults` names what "Default" gives, once the daemon said it.
-#[component]
-pub(super) fn FormModelMenu(
-    model: Option<String>,
-    effort: Option<Effort>,
-    defaults: PageDefaults,
-    on_model: EventHandler<Option<String>>,
-    on_effort: EventHandler<Option<Effort>>,
-) -> Element {
-    use strum::VariantArray;
-
-    let default_model = model.is_none();
-    let default_effort = effort.is_none();
-    let default_source = match &defaults.model {
-        Some(name) => format!(" {name}, from your settings"),
-        None => " from your Claude Code settings".to_owned(),
-    };
-    let pick_model = move |model: Option<String>| on_model.call(model);
-    rsx! {
-        // A click in the menu stays in it: the dialog closes its menus on the clicks it gets.
-        div {
-            class: "popover menu model-menu form-menu",
-            onclick: move |event| event.stop_propagation(),
-            span { class: "menu-title", "Model" }
-            button {
-                class: if default_model { "menu-item chosen" } else { "menu-item" },
-                aria_pressed: default_model,
-                onclick: move |_| pick_model(None),
-                span { "Default" span { class: "muted", "{default_source}" } }
-                if default_model {
-                    Icon { kind: IconKind::Check, size: 14 }
-                }
-            }
-            for choice in MODEL_CHOICES {
-                {
-                    let chosen = model.as_deref() == Some(choice.alias);
-                    rsx! {
-                        button {
-                            key: "{choice.alias}",
-                            class: if chosen { "menu-item chosen" } else { "menu-item" },
-                            aria_pressed: chosen,
-                            onclick: move |_| pick_model(Some(choice.alias.to_owned())),
-                            "{choice.label}"
-                            if chosen {
-                                Icon { kind: IconKind::Check, size: 14 }
-                            }
-                        }
-                    }
-                }
-            }
-            div { class: "menu-divider" }
-            div { class: "menu-title-row",
-                span { class: "menu-title", "Effort" }
-                match &defaults.effort {
-                    Lookup::Known(known) => rsx! {
-                        span { class: "menu-title default-note",
-                            "Default is "
-                            strong { "{format::effort_label(known.effort)}" }
-                            if let Some(model) = &known.model {
-                                " for {model}"
-                            }
-                        }
-                    },
-                    Lookup::Asking => rsx! {
-                        span { class: "menu-title default-note", "Default is …" }
-                    },
-                    Lookup::Nothing => rsx! {},
-                }
-            }
-            div { class: "effort-row with-default", role: "group", aria_label: "Effort",
-                button {
-                    class: if default_effort { "effort chosen" } else { "effort" },
-                    aria_pressed: default_effort,
-                    title: "The effort your Claude Code settings choose",
-                    onclick: move |_| on_effort.call(None),
-                    "Default"
-                }
-                for level in Effort::VARIANTS.iter().copied() {
-                    button {
-                        key: "{format::effort_short_label(level)}",
-                        class: if effort == Some(level) { "effort chosen" } else { "effort" },
-                        aria_pressed: effort == Some(level),
-                        title: format::effort_label(level),
-                        onclick: move |_| on_effort.call(Some(level)),
-                        "{format::effort_short_label(level)}"
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -929,43 +728,6 @@ fn FormProjectMenu(projects: FormProjects) -> Element {
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-/// The composer's mode menu, for the form, with "Default".
-#[component]
-pub(super) fn FormModeMenu(
-    mode: Option<PermissionMode>,
-    on_mode: EventHandler<Option<PermissionMode>>,
-) -> Element {
-    let mut modes: Vec<PermissionMode> = MODE_CHOICES.to_vec();
-    if let Some(mode) = mode
-        && !modes.contains(&mode)
-    {
-        modes.push(mode);
-    }
-    rsx! {
-        div {
-            class: "popover menu mode-menu form-menu",
-            onclick: move |event| event.stop_propagation(),
-            button {
-                class: if mode.is_none() { "menu-item two-lines chosen" } else { "menu-item two-lines" },
-                aria_pressed: mode.is_none(),
-                onclick: move |_| on_mode.call(None),
-                span { "Default" }
-                span { class: "muted small", "The mode your Claude Code settings choose" }
-            }
-            for choice in modes {
-                button {
-                    key: "{format::mode_label(choice)}",
-                    class: if mode == Some(choice) { "menu-item two-lines chosen" } else { "menu-item two-lines" },
-                    aria_pressed: mode == Some(choice),
-                    onclick: move |_| on_mode.call(Some(choice)),
-                    span { "{format::mode_label(choice)}" }
-                    span { class: "muted small", "{format::mode_description(choice)}" }
                 }
             }
         }
