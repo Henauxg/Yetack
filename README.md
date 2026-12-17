@@ -12,15 +12,14 @@ Features:
 - Persistent sessions via daemons
 - Daemons installed and updated from the app
 - Steering, questions, plans, approvals, MCPs, notifications
-- Send later, or when the usage limit resets
-- Scheduled tasks: a prompt that runs on a schedule, in a new agent or an existing one, with the app closed
+- CPU & GPU local voice dictation
+- Scheduled tasks
 - Terminal, file explorer, find, diffs
-- Projects grouping
+- Projects organization
 - Intuitive quotes & replies
 - Messages timeline
 - Usage, context and machine load at a glance
 - Subagent views
-- Dictation, transcribed on your computer
 
 ## Quick look
 
