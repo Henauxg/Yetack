@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::daemon_label::DaemonLabel;
@@ -35,6 +36,7 @@ use cockpit_app::state::reload::Reload;
 use cockpit_app::state::server_setup::{
     self, InstallReport, InstallStep, ServerSetup, SetupRun, SetupStage,
 };
+use cockpit_app::state::tasks::TaskKey;
 use cockpit_app::state::update_offer::{self, GapKind, ProgramBuild, VersionGap};
 use cockpit_app::state::update_plan::{
     CarriedDaemons, DaemonSource, SendProgress, ServerPlan, ServicePlan, UpdatePlan, UpdateStep,
@@ -59,7 +61,7 @@ use cockpit_protocol::{
     Position, ProcessId, Prompt, PromptId, RateLimitStatus, ReleaseVersion, Remote, Repository,
     Request, ResourceUse, ResponseBody, ScheduledPrompt, ScheduledPromptId, SendTrigger,
     ServerLoad, ServerPoint, ShellChoice, SignIn, SignInWait, SlashCommand, SpeechHintsFile,
-    SubagentRun, SubagentStatus, TaskProgress, TaskStatus, TerminalChange, TerminalId,
+    SubagentRun, SubagentStatus, TaskId, TaskProgress, TaskStatus, TerminalChange, TerminalId,
     TerminalInfo, TerminalOwner, TerminalUpdate, Timestamp, TranscriptItem, Upstream, UsageWindow,
     UserMessage, WaitingPrompt, WaitingState, WindowUsage, is_pdf_name,
 };
@@ -99,8 +101,10 @@ pub enum Scene {
     Main,
     /// The agents by machine, a question waiting, the files pane, the file view and the load.
     Machines,
-    /// The update of a server's daemon under way.
-    Update,
+    /// The Machines page: every machine, its version, its accounts and its agents.
+    MachineList,
+    /// The chat of an agent a scheduled task sends its prompt to, with the scheduled list open.
+    Tasks,
 }
 
 /// The agent whose terminal the demo shows: the one the main picture selects.
@@ -1439,6 +1443,23 @@ pub fn show_machines(state: &mut AppState, desktop: &mut DesktopState, scene: Ma
     }
 }
 
+/// A source of cloud workspaces, which it lists, starts and stops with the `coder` command.
+fn cloud_source() -> MachineSourceConfig {
+    MachineSourceConfig {
+        name: CLOUD_SOURCE.to_owned(),
+        list: "coder list --output json".to_owned(),
+        host: Some("coder.{name}".to_owned()),
+        start: Some("coder start --yes {name}".to_owned()),
+        stop: Some("coder stop --yes {name}".to_owned()),
+        remote_command: None,
+        install: InstallChoice::Auto,
+        update: UpdateChoice::Ask,
+        claude_command: None,
+        default_folder: None,
+        ssh_environment: BTreeMap::new(),
+    }
+}
+
 /// The Machines page, with the setup of the server "lab" at `stage` in the form's place.
 fn setup_at(state: &mut AppState, stage: SetupStage) {
     machines::open_machines(state);
@@ -1462,19 +1483,7 @@ fn show_cloud(state: &mut AppState) {
     state
         .machines
         .sources
-        .push(SourceState::new(MachineSourceConfig {
-            name: CLOUD_SOURCE.to_owned(),
-            list: "coder list --output json".to_owned(),
-            host: Some("coder.{name}".to_owned()),
-            start: Some("coder start --yes {name}".to_owned()),
-            stop: Some("coder stop --yes {name}".to_owned()),
-            remote_command: None,
-            install: InstallChoice::Auto,
-            update: UpdateChoice::Ask,
-            claude_command: None,
-            default_folder: None,
-            ssh_environment: BTreeMap::new(),
-        }));
+        .push(SourceState::new(cloud_source()));
     let machines = [
         ("c3bxu", ListedState::Running),
         ("a7k2m", ListedState::Running),
@@ -1903,14 +1912,14 @@ fn add_server(state: &mut AppState, now: SystemTime) {
         (
             parts(
                 3,
-                "Renew the staging certificates",
+                "Watch the invoice errors",
                 AgentStatus::Idle,
                 None,
                 Duration::from_secs(5 * 3600),
             ),
             [
-                sample::user("Renew the staging certificates before Friday."),
-                sample::text("Renewed. They now expire on 9 February."),
+                sample::user(tasks::TRIAGE_ASKED),
+                sample::text(tasks::TRIAGE_ANSWER),
             ],
         ),
     ];
@@ -1999,7 +2008,7 @@ pub fn showcase_scene(arguments: &[String]) -> Option<Scene> {
 /// Trims the demo for one of the README's pictures: two accounts, one agent waiting on this
 /// computer, no emoji in titles, an approval on the server, and a third machine. `scene` then
 /// arranges the window.
-pub fn showcase(state: &mut AppState, scene: Scene) {
+pub fn showcase(state: &mut AppState, drafts: &mut Drafts, scene: Scene) {
     for agent in SHOWCASE_LEFT_OUT {
         state.agents.remove(&AgentId::new(agent));
     }
@@ -2084,7 +2093,8 @@ pub fn showcase(state: &mut AppState, scene: Scene) {
     match scene {
         Scene::Main => show_projects_and_terminal(state),
         Scene::Machines => show_question_files(state),
-        Scene::Update => show_update(state),
+        Scene::MachineList => show_machine_list(state),
+        Scene::Tasks => show_tasks(state, drafts),
     }
 }
 
@@ -2106,8 +2116,8 @@ fn show_projects_and_terminal(state: &mut AppState) {
     }
 }
 
-/// Leaves out the answered requests, which an agent in auto mode does not make, and the messages
-/// still queued, so that one message waits.
+/// Leaves out the answered requests (an agent in auto mode makes none), the queued messages but
+/// one, and the messages to send later.
 fn quiet_chat(entry: &mut AgentEntry) {
     let items: Vec<TranscriptItem> = entry
         .transcript
@@ -2126,36 +2136,103 @@ fn quiet_chat(entry: &mut AgentEntry) {
             .waiting_prompts
             .retain(|prompt| prompt.state == WaitingState::Sent);
     }
+    change_scheduled(entry, Vec::clear);
 }
 
-/// The update of gpu-box's daemon under way: the app sent its daemon, the server checked it, and
-/// the daemon restarts.
-fn show_update(state: &mut AppState) {
-    let machine = GPU_SERVER;
-    if let Some(server) = state.machines.get_mut(machine) {
-        // An older daemon refuses the app, which then sees none of its agents at work.
-        server.connection = ConnectionState::Disconnected {
-            error: format!("the daemon refused the connection: {REFUSED_FOR_OLDER}"),
-            retry_at: Some(Instant::now() + Duration::from_secs(10)),
-        };
-        server.version_gap = Some(older_gap());
-        server.update_plan = Some(sending_plan());
-        server.daemon_probe = owned_probe();
+/// The server's agent that the error triage task sends its prompt to, with the messages the task
+/// sent in its chat, the task's page in the side dock, and the list of the scheduled tasks open.
+fn show_tasks(state: &mut AppState, drafts: &mut Drafts) {
+    state.ui.selected = Some(SERVER.app_agent(AgentId::new(tasks::TRIAGE_AGENT)));
+    let key = TaskKey {
+        machine: SERVER,
+        task: TaskId::new(tasks::TRIAGE_TASK),
+    };
+    cockpit_app::state::tasks::open_task(state, drafts, key, SystemTime::now());
+    // Opening a page closes the popover.
+    state.ui.popover = Some(Popover::Scheduled);
+}
+
+/// The Machines page, with the machines of a cloud source under the servers, and one message to
+/// send later in the selected agent's chat, which has no other.
+fn show_machine_list(state: &mut AppState) {
+    add_workspaces(state, SystemTime::now());
+    if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
+        if let Loadable::Loaded(details) = &mut entry.details {
+            details.waiting_prompts.clear();
+        }
+        change_scheduled(entry, |scheduled| {
+            scheduled.retain(|prompt| prompt.failed.is_none());
+        });
     }
-    if daemon_update::start(state, machine).is_some() {
-        daemon_update::sending(state, machine, all_sent());
-        let lines = SENT_OUTPUT
-            .iter()
-            .take(2)
-            .map(|text| OutputLine {
-                stream: OutputStream::Stderr,
-                text: (*text).to_owned(),
-            })
-            .collect();
-        daemon_update::output(state, machine, lines);
-        daemon_update::step_started(state, machine, UpdateStep::Restart);
+    machines::open_machines(state);
+}
+
+/// The cloud source with four workspaces: three run yetack, two of those with an agent, and one is
+/// stopped.
+fn add_workspaces(state: &mut AppState, now: SystemTime) {
+    let mut source = SourceState::new(cloud_source());
+    source.listed_at = Instant::now().checked_sub(Duration::from_secs(2 * 60));
+    state.machines.sources.push(source);
+    let parts = |title, activity, since| SummaryParts {
+        id: 1,
+        title,
+        folder: CLOUD_FOLDER,
+        status: AgentStatus::Working,
+        activity,
+        pending: 0,
+        since,
+    };
+    let export = (
+        parts(
+            "Export the invoices as Parquet",
+            Some("Running the export tests"),
+            Duration::from_secs(6 * 60),
+        ),
+        [
+            sample::user("Add a Parquet export next to the CSV one."),
+            sample::text("The export writes one file per month. Running its tests now."),
+        ],
+    );
+    let layout = (
+        parts(
+            "Lay out the invoice PDF",
+            Some("Rendering the sample invoices"),
+            Duration::from_secs(12 * 60),
+        ),
+        [
+            sample::user("Put the totals at the bottom of the invoice PDF."),
+            sample::text("The totals now close the last page. Rendering the samples."),
+        ],
+    );
+    let running = ["c3bxu", "a7k2m", "q9t4p"];
+    let machine = |index: u16| MachineId::new(FIRST_CLOUD_MACHINE + index);
+    insert_server(state, now, machine(0), running[0], [export]);
+    insert_server(state, now, machine(1), running[1], [layout]);
+    insert_server::<0>(state, now, machine(2), running[2], []);
+    for (index, name) in (0..).zip(running) {
+        if let Some(known) = state.machines.get_mut(machine(index)) {
+            known.server = None;
+            known.source = Some(workspace(name, ListedState::Running));
+        }
     }
-    daemon_update::open(state, machine);
+    let mut stopped = MachineState::new(DaemonLabel::ssh("rrwj6".to_owned()));
+    stopped.source = Some(workspace("rrwj6", ListedState::Stopped));
+    state
+        .machines
+        .insert(MachineId::new(FIRST_CLOUD_MACHINE + 3), stopped);
+}
+
+/// A machine of the cloud source, listed as `listed`.
+fn workspace(name: &str, listed: ListedState) -> SourceMachine {
+    SourceMachine {
+        source: CLOUD_SOURCE.to_owned(),
+        listed: name.to_owned(),
+        state: Some(listed.to_string()),
+        startable: true,
+        stoppable: true,
+        stop: None,
+        setup: None,
+    }
 }
 
 /// Keeps every project under the showcase's names, so that no header offers to keep it.
@@ -3079,6 +3156,15 @@ const DEMO_MEMORY: u64 = 256 * GIGABYTE;
 /// The daemon's sampling interval and history length.
 const LOAD_INTERVAL_SECONDS: u64 = 3;
 const LOAD_SAMPLES: u64 = 100;
+/// A sample where this computer's CPU is about 65% busy, under the chip's warning.
+const CALM_STEP: u64 = 86;
+/// Set for the showcase: the load stays at `CALM_STEP`, so that a picture shows no warning.
+static CALM_LOAD: AtomicBool = AtomicBool::new(false);
+
+/// Keeps the load at a calm moment, for the showcase's pictures.
+pub fn calm_load() {
+    CALM_LOAD.store(true, Ordering::Relaxed);
+}
 /// The building agent, the testing one, and the waiting and idle ones, which a daemon measures:
 /// the exited agent has no process.
 const BUILDING_AGENT: u32 = 1;
@@ -3187,7 +3273,11 @@ fn machine_load(now: SystemTime) -> MachineLoad {
     let seconds = now
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    let current = seconds / LOAD_INTERVAL_SECONDS;
+    let current = if CALM_LOAD.load(Ordering::Relaxed) {
+        CALM_STEP
+    } else {
+        seconds / LOAD_INTERVAL_SECONDS
+    };
     let measured: Vec<u32> = [BUILDING_AGENT, TESTING_AGENT]
         .into_iter()
         .chain(QUIET_AGENTS)
@@ -4805,7 +4895,7 @@ pub struct ParseError {
             [
                 "Migrate the invoices",
                 "Find the slow invoice query",
-                "Renew the staging certificates",
+                "Watch the invoice errors",
                 "Deps update",
                 "Deps update",
             ]
@@ -5132,7 +5222,7 @@ pub struct ParseError {
         };
         let names: Vec<&str> = Scene::VARIANTS.iter().map(|&scene| scene.into()).collect();
 
-        assert_eq!(names, ["main", "machines", "update"]);
+        assert_eq!(names, ["main", "machines", "machine_list", "tasks"]);
         assert_eq!(scene(&[DEMO_FLAG, SHOWCASE_FLAG]), Some(Scene::Main));
         assert_eq!(
             scene(&[DEMO_FLAG, SHOWCASE_FLAG, "machines"]),
@@ -5151,7 +5241,7 @@ pub struct ParseError {
     fn the_main_scene_groups_by_project_then_machine_and_shows_a_terminal() {
         let mut state = state(&label());
 
-        showcase(&mut state, Scene::Main);
+        showcase(&mut state, &mut Drafts::default(), Scene::Main);
 
         let agent = AgentId::new(TERMINAL_AGENT);
         assert_eq!(state.ui.selected, Some(agent));
@@ -5194,7 +5284,7 @@ pub struct ParseError {
     fn the_machines_scene_shows_the_question_agent_with_its_files_and_the_load() {
         let mut state = state(&label());
 
-        showcase(&mut state, Scene::Machines);
+        showcase(&mut state, &mut Drafts::default(), Scene::Machines);
 
         let agent = AgentId::new(QUESTION_AGENT);
         assert_eq!(state.ui.selected, Some(agent));
@@ -5216,21 +5306,40 @@ pub struct ParseError {
     }
 
     #[test]
-    fn the_update_scene_shows_gpu_box_restarting_a_daemon_it_received_and_checked() {
+    fn the_machine_list_scene_opens_the_machines_page_with_a_source_of_four_machines() {
+        use cockpit_app::state::machine_sources;
+        use cockpit_app::state::pages::PageKey;
         let mut state = state(&label());
 
-        showcase(&mut state, Scene::Update);
+        showcase(&mut state, &mut Drafts::default(), Scene::MachineList);
 
-        assert_eq!(daemon_update::shown(&state), Some(GPU_SERVER));
-        let Some(DaemonUpdate::Running(progress)) = state
-            .machines
-            .get(GPU_SERVER)
-            .and_then(|server| server.update.as_ref())
-        else {
-            panic!("expected gpu-box's update under way");
+        assert!(state.ui.pages.contains(&PageKey::Machines));
+        let cards = machine_sources::cards(&state);
+        let [card] = cards.as_slice() else {
+            panic!("expected one source, got {cards:?}");
         };
-        assert_eq!(progress.step, UpdateStep::Restart);
-        assert_eq!(progress.sent, Some(all_sent()));
+        assert_eq!(
+            (card.machines.len(), card.connected, card.not_running),
+            (4, 3, 1)
+        );
+        assert!(card.listed_at.is_some(), "the source says when it listed");
+    }
+
+    #[test]
+    fn the_tasks_scene_shows_the_agent_a_task_sends_to_its_page_and_the_scheduled_list() {
+        use cockpit_app::state::pages::{PageKey, TaskTab};
+        let mut state = state(&label());
+
+        showcase(&mut state, &mut Drafts::default(), Scene::Tasks);
+
+        let agent = SERVER.app_agent(AgentId::new(tasks::TRIAGE_AGENT));
+        assert_eq!(state.ui.selected, Some(agent));
+        assert_eq!(state.ui.popover, Some(Popover::Scheduled));
+        let key = TaskKey {
+            machine: SERVER,
+            task: TaskId::new(tasks::TRIAGE_TASK),
+        };
+        assert!(state.ui.pages.contains(&PageKey::Task(TaskTab::Saved(key))));
     }
 
     /// `PathBuf::join` writes a backslash on Windows, and a folder written so matches none of
@@ -5239,7 +5348,7 @@ pub struct ParseError {
     fn the_machines_scene_opens_its_folders_by_their_unix_paths() {
         let mut state = state(&label());
 
-        showcase(&mut state, Scene::Machines);
+        showcase(&mut state, &mut Drafts::default(), Scene::Machines);
 
         let mut expanded: Vec<String> = state.agents[&AgentId::new(QUESTION_AGENT)]
             .tree
@@ -5258,7 +5367,7 @@ pub struct ParseError {
     fn the_showcase_waits_on_one_agent_per_machine_with_two_accounts() {
         let mut state = state(&label());
 
-        showcase(&mut state, Scene::Machines);
+        showcase(&mut state, &mut Drafts::default(), Scene::Machines);
 
         let waiting_on = |machine: MachineId| {
             state

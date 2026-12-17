@@ -26,8 +26,19 @@ use crate::local;
 
 /// The server's agents that a run of the nightly task started, after its three own.
 const RUN_AGENTS: [u32; 2] = [4, 5];
-/// The server's agent the certificate task sends its prompt to.
-const CERTIFICATES_AGENT: u32 = 3;
+/// The server's agent the error triage task sends its prompt to.
+pub(super) const TRIAGE_AGENT: u32 = 3;
+/// The server's task that triages the new errors.
+pub(super) const TRIAGE_TASK: u32 = 2;
+/// The hour the triage task runs, every day.
+const TRIAGE_HOUR: u8 = 9;
+const TRIAGE_NAME: &str = "Triage the new errors";
+const TRIAGE_PROMPT: &str = "Look at the errors the invoice service logged since your last check. Say which ones are new, find the cause of each, and fix what is safe to fix on a branch.";
+/// The triage agent's own first message, and its answer, days before the task's runs.
+pub(super) const TRIAGE_ASKED: &str =
+    "Look at the invoice service's error log, and tell me what keeps failing.";
+pub(super) const TRIAGE_ANSWER: &str =
+    "Most errors are the PDF export timing out on long invoices. The others happened once each.";
 /// The server's agent the paused task watches.
 const WATCHED_AGENT: u32 = 1;
 /// The server's agent that got a message sent later.
@@ -122,23 +133,23 @@ pub fn add(state: &mut AppState, now: SystemTime) {
         ),
     ]);
     nightly.runs.extend(started(server(RUN_AGENTS[1]), 4 * DAY));
-    let certificates = task(
-        2,
+    let triage = task(
+        TRIAGE_TASK,
         spec(
-            "Check the staging certificates",
-            "Check when the staging certificates expire, and renew any that expires within 2 weeks.",
-            existing(server(CERTIFICATES_AGENT)),
+            TRIAGE_NAME,
+            TRIAGE_PROMPT,
+            existing(server(TRIAGE_AGENT)),
             Schedule::Daily {
-                time: TaskTime::new(14, 0),
+                time: TaskTime::new(TRIAGE_HOUR, 0),
             },
         ),
-        started(server(CERTIFICATES_AGENT), DAY),
+        started(server(TRIAGE_AGENT), triage_run_ago(now, 1)),
     );
-    let mut certificates = certificates;
-    certificates
+    let mut triage = triage;
+    triage
         .runs
-        .extend(started(server(CERTIFICATES_AGENT), 2 * DAY));
-    certificates.runs.extend([
+        .extend(started(server(TRIAGE_AGENT), triage_run_ago(now, 2)));
+    triage.runs.extend([
         skipped("the machine was off at that time", 3 * DAY),
         failed("the agent did not start", 4 * DAY),
     ]);
@@ -172,7 +183,7 @@ pub fn add(state: &mut AppState, now: SystemTime) {
         started(AgentId::new(900), 7 * DAY),
     );
     if let Some(known) = state.machines.get_mut(SERVER) {
-        known.tasks = TaskListing::Listed(vec![nightly, certificates, watch]);
+        known.tasks = TaskListing::Listed(vec![nightly, triage, watch]);
     }
     let ci = task(
         2,
@@ -194,25 +205,25 @@ pub fn add(state: &mut AppState, now: SystemTime) {
     add_sent_messages(state, now);
 }
 
-/// The messages the certificate task sent to its agent, and one sent later.
+/// The messages the error triage task sent to its agent, and one sent later.
 fn add_sent_messages(state: &mut AppState, now: SystemTime) {
     let from_task = |text: &str, seconds_ago: u64| {
         let mut body = sample::user(text);
         if let ItemBody::UserMessage(message) = &mut body {
             message.sent_at = Some(sample::at(now, seconds_ago));
             message.origin = Some(MessageOrigin::Task {
-                task: TaskId::new(2),
-                name: "Check the staging certificates".to_owned(),
+                task: TaskId::new(TRIAGE_TASK),
+                name: TRIAGE_NAME.to_owned(),
             });
         }
         body
     };
-    let certificates = state
+    let triage = state
         .agents
-        .get_mut(&SERVER.app_agent(AgentId::new(CERTIFICATES_AGENT)));
-    if let Some(entry) = certificates {
+        .get_mut(&SERVER.app_agent(AgentId::new(TRIAGE_AGENT)));
+    if let Some(entry) = triage {
         // The agent's own conversation came days before the task's runs.
-        let mut asked = sample::user("Renew the staging certificates before Friday.");
+        let mut asked = sample::user(TRIAGE_ASKED);
         if let ItemBody::UserMessage(message) = &mut asked {
             message.sent_at = Some(sample::at(now, 5 * DAY));
         }
@@ -221,17 +232,17 @@ fn add_sent_messages(state: &mut AppState, now: SystemTime) {
             2,
             None,
             ItemBody::AssistantText {
-                markdown: "Renewed. They now expire on 9 February.".to_owned(),
+                markdown: TRIAGE_ANSWER.to_owned(),
                 sent_at: Some(sample::at(now, 5 * DAY - 40)),
             },
         ));
-        let check = "Check when the staging certificates expire, and renew any that expires within 2 weeks.";
+        let check = TRIAGE_PROMPT;
         entry.transcript.merge_page(HistoryPage {
             items: vec![
-                sample::item(3, None, from_task(check, 2 * DAY)),
-                sample::item(4, None, sample::text("None expires within 2 weeks: the first goes on 9 February.")),
-                sample::item(5, None, from_task(check, DAY)),
-                sample::item(6, None, sample::text("Still nothing to renew. The next to expire is `api.staging`, on 9 February.")),
+                sample::item(3, None, from_task(check, triage_run_ago(now, 2))),
+                sample::item(4, None, sample::text("2 new errors. The PDF export times out on invoices over 200 lines, because it renders each line on its own: fixed on `fix/pdf-batch`. The other is a customer with no country, which is a data error, not a code one.")),
+                sample::item(5, None, from_task(check, triage_run_ago(now, 1))),
+                sample::item(6, None, sample::text("1 new error: a payment split in two rounds each part, and the parts add up to a cent less than the total. Fixed on `fix/split-rounding`. The PDF timeout is gone since you merged `fix/pdf-batch`.")),
             ],
             older_items: OlderItems::None,
             ancestors: Vec::new(),
@@ -339,6 +350,26 @@ fn add_runs(state: &mut AppState, now: SystemTime) {
         });
         state.agents.insert(entry.id(), entry);
     }
+}
+
+/// How long ago the triage task's run `days` days before today began: at `TRIAGE_HOUR`, in this
+/// computer's time zone.
+fn triage_run_ago(now: SystemTime, days: i64) -> u64 {
+    let fallback = u64::try_from(days).unwrap_or(0) * DAY;
+    let Ok(stamp) = jiff::Timestamp::try_from(now) else {
+        return fallback;
+    };
+    let zone = TimeZone::system();
+    let run = zone
+        .to_datetime(stamp)
+        .date()
+        .checked_sub(jiff::Span::new().days(days))
+        .and_then(|date| {
+            zone.to_timestamp(date.at(i8::try_from(TRIAGE_HOUR).unwrap_or(0), 0, 0, 0))
+        });
+    run.ok()
+        .and_then(|run| u64::try_from(stamp.as_second() - run.as_second()).ok())
+        .unwrap_or(fallback)
 }
 
 /// "Mon 14 Dec", in this computer's time zone.

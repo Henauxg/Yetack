@@ -59,7 +59,7 @@ use cockpit_app::daemon_label::DaemonLabel;
 use cockpit_app::machine::MachineId;
 use cockpit_app::machine_config::MachineConfig;
 use cockpit_app::state::machine_sources::SourceState;
-use cockpit_app::state::{self, MachineState, WindowSpot};
+use cockpit_app::state::{self, Drafts, MachineState, WindowSpot};
 use dioxus::LaunchBuilder;
 use dioxus::desktop::tao::dpi::PhysicalPosition;
 use dioxus::desktop::tao::event::Event;
@@ -136,8 +136,14 @@ fn main() -> anyhow::Result<ExitCode> {
     if let Some(screen) = demo::update_screen(&arguments) {
         demo::show_update_screen(&mut state, &mut desktop, screen);
     }
+    let mut drafts = if demo {
+        demo::drafts()
+    } else {
+        Drafts::default()
+    };
     if let Some(scene) = demo::showcase_scene(&arguments) {
-        demo::showcase(&mut state, scene);
+        demo::showcase(&mut state, &mut drafts, scene);
+        demo::calm_load();
     }
     if let Some(scene) = demo::machines_scene(&arguments) {
         demo::show_machines(&mut state, &mut desktop, scene);
@@ -181,6 +187,7 @@ fn main() -> anyhow::Result<ExitCode> {
         demo,
         demo_local,
         prefs_file,
+        drafts,
     };
     let window = WindowBuilder::new()
         .with_title(APP_NAME)

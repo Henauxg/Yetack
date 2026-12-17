@@ -77,6 +77,8 @@ pub struct Startup {
     pub demo_local: Option<LocalScene>,
     /// Where the preferences are saved, `None` without a home folder.
     pub prefs_file: Option<PathBuf>,
+    /// The drafts to start from: the demo's reply under way, or none.
+    pub drafts: Drafts,
 }
 
 /// The requests of one machine's connection task.
@@ -632,16 +634,11 @@ pub fn use_cockpit(startup: Startup) -> Cockpit {
         demo,
         demo_local,
         prefs_file: _,
+        drafts: initial_drafts,
     } = startup;
     let state = use_signal(move || initial);
     let desktop = use_signal(move || initial_desktop);
-    let drafts = use_signal(move || {
-        if demo {
-            demo::drafts()
-        } else {
-            Drafts::default()
-        }
-    });
+    let drafts = use_signal(move || initial_drafts);
     let load = use_signal(ShownLoad::default);
     let (feed, feed_out) = use_hook(terminal_feed::channel);
     use_context_provider(|| feed_out);

@@ -23,8 +23,8 @@ Features:
 
 ## Quick look
 
-| ![The agents grouped by machine: one agent asks three questions, the machine's load is open under the header with each agent's cores and memory, the file view shows the changelog that the agent edited, and the files pane lists the agent's folder](docs/images/machines.png) | ![The update of a server's daemon from the app: the daemon was sent and checked, the daemon restarts, and the sidebar shows the update's progress under the server](docs/images/update.png) |
-| --- | --- |
+| ![The agents grouped by machine: one agent asks three questions, the machine's load is open under the header with each agent's cores and memory, the file view shows the changelog that the agent edited, and the files pane lists the agent's folder](docs/images/machines.png) | ![The Machines page beside a chat: this computer and two servers, then a cloud source that lists four machines, three connected and one stopped, whose agents also show in the sidebar](docs/images/machine_list.png) | ![A task that runs every day in an existing agent: the list of scheduled tasks is open, the chat shows the agent's answers to two runs of the task, and the task's page is open beside the chat](docs/images/tasks.png) |
+| --- | --- | --- |
 
 ## Install
 
