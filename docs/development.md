@@ -14,6 +14,8 @@ just check    # the tests and clippy as CI runs them, and shellcheck on the scri
 just fmt      # formats the code
 ```
 
+With [direnv](https://direnv.net), run `direnv allow` once in the checkout: the dev shell then loads whenever you enter the folder, with no `nix develop`. [nix-direnv](https://github.com/nix-community/nix-direnv) caches it, so that it loads at once after the first time. Put your own additions in `.envrc.local`, which git ignores.
+
 The recipes run cargo with quiet flags, so the output stays short.
 For a quick build without the tests, run `cargo check -q --workspace --all-targets`.
 The coding standard's settings apply on their own: the workspace lints and `.cargo/config.toml` set clippy, and the root `rustfmt.toml` sets rustfmt, which must be the dev shell's nightly one.
