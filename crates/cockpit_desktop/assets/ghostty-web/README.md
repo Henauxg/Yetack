@@ -6,7 +6,7 @@ The terminal emulator of the terminal pane: [coder/ghostty-web](https://github.c
 
 The pane's script uses these private members:
 
-- `Terminal.startRenderLoop()` and `Terminal.animationFrameId`, to stop drawing the terminals not on screen.
+- `Terminal.startRenderLoop()` and `Terminal.animationFrameId`: the pane stops ghostty-web's loop, which draws on every frame, and draws one frame when the terminal changes, by starting the loop and cancelling its next frame. It counts on `render()` drawing the rows that writes, selections and links left dirty, and on `options.cursorBlink` starting the cursor's 530 ms blink over as it turns on.
 - `Terminal.linkDetector.providers`, to open the library's own web links in the browser: their `activate` calls `window.open`, which the window ignores.
 - Among them, the `UrlRegexProvider` comes out: it finds an address on one row only, and the pane's own provider follows an address over the rows it runs on. OSC 8 links give no address, since `wasmTerm.getHyperlinkUri()` returns `null` in 0.4.0. Once a release gives the address, the OSC 8 provider's links open it.
 - `linkDetector.linkCache` and `cacheLink()`, which the pane replaces to key each link by its range: 0.4.0 gives every OSC 8 cell the id 1, and keys a link that starts on one by that id, so a second OSC 8 link took the first one's address. `getLinkAt()` then finds links by range only.

@@ -695,6 +695,148 @@ function openIn(term, box) {
   return added;
 }
 
+// ghostty-web draws each terminal on every frame, from `open` to `dispose`, even when nothing
+// changed, and with WebKitGTK's compositing off each frame repaints the whole window. A terminal
+// draws instead when it changes: at the next frame after a write, a resize, a scroll or a
+// selection; on every frame for a moment after a key or the mouse, which start ghostty-web's
+// smooth scroll and a selection's drag; and at the cursor's blinks.
+const BUSY_MS = 300;
+// While it blinks, ghostty-web shows and hides the cursor every 530 ms.
+const BLINK_MS = 530;
+const DRAWN_ON_CALL = [
+  "write", "resize", "scrollLines", "scrollPages", "scrollToTop", "scrollToBottom", "scrollToLine",
+  "select", "selectAll", "selectLines", "clearSelection",
+];
+
+// Takes the drawing of `term`, open in `box`, from ghostty-web. The cursor blinks only while the
+// window has the focus and the focus is in the terminal: an idle terminal draws nothing otherwise.
+function drawerFor(term, box) {
+  let frame = 0;
+  let busyUntil = 0;
+  // A mouse button went down in the terminal: a drag goes on outside it until the button is up.
+  let held = false;
+  let shown = true;
+  let disposed = false;
+  let blink = 0;
+  // ghostty-web's loop draws once as it starts: stopping it at once draws one frame.
+  const drawNow = () => {
+    term.startRenderLoop();
+    cancelAnimationFrame(term.animationFrameId);
+  };
+  const onFrame = () => {
+    frame = 0;
+    if (!shown || disposed) {
+      return;
+    }
+    drawNow();
+    if (held || performance.now() < busyUntil) {
+      frame = requestAnimationFrame(onFrame);
+    }
+  };
+  const draw = () => {
+    if (frame === 0 && shown && !disposed) {
+      frame = requestAnimationFrame(onFrame);
+    }
+  };
+  const busy = () => {
+    busyUntil = performance.now() + BUSY_MS;
+    draw();
+  };
+  const release = () => {
+    held = false;
+    window.removeEventListener("mouseup", release, { capture: true });
+    window.removeEventListener("blur", release);
+    busy();
+  };
+  const stopBlinking = () => {
+    clearTimeout(blink);
+    clearInterval(blink);
+    blink = 0;
+    term.options.cursorBlink = false;
+  };
+  // The blink starts over as the option turns on: drawing half a period after it shows each of
+  // its flips.
+  const startBlinking = () => {
+    if (term.options.cursorBlink) {
+      return;
+    }
+    term.options.cursorBlink = true;
+    blink = setTimeout(() => {
+      blink = setInterval(draw, BLINK_MS);
+    }, BLINK_MS / 2);
+  };
+  // The focus also moves between the terminal's own elements: the blink follows once it settles.
+  const followFocus = () => setTimeout(() => {
+    if (disposed) {
+      return;
+    }
+    if (document.hasFocus() && box.contains(document.activeElement)) {
+      startBlinking();
+    } else {
+      stopBlinking();
+    }
+    draw();
+  }, 0);
+  cancelAnimationFrame(term.animationFrameId);
+  stopBlinking();
+  for (const type of ["keydown", "wheel", "mousemove", "mouseleave"]) {
+    box.addEventListener(type, busy, { capture: true, passive: true });
+  }
+  // A window that loses the focus during a drag may never see its button come up.
+  box.addEventListener("mousedown", () => {
+    held = true;
+    busy();
+    window.addEventListener("mouseup", release, { capture: true });
+    window.addEventListener("blur", release);
+  }, { capture: true, passive: true });
+  box.addEventListener("focusin", followFocus);
+  box.addEventListener("focusout", followFocus);
+  window.addEventListener("focus", followFocus);
+  window.addEventListener("blur", followFocus);
+  for (const name of DRAWN_ON_CALL) {
+    if (typeof term[name] !== "function") {
+      send({ type: "problem", text: `ghostty-web has no ${name} to draw after` });
+      continue;
+    }
+    const call = term[name].bind(term);
+    term[name] = (...args) => {
+      const result = call(...args);
+      draw();
+      return result;
+    };
+  }
+  draw();
+  return {
+    draw,
+    // A terminal out of the page draws nothing, and still takes writes. A box taken out of the page
+    // with the focus in it may get no `focusout`: the blink follows the focus again here.
+    show(on) {
+      if (on === shown) {
+        return;
+      }
+      shown = on;
+      if (on) {
+        draw();
+      } else {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      followFocus();
+    },
+    dispose() {
+      disposed = true;
+      cancelAnimationFrame(frame);
+      frame = 0;
+      clearTimeout(blink);
+      clearInterval(blink);
+      window.removeEventListener("focus", followFocus);
+      window.removeEventListener("blur", followFocus);
+      window.removeEventListener("mouseup", release, { capture: true });
+      window.removeEventListener("blur", release);
+    },
+  };
+}
+
 // The terminal's entry, made on first use. `null` while no instance is ready for a new one.
 function terminalFor(agent, terminal) {
   const found = terminals.get(key(agent, terminal));
@@ -711,7 +853,8 @@ function terminalFor(agent, terminal) {
     ghostty: instance,
     fontSize: 13,
     fontFamily: color("--mono", "monospace"),
-    cursorBlink: true,
+    // The drawer turns the blink on while the terminal has the focus.
+    cursorBlink: false,
     scrollback: scrollbackBytes,
     theme: {
       background: "#121212",
@@ -723,6 +866,7 @@ function terminalFor(agent, terminal) {
   const fit = new ghostty.FitAddon();
   term.loadAddon(fit);
   const documentListeners = openIn(term, box);
+  const drawer = drawerFor(term, box);
   // Every paste goes through `pasteInto`.
   // ghostty-web's other paste path, on the box itself, sends it as typed keys: the shell would run
   // each line of a pasted text as it comes.
@@ -911,6 +1055,8 @@ function terminalFor(agent, terminal) {
             },
           }));
         callback(found.length === 0 ? undefined : found);
+        // The answer may come after the pointer stopped: its underline would wait for the next draw.
+        drawer.draw();
       });
       send({ type: "links", id, agent, terminal, text });
     },
@@ -920,7 +1066,7 @@ function terminalFor(agent, terminal) {
   const attach = () => send({ type: "attach", agent, terminal });
   const entry = {
     name,
-    paused: false,
+    drawer,
     term,
     fit,
     box,
@@ -954,8 +1100,8 @@ function terminalFor(agent, terminal) {
   return entry;
 }
 
-// Drops a terminal's screen. ghostty-web draws each terminal on every frame until it is disposed.
-// The entry goes first, so a terminal whose dispose throws is not met again.
+// Drops a terminal's screen and frees its instance. The entry goes first, so a terminal whose
+// dispose throws is not met again.
 function forget(entry) {
   terminals.delete(entry.name);
   for (const [screen, name] of shownIn) {
@@ -964,6 +1110,7 @@ function forget(entry) {
     }
   }
   clearTimeout(entry.settle);
+  entry.drawer.dispose();
   entry.observer.disconnect();
   entry.box.remove();
   try {
@@ -979,18 +1126,10 @@ function forget(entry) {
   loadSpare();
 }
 
-// ghostty-web draws every open terminal on each frame, even one out of the page. Only the ones in
-// `drawn` keep drawing. A paused terminal still takes writes.
+// Only the terminals in `drawn` draw.
 function drawOnly(drawn) {
   for (const entry of terminals.values()) {
-    const term = entry.term;
-    if (drawn.has(entry) && entry.paused) {
-      entry.paused = false;
-      term.startRenderLoop();
-    } else if (!drawn.has(entry) && !entry.paused) {
-      entry.paused = true;
-      cancelAnimationFrame(term.animationFrameId);
-    }
+    entry.drawer.show(drawn.has(entry));
   }
 }
 
