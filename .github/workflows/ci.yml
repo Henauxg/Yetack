@@ -54,13 +54,15 @@ jobs:
       - run: cargo clippy -p cockpit_client --features russh --all-targets -- -D warnings
       # The mobile app, which no other build includes.
       - run: cargo clippy -p cockpit_mobile --features app --all-targets -- -D warnings
-      # The scripts the apps run in their pages, as `just check-js` checks them, with the dev shell's Deno.
+      # The scripts the apps run in their pages, as `just check-js` and `just test-js` check them, with
+      # the dev shell's Deno.
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: 2.9.8
       - run: deno lint
       - run: deno check crates
       - run: deno fmt --check
+      - run: deno test --allow-read=crates
       - run: cargo test --workspace
       - run: cargo test -p cockpit_client --features russh
       - run: cargo test -p cockpit_mobile --features app

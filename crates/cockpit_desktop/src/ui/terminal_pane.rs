@@ -49,7 +49,10 @@ const SHARED_TOOLTIP: &str = "The agent can read this terminal";
 /// Receives ghostty-web's source, then the pane's ids and the size limits, then output and
 /// screens. Sends what the user types, the sizes, the titles, and which terminals it needs the
 /// kept output of.
-const SCRIPT: &str = include_str!("terminal_pane.js");
+const SCRIPT: &str = concat!(
+    include_str!("osc8_filter.js"),
+    include_str!("terminal_pane.js")
+);
 
 /// How long the pane's size stays the same before the terminal fits it: past its opening
 /// animation.

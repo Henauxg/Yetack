@@ -10,6 +10,9 @@
       "exclude": ["no-window", "no-window-prefix"]
     }
   },
+  "test": {
+    "include": ["crates/**/*_test.js"]
+  },
   "compilerOptions": {
     "checkJs": true,
     "strict": false,

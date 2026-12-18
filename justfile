@@ -82,7 +82,7 @@ build:
     cargo build --release -p yetack -p cockpit_desktop
 
 # Runs what CI runs, shellcheck on the shell scripts, and the check of the files the docs name.
-check: test clippy check-js shellcheck check-docs
+check: test clippy check-js test-js shellcheck check-docs
 
 # Runs the workspace's tests.
 test:
@@ -103,6 +103,13 @@ check-js:
     deno lint -q
     deno check -q crates
     deno fmt -q --check
+
+# The tests of the page scripts are `*_test.js` files beside them, which deno.json finds. They read
+# the scripts and ghostty-web from the files, and import nothing from the network.
+
+# Runs the tests of the scripts the apps run in their pages.
+test-js:
+    deno test -q --allow-read=crates
 
 # Checks the shell scripts in contrib/, and the ones the app runs on a server.
 [unix]

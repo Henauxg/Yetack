@@ -19,3 +19,11 @@ interface Window {
   /** Presses the mobile app's top way back, and says whether there was one. */
   yetackBack?: () => boolean;
 }
+
+// The pure scripts that the Rust code joins in front of the scripts that use them.
+
+/** `ui/osc8_filter.js`: takes the OSC 8 hyperlinks out of a terminal's output, a write at a time. */
+declare function osc8Filter(): {
+  filter(data: string | Uint8Array): string | Uint8Array;
+  reset(): void;
+};

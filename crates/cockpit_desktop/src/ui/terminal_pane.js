@@ -353,6 +353,7 @@ function lose(entry) {
   entry.screen = null;
   entry.pending = [];
   entry.waiting = 0;
+  entry.hyperlinks.reset();
 }
 
 // Fits the terminal to its box once the box stops changing size. The pane grows as it opens, and
@@ -459,6 +460,8 @@ function replay(entry, start, data, sizes, fresh) {
     : sizes.map(({ offset, size }, index) => ({ from: index === 0 ? 0 : at(offset), size }));
   entry.replaying.on = true;
   entry.replaying.answers = fresh;
+  // The kept output starts the terminal's output afresh.
+  entry.hyperlinks.reset();
   try {
     for (const [index, part] of parts.entries()) {
       const to = parts[index + 1]?.from ?? data.length;
@@ -959,6 +962,18 @@ function terminalFor(agent, terminal) {
   } else {
     send({ type: "problem", text: "ghostty-web has no link cache to key by range" });
   }
+  // Once a terminal holds an OSC 8 link, a resize can hang ghostty-web for good
+  // (coder/ghostty-web#240): every write, ghostty-web's own ones too, leaves the links' markers out
+  // and keeps their text. Those links gave no address anyway.
+  const hyperlinks = osc8Filter();
+  const writeAll = term.write.bind(term);
+  term.write = (data, callback) => {
+    const kept = hyperlinks.filter(data);
+    // ghostty-web throws on an empty write.
+    if (kept.length > 0) {
+      writeAll(kept, callback);
+    }
+  };
   // A reflow moves the text from under the links ghostty-web keeps.
   const resize = term.resize.bind(term);
   term.resize = (cols, rows) => {
@@ -1061,6 +1076,7 @@ function terminalFor(agent, terminal) {
     sendInput,
     replaying,
     attach,
+    hyperlinks,
     documentListeners,
     // Whether the terminal took the pane's size once, and the kept output that waits for it.
     fitted: false,
