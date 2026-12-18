@@ -121,12 +121,26 @@ fn folder_row(
 
 /// Keeps the typed folder, and lists the folder it names when that changes.
 pub(super) fn type_folder(cockpit: Cockpit, owner: FieldOwner, text: String) {
-    let follow =
+    let typed =
         cockpit.with_drafts(|state, drafts| folder_field::type_folder(state, drafts, owner, text));
-    if follow {
+    if let Some(text) = typed.text {
+        bridge::set_field_text(&bridge::folder_field_id(owner), text);
+    }
+    if typed.follow {
         cockpit.update_with_drafts(|state, drafts| folder_field::follow(state, drafts, owner));
     }
     folder_changed(cockpit, owner);
+}
+
+/// Puts the folder the field names, resolved, in the field, as it goes to the daemon: a `~` shows
+/// as the home folder. The form sends it next.
+pub(super) fn show_resolved(cockpit: Cockpit, owner: FieldOwner) {
+    let shown =
+        cockpit.with_drafts(|state, drafts| folder_field::show_resolved(state, drafts, owner));
+    if let Some(text) = shown {
+        bridge::set_field_text(&bridge::folder_field_id(owner), text);
+        folder_changed(cockpit, owner);
+    }
 }
 
 /// The page that forks or moves a conversation follows its field's text.

@@ -108,6 +108,7 @@ impl TestDaemon {
             agent_tools: false,
             agent_session: None,
             claude_command: None,
+            home: None,
             daemon_id: daemon_id(),
         })
         .await;

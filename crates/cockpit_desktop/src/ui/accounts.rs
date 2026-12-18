@@ -915,7 +915,7 @@ pub fn AddAccountPage(form: AddAccountForm) -> Element {
                         onchange: move |uses| cockpit.update(|state| accounts::with_add_form(state, |form| form.use_environment = uses)),
                     }
                     if let Some(error) = &form.error {
-                        span { class: "form-error", role: "alert", "The daemon did not add the account: {error}" }
+                        span { class: "form-error", role: "alert", "{error}" }
                     }
                 }
                 div { class: "sep" }

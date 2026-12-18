@@ -7,6 +7,7 @@
 //!    with a `Pong`. The daemon drops such a client once it has sent nothing for a while.
 
 use std::fmt;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -134,6 +135,11 @@ pub enum ServerMessage {
         /// unset, and from an older daemon of this protocol, which runs `claude` alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         claude_command: Option<String>,
+        /// The daemon user's home folder (`HOME`, `USERPROFILE` on Windows), from which the app
+        /// expands a typed `~`. Absent when it is unset or relative, from an agent's session, and
+        /// from an older daemon of this protocol.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        home: Option<PathBuf>,
         /// The daemon's id. The owner of a terminal on another machine names its daemon by it.
         daemon_id: DaemonId,
     },

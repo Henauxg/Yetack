@@ -85,6 +85,7 @@ fn apply_session_update(
             agent_tools,
             agent_session: _,
             claude_command,
+            home,
             daemon_id,
         }) => {
             known.connection = ConnectionState::Connected;
@@ -92,6 +93,7 @@ fn apply_session_update(
             known.agent_tools = agent_tools;
             known.daemon_id = Some(daemon_id);
             known.claude_command = claude_command;
+            known.home = home;
             known.daemon_version = Some(daemon_version);
             known.daemon_commit = daemon_commit;
             known.replayed_through = match catchup {
@@ -800,8 +802,8 @@ mod tests {
     use crate::prefs::{Dock, GroupBy, HiddenStatuses, NotificationLevel};
     use crate::state::find::{self, FindPane};
     use crate::state::fixtures::{
-        DAEMON_COMMIT, DAEMON_VERSION, MACHINE, connected_update, placed, state_with, summary,
-        the_machine, the_machine_mut,
+        DAEMON_COMMIT, DAEMON_VERSION, MACHINE, connected_update, connected_with_home, placed,
+        state_with, summary, the_machine, the_machine_mut,
     };
     use crate::state::folder_field::FieldOwner;
     use crate::state::pages::PageKey;
@@ -1331,6 +1333,20 @@ mod tests {
             Instant::now(),
             MACHINE,
         );
+    }
+
+    /// Each welcome gives the machine's home folder, and a daemon that does not say leaves none.
+    #[test]
+    fn the_welcome_gives_the_machines_home_folder() {
+        let mut state = state_with(Vec::new());
+
+        connect(&mut state, connected_with_home("/home/dev"));
+        let with_home = the_machine(&state).home.clone();
+        connect(&mut state, connected_update(Catchup::Replay));
+        let without = the_machine(&state).home.clone();
+
+        assert_eq!(with_home, Some(PathBuf::from("/home/dev")));
+        assert_eq!(without, None);
     }
 
     /// Applies `summary` as the event numbered `seq`, at `now`.

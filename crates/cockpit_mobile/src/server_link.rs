@@ -399,6 +399,7 @@ mod tests {
                 agent_tools: false,
                 agent_session: None,
                 claude_command: None,
+                home: None,
                 daemon_id: DaemonId::new("a-daemon".to_owned()),
             })
             .await;

@@ -79,8 +79,18 @@ pub fn connected_update(catchup: Catchup) -> SessionUpdate {
         agent_tools: false,
         agent_session: None,
         claude_command: None,
+        home: None,
         daemon_id: DaemonId::new("this-daemon".to_owned()),
     })
+}
+
+/// The daemon accepted the connection with a replay, and named `home` its user's home folder.
+pub fn connected_with_home(home: &str) -> SessionUpdate {
+    let mut update = connected_update(Catchup::Replay);
+    if let SessionUpdate::Connected(welcome) = &mut update {
+        welcome.home = Some(PathBuf::from(home));
+    }
+    update
 }
 
 pub fn ids(entries: &[&AgentEntry]) -> Vec<u32> {

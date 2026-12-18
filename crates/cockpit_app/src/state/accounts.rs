@@ -3,7 +3,6 @@
 //! "Add an account" and "Accounts" pages.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::time::SystemTime;
 
 use cockpit_protocol::{
@@ -21,7 +20,7 @@ use super::drafts::Drafts;
 use super::pages::{self, Page, PageKey};
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::NewAgentForm;
-use super::{claude_defaults, sign_in_card};
+use super::{claude_defaults, folder_field, sign_in_card};
 use crate::format;
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
@@ -953,6 +952,17 @@ pub fn with_add_form(state: &mut AppState, change: impl FnOnce(&mut AddAccountFo
 /// Asks the daemon to add the account. A folder left as proposed goes as none, so the daemon
 /// picks a free one.
 pub fn add_account(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
+    let (style, home) = match state.ui.pages.accounts() {
+        Some(AccountsPage::Add(form)) => {
+            let known = state.machines.get(form.machine);
+            let style = known.map_or(PathStyle::Unix, |known| known.daemon.path_style());
+            let home = known
+                .and_then(|known| known.home.as_ref())
+                .map(|home| home.to_string_lossy().into_owned());
+            (style, home)
+        }
+        _ => return Vec::new(),
+    };
     let Some(AccountsPage::Add(form)) = state.ui.pages.accounts_mut() else {
         return Vec::new();
     };
@@ -961,8 +971,17 @@ pub fn add_account(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
     if name.is_empty() || form.adding || form.added.is_some() {
         return Vec::new();
     }
-    let folder = draft.folder.trim();
-    let folder = (draft.folder_typed && !folder.is_empty()).then(|| PathBuf::from(folder));
+    let folder = if draft.folder_typed && !draft.folder.trim().is_empty() {
+        match folder_field::checked(style, home.as_deref(), &draft.folder) {
+            Ok(folder) => Some(folder),
+            Err(error) => {
+                form.error = Some(error.to_owned());
+                return Vec::new();
+            }
+        }
+    } else {
+        None
+    };
     form.adding = true;
     form.error = None;
     vec![Outgoing {
@@ -1069,7 +1088,7 @@ pub fn added(
         form.adding = false;
         match outcome {
             Ok(id) => form.added = Some(id),
-            Err(error) => form.error = Some(error),
+            Err(error) => form.error = Some(format!("The daemon did not add the account: {error}")),
         }
     });
 }
@@ -1089,6 +1108,7 @@ pub fn changed(state: &mut AppState, machine: MachineId, result: Result<Response
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::time::Duration;
 
     use cockpit_client::RequestError;
@@ -1784,8 +1804,28 @@ mod tests {
         assert_eq!(form.added, None);
         assert_eq!(
             form.error.as_deref(),
-            Some("an account is already named Client")
+            Some("The daemon did not add the account: an account is already named Client")
         );
+    }
+
+    #[test]
+    fn add_account_refuses_a_relative_folder() {
+        let mut state = state_with(Vec::new());
+        three_accounts(&mut state);
+        let mut drafts = Drafts::default();
+        open_add_account(&mut state, &mut drafts);
+        type_account_name(&state, &mut drafts, "Client".to_owned());
+        type_account_folder(&mut drafts, "claude/client".to_owned());
+
+        let request = add_account(&mut state, &drafts);
+
+        assert!(request.is_empty(), "{request:?}");
+        let Some(AccountsPage::Add(form)) = state.ui.pages.accounts() else {
+            panic!("the add step");
+        };
+        assert!(!form.adding);
+        assert_eq!(form.error.as_deref(), Some(folder_field::WHOLE_PATH));
+        assert_eq!(drafts.add_account.folder, "claude/client");
     }
 
     /// The page closed while this computer added an account, and opened again on devbox's.

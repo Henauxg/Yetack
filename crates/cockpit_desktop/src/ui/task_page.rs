@@ -26,7 +26,7 @@ use crate::bridge::{self, HIGHLIGHTED_CLASS};
 use crate::connection::{Clock, Cockpit};
 use crate::ui::accounts::AccountPicker;
 use crate::ui::dialogs::use_pointer_moves;
-use crate::ui::folder_field::{FolderRows, folder_key, type_folder};
+use crate::ui::folder_field::{FolderRows, folder_key, show_resolved, type_folder};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::MachinePicker;
 use crate::ui::presence::Presence;
@@ -120,6 +120,7 @@ pub fn TaskPage(form: TaskForm) -> Element {
         if stop_dictation_first(voice, |to| to == dictated) {
             return;
         }
+        show_resolved(cockpit, FieldOwner::Task(tab));
         cockpit.change_with_drafts(|state, drafts| {
             tasks::save(state, drafts, tab, then, now())
                 .into_iter()

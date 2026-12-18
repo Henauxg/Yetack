@@ -622,8 +622,8 @@ fn background_line(running: u32) -> Line {
 /// why: the daemon would refuse it.
 pub fn submit(state: &mut AppState, drafts: &Drafts, agent: AgentId) -> Vec<Outgoing> {
     let owner = FieldOwner::Relocate(agent);
-    let style = folder_field::style(state, owner);
     let text = drafts.folder(owner).trim().to_owned();
+    let typed = folder_field::typed(state, drafts, owner);
     let Some(form) = state.ui.pages.relocate(agent) else {
         return Vec::new();
     };
@@ -634,17 +634,19 @@ pub fn submit(state: &mut AppState, drafts: &Drafts, agent: AgentId) -> Vec<Outg
     let Some(form) = state.ui.pages.relocate_mut(agent) else {
         return Vec::new();
     };
-    if !style.is_absolute(&text) {
-        form.error = Some("Type the folder's whole path, from its root.".to_owned());
-        return Vec::new();
-    }
+    let folder = match typed {
+        Ok(folder) => folder,
+        Err(error) => {
+            form.error = Some(error.to_owned());
+            return Vec::new();
+        }
+    };
     let Some(account) = form.account else {
         return Vec::new();
     };
     form.error = None;
     form.menu = None;
     form.folders = None;
-    let folder = PathBuf::from(style.resolve(&text, ""));
     let memory = if memory {
         MemoryCopy::Copy
     } else {

@@ -569,6 +569,9 @@ pub struct MachineState {
     /// The number of the user's last change of the Claude command. A lost request goes again
     /// only when it carries it.
     pub claude_command_change: u32,
+    /// The daemon user's home folder, from its welcome, from which a folder field expands a
+    /// typed `~`. `None` until it connects, and from a daemon that does not say.
+    pub home: Option<PathBuf>,
     /// The terminals of this machine that belong to none of its agents, and its shells.
     pub terminals: MachineTerminals,
     /// The default account's plan usage.
@@ -658,6 +661,7 @@ impl MachineState {
             claude_command: None,
             claude_command_to_send: None,
             claude_command_change: 0,
+            home: None,
             terminals: MachineTerminals::default(),
             plan_usage: PlanUsage::default(),
             settings: Settings::default(),

@@ -25,7 +25,7 @@ use crate::bridge::{self, FOLDER_FIELD_ID, HIGHLIGHTED_CLASS};
 use crate::connection::{Clock, Cockpit};
 use crate::local;
 use crate::ui::accounts::{AccountMini, AccountPicker};
-use crate::ui::folder_field::{FolderRows, folder_key, type_folder};
+use crate::ui::folder_field::{FolderRows, folder_key, show_resolved, type_folder};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::MachinePicker;
 use crate::ui::presence::Presence;
@@ -332,6 +332,7 @@ fn StartForm(form: NewAgentForm) -> Element {
         if stop_dictation_first(voice, |to| to == Destination::Prompt(PromptField::NewAgent)) {
             return;
         }
+        show_resolved(cockpit, FieldOwner::NewAgent);
         cockpit.change_with_drafts(|state, drafts| actions::start_agent(state, drafts));
     };
     let submit = use_callback(move |()| start());
@@ -425,6 +426,9 @@ fn StartForm(form: NewAgentForm) -> Element {
                     span { class: "page-note",
                         "The daemon is older than this app and does not list folders as you type. Update the daemon to get them."
                     }
+                }
+                if let Some(error) = &form.error {
+                    span { class: "form-error", role: "alert", "{error}" }
                 }
             }
             if let Some(list) = form.folders.clone() {

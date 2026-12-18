@@ -7,6 +7,7 @@
 //! name, so a command an agent runs can read no more than the agent's own MCP server.
 
 use std::io;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -114,6 +115,7 @@ where
             AboutDaemon {
                 agent_tools,
                 claude_command,
+                home,
                 daemon_id,
             },
     } = join(hub, last_seq).await?;
@@ -126,6 +128,7 @@ where
         agent_tools,
         agent_session: None,
         claude_command,
+        home,
         daemon_id,
     };
     send(writer, &welcome).await?;
@@ -199,6 +202,7 @@ where
         agent_tools,
         agent_session: Some(agent),
         claude_command: None,
+        home: None,
         daemon_id,
     };
     send(writer, &welcome).await?;
@@ -244,6 +248,7 @@ struct Joining {
 struct AboutDaemon {
     agent_tools: bool,
     claude_command: Option<String>,
+    home: Option<PathBuf>,
     daemon_id: DaemonId,
 }
 
@@ -266,11 +271,13 @@ fn split(registration: Registration) -> (Joined, mpsc::Receiver<Frame>, AboutDae
         daemon_id,
         agent_tools,
         claude_command,
+        home,
         frames,
     } = registration;
     let daemon = AboutDaemon {
         agent_tools,
         claude_command,
+        home,
         daemon_id,
     };
     (joined, frames, daemon)
@@ -641,7 +648,7 @@ mod tests {
 
     use super::*;
     use crate::daemon::Daemon;
-    use crate::daemon_config::{ClaudeConfigSource, DaemonConfig};
+    use crate::daemon_config::{ClaudeConfigSource, DaemonConfig, HOME_ENV};
 
     const WAIT: Duration = Duration::from_secs(10);
 
@@ -1006,6 +1013,24 @@ mod tests {
         assert_eq!(daemon_id(&first_welcome).as_str(), saved.trim_end());
         assert_eq!(daemon_id(&again_welcome), daemon_id(&first_welcome));
         assert_ne!(daemon_id(&elsewhere_welcome), daemon_id(&first_welcome));
+    }
+
+    /// The app expands a typed `~` from the home folder the welcome gives: the daemon user's, when
+    /// it is absolute.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_welcome_gives_the_daemon_users_home_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let (_client, welcome) = Client::join(daemon.inputs(), None).await;
+        daemon.stop_hub();
+
+        let ServerMessage::Welcome { home, .. } = welcome else {
+            panic!("expected a welcome, got {welcome:?}");
+        };
+        let expected = std::env::var_os(HOME_ENV)
+            .map(PathBuf::from)
+            .filter(|home| home.is_absolute());
+        assert_eq!(home, expected);
     }
 
     #[cfg(unix)]

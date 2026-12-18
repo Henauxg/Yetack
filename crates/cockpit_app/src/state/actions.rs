@@ -3309,10 +3309,22 @@ pub fn start_agent(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
     let Some(form) = state.ui.pages.new_agent() else {
         return Vec::new();
     };
-    let folder = drafts.folder(FieldOwner::NewAgent).trim();
-    if folder.is_empty() || form.starting || form.tab != NewAgentTab::Start {
+    if drafts.folder(FieldOwner::NewAgent).trim().is_empty()
+        || form.starting
+        || form.tab != NewAgentTab::Start
+    {
         return Vec::new();
     }
+    let folder = match folder_field::typed(state, drafts, FieldOwner::NewAgent) {
+        Ok(folder) => folder,
+        Err(error) => {
+            with_new_agent_form(state, |form| form.error = Some(error.to_owned()));
+            return Vec::new();
+        }
+    };
+    let Some(form) = state.ui.pages.new_agent() else {
+        return Vec::new();
+    };
     let account = accounts::new_agent_account(state, form);
     let machine = form.machine;
     let project = form.project.clone();
@@ -3324,7 +3336,7 @@ pub fn start_agent(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
     let text = prompt.text.trim();
     let name = drafts.new_agent.name.trim();
     let params = StartParams {
-        folder: PathBuf::from(folder),
+        folder,
         title: (!name.is_empty()).then(|| name.to_owned()),
         model: form.model.clone(),
         effort: form.effort,
@@ -3335,7 +3347,10 @@ pub fn start_agent(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
         }),
         account,
     };
-    with_new_agent_form(state, |form| form.starting = true);
+    with_new_agent_form(state, |form| {
+        form.starting = true;
+        form.error = None;
+    });
     vec![Outgoing {
         request: Request::AgentStart(params),
         purpose: Purpose::Start { project },
@@ -7797,6 +7812,54 @@ mod tests {
             Some("Fix the flaky test")
         );
         assert!(second.is_empty());
+    }
+
+    /// The daemon takes only an absolute folder: a relative one stays in the field, and the page
+    /// says why, rather than the daemon's refusal arriving as a note.
+    #[test]
+    fn start_agent_keeps_a_relative_folder_in_the_field() {
+        let mut state = state(AgentStatus::Idle);
+        let mut drafts = Drafts::default();
+        open_new_agent(&mut state, &mut drafts);
+
+        let cases = [
+            ("~sam", folder_field::WHOLE_PATH),
+            ("work/shop", folder_field::WHOLE_PATH),
+            ("~", folder_field::HOME_UNKNOWN),
+        ];
+        for (relative, error) in cases {
+            drafts.folder_mut(FieldOwner::NewAgent).text = relative.to_owned();
+
+            let started = start_agent(&mut state, &drafts);
+
+            assert!(started.is_empty(), "{relative}: {started:?}");
+            let form = state.ui.pages.new_agent().expect("the page is open");
+            assert_eq!(form.error.as_deref(), Some(error), "{relative}");
+            assert!(!form.starting, "{relative}");
+            assert_eq!(drafts.folder(FieldOwner::NewAgent), relative);
+        }
+    }
+
+    #[test]
+    fn start_agent_expands_the_home_folder() {
+        let mut state = state(AgentStatus::Idle);
+        the_machine_mut(&mut state).home = Some(PathBuf::from("/home/dev"));
+        let mut drafts = Drafts::default();
+        open_new_agent(&mut state, &mut drafts);
+        drafts.folder_mut(FieldOwner::NewAgent).text = "~/shop".to_owned();
+
+        let started = start_agent(&mut state, &drafts);
+
+        let [
+            Outgoing {
+                request: Request::AgentStart(params),
+                ..
+            },
+        ] = started.as_slice()
+        else {
+            panic!("expected a start, got {started:?}");
+        };
+        assert_eq!(params.folder, PathBuf::from("/home/dev/shop"));
     }
 
     /// A first message of images alone still goes, as the composer's would.

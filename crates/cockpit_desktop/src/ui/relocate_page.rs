@@ -130,6 +130,7 @@ pub fn RelocatePage(form: RelocateForm) -> Element {
     let doing = move_progress::doing_word(form.action);
     let heading = heading(form.action, mode);
     let submit = move || {
+        folder_field::show_resolved(cockpit, FieldOwner::Relocate(agent));
         cockpit.change_with_drafts(|state, drafts| relocate::submit(state, drafts, agent));
     };
     let menu_open = form.menu.is_some();

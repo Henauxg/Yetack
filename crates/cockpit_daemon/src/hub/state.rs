@@ -507,6 +507,7 @@ impl Hub {
             frames,
             agent_tools: self.agent_tools.is_some(),
             claude_command: self.claude_command_text(),
+            home: self.home.clone(),
         }
     }
 
@@ -1433,5 +1434,20 @@ mod tests {
                 last_seq: Some(Seq::new(1)),
             })
         );
+    }
+
+    /// The welcome gives the home folder the hub knows, from which the app expands a typed `~`.
+    #[test]
+    fn a_registration_gives_the_home_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut hub = Hub::for_tests(&temp.path().join("state"));
+        hub.home = Some(PathBuf::from("/home/dev"));
+
+        let with_home = hub.register(None).home;
+        hub.home = None;
+        let without = hub.register(None).home;
+
+        assert_eq!(with_home, Some(PathBuf::from("/home/dev")));
+        assert_eq!(without, None);
     }
 }

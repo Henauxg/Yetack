@@ -1794,6 +1794,7 @@ pub fn state(daemon: &ReachLabel) -> AppState {
     local::this_mut(&mut state).daemon_commit = app_update::app_commit();
     local::this_mut(&mut state).agent_tools = true;
     local::this_mut(&mut state).daemon_id = Some(demo_daemon("laptop"));
+    local::this_mut(&mut state).home = Some(PathBuf::from("/home/dev"));
     let agents = sample::agents(now);
     // `YETACK_DEMO_FILL=2000` gives the parser agent and the invoice export agent that many more
     // entries, as a morning of work leaves agents in the app: a check of how the chat copes.
@@ -1951,6 +1952,7 @@ fn insert_server<const N: usize>(
     server.daemon_commit = app_update::app_commit();
     server.agent_tools = true;
     server.daemon_id = Some(demo_daemon(host));
+    server.home = Some(PathBuf::from("/home/dev"));
     server.plan_usage = plan_usage(now);
     server.accounts = accounts().into_iter().take(1).collect();
     server.server = Some(MachineConfig {

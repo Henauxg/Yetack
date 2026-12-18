@@ -550,6 +550,8 @@ pub struct NewAgentForm {
     pub menu: Option<FormMenu>,
     /// A start or resume request is on its way.
     pub starting: bool,
+    /// Why the agent did not start, shown under the folder field.
+    pub error: Option<String>,
     /// The folders under the folder field, in the recent folders' place. `None` until the field is
     /// typed in.
     pub folders: Option<FolderList>,

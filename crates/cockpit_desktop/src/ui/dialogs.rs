@@ -29,7 +29,7 @@ use crate::ui::presence::{Shown, use_presence};
 use crate::ui::stop_session::{StopIdleDialog, StopSessionDialog};
 use crate::ui::task_page::RunTaskNowDialog;
 
-use crate::ui::folder_field::{FolderRows, folder_key, type_folder};
+use crate::ui::folder_field::{FolderRows, folder_key, show_resolved, type_folder};
 
 /// The class of the box over the window that holds the open dialog. `dialog_height` finds the
 /// dialogs in it.
@@ -470,6 +470,7 @@ fn TerminalFolderDialog(form: TerminalFolderForm) -> Element {
         "Its shell starts in the folder you pick, and its tab shows beside {title}'s terminals."
     );
     let submit = move || {
+        show_resolved(cockpit, FieldOwner::TerminalFolder);
         cockpit.change_with_drafts(|state, drafts| terminal_folder::submit(state, drafts));
     };
     rsx! {
@@ -500,6 +501,7 @@ fn TerminalFolderDialog(form: TerminalFolderForm) -> Element {
                             },
                             onkeydown: move |event: KeyboardEvent| {
                                 folder_key(cockpit, FieldOwner::TerminalFolder, &event, || {
+                                    show_resolved(cockpit, FieldOwner::TerminalFolder);
                                     cockpit.change_with_drafts(|state, drafts| terminal_folder::submit(state, drafts));
                                 });
                             },

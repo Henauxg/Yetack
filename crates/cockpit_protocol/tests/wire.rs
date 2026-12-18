@@ -1673,6 +1673,7 @@ fn server_messages() -> Vec<ServerMessage> {
             agent_tools: true,
             agent_session: Some(AgentId::new(3)),
             claude_command: None,
+            home: None,
             daemon_id: daemon_id(),
         },
         ServerMessage::Welcome {
@@ -1684,6 +1685,7 @@ fn server_messages() -> Vec<ServerMessage> {
             agent_tools: false,
             agent_session: None,
             claude_command: None,
+            home: None,
             daemon_id: daemon_id(),
         },
         ServerMessage::Welcome {
@@ -1695,6 +1697,7 @@ fn server_messages() -> Vec<ServerMessage> {
             agent_tools: false,
             agent_session: None,
             claude_command: None,
+            home: None,
             daemon_id: daemon_id(),
         },
         ServerMessage::Refused {
@@ -3396,6 +3399,7 @@ fn a_welcome_with_a_snapshot_on_the_wire() {
         agent_tools: false,
         agent_session: None,
         claude_command: None,
+        home: Some(PathBuf::from("/home/sam")),
         daemon_id: daemon_id(),
     };
 
@@ -3435,6 +3439,7 @@ fn a_welcome_with_a_snapshot_on_the_wire() {
                 "other_plan_usage": [{"account": 2, "usage": {"windows": {}}}],
             },
             "agent_tools": false,
+            "home": "/home/sam",
             "daemon_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
         }),
     );
@@ -3451,6 +3456,7 @@ fn a_welcome_with_a_replay_on_the_wire() {
         agent_tools: true,
         agent_session: Some(AgentId::new(3)),
         claude_command: None,
+        home: None,
         daemon_id: daemon_id(),
     };
 
@@ -3470,8 +3476,8 @@ fn a_welcome_with_a_replay_on_the_wire() {
     );
 }
 
-/// A daemon that predates `replayed_through` does not say where its replay ends, nor whether its
-/// agents get the terminal tools.
+/// A daemon that predates `replayed_through` does not say where its replay ends, whether its agents
+/// get the terminal tools, or its home folder.
 #[test]
 fn a_welcome_without_the_end_of_its_replay_reads_as_none() {
     let older = r#"{"type":"welcome","protocol_version":1,"daemon_version":"0.1.0","daemon_commit":null,"catchup":{"type":"replay"},"daemon_id":"0f1e2d3c4b5a69788796a5b4c3d2e1f0"}"#;
@@ -3489,6 +3495,7 @@ fn a_welcome_without_the_end_of_its_replay_reads_as_none() {
             agent_tools: false,
             agent_session: None,
             claude_command: None,
+            home: None,
             daemon_id: daemon_id(),
         }
     );
@@ -5282,6 +5289,7 @@ fn the_claude_command_on_the_wire() {
         agent_tools: false,
         agent_session: None,
         claude_command: Some("direnv exec . claude".to_owned()),
+        home: None,
         daemon_id: daemon_id(),
     };
 

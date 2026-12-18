@@ -1,6 +1,7 @@
 //! One connection to a daemon, from `Hello` until it closes.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use cockpit_protocol::{
@@ -73,6 +74,9 @@ pub struct Welcome {
     /// The Claude command the daemon runs `claude` with. `None` when unset, and from a daemon
     /// that does not say.
     pub claude_command: Option<String>,
+    /// The daemon user's home folder, from which the app expands a typed `~`. `None` when the
+    /// daemon does not say.
+    pub home: Option<PathBuf>,
     /// The daemon's id. The owner of a terminal on another machine names its daemon by it.
     pub daemon_id: DaemonId,
 }
@@ -228,6 +232,7 @@ where
             agent_tools,
             agent_session,
             claude_command,
+            home,
             daemon_id,
         }) => {
             if protocol_version == PROTOCOL_VERSION {
@@ -239,6 +244,7 @@ where
                     agent_tools,
                     agent_session,
                     claude_command,
+                    home,
                     daemon_id,
                 })
             } else {
@@ -516,6 +522,7 @@ mod tests {
                 agent_tools: false,
                 agent_session: None,
                 claude_command: None,
+                home: None,
                 daemon_id: test_daemon::daemon_id(),
             }
         );
@@ -537,6 +544,7 @@ mod tests {
                 agent_tools: false,
                 agent_session: None,
                 claude_command: None,
+                home: None,
                 daemon_id: test_daemon::daemon_id(),
             })
             .await;
@@ -603,6 +611,7 @@ mod tests {
                 agent_tools: false,
                 agent_session: None,
                 claude_command: None,
+                home: None,
                 daemon_id: test_daemon::daemon_id(),
             })
             .await;

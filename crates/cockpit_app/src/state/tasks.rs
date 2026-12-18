@@ -21,7 +21,7 @@ use super::accounts;
 use super::actions::{Direction, ImageTooLarge};
 use super::app_state::AppState;
 use super::drafts::{Drafts, FolderDraft};
-use super::folder_field::FieldOwner;
+use super::folder_field::{self, FieldOwner};
 use super::list_search::{self, ListSearch};
 use super::machine_picker::{self, MachineOption};
 use super::machines::MachineName;
@@ -1021,17 +1021,10 @@ pub fn spec(
 ) -> Result<TaskSpec, String> {
     let runs_in = match form.place {
         Place::NewAgent => {
-            let text = drafts.folder(FieldOwner::Task(form.tab())).trim();
-            let style = state
-                .machines
-                .get(form.machine)
-                .map(|known| known.daemon.path_style());
-            if !style.is_some_and(|style| style.is_absolute(text)) {
-                return Err("Type the folder's full path.".to_owned());
-            }
+            let folder = folder_field::typed(state, drafts, FieldOwner::Task(form.tab()))?;
             RunsIn::NewAgent {
                 account: form.account,
-                folder: PathBuf::from(text),
+                folder,
                 if_last_run_works: form.if_last_run_works,
                 keep: form.keep,
             }
@@ -1771,10 +1764,7 @@ mod tests {
         let again = save(&mut state, &drafts, tab, AfterSave::Close, now());
 
         assert!(relative.is_none());
-        assert_eq!(
-            relative_error.as_deref(),
-            Some("Type the folder's full path.")
-        );
+        assert_eq!(relative_error.as_deref(), Some(folder_field::WHOLE_PATH));
         assert!(no_day.is_none());
         assert_eq!(
             no_day_error.as_deref(),

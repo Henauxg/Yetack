@@ -213,6 +213,8 @@ pub(crate) struct Registration {
     pub(crate) agent_tools: bool,
     /// The Claude command, as the welcome gives it.
     pub(crate) claude_command: Option<String>,
+    /// The daemon user's home folder, as the welcome gives it.
+    pub(crate) home: Option<PathBuf>,
     /// Live events, each after the last one the catch-up covers. The hub drops a client whose
     /// queue is full, which ends this channel.
     pub(crate) frames: mpsc::Receiver<Frame>,
