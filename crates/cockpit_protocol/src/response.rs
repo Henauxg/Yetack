@@ -202,6 +202,10 @@ pub enum ResponseBody {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cut_short: bool,
     },
+    /// For `agent.locate_files`, where each file asked for is now, in the order asked.
+    FileLocations {
+        locations: Vec<FileLocation>,
+    },
     /// For `agent.read_file`, no file matches the relative path asked for, after a search that
     /// went as far as `ignored` says.
     FileNotFound {
@@ -300,6 +304,30 @@ pub fn is_pdf_name(name: &str) -> bool {
 pub struct CommandChanges {
     pub added: Vec<String>,
     pub removed: Vec<String>,
+}
+
+/// Where a file the agent changed is now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileLocation {
+    /// As asked for.
+    pub path: PathBuf,
+    pub now: FileNow,
+}
+
+/// What `agent.locate_files` found at a path the agent changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum FileNow {
+    /// The file is still there, or the daemon could not tell: it was refused, or the lookup of
+    /// the files of its name stopped before the end of the checkout.
+    Here,
+    /// Gone, and `to`, absolute, is the only file of its name in the git checkout that held it:
+    /// the agent may have moved it there.
+    Moved { to: PathBuf },
+    /// Gone, and several files of its name are in that checkout.
+    Several,
+    /// Gone, and no file of its name is in that checkout, or no checkout held it.
+    Gone,
 }
 
 /// A file a search found, absolute, with what tells it apart from another of the same name.

@@ -153,6 +153,9 @@ pub enum Request {
     /// The files whose name holds a text, in the agent's folder and the checkouts it worked in.
     /// Answered by `FileMatches`.
     AgentFindFiles(FindFilesParams),
+    /// Where each of some files the agent changed is now: still at its path, moved, or gone.
+    /// Answered by `FileLocations`.
+    AgentLocateFiles(LocateFilesParams),
     /// The hints file nearest to the agent's folder, for dictation: the first
     /// `.yetack/speech-hints.txt` from the folder up to the top folder of its git checkout.
     /// Answered by `SpeechHints`.
@@ -358,6 +361,8 @@ pub enum Method {
     AgentListDir,
     #[strum(serialize = "agent.find_files")]
     AgentFindFiles,
+    #[strum(serialize = "agent.locate_files")]
+    AgentLocateFiles,
     #[strum(serialize = "agent.speech_hints")]
     AgentSpeechHints,
     #[strum(serialize = "agent.git_file")]
@@ -720,6 +725,22 @@ pub struct ReadFileParams {
     /// How far the lookup goes in the files git ignores.
     #[serde(default)]
     pub ignored: IgnoredSearch,
+    /// Where the path comes from, which decides where the lookup goes when no file is there.
+    #[serde(default)]
+    pub origin: PathOrigin,
+}
+
+/// Where the path of an `agent.read_file` comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, VariantArray)]
+#[serde(rename_all = "snake_case")]
+pub enum PathOrigin {
+    /// A name or a path the agent wrote, looked up as `ReadFileParams::path` says.
+    #[default]
+    Text,
+    /// The path of a file the agent changed. When it is gone, the agent may have moved it: the
+    /// lookup goes only through the files of its name in the git checkout that held it, nearest
+    /// first, and answers that the path does not exist when it finds none.
+    Changed,
 }
 
 /// How far `agent.read_file` looks for a relative path in the files git ignores.
@@ -762,6 +783,18 @@ pub struct FindFilesParams {
     /// Matched against file names, whatever their case.
     pub name: String,
 }
+
+/// The daemon looks each path up as `agent.read_file` does a path of [`PathOrigin::Changed`],
+/// without reading the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocateFilesParams {
+    pub agent: AgentId,
+    /// Absolute, or relative to the agent's folder. At most [`MAX_LOCATED_FILES`].
+    pub paths: Vec<PathBuf>,
+}
+
+/// The most paths an `agent.locate_files` looks up. The daemon looks up only the first ones.
+pub const MAX_LOCATED_FILES: usize = 200;
 
 /// The agent gives the folder that `project` and `local` scopes depend on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -887,6 +920,7 @@ impl Request {
             Self::AgentReadFile(_) => Method::AgentReadFile,
             Self::AgentListDir(_) => Method::AgentListDir,
             Self::AgentFindFiles(_) => Method::AgentFindFiles,
+            Self::AgentLocateFiles(_) => Method::AgentLocateFiles,
             Self::AgentSpeechHints(_) => Method::AgentSpeechHints,
             Self::AgentGitFile(_) => Method::AgentGitFile,
             Self::AgentGitBlame(_) => Method::AgentGitBlame,
@@ -995,6 +1029,7 @@ impl Serialize for Request {
             Self::AgentReadFile(params) => tagged(method, params, serializer),
             Self::AgentListDir(params) => tagged(method, params, serializer),
             Self::AgentFindFiles(params) => tagged(method, params, serializer),
+            Self::AgentLocateFiles(params) => tagged(method, params, serializer),
             Self::AgentSpeechHints(params) => tagged(method, params, serializer),
             Self::AgentGitFile(params)
             | Self::AgentGitBlame(params)
@@ -1101,6 +1136,7 @@ impl<'de> Deserialize<'de> for Request {
             Method::AgentReadFile => Self::AgentReadFile(params(raw)?),
             Method::AgentListDir => Self::AgentListDir(params(raw)?),
             Method::AgentFindFiles => Self::AgentFindFiles(params(raw)?),
+            Method::AgentLocateFiles => Self::AgentLocateFiles(params(raw)?),
             Method::AgentSpeechHints => Self::AgentSpeechHints(params(raw)?),
             Method::AgentGitFile => Self::AgentGitFile(params(raw)?),
             Method::AgentGitBlame => Self::AgentGitBlame(params(raw)?),

@@ -8,9 +8,9 @@ use std::time::{Duration, Instant, SystemTime};
 use cockpit_protocol::{
     Account, AccountId, AgentDetails, AgentId, AgentStatus, AgentSummary, AnswerState,
     BackgroundTask, BackgroundTaskStatus, BuildCommit, ClaudeSessionId, DaemonId, FileEdit,
-    FoundFile, IgnoredSearch, IgnoredSearched, Image, ItemBody, ItemId, PastSession, PendingId,
-    PlanUsage, ReleaseVersion, ScheduledPrompt, Seq, SessionSearchId, SessionUse, Settings,
-    SlashCommand, Timestamp, ToolCallStatus, TranscriptItem, WaitingPrompt, list_order,
+    FoundFile, IgnoredSearch, IgnoredSearched, Image, ItemBody, ItemId, PastSession, PathOrigin,
+    PendingId, PlanUsage, ReleaseVersion, ScheduledPrompt, Seq, SessionSearchId, SessionUse,
+    Settings, SlashCommand, Timestamp, ToolCallStatus, TranscriptItem, WaitingPrompt, list_order,
 };
 
 use super::accounts::SignIns;
@@ -224,6 +224,9 @@ pub struct FileFreshness {
     pub reread: Reread,
     /// The last read again that changed the text.
     pub update: Option<FileUpdate>,
+    /// How the last read named the file: as a name to look up, or as a file the agent changed,
+    /// which the daemon looks for only where the agent may have moved it.
+    pub origin: PathOrigin,
 }
 
 /// Whether the shown file is to be read again.

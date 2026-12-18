@@ -4220,9 +4220,9 @@ mod tests {
     use cockpit_app::state::{Dialog, HistoryState, WaitingKind};
     use cockpit_protocol::{
         AgentParams, AnswerParams, ClaudeDefaultsParams, FileEdit, FoldersListParams,
-        HistoryParams, Mark, MarkParams, PendingId, PlanAnswer, PlanDecision, PromptDelivery,
-        PromptParams, ReadFileParams, RenameParams, TerminalOpenParams, TerminalParams,
-        TerminalSize, ToolCallStatus,
+        HistoryParams, Mark, MarkParams, PathOrigin, PendingId, PlanAnswer, PlanDecision,
+        PromptDelivery, PromptParams, ReadFileParams, RenameParams, TerminalOpenParams,
+        TerminalParams, TerminalSize, ToolCallStatus,
     };
 
     use super::*;
@@ -4843,6 +4843,7 @@ pub struct ParseError {
             agent: entry.id(),
             path: PathBuf::from(ERROR_FILE),
             ignored: IgnoredSearch::Quick,
+            origin: PathOrigin::Text,
         });
 
         let Ok(ResponseBody::File { text, edits, .. }) = answer(&state, &request) else {
@@ -4863,6 +4864,7 @@ pub struct ParseError {
             agent: AgentId::new(QUESTION_AGENT),
             path: PathBuf::from(CHANGELOG_FILE),
             ignored: IgnoredSearch::Quick,
+            origin: PathOrigin::Text,
         });
 
         let Ok(ResponseBody::File { text, edits, .. }) = answer(&state, &request) else {
@@ -4952,6 +4954,7 @@ pub struct ParseError {
             agent,
             path: PathBuf::from(SERVER_FOLDER).join("README.md"),
             ignored: IgnoredSearch::Quick,
+            origin: PathOrigin::Text,
         }));
 
         assert!(

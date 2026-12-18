@@ -90,18 +90,18 @@ pub use request::{
     AccountAddParams, AccountChangeParams, AccountParams, AgentParams, Answer, AnswerParams,
     COMMAND_PREFIX, ClaudeCommandParams, ClaudeDefaultsParams, DEFAULT_TITLE_MAX_CHARS,
     FindFilesParams, FoldersListParams, HistoryParams, IgnoredSearch, ListDirParams,
-    MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PROMPTS, MAX_TITLE_CHARS, MarkParams, McpCallbackParams,
-    McpRemoveParams, McpServerParams, McpToggleAction, McpToggleParams, MemoryCopy, Method,
-    MoveParams, PlaceParams, Prompt, PromptDelivery, PromptParams, QueuedPromptParams,
-    ReadFileParams, RenameParams, Request, ScheduleParams, ScheduledPromptParams,
-    SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams, StartParams,
-    StopProcessParams, StopTaskParams, default_title,
+    LocateFilesParams, MAX_LOCATED_FILES, MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PROMPTS,
+    MAX_TITLE_CHARS, MarkParams, McpCallbackParams, McpRemoveParams, McpServerParams,
+    McpToggleAction, McpToggleParams, MemoryCopy, Method, MoveParams, PathOrigin, PlaceParams,
+    Prompt, PromptDelivery, PromptParams, QueuedPromptParams, ReadFileParams, RenameParams,
+    Request, ScheduleParams, ScheduledPromptParams, SessionResumeParams, SetEffortParams,
+    SetModeParams, SetModelParams, StartParams, StopProcessParams, StopTaskParams, default_title,
 };
 pub use response::{
     ClaudeDefaults, CommandChanges, Completeness, DirEntry, DirListing, EntryKind, EntryLink,
-    ErrorBody, ErrorCode, FoundFile, GitIgnore, HistoryPage, IgnoredSearched,
-    MAX_FIRST_PROMPT_CHARS, McpSignIn, OlderItems, PastSession, ResponseBody, ResponseResult,
-    is_pdf_name,
+    ErrorBody, ErrorCode, FileLocation, FileNow, FoundFile, GitIgnore, HistoryPage,
+    IgnoredSearched, MAX_FIRST_PROMPT_CHARS, McpSignIn, OlderItems, PastSession, ResponseBody,
+    ResponseResult, is_pdf_name,
 };
 pub use schedule::{
     MAX_EVERY_HOURS, Schedule, ScheduleError, TaskDate, TaskTime, TaskZone, Weekday,

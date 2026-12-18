@@ -23,12 +23,20 @@
 //! the time [`IgnoredSearch::full_search_time`] gives. The answer then says how many files it went
 //! through, and whether it ran out of time.
 //!
+//! The path of a file the agent changed, as the app's changed files and file tree name it, is not
+//! a name to look up: when that file is gone, the agent may have moved it, so the lookup goes only
+//! through the files of its name in the git checkout that held it. A path that the checkout above
+//! it ignores was in a checkout nested in that one and removed since, as a worktree: it is not
+//! looked up.
+//!
 //! On Windows, names compare whatever their case. A device path or name, such as `\\.\pipe` or
 //! `NUL`, is refused. So is a path on a network share that neither the agent's folder nor a
 //! checkout or file it worked on is on: opening it would make Windows connect to that host and
 //! send it a hash of the user's login (module `windows_path`).
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
@@ -37,8 +45,8 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use cockpit_protocol::{
-    Base64, ErrorBody, ErrorCode, FileEdit, FoundFile, IgnoredSearch, IgnoredSearched, Image,
-    ImageMediaType, Timestamp, is_pdf_name,
+    Base64, ErrorBody, ErrorCode, FileEdit, FileLocation, FileNow, FoundFile, IgnoredSearch,
+    IgnoredSearched, Image, ImageMediaType, PathOrigin, Timestamp, is_pdf_name,
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdout, Command};
@@ -61,6 +69,8 @@ pub(crate) const GIT_ENTRY: &str = ".git";
 
 /// The most files a search lists.
 pub(crate) const MAX_MATCHES: usize = 20;
+/// The most files of its name the lookup of a moved file goes through, to list the nearest.
+const MAX_NAMESAKES: usize = 1_000;
 /// How long a search may run, all checkouts together.
 pub(crate) const SEARCH_TIME: Duration = Duration::from_secs(3);
 /// How long finding and reading a file may take, its search apart.
@@ -78,6 +88,12 @@ const OTHERS_OPTION: &str = "--others";
 const IGNORED_OPTION: &str = "--ignored";
 const EXCLUDE_STANDARD_OPTION: &str = "--exclude-standard";
 const DIRECTORY_OPTION: &str = "--directory";
+const CHECK_IGNORE_COMMAND: &str = "check-ignore";
+const STDIN_OPTION: &str = "--stdin";
+/// Writes those of the NUL-ended paths on its input that the checkout ignores, each ended by a
+/// NUL byte.
+const CHECK_IGNORE: [&str; 3] = [CHECK_IGNORE_COMMAND, STDIN_OPTION, NUL_ENDED];
+const CURRENT_FOLDER_PREFIX: &[u8] = b"./";
 /// Lists the files of the checkout under the current folder, tracked or not, without the ignored
 /// ones, each ended by a NUL byte.
 const LIST_FILES: [&str; 5] = [
@@ -167,6 +183,16 @@ impl Access {
             checkouts,
             #[cfg(windows)]
             files,
+        }
+    }
+
+    /// The access of a search through `checkout` alone.
+    fn only(checkout: PathBuf) -> Self {
+        Self {
+            folder: checkout,
+            checkouts: Vec::new(),
+            #[cfg(windows)]
+            files: Vec::new(),
         }
     }
 
@@ -396,13 +422,20 @@ pub(crate) enum Found {
 ///   ([`search_ignored_nearby`]).
 /// - [`IgnoredSearch::All`] and [`IgnoredSearch::Longer`]: all the ignored files, which the user
 ///   asked for once the quick lookup found nothing, rather than the files git tracks.
+///
+/// The path of a file the agent changed ([`PathOrigin::Changed`]) is not looked up by name: see
+/// [`read_or_find_moved`].
 pub(crate) async fn find_and_read(
     folder: PathBuf,
     touched: Vec<PathBuf>,
     home: Option<PathBuf>,
     path: PathBuf,
     ignored: IgnoredSearch,
+    origin: PathOrigin,
 ) -> Result<Found, ReadFileError> {
+    if origin == PathOrigin::Changed {
+        return read_or_find_moved(folder, touched, home, path).await;
+    }
     let task = {
         let agent_folder = folder.clone();
         let path = path.clone();
@@ -448,6 +481,7 @@ pub(crate) async fn find_and_read(
         &LIST_IGNORED,
         ends_with_tail,
         Vec::new(),
+        MAX_MATCHES,
         Instant::now() + time,
     )
     .await;
@@ -459,6 +493,372 @@ pub(crate) async fn find_and_read(
         return ignored_matches(&folder, listed.matches, true).await;
     }
     pick(&access, &folder, listed.matches, Listing::Ignored).await
+}
+
+/// A file the agent changed, gone from its path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Gone {
+    /// The git checkout that held it, as a search lists it.
+    checkout: PathBuf,
+    /// Where it was in that checkout.
+    relative: PathBuf,
+}
+
+impl Gone {
+    /// Where `path`, a file the agent changed that is gone, was: the checkout that held it.
+    /// `missing` is the error when no checkout held it.
+    fn find(
+        access: &Access,
+        agent_folder: &Path,
+        home: Option<&Path>,
+        path: &Path,
+        missing: PathBuf,
+    ) -> Result<Self, ReadFileError> {
+        let Some(asked) = resolved_above(&access.folder.join(path)) else {
+            return Err(ReadFileError::Missing(missing));
+        };
+        // A link above it may lead to a share the agent does not work on.
+        access.check_before_open(&asked)?;
+        let gone = asked.parent().and_then(|parent| {
+            let checkout = checkout_holding(parent, home)?;
+            let relative = asked.strip_prefix(&checkout).ok()?.to_owned();
+            // The agent's folder as its record names it, as the other searches list it.
+            let checkout = if is_same(&checkout, &access.folder) {
+                agent_folder.to_owned()
+            } else {
+                checkout
+            };
+            Some(Self { checkout, relative })
+        });
+        gone.ok_or(ReadFileError::Missing(missing))
+    }
+}
+
+/// Reads `path`, a file the agent changed, absolute or relative to `folder`. When it is gone, the
+/// agent may have moved it: the files of its name in the git checkout that held it, as
+/// `git ls-files` lists them, are where it went. One is read, and several are listed for the user
+/// to pick from, those whose path shares the most folders with `path` first. Files elsewhere that
+/// end with the name are not the file the agent changed, so the lookup goes no further: without a
+/// checkout or a file of that name there, the path does not exist.
+async fn read_or_find_moved(
+    folder: PathBuf,
+    touched: Vec<PathBuf>,
+    home: Option<PathBuf>,
+    path: PathBuf,
+) -> Result<Found, ReadFileError> {
+    let task = {
+        let agent_folder = folder.clone();
+        let path = path.clone();
+        blocking::run(
+            Instant::now() + READ_TIME,
+            Scope::Folder(&folder),
+            move || {
+                let access = Access::new(&agent_folder, &touched, home.as_deref());
+                let missing = match read(&access, &path) {
+                    Ok(content) => {
+                        return Ok(Ok(Found::File {
+                            path: agent_folder.join(&path),
+                            content,
+                            ignored: false,
+                        }));
+                    }
+                    Err(ReadFileError::Missing(missing)) => missing,
+                    Err(error) => return Err(error),
+                };
+                Gone::find(&access, &agent_folder, home.as_deref(), &path, missing).map(Err)
+            },
+        )
+    };
+    let gone = match task.await?? {
+        Ok(found) => return Ok(found),
+        Err(gone) => gone,
+    };
+    let mut namesakes = namesakes(std::slice::from_ref(&gone)).await;
+    let matches = namesakes.pop().unwrap_or_default().matches;
+    if matches.is_empty() {
+        return Err(ReadFileError::Missing(path));
+    }
+    let only = Access::only(gone.checkout.clone());
+    pick(&only, &gone.checkout, matches, Listing::Tracked).await
+}
+
+/// Where each of `paths`, files the agent changed, absolute or relative to `folder`, is now, as
+/// [`read_or_find_moved`] would find it, without reading it. A path the daemon may not open, or
+/// cannot tell about in time or within [`MAX_NAMESAKES`], is taken as still there: the app then
+/// shows it as before.
+pub(crate) async fn locate_changed(
+    folder: PathBuf,
+    touched: Vec<PathBuf>,
+    home: Option<PathBuf>,
+    paths: Vec<PathBuf>,
+) -> Vec<FileLocation> {
+    let task = {
+        let agent_folder = folder.clone();
+        let paths = paths.clone();
+        blocking::run(
+            Instant::now() + READ_TIME,
+            Scope::Folder(&folder),
+            move || {
+                let access = Access::new(&agent_folder, &touched, home.as_deref());
+                let at = |path: &PathBuf| At::of(&access, &agent_folder, home.as_deref(), path);
+                paths.iter().map(at).collect::<Vec<At>>()
+            },
+        )
+    };
+    let Ok(at) = task.await else {
+        return here(paths);
+    };
+    let gone: Vec<Gone> = at
+        .iter()
+        .filter_map(|at| match at {
+            At::Gone(gone) => Some(gone.clone()),
+            At::Here | At::Nowhere => None,
+        })
+        .collect();
+    let mut namesakes = namesakes(&gone).await.into_iter();
+    let mut locations = Vec::new();
+    for (path, at) in paths.into_iter().zip(at) {
+        let now = match at {
+            At::Here => FileNow::Here,
+            At::Nowhere => FileNow::Gone,
+            At::Gone(_) => {
+                let Namesakes {
+                    mut matches,
+                    complete,
+                } = namesakes.next().unwrap_or_default();
+                match (matches.pop(), matches.is_empty()) {
+                    (Some(_), false) => FileNow::Several,
+                    // A listing cut short may have missed a file of the name.
+                    _ if !complete => FileNow::Here,
+                    (Some(to), true) => FileNow::Moved { to },
+                    (None, _) => FileNow::Gone,
+                }
+            }
+        };
+        locations.push(FileLocation { path, now });
+    }
+    locations
+}
+
+/// Where a file the agent changed is, as far as its own path tells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum At {
+    /// It is there, or the daemon cannot tell.
+    Here,
+    /// It is gone from a checkout, which may hold it under another path.
+    Gone(Gone),
+    /// It is gone, and no checkout held it.
+    Nowhere,
+}
+
+impl At {
+    fn of(access: &Access, agent_folder: &Path, home: Option<&Path>, path: &Path) -> Self {
+        if path
+            .components()
+            .any(|component| component == Component::ParentDir)
+        {
+            return Self::Here;
+        }
+        let asked = access.folder.join(path);
+        if access.check_before_open(&asked).is_err() {
+            return Self::Here;
+        }
+        match canonical(&asked) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match Gone::find(access, agent_folder, home, path, path.to_owned()) {
+                    Ok(gone) => Self::Gone(gone),
+                    Err(ReadFileError::Missing(_)) => Self::Nowhere,
+                    Err(_) => Self::Here,
+                }
+            }
+            _ => Self::Here,
+        }
+    }
+}
+
+/// Each of `paths`, still there as far as the daemon can tell.
+fn here(paths: Vec<PathBuf>) -> Vec<FileLocation> {
+    let here = paths.into_iter().map(|path| FileLocation {
+        path,
+        now: FileNow::Here,
+    });
+    here.collect()
+}
+
+/// The files of a gone file's name in the checkout that held it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Namesakes {
+    /// Those whose path shares the most folders with where it was first, at most [`MAX_MATCHES`].
+    matches: Vec<PathBuf>,
+    /// Whether the listing went through the whole checkout, rather than stopping at
+    /// [`SEARCH_TIME`] or [`MAX_NAMESAKES`].
+    complete: bool,
+}
+
+/// The files of the name of each of `gone` in the checkout that held it, as `git ls-files` lists
+/// them. One listing goes through each checkout, within [`SEARCH_TIME`] in all.
+///
+/// A path that git ignores in the checkout found for it was in another checkout nested in that
+/// one, removed since, as a worktree in `.claude/worktrees/`: none of its files is there, and the
+/// checkout found is not searched for it.
+async fn namesakes(gone: &[Gone]) -> Vec<Namesakes> {
+    let mut found: Vec<Namesakes> = vec![Namesakes::default(); gone.len()];
+    let deadline = Instant::now() + SEARCH_TIME;
+    let mut checkouts: Vec<&PathBuf> = gone.iter().map(|gone| &gone.checkout).collect();
+    checkouts.sort();
+    checkouts.dedup();
+    for checkout in checkouts {
+        let in_checkout: Vec<(usize, &Gone)> = gone
+            .iter()
+            .enumerate()
+            .filter(|(_, gone)| gone.checkout == *checkout)
+            .collect();
+        let relatives: Vec<&Path> = in_checkout
+            .iter()
+            .map(|(_, gone)| gone.relative.as_path())
+            .collect();
+        let ignored = ignored_in(checkout, &relatives, deadline).await;
+        let mut here: Vec<(usize, &Path, NameKey<'_>)> = Vec::new();
+        for ((index, gone), ignored) in in_checkout.into_iter().zip(ignored) {
+            if ignored {
+                if let Some(slot) = found.get_mut(index) {
+                    *slot = Namesakes {
+                        matches: Vec::new(),
+                        complete: true,
+                    };
+                }
+            } else if let Some(name) = gone.relative.file_name() {
+                here.push((index, &gone.relative, name_key(name)));
+            }
+        }
+        if here.is_empty() {
+            continue;
+        }
+        let names: HashSet<&OsStr> = here.iter().map(|(_, _, key)| &**key).collect();
+        let named = |listed: &Path| {
+            listed
+                .file_name()
+                .is_some_and(|listed| names.contains(&*name_key(listed)))
+        };
+        let only = Access::only(checkout.clone());
+        let listed = list_matching(
+            &only,
+            checkout.clone(),
+            &LIST_FILES,
+            named,
+            Vec::new(),
+            MAX_NAMESAKES,
+            deadline,
+        )
+        .await;
+        let complete = !listed.timed_out && listed.matches.len() < MAX_NAMESAKES;
+        let keyed: Vec<(NameKey<'_>, &PathBuf)> = listed
+            .matches
+            .iter()
+            .filter_map(|listed| Some((name_key(listed.file_name()?), listed)))
+            .collect();
+        for (index, relative, key) in &here {
+            let mut matches: Vec<PathBuf> = keyed
+                .iter()
+                .filter(|(listed, _)| listed == key)
+                .map(|(_, listed)| (*listed).clone())
+                .collect();
+            matches.sort_by_key(|listed| {
+                let inside = listed.strip_prefix(checkout).unwrap_or(listed);
+                Reverse(shared_folders(inside, relative))
+            });
+            matches.truncate(MAX_MATCHES);
+            if let Some(slot) = found.get_mut(*index) {
+                *slot = Namesakes { matches, complete };
+            }
+        }
+    }
+    found
+}
+
+/// Which of `relatives`, paths in `checkout`, git ignores there, in their order. A path git does
+/// not tell about by `deadline` is taken as not ignored.
+async fn ignored_in(checkout: &Path, relatives: &[&Path], deadline: Instant) -> Vec<bool> {
+    // Git reads no pathspec magic, such as `:(glob)`, in a path that starts with `./`.
+    let asked: Vec<Option<Vec<u8>>> = relatives
+        .iter()
+        .map(|relative| Some([CURRENT_FOLDER_PREFIX, &git_bytes(relative)?].concat()))
+        .collect();
+    let mut input: Vec<u8> = Vec::new();
+    for bytes in asked.iter().flatten() {
+        input.extend_from_slice(bytes);
+        input.push(0);
+    }
+    let answer = tokio::time::timeout_at(deadline, check_ignore(checkout, input)).await;
+    let output = match answer {
+        Ok(Some(output)) => output,
+        Ok(None) | Err(_) => Vec::new(),
+    };
+    // Git writes each ignored path as it read it.
+    let ignored: Vec<&[u8]> = output.split(|byte| *byte == 0).collect();
+    let is_ignored = |bytes: &Option<Vec<u8>>| {
+        bytes
+            .as_deref()
+            .is_some_and(|bytes| ignored.contains(&bytes))
+    };
+    asked.iter().map(is_ignored).collect()
+}
+
+/// What `git check-ignore` writes for `input`, NUL-ended paths in `checkout`: those it ignores.
+/// `None` when git does not start or does not read them all.
+async fn check_ignore(checkout: &Path, input: Vec<u8>) -> Option<Vec<u8>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut git = Command::new(GIT_PROGRAM);
+    git.args(NO_MONITOR)
+        .arg(GIT_FOLDER_OPTION)
+        .arg(checkout)
+        .args(CHECK_IGNORE)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    program::hide_console(&mut git);
+    let mut child = git.spawn().ok()?;
+    let mut stdin = child.stdin.take()?;
+    let mut stdout = child.stdout.take()?;
+    // Written while the answer is read, so that neither pipe fills up.
+    let write = async move { stdin.write_all(&input).await.is_ok() };
+    let mut output = Vec::new();
+    let (written, read) = tokio::join!(write, stdout.read_to_end(&mut output));
+    (written && read.is_ok()).then_some(output)
+}
+
+/// `relative`, a path in a checkout, as git reads it. `None` when git cannot read it.
+#[cfg(unix)]
+fn git_bytes(relative: &Path) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+
+    Some(relative.as_os_str().as_bytes().to_vec())
+}
+
+/// `relative`, a path in a checkout, as git reads it: UTF-8, with `/` between names. `None` when
+/// it is not UTF-8.
+#[cfg(windows)]
+fn git_bytes(relative: &Path) -> Option<Vec<u8>> {
+    Some(relative.to_str()?.replace('\\', "/").into_bytes())
+}
+
+/// `path`, absolute, with the links of the nearest folder above it that exists resolved.
+fn resolved_above(path: &Path) -> Option<PathBuf> {
+    path.ancestors().skip(1).find_map(|above| {
+        let rest = path.strip_prefix(above).ok()?;
+        Some(canonical(above).ok()?.join(rest))
+    })
+}
+
+/// How many of their first names `left` and `right` share.
+fn shared_folders(left: &Path, right: &Path) -> usize {
+    let pairs = left.components().zip(right.components());
+    pairs
+        .take_while(|(left, right)| same_name(left.as_os_str(), right.as_os_str()))
+        .count()
 }
 
 /// The files of a checkout that a search went through.
@@ -590,9 +990,17 @@ pub(crate) async fn search(
     seen: Vec<PathBuf>,
     deadline: Instant,
 ) -> Vec<PathBuf> {
-    list_matching(access, folder, &LIST_FILES, matches_path, seen, deadline)
-        .await
-        .matches
+    list_matching(
+        access,
+        folder,
+        &LIST_FILES,
+        matches_path,
+        seen,
+        MAX_MATCHES,
+        deadline,
+    )
+    .await
+    .matches
 }
 
 /// What a listing found: its matches, the files it listed, and whether it ran out of time.
@@ -623,13 +1031,14 @@ impl Listed {
     }
 }
 
-/// As [`search`], with the files `list`, `git`'s arguments, lists.
+/// As [`search`], with the files `list`, `git`'s arguments, lists, until `max` matches.
 async fn list_matching(
     access: &Access,
     folder: PathBuf,
     list: &[&str],
     matches_path: impl Fn(&Path) -> bool,
     mut seen: Vec<PathBuf>,
+    max: usize,
     deadline: Instant,
 ) -> Listed {
     let mut listed = Listed::default();
@@ -684,7 +1093,7 @@ async fn list_matching(
             }
             seen.push(resolved);
             listed.matches.push(found);
-            if listed.matches.len() >= MAX_MATCHES {
+            if listed.matches.len() >= max {
                 return listed;
             }
         }
@@ -949,6 +1358,19 @@ fn same_name(left: &OsStr, right: &OsStr) -> bool {
     windows_path::same_name(&left.to_string_lossy(), &right.to_string_lossy())
 }
 
+/// A file name in a form in which two names are equal when [`same_name`] says they are the same.
+type NameKey<'name> = Cow<'name, OsStr>;
+
+#[cfg(unix)]
+fn name_key(name: &OsStr) -> NameKey<'_> {
+    Cow::Borrowed(name)
+}
+
+#[cfg(windows)]
+fn name_key(name: &OsStr) -> NameKey<'_> {
+    Cow::Owned(windows_path::folded(&name.to_string_lossy()).into())
+}
+
 /// Copies of `edits` (oldest first) that change a file named `name`, oldest first. Each file
 /// keeps only its newest edits, up to the first one whose texts pass `max_bytes`: an answer
 /// holds no more, and the copies are made on the hub. A relative edit path is in `folder`.
@@ -1189,6 +1611,7 @@ mod tests {
             Some(home),
             PathBuf::from(path),
             ignored,
+            PathOrigin::Text,
         )
         .await
     }
@@ -1268,6 +1691,274 @@ mod tests {
             ignored_file(layout.agent.join("build/report.ts"), "built\n")
         );
         assert_eq!(none.unwrap(), Found::Nowhere(IgnoredSearched::Quick));
+    }
+
+    async fn find_changed(
+        layout: &Layout,
+        touched: &[PathBuf],
+        path: &str,
+    ) -> Result<Found, ReadFileError> {
+        let home = canonical(layout.temp.path()).unwrap();
+        find_and_read(
+            layout.agent.clone(),
+            touched.to_vec(),
+            Some(home),
+            PathBuf::from(path),
+            IgnoredSearch::Quick,
+            PathOrigin::Changed,
+        )
+        .await
+    }
+
+    /// The agent wrote `flake.nix` at the top of its checkout, then moved it into `nixos/`. A
+    /// checkout it worked in holds another `flake.nix`, which the name alone also matches.
+    #[tokio::test]
+    async fn a_changed_file_that_moved_opens_where_it_went_in_its_checkout() {
+        let layout = Layout::new();
+        let sibling = layout.agent.parent().unwrap().join("app_review");
+        git_init(&layout.agent);
+        git_init(&sibling);
+        write(&layout.agent.join("hosts/nixos/flake.nix"), "moved\n");
+        write(&sibling.join("flake.nix"), "other\n");
+        write(&sibling.join("README.md"), "readme\n");
+        let touched = [sibling.join("README.md")];
+
+        let changed = find_changed(&layout, &touched, "flake.nix").await.unwrap();
+        let by_name = find(&layout, &touched, "flake.nix").await.unwrap();
+
+        assert_eq!(
+            changed,
+            file(layout.agent.join("hosts/nixos/flake.nix"), "moved\n")
+        );
+        assert_eq!(
+            by_name,
+            Found::Several(vec![
+                layout.agent.join("hosts/nixos/flake.nix"),
+                sibling.join("flake.nix"),
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_changed_file_with_several_namesakes_lists_the_nearest_first() {
+        let layout = Layout::new();
+        git_init(&layout.agent);
+        write(&layout.agent.join("alpha/main.nix"), "alpha\n");
+        write(&layout.agent.join("zone/new/main.nix"), "near\n");
+        write(&layout.agent.join("zone/kept.nix"), "kept\n");
+
+        let found = find_changed(&layout, &[], "zone/old/main.nix")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            found,
+            Found::Several(vec![
+                layout.agent.join("zone/new/main.nix"),
+                layout.agent.join("alpha/main.nix"),
+            ])
+        );
+    }
+
+    /// The checkout holds more files of the name than a list shows, all before the nearest in
+    /// git's order.
+    #[tokio::test]
+    async fn a_changed_file_with_many_namesakes_lists_the_nearest_among_them() {
+        let layout = Layout::new();
+        git_init(&layout.agent);
+        for copy in 0..=MAX_MATCHES {
+            write(&layout.agent.join(format!("a{copy:02}/main.nix")), "copy\n");
+        }
+        write(&layout.agent.join("zone/new/main.nix"), "near\n");
+
+        let found = find_changed(&layout, &[], "zone/old/main.nix")
+            .await
+            .unwrap();
+
+        let Found::Several(matches) = found else {
+            panic!("{found:?}");
+        };
+        assert_eq!(matches.len(), MAX_MATCHES);
+        assert_eq!(
+            matches.first(),
+            Some(&layout.agent.join("zone/new/main.nix"))
+        );
+    }
+
+    /// The agent's record names its folder through a link.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_changed_file_in_a_linked_folder_lists_the_nearest_first() {
+        let layout = Layout::new();
+        git_init(&layout.agent);
+        write(&layout.agent.join("alpha/main.nix"), "alpha\n");
+        write(&layout.agent.join("zone/new/main.nix"), "near\n");
+        let linked = layout.agent.parent().unwrap().join("app_link");
+        symlink(&layout.agent, &linked).unwrap();
+        let home = canonical(layout.temp.path()).unwrap();
+
+        let found = find_and_read(
+            linked.clone(),
+            Vec::new(),
+            Some(home),
+            PathBuf::from("zone/old/main.nix"),
+            IgnoredSearch::Quick,
+            PathOrigin::Changed,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            found,
+            Found::Several(vec![
+                linked.join("zone/new/main.nix"),
+                linked.join("alpha/main.nix"),
+            ])
+        );
+    }
+
+    /// One listing of the checkout tells where each gone file went.
+    #[tokio::test]
+    async fn changed_files_are_located_without_reading_them() {
+        let layout = Layout::new();
+        git_init(&layout.agent);
+        write(&layout.agent.join("hosts/nixos/flake.nix"), "moved\n");
+        write(&layout.agent.join("still.txt"), "here\n");
+        write(&layout.agent.join("a/x.nix"), "a\n");
+        write(&layout.agent.join("b/x.nix"), "b\n");
+        let home = canonical(layout.temp.path()).unwrap();
+        let paths = vec![
+            layout.agent.join("flake.nix"),
+            PathBuf::from("still.txt"),
+            layout.agent.join("zone/x.nix"),
+            layout.agent.join("deleted.rs"),
+            layout.loose.join("gone.txt"),
+        ];
+
+        let located =
+            locate_changed(layout.agent.clone(), Vec::new(), Some(home), paths.clone()).await;
+
+        let now: Vec<FileNow> = located.iter().map(|located| located.now.clone()).collect();
+        let asked: Vec<PathBuf> = located.into_iter().map(|located| located.path).collect();
+        assert_eq!(asked, paths);
+        assert_eq!(
+            now,
+            [
+                FileNow::Moved {
+                    to: layout.agent.join("hosts/nixos/flake.nix"),
+                },
+                FileNow::Here,
+                FileNow::Several,
+                FileNow::Gone,
+                FileNow::Gone,
+            ]
+        );
+    }
+
+    /// The listing stops at the cap on `a.txt`, before the second `b.txt`, which git lists last.
+    #[tokio::test]
+    async fn a_changed_file_located_by_a_listing_cut_short_is_taken_as_still_there() {
+        let layout = Layout::new();
+        git_init(&layout.agent);
+        write(&layout.agent.join("a/b.txt"), "first\n");
+        for copy in 0..MAX_NAMESAKES {
+            write(&layout.agent.join(format!("a{copy:04}/a.txt")), "copy\n");
+        }
+        write(&layout.agent.join("z/b.txt"), "second\n");
+        let home = canonical(layout.temp.path()).unwrap();
+        let paths = vec![layout.agent.join("a.txt"), layout.agent.join("b.txt")];
+
+        let located = locate_changed(layout.agent.clone(), Vec::new(), Some(home), paths).await;
+
+        let now: Vec<FileNow> = located.into_iter().map(|located| located.now).collect();
+        assert_eq!(now, [FileNow::Several, FileNow::Here]);
+    }
+
+    /// The agent worked in a checkout nested in its own, `wt/x`, which git ignores there and which
+    /// is removed since. Its own checkout holds a `foo.rs` too.
+    #[tokio::test]
+    async fn a_changed_file_of_a_nested_checkout_removed_since_is_gone() {
+        let layout = Layout::new();
+        git_init(&layout.agent);
+        write(&layout.agent.join(".gitignore"), "/wt/\n");
+        write(&layout.agent.join("src/foo.rs"), "main\n");
+        write(&layout.agent.join("nixos/flake.nix"), "moved\n");
+        let home = canonical(layout.temp.path()).unwrap();
+        let removed = layout.agent.join("wt/x/src/foo.rs");
+        let paths = vec![removed.clone(), layout.agent.join("flake.nix")];
+
+        let located = locate_changed(layout.agent.clone(), Vec::new(), Some(home), paths).await;
+        let read = find_changed(&layout, &[], removed.to_str().unwrap()).await;
+
+        let now: Vec<FileNow> = located.into_iter().map(|located| located.now).collect();
+        assert_eq!(
+            now,
+            [
+                FileNow::Gone,
+                FileNow::Moved {
+                    to: layout.agent.join("nixos/flake.nix"),
+                },
+            ]
+        );
+        assert!(
+            matches!(&read, Err(ReadFileError::Missing(path)) if *path == removed),
+            "{read:?}"
+        );
+    }
+
+    /// The agent's checkout, `wt/x`, is nested in another that ignores it. The agent moved a file,
+    /// and a folder.
+    #[tokio::test]
+    async fn a_changed_file_moved_in_a_nested_checkout_is_found() {
+        let layout = Layout::new();
+        git_init(&layout.agent);
+        write(&layout.agent.join(".gitignore"), "/wt/\n");
+        let nested = layout.agent.join("wt/x");
+        git_init(&nested);
+        write(&nested.join("nixos/flake.nix"), "moved\n");
+        write(&nested.join("zone/new/main.nix"), "near\n");
+        let home = canonical(layout.temp.path()).unwrap();
+        let paths = vec![nested.join("flake.nix"), nested.join("zone/old/main.nix")];
+
+        let located = locate_changed(nested.clone(), Vec::new(), Some(home), paths).await;
+
+        let now: Vec<FileNow> = located.into_iter().map(|located| located.now).collect();
+        assert_eq!(
+            now,
+            [
+                FileNow::Moved {
+                    to: nested.join("nixos/flake.nix"),
+                },
+                FileNow::Moved {
+                    to: nested.join("zone/new/main.nix"),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_changed_file_still_there_or_gone_for_good_is_not_searched_for() {
+        let layout = Layout::new();
+        git_init(&layout.agent);
+        write(&layout.agent.join("src/a/widget.ts"), "widget\n");
+        let outside = layout.loose.join("gone.txt");
+
+        let there = find_changed(&layout, &[], "src/a/widget.ts").await.unwrap();
+        let no_namesake = find_changed(&layout, &[], "src/gone.ts").await;
+        let no_checkout = find_changed(&layout, &[], outside.to_str().unwrap()).await;
+
+        assert_eq!(
+            there,
+            file(layout.agent.join("src/a/widget.ts"), "widget\n")
+        );
+        assert!(
+            matches!(&no_namesake, Err(ReadFileError::Missing(path)) if path == Path::new("src/gone.ts")),
+            "{no_namesake:?}"
+        );
+        assert!(
+            matches!(&no_checkout, Err(ReadFileError::Missing(path)) if *path == outside),
+            "{no_checkout:?}"
+        );
     }
 
     /// Git ignores `.db/`, `cache/` and `*.log`. The quick look finds a file at the top of an
@@ -1404,6 +2095,7 @@ mod tests {
             Some(home),
             PathBuf::from("missing.csv"),
             IgnoredSearch::All,
+            PathOrigin::Text,
         )
         .await
         .unwrap();

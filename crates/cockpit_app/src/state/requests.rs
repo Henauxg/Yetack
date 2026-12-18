@@ -5,10 +5,10 @@ use std::time::{Instant, SystemTime};
 
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    AccountId, AgentDetails, AgentId, AgentParams, ClaudeSessionId, ErrorCode, FileEdit,
+    AccountId, AgentDetails, AgentId, AgentParams, ClaudeSessionId, ErrorCode, FileEdit, FileNow,
     FindFilesParams, FoldersListParams, HistoryParams, IgnoredSearch, ItemId, ListDirParams,
-    Method, PendingId, Position, ReadFileParams, Request, ResponseBody, ScheduledPromptId, Seq,
-    SessionSearchId, TerminalId, Timestamp,
+    LocateFilesParams, MAX_LOCATED_FILES, Method, PathOrigin, PendingId, Position, ReadFileParams,
+    Request, ResponseBody, ScheduledPromptId, Seq, SessionSearchId, TerminalId, Timestamp,
 };
 
 use super::app_state::{
@@ -18,7 +18,7 @@ use super::app_state::{
 use super::chat_images::ImageKey;
 use super::claude_defaults::{AskId, DefaultsKey};
 use super::drafts::{Draft, Drafts};
-use super::file_tree::Gone;
+use super::file_tree::{Gone, TreeFilter};
 use super::git::GitPurpose;
 use super::page_copy::CopyId;
 use super::pages::{self, PageKey};
@@ -200,6 +200,11 @@ pub enum Purpose {
     TreeListing {
         agent: AgentId,
         folder: PathBuf,
+    },
+    /// Where the files the agent changed are now, for the files pane's "Changed".
+    LocateFiles {
+        agent: AgentId,
+        paths: Vec<PathBuf>,
     },
     /// The project's files for the files pane's search.
     TreeSearch {
@@ -510,6 +515,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     read_requests(entry, agent, open_files, &mut requests);
     if files_pane_open {
         tree_requests(entry, agent, cleared.as_ref(), &mut requests);
+        locate_request(entry, agent, &mut requests);
     }
     chat_images::requests(entry, agent, &mut requests);
     if state.ui.shown.git {
@@ -553,8 +559,29 @@ fn read_requests(
     requests: &mut Vec<Outgoing>,
 ) {
     for path in shown {
+        // The path of a file the agent changed names that file: when it is gone, the daemon
+        // looks only where the agent may have moved it, not for every file of its name.
+        let origin = if entry.has_changed(&path) {
+            PathOrigin::Changed
+        } else {
+            PathOrigin::Text
+        };
         let text = entry.files.entry(path.clone()).or_default();
         let freshness = entry.file_freshness.entry(path.clone()).or_default();
+        // A read sent before the details came looked the path up by name. When it found no file
+        // there, its answer lists files that are not the one the agent changed: ask again.
+        let by_name = matches!(
+            text,
+            Loadable::Loaded(
+                FileRead::Choices(_)
+                    | FileRead::IgnoredChoices { .. }
+                    | FileRead::Missing(_)
+                    | FileRead::NotFound(_)
+            )
+        );
+        if origin == PathOrigin::Changed && freshness.origin == PathOrigin::Text && by_name {
+            *text = Loadable::NotRequested;
+        }
         let first = *text == Loadable::NotRequested;
         // A read again keeps the text on screen until the new one arrives.
         let again = matches!(text, Loadable::Loaded(_)) && freshness.reread == Reread::Wanted;
@@ -565,11 +592,13 @@ fn read_requests(
             freshness.reread = Reread::Reading { again: false };
         }
         if first || again {
+            freshness.origin = origin;
             requests.push(Outgoing {
                 request: Request::AgentReadFile(ReadFileParams {
                     agent,
                     path: path.clone(),
                     ignored: IgnoredSearch::Quick,
+                    origin,
                 }),
                 purpose: Purpose::ReadFile {
                     agent,
@@ -638,6 +667,40 @@ fn tree_requests(
             to: MachineId::of(agent),
         });
     }
+}
+
+/// Where the files the agent changed are now, while "Changed" shows: when they differ from those
+/// asked last, or a step or a refresh may have moved them. An older daemon is not asked again.
+fn locate_request(entry: &mut AgentEntry, agent: AgentId, requests: &mut Vec<Outgoing>) {
+    if entry.tree.filter != TreeFilter::Changed || entry.tree.search.is_some() {
+        return;
+    }
+    let paths: Vec<PathBuf> = entry
+        .details
+        .loaded()
+        .into_iter()
+        .flat_map(|details| details.changed_files.iter())
+        .map(|file| file.path.clone())
+        .take(MAX_LOCATED_FILES)
+        .collect();
+    let locations = &mut entry.tree.locations;
+    if locations.unsupported || locations.reading || paths.is_empty() {
+        return;
+    }
+    if paths == locations.asked && !locations.stale {
+        return;
+    }
+    locations.asked.clone_from(&paths);
+    locations.stale = false;
+    locations.reading = true;
+    requests.push(Outgoing {
+        request: Request::AgentLocateFiles(LocateFilesParams {
+            agent,
+            paths: paths.clone(),
+        }),
+        purpose: Purpose::LocateFiles { agent, paths },
+        to: MachineId::of(agent),
+    });
 }
 
 /// The "Open file" dialog's folder and search, when not asked for yet.
@@ -1296,6 +1359,32 @@ pub fn apply_response(
                     Ok(ResponseBody::FileMatches { matches }) => Loadable::Loaded(matches),
                     other => Failure::from_result(other).into_loadable(),
                 };
+            }
+        }
+        // A failure keeps what the daemon said before. A lost connection asks again.
+        Purpose::LocateFiles { agent, paths } => {
+            if let Some(entry) = state.agents.get_mut(&agent) {
+                let locations = &mut entry.tree.locations;
+                locations.reading = false;
+                match result {
+                    Ok(ResponseBody::FileLocations { locations: found }) => {
+                        if locations.asked == paths {
+                            locations.moved_or_gone = found
+                                .into_iter()
+                                .filter(|found| found.now != FileNow::Here)
+                                .map(|found| (found.path, found.now))
+                                .collect();
+                        }
+                    }
+                    other => {
+                        let failure = Failure::from_result(other);
+                        if failure.unknown_method {
+                            locations.unsupported = true;
+                        } else if failure.transient {
+                            locations.stale = true;
+                        }
+                    }
+                }
             }
         }
         Purpose::FindFiles { agent, name } => {

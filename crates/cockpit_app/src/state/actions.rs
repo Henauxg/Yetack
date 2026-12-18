@@ -12,11 +12,11 @@ use cockpit_protocol::{
     ApprovalAnswer, ApprovalDecision, BackgroundTaskId, COMMAND_PREFIX, ClaudeSessionId,
     CommandKind, Effort, EffortSource, IgnoredSearch, Image, ItemBody, ItemId,
     MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES_BYTES, McpRemoveParams, McpScope, McpToggleAction,
-    McpToggleParams, MoveParams, PastSession, PendingId, PermissionMode, Placed, PlanAnswer,
-    PlanDecision, Prompt, PromptDelivery, PromptId, PromptParams, Question, QuestionAnswer,
-    QueuedPromptParams, ReadFileParams, RenameParams, Request, Selection, SessionResumeParams,
-    SetEffortParams, SetModeParams, SetModelParams, SlashCommand, StartParams, StopTaskParams,
-    Timestamp, TranscriptItem,
+    McpToggleParams, MoveParams, PastSession, PathOrigin, PendingId, PermissionMode, Placed,
+    PlanAnswer, PlanDecision, Prompt, PromptDelivery, PromptId, PromptParams, Question,
+    QuestionAnswer, QueuedPromptParams, ReadFileParams, RenameParams, Request, Selection,
+    SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams, SlashCommand, StartParams,
+    StopTaskParams, Timestamp, TranscriptItem,
 };
 use strum::VariantArray;
 
@@ -35,8 +35,9 @@ use super::reload::{self, Reload};
 use super::requests::{Outgoing, Purpose, Shift, history_request};
 use super::transcript::HistoryState;
 use super::ui_state::{
-    Block, Dialog, FileView, FormMenu, NewAgentForm, NewAgentTab, PaletteOrigin, Popout, Popover,
-    Reopening, SelectionRule, TitleEdit, TitlePlace, Travel, ViewMode, WindowSpot, is_markdown,
+    Block, Dialog, FileView, FormMenu, MovedFile, NewAgentForm, NewAgentTab, PaletteOrigin, Popout,
+    Popover, Reopening, SelectionRule, TitleEdit, TitlePlace, Travel, ViewMode, WindowSpot,
+    is_markdown,
 };
 use super::utf16_offset::Utf16Offset;
 use super::{
@@ -1967,11 +1968,23 @@ pub fn pick_file(
         view.opened.retain(|opened| opened != name);
     }
     open_file(state, agent, choice, line);
+    let changed = state
+        .agents
+        .get(&agent)
+        .is_some_and(|entry| entry.has_changed(name));
+    let Some(view) = state.ui.file_view_mut(agent) else {
+        return;
+    };
     // The list of choices is no place to go back to.
-    if let Some(view) = state.ui.file_view_mut(agent)
-        && view.back.last().is_some_and(|place| place.path == name)
-    {
+    if view.back.last().is_some_and(|place| place.path == name) {
         view.back.pop();
+    }
+    // The choices of a changed file are where the agent may have moved it.
+    if changed {
+        view.moved = Some(MovedFile {
+            from: name.to_owned(),
+            to: view.path.clone(),
+        });
     }
 }
 
@@ -2023,6 +2036,7 @@ pub fn search_ignored(
             agent,
             path: path.to_owned(),
             ignored: level,
+            origin: PathOrigin::Text,
         }),
         purpose: Purpose::ReadFile {
             agent,
@@ -2510,7 +2524,14 @@ pub fn show_read_file(
     if among == FoundAmong::IgnoredFiles {
         entry.ignored_files.insert(found.clone());
     }
+    // The daemon looks a changed file up only where the agent may have moved it. A name looked up
+    // before the details said the agent changed it may be found anywhere.
+    let looked_where_moved = freshness.origin == PathOrigin::Changed;
     entry.file_freshness.insert(found.clone(), freshness);
+    let moved = (found != requested && looked_where_moved).then(|| MovedFile {
+        from: requested.to_owned(),
+        to: found.clone(),
+    });
     let view = state
         .ui
         .file_views
@@ -2518,6 +2539,9 @@ pub fn show_read_file(
         .find(|((owner, _), view)| *owner == agent && view.path == requested)
         .map(|(_, view)| view);
     if let Some(view) = view {
+        if moved.is_some() {
+            view.moved = moved;
+        }
         // A read again keeps the mode the user may have chosen since the first, and so does a
         // place whose mode settled.
         let first = old.loaded().is_none();
@@ -7013,6 +7037,131 @@ mod tests {
             shown(&state, "image.png"),
             Some(Loadable::Failed("not text".to_owned()))
         );
+    }
+
+    /// The agent wrote `flake.nix`, then moved it into `hosts/nixos/`.
+    fn with_changed_flake(state: &mut AppState) {
+        state.agents.get_mut(&agent()).unwrap().details = Loadable::Loaded(AgentDetails {
+            changed_files: vec![ChangedFile {
+                path: PathBuf::from("/work/project-1/flake.nix"),
+                lines_added: 16,
+                lines_removed: 0,
+            }],
+            ..AgentDetails::default()
+        });
+    }
+
+    fn read_origins(state: &mut AppState) -> Vec<(PathBuf, PathOrigin)> {
+        let requests = needed_requests(state).into_iter();
+        let reads = requests.filter_map(|outgoing| match outgoing.request {
+            Request::AgentReadFile(params) => Some((params.path, params.origin)),
+            _ => None,
+        });
+        reads.collect()
+    }
+
+    #[test]
+    fn a_changed_file_found_elsewhere_shows_where_it_may_have_moved() {
+        let mut state = state(AgentStatus::Idle);
+        state.ui.selected = Some(agent());
+        with_changed_flake(&mut state);
+
+        open_file(&mut state, agent(), PathBuf::from("flake.nix"), None);
+        let changed = read_origins(&mut state);
+        let found = ResponseBody::File {
+            path: Some(PathBuf::from("/work/project-1/hosts/nixos/flake.nix")),
+            text: "{ }\n".to_owned(),
+            edits: Some(Vec::new()),
+            ignored: false,
+        };
+        read_answer(&mut state, "flake.nix", Ok(found));
+        let view = state.ui.file_view(agent()).unwrap();
+        assert_eq!(view.path, Path::new("hosts/nixos/flake.nix"));
+        assert_eq!(view.moved_from(), Some(Path::new("flake.nix")));
+
+        open_file(&mut state, agent(), PathBuf::from("README.md"), None);
+        let named = read_origins(&mut state);
+
+        assert_eq!(changed, [(PathBuf::from("flake.nix"), PathOrigin::Changed)]);
+        assert_eq!(named, [(PathBuf::from("README.md"), PathOrigin::Text)]);
+        assert_eq!(state.ui.file_view(agent()).unwrap().moved_from(), None);
+    }
+
+    #[test]
+    fn a_pick_among_the_namesakes_of_a_changed_file_shows_where_it_may_have_moved() {
+        let mut state = state(AgentStatus::Idle);
+        with_changed_flake(&mut state);
+        let mut pick = |name: &str, choice: &str| {
+            open_file(&mut state, agent(), PathBuf::from(name), None);
+            pick_file(
+                &mut state,
+                agent(),
+                Path::new(name),
+                PathBuf::from(choice),
+                None,
+            );
+            let view = state.ui.file_view(agent()).unwrap();
+            view.moved_from().map(Path::to_owned)
+        };
+
+        let changed = pick("flake.nix", "/work/project-1/hosts/nixos/flake.nix");
+        let named = pick("widget.ts", "/work/project-1/src/a/widget.ts");
+
+        assert_eq!(changed, Some(PathBuf::from("flake.nix")));
+        assert_eq!(named, None);
+    }
+
+    /// A tab kept from before a restart reads its file before the details say the agent changed
+    /// it: the lookup goes by name, whichever of the two answers comes first.
+    #[test]
+    fn a_changed_file_looked_up_by_name_before_the_details_came_is_asked_again() {
+        let matches = ResponseBody::FileMatches {
+            matches: vec![
+                PathBuf::from("/work/project-1/hosts/nixos/flake.nix"),
+                PathBuf::from("/work/project-1_review/flake.nix"),
+            ],
+        };
+        let mut asked = Vec::new();
+        for details_first in [false, true] {
+            let mut state = state(AgentStatus::Idle);
+            open_file(&mut state, agent(), PathBuf::from("flake.nix"), None);
+            let by_name = read_origins(&mut state);
+            if details_first {
+                with_changed_flake(&mut state);
+            }
+            read_answer(&mut state, "flake.nix", Ok(matches.clone()));
+            with_changed_flake(&mut state);
+            asked.push((by_name, read_origins(&mut state)));
+        }
+
+        let by_name = vec![(PathBuf::from("flake.nix"), PathOrigin::Text)];
+        let changed = vec![(PathBuf::from("flake.nix"), PathOrigin::Changed)];
+        assert_eq!(
+            asked,
+            [(by_name.clone(), changed.clone()), (by_name, changed)]
+        );
+    }
+
+    /// A name looked up before the details came finds one file elsewhere: nothing says that is
+    /// where the agent may have moved it, as the lookup went through more than its checkout.
+    #[test]
+    fn a_file_found_by_name_is_not_shown_as_where_a_changed_file_moved() {
+        let mut state = state(AgentStatus::Idle);
+        open_file(&mut state, agent(), PathBuf::from("flake.nix"), None);
+        read_origins(&mut state);
+        with_changed_flake(&mut state);
+        let found = ResponseBody::File {
+            path: Some(PathBuf::from("/work/project-1_review/flake.nix")),
+            text: "{ }\n".to_owned(),
+            edits: Some(Vec::new()),
+            ignored: false,
+        };
+
+        read_answer(&mut state, "flake.nix", Ok(found));
+
+        let view = state.ui.file_view(agent()).unwrap();
+        assert_eq!(view.path, Path::new("/work/project-1_review/flake.nix"));
+        assert_eq!(view.moved_from(), None);
     }
 
     #[test]

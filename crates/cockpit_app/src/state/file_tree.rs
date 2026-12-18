@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use cockpit_protocol::{
-    AgentId, ChangedFile, Completeness, DirListing, EntryKind, FileChange, GitIgnore, ItemBody,
-    ItemId, ToolCallStatus, TranscriptItem,
+    AgentId, ChangedFile, Completeness, DirListing, EntryKind, FileChange, FileNow, GitIgnore,
+    ItemBody, ItemId, ToolCallStatus, TranscriptItem,
 };
 use serde_json::Value;
 
@@ -56,6 +56,26 @@ pub struct FileTree {
     pub search: Option<FileSearch>,
     /// The row whose menu is open.
     pub menu: Option<PathBuf>,
+    /// Where the files the agent changed are now, for the rows of "Changed".
+    pub locations: Locations,
+}
+
+/// Where the files the agent changed are now, as the daemon last said (`agent.locate_files`). A
+/// file it moved shows under "Changed" where it went, and a file gone from its path shows dimmed.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Locations {
+    /// The paths of the last request, in its order.
+    pub asked: Vec<PathBuf>,
+    /// The answer by path asked, without the files still there.
+    pub moved_or_gone: BTreeMap<PathBuf, FileNow>,
+    /// A request is on its way. Another waits for it.
+    pub reading: bool,
+    /// A step or a refresh may have moved files since: the paths are asked again while "Changed"
+    /// shows.
+    pub stale: bool,
+    /// The daemon predates the request: the rows show where the agent changed the files, until
+    /// the app connects to the daemon again.
+    pub unsupported: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -101,6 +121,8 @@ pub struct TreeRow {
     pub depth: usize,
     pub kind: RowKind,
     pub marks: Marks,
+    /// The path the agent changed a file at, for a file it moved here since.
+    pub moved_from: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +153,17 @@ pub struct Marks {
     pub git: Option<FileChange>,
     /// The checkout ignores the entry or a folder above it.
     pub ignored: bool,
+    /// The file is gone from the path the agent changed it at.
+    pub gone: Option<GoneFile>,
+}
+
+/// How a file the agent changed is gone from its path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoneFile {
+    /// No file of its name is in the checkout that held it: the agent deleted it.
+    Deleted,
+    /// Several files of its name are in that checkout: it may have moved to one of them.
+    Unclear,
 }
 
 /// The head of the folders outside the agent's.
@@ -432,6 +465,82 @@ fn read_files<'items>(items: impl Iterator<Item = &'items TranscriptItem>) -> BT
     read
 }
 
+/// The files of "Changed" where the daemon last said they are.
+struct Relocated {
+    /// A file the agent moved is under its new path, with the agent's counts, unless that path is
+    /// another file the agent changed, or the only namesake of two gone files. A file already
+    /// there, as git lists the new path of a move not committed yet, keeps its own.
+    footprint: Footprint,
+    /// The path the agent changed each moved file at, by the [`PathStyle::key`] of its new path:
+    /// on Windows, a row may write the path in another case or with other separators.
+    moved_from: HashMap<String, PathBuf>,
+    /// By [`PathStyle::key`], as `moved_from`.
+    gone: HashMap<String, GoneFile>,
+    style: PathStyle,
+}
+
+impl Relocated {
+    fn new(footprint: &Footprint, locations: &Locations, style: PathStyle) -> Self {
+        let mut relocated = Self {
+            footprint: footprint.clone(),
+            moved_from: HashMap::new(),
+            gone: HashMap::new(),
+            style,
+        };
+        let key = |path: &Path| style.key(&path.to_string_lossy());
+        // A file the agent changed in place, or the only namesake of two gone files, is not
+        // where one of them surely went.
+        let own: HashSet<String> = locations.asked.iter().map(|path| key(path)).collect();
+        let mut claims: HashMap<String, usize> = HashMap::new();
+        for now in locations.moved_or_gone.values() {
+            if let FileNow::Moved { to } = now {
+                *claims.entry(key(to)).or_default() += 1;
+            }
+        }
+        for (path, now) in &locations.moved_or_gone {
+            let Some(counts) = relocated.footprint.changed.get(path).copied() else {
+                continue;
+            };
+            match now {
+                FileNow::Moved { to } if own.contains(&key(to)) => {
+                    relocated.gone.insert(key(path), GoneFile::Deleted);
+                }
+                FileNow::Moved { to } if claims.get(&key(to)).is_some_and(|claims| *claims > 1) => {
+                    relocated.gone.insert(key(path), GoneFile::Unclear);
+                }
+                FileNow::Moved { to } => {
+                    relocated.footprint.changed.remove(path);
+                    relocated.footprint.git.remove(path);
+                    relocated
+                        .footprint
+                        .changed
+                        .entry(to.clone())
+                        .or_insert(counts);
+                    relocated.moved_from.insert(key(to), path.clone());
+                }
+                FileNow::Several => {
+                    relocated.gone.insert(key(path), GoneFile::Unclear);
+                }
+                FileNow::Gone => {
+                    relocated.gone.insert(key(path), GoneFile::Deleted);
+                }
+                FileNow::Here => {}
+            }
+        }
+        relocated
+    }
+
+    /// Marks the rows of the files moved or gone.
+    fn mark(&self, rows: &mut [TreeRow]) {
+        let files = rows.iter_mut().filter(|row| row.kind == RowKind::File);
+        for row in files {
+            let key = self.style.key(&row.path.to_string_lossy());
+            row.moved_from = self.moved_from.get(&key).cloned();
+            row.marks.gone = self.gone.get(&key).copied();
+        }
+    }
+}
+
 /// The tree's rows, top to bottom. `folder` is the agent's.
 pub fn rows(tree: &FileTree, folder: &Path, footprint: &Footprint) -> Vec<TreeRow> {
     let roots: Vec<PathBuf> = std::iter::once(folder.to_owned())
@@ -462,8 +571,16 @@ pub fn rows(tree: &FileTree, folder: &Path, footprint: &Footprint) -> Vec<TreeRo
             }
         }
         TreeFilter::Changed => {
-            let paths: Vec<&Path> = footprint.changed.keys().map(PathBuf::as_path).collect();
+            let relocated = Relocated::new(footprint, &tree.locations, style);
+            let moved = &relocated.footprint;
+            let builder = Builder {
+                footprint: moved,
+                index: MarkIndex::new(moved, style),
+                ..builder
+            };
+            let paths: Vec<&Path> = moved.changed.keys().map(PathBuf::as_path).collect();
             builder.picked_rows(folder, &paths, &mut rows);
+            relocated.mark(&mut rows);
         }
         TreeFilter::Read => {
             let paths: Vec<&Path> = footprint.read.iter().map(PathBuf::as_path).collect();
@@ -480,6 +597,7 @@ fn section(folder: &Path) -> TreeRow {
         depth: 0,
         kind: RowKind::Section,
         marks: Marks::default(),
+        moved_from: None,
     }
 }
 
@@ -650,6 +768,7 @@ impl Builder<'_> {
             holds_change: folder && self.index.holding.contains(&key),
             ignored,
             git: self.index.git.get(&key).copied(),
+            gone: None,
         }
     }
 
@@ -665,6 +784,7 @@ impl Builder<'_> {
             depth,
             kind: RowKind::Note,
             marks: Marks::default(),
+            moved_from: None,
         };
         let listing = self
             .tree
@@ -701,6 +821,7 @@ impl Builder<'_> {
             let open = is_folder && root.is_none() && self.tree.expanded.contains(&path);
             rows.push(TreeRow {
                 marks: self.marks(&path, is_folder, entry_ignored),
+                moved_from: None,
                 path: path.clone(),
                 name: entry.name.clone(),
                 depth,
@@ -734,6 +855,7 @@ impl Builder<'_> {
                 starts_open: false,
             },
             marks: self.marks(root, true, false),
+            moved_from: None,
         });
         if !open {
             return;
@@ -804,6 +926,7 @@ impl Builder<'_> {
                             starts_open: true,
                         },
                         marks: self.marks(&root, true, false),
+                        moved_from: None,
                     });
                     if open {
                         self.node_rows(&root, &node, 1, rows);
@@ -828,6 +951,7 @@ impl Builder<'_> {
             let open = !self.tree.closed.contains(&path);
             rows.push(TreeRow {
                 marks: self.marks(&path, true, false),
+                moved_from: None,
                 path: path.clone(),
                 name: shown,
                 depth,
@@ -844,6 +968,7 @@ impl Builder<'_> {
             let path = self.path_in(folder, name);
             rows.push(TreeRow {
                 marks: self.marks(&path, false, false),
+                moved_from: None,
                 path,
                 name: (*name).to_owned(),
                 depth,
@@ -860,6 +985,7 @@ impl Builder<'_> {
             depth: 0,
             kind: RowKind::Note,
             marks: Marks::default(),
+            moved_from: None,
         };
         match &search.found {
             Loadable::NotRequested | Loadable::Loading => rows.push(TreeRow {
@@ -876,6 +1002,7 @@ impl Builder<'_> {
                     );
                     rows.push(TreeRow {
                         marks: self.marks(&path, false, false),
+                        moved_from: None,
                         name: file_edits::shown_path(folder, &path),
                         path,
                         depth: 0,
@@ -1099,13 +1226,19 @@ pub fn can_collapse(tree: &FileTree, folder: &Path, footprint: &Footprint) -> bo
 
 /// The folders that start open, by the paths their rows take: each folder outside the agent's
 /// that holds a file it changed or read, and the folders between such a file and the agent's
-/// folder or that folder outside it.
+/// folder or that folder outside it. A file it changed counts where it was and where it moved.
 fn starting_open(tree: &FileTree, folder: &Path, footprint: &Footprint) -> BTreeSet<PathBuf> {
     let style = PathStyle::of(folder);
     let folder_text = folder.to_string_lossy();
     let roots = outside_roots(tree, folder, footprint);
+    let relocated = Relocated::new(footprint, &tree.locations, style);
+    let paths = footprint
+        .changed
+        .keys()
+        .chain(relocated.footprint.changed.keys())
+        .chain(&footprint.read);
     let mut folders = BTreeSet::new();
-    for path in footprint.changed.keys().chain(&footprint.read) {
+    for path in paths {
         let text = path.to_string_lossy();
         let (root, relative) = match style.strip_prefix(&text, &folder_text) {
             Some(relative) if !relative.is_empty() => (folder.to_string_lossy(), relative),
@@ -1139,15 +1272,28 @@ pub fn refresh(tree: &mut FileTree) {
     }
 }
 
-/// Marks the listings to read again while they show. A failed listing starts again, but for a
-/// folder the daemon said was gone: [`roots_to_check`] would list it even while hidden.
+/// Marks the listings, and where the changed files are, to read again while they show. A failed
+/// listing starts again, but for a folder the daemon said was gone: [`roots_to_check`] would
+/// list it even while hidden.
 fn list_again(tree: &mut FileTree) {
+    tree.locations.stale = true;
     for listing in tree.listings.values_mut() {
         match listing.entries {
             Loadable::Loaded(_) | Loadable::Loading => listing.stale = true,
             Loadable::Failed(_) if listing.gone.is_some() => listing.stale = true,
             Loadable::Failed(_) => listing.entries = Loadable::NotRequested,
             Loadable::NotRequested => {}
+        }
+    }
+}
+
+/// A connection to `machine`'s daemon came. The daemon may have been updated, and the agents may
+/// have moved files while the app was away: where their changed files are is asked again.
+pub(super) fn connected(state: &mut AppState, machine: MachineId) {
+    for (agent, entry) in &mut state.agents {
+        if MachineId::of(*agent) == machine {
+            entry.tree.locations.unsupported = false;
+            entry.tree.locations.stale = true;
         }
     }
 }
@@ -1279,7 +1425,7 @@ pub fn activate(state: &mut AppState, agent: AgentId, row: &TreeRow) {
     match row.kind {
         RowKind::File => {
             highlight(state, agent, &row.path);
-            actions::open_file(state, agent, row.path.clone(), None);
+            actions::open_file(state, agent, opened_path(row).to_owned(), None);
         }
         RowKind::Folder { .. } => toggle_folder(state, agent, row),
         RowKind::Section | RowKind::Loading | RowKind::Note => {}
@@ -1287,9 +1433,21 @@ pub fn activate(state: &mut AppState, agent: AgentId, row: &TreeRow) {
 }
 
 /// Opens a file the agent changed on its diff, whatever its kind.
-pub fn open_diff(state: &mut AppState, agent: AgentId, path: &Path) {
-    actions::open_file(state, agent, path.to_owned(), None);
+pub fn open_diff(state: &mut AppState, agent: AgentId, row: &TreeRow) {
+    actions::open_file(state, agent, opened_path(row).to_owned(), None);
     actions::set_view_mode(state, agent, ViewMode::Diff);
+}
+
+/// The path a file's row opens: a moved file opens by the path the agent changed it at, so that
+/// the file view says it moved.
+fn opened_path(row: &TreeRow) -> &Path {
+    row.moved_from.as_deref().unwrap_or(&row.path)
+}
+
+/// How many files "Changed" lists: a file the agent moved counts once.
+pub fn changed_count(tree: &FileTree, folder: &Path, footprint: &Footprint) -> usize {
+    let relocated = Relocated::new(footprint, &tree.locations, PathStyle::of(folder));
+    relocated.footprint.changed.len()
 }
 
 /// Opens a row's menu at `x`, `y` in the window's pixels.
@@ -1425,7 +1583,11 @@ pub fn reveal(state: &mut AppState, agent: AgentId) {
     let is_revealed = |path: &PathBuf| style.same_path(&path.to_string_lossy(), &full_text);
     let kept = match entry.tree.filter {
         TreeFilter::All => true,
-        TreeFilter::Changed => marks.changed.keys().any(is_revealed),
+        TreeFilter::Changed => Relocated::new(&marks, &entry.tree.locations, style)
+            .footprint
+            .changed
+            .keys()
+            .any(is_revealed),
         TreeFilter::Read => marks.read.iter().any(is_revealed),
     };
     if !kept {
@@ -1562,16 +1724,18 @@ pub fn forget_pane(state: &mut AppState, agent: AgentId) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use cockpit_client::RequestError;
     use cockpit_protocol::{
-        AgentDetails, AgentStatus, CheckoutKind, DirEntry, EntryLink, ErrorBody, ErrorCode, ItemId,
-        Method, ResponseBody, ToolCall,
+        AgentDetails, AgentStatus, Catchup, CheckoutKind, DirEntry, EntryLink, ErrorBody,
+        ErrorCode, FileLocation, ItemId, Method, ResponseBody, ToolCall,
     };
     use serde_json::json;
 
     use super::*;
     use crate::state::Purpose;
-    use crate::state::fixtures::{MACHINE, the_machine_mut};
+    use crate::state::fixtures::{MACHINE, connected_update, the_machine_mut};
 
     const FOLDER: &str = "/work/app";
 
@@ -1924,6 +2088,308 @@ mod tests {
                 .map(|row| row.path.clone()),
             Some(PathBuf::from("/work/app_GH42Q/crates/lexer/src/token.rs"))
         );
+    }
+
+    /// `a/lib.rs` is gone, and its only namesake is `b/lib.rs`, which the agent changed in place.
+    /// `x/mod.rs` and `y/mod.rs` are gone, with one namesake for both.
+    #[test]
+    fn a_gone_file_is_not_shown_moved_onto_another_changed_file_or_a_shared_namesake() {
+        let path = |name: &str| PathBuf::from(name);
+        let moved = |from: &str, to: &str| (path(from), FileNow::Moved { to: path(to) });
+        let tree = FileTree {
+            filter: TreeFilter::Changed,
+            locations: Locations {
+                asked: ["a/lib.rs", "b/lib.rs", "x/mod.rs", "y/mod.rs"]
+                    .map(|name| path(&format!("/work/app/{name}")))
+                    .to_vec(),
+                moved_or_gone: [
+                    moved("/work/app/a/lib.rs", "/work/app/b/lib.rs"),
+                    moved("/work/app/x/mod.rs", "/work/app/z/mod.rs"),
+                    moved("/work/app/y/mod.rs", "/work/app/z/mod.rs"),
+                ]
+                .into_iter()
+                .collect(),
+                ..Locations::default()
+            },
+            ..FileTree::default()
+        };
+        let footprint = Footprint {
+            changed: [
+                changed("/work/app/a/lib.rs", 2, 0),
+                changed("/work/app/b/lib.rs", 5, 1),
+                changed("/work/app/x/mod.rs", 1, 0),
+                changed("/work/app/y/mod.rs", 3, 0),
+            ]
+            .into_iter()
+            .collect(),
+            read: BTreeSet::new(),
+            git: BTreeMap::new(),
+        };
+
+        let rows = rows(&tree, Path::new(FOLDER), &footprint);
+
+        let marked: Vec<(String, Option<GoneFile>, Option<PathBuf>)> = rows
+            .iter()
+            .filter(|row| row.kind == RowKind::File)
+            .map(|row| {
+                let shown = row.path.display().to_string();
+                (shown, row.marks.gone, row.moved_from.clone())
+            })
+            .collect();
+        assert_eq!(
+            marked,
+            [
+                (
+                    "/work/app/a/lib.rs".to_owned(),
+                    Some(GoneFile::Deleted),
+                    None
+                ),
+                ("/work/app/b/lib.rs".to_owned(), None, None),
+                (
+                    "/work/app/x/mod.rs".to_owned(),
+                    Some(GoneFile::Unclear),
+                    None
+                ),
+                (
+                    "/work/app/y/mod.rs".to_owned(),
+                    Some(GoneFile::Unclear),
+                    None
+                ),
+            ]
+        );
+    }
+
+    /// The agent moved `flake.nix` into `hosts/nixos/`, deleted `old.rs`, and `mod.rs` is gone
+    /// with several files of its name in the checkout.
+    #[test]
+    fn changed_shows_a_moved_file_where_it_went_and_marks_a_gone_one() {
+        let moved = |path: &str, now: FileNow| (PathBuf::from(path), now);
+        let tree = FileTree {
+            filter: TreeFilter::Changed,
+            locations: Locations {
+                moved_or_gone: [
+                    moved(
+                        "/work/app/flake.nix",
+                        FileNow::Moved {
+                            to: PathBuf::from("/work/app/hosts/nixos/flake.nix"),
+                        },
+                    ),
+                    moved("/work/app/old.rs", FileNow::Gone),
+                    moved("/work/app/mod.rs", FileNow::Several),
+                ]
+                .into_iter()
+                .collect(),
+                ..Locations::default()
+            },
+            ..FileTree::default()
+        };
+        let footprint = Footprint {
+            changed: [
+                changed("/work/app/flake.nix", 16, 0),
+                changed("/work/app/old.rs", 3, 1),
+                changed("/work/app/mod.rs", 1, 0),
+                changed("/work/app/README.md", 1, 1),
+            ]
+            .into_iter()
+            .collect(),
+            read: BTreeSet::new(),
+            git: BTreeMap::new(),
+        };
+
+        let rows = rows(&tree, Path::new(FOLDER), &footprint);
+
+        assert_eq!(
+            shown(&rows),
+            [
+                "▾ hosts/nixos",
+                "  · flake.nix",
+                "· mod.rs",
+                "· old.rs",
+                "· README.md",
+            ]
+        );
+        let row = |name: &str| rows.iter().find(|row| row.name == name).unwrap();
+        assert_eq!(
+            row("flake.nix").moved_from,
+            Some(PathBuf::from("/work/app/flake.nix"))
+        );
+        assert_eq!(
+            row("flake.nix").marks.change,
+            Some(LineCounts {
+                added: 16,
+                removed: 0
+            })
+        );
+        assert_eq!(row("old.rs").marks.gone, Some(GoneFile::Deleted));
+        assert_eq!(row("mod.rs").marks.gone, Some(GoneFile::Unclear));
+        assert_eq!(row("README.md").marks.gone, None);
+        assert_eq!(row("README.md").moved_from, None);
+    }
+
+    /// The agent wrote its paths in another case, and the daemon joins git's forward slashes to
+    /// the checkout's path.
+    #[test]
+    fn on_windows_changed_marks_moved_and_gone_files_whatever_their_case_and_separators() {
+        let folder = r"C:\work\app";
+        let tree = FileTree {
+            filter: TreeFilter::Changed,
+            locations: Locations {
+                moved_or_gone: [
+                    (
+                        PathBuf::from(r"c:\work\APP\flake.nix"),
+                        FileNow::Moved {
+                            to: PathBuf::from(r"C:\work\app\hosts/nixos/flake.nix"),
+                        },
+                    ),
+                    (PathBuf::from(r"c:\work\APP\old.rs"), FileNow::Gone),
+                ]
+                .into_iter()
+                .collect(),
+                ..Locations::default()
+            },
+            ..FileTree::default()
+        };
+        let footprint = Footprint {
+            changed: [
+                changed(r"c:\work\APP\flake.nix", 16, 0),
+                changed(r"c:\work\APP\old.rs", 3, 1),
+            ]
+            .into_iter()
+            .collect(),
+            read: BTreeSet::new(),
+            git: BTreeMap::new(),
+        };
+
+        let rows = rows(&tree, Path::new(folder), &footprint);
+
+        assert_eq!(
+            shown(&rows),
+            [r"▾ hosts\nixos", "  · flake.nix", "· old.rs"]
+        );
+        let row = |name: &str| rows.iter().find(|row| row.name == name).unwrap();
+        assert_eq!(
+            row("flake.nix").moved_from,
+            Some(PathBuf::from(r"c:\work\APP\flake.nix"))
+        );
+        assert_eq!(row("old.rs").marks.gone, Some(GoneFile::Deleted));
+    }
+
+    /// The paths of the `agent.locate_files` the files pane sends now.
+    fn located(state: &mut AppState) -> Vec<Vec<PathBuf>> {
+        crate::state::needed_requests(state)
+            .into_iter()
+            .filter_map(|outgoing| match outgoing.purpose {
+                Purpose::LocateFiles { paths, .. } => Some(paths),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn locate_answer(
+        state: &mut AppState,
+        agent: AgentId,
+        paths: Vec<PathBuf>,
+        result: Result<ResponseBody, RequestError>,
+    ) {
+        crate::state::apply_response(
+            state,
+            &mut Drafts::default(),
+            Method::AgentLocateFiles,
+            Purpose::LocateFiles { agent, paths },
+            result,
+            MACHINE,
+        );
+    }
+
+    #[test]
+    fn changed_asks_where_the_files_are_again_after_a_step_but_not_an_older_daemon() {
+        let (mut state, agent) = listed_agent();
+        let flake = PathBuf::from("/work/project-1/flake.nix");
+        state.agents.get_mut(&agent).unwrap().details = Loadable::Loaded(AgentDetails {
+            changed_files: vec![ChangedFile {
+                path: flake.clone(),
+                lines_added: 16,
+                lines_removed: 0,
+            }],
+            ..AgentDetails::default()
+        });
+        toggle_pane(&mut state);
+
+        let under_all = located(&mut state);
+        set_filter(&mut state, agent, TreeFilter::Changed);
+        let first = located(&mut state);
+        let while_waiting = located(&mut state);
+        let found = FileLocation {
+            path: flake.clone(),
+            now: FileNow::Moved {
+                to: PathBuf::from("/work/project-1/nix/flake.nix"),
+            },
+        };
+        let answer = ResponseBody::FileLocations {
+            locations: vec![found],
+        };
+        locate_answer(&mut state, agent, vec![flake.clone()], Ok(answer));
+        let answered = located(&mut state);
+        refresh(&mut state.agents.get_mut(&agent).unwrap().tree);
+        let after_refresh = located(&mut state);
+        let unknown = ErrorBody::new(
+            ErrorCode::InvalidRequest,
+            "unknown method `agent.locate_files` at line 1 column 34".to_owned(),
+        );
+        locate_answer(
+            &mut state,
+            agent,
+            vec![flake.clone()],
+            Err(RequestError::Failed(unknown)),
+        );
+        refresh(&mut state.agents.get_mut(&agent).unwrap().tree);
+        let older_daemon = located(&mut state);
+
+        assert!(under_all.is_empty());
+        assert_eq!(first, [vec![flake.clone()]]);
+        assert!(while_waiting.is_empty());
+        assert!(answered.is_empty());
+        assert_eq!(after_refresh, [vec![flake.clone()]]);
+        assert!(older_daemon.is_empty());
+        let locations = &state.agents[&agent].tree.locations;
+        assert!(locations.unsupported);
+        assert_eq!(
+            locations.moved_or_gone.get(&flake),
+            Some(&FileNow::Moved {
+                to: PathBuf::from("/work/project-1/nix/flake.nix"),
+            })
+        );
+    }
+
+    /// The daemon may have been updated while the app was away.
+    #[test]
+    fn changed_asks_where_the_files_are_again_once_an_older_daemon_connects_again() {
+        let (mut state, agent) = changed_agent();
+        let lib = PathBuf::from("/work/project-1/src/lib.rs");
+        toggle_pane(&mut state);
+        located(&mut state);
+        let unknown = ErrorBody::new(
+            ErrorCode::InvalidRequest,
+            Method::unknown_message(Method::AgentLocateFiles.as_str()),
+        );
+        locate_answer(
+            &mut state,
+            agent,
+            vec![lib.clone()],
+            Err(RequestError::Failed(unknown)),
+        );
+        let older = located(&mut state);
+
+        crate::state::apply_update(
+            &mut state,
+            &mut Drafts::default(),
+            connected_update(Catchup::Replay),
+            Instant::now(),
+            MACHINE,
+        );
+
+        assert!(older.is_empty());
+        assert_eq!(located(&mut state), [vec![lib]]);
     }
 
     #[test]
@@ -2368,6 +2834,102 @@ mod tests {
         });
         set_filter(&mut state, agent, TreeFilter::Changed);
         (state, agent)
+    }
+
+    /// [`changed_agent`], whose `src/lib.rs` the daemon says moved into `src/core/`.
+    fn moved_agent() -> (AppState, AgentId) {
+        let (mut state, agent) = changed_agent();
+        state.agents.get_mut(&agent).unwrap().tree.locations = Locations {
+            moved_or_gone: BTreeMap::from([(
+                PathBuf::from("/work/project-1/src/lib.rs"),
+                FileNow::Moved {
+                    to: PathBuf::from("/work/project-1/src/core/lib.rs"),
+                },
+            )]),
+            ..Locations::default()
+        };
+        (state, agent)
+    }
+
+    #[test]
+    fn showing_a_moved_file_keeps_changed_and_highlights_its_row() {
+        let (mut state, agent) = moved_agent();
+        actions::open_file(&mut state, agent, PathBuf::from("src/core/lib.rs"), None);
+
+        reveal(&mut state, agent);
+
+        let tree = &state.agents[&agent].tree;
+        assert_eq!(tree.filter, TreeFilter::Changed);
+        assert_eq!(
+            tree.highlighted.as_deref(),
+            Some(Path::new("/work/project-1/src/core/lib.rs"))
+        );
+        assert!(reveal_due(tree, &shown_rows(&state, agent)));
+    }
+
+    #[test]
+    fn close_every_folder_closes_the_folder_a_changed_file_moved_to() {
+        let (mut state, agent) = moved_agent();
+        let before = collapsible(&state, agent);
+
+        collapse_all(&mut state, agent);
+
+        assert!(before);
+        assert_eq!(shown(&shown_rows(&state, agent)), ["▸ src/core"]);
+        assert!(!collapsible(&state, agent));
+    }
+
+    #[test]
+    fn a_moved_rows_diff_opens_by_the_path_the_agent_changed_it_at() {
+        let (mut state, agent) = moved_agent();
+        let rows = shown_rows(&state, agent);
+        let row = rows.iter().find(|row| row.name == "lib.rs").unwrap();
+
+        open_diff(&mut state, agent, row);
+
+        let view = state.ui.file_view(agent).unwrap();
+        assert_eq!(view.path, Path::new("src/lib.rs"));
+        assert_eq!(view.mode, ViewMode::Diff);
+    }
+
+    /// Git lists the new path of a move not committed yet, and the agent's old path as deleted:
+    /// one file, which "Changed" shows on one row.
+    #[test]
+    fn changed_counts_a_moved_file_once() {
+        let footprint = Footprint {
+            changed: [
+                changed("/work/app/flake.nix", 0, 16),
+                changed("/work/app/nix/flake.nix", 16, 0),
+            ]
+            .into_iter()
+            .collect(),
+            read: BTreeSet::new(),
+            git: BTreeMap::from([
+                (PathBuf::from("/work/app/flake.nix"), FileChange::Deleted),
+                (
+                    PathBuf::from("/work/app/nix/flake.nix"),
+                    FileChange::Untracked,
+                ),
+            ]),
+        };
+        let mut tree = FileTree {
+            filter: TreeFilter::Changed,
+            ..FileTree::default()
+        };
+        let before = changed_count(&tree, Path::new(FOLDER), &footprint);
+        tree.locations.moved_or_gone = BTreeMap::from([(
+            PathBuf::from("/work/app/flake.nix"),
+            FileNow::Moved {
+                to: PathBuf::from("/work/app/nix/flake.nix"),
+            },
+        )]);
+
+        let count = changed_count(&tree, Path::new(FOLDER), &footprint);
+        let rows = rows(&tree, Path::new(FOLDER), &footprint);
+
+        assert_eq!(before, 2);
+        assert_eq!(count, 1);
+        assert_eq!(shown(&rows), ["▾ nix", "  · flake.nix"]);
     }
 
     #[test]

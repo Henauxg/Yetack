@@ -19,7 +19,7 @@ use cockpit_app::state::{
     TabMenuOrigin, ViewMode, actions, chat_images, file_edits, file_reread, file_tree, is_markdown,
     page_copy, pages, tab_menu, terminals,
 };
-use cockpit_protocol::{AgentId, FileEdit, GitBlame};
+use cockpit_protocol::{AgentId, FileEdit, GitBlame, PathOrigin};
 use dioxus::dioxus_core::spawn_forever;
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
@@ -413,7 +413,20 @@ pub fn FileShown(agent: AgentId, dock: Dock) -> Element {
     let ignored = entry.ignored_files.contains(&view.path);
     let short = ShortPath::new(folder, &view.path);
     let full = full_path(folder, &view.path);
-    let changed = entry.has_changed(&view.path);
+    let moved_from = view.moved_from().map(|from| {
+        let style = PathStyle::of(folder);
+        style.shown(&from.to_string_lossy()).into_owned()
+    });
+    // A file found in place of one the agent changed holds that file's changes, under its path.
+    let changed = entry.has_changed(&view.path) || moved_from.is_some();
+    // The daemon looked for the file only where the agent may have moved it: its choices and its
+    // absence are of that checkout. A name looked up, as before the details came, went further.
+    let looked_where_moved = freshness.origin == PathOrigin::Changed;
+    // The note is for the file found, not for a read of it that failed or found it gone too.
+    let read_found = matches!(
+        text,
+        Loadable::Loaded(FileRead::Text { .. } | FileRead::Image(_) | FileRead::Pdf(_))
+    );
     let edit_count = match &text {
         Loadable::Loaded(FileRead::Text { edits, .. }) => edits.len(),
         _ => 0,
@@ -541,6 +554,11 @@ pub fn FileShown(agent: AgentId, dock: Dock) -> Element {
             class: "{FILE_BODY_CLASS} {body_layout}",
             // Focusable, so that after a click in the text End and Home scroll it.
             tabindex: -1,
+            if let Some(from) = moved_from.as_ref().filter(|_| read_found) {
+                p { class: "file-note",
+                    "{from} is no longer where this agent changed it. Here is the file of that name in its checkout, where it may have moved."
+                }
+            }
             match text {
                 Loadable::NotRequested | Loadable::Loading => rsx! {
                     div { class: FILE_LOADING_CLASS, aria_hidden: true,
@@ -562,11 +580,16 @@ pub fn FileShown(agent: AgentId, dock: Dock) -> Element {
                         p { class: "file-note", "Cannot read the file: {error}" }
                     },
                 },
+                Loadable::Loaded(FileRead::Missing(sentence)) if looked_where_moved => rsx! {
+                    p { class: "file-note",
+                        "{sentence}. This agent changed it, then moved or deleted it, and no file of its name was found where it may have moved."
+                    }
+                },
                 Loadable::Loaded(FileRead::Missing(sentence)) => rsx! {
                     p { class: "file-note", "{sentence}." }
                 },
                 Loadable::Loaded(FileRead::Choices(matches)) => rsx! {
-                    FileChoices { agent, folder: folder.clone(), name: view.path.clone(), matches, line: view.line }
+                    FileChoices { agent, folder: folder.clone(), name: view.path.clone(), matches, line: view.line, moved: looked_where_moved }
                 },
                 Loadable::Loaded(FileRead::IgnoredChoices { matches, cut_short }) => rsx! {
                     IgnoredChoices { agent, folder: folder.clone(), name: view.path.clone(), matches, cut_short, line: view.line }
@@ -863,14 +886,24 @@ fn FileChoices(
     name: PathBuf,
     matches: Vec<PathBuf>,
     line: Option<u32>,
+    /// `name` is a file the agent changed, gone from its path: the matches are the files of its
+    /// name in its checkout, where it may have moved.
+    moved: bool,
 ) -> Element {
     let cockpit: Cockpit = use_context();
     let count = matches.len();
     let style = PathStyle::of(&folder);
     let shown_name = style.shown(&name.to_string_lossy()).into_owned();
+    let heading = if moved {
+        format!(
+            "{shown_name} is no longer where this agent changed it. {count} files in its checkout have its name, and it may have moved to one. Pick one:"
+        )
+    } else {
+        format!("{count} files end with {shown_name}. Pick one:")
+    };
     rsx! {
         div { class: "file-choices",
-            p { class: "file-note", "{count} files end with {shown_name}. Pick one:" }
+            p { class: "file-note", "{heading}" }
             for choice in matches {
                 {
                     let short = ShortPath::new(&folder, &choice);

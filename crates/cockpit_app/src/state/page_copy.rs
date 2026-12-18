@@ -11,7 +11,7 @@
 
 use std::path::PathBuf;
 
-use cockpit_protocol::{AgentId, IgnoredSearch, ReadFileParams, Request, ResponseBody};
+use cockpit_protocol::{AgentId, IgnoredSearch, PathOrigin, ReadFileParams, Request, ResponseBody};
 
 use super::app_state::AppState;
 use super::requests::{Outgoing, Purpose};
@@ -205,6 +205,7 @@ pub fn start(state: &mut AppState, agent: AgentId, page: &str, text: String) -> 
                 agent,
                 path: PathBuf::from(path),
                 ignored: IgnoredSearch::Quick,
+                origin: PathOrigin::Text,
             }),
             purpose: Purpose::PageCopy {
                 copy: id,

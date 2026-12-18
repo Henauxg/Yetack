@@ -113,6 +113,7 @@ fn apply_session_update(
             terminals::connected(state, machine);
             git::connected(state, machine);
             speech_hints::connected(state, machine);
+            file_tree::connected(state, machine);
             tasks::connected(state, machine);
             machine_sources::connected(state, machine);
             Vec::new()

@@ -7,9 +7,9 @@ use std::time::Instant;
 use claude_protocol::{ControlRequest, TaskId};
 use cockpit_protocol::{
     AgentId, ErrorBody, ErrorCode, Event, FindFilesParams, FoldersListParams, HistoryParams,
-    ListDirParams, MAX_LINE_BYTES, McpRemoveParams, McpToggleAction, ReadFileParams, Request,
-    ResponseBody, SessionResumeParams, Settings, SlashCommand, SpeechHintsParams,
-    StopProcessParams,
+    ListDirParams, LocateFilesParams, MAX_LINE_BYTES, MAX_LOCATED_FILES, McpRemoveParams,
+    McpToggleAction, ReadFileParams, Request, ResponseBody, SessionResumeParams, Settings,
+    SlashCommand, SpeechHintsParams, StopProcessParams,
 };
 use tokio::time;
 
@@ -188,6 +188,7 @@ impl Hub {
             Request::AgentReadFile(params) => self.read_file(params, reply),
             Request::AgentListDir(params) => self.list_dir(params, reply),
             Request::AgentFindFiles(params) => self.find_files(params, reply),
+            Request::AgentLocateFiles(params) => self.locate_files(params, reply),
             Request::AgentSpeechHints(params) => self.speech_hints(params, reply),
             Request::AgentGitFile(params) => {
                 self.git_request(params.agent, reply, |access| async move {
@@ -322,6 +323,7 @@ impl Hub {
                 home,
                 params.path,
                 params.ignored,
+                params.origin,
             )
             .await;
             let result = match found {
@@ -439,6 +441,24 @@ impl Hub {
                 Err(error) => Err(error.to_error_body()),
             };
             agents::respond(reply, result);
+        });
+    }
+
+    fn locate_files(&self, params: LocateFilesParams, reply: Reply) {
+        let access = match self.file_access(params.agent) {
+            Ok(access) => access,
+            Err(error) => return agents::respond(reply, Err(error)),
+        };
+        let mut paths = params.paths;
+        paths.truncate(MAX_LOCATED_FILES);
+        tokio::spawn(async move {
+            let FileAccess {
+                folder,
+                touched,
+                home,
+            } = access;
+            let locations = read_file::locate_changed(folder, touched, home, paths).await;
+            agents::respond(reply, Ok(ResponseBody::FileLocations { locations }));
         });
     }
 

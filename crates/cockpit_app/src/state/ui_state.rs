@@ -629,6 +629,9 @@ pub struct FileView {
     /// The mode is settled: the user chose it, the file's first read came, or Back or Forward
     /// brought it back. Until then, the first read may turn the view to the diff.
     pub mode_settled: bool,
+    /// The file the agent changed that a file found in its place stands for, while that file
+    /// shows: gone from its path, the agent may have moved it there.
+    pub moved: Option<MovedFile>,
 }
 
 /// A window popped out of the main window: a dock of tabs from any agents. Switching agents in the
@@ -702,6 +705,14 @@ pub struct ShownCommit {
     pub hash: CommitHash,
 }
 
+/// A file the agent changed, gone from its path, and the file of its name found in its checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovedFile {
+    /// As `FileView.path` names the files.
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
 impl FileView {
     pub fn new(path: PathBuf, line: Option<u32>, mode: ViewMode) -> Self {
         Self {
@@ -716,6 +727,7 @@ impl FileView {
             back: Vec::new(),
             forward: Vec::new(),
             mode_settled: false,
+            moved: None,
         }
     }
 
@@ -726,6 +738,14 @@ impl FileView {
             .as_ref()
             .filter(|shown| shown.path == self.path)
             .map(|shown| &shown.hash)
+    }
+
+    /// The file the agent changed that the shown file stands for, if it is one found in its place.
+    pub fn moved_from(&self) -> Option<&Path> {
+        self.moved
+            .as_ref()
+            .filter(|moved| moved.to == self.path)
+            .map(|moved| moved.from.as_path())
     }
 
     /// The place it shows now, as the history keeps it.

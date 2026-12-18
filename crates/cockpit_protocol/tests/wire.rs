@@ -26,35 +26,35 @@ use cockpit_protocol::{
     ConversationSize, Cores, CostUsd, CredentialSource, DEFAULT_TITLE_MAX_CHARS, DaemonId,
     DetailsChange, DirEntry, DirListing, EditTexts, Effort, EffortSource, EntryKind, EntryLink,
     EnvironmentCredentials, ErrorBody, ErrorCode, Event, EventRecord, ExportEndParams,
-    ExportOutcome, ExportReadParams, ExportStartParams, FileChange, FileEdit, FileStatus,
-    FindFilesParams, FoldersListParams, FoundFile, GitBlame, GitCommitFile, GitFile, GitFileParams,
-    GitIgnore, GitShowParams, GitStatus, HistoryPage, HistoryParams, IgnoredSearch,
-    IgnoredSearched, Image, ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody, ItemId,
-    KeepRuns, LastRunWorks, LineCounts, ListDirParams, LoadAverage, LoadHistory, LogEntry,
-    MachineLoad, MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams, MatchedLine,
-    McpCallbackParams, McpRemoveParams, McpScope, McpServer, McpServerParams, McpServerStatus,
-    McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpTransport, MemoryCopy, MessageOrigin,
-    Method, MissedRun, MoveParams, MoveProgress, MoveStep, Notes, NoticeKind, OlderItems, OnRemote,
-    PROTOCOL_VERSION, PastSession, PendingId, PermissionMode, PlaceParams, Plan, PlanAnswer,
-    PlanDecision, PlanUsage, Position, ProcessId, Prompt, PromptDelivery, PromptId, PromptParams,
-    Question, QuestionAnswer, QuestionOption, QueuedPromptParams, RateLimitStatus, ReadFileParams,
-    ReleaseVersion, Remote, RenameParams, Repository, Request, RequestId, ResourceUse,
-    ResponseBody, ResponseResult, RunOf, RunOutcome, RunsIn, Schedule, ScheduleParams,
-    ScheduledPrompt, ScheduledPromptId, ScheduledPromptParams, SearchOutcome, SearchScope,
-    Selection, SendTrigger, Seq, ServerLoad, ServerMessage, ServerPoint, SessionCount,
-    SessionCursor, SessionLookupParams, SessionMatch, SessionResumeParams, SessionSearchEnd,
-    SessionSearchId, SessionSearchParams, SessionSearchProgress, SessionUse, SessionsOlderParams,
-    SetEffortParams, SetModeParams, SetModelParams, Settings, ShellChoice, SignIn, SignInWait,
-    SlashCommand, Snapshot, Speaker, SpeechHintsFile, SpeechHintsParams, StartParams,
-    StopProcessParams, StopTaskParams, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
-    Task, TaskDate, TaskId, TaskListItem, TaskParams, TaskPauseParams, TaskProgress, TaskRun,
-    TaskSaveParams, TaskSpec, TaskStatus, TaskTime, TaskZone, TerminalChange, TerminalCursor,
-    TerminalExit, TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalOwner,
-    TerminalParams, TerminalReadParams, TerminalRenameParams, TerminalResizeParams,
-    TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate, TextRead, Timestamp,
-    TokenUsage, ToolCall, ToolCallStatus, TranscriptItem, TransferAction, TransferFile, TransferId,
-    TransferParams, TransferPart, TurnEnd, TurnOutcome, Upstream, UsageWindow, UserMessage,
-    WaitingPrompt, WaitingState, Weekday, WindowUsage,
+    ExportOutcome, ExportReadParams, ExportStartParams, FileChange, FileEdit, FileLocation,
+    FileNow, FileStatus, FindFilesParams, FoldersListParams, FoundFile, GitBlame, GitCommitFile,
+    GitFile, GitFileParams, GitIgnore, GitShowParams, GitStatus, HistoryPage, HistoryParams,
+    IgnoredSearch, IgnoredSearched, Image, ImageMediaType, ImportStartParams, ImportWriteParams,
+    ItemBody, ItemId, KeepRuns, LastRunWorks, LineCounts, ListDirParams, LoadAverage, LoadHistory,
+    LocateFilesParams, LogEntry, MachineLoad, MachineTerminalInfo, MachineTerminalOpenParams, Mark,
+    MarkParams, MatchedLine, McpCallbackParams, McpRemoveParams, McpScope, McpServer,
+    McpServerParams, McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, McpTool,
+    McpTransport, MemoryCopy, MessageOrigin, Method, MissedRun, MoveParams, MoveProgress, MoveStep,
+    Notes, NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PathOrigin, PendingId,
+    PermissionMode, PlaceParams, Plan, PlanAnswer, PlanDecision, PlanUsage, Position, ProcessId,
+    Prompt, PromptDelivery, PromptId, PromptParams, Question, QuestionAnswer, QuestionOption,
+    QueuedPromptParams, RateLimitStatus, ReadFileParams, ReleaseVersion, Remote, RenameParams,
+    Repository, Request, RequestId, ResourceUse, ResponseBody, ResponseResult, RunOf, RunOutcome,
+    RunsIn, Schedule, ScheduleParams, ScheduledPrompt, ScheduledPromptId, ScheduledPromptParams,
+    SearchOutcome, SearchScope, Selection, SendTrigger, Seq, ServerLoad, ServerMessage,
+    ServerPoint, SessionCount, SessionCursor, SessionLookupParams, SessionMatch,
+    SessionResumeParams, SessionSearchEnd, SessionSearchId, SessionSearchParams,
+    SessionSearchProgress, SessionUse, SessionsOlderParams, SetEffortParams, SetModeParams,
+    SetModelParams, Settings, ShellChoice, SignIn, SignInWait, SlashCommand, Snapshot, Speaker,
+    SpeechHintsFile, SpeechHintsParams, StartParams, StopProcessParams, StopTaskParams, Subagent,
+    SubagentRun, SubagentStatus, SubagentToolCall, Task, TaskDate, TaskId, TaskListItem,
+    TaskParams, TaskPauseParams, TaskProgress, TaskRun, TaskSaveParams, TaskSpec, TaskStatus,
+    TaskTime, TaskZone, TerminalChange, TerminalCursor, TerminalExit, TerminalId, TerminalInfo,
+    TerminalInputParams, TerminalOpenParams, TerminalOwner, TerminalParams, TerminalReadParams,
+    TerminalRenameParams, TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt,
+    TerminalUpdate, TextRead, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TranscriptItem,
+    TransferAction, TransferFile, TransferId, TransferParams, TransferPart, TurnEnd, TurnOutcome,
+    Upstream, UsageWindow, UserMessage, WaitingPrompt, WaitingState, Weekday, WindowUsage,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -866,6 +866,7 @@ fn requests() -> Vec<Request> {
             agent,
             path: PathBuf::from("src/login.rs"),
             ignored: IgnoredSearch::All,
+            origin: PathOrigin::Changed,
         }),
         Request::AgentListDir(ListDirParams {
             agent,
@@ -874,6 +875,10 @@ fn requests() -> Vec<Request> {
         Request::AgentFindFiles(FindFilesParams {
             agent,
             name: "login".to_owned(),
+        }),
+        Request::AgentLocateFiles(LocateFilesParams {
+            agent,
+            paths: vec![PathBuf::from("/srv/projects/shop/flake.nix")],
         }),
         Request::AgentSpeechHints(SpeechHintsParams { agent }),
         Request::AgentGitFile(GitFileParams {
@@ -1467,6 +1472,28 @@ fn response_bodies() -> Vec<ResponseBody> {
             }],
             cut_short: false,
         },
+        ResponseBody::FileLocations {
+            locations: vec![
+                FileLocation {
+                    path: PathBuf::from("/srv/projects/shop/flake.nix"),
+                    now: FileNow::Moved {
+                        to: PathBuf::from("/srv/projects/shop/nix/flake.nix"),
+                    },
+                },
+                FileLocation {
+                    path: PathBuf::from("/srv/projects/shop/src/login.rs"),
+                    now: FileNow::Here,
+                },
+                FileLocation {
+                    path: PathBuf::from("/srv/projects/shop/mod.rs"),
+                    now: FileNow::Several,
+                },
+                FileLocation {
+                    path: PathBuf::from("/srv/projects/shop/old.rs"),
+                    now: FileNow::Gone,
+                },
+            ],
+        },
         ResponseBody::FileNotFound {
             ignored: IgnoredSearched::CutShort {
                 files: 2_100_000,
@@ -1894,6 +1921,7 @@ fn method_names_are_pinned() {
             "agent.read_file",
             "agent.list_dir",
             "agent.find_files",
+            "agent.locate_files",
             "agent.speech_hints",
             "agent.git_file",
             "agent.git_blame",
@@ -2013,6 +2041,7 @@ fn message_and_body_tags_are_pinned() {
             "directory",
             "file_matches",
             "ignored_file_matches",
+            "file_locations",
             "file_not_found",
             "speech_hints",
             "git_file",
@@ -2189,6 +2218,7 @@ fn words_are_pinned() {
     );
     assert_eq!(words::<PromptDelivery>(), ["steer", "queue"]);
     assert_eq!(words::<IgnoredSearch>(), ["quick", "all", "longer"]);
+    assert_eq!(words::<PathOrigin>(), ["text", "changed"]);
     assert_eq!(words::<WaitingState>(), ["queued", "sent"]);
     assert_eq!(words::<SendTrigger>(), ["time", "limit_reset"]);
     assert_eq!(
@@ -2554,6 +2584,7 @@ fn the_search_of_the_ignored_files_on_the_wire() {
         agent: AgentId::new(7),
         path: PathBuf::from("report.csv"),
         ignored: IgnoredSearch::Longer,
+        origin: PathOrigin::Text,
     });
 
     assert_wire(
@@ -2589,6 +2620,34 @@ fn the_search_of_the_ignored_files_on_the_wire() {
         serde_json::to_value(&asked).unwrap()["params"]["ignored"],
         json!("longer")
     );
+}
+
+#[test]
+fn a_read_file_of_a_changed_path_on_the_wire() {
+    let asked = Request::AgentReadFile(ReadFileParams {
+        agent: AgentId::new(7),
+        path: PathBuf::from("flake.nix"),
+        ignored: IgnoredSearch::Quick,
+        origin: PathOrigin::Changed,
+    });
+
+    assert_wire(
+        &asked,
+        json!({
+            "method": "agent.read_file",
+            "params": {"agent": 7, "path": "flake.nix", "ignored": "quick", "origin": "changed"},
+        }),
+    );
+}
+
+/// An app that predates the field sends no `origin`: its path is looked up by name.
+#[test]
+fn a_read_file_without_its_origin_comes_from_the_text() {
+    let params: ReadFileParams =
+        serde_json::from_value(json!({"agent": 7, "path": "flake.nix"})).unwrap();
+
+    assert_eq!(params.origin, PathOrigin::Text);
+    assert_eq!(params.ignored, IgnoredSearch::Quick);
 }
 
 #[test]
@@ -5585,5 +5644,58 @@ fn a_page_of_older_sessions_without_a_cursor_leaves_it_out() {
     assert_wire(
         &from_newest,
         json!({"method": "sessions.older", "params": {"account": 2}}),
+    );
+}
+
+#[test]
+fn file_locations_on_the_wire() {
+    let asked = Request::AgentLocateFiles(LocateFilesParams {
+        agent: AgentId::new(7),
+        paths: vec![PathBuf::from("/srv/projects/shop/flake.nix")],
+    });
+    let answer = ResponseBody::FileLocations {
+        locations: vec![
+            FileLocation {
+                path: PathBuf::from("/srv/projects/shop/flake.nix"),
+                now: FileNow::Moved {
+                    to: PathBuf::from("/srv/projects/shop/nix/flake.nix"),
+                },
+            },
+            FileLocation {
+                path: PathBuf::from("/srv/projects/shop/src/login.rs"),
+                now: FileNow::Here,
+            },
+            FileLocation {
+                path: PathBuf::from("/srv/projects/shop/mod.rs"),
+                now: FileNow::Several,
+            },
+            FileLocation {
+                path: PathBuf::from("/srv/projects/shop/old.rs"),
+                now: FileNow::Gone,
+            },
+        ],
+    };
+
+    assert_eq!(
+        serde_json::to_value(&asked).unwrap(),
+        json!({
+            "method": "agent.locate_files",
+            "params": {"agent": 7, "paths": ["/srv/projects/shop/flake.nix"]},
+        })
+    );
+    assert_wire(
+        &answer,
+        json!({
+            "type": "file_locations",
+            "locations": [
+                {
+                    "path": "/srv/projects/shop/flake.nix",
+                    "now": {"state": "moved", "to": "/srv/projects/shop/nix/flake.nix"},
+                },
+                {"path": "/srv/projects/shop/src/login.rs", "now": {"state": "here"}},
+                {"path": "/srv/projects/shop/mod.rs", "now": {"state": "several"}},
+                {"path": "/srv/projects/shop/old.rs", "now": {"state": "gone"}},
+            ],
+        }),
     );
 }

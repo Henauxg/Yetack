@@ -24,19 +24,20 @@ use cockpit_protocol::{
     ClaudeDefaultsParams, ClaudeSessionId, ClientMessage, CommandChanges, CommandKind, CostUsd,
     CredentialSource, DaemonId, DetailsChange, EditTexts, Effort, EffortSource,
     EnvironmentCredentials, ErrorCode, Event, EventRecord, ExportEndParams, ExportOutcome,
-    ExportReadParams, ExportStartParams, FileEdit, HistoryParams, IgnoredSearch, IgnoredSearched,
-    Image, ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody, MAX_CHUNK_BYTES,
-    MachineTerminalOpenParams, McpCallbackParams, McpRemoveParams, McpScope, McpServerParams,
-    McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, MemoryCopy, MoveParams,
-    PROTOCOL_VERSION, PendingId, PermissionMode, Plan, PlanAnswer, PlanDecision, PlanUsage,
-    ProcessId, Prompt, PromptDelivery, PromptParams, Question, QuestionAnswer, QueuedPromptParams,
-    ReadFileParams, RenameParams, Request, RequestId, ResponseBody, ResponseResult, SearchOutcome,
-    SearchScope, Seq, ServerMessage, SessionCount, SessionCursor, SessionLookupParams,
-    SessionResumeParams, SessionSearchId, SessionSearchParams, SessionsOlderParams,
-    SetEffortParams, SetModeParams, SetModelParams, Settings, SignIn, SignInWait, StartParams,
-    StopProcessParams, StopTaskParams, TerminalId, TerminalInputParams, TerminalOpenParams,
-    TerminalOwner, TerminalParams, TerminalResizeParams, TerminalSize, TranscriptItem,
-    TransferAction, TransferParams, TurnOutcome, UsageWindow, WaitingPrompt, WaitingState,
+    ExportReadParams, ExportStartParams, FileEdit, FileLocation, FileNow, HistoryParams,
+    IgnoredSearch, IgnoredSearched, Image, ImageMediaType, ImportStartParams, ImportWriteParams,
+    ItemBody, LocateFilesParams, MAX_CHUNK_BYTES, MAX_LOCATED_FILES, MachineTerminalOpenParams,
+    McpCallbackParams, McpRemoveParams, McpScope, McpServerParams, McpServerStatus, McpSignIn,
+    McpToggleAction, McpToggleParams, MemoryCopy, MoveParams, PROTOCOL_VERSION, PathOrigin,
+    PendingId, PermissionMode, Plan, PlanAnswer, PlanDecision, PlanUsage, ProcessId, Prompt,
+    PromptDelivery, PromptParams, Question, QuestionAnswer, QueuedPromptParams, ReadFileParams,
+    RenameParams, Request, RequestId, ResponseBody, ResponseResult, SearchOutcome, SearchScope,
+    Seq, ServerMessage, SessionCount, SessionCursor, SessionLookupParams, SessionResumeParams,
+    SessionSearchId, SessionSearchParams, SessionsOlderParams, SetEffortParams, SetModeParams,
+    SetModelParams, Settings, SignIn, SignInWait, StartParams, StopProcessParams, StopTaskParams,
+    TerminalId, TerminalInputParams, TerminalOpenParams, TerminalOwner, TerminalParams,
+    TerminalResizeParams, TerminalSize, TranscriptItem, TransferAction, TransferParams,
+    TurnOutcome, UsageWindow, WaitingPrompt, WaitingState,
 };
 use rustix::process::{Pid, Signal};
 use serde_json::{Value, json};
@@ -2061,6 +2062,65 @@ async fn malformed_requests_get_an_error_and_the_connection_stays() {
     assert!(refused.contains("\"type\":\"refused\""), "{refused}");
 }
 
+/// The agent's folder is a git checkout, where `flake.nix` moved into `nixos/`.
+#[tokio::test]
+async fn changed_files_are_located_up_to_the_most_asked_for() {
+    let setup = Setup::new();
+    let mut client = setup.connect().await;
+    let work = setup.work();
+    let status = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&work)
+        .status()
+        .expect("this test needs git");
+    assert!(status.success());
+    std::fs::create_dir(work.join("nixos")).unwrap();
+    std::fs::write(work.join("nixos/flake.nix"), "{ }\n").unwrap();
+    std::fs::write(work.join("notes.txt"), "remember the milk\n").unwrap();
+    let agent = client.start(&work, "garbage first").await;
+    client.says(agent, "Still here.").await;
+    client.idle(agent).await;
+    let mut paths = vec![
+        work.join("flake.nix"),
+        PathBuf::from("notes.txt"),
+        work.join("deleted.rs"),
+    ];
+    paths.resize(MAX_LOCATED_FILES + 1, PathBuf::from("notes.txt"));
+
+    let located = client
+        .ok(Request::AgentLocateFiles(LocateFilesParams {
+            agent,
+            paths,
+        }))
+        .await;
+
+    let ResponseBody::FileLocations { locations } = located else {
+        panic!("{located:?}");
+    };
+    assert_eq!(locations.len(), MAX_LOCATED_FILES);
+    assert_eq!(
+        locations.get(..3),
+        Some(
+            &[
+                FileLocation {
+                    path: work.join("flake.nix"),
+                    now: FileNow::Moved {
+                        to: work.join("nixos/flake.nix"),
+                    },
+                },
+                FileLocation {
+                    path: PathBuf::from("notes.txt"),
+                    now: FileNow::Here,
+                },
+                FileLocation {
+                    path: work.join("deleted.rs"),
+                    now: FileNow::Gone,
+                },
+            ][..]
+        )
+    );
+}
+
 #[tokio::test]
 async fn a_file_comes_with_its_edits() {
     let setup = Setup::new();
@@ -2086,6 +2146,7 @@ async fn a_file_comes_with_its_edits() {
             agent,
             path: PathBuf::from(path),
             ignored: IgnoredSearch::Quick,
+            origin: PathOrigin::Text,
         })
     };
     let edit = |path: &str, old_text: &str, new_text: &str| FileEdit {
@@ -2133,6 +2194,7 @@ async fn files_settings_sessions_and_agent_settings() {
             agent,
             path: PathBuf::from(path),
             ignored: IgnoredSearch::Quick,
+            origin: PathOrigin::Text,
         })
     };
     assert_eq!(
