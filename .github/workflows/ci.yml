@@ -1,14 +1,16 @@
-# Builds, lints and tests the workspace on Linux and Windows, and keeps the Windows desktop app.
+# Builds, lints and tests the workspace on Linux and Windows. Started by hand or by a release tag,
+# it also keeps the Windows desktop app.
 # Each action is pinned to a commit, since a tag can move: the comment names its version.
 # The dev shell is Nix; CI installs the same libraries with apt and runs plain cargo.
-# It runs on each push to main and on each pull request. For another branch, start it by hand:
-# `gh workflow run ci.yml --ref <branch>`, or from the Actions tab.
+# It runs on each push to main, each release tag and each pull request. For another branch, start
+# it by hand: `gh workflow run ci.yml --ref <branch>`, or from the Actions tab.
 
 name: CI
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -18,6 +20,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # No debugger runs here: line tables keep a panic's lines, and the builds and their cache shrink.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   linux:
@@ -37,7 +41,6 @@ jobs:
           # The phone's target, for the state the mobile app shares.
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo check --workspace --all-targets
       # The shared state builds for Android, where the mobile app runs.
       - run: cargo check -p cockpit_app --target aarch64-linux-android
       - run: cargo clippy --workspace --all-targets -- -D warnings
@@ -102,9 +105,12 @@ jobs:
       - run: cargo clippy -p cockpit_mobile --features app --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo test -p cockpit_mobile --features app
-      # Builds the app, and copies the speech library's DLLs into target/release/speech.
-      - run: ./contrib/transcribe/speech-dlls.ps1 release
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      # Builds the app, and copies the speech library's DLLs into target/release/speech. The release
+      # build takes minutes, so it runs only when started by hand or by a release tag.
+      - if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        run: ./contrib/transcribe/speech-dlls.ps1 release
+      - if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: yetack-desktop-windows
           path: |

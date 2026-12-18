@@ -73,11 +73,12 @@ AR_aarch64_linux_android=<llvm>/llvm-ar \
 
 ## CI
 
-CI (`.github/workflows/ci.yml`) runs on each push to `main` and on each pull request.
-It runs plain cargo, without Nix, on Linux and on Windows: it checks, lints and tests the workspace and the mobile app's window, and keeps the Windows desktop app's release build as an artifact.
+CI (`.github/workflows/ci.yml`) runs on each push to `main`, each release tag and each pull request.
+It runs plain cargo, without Nix, on Linux and on Windows: it lints and tests the workspace and the mobile app's window. Started by hand or by a release tag, it also keeps the Windows desktop app's release build as an artifact.
 Its Windows job is the only real Windows test.
 Its Linux job also puts the app in the tarball's layout with `contrib/release/speech-libs.sh`, as the release does, and checks that ldd finds every library there.
-To run it on another branch, use `gh workflow run ci.yml --ref <branch>` or the Actions tab.
+To run it on another branch, or to get the Windows artifact, use `gh workflow run ci.yml --ref <branch>` or the Actions tab's "Run workflow".
+[test-and-ci-speed.md](./test-and-ci-speed.md) says how to keep the tests and CI fast.
 
 ## Checking Unix code from Windows
 
