@@ -711,6 +711,7 @@ dependencies = [
  "cockpit_protocol",
  "image",
  "jiff",
+ "percent-encoding",
  "pulldown-cmark",
  "serde",
  "serde_json",
