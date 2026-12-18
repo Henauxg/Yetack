@@ -17,7 +17,9 @@ Several agent sessions work on this repository at once, so each task gets its ow
 3. Build the feature or the fix in the worktree. Run `just check` and `just fmt` in the dev shell, then commit on the branch.
    Each bug fix comes with a test that failed before the fix.
 4. Run `/review fix`, then `/review-standard fix`, and commit their fixes on the branch.
-   When a change touches both the daemon and the desktop app, run `/review fix` in two agents at once, one per side.
+   Both reviews cover the whole branch, which is the skills' default target: give them no commit or range.
+   When a change touches both the daemon and the desktop app, run `/review fix` in two agents at once, one per side, each over the whole branch.
+   If the task grows after a review, run step 4 again.
 5. If `main` has moved on, merge it into the branch and run the tests there.
 6. Once the user agrees, delete `docs/mockups/<topic>/` in a last commit on the branch, so that `main` never holds it. The branch's history keeps it until step 8.
    Then squash-merge the branch from the main checkout: `git merge --squash <branch>`, then commit.
