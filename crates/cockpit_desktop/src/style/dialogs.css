@@ -11,6 +11,11 @@
   background: rgba(0, 0, 0, 0.62);
 }
 
+/* Holds the dialog in the overlay without a box of its own, as `ui/dialogs.rs` says. */
+.dialog-frame {
+  display: contents;
+}
+
 .dialog {
   display: flex;
   flex-direction: column;

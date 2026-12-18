@@ -704,7 +704,7 @@ html.splitting .sidebar {
   animation: fade-out var(--motion-out) var(--ease-in) forwards;
 }
 
-.overlay.leaving > .dialog {
+.overlay.leaving > .dialog-frame > .dialog {
   animation: dialog-out var(--motion-out) var(--ease-in) forwards;
 }
 
