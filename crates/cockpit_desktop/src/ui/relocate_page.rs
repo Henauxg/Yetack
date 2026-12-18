@@ -162,10 +162,7 @@ pub fn RelocatePage(form: RelocateForm) -> Element {
             class: "page-form relocate",
             aria_label: heading,
             // A click beside a dropdown, or beside the list of folders, closes it.
-            onclick: move |event| {
-                event.stop_propagation();
-                cockpit.update(move |state| relocate::close_lists(state, agent));
-            },
+            onclick: move |_| cockpit.update(move |state| relocate::close_lists(state, agent)),
             div { class: "page-head",
                 h2 { "{heading}" }
             }

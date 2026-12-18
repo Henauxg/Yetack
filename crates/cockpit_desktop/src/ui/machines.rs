@@ -24,7 +24,6 @@ use cockpit_app::state::{
 };
 use cockpit_protocol::PROGRAM;
 use dioxus::html::ScrollBehavior;
-use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 
 use crate::bridge;
@@ -146,15 +145,7 @@ pub fn MachinesPage(view: MachinesView) -> Element {
             class: "page-form accounts machines",
             role: "region",
             aria_label: "Machines",
-            // A press here is no press beside the page: a drag that selects an error to copy may
-            // end past its edge, which would close it. The mouse's side buttons go on to the page.
-            onmousedown: move |event| {
-                if event.trigger_button() == Some(MouseButton::Primary) {
-                    event.stop_propagation();
-                }
-            },
-            onclick: move |event| {
-                event.stop_propagation();
+            onclick: move |_| {
                 if menu_open {
                     cockpit.update(|state| {
                         machines::close_menu(state);

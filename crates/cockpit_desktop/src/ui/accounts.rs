@@ -548,10 +548,7 @@ pub fn AccountsListPage(view: AccountsView) -> Element {
                 // The page may have closed already: nothing to focus then.
                 let _ = event.data().set_focus(true).await;
             },
-            onclick: move |event| {
-                event.stop_propagation();
-                close_menu();
-            },
+            onclick: move |_| close_menu(),
             div { class: "page-head",
                 h2 { title: "{intro}", "Accounts" HelpMark {} }
             }
@@ -832,7 +829,6 @@ pub fn AddAccountPage(form: AddAccountForm) -> Element {
             class: "page-form add-account",
             role: "region",
             aria_label: "Add an account",
-            onclick: move |event| event.stop_propagation(),
             div { class: "page-head",
                 h2 { "Add an account" }
             }

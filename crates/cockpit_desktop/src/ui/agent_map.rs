@@ -393,8 +393,7 @@ pub fn AgentMapPage(view: MapView) -> Element {
             class: "page-form agent-map",
             role: "region",
             aria_label: "Agent map",
-            onclick: move |event| {
-                event.stop_propagation();
+            onclick: move |_| {
                 if menu_open {
                     cockpit.update(subagent_menu::close);
                 }

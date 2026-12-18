@@ -149,8 +149,7 @@ pub fn TaskPage(form: TaskForm) -> Element {
         div {
             class: "page-form task-form",
             aria_label: heading,
-            onclick: move |event| {
-                event.stop_propagation();
+            onclick: move |_| {
                 if menu_open {
                     cockpit.update(|state| tasks::with_form(state, tab, |form| form.menu = None));
                 }

@@ -64,10 +64,7 @@ pub fn CopyAccountsPage(form: CopyAccountsForm) -> Element {
                 // The page may have closed already: nothing to focus then.
                 let _ = event.data().set_focus(true).await;
             },
-            onclick: move |event| {
-                event.stop_propagation();
-                close_menu();
-            },
+            onclick: move |_| close_menu(),
             div { class: "page-head",
                 h2 { "Copy accounts" }
             }

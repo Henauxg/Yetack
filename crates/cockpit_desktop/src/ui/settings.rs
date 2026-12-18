@@ -143,7 +143,6 @@ pub fn SettingsPage(view: SettingsView) -> Element {
             class: "page-form settings",
             role: "region",
             aria_label: "Settings",
-            onclick: move |event| event.stop_propagation(),
             div { class: "section-tabs", role: "tablist", aria_label: "Settings",
                 {tab(SettingsTab::General, IconKind::Gear, "General")}
                 {tab(SettingsTab::Keyboard, IconKind::Keyboard, "Keyboard")}
