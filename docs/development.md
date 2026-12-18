@@ -4,14 +4,14 @@ Read [AGENTS.md](../AGENTS.md) first: it says how to develop, and points to the 
 
 ## Build and run
 
-Everything runs inside the dev shell, which has stable Rust, nightly rustfmt, clippy, just, shellcheck and the WebKitGTK libraries:
+Everything runs inside the dev shell, which has stable Rust, nightly rustfmt, clippy, just, shellcheck, Deno and the WebKitGTK libraries:
 
 ```sh
 nix develop
 just          # lists the recipes
 just run      # builds the Linux daemons it carries, then builds and runs the app
-just check    # the tests and clippy as CI runs them, and shellcheck on the scripts in contrib/
-just fmt      # formats the code
+just check    # the tests, clippy and Deno's checks as CI runs them, and shellcheck on the shell scripts
+just fmt      # formats the code: the Rust and the page scripts
 ```
 
 With [direnv](https://direnv.net), run `direnv allow` once in the checkout: the dev shell then loads whenever you enter the folder, with no `nix develop`. [nix-direnv](https://github.com/nix-community/nix-direnv) caches it, so that it loads at once after the first time. Put your own additions in `.envrc.local`, which git ignores.
@@ -19,6 +19,8 @@ With [direnv](https://direnv.net), run `direnv allow` once in the checkout: the 
 The recipes run cargo with quiet flags, so the output stays short.
 For a quick build without the tests, run `cargo check -q --workspace --all-targets`.
 The coding standard's settings apply on their own: the workspace lints and `.cargo/config.toml` set clippy, and the root `rustfmt.toml` sets rustfmt, which must be the dev shell's nightly one.
+
+The scripts the apps run in their pages are `.js` files beside the Rust files that load them with `include_str!`. `just check-js` lints them, checks their types and checks their format with Deno, which the root `deno.json` sets up, and `just fmt` formats them, at 100 columns as rustfmt does. CI installs the dev shell's version of Deno, 2.9.8, so that both format alike, and outside the dev shell, as on Windows, `just check` and `just fmt` need that version too (`winget install DenoLand.Deno --version 2.9.8`). Deno's lint drops its two rules against `window`, which are for its own runtime: a page's script has a window. The type check reads the scripts as JavaScript with `checkJs`, and `page_scripts.d.ts` declares the `dioxus` object that Dioxus gives each script and the globals the scripts put on `window`. It is not strict yet: most variables and parameters have no type, and the check finds misspelled properties, wrong calls and DOM elements used as the wrong kind.
 
 On Wayland, the desktop finds the window's icon through a desktop entry, which a build from source does not install, so KWin and the taskbar show a generic icon. `just desktop-entry` installs one for your user in `~/.local/share`, kept out of the app menu, with the icon. Restart the app to see it. Delete both files before you install a packaged Yetack, whose menu entry this one would hide: `rm ~/.local/share/applications/yetack-desktop.desktop ~/.local/share/icons/hicolor/scalable/apps/yetack.svg`.
 

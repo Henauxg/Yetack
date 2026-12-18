@@ -53,6 +53,35 @@ mainly about one abstraction may be named freely.
 
 This shows a file's purpose at a glance.
 
+### Put code in another language in a file of its own
+
+Code in another language that Rust code passes on, such as a web view's
+JavaScript, a SQL query, a shell script or a shader, goes in a file of that
+language once it is longer than five lines. The file sits beside the Rust file
+that loads it and is named after it, with a suffix when that file loads
+several. Rust takes it with `include_str!`, or, if possible, with a macro that
+checks it as it reads it, such as sqlx's `query_file!` for a query, whose path
+starts at the crate's root
+([implementation.md](implementation.md#check-queries-as-the-code-compiles)).
+A shorter piece, such as one expression, may stay a string literal.
+
+```
+src/
+  page.rs             const SCRIPT: &str = include_str!("page.js");
+  page.js
+  store.rs            loads store_insert.sql and store_prune.sql
+  store_insert.sql
+  store_prune.sql
+```
+
+Exception: a test's input, which may stay inline so that the test reads in one
+piece.
+
+In its own file, the code gets its language's tools: highlighting and
+completion in the editor, a linter, a formatter, a type checker, and the
+reviews that read source code. In a Rust string it gets none of them, and it
+reads as data.
+
 ### Do not implement APIs in non-leaf modules
 
 A non-leaf module contains only module declarations (not definitions) and

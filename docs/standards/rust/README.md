@@ -14,7 +14,7 @@ rule is replaced, and our own rules are added (strong types in
 | --- | --- |
 | [organization.md](organization.md) | crates, modules and files, imports, formatting |
 | [api_design.md](api_design.md) | ownership, function inputs and outputs, errors, types, traits, naming, accessors, attributes |
-| [implementation.md](implementation.md) | implementation concerns, concurrency, macros, unsafe code, unstable features, tests |
+| [implementation.md](implementation.md) | implementation concerns, concurrency, databases, macros, unsafe code, unstable features, tests |
 | [documentation.md](documentation.md) | doc comments and code comments |
 
 ## Goals

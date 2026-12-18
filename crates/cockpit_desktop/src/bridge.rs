@@ -115,465 +115,15 @@ pub const PASTED_IMAGE: &str = "The pasted image";
 
 /// Waits for its settings, then passes on events. Message and field names are serde's names for
 /// `BridgeMessage`, `KeyPress`, `KeyTarget` and `KeyMode`.
-const SCRIPT: &str = r#"
-const settings = await dioxus.recv();
-let mode = { answer_letters: false, map_answers: [], answer_numbers: false, question_tabs: false, palette: false, dialog: false, bindings: [], talk: null, dictating: false, enter_stops: null };
-const send = (message) => dioxus.send(message);
-// The talk key's binding while it is down: its release, or the window's blur, stops the
-// dictation it holds. Kept from the press, since the mode may drop the talk key meanwhile.
-let talking = null;
-// An Enter that stopped a dictation is down: its repeats send nothing, even once the text is in.
-let enterStopped = false;
-// The sidebar row or machine header that has the focus, as the app names it.
-const sidebarItem = (element) => {
-  const data = element?.dataset;
-  if (data?.rowAgent !== undefined) {
-    return { kind: "agent", id: Number(data.rowAgent) };
-  }
-  if (data?.headMachine !== undefined) {
-    return { kind: "machine", id: Number(data.headMachine) };
-  }
-  if (data?.headProject !== undefined) {
-    return { kind: "project", id: data.headProject };
-  }
-  return null;
-};
-// The field besides the message that has the focus and takes dictation, as the app names it: a
-// quote's comment, a page's prompt, or a question's "Other" answer.
-const dictationField = (element) => {
-  if (element === null) {
-    return null;
-  }
-  if (element.id === settings.comment_field_id) {
-    return "comment";
-  }
-  if (element instanceof Element && element.hasAttribute(settings.dictates_attribute)) {
-    const page = pageOf(element);
-    return page === null ? null : { prompt: page };
-  }
-  const data = element.dataset;
-  if (data?.answerItem !== undefined) {
-    return { answer: { item: Number(data.answerItem), asked: Number(data.answerAsked) } };
-  }
-  return null;
-};
-(async () => {
-  for (;;) {
-    mode = await dioxus.recv();
-  }
-})();
-window.addEventListener("focus", () => send({ type: "focus", focused: true }));
-window.addEventListener("blur", () => {
-  send({ type: "focus", focused: false });
-  // A key that comes up in another window sends no keyup here.
-  enterStopped = false;
-  if (talking !== null) {
-    talking = null;
-    send({ type: "talk", action: "blur" });
-  }
-});
-// The mouse's back (3) and forward (4) buttons go through the file view's history over the file
-// view and the files pane. Nowhere do they leave the page, as the web view would.
-const BACK_BUTTON = 3;
-const FORWARD_BUTTON = 4;
-const sideButton = (event) => event.button === BACK_BUTTON || event.button === FORWARD_BUTTON;
-for (const name of ["mousedown", "auxclick"]) {
-  document.addEventListener(name, (event) => {
-    if (sideButton(event)) {
-      event.preventDefault();
-    }
-  });
-}
-document.addEventListener("mouseup", (event) => {
-  if (!sideButton(event)) {
-    return;
-  }
-  event.preventDefault();
-  const over = event.target instanceof Element
-    && event.target.closest(`[${settings.file_view_attribute}], #${settings.files_pane_id}`) !== null;
-  if (over) {
-    send({ type: "file_history", travel: event.button === FORWARD_BUTTON ? "forward" : "back" });
-  }
-});
-// A window that opens behind another gets no blur.
-send({ type: "focus", focused: document.hasFocus() });
-// A menu that takes the focus remembers where it took it from, for Esc to give it back. A menu
-// opened from another keeps the first one's.
-document.addEventListener("focusin", (event) => {
-  if (!(event.target instanceof Element) || !event.target.matches('[role="menu"][data-own-keys]')) {
-    return;
-  }
-  const from = event.relatedTarget;
-  if (!(from instanceof Element) || from.closest('[role="menu"]') === null) {
-    window[settings.menu_focus_key] = from;
-  }
-});
-// Undo and redo in text fields. WebKitGTK binds no key to its own, which also goes out of step
-// when the app writes a field's text, so the script keeps a history per field.
-const textInputTypes = ["text", "search", "url", "email"];
-// The key of the page of a dock that holds `element`, or null.
-const pageOf = (element) => {
-  const page = element instanceof Element ? element.closest(`[${settings.page_attribute}]`) : null;
-  return page === null ? null : page.getAttribute(settings.page_attribute);
-};
-const isTextField = (element) => (element instanceof HTMLTextAreaElement
-  || (element instanceof HTMLInputElement && textInputTypes.includes(element.type)))
-  && !element.readOnly && !element.disabled;
-const groupedKinds = ["insertText", "insertCompositionText", "deleteContentBackward", "deleteContentForward"];
-const histories = new WeakMap();
-const snapshot = (field) => ({ value: field.value, start: field.selectionStart, end: field.selectionEnd });
-const remember = (steps, step) => {
-  steps.push(step);
-  if (steps.length > settings.undo_steps) {
-    steps.shift();
-  }
-};
-// One history per field, and per agent in the composer, whose text area the agents share.
-const historyOf = (field) => {
-  let scopes = histories.get(field);
-  if (scopes === undefined) {
-    scopes = new Map();
-    histories.set(field, scopes);
-  }
-  const scope = field.dataset.agent ?? "";
-  let history = scopes.get(scope);
-  if (history === undefined) {
-    history = { undo: [], redo: [], last: snapshot(field), kind: "", at: 0, wroteWord: false };
-    scopes.set(scope, history);
-  }
-  return history;
-};
-// A text the app wrote since the field's last edit, such as a palette pick, is a step of its own.
-const catchUp = (field) => {
-  const history = historyOf(field);
-  if (field.value !== history.last.value) {
-    remember(history.undo, history.last);
-    history.redo = [];
-    history.last = snapshot(field);
-    history.kind = "";
-  }
-  return history;
-};
-document.addEventListener("beforeinput", (event) => {
-  const field = event.target;
-  if (!isTextField(field)) {
-    return;
-  }
-  const history = catchUp(field);
-  const kind = event.inputType;
-  const now = Date.now();
-  // Typing, or deleting, makes one step until a pause, another kind of edit, or a new word once
-  // the step holds one.
-  const word = /\S/.test(event.data ?? "");
-  const newWord = word && history.wroteWord && /\s/.test(field.value.charAt(field.selectionStart - 1));
-  const grouped = groupedKinds.includes(kind) && kind === history.kind
-    && now - history.at < settings.undo_pause_ms && !newWord;
-  if (!grouped) {
-    remember(history.undo, snapshot(field));
-    history.wroteWord = false;
-  }
-  history.wroteWord = history.wroteWord || word;
-  history.redo = [];
-  history.kind = kind;
-  history.at = now;
-}, true);
-document.addEventListener("input", (event) => {
-  if (isTextField(event.target)) {
-    historyOf(event.target).last = snapshot(event.target);
-  }
-}, true);
-const undo = (field, redo) => {
-  const history = catchUp(field);
-  const step = (redo ? history.redo : history.undo).pop();
-  if (step === undefined) {
-    return;
-  }
-  remember(redo ? history.undo : history.redo, snapshot(field));
-  field.value = step.value;
-  field.setSelectionRange(step.start, step.end);
-  history.last = snapshot(field);
-  history.kind = "";
-  // The fields follow the keyboard alone: an input event gives the app the restored text.
-  field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: redo ? "historyRedo" : "historyUndo" }));
-};
-document.addEventListener("keydown", (event) => {
-  if (event.isComposing) {
-    return;
-  }
-  const target = event.target;
-  if (target !== null && target.closest(`[${settings.records_keys_attribute}]`) !== null) {
-    return;
-  }
-  // A key in a page of a dock is the page's: the chat's keys stay out, as under a dialog.
-  const page = pageOf(target);
-  const covered = mode.dialog || page !== null;
-  // Backspace in a path field goes up a folder only from the end of its text, with nothing
-  // selected. Anywhere else it deletes, and the app's handler does not see it.
-  if (event.key === "Backspace" && target instanceof Element && target.hasAttribute(settings.path_field_attribute)
-    && (target.selectionStart !== target.value.length || target.selectionEnd !== target.value.length)) {
-    event.stopPropagation();
-    return;
-  }
-  const composer = target !== null && target.id === settings.composer_id;
-  const field = !composer && target !== null
-    && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
-  const where = composer ? "composer" : field ? "field" : "page";
-  const key = event.key;
-  // Esc first cancels a dictation, and drops its text. Nothing else sees it, such as a palette or
-  // a dialog it would close.
-  if (key === "Escape" && mode.dictating && !event.repeat) {
-    event.preventDefault();
-    event.stopPropagation();
-    talking = null;
-    send({ type: "talk", action: "cancel" });
-    return;
-  }
-  const command = event.ctrlKey || event.metaKey;
-  const plain = !command && !event.altKey;
-  const into = dictationField(target);
-  const button = target !== null && target.matches('button, [role="button"]');
-  const answer = mode.enter_stops?.answer;
-  // Enter stops the dictation, as the talk key does, and the next one sends the message, adds the
-  // quote, answers or submits the page's prompt. On the page, a button keeps its Enter. Ctrl+Enter
-  // stops a dictation into a page's prompt too, since it would submit it. A dictation into an
-  // answer stops with any Enter on its card, except Shift+Enter in a field, which adds a line. It
-  // stops with Enter in the composer or on the page too.
-  const stops = mode.enter_stops === "message"
-    ? !covered && plain && !event.shiftKey && (composer || (where === "page" && !button))
-    : mode.enter_stops === "comment"
-      ? plain && !event.shiftKey && into === "comment"
-      : mode.enter_stops?.prompt !== undefined
-        ? !event.altKey && !event.shiftKey && into?.prompt === mode.enter_stops.prompt
-        : answer !== undefined && !covered && target !== null
-          && ((target.closest(`[data-question-item="${answer.item}"]`) !== null && !(event.shiftKey && field))
-            || (plain && !event.shiftKey && (composer || (where === "page" && !button))));
-  // The handlers of a field or a card, which would answer or start the agent, see no Enter that
-  // stops.
-  const own = mode.enter_stops !== "message";
-  if (key === "Enter" && stops) {
-    event.preventDefault();
-    if (own) {
-      event.stopPropagation();
-    }
-    if (!event.repeat) {
-      enterStopped = true;
-      send({ type: "talk", action: "stop" });
-    }
-    return;
-  }
-  if (key === "Enter" && event.repeat && enterStopped) {
-    event.preventDefault();
-    if (own) {
-      event.stopPropagation();
-    }
-    return;
-  }
-  const letter = key.length === 1 ? key.toLowerCase() : "";
-  if (command && !event.altKey && (letter === "z" || (letter === "y" && !event.shiftKey)) && isTextField(target)) {
-    event.preventDefault();
-    undo(target, letter === "y" || event.shiftKey);
-    return;
-  }
-  // Left and Right switch questions from the composer, the page itself or the question card.
-  // Elsewhere they scroll what has the focus.
-  const questionArrow = mode.question_tabs && !event.shiftKey && (key === "ArrowLeft" || key === "ArrowRight")
-    && (composer || target === null || target === document.body || target.closest(".question-card") !== null);
-  const answers = (mode.answer_letters && settings.answer_keys.includes(letter))
-    || (mode.answer_numbers && (/^[1-9]$/.test(key) || key === "Enter"))
-    || questionArrow;
-  // The arrows on a sidebar row or machine header move the selection and fold the machines.
-  const focused = sidebarItem(target);
-  if (focused !== null && plain && !event.shiftKey && !covered && settings.sidebar_keys.includes(key)) {
-    event.preventDefault();
-    send({ type: "sidebar_key", key, focused });
-    return;
-  }
-  const text = composer ? target.value : "";
-  // A command's shortcut, as the Settings page sets it. A key reads as one character in lower
-  // case, as the app reads it.
-  const pressed = key.length === 1 ? key.toLowerCase() : key;
-  // The talk key dictates: its press and its release go to the app, and its repeats nowhere.
-  const talk = mode.talk;
-  if (talk != null && pressed === talk.key && talk.ctrl === command && talk.alt === event.altKey
-    && talk.shift === event.shiftKey && ((where !== "field" && !covered) || into !== null)) {
-    event.preventDefault();
-    if (!event.repeat && talking === null) {
-      talking = talk;
-      send({ type: "talk", action: "press", field: into ?? "message" });
-    }
-    return;
-  }
-  const bound = mode.bindings.find((binding) => binding.key === pressed && binding.ctrl === command
-    && binding.alt === event.altKey && binding.shift === event.shiftKey);
-  const titleField = target !== null && settings.title_field_ids.includes(target.id);
-  // A block's or an account card's head moves it with Alt+Up and Alt+Down, rather than the
-  // selected agent.
-  const moves = event.altKey && !command && !event.shiftKey && (key === "ArrowUp" || key === "ArrowDown");
-  if (moves && target !== null && target.closest("[data-own-moves]") !== null) {
-    return;
-  }
-  let take = false;
-  if (bound !== undefined) {
-    take = bound.reach === "everywhere"
-      || (bound.reach === "page_or_title" && !covered && (where === "page" || titleField))
-      || (bound.reach === "outside_fields" && where !== "field" && !covered)
-      || (bound.reach === "page" && where === "page" && !covered);
-    // Where its command does not reach, F5 runs nothing, and still never reloads the page.
-    if (!take && key === settings.page_reload_key) {
-      event.preventDefault();
-      return;
-    }
-  } else if (key === "Escape") {
-    take = document.querySelector(`[${settings.takes_escape_attribute}]`) === null;
-  } else if (key === settings.page_reload_key) {
-    // Taken everywhere, whatever its shortcut runs: it never reloads the page.
-    take = true;
-  } else if (page !== null && page.startsWith(settings.map_page_prefix)) {
-    // The map moves and folds with its keys wherever the focus is in its page, but in a text field
-    // or in a row's menu. Enter on one of its buttons still presses the button.
-    const mapKey = settings.map_keys.includes(key) || (mode.map_answers.includes(page) && settings.answer_keys.includes(letter));
-    take = where !== "field" && plain && !event.shiftKey && mapKey
-      && !(target !== null && target.closest("[data-own-keys]") !== null)
-      && !(key === "Enter" && target !== null && target.matches('button, [role="button"]'));
-  } else if (where === "composer" && event.altKey && !command && !event.shiftKey && key === "Enter") {
-    // Alt+Enter queues the message until the turn ends.
-    take = true;
-  } else if (where === "composer" && plain) {
-    take = (mode.palette && (["ArrowUp", "ArrowDown", "Tab"].includes(key) || (key === "Enter" && !event.shiftKey)))
-      || (text === "" && answers)
-      || (key === "Enter" && !event.shiftKey);
-  } else if (where === "page" && plain && !covered
-    // A tree or a menu takes its own keys: Enter or a digit there acts on it, and answers nothing.
-    && !(target !== null && target.closest("[data-own-keys]") !== null)
-    && (answers || (mode.send_again && key === "Enter" && !event.shiftKey))) {
-    take = !(key === "Enter" && target !== null && target.matches('button, [role="button"]'));
-  }
-  if (!take) {
-    return;
-  }
-  event.preventDefault();
-  // A command's shortcut takes the page's selection with it, which Ctrl+F looks for. A selection
-  // longer than the app takes goes as none: cut, it could end in half a character.
-  const selected = bound === undefined || where !== "page" ? "" : document.getSelection()?.toString() ?? "";
-  const selection = selected.length > settings.max_selection ? "" : selected;
-  send({
-    type: "key",
-    key,
-    ctrl: event.ctrlKey,
-    shift: event.shiftKey,
-    alt: event.altKey,
-    meta: event.metaKey,
-    target: where,
-    composer_text: text,
-    pane: target !== null && target.closest(`[${settings.file_view_attribute}]`) !== null ? "file" : "chat",
-    selection,
-    in_find: target !== null && settings.find_field_ids.includes(target.id),
-    page,
-  });
-}, true);
-// The talk key's release, or the release of one of its modifiers, stops the dictation it holds.
-document.addEventListener("keyup", (event) => {
-  if (event.key === "Enter") {
-    enterStopped = false;
-  }
-  const talk = talking;
-  if (talk === null) {
-    return;
-  }
-  const released = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-  const modifier = (talk.ctrl && (released === "Control" || released === "Meta"))
-    || (talk.alt && released === "Alt") || (talk.shift && released === "Shift");
-  if (released === talk.key || modifier) {
-    talking = null;
-    send({ type: "talk", action: "release" });
-  }
-}, true);
-// The composer's text goes to the app with the caret, which tells the "/" word being typed, and
-// so do a page's prompt, with its page, and a quote's comment.
-document.addEventListener("input", (event) => {
-  const target = event.target;
-  if (target === null) {
-    return;
-  }
-  const caret = target.selectionStart ?? target.value.length;
-  if (target instanceof Element && target.hasAttribute(settings.prompt_attribute)) {
-    const page = pageOf(target);
-    if (page !== null) {
-      send({ type: "prompt_input", page, text: target.value, caret });
-    }
-    return;
-  }
-  if (target.id === settings.comment_field_id) {
-    send({ type: "comment_input", text: target.value, caret });
-    return;
-  }
-  if (target.id !== settings.composer_id) {
-    return;
-  }
-  const agent = Number(target.dataset.agent);
-  if (Number.isInteger(agent)) {
-    send({ type: "composer_input", agent, text: target.value, caret });
-  }
-});
-// A press outside a page of a dock closes that page's dropdown, as a click beside it in the page
-// does.
-document.addEventListener("pointerdown", (event) => {
-  send({ type: "press", page: pageOf(event.target) });
-}, true);
-document.addEventListener("paste", (event) => {
-  const items = event.clipboardData ? Array.from(event.clipboardData.items) : [];
-  const page = pageOf(event.target);
-  for (const item of items) {
-    if (item.kind !== "file" || !item.type.startsWith("image/")) {
-      continue;
-    }
-    const file = item.getAsFile();
-    if (file === null) {
-      continue;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const url = String(reader.result);
-      send({ type: "image", media_type: file.type, data: url.slice(url.indexOf(",") + 1), page });
-    };
-    reader.readAsDataURL(file);
-  }
-});
-await new Promise(() => {});
-"#;
+const SCRIPT: &str = include_str!("bridge.js");
 
 /// Copies the text it receives, with the older API as a fallback where the clipboard API is
 /// refused.
-const COPY_SCRIPT: &str = r#"
-const text = await dioxus.recv();
-try {
-  await navigator.clipboard.writeText(text);
-} catch (error) {
-  const area = document.createElement("textarea");
-  area.value = text;
-  area.style.position = "fixed";
-  area.style.opacity = "0";
-  document.body.appendChild(area);
-  area.select();
-  document.execCommand("copy");
-  area.remove();
-}
-"#;
+const COPY_SCRIPT: &str = include_str!("bridge_copy.js");
 
 /// Puts the text it receives in a text field, caret at the end. The field may not be on the page
 /// yet, as the composer when the agent was just selected: it then waits a few frames for it.
-const FIELD_TEXT_SCRIPT: &str = r#"
-const { field_id, text, caret } = await dioxus.recv();
-for (let frame = 0; frame < 30; frame++) {
-  const field = document.getElementById(field_id);
-  if (field !== null) {
-    field.value = text;
-    field.selectionStart = field.selectionEnd = caret ?? text.length;
-    break;
-  }
-  await new Promise((resolve) => requestAnimationFrame(resolve));
-}
-"#;
+const FIELD_TEXT_SCRIPT: &str = include_str!("bridge_field_text.js");
 
 /// Gives the focus to the field whose id it receives.
 const FOCUS_SCRIPT: &str = r#"
@@ -582,17 +132,7 @@ document.getElementById(field_id)?.focus();
 "#;
 
 /// Scrolls the element whose id it receives into view, and plays the chat's reveal on it again.
-const REVEAL_ELEMENT_SCRIPT: &str = r#"
-const [id, revealed] = await dioxus.recv();
-const element = document.getElementById(id);
-if (element !== null) {
-  element.scrollIntoView({ block: "nearest" });
-  element.classList.remove(revealed);
-  void element.offsetWidth;
-  element.classList.add(revealed);
-  element.addEventListener("animationend", () => element.classList.remove(revealed), { once: true });
-}
-"#;
+const REVEAL_ELEMENT_SCRIPT: &str = include_str!("bridge_reveal_element.js");
 
 const FOCUS_SELECTOR_SCRIPT: &str = r#"
 const selector = await dioxus.recv();
@@ -601,104 +141,32 @@ document.querySelector(selector)?.focus();
 
 /// Gives the focus back to the element whose id it receives when it lost it, at each of the next 10
 /// frames, about 160 ms.
-const KEEP_FOCUS_SCRIPT: &str = r#"
-const id = await dioxus.recv();
-for (let frame = 0; frame < 10; frame++) {
-  await new Promise((resolve) => requestAnimationFrame(resolve));
-  const element = document.getElementById(id);
-  if (element !== null && document.activeElement !== element) {
-    element.focus();
-  }
-}
-"#;
+const KEEP_FOCUS_SCRIPT: &str = include_str!("bridge_keep_focus.js");
 
 /// Gives the focus to the element whose id it receives when the focus is in an inert part of it,
 /// once the page shows the render.
-const FOCUS_OUT_OF_INERT_SCRIPT: &str = r#"
-const id = await dioxus.recv();
-await new Promise((resolve) => requestAnimationFrame(resolve));
-const element = document.getElementById(id);
-const active = document.activeElement;
-if (element !== null && active !== null && element.contains(active) && active.closest("[inert]") !== null) {
-  element.focus({ preventScroll: true });
-}
-"#;
+const FOCUS_OUT_OF_INERT_SCRIPT: &str = include_str!("bridge_focus_out_of_inert.js");
 
 /// Gives the focus to a field when the focus is in what a selector finds, or on nothing.
-const FOCUS_FROM_SCRIPT: &str = r#"
-const [selector, field_id] = await dioxus.recv();
-await new Promise((resolve) => requestAnimationFrame(resolve));
-const active = document.activeElement;
-if (active === null || active === document.body || active.closest(selector) !== null) {
-  document.getElementById(field_id)?.focus({ preventScroll: true });
-}
-"#;
+const FOCUS_FROM_SCRIPT: &str = include_str!("bridge_focus_from.js");
 
 /// Gives the focus to the field whose id it receives, the caret at the end of its text.
-const FOCUS_AT_END_SCRIPT: &str = r#"
-const field_id = await dioxus.recv();
-const field = document.getElementById(field_id);
-if (field !== null) {
-  field.focus();
-  field.setSelectionRange(field.value.length, field.value.length);
-}
-"#;
+const FOCUS_AT_END_SCRIPT: &str = include_str!("bridge_focus_at_end.js");
 
 /// Gives the focus to the field whose id it receives, the caret at the end of its text. A field
 /// that has the focus keeps its caret.
-const FOCUS_KEEPING_CARET_SCRIPT: &str = r#"
-const field_id = await dioxus.recv();
-const field = document.getElementById(field_id);
-if (field !== null && document.activeElement !== field) {
-  field.focus();
-  field.setSelectionRange(field.value.length, field.value.length);
-}
-"#;
+const FOCUS_KEEPING_CARET_SCRIPT: &str = include_str!("bridge_focus_keeping_caret.js");
 
 /// Focuses the field whose id it receives, and types the text it receives next at its end, as a
 /// key press would: its `input` event reaches the app as typing does, so keys typed after it come
 /// after it.
-const TYPE_AT_END_SCRIPT: &str = r#"
-const field_id = await dioxus.recv();
-const text = await dioxus.recv();
-const field = document.getElementById(field_id);
-if (field !== null) {
-  field.focus();
-  // The composer's undo history adds a step on beforeinput, as for a key press.
-  field.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, data: text, inputType: "insertText" }));
-  const end = field.value.length;
-  field.setRangeText(text, end, end, "end");
-  field.dispatchEvent(new InputEvent("input", { bubbles: true, data: text, inputType: "insertText" }));
-}
-"#;
+const TYPE_AT_END_SCRIPT: &str = include_str!("bridge_type_at_end.js");
 
 /// Types the text it receives at the caret of the field whose id it receives, as one step of its
 /// undo history, with a space on each side where a word touches it. It gives the field the focus
 /// when told to.
 #[cfg(feature = "voice")]
-const INSERT_AT_CARET_SCRIPT: &str = r#"
-const field_id = await dioxus.recv();
-const text = await dioxus.recv();
-const focus = await dioxus.recv();
-const field = document.getElementById(field_id);
-if (field !== null) {
-  if (focus) {
-    field.focus();
-  }
-  const start = field.selectionStart;
-  const end = field.selectionEnd;
-  const before = field.value.slice(0, start);
-  const after = field.value.slice(end);
-  const typed = (before === "" || /\s$/.test(before) ? "" : " ") + text
-    + (after === "" || /^\s/.test(after) ? "" : " ");
-  // Not typing's "insertText": the undo history would join the text to the keys typed just
-  // before or after it.
-  const inputType = "insertReplacementText";
-  field.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, data: typed, inputType }));
-  field.setRangeText(typed, start, end, "end");
-  field.dispatchEvent(new InputEvent("input", { bubbles: true, data: typed, inputType }));
-}
-"#;
+const INSERT_AT_CARET_SCRIPT: &str = include_str!("bridge_insert_at_caret.js");
 
 /// Gives the focus to the field whose id it receives, its text selected.
 const SELECT_SCRIPT: &str = r#"
@@ -723,102 +191,10 @@ document.getElementById(element_id)?.scrollIntoView({ block: "nearest" });
 /// Brings a tab into view along the row that scrolls it, and moves nothing else: a dock that
 /// opens with the tab can hold it below the window for a frame, where `scrollIntoView` would scroll
 /// the whole window.
-const REVEAL_TAB_SCRIPT: &str = r#"
-const element_id = await dioxus.recv();
-const tab = document.getElementById(element_id);
-let row = tab?.parentElement ?? null;
-while (row !== null && !["auto", "scroll"].includes(getComputedStyle(row).overflowX)) {
-  row = row.parentElement;
-}
-if (tab !== null && row !== null) {
-  const box = tab.getBoundingClientRect();
-  const view = row.getBoundingClientRect();
-  if (box.left < view.left) {
-    row.scrollLeft -= view.left - box.left;
-  } else if (box.right > view.right) {
-    row.scrollLeft += Math.min(box.right - view.right, box.left - view.left);
-  }
-}
-"#;
+const REVEAL_TAB_SCRIPT: &str = include_str!("bridge_reveal_tab.js");
 
 /// Keeps a menu opened at the pointer and its submenus inside the window, in the window it runs in.
-const MENU_FIT_SCRIPT: &str = r#"
-// Keeps a menu opened at the pointer (`fits-window`) and its submenus inside the window by their
-// measured size: CSS places a menu at the pointer and a submenu beside its row. The
-// fit runs before the menu is drawn, and again when its rows change its size.
-const MENU_MARGIN = 8;
-// The gap between a menu and its submenu, and a submenu's least width, as the style sheet sets them.
-const SUBMENU_GAP = 9;
-const SUBMENU_MIN_WIDTH = 180;
-const FITTED_MENUS = ".popover.fits-window, .fits-window .popover.submenu";
-const clamp = (value, low, high) => Math.max(low, Math.min(value, high));
-const fitMenu = (menu) => {
-  if (!menu.isConnected) {
-    return;
-  }
-  const bottom = window.innerHeight - MENU_MARGIN;
-  const right = window.innerWidth - MENU_MARGIN;
-  menu.style.removeProperty("max-height");
-  menu.style.removeProperty("max-width");
-  menu.style.removeProperty("overflow-y");
-  menu.style.removeProperty("top");
-  menu.style.removeProperty("left");
-  if (menu.offsetHeight > bottom - MENU_MARGIN) {
-    menu.style.maxHeight = `${bottom - MENU_MARGIN}px`;
-    menu.style.overflowY = "auto";
-  }
-  const [width, height] = [menu.offsetWidth, menu.offsetHeight];
-  if (menu.classList.contains("submenu")) {
-    // From the menu's place, not its drawn box, which its opening animation still scales.
-    const anchor = menu.offsetParent;
-    const owner = anchor?.offsetParent;
-    if (anchor == null || owner == null) {
-      return;
-    }
-    const place = getComputedStyle(owner);
-    const anchorTop = parseFloat(place.top) + owner.clientTop + anchor.offsetTop - owner.scrollTop;
-    const anchorLeft = parseFloat(place.left) + owner.clientLeft + anchor.offsetLeft;
-    const top = anchorTop + menu.offsetTop;
-    menu.style.top = `${clamp(top, MENU_MARGIN, bottom - height) - anchorTop}px`;
-    // Beside the menu on the side with more room, narrower to fit it: its labels end with "…".
-    // Over the menu, which would cover the row that opened it, only past its least width.
-    const besideRight = anchorLeft + menu.offsetLeft;
-    const roomRight = right - besideRight;
-    const roomLeft = anchorLeft - SUBMENU_GAP - MENU_MARGIN;
-    const onRight = width <= roomRight || roomRight >= roomLeft;
-    const room = onRight ? roomRight : roomLeft;
-    if (width > room && room >= SUBMENU_MIN_WIDTH) {
-      menu.style.maxWidth = `${room}px`;
-    }
-    const shown = menu.offsetWidth;
-    const left = onRight ? besideRight : anchorLeft - SUBMENU_GAP - shown;
-    menu.style.left = `${clamp(left, MENU_MARGIN, right - shown) - anchorLeft}px`;
-    return;
-  }
-  const place = getComputedStyle(menu);
-  const top = parseFloat(place.top);
-  const left = parseFloat(place.left);
-  menu.style.top = `${clamp(top, MENU_MARGIN, bottom - height)}px`;
-  menu.style.left = `${clamp(left, MENU_MARGIN, right - width)}px`;
-  // An open submenu moves with its menu.
-  menu.querySelectorAll(".popover.submenu").forEach(fitMenu);
-};
-// It also gives the first fit of a menu observed, before it is drawn.
-const menuSizes = new ResizeObserver((entries) => entries.forEach((entry) => fitMenu(entry.target)));
-new MutationObserver((changes) => {
-  for (const change of changes) {
-    for (const node of change.addedNodes) {
-      if (!(node instanceof Element)) {
-        continue;
-      }
-      const menus = node.matches(FITTED_MENUS) ? [node] : [];
-      menus.push(...node.querySelectorAll(FITTED_MENUS));
-      menus.forEach((menu) => menuSizes.observe(menu));
-    }
-  }
-}).observe(document.body, { childList: true, subtree: true });
-window.addEventListener("resize", () => document.querySelectorAll(FITTED_MENUS).forEach(fitMenu));
-"#;
+const MENU_FIT_SCRIPT: &str = include_str!("bridge_menu_fit.js");
 
 /// Answers whether the window has the focus. It runs after the blur that asks, so it sees the
 /// window's own loss of focus when that caused the blur.
@@ -827,24 +203,7 @@ const WINDOW_FOCUSED_SCRIPT: &str = "return document.hasFocus();";
 /// Brings into view the row the selector it receives finds, in the page of the docks that has the
 /// focus first: each dock may show a page with a list. Only the list that scrolls the row moves:
 /// `scrollIntoView` would also scroll the whole window sideways when the row is wider than its dock.
-const SCROLL_TO_HIGHLIGHTED_SCRIPT: &str = r#"
-const [selector, page_attribute] = await dioxus.recv();
-const page = document.activeElement?.closest(`[${page_attribute}]`) ?? null;
-const row = page?.querySelector(selector) ?? document.querySelector(selector);
-let list = row?.parentElement ?? null;
-while (list !== null && !["auto", "scroll"].includes(getComputedStyle(list).overflowY)) {
-  list = list.parentElement;
-}
-if (row !== null && list !== null) {
-  const box = row.getBoundingClientRect();
-  const view = list.getBoundingClientRect();
-  if (box.top < view.top) {
-    list.scrollTop -= view.top - box.top;
-  } else if (box.bottom > view.bottom) {
-    list.scrollTop += Math.min(box.bottom - view.bottom, box.top - view.top);
-  }
-}
-"#;
+const SCROLL_TO_HIGHLIGHTED_SCRIPT: &str = include_str!("bridge_scroll_to_highlighted.js");
 
 /// Gives the focus to the element whose id it receives, or with no id, to the element the last
 /// menu took it from. An element gone or inert keeps nothing.

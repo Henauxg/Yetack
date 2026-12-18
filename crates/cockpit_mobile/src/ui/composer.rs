@@ -15,31 +15,12 @@ use crate::phone_state::Picker;
 
 /// Writes the text it receives into the field it names, where the caret goes to the end. The
 /// field keeps the focus, so the keyboard stays up.
-const FIELD_TEXT_SCRIPT: &str = r#"
-const [id, text] = await dioxus.recv();
-const field = document.getElementById(id);
-if (field && field.value !== text) {
-  field.value = text;
-  field.setSelectionRange(text.length, text.length);
-}
-"#;
+const FIELD_TEXT_SCRIPT: &str = include_str!("composer_field_text.js");
 
 /// Gives the field it receives the focus, which opens the keyboard. The page under a menu stays
 /// inert until the render that closes the menu. An inert field takes no focus, so the script
 /// waits up to ten frames.
-const FOCUS_SCRIPT: &str = r#"
-const id = await dioxus.recv();
-const focus = (frames) => {
-  const field = document.getElementById(id);
-  if (!field) return;
-  if (field.closest("[inert]")) {
-    if (frames > 0) requestAnimationFrame(() => focus(frames - 1));
-    return;
-  }
-  field.focus();
-};
-focus(10);
-"#;
+const FOCUS_SCRIPT: &str = include_str!("composer_focus.js");
 
 /// The id of `agent`'s message field.
 fn field_id(agent: AgentId) -> String {

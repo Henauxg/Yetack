@@ -81,8 +81,8 @@ build: speech-dlls
 build:
     cargo build --release -p yetack -p cockpit_desktop
 
-# Runs what CI runs, and shellcheck on the update script.
-check: test clippy shellcheck
+# Runs what CI runs, and shellcheck on the shell scripts.
+check: test clippy check-js shellcheck
 
 # Runs the workspace's tests.
 test:
@@ -96,19 +96,28 @@ clippy:
     cargo clippy -q -p cockpit_client --features russh --all-targets -- -D warnings
     cargo clippy -q -p cockpit_mobile --features app --all-targets -- -D warnings
 
-# Checks the shell scripts in contrib/.
+# deno.json sets what they check. Deno must be the dev shell's version, which CI installs too.
+
+# Lints the scripts the apps run in their pages, checks their types, and checks their format.
+check-js:
+    deno lint -q
+    deno check -q crates
+    deno fmt -q --check
+
+# Checks the shell scripts in contrib/, and the ones the app runs on a server.
 [unix]
 shellcheck:
-    shellcheck -s sh contrib/update-daemon.sh contrib/install-daemon.sh contrib/release/build.sh contrib/release/install.sh contrib/release/speech-libs.sh contrib/readme-screenshot.sh contrib/mobile-screenshots.sh contrib/android/build-apk.sh
+    shellcheck -s sh contrib/update-daemon.sh contrib/install-daemon.sh contrib/release/build.sh contrib/release/install.sh contrib/release/speech-libs.sh contrib/readme-screenshot.sh contrib/mobile-screenshots.sh contrib/android/build-apk.sh crates/cockpit_desktop/src/server_daemon_receive.sh crates/cockpit_desktop/src/server_daemon_probe.sh
 
 # Checks the shell scripts, on Linux only.
 [windows]
 shellcheck:
     @echo "shellcheck runs on Linux only"
 
-# Formats the code. It needs the dev shell's nightly rustfmt.
+# Formats the code: the Rust with the dev shell's nightly rustfmt, and the page scripts with Deno.
 fmt:
     cargo fmt
+    deno fmt -q
 
 standard_repo := "https://github.com/Henauxg/rust-standard"
 

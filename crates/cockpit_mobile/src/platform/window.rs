@@ -38,19 +38,7 @@ const DEFAULT_DATA_HOME: &str = ".local/share";
 
 /// The page's script that copies the text it receives. The clipboard API is missing where the
 /// page is not a secure context.
-const COPY_SCRIPT: &str = r#"
-const text = await dioxus.recv();
-try {
-  await navigator.clipboard.writeText(text);
-} catch {
-  const field = document.createElement("textarea");
-  field.value = text;
-  document.body.append(field);
-  field.select();
-  document.execCommand("copy");
-  field.remove();
-}
-"#;
+const COPY_SCRIPT: &str = include_str!("window.js");
 
 #[derive(Clone)]
 pub struct Platform;
