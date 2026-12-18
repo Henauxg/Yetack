@@ -250,6 +250,11 @@ label.icon-button,
   color: var(--text-bright);
 }
 
+.crumb-link:hover {
+  background: var(--raised);
+  color: var(--text-bright);
+}
+
 .dialog-tab:not(.selected):hover,
 .section-tab:not(.selected):hover {
   border-bottom-color: #444444;
@@ -349,6 +354,7 @@ label.icon-button,
 .mcp-tab:active,
 .copy-button:not(:disabled):active,
 .back-button:active,
+.crumb-link:active,
 .fold-lines:active,
 .call-fold:active,
 .repeat-count:active,

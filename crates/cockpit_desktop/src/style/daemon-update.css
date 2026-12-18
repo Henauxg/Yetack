@@ -28,7 +28,8 @@
   font-weight: 600;
 }
 
-.no-daemon-card p {
+.no-daemon-card p,
+.update-page p {
   margin: 0;
 }
 
@@ -426,6 +427,75 @@
   padding: 22px 24px 20px;
 }
 
+/* The same screens in the Machines page: the page itself, under the way back to its list. The
+   text stops at a width that keeps its lines readable in a wide dock. */
+.update-page > .page-body {
+  gap: 16px;
+}
+
+.update-page > .page-body > * {
+  max-width: 640px;
+}
+
+.update-page h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.update-page .update-card-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+}
+
+.update-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+.crumb-link {
+  flex: none;
+  margin-left: -4px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+}
+
+.crumb-arrow {
+  flex: none;
+  display: inline-flex;
+}
+
+.crumb-here {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-soft);
+}
+
+/* A narrow dock stacks the two versions, the arrow turned down between them. */
+@container (max-width: 420px) {
+  .update-page .version-pair {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .update-page .version-arrow {
+    justify-self: center;
+    transform: rotate(90deg);
+  }
+}
+
 .update-card-head {
   display: flex;
   gap: 14px;
@@ -448,7 +518,8 @@
   min-width: 0;
 }
 
-.no-daemon-card .update-card-lead {
+.no-daemon-card .update-card-lead,
+.update-page .update-card-lead {
   margin: 4px 0 0;
   color: var(--muted);
   font-size: 13.5px;

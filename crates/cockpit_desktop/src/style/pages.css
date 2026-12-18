@@ -86,18 +86,6 @@
   min-height: 0;
 }
 
-/* The way back from a machine's update screens to the Machines page's list. */
-.page-steps {
-  flex: none;
-  padding: 12px 20px 0;
-}
-
-.page-back {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
 /* In a narrow dock, each control goes under its label. */
 @container (max-width: 520px) {
   /* The task page's labels go above their controls. */

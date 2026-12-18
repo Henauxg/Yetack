@@ -278,20 +278,6 @@ pub fn PageShown(page: PageKey) -> Element {
         Page::Accounts(page) => accounts_view::page(page),
         Page::Machines(view) => match view.update {
             Some(machine) => rsx! {
-                div { class: "page-steps",
-                    button {
-                        class: "link-button page-back",
-                        onclick: move |_| {
-                            cockpit.update(|state| {
-                                if let Some(view) = state.ui.pages.machines_mut() {
-                                    view.update = None;
-                                }
-                            });
-                        },
-                        Icon { kind: IconKind::ArrowLeft, size: 14 }
-                        "All machines"
-                    }
-                }
                 DaemonUpdateScreens { machine, place: ScreensPlace::Page }
             },
             None => rsx! {
