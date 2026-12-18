@@ -51,6 +51,26 @@ const rectOf = (stop) => {
 };
 const elementOf = (stop) =>
   stop.range === undefined ? stop.chip : stop.range.startContainer.parentElement;
+function* outerRects(element) {
+  for (let box = element; box !== null; box = box.parentElement) {
+    yield box.getBoundingClientRect();
+  }
+}
+const placeOf = (stop) => placed(rectOf(stop), outerRects(elementOf(stop)));
+// The piece of text that holds the character at `at`, or the one before it at the `end` of a match.
+const locate = (pieces, at, end) => {
+  let low = 0;
+  let high = pieces.length - 1;
+  while (low < high) {
+    const middle = (low + high + 1) >> 1;
+    if (pieces[middle].start <= at - (end ? 1 : 0)) {
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return pieces[low];
+};
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // Scrolls the boxes that cut `rect` sideways, such as a wide code block, until it shows.
 const showSideways = (element, rect, last) => {
@@ -71,11 +91,15 @@ const showSideways = (element, rect, last) => {
   }
 };
 
+const NO_MATCHES = { starts: [], ends: [], pieces: [], ranges: [] };
+
 class Finder {
   constructor(pane) {
     this.pane = pane;
     this.want = { open: false, agent: null, query: "", match_case: false, target: "" };
     this.stops = [];
+    // Where every match is in the searched text, past the count's cap too, and their ranges.
+    this.matches = NO_MATCHES;
     this.capped = false;
     this.current = -1;
     // Where the current stop is, so that a search after the page changed finds it again.
@@ -93,6 +117,11 @@ class Finder {
     this.timer = null;
     this.reported = "";
     this.root = null;
+    this.scroller = null;
+    // The ranges each of the find's highlights holds, by the highlight's name.
+    this.painted = new Map();
+    // The frame that brings the highlight up to date with the view.
+    this.frame = null;
   }
 
   // The element the find searches and the box that scrolls it, once the page shows what the app
@@ -171,10 +200,12 @@ class Finder {
       this.timer = null;
     }
     this.stops = [];
+    this.matches = NO_MATCHES;
     this.current = -1;
     this.point = null;
     this.opening = null;
     this.root = null;
+    this.scroller = null;
     this.paint();
     this.reported = "";
   }
@@ -199,61 +230,47 @@ class Finder {
       pieces.push({ node, start: text.length });
       text += /** @type {Text} */ (node).data;
     }
-    const locate = (at, end) => {
-      let low = 0;
-      let high = pieces.length - 1;
-      while (low < high) {
-        const middle = (low + high + 1) >> 1;
-        if (pieces[middle].start <= at - (end ? 1 : 0)) {
-          low = middle;
-        } else {
-          high = middle - 1;
-        }
-      }
-      return pieces[low];
-    };
-    const matches = [];
-    this.capped = false;
     const pattern = new RegExp(escaped(this.want.query), this.want.match_case ? "gu" : "giu");
-    for (const match of text.matchAll(pattern)) {
-      if (matches.length >= settings.max_matches) {
-        this.capped = true;
-        break;
-      }
-      const start = locate(match.index, false);
-      const end = locate(match.index + match[0].length, true);
-      matches.push({
-        range: new StaticRange({
-          startContainer: start.node,
-          startOffset: match.index - start.start,
-          endContainer: end.node,
-          endOffset: match.index + match[0].length - end.start,
-        }),
-      });
-    }
+    this.matches = { ...matchesIn(text, pattern), pieces, ranges: [] };
+    const count = this.matches.starts.length;
     // A closed fold's chip counts as its matches, where the fold is.
-    const chips = this.pane === "chat" ? [...root.querySelectorAll(`.${settings.chip_class}`)] : [];
-    const stops = [];
-    let next = 0;
-    for (const chip of chips) {
-      while (
-        next < matches.length &&
-        order(chip, 0, matches[next].range.startContainer, matches[next].range.startOffset) < 0
-      ) {
-        stops.push(matches[next]);
-        next += 1;
+    const chips = this.pane === "chat"
+      ? [...root.querySelectorAll(`.${settings.chip_class}`)].map((chip) => ({
+        chip,
+        before: firstPast(
+          0,
+          count,
+          (index) => this.matchRange(index),
+          (range) => order(chip, 0, range.startContainer, range.startOffset) >= 0,
+        ),
+        count: Number(chip.textContent) || 0,
+      }))
+      : [];
+    const { stops, capped } = stopsOf(count, chips, settings.max_matches);
+    this.capped = capped;
+    for (const stop of stops) {
+      if (stop.match !== undefined) {
+        stop.range = this.matchRange(stop.match);
       }
-      const count = Number(chip.textContent) || 0;
-      for (let index = 0; index < count; index += 1) {
-        stops.push({ chip, index });
-      }
-    }
-    stops.push(...matches.slice(next));
-    if (stops.length > settings.max_matches) {
-      stops.length = settings.max_matches;
-      this.capped = true;
     }
     return stops;
+  }
+
+  // The range of the find's match `index`, made when first asked for: past the count's cap, the
+  // find needs only those near the view.
+  matchRange(index) {
+    const { starts, ends, pieces, ranges } = this.matches;
+    if (ranges[index] === undefined) {
+      const start = locate(pieces, starts[index], false);
+      const end = locate(pieces, ends[index], true);
+      ranges[index] = new StaticRange({
+        startContainer: start.node,
+        startOffset: starts[index] - start.start,
+        endContainer: end.node,
+        endOffset: ends[index] - end.start,
+      });
+    }
+    return ranges[index];
   }
 
   // The top of the pane's view that nothing covers: the file's find box covers the file's top.
@@ -302,19 +319,13 @@ class Finder {
     }
     // From the view: the first stop whose bottom is below the view's top. When the count stopped
     // before the view, no stop is current, rather than one far above.
-    const top = this.viewTop(scroller);
-    let low = 0;
-    let high = stops.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (rectOf(stops[middle]).bottom <= top) {
-        low = middle + 1;
-      } else {
-        high = middle;
-      }
-    }
-    if (low < stops.length) {
-      return low;
+    const below = firstBelow(
+      stops.length,
+      (index) => placeOf(stops[index]),
+      this.viewTop(scroller),
+    );
+    if (below < stops.length) {
+      return below;
     }
     return this.capped ? -1 : 0;
   }
@@ -341,6 +352,7 @@ class Finder {
   // Searches the page as it is, and finds the current stop in it again.
   update(found) {
     this.root = found.root;
+    this.scroller = found.scroller;
     this.stops = this.search(found.root);
     this.current = this.pick(found.scroller);
     const here = this.stops[this.current];
@@ -395,27 +407,70 @@ class Finder {
     if (!highlights) {
       return;
     }
-    const others = `find-${this.pane}`;
-    const mark = `find-${this.pane}-current`;
     const here = this.stops[this.current];
-    const ranges = this.stops.filter((stop) => stop.range !== undefined && stop !== here).map((
-      stop,
-    ) => stop.range);
-    if (ranges.length > 0) {
-      CSS.highlights.set(others, new Highlight(...ranges));
-    } else {
-      CSS.highlights.delete(others);
-    }
-    if (here?.range !== undefined) {
-      const highlight = new Highlight(here.range);
-      highlight.priority = 1;
-      CSS.highlights.set(mark, highlight);
-    } else {
-      CSS.highlights.delete(mark);
-    }
+    this.highlight(`find-${this.pane}-current`, here?.range === undefined ? [] : [here.range], 1);
+    this.paintNear();
     if (here?.chip !== undefined) {
       here.chip.setAttribute(settings.current_attribute, "");
     }
+  }
+
+  // Highlights the other matches near the view only: with WebKitGTK's compositing off, the paint
+  // after a highlight with thousands of ranges near the view takes seconds.
+  paintNear() {
+    if (!highlights) {
+      return;
+    }
+    const ranges = [];
+    const count = this.matches.starts.length;
+    if (this.scroller !== null && this.scroller.isConnected && count > 0) {
+      const { top, bottom } = this.scroller.getBoundingClientRect();
+      const [first, last] = nearView(
+        count,
+        (index) => placeOf({ range: this.matchRange(index) }),
+        top,
+        bottom,
+        (bottom - top) * settings.highlight_margin_views,
+        settings.max_highlighted,
+      );
+      const current = this.stops[this.current]?.match;
+      for (let index = first; index < last; index += 1) {
+        if (index !== current) {
+          ranges.push(this.matchRange(index));
+        }
+      }
+    }
+    this.highlight(`find-${this.pane}`, ranges, 0);
+  }
+
+  // The view moved: the highlight follows it at the next frame.
+  follow() {
+    if (this.frame === null && this.matches.starts.length > 0) {
+      this.frame = requestAnimationFrame(() =>
+        guarded(() => {
+          this.frame = null;
+          this.paintNear();
+        })
+      );
+    }
+  }
+
+  // A new highlight repaints what it covers, even with the same ranges, so these keep the old one.
+  highlight(name, ranges, priority) {
+    const painted = this.painted.get(name) ?? [];
+    if (
+      ranges.length === painted.length && ranges.every((range, at) => sameRange(range, painted[at]))
+    ) {
+      return;
+    }
+    this.painted.set(name, ranges);
+    if (ranges.length === 0) {
+      CSS.highlights.delete(name);
+      return;
+    }
+    const highlight = new Highlight(...ranges);
+    highlight.priority = priority;
+    CSS.highlights.set(name, highlight);
   }
 
   // Brings the current stop into view: opens the fold that holds it, on its last match when the
@@ -533,6 +588,19 @@ new MutationObserver((records) =>
   attributes: true,
   attributeFilter: ["class", "data-agent"],
 });
+// The highlights follow a scroll of the find's pane, and a resize of the window.
+document.addEventListener("scroll", (event) =>
+  guarded(() => {
+    for (const finder of Object.values(finders)) {
+      if (event.target === finder.scroller) {
+        finder.follow();
+      }
+    }
+  }), { capture: true, passive: true });
+window.addEventListener(
+  "resize",
+  () => guarded(() => Object.values(finders).forEach((finder) => finder.follow())),
+);
 // Enter in a find's field and F3 outside dialogs go to the next match, with Shift to the one
 // before.
 document.addEventListener("keydown", (event) =>

@@ -1,8 +1,8 @@
 //! Ctrl+F: the chat's find, a bar under the header that pushes the chat down, and the file view's,
 //! a box over the top right of the file. A page script searches what the page shows, highlights
-//! the matches with the CSS Custom Highlight API, scrolls to the current one, and tells the app
-//! how many it found. In the chat, a fold that is closed counts the matches it hides on a chip
-//! (`find_folds`), and the script opens the fold when the find reaches it.
+//! the matches near the view with the CSS Custom Highlight API, scrolls to the current one, and
+//! tells the app how many it found. In the chat, a fold that is closed counts the matches it hides
+//! on a chip (`find_folds`), and the script opens the fold when the find reaches it.
 
 use cockpit_app::state::docks::{Dock, PopoutId};
 use cockpit_app::state::find::{self, FindDraft, FindPane, FindReport};
@@ -45,6 +45,13 @@ pub(super) const SKIP_CLASS: &str = "find-skip";
 /// Past this many matches, the find stops counting, and the bar shows "10000+".
 const MAX_MATCHES: u32 = 10_000;
 
+/// At most this many matches are highlighted, those near the view: with WebKitGTK's compositing
+/// off, the paint after a highlight with thousands of ranges near the view takes seconds.
+const MAX_HIGHLIGHTED: u32 = 300;
+
+/// How far past the view's top and bottom a match is near the view, in the view's heights.
+const HIGHLIGHT_MARGIN_VIEWS: f64 = 1.0;
+
 /// How long the script waits after a change of the page before it searches again, in
 /// milliseconds: a working agent changes the chat many times a second.
 const RERUN_MS: u32 = 250;
@@ -60,8 +67,9 @@ const REVEAL_AT: f64 = 0.35;
 const OPEN_WAIT_MS: u32 = 1_500;
 
 /// Waits for its settings, then follows the finds the app sends. Field names are serde's names
-/// for `Settings`, `FindCommand` and `FindReport`.
-const SCRIPT: &str = include_str!("find.js");
+/// for `Settings`, `FindCommand` and `FindReport`. Its logic that needs no page comes first, in a
+/// file of its own that `deno test` can load.
+const SCRIPT: &str = concat!(include_str!("find_stops.js"), include_str!("find.js"));
 
 #[derive(Debug, Serialize)]
 struct Settings {
@@ -95,6 +103,8 @@ struct Settings {
     current_attribute: &'static str,
     reveal_event: &'static str,
     max_matches: u32,
+    max_highlighted: u32,
+    highlight_margin_views: f64,
     rerun_ms: u32,
     view_margin_px: u16,
     reveal_at: f64,
@@ -126,6 +136,8 @@ impl Settings {
             current_attribute: "data-find-current",
             reveal_event: REVEAL_EVENT,
             max_matches: MAX_MATCHES,
+            max_highlighted: MAX_HIGHLIGHTED,
+            highlight_margin_views: HIGHLIGHT_MARGIN_VIEWS,
             rerun_ms: RERUN_MS,
             view_margin_px: VIEW_MARGIN_PX,
             reveal_at: REVEAL_AT,
@@ -589,6 +601,8 @@ mod tests {
             "current_attribute": "data-find-current",
             "reveal_event": "yetack-find-reveal",
             "max_matches": 10_000,
+            "max_highlighted": 300,
+            "highlight_margin_views": 1.0,
             "rerun_ms": 250,
             "view_margin_px": 24,
             "reveal_at": 0.35,

@@ -27,3 +27,29 @@ declare function osc8Filter(): {
   filter(data: string | Uint8Array): string | Uint8Array;
   reset(): void;
 };
+
+/** `ui/find_stops.js`: the find's logic that needs no page, in front of `find.js`. */
+type FindRect = { top: number; bottom: number; width: number; height: number };
+declare function matchesIn(text: string, pattern: RegExp): { starts: number[]; ends: number[] };
+declare function stopsOf<Chip>(
+  matchCount: number,
+  chips: { chip: Chip; before: number; count: number }[],
+  max: number,
+): { stops: { match?: number; chip?: Chip; index?: number; range?: StaticRange }[]; capped: boolean };
+declare function firstPast<Value>(
+  low: number,
+  high: number,
+  valueAt: (index: number) => Value,
+  past: (value: Value) => boolean,
+): number;
+declare function placed(rect: FindRect, outers: Iterable<FindRect>): FindRect;
+declare function firstBelow(count: number, rectAt: (index: number) => FindRect, top: number): number;
+declare function nearView(
+  count: number,
+  rectAt: (index: number) => FindRect,
+  top: number,
+  bottom: number,
+  margin: number,
+  cap: number,
+): [number, number];
+declare function sameRange(a: AbstractRange, b: AbstractRange): boolean;
