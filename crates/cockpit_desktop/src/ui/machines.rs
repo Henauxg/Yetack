@@ -13,7 +13,6 @@ use cockpit_app::state::machine_status::{StatusAction, StripAction};
 use cockpit_app::state::machines::{
     self, MachineChange, MachineRow, RowNote, RowVersion, ServerRow, UpdateLine, VersionCell,
 };
-use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::server_setup::{
     self, BootStart, InstallReport, InstallStep, ServerSetup, SetupStage, Starter,
 };
@@ -134,7 +133,6 @@ pub fn MachinesPage(view: MachinesView) -> Element {
     };
     let (servers, sourced): (Vec<_>, Vec<_>) =
         rows.iter().cloned().partition(|row| row.source.is_none());
-    let close = move |_| cockpit.update(|state| pages::close(state, PageKey::Machines));
     let menu_open = view.menu.is_some() || view.source_menu.is_some();
     let menu = view.menu.and_then(|menu| {
         let row = rows.iter().find(|row| row.machine == menu.machine)?;
@@ -166,9 +164,6 @@ pub fn MachinesPage(view: MachinesView) -> Element {
             },
             div { class: "page-head",
                 h2 { "Machines" }
-                button { class: "icon-button small", aria_label: "Close", onclick: close,
-                    Icon { kind: IconKind::Close, size: 14 }
-                }
             }
             div { class: "page-body",
                 div { class: "machine-table",

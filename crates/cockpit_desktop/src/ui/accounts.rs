@@ -554,9 +554,6 @@ pub fn AccountsListPage(view: AccountsView) -> Element {
             },
             div { class: "page-head",
                 h2 { title: "{intro}", "Accounts" HelpMark {} }
-                button { class: "icon-button small", aria_label: "Close", onclick: close,
-                    Icon { kind: IconKind::Close, size: 14 }
-                }
             }
             div {
                 class: "page-body",
@@ -838,9 +835,6 @@ pub fn AddAccountPage(form: AddAccountForm) -> Element {
             onclick: move |event| event.stop_propagation(),
             div { class: "page-head",
                 h2 { "Add an account" }
-                button { class: "icon-button small", aria_label: "Close", onclick: close,
-                    Icon { kind: IconKind::Close, size: 14 }
-                }
             }
             div { class: "page-body",
                 div { class: "step-title", span { class: "step-number", "1" } "The account" }

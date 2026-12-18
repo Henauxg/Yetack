@@ -168,23 +168,6 @@ pub fn RelocatePage(form: RelocateForm) -> Element {
             },
             div { class: "page-head",
                 h2 { "{heading}" }
-                button {
-                    class: "icon-button small",
-                    aria_label: match mode {
-                        Mode::Running { .. } => "Hide",
-                        Mode::Form | Mode::Failed { .. } => "Close",
-                    },
-                    title: match mode {
-                        Mode::Running { .. } => "Hide: the conversation goes on its way",
-                        Mode::Form | Mode::Failed { .. } => "",
-                    },
-                    onclick: move |event| match mode {
-                        Mode::Form => cancel(event),
-                        Mode::Running { .. } => hide(event),
-                        Mode::Failed { .. } => dismiss(event),
-                    },
-                    Icon { kind: IconKind::Close, size: 14 }
-                }
             }
             div {
                 class: "page-body",

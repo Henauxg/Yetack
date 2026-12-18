@@ -5,12 +5,10 @@ use cockpit_app::state::account_copy::{self, CopyAccountsForm, CopyRow};
 use cockpit_app::state::accounts::AccountsView;
 use cockpit_app::state::machine_picker;
 use cockpit_app::state::machines::MachineName;
-use cockpit_app::state::pages::{self, PageKey};
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
 use crate::ui::accounts::color_style;
-use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::MachinePicker;
 
 const TARGET_ID: &str = "copy-accounts-to";
@@ -51,7 +49,6 @@ pub fn CopyAccountsPage(form: CopyAccountsForm) -> Element {
         1 => "Copy 1 account".to_owned(),
         count => format!("Copy {count} accounts"),
     };
-    let close = move |_| cockpit.update(|state| pages::close(state, PageKey::Accounts));
     let close_menu = move || {
         if menu {
             cockpit.update(account_copy::close_menu);
@@ -73,9 +70,6 @@ pub fn CopyAccountsPage(form: CopyAccountsForm) -> Element {
             },
             div { class: "page-head",
                 h2 { "Copy accounts" }
-                button { class: "icon-button small", aria_label: "Close", onclick: close,
-                    Icon { kind: IconKind::Close, size: 14 }
-                }
             }
             div {
                 class: "page-body",

@@ -629,9 +629,13 @@ html.splitting .sidebar {
   animation: fade-in var(--motion-in) var(--ease-out) backwards;
 }
 
-.dialog,
-.page-form {
+.dialog {
   animation: dialog-in var(--motion-in) var(--ease-out) backwards;
+}
+
+/* A page is a tab switched to, not a window over the others: it fades in where it stays. */
+.page-form {
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
 }
 
 .popover {

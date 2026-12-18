@@ -73,14 +73,6 @@
   flex-direction: column;
 }
 
-/* The tab's "×" closes a page, and its title names it. */
-.page-head > .icon-button[aria-label="Close"],
-.page-head > .icon-button[aria-label="Hide"],
-.page .map-head > .icon-button[aria-label="Close"],
-.page-form.settings > .page-head {
-  display: none;
-}
-
 .page .zoom-frame {
   flex: 1 1 auto;
   min-height: 0;

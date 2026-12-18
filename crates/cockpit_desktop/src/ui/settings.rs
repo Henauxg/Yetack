@@ -15,7 +15,6 @@ use cockpit_app::prefs::{
     CommentPlacement, EscStop, FirstMark, GroupBy, NotificationLevel, PaneState, ProjectSplit,
     Scrollback, SteerHold, ToolCallDetail,
 };
-use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::{
     RefusedChord, SettingsTab, SettingsView, grouping, notification_levels, settings,
 };
@@ -123,7 +122,6 @@ pub fn SettingsPage(view: SettingsView) -> Element {
     let voice: VoiceDesk = use_context();
     // A computer that cannot run dictation still shows the tab, which says why.
     let voice_built = voice.state.read().dictation != Dictation::NotBuilt;
-    let close = move |_| cockpit.update(|state| pages::close(state, PageKey::Settings));
     let tab = |tab: SettingsTab, icon: IconKind, label: &'static str| {
         let selected = view.tab == tab;
         rsx! {
@@ -146,12 +144,6 @@ pub fn SettingsPage(view: SettingsView) -> Element {
             role: "region",
             aria_label: "Settings",
             onclick: move |event| event.stop_propagation(),
-            div { class: "page-head",
-                h2 { "Settings" }
-                button { class: "icon-button small", aria_label: "Close", onclick: close,
-                    Icon { kind: IconKind::Close, size: 14 }
-                }
-            }
             div { class: "section-tabs", role: "tablist", aria_label: "Settings",
                 {tab(SettingsTab::General, IconKind::Gear, "General")}
                 {tab(SettingsTab::Keyboard, IconKind::Keyboard, "Keyboard")}

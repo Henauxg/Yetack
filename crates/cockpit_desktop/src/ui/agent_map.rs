@@ -9,7 +9,6 @@ use cockpit_app::format;
 use cockpit_app::keymap::Command;
 use cockpit_app::state::agent_map::{self, MapRow, MapTab, MapView, OutlineRow, RowKind, StopKind};
 use cockpit_app::state::call_stage::CallStage;
-use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::{self, actions, chat_rows, subagent_menu};
 use cockpit_protocol::{
     AgentId, AgentStatus, ItemBody, ItemId, Subagent, SubagentRun, SubagentStatus, Timestamp,
@@ -428,12 +427,6 @@ pub fn AgentMapPage(view: MapView) -> Element {
                     title: "Show only the running and failed subagents",
                     onclick: move |_| cockpit.update(agent_map::toggle_only_live),
                     "Running and failed only"
-                }
-                button {
-                    class: "icon-button small",
-                    aria_label: "Close",
-                    onclick: move |_| cockpit.update(move |state| pages::close(state, PageKey::AgentMap(agent))),
-                    Icon { kind: IconKind::Close, size: 14 }
                 }
             }
             div { class: "map-body",
