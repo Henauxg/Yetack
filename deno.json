@@ -1,7 +1,7 @@
 {
   "fmt": {
     "lineWidth": 100,
-    "include": ["crates/**/*.js"]
+    "include": ["crates/**/*.js", "crates/**/*.css"]
   },
   "lint": {
     "include": ["crates/**/*.js"],

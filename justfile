@@ -98,7 +98,7 @@ clippy:
 
 # deno.json sets what they check. Deno must be the dev shell's version, which CI installs too.
 
-# Lints the scripts the apps run in their pages, checks their types, and checks their format.
+# Lints the scripts the apps run in their pages and checks their types, and checks the format of the scripts and the style sheets.
 check-js:
     deno lint -q
     deno check -q crates
@@ -114,7 +114,7 @@ shellcheck:
 shellcheck:
     @echo "shellcheck runs on Linux only"
 
-# Formats the code: the Rust with the dev shell's nightly rustfmt, and the page scripts with Deno.
+# Formats the code: the Rust with the dev shell's nightly rustfmt, the page scripts and the style sheets with Deno.
 fmt:
     cargo fmt
     deno fmt -q

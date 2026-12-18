@@ -4492,15 +4492,11 @@ html.reordering * {
 }
 
 /* A call-sized row after an open run sits as close as after a call. */
-.work-rows
-  + .transcript-entry:has(> :is(.step-call, .notice-line, .notice-line-block):first-child) {
+.work-rows + .transcript-entry:has(> :is(.step-call, .notice-line, .notice-line-block):first-child) {
   margin-top: -14px;
 }
 
-.work-rows:has(+ .transcript-entry > .step-call:first-child)
-  > .work-rows-clip
-  > .transcript-entry:last-child
-  > .step-call.linked-below::after {
+.work-rows:has(+ .transcript-entry > .step-call:first-child) > .work-rows-clip > .transcript-entry:last-child > .step-call.linked-below::after {
   bottom: -6px;
 }
 
@@ -4667,10 +4663,7 @@ html.reordering * {
 /* 6 px between calls and notice lines in a row, in place of the column's 14 px gap: the entry's
    top margin is already -6 px. A "New" divider or an older-step note above the call keeps the
    full gap. */
-.transcript-entry:has(> :is(.step-call, .notice-line, .notice-line-block))
-  + .transcript-entry:has(
-    > :is(.step-call, .notice-line, .notice-line-block):first-child
-  ) {
+.transcript-entry:has(> :is(.step-call, .notice-line, .notice-line-block)) + .transcript-entry:has(> :is(.step-call, .notice-line, .notice-line-block):first-child) {
   margin-top: -14px;
 }
 
@@ -5576,7 +5569,8 @@ html.reordering * {
   border: 1.5px solid #6a6a6a;
   border-radius: 50%;
   box-sizing: border-box;
-  transition: background var(--motion-hover) var(--ease), border-color var(--motion-hover) var(--ease);
+  transition: background var(--motion-hover) var(--ease), border-color var(--motion-hover)
+    var(--ease);
 }
 
 .option-mark.box {
@@ -7345,7 +7339,6 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   height: 100%;
   object-fit: cover;
 }
-
 
 /* A message the daemon sends later, after the messages that wait for Claude. */
 .waiting-row.scheduled {
@@ -9462,7 +9455,6 @@ html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
   }
 }
 
-
 .presence.leaving > .binding-reset {
   animation: fade-out var(--motion-out) var(--ease-in) forwards;
 }
@@ -10086,7 +10078,8 @@ html.splitting * {
 [data-slot] {
   margin-left: var(--slot-before);
   margin-right: var(--slot-after);
-  transition: --slot-before var(--motion-in) var(--ease-out), --slot-after var(--motion-in) var(--ease-out);
+  transition: --slot-before var(--motion-in) var(--ease-out), --slot-after var(--motion-in)
+    var(--ease-out);
 }
 
 .tab-slot {
@@ -10290,7 +10283,8 @@ html.splitting * {
   text-align: center;
   pointer-events: none;
   animation: fade-in var(--motion-in) var(--ease-out) backwards;
-  transition: background var(--motion-hover) var(--ease), border-color var(--motion-hover) var(--ease);
+  transition: background var(--motion-hover) var(--ease), border-color var(--motion-hover)
+    var(--ease);
 }
 
 .dock-zone.bottom {
@@ -10690,7 +10684,6 @@ html.splitting * {
 .file-preview .lines-not-shown {
   padding: 12px 0 0;
 }
-
 
 /* Files pane: the selected agent's folder as a tree, at the window's right edge. */
 
@@ -13766,7 +13759,8 @@ button.map-toggle:hover {
   border: 1px solid var(--line-control);
   background: var(--bg);
   color: var(--dim);
-  transition: border-color var(--motion-hover) var(--ease), box-shadow var(--motion-hover) var(--ease);
+  transition: border-color var(--motion-hover) var(--ease), box-shadow var(--motion-hover)
+    var(--ease);
 }
 
 .folder-field:hover {
@@ -15888,7 +15882,8 @@ html.splitting .sidebar {
   height: 1em;
   border-radius: 50%;
   background: conic-gradient(rgba(45, 212, 191, 0) 0deg 70deg, var(--teal) 360deg);
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 0.16em), #000 calc(100% - 0.15em));
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 0.16em), #000 calc(100% -
+    0.15em));
   mask: radial-gradient(farthest-side, transparent calc(100% - 0.16em), #000 calc(100% - 0.15em));
   vertical-align: -0.15em;
   animation: spin var(--motion-spin) linear infinite;
@@ -15996,7 +15991,6 @@ html.splitting .sidebar {
   height: 1px;
   background: var(--line);
 }
-
 
 /* "No daemon answers": the window's only content until a daemon answers. */
 
