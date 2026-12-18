@@ -34,3 +34,106 @@ pub const STYLESHEET: &str = concat!(
     include_str!("style/tasks.css"),
     include_str!("style/pages.css"),
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The mobile app's style sheet, which follows the desktop's motion.
+    const MOBILE_STYLESHEET: &str = include_str!("../../cockpit_mobile/src/style.css");
+
+    /// The names of the keyframes whose frames set `property`.
+    fn keyframes_setting<'sheet>(sheet: &'sheet str, property: &str) -> Vec<&'sheet str> {
+        let mut names = Vec::new();
+        let mut rest = sheet;
+        while let Some(start) = rest.find("@keyframes ") {
+            let after = &rest[start + "@keyframes ".len()..];
+            let Some(open) = after.find('{') else { break };
+            let name = after[..open].trim();
+            let mut depth = 0_usize;
+            let mut end = after.len();
+            for (at, character) in after[open..].char_indices() {
+                match character {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = open + at;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if after[open..end].contains(&format!("{property}:")) {
+                names.push(name);
+            }
+            rest = &after[end..];
+        }
+        names
+    }
+
+    /// The names of the animations that loop, as the rules write them: the name first.
+    fn looping_animations(sheet: &str) -> Vec<&str> {
+        sheet
+            .split(';')
+            .filter_map(|declaration| declaration.split_once("animation:"))
+            .flat_map(|(_, value)| value.split(','))
+            .filter(|animation| animation.contains("infinite"))
+            .filter_map(|animation| animation.split_whitespace().next())
+            .collect()
+    }
+
+    #[test]
+    fn no_looping_animation_turns_or_moves_its_box() {
+        // With accelerated compositing off, a transform that changes on every frame lays out the
+        // page and paints the whole window again. The phone's spinner is the desktop's.
+        let sheets = [("desktop", STYLESHEET), ("mobile", MOBILE_STYLESHEET)];
+        for (app, sheet) in sheets {
+            let turning = keyframes_setting(sheet, "transform");
+            let looping = looping_animations(sheet);
+            assert!(
+                looping.contains(&"spinner-frame"),
+                "the {app} spinner loops, so the test must find its animation among {looping:?}"
+            );
+            let both: Vec<_> = looping
+                .iter()
+                .filter(|name| turning.contains(name))
+                .collect();
+            assert!(
+                both.is_empty(),
+                "the {app} app's looping animations that set `transform`: {both:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_looping_animation_fades_the_desktop_page() {
+        // An opacity that changes at the screen's rate costs the page a frame each time, and one
+        // that steps back to 1 makes its element a layer and back, which paints the whole window.
+        // The phone's page runs composited, and its one fading loop is the old WebViews' spinner.
+        let fading = keyframes_setting(STYLESHEET, "opacity");
+        let looping = looping_animations(STYLESHEET);
+        assert!(
+            looping.contains(&"step-checker"),
+            "a running step's square loops, so the test must find it among {looping:?}"
+        );
+        let both: Vec<_> = looping
+            .iter()
+            .filter(|name| fading.contains(name))
+            .collect();
+        assert!(
+            both.is_empty(),
+            "looping animations that set `opacity`: {both:?}"
+        );
+    }
+
+    #[test]
+    fn a_looping_turn_is_found() {
+        let sheet = "@keyframes spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\
+                     .a {\n  animation:\n    spin 1s linear infinite,\n    fade-in 1s;\n}\n";
+        assert_eq!(keyframes_setting(sheet, "transform"), ["spin"]);
+        assert_eq!(keyframes_setting(sheet, "opacity"), Vec::<&str>::new());
+        assert_eq!(looping_animations(sheet), ["spin"]);
+    }
+}

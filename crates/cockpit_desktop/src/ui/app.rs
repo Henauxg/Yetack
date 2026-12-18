@@ -18,6 +18,7 @@ use crate::ui::blocks::{CHAT_STAGE_ID, FloatingBlocks, use_chat_room};
 use crate::ui::branch_card::{BranchCardView, use_card_hover};
 use crate::ui::chat_scroll::InView;
 use crate::ui::composer::Composer;
+use crate::ui::device_pixel::use_device_pixel;
 use crate::ui::dialogs::Dialogs;
 use crate::ui::file_git::FileHistory;
 use crate::ui::file_view::{FileViewPanel, use_page_copies};
@@ -67,6 +68,7 @@ pub fn App() -> Element {
     let voice = use_voice(cockpit);
     use_bridge(cockpit, voice);
     use_tooltips();
+    use_device_pixel();
     use_terminal_script(cockpit);
     use_quotes(cockpit);
     use_find(cockpit, FindPlace::Main);

@@ -16,7 +16,8 @@ use crate::startup::Startup;
 /// Names the page, says when the app comes back in front, and gives the system's back gesture
 /// something to press: the top screen's own way back, or the open menu's. `yetackBack` returns
 /// false when nothing is left to close, which `MainActivity` reads. The renderer's page has a title
-/// of its own, which a second `<title>` would not replace.
+/// of its own, which a second `<title>` would not replace. It also measures the device pixel that
+/// the spinner's squares fall on, as the page's `--device-px`.
 const PAGE_SCRIPT: &str = include_str!("app.js");
 
 #[component]

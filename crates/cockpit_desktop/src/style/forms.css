@@ -589,13 +589,13 @@
 
 .resume-spinner {
   animation:
-    spin var(--motion-spin) linear infinite,
+    spinner-frame var(--motion-steps) steps(8) infinite,
     fade-in var(--motion-in) var(--ease-out) backwards;
 }
 
 .presence.leaving > .resume-spinner {
   animation:
-    spin var(--motion-spin) linear infinite,
+    spinner-frame var(--motion-steps) steps(8) infinite,
     fade-out var(--motion-out) var(--ease-in) forwards;
 }
 

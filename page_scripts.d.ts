@@ -14,6 +14,7 @@ interface Window {
   agentsCockpitFolds?: boolean;
   agentsCockpitKeptRows?: boolean;
   yetackTooltips?: boolean;
+  yetackDevicePixel?: boolean;
   /** Whether the performance box's frame monitor runs: it stops at the next frame once false. */
   yetackPerf?: boolean;
   /** Presses the mobile app's top way back, and says whether there was one. */

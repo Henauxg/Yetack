@@ -6,7 +6,10 @@
   --motion-hover: 90ms;
   --motion-in: 140ms;
   --motion-out: 100ms;
-  --motion-spin: 0.8s;
+  /* A spinner's 8 frames: 6.7 a second. */
+  --motion-steps: 1.2s;
+  /* A frame of a running step's square of pixels. */
+  --motion-step-frame: 0.2s;
   /* How long a line the file view updated stays highlighted. */
   --motion-highlight: 2.4s;
   --motion-shimmer: 1.5s;
@@ -754,8 +757,8 @@ html.splitting .sidebar {
     --motion-hover: 0ms;
     --motion-in: 0ms;
     --motion-out: 0ms;
-    /* Still turning, so that it still says something loads, but slowly. */
-    --motion-spin: 2.4s;
+    /* Still stepping, so that it still says something loads, but slowly. */
+    --motion-steps: 3.6s;
     --motion-highlight: 0ms;
     --press-scale: 1;
   }
@@ -778,9 +781,9 @@ html.splitting .sidebar {
   --skeleton-shine: #363636;
 }
 
-@keyframes spin {
+@keyframes spinner-frame {
   to {
-    transform: rotate(360deg);
+    --spinner-frame: 8;
   }
 }
 
@@ -795,19 +798,57 @@ html.splitting .sidebar {
 }
 
 /* Sized by the font: span { class: "spinner", role: "status", aria_label: "<what loads>" }. */
-/* A comet: a ring whose arc fades into its tail as it turns. */
+/* Pixels: a 3 x 3 grid whose 8 outer squares light in turn, clockwise, with a tail of two. It
+   steps rather than turns: with accelerated compositing off (webview_settings.rs), a box that
+   turns lays out and paints the whole window on every frame, and any frame costs the page several
+   milliseconds, however little it paints. The squares and the gaps fall on whole device pixels,
+   which ui/device_pixel.rs measures, so that they stay even at any scale. */
+@property --spinner-frame {
+  syntax: "<integer>";
+  inherits: false;
+  initial-value: 0;
+}
+
+:root {
+  --device-px: 1px;
+}
+
 .spinner {
+  --pixel: max(var(--device-px), round(calc(1em * 3 / 13), var(--device-px)));
+  --pixel-gap: max(
+    var(--device-px),
+    round(down, calc((1em - 3 * var(--pixel)) / 2), var(--device-px))
+  );
+  /* The grid's three columns, which are also its rows, centered in the box. */
+  --pixel-1: round(calc((1em - 3 * var(--pixel) - 2 * var(--pixel-gap)) / 2), var(--device-px));
+  --pixel-2: calc(var(--pixel-1) + var(--pixel) + var(--pixel-gap));
+  --pixel-3: calc(var(--pixel-2) + var(--pixel) + var(--pixel-gap));
+  /* A square's opacity from how many frames ago it was lit: 1, then 0.65 and 0.3, then 0.16. */
+  --cell-0: rgba(45, 212, 191, max(0.16, 1 - 0.35 * mod(var(--spinner-frame) + 8, 8)));
+  --cell-1: rgba(45, 212, 191, max(0.16, 1 - 0.35 * mod(var(--spinner-frame) + 7, 8)));
+  --cell-2: rgba(45, 212, 191, max(0.16, 1 - 0.35 * mod(var(--spinner-frame) + 6, 8)));
+  --cell-3: rgba(45, 212, 191, max(0.16, 1 - 0.35 * mod(var(--spinner-frame) + 5, 8)));
+  --cell-4: rgba(45, 212, 191, max(0.16, 1 - 0.35 * mod(var(--spinner-frame) + 4, 8)));
+  --cell-5: rgba(45, 212, 191, max(0.16, 1 - 0.35 * mod(var(--spinner-frame) + 3, 8)));
+  --cell-6: rgba(45, 212, 191, max(0.16, 1 - 0.35 * mod(var(--spinner-frame) + 2, 8)));
+  --cell-7: rgba(45, 212, 191, max(0.16, 1 - 0.35 * mod(var(--spinner-frame) + 1, 8)));
   display: inline-block;
   flex: none;
   width: 1em;
   height: 1em;
-  border-radius: 50%;
-  background: conic-gradient(rgba(45, 212, 191, 0) 0deg 70deg, var(--teal) 360deg);
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 0.16em), #000 calc(100% -
-    0.15em));
-  mask: radial-gradient(farthest-side, transparent calc(100% - 0.16em), #000 calc(100% - 0.15em));
+  background:
+    linear-gradient(var(--cell-0), var(--cell-0)) var(--pixel-1) var(--pixel-1),
+    linear-gradient(var(--cell-1), var(--cell-1)) var(--pixel-2) var(--pixel-1),
+    linear-gradient(var(--cell-2), var(--cell-2)) var(--pixel-3) var(--pixel-1),
+    linear-gradient(var(--cell-3), var(--cell-3)) var(--pixel-3) var(--pixel-2),
+    linear-gradient(var(--cell-4), var(--cell-4)) var(--pixel-3) var(--pixel-3),
+    linear-gradient(var(--cell-5), var(--cell-5)) var(--pixel-2) var(--pixel-3),
+    linear-gradient(var(--cell-6), var(--cell-6)) var(--pixel-1) var(--pixel-3),
+    linear-gradient(var(--cell-7), var(--cell-7)) var(--pixel-1) var(--pixel-2);
+  background-size: var(--pixel) var(--pixel);
+  background-repeat: no-repeat;
   vertical-align: -0.15em;
-  animation: spin var(--motion-spin) linear infinite;
+  animation: spinner-frame var(--motion-steps) steps(8) infinite;
 }
 
 /* A block that stands for content on its way; its width comes from an inline style. */

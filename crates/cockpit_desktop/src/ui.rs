@@ -14,6 +14,7 @@ mod chat_scroll;
 mod code;
 mod composer;
 mod daemon_update;
+mod device_pixel;
 mod dialog_height;
 mod dialogs;
 mod emoji_picker;

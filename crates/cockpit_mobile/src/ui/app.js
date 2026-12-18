@@ -13,3 +13,16 @@ document.addEventListener("keydown", (event) => {
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") dioxus.send(true);
 });
+// A device pixel in CSS pixels, on which the spinner's squares fall. A move to a screen of another
+// scale may leave the page's size as it was: the query on the present ratio says when it changes.
+// A zoom for another DPI resizes the page.
+const setDevicePixel = () =>
+  document.documentElement.style.setProperty("--device-px", `${1 / devicePixelRatio}px`);
+const watchDevicePixel = () => {
+  setDevicePixel();
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", watchDevicePixel, {
+    once: true,
+  });
+};
+watchDevicePixel();
+addEventListener("resize", setDevicePixel);

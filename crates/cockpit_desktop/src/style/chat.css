@@ -477,12 +477,6 @@
   color: var(--red);
 }
 
-@keyframes pulse {
-  50% {
-    opacity: 0.35;
-  }
-}
-
 .thinking .fold-button {
   font-size: 13px;
 }

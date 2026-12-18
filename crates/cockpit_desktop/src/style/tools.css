@@ -41,17 +41,6 @@
   background: var(--step);
 }
 
-.step.step-running > .step-dot {
-  animation: pulse 1.6s ease-in-out infinite;
-}
-
-/* The dot's color still says that the step runs. */
-@media (prefers-reduced-motion: reduce) {
-  .step.step-running > .step-dot {
-    animation: none;
-  }
-}
-
 /* A thinking neither succeeds nor fails: a hollow dot, quieter than a call's. */
 .step.thinking-step > .step-dot {
   background: transparent;
@@ -237,6 +226,60 @@
   left: 1px;
   width: 5px;
   height: 5px;
+}
+
+/* A running step: in place of the dot, a 2 x 2 square of the spinner's pixels whose lit diagonal
+   swaps. Its colors step through registered properties, not its opacity: an opacity that steps
+   back to 1 makes the dot a layer of its own and back, and each change paints the whole window.
+   The square is centred where the dot is, so the done dot that follows takes its place. A card's
+   leaving and rising animations, later in this file, take the place of its own. */
+@property --step-pixel-lit {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
+}
+
+@property --step-pixel-dim {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
+}
+
+.step.step-running > .step-dot,
+.step.step-call.work-run.step-running > .step-dot {
+  --pixel: max(var(--device-px), round(2px, var(--device-px)));
+  --pixel-gap: max(var(--device-px), round(1px, var(--device-px)));
+  --step-pixel-lit: var(--step);
+  --step-pixel-dim: color-mix(in srgb, var(--step) 18%, transparent);
+  top: round(calc(var(--dot-top) + 3.5px - var(--pixel) - var(--pixel-gap) / 2), var(--device-px));
+  left: round(calc(3.5px - var(--pixel) - var(--pixel-gap) / 2), var(--device-px));
+  width: calc(2 * var(--pixel) + var(--pixel-gap));
+  height: calc(2 * var(--pixel) + var(--pixel-gap));
+  border-radius: 0;
+  box-shadow: none;
+  background:
+    linear-gradient(var(--step-pixel-lit), var(--step-pixel-lit)) 0 0,
+    linear-gradient(var(--step-pixel-dim), var(--step-pixel-dim)) 100% 0,
+    linear-gradient(var(--step-pixel-dim), var(--step-pixel-dim)) 0 100%,
+    linear-gradient(var(--step-pixel-lit), var(--step-pixel-lit)) 100% 100%;
+  background-size: var(--pixel) var(--pixel);
+  background-repeat: no-repeat;
+  animation: step-checker calc(4 * var(--motion-step-frame)) step-end infinite;
+}
+
+@keyframes step-checker {
+  50% {
+    --step-pixel-lit: color-mix(in srgb, var(--step) 18%, transparent);
+    --step-pixel-dim: var(--step);
+  }
+}
+
+/* The first frame still says that the step runs. */
+@media (prefers-reduced-motion: reduce) {
+  .step.step-running > .step-dot,
+  .step.step-call.work-run.step-running > .step-dot {
+    animation: none;
+  }
 }
 
 .step-call .tool-name {

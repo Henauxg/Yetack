@@ -53,11 +53,14 @@
   --motion-hover: 90ms;
   --motion-in: 180ms;
   --motion-out: 140ms;
-  --motion-spin: 900ms;
+  /* A spinner's 8 frames: 6.7 a second. */
+  --motion-steps: 1.2s;
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in: cubic-bezier(0.5, 0, 0.75, 0);
   --press-scale: 0.96;
+  /* A device pixel in CSS pixels, which the page script measures. */
+  --device-px: 1px;
 
   color-scheme: dark;
 }
@@ -860,19 +863,123 @@ b {
   color: var(--teal);
 }
 
-.spinner {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
-  border-top-color: currentColor;
-  border-radius: 50%;
-  animation: spin var(--motion-spin) linear infinite;
+/* The desktop's spinner (its motion.css), in the text's color: a 3 x 3 grid whose 8 outer
+   squares light in turn, clockwise, with a tail of two. It steps rather than turns, and its
+   squares and gaps fall on whole device pixels, which matters on a phone, whose ratio is often
+   fractional (2.625, 2.75). */
+@property --spinner-frame {
+  syntax: "<integer>";
+  inherits: false;
+  initial-value: 0;
 }
 
-@keyframes spin {
+.spinner {
+  --spinner-size: 14px;
+  --pixel: max(var(--device-px), round(calc(var(--spinner-size) * 3 / 13), var(--device-px)));
+  --pixel-gap: max(
+    var(--device-px),
+    round(down, calc((var(--spinner-size) - 3 * var(--pixel)) / 2), var(--device-px))
+  );
+  /* The grid's three columns, which are also its rows, centered in the box. */
+  --pixel-1: round(
+    calc((var(--spinner-size) - 3 * var(--pixel) - 2 * var(--pixel-gap)) / 2),
+    var(--device-px)
+  );
+  --pixel-2: calc(var(--pixel-1) + var(--pixel) + var(--pixel-gap));
+  --pixel-3: calc(var(--pixel-2) + var(--pixel) + var(--pixel-gap));
+  /* A square's opacity from how many frames ago it was lit: 1, then 0.65 and 0.3, then 0.16. */
+  --cell-0: color-mix(
+    in srgb,
+    currentColor calc(max(16%, 100% - 35% * mod(var(--spinner-frame) + 8, 8))),
+    transparent
+  );
+  --cell-1: color-mix(
+    in srgb,
+    currentColor calc(max(16%, 100% - 35% * mod(var(--spinner-frame) + 7, 8))),
+    transparent
+  );
+  --cell-2: color-mix(
+    in srgb,
+    currentColor calc(max(16%, 100% - 35% * mod(var(--spinner-frame) + 6, 8))),
+    transparent
+  );
+  --cell-3: color-mix(
+    in srgb,
+    currentColor calc(max(16%, 100% - 35% * mod(var(--spinner-frame) + 5, 8))),
+    transparent
+  );
+  --cell-4: color-mix(
+    in srgb,
+    currentColor calc(max(16%, 100% - 35% * mod(var(--spinner-frame) + 4, 8))),
+    transparent
+  );
+  --cell-5: color-mix(
+    in srgb,
+    currentColor calc(max(16%, 100% - 35% * mod(var(--spinner-frame) + 3, 8))),
+    transparent
+  );
+  --cell-6: color-mix(
+    in srgb,
+    currentColor calc(max(16%, 100% - 35% * mod(var(--spinner-frame) + 2, 8))),
+    transparent
+  );
+  --cell-7: color-mix(
+    in srgb,
+    currentColor calc(max(16%, 100% - 35% * mod(var(--spinner-frame) + 1, 8))),
+    transparent
+  );
+  flex: none;
+  width: var(--spinner-size);
+  height: var(--spinner-size);
+  background:
+    linear-gradient(var(--cell-0), var(--cell-0)) var(--pixel-1) var(--pixel-1),
+    linear-gradient(var(--cell-1), var(--cell-1)) var(--pixel-2) var(--pixel-1),
+    linear-gradient(var(--cell-2), var(--cell-2)) var(--pixel-3) var(--pixel-1),
+    linear-gradient(var(--cell-3), var(--cell-3)) var(--pixel-3) var(--pixel-2),
+    linear-gradient(var(--cell-4), var(--cell-4)) var(--pixel-3) var(--pixel-3),
+    linear-gradient(var(--cell-5), var(--cell-5)) var(--pixel-2) var(--pixel-3),
+    linear-gradient(var(--cell-6), var(--cell-6)) var(--pixel-1) var(--pixel-3),
+    linear-gradient(var(--cell-7), var(--cell-7)) var(--pixel-1) var(--pixel-2);
+  background-size: var(--pixel) var(--pixel);
+  background-repeat: no-repeat;
+  animation: spinner-frame var(--motion-steps) steps(8) infinite;
+}
+
+@keyframes spinner-frame {
   to {
-    transform: rotate(360deg);
+    --spinner-frame: 8;
+  }
+}
+
+/* A WebView older than Chrome 125 has no round() or mod(), and would draw no square: there the
+   grid stays still and blinks. Its squares take the text's color itself, since a WebView older
+   than Chrome 111 has no color-mix() either. */
+@supports not (width: mod(3px, 2px)) {
+  .spinner {
+    --cell: currentColor;
+    --step: calc(var(--spinner-size) * 5 / 13);
+    background:
+      linear-gradient(var(--cell), var(--cell)) 0 0,
+      linear-gradient(var(--cell), var(--cell)) var(--step) 0,
+      linear-gradient(var(--cell), var(--cell)) calc(2 * var(--step)) 0,
+      linear-gradient(var(--cell), var(--cell)) calc(2 * var(--step)) var(--step),
+      linear-gradient(var(--cell), var(--cell)) calc(2 * var(--step)) calc(2 * var(--step)),
+      linear-gradient(var(--cell), var(--cell)) var(--step) calc(2 * var(--step)),
+      linear-gradient(var(--cell), var(--cell)) 0 calc(2 * var(--step)),
+      linear-gradient(var(--cell), var(--cell)) 0 var(--step);
+    background-size: calc(var(--spinner-size) * 3 / 13) calc(var(--spinner-size) * 3 / 13);
+    background-repeat: no-repeat;
+    animation: spinner-blink var(--motion-steps) step-end infinite;
+  }
+}
+
+@keyframes spinner-blink {
+  0% {
+    opacity: 0.65;
+  }
+
+  50% {
+    opacity: 0.3;
   }
 }
 
@@ -1786,8 +1893,7 @@ button.tool-head:enabled:active {
   font-size: 13px;
 }
 .working-line .spinner {
-  width: 13px;
-  height: 13px;
+  --spinner-size: 13px;
   color: var(--teal);
 }
 
@@ -2740,9 +2846,7 @@ button.option-row:enabled:active {
     --motion-in: 0ms;
     --motion-out: 0ms;
     --press-scale: 1;
-  }
-
-  .spinner {
-    animation: none;
+    /* Still stepping, so that it still says something loads, but slowly. */
+    --motion-steps: 3.6s;
   }
 }

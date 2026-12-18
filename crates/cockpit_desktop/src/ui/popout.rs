@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::connection::{Clock, Cockpit};
 use crate::ui::app_update::ReleaseChecks;
+use crate::ui::device_pixel::use_device_pixel;
 use crate::ui::file_git::FileHistory;
 use crate::ui::file_view::{CLOSE_TAB_KEY, DockTabRow, FileShown, close_by_key, focus_files};
 use crate::ui::find::use_window_find;
@@ -206,6 +207,7 @@ fn PopoutPage(id: PopoutId) -> Element {
     let cockpit: Cockpit = use_context();
     let windows: PopoutWindows = use_context();
     use_tooltips();
+    use_device_pixel();
     let leaving = windows.clone();
     // The user closed the window: its tabs go back to the main window.
     use_drop(move || {
