@@ -44,6 +44,7 @@ The main checkout stays on a clean `main`. Use it only to merge finished branche
   Make a change there first, then copy it here with `just update-standard <tag, branch or full commit hash>`.
 - A commit message has a plain English subject in the imperative and a short body, with no `Co-Authored-By` or other trailer.
 - A code comment says only what the code cannot show.
+- The docs name files and modules, and describe behaviour. They name a type or a function only where a reader has to find it, never a field or a constant: those get renamed, and nothing catches the doc that names them. `just check-docs` checks that the files the docs name exist.
 - Nothing private goes in this repository: no host names, user names, home paths, emails, tokens, or captured agent output.
   Test fixtures are written by hand with made-up paths, ids and text.
 - A prompt never goes to `claude` as a command-line argument: other users of the machine can read arguments.

@@ -26,8 +26,8 @@ The release builds in Ubuntu 24.04, which has `libxdo.so.3`. Newer distributions
 
 1. On `main`, set `version` under `[workspace.package]` in [Cargo.toml](../Cargo.toml).
 2. Run `cargo check -q --workspace`, which writes the new version into `Cargo.lock`.
-3. If the protocol's messages changed since the last release, check that `PROTOCOL_VERSION` in [crates/cockpit_protocol/src/session.rs](../crates/cockpit_protocol/src/session.rs) changed too.
-4. Check the release against the current Claude Code. Update Claude Code (`claude update`), then run the app from this checkout. Start an agent, and take it through a turn with a command, an approval, a question, a plan, a message sent while it works, and a stop. When each shows as it should, set `TESTED_VERSION` in [crates/cockpit_app/src/state/claude_code_version.rs](../crates/cockpit_app/src/state/claude_code_version.rs) to the version `claude --version` prints. The app shows a note on each agent whose Claude Code is newer than that version.
+3. If the protocol's messages changed since the last release, check that the protocol version in [crates/cockpit_protocol/src/session.rs](../crates/cockpit_protocol/src/session.rs) changed too.
+4. Check the release against the current Claude Code. Update Claude Code (`claude update`), then run the app from this checkout. Start an agent, and take it through a turn with a command, an approval, a question, a plan, a message sent while it works, and a stop. When each shows as it should, set the tested version in [crates/cockpit_app/src/state/claude_code_version.rs](../crates/cockpit_app/src/state/claude_code_version.rs) to the version `claude --version` prints. The app shows a note on each agent whose Claude Code is newer than that version.
 5. Run `just check`, then commit: `git commit -am "Release 0.1.0"`.
 6. Tag and push:
 
@@ -40,7 +40,7 @@ The release builds in Ubuntu 24.04, which has `libxdo.so.3`. Newer distributions
 
 Skip this step when no Windows machine is at hand. The zip holds the app, its speech library's DLLs in `speech\`, and the static Linux daemons, `yetack-x86_64-linux` and `yetack-aarch64-linux`, which the app's "Update" and "Add a server" send to servers. `just linux-daemon` builds them and copies them beside the app. It needs the musl targets once: `rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl`.
 
-`YETACK_PACKAGE` tells the app that it comes from the zip, so it updates itself from later releases. That update downloads the zip and `SHA256SUMS`, and unpacks every file of the zip beside the app. It refuses a zip that lacks the app (`yetack-desktop.exe`), one of the two daemons, or `speech\transcribe.dll`: the zip would keep its old daemon, which servers refuse, or lose dictation. Build the zip with `tar` as below, which writes the names with `/` and the zip's directory as the update reads it. The start after an update deletes the `.old` files of the app, the daemons, `LICENSE` and the files of `speech\`: a new file at the zip's top needs its name in `Placement::updated_files` (`self_update.rs`).
+`YETACK_PACKAGE` tells the app that it comes from the zip, so it updates itself from later releases. That update downloads the zip and `SHA256SUMS`, and unpacks every file of the zip beside the app. It refuses a zip that lacks the app (`yetack-desktop.exe`), one of the two daemons, or `speech\transcribe.dll`: the zip would keep its old daemon, which servers refuse, or lose dictation. Build the zip with `tar` as below, which writes the names with `/` and the zip's directory as the update reads it. The start after an update deletes the `.old` files of the app, the daemons, `LICENSE` and the files of `speech\`: a new file at the zip's top needs its name in the list of the files an update replaces, in `self_update.rs`.
 
 The apps of 0.5.0 and before download the app alone, `yetack-desktop-<version>-windows-x64.exe`, with both Linux daemons. So the release keeps that file and the daemons, and `SHA256SUMS` lists them. Such an app updates to a program without `speech\`, which then offers in Settings' Voice tab to download dictation's files from its own release's zip.
 
@@ -99,7 +99,7 @@ The app inside the `.deb` knows the commit it was built from. Its "Update" butto
 
 ## 5. Publish
 
-Write the release notes in a file outside the repository: what changed, and the Claude Code version the release was tested with (`TESTED_VERSION`, from step 1). Then, from the checkout's root:
+Write the release notes in a file outside the repository: what changed, and the Claude Code version the release was tested with, which you set in step 1. Then, from the checkout's root:
 
 ```sh
 version=0.1.0

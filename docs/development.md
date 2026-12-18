@@ -96,7 +96,7 @@ The daemon crates have no C dependencies, so their Linux tests build on Windows 
 3. Run the test binaries in WSL.
 
 The tests find their programs and scripts through `env!`, which gives Windows paths that Linux reads as relative names.
-For the run, replace those paths in the test files with absolute Linux paths, such as `BINARY` and `SCRIPT` in `update_daemon.rs` or the fake `claude` in `e2e.rs`, and don't commit that change.
+For the run, replace those paths in the test files with absolute Linux paths, such as the paths of `yetack` and of the update script in `update_daemon.rs`, or the fake `claude` in `e2e.rs`, and don't commit that change.
 The `update_daemon` tests fail in about 4 of 10 full runs in WSL, on `main` too, because a start or a stop of the daemon times out over `/mnt/c`.
 Run a failing test again on its own.
 

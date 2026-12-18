@@ -81,8 +81,8 @@ build: speech-dlls
 build:
     cargo build --release -p yetack -p cockpit_desktop
 
-# Runs what CI runs, and shellcheck on the shell scripts.
-check: test clippy check-js shellcheck
+# Runs what CI runs, shellcheck on the shell scripts, and the check of the files the docs name.
+check: test clippy check-js shellcheck check-docs
 
 # Runs the workspace's tests.
 test:
@@ -113,6 +113,23 @@ shellcheck:
 [windows]
 shellcheck:
     @echo "shellcheck runs on Linux only"
+
+# A path in backticks names a file when it ends with one of the repository's paths, such as
+# `ui/transcript.js`. The standard's copy is left out: its examples name files of no project.
+
+# Checks that the files the docs name exist.
+[unix]
+check-docs:
+    #!/usr/bin/env sh
+    set -eu
+    files=$(git ls-files)
+    missing=$(grep -ohE '`[A-Za-z0-9_./-]+\.(rs|js|css|sh|md|nix|toml)`' AGENTS.md README.md CONTRIBUTING.md docs/*.md crates/*/AGENTS.md | tr -d '`' | sed -E 's#^(\.\.?/)+##' | sort -u | while read -r path; do printf '%s\n' "$files" | grep -qE "(^|/)$(printf '%s' "$path" | sed 's/[.]/[.]/g')$" || echo "$path"; done)
+    [ -z "$missing" ] || { printf 'The docs name files that do not exist:\n%s\n' "$missing" >&2; exit 1; }
+
+# Checks the files the docs name, on Linux only.
+[windows]
+check-docs:
+    @echo "the docs' check runs on Linux only"
 
 # Formats the code: the Rust with the dev shell's nightly rustfmt, the page scripts and the style sheets with Deno.
 fmt:
