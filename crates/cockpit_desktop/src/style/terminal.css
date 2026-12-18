@@ -430,6 +430,9 @@
   position: relative;
   width: 100%;
   height: 100%;
+  /* ghostty-web draws its own cursor. A click focuses this editable box, whose caret would blink
+     before the canvas, as tall as it. */
+  caret-color: transparent;
 }
 
 /* The terminal's scrollbar, at the pane's right edge in the strip that ghostty-web's fit keeps

@@ -865,6 +865,22 @@ mod tests {
     use super::*;
     use crate::local;
 
+    /// The browser's caret would blink at the box's left edge, beside ghostty-web's own cursor.
+    #[test]
+    fn the_terminal_shows_no_browser_caret() {
+        use crate::style::STYLESHEET;
+
+        let rule = STYLESHEET
+            .split_once("\n.terminal-box {")
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .map(|(body, _)| body);
+
+        assert!(
+            rule.is_some_and(|body| body.contains("caret-color: transparent;")),
+            "the terminal box's rule is {rule:?}"
+        );
+    }
+
     #[test]
     fn a_reference_after_characters_past_ascii_keeps_its_columns() {
         // Several bytes each, one cell each. The page repeats the wide "界" in its second cell.
