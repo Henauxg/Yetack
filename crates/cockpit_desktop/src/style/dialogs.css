@@ -1,0 +1,940 @@
+/* Dialogs. */
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 96px;
+  background: rgba(0, 0, 0, 0.62);
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100% - 32px);
+  /* Of the overlay's height below its top padding: 32 px stay free under the dialog. */
+  max-height: calc(100% - 32px);
+  border-radius: 14px;
+  border: 1px solid var(--line-control);
+  background: var(--panel);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.8);
+  overflow: hidden;
+}
+
+.dialog.switcher {
+  width: 560px;
+}
+
+.dialog-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line-divider);
+  color: var(--dim);
+}
+
+.dialog-search .search-input {
+  min-height: 32px;
+  font-size: 15px;
+}
+
+.dialog-list {
+  max-height: 360px;
+  padding: 6px;
+}
+
+.dialog-empty,
+.list-empty {
+  display: block;
+  padding: 12px;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+/* The switcher's, the Ctrl+O list's and the folder completion's rows. The pointer moves the
+   keyboard's highlight, as in the resume list. A hover, or a fade, would light a second row. */
+.switcher-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  transition: none;
+}
+
+.switcher-row.highlighted {
+  background: var(--selected);
+}
+
+.switcher-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.switcher-title.unread {
+  font-weight: 600;
+  color: var(--text-bright);
+}
+
+.switcher-status {
+  flex: none;
+  font-size: 12px;
+  color: var(--status);
+}
+
+/* Cut at its start, as `.folder-path` is: the end of a path tells folders apart. */
+.switcher-folder {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.dialog-head,
+.page-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 12px 8px 20px;
+}
+
+.dialog.close-agent,
+.dialog.stop-agent,
+.dialog.stop-session {
+  width: 440px;
+}
+
+/* The idle sessions to stop: a list that scrolls past about ten lines, its sum, and its buttons. */
+.dialog.stop-idle {
+  width: 540px;
+}
+
+.stop-idle-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  margin: 0 16px;
+  padding: 4px;
+  border: 1px solid var(--line-divider);
+  border-radius: 10px;
+}
+
+.stop-idle-empty {
+  padding: 6px 8px;
+}
+
+.stop-idle-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 78px 72px 62px;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    background var(--motion-hover) var(--ease),
+    color var(--motion-hover) var(--ease);
+}
+
+.stop-idle-row:hover {
+  background: var(--hover);
+}
+
+.stop-idle-row:active {
+  background: var(--pressed);
+}
+
+.stop-idle-row input {
+  margin: 0;
+  accent-color: var(--teal);
+}
+
+.stop-idle-row .load-figure {
+  color: var(--muted);
+}
+
+.stop-idle-row.unticked {
+  color: var(--muted);
+}
+
+.stop-idle-row.unticked .load-figure {
+  color: var(--dim);
+}
+
+.stop-idle-title {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.stop-idle-group {
+  cursor: default;
+}
+
+.stop-idle-group:hover {
+  background: transparent;
+}
+
+/* The quiet group's name opens its list, as the card's idle line does. */
+.stop-idle-unfold {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  text-align: left;
+  transition:
+    background var(--motion-hover) var(--ease),
+    color var(--motion-hover) var(--ease);
+}
+
+.stop-idle-unfold:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.stop-idle-unfold:active {
+  background: var(--pressed);
+}
+
+.stop-idle-unfold.open .load-chevron {
+  transform: rotate(90deg);
+  transition: transform var(--motion-in) var(--ease-out);
+}
+
+.stop-idle-quiet {
+  display: flex;
+  flex-direction: column;
+  padding-left: 28px;
+}
+
+/* The fold's clip stays inside the list: reaching past its sides would make the list scroll
+   sideways. */
+.stop-idle-list .load-idle-clip {
+  margin: 0;
+}
+
+.stop-idle-sum {
+  display: flex;
+  justify-content: space-between;
+  margin: 10px 20px 14px;
+  color: var(--text-soft);
+  font-size: 12.5px;
+}
+
+.stop-idle-sum b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* The dialog takes the focus so that Enter stops: the key hint in its head says so, not a ring. */
+.dialog.stop-agent:focus,
+.dialog.stop-idle:focus {
+  outline: none;
+}
+
+/* The page that forks or moves a conversation. */
+.page-form.relocate .page-head h2 {
+  flex: 1;
+}
+
+.page-form.relocate .page-body {
+  gap: 16px;
+  padding-top: 4px;
+}
+
+.page-form.relocate .page-actions {
+  padding: 14px 20px 18px;
+}
+
+.relocate-step {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.relocate-label {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.relocate-title {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--well);
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.relocate-grid {
+  display: grid;
+  grid-template-columns: 64px 116px 18px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.relocate-head {
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.relocate-row {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.relocate-arrow {
+  display: inline-flex;
+  color: var(--faint);
+  transition: color var(--motion-hover) var(--ease);
+}
+
+.relocate-arrow.on {
+  color: var(--teal);
+}
+
+.relocate-to {
+  min-width: 0;
+}
+
+.relocate-to .folder-field {
+  min-height: 34px;
+}
+
+.relocate-to .folder-input {
+  min-height: 32px;
+}
+
+.relocate-picker {
+  max-width: 100%;
+  border: 1px solid var(--line-control);
+}
+
+.relocate-picker:disabled {
+  opacity: 0.6;
+}
+
+.relocate-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.relocate-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  animation: unfold var(--motion-in) var(--ease-out) backwards;
+}
+
+.name-badge {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--line-control);
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.name-badge .icon {
+  flex: none;
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.name-badge-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Placed in the window, under its picker: the dialog's body, which scrolls, would cut it. In a
+   short window its rows scroll. */
+.picker-menu {
+  --menu-top: max(8px, min(var(--menu-y), calc(100vh - 160px)));
+  position: fixed;
+  top: var(--menu-top);
+  bottom: auto;
+  left: min(var(--menu-x), calc(100vw - 248px));
+  max-height: min(320px, calc(100vh - var(--menu-top) - 8px));
+  width: 240px;
+  padding: 4px;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+}
+
+.picker-menu:focus {
+  outline: none;
+}
+
+.picker-menu .menu-item {
+  flex: none;
+  min-height: 30px;
+  gap: 8px;
+}
+
+.picker-menu .menu-item:hover {
+  background: transparent;
+}
+
+.picker-menu .menu-item.highlighted {
+  background: var(--selected);
+}
+
+.picker-menu .menu-item:enabled:active {
+  background: var(--pressed);
+}
+
+.picker-menu .menu-item:disabled {
+  opacity: 0.45;
+}
+
+.picker-rows {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* A dialog's machine button: the picked machine's icon, its name and a chevron, as the Account
+   and Project buttons beside it. */
+.machine-picker {
+  max-width: 100%;
+  min-width: 150px;
+  border: 1px solid var(--line-control);
+}
+
+.machine-picker .name-badge-text {
+  flex: 1 1 auto;
+  text-align: left;
+}
+
+.machine-picker:disabled {
+  opacity: 0.6;
+}
+
+/* The machine list opens under its button, wider than the account list for the reasons on the
+   right of its rows. */
+.picker-menu.machine-dropdown {
+  --enter-y: -4px;
+  left: min(var(--menu-x), calc(100vw - 308px));
+  max-height: min(440px, calc(100vh - var(--menu-top) - 8px));
+  width: 300px;
+  transform-origin: top left;
+}
+
+.machine-dropdown .menu-heading {
+  padding: 8px 10px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--dim);
+}
+
+.machine-dropdown .menu-divider {
+  margin: 4px 6px;
+}
+
+.machine-dropdown .menu-value {
+  margin-left: 12px;
+}
+
+.machine-dropdown .menu-check {
+  justify-content: flex-end;
+  color: var(--teal);
+}
+
+/* A stopped machine's row, with its Start beside it: the row is greyed, the link is not. */
+.machine-row {
+  display: flex;
+  align-items: center;
+}
+
+.machine-row .menu-item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* A stopped machine's row that the keys light: the whole row, since its greyed button would dim
+   the highlight. */
+.picker-menu .machine-row.highlighted {
+  border-radius: 6px;
+  background: var(--selected);
+}
+
+.machine-start {
+  flex: none;
+  margin: 0 10px 0 -2px;
+  font-size: 12px;
+}
+
+.relocate-facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.relocate-facts section {
+  padding: 10px 12px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 12.5px;
+}
+
+.relocate-facts h4 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.relocate-facts ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.relocate-facts li {
+  display: flex;
+  gap: 8px;
+  line-height: 1.4;
+  color: var(--text-soft);
+}
+
+.relocate-facts li .icon {
+  flex: none;
+  margin-top: 2px;
+}
+
+.relocate-facts .goes h4,
+.relocate-facts .goes .icon {
+  color: var(--green);
+}
+
+.relocate-facts .stays h4,
+.relocate-facts .stays li {
+  color: var(--muted);
+}
+
+.relocate-facts .stays .icon {
+  color: var(--dim);
+}
+
+.relocate-facts b {
+  color: var(--amber);
+  font-weight: 500;
+}
+
+.relocate-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+  animation: unfold var(--motion-in) var(--ease-out) backwards;
+}
+
+.relocate-check {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12.5px;
+  cursor: pointer;
+  animation: unfold var(--motion-in) var(--ease-out) backwards;
+}
+
+.relocate-check input {
+  margin: 0;
+  accent-color: var(--teal);
+}
+
+.relocate-about {
+  color: var(--dim);
+}
+
+/* The steps of a fork or a move take the place of "What happens". The dialog's height follows
+   (`dialog_height`), and the list fades in. */
+.relocate-progress {
+  animation: unfold var(--motion-in) var(--ease-out) backwards;
+}
+
+.relocate-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--well);
+  list-style: none;
+}
+
+.relocate-step-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+  font-size: 12.5px;
+  transition: color var(--motion-hover) var(--ease);
+}
+
+.relocate-step-row.done {
+  color: var(--muted);
+}
+
+.relocate-step-row.next {
+  color: var(--faint);
+}
+
+.relocate-step-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.relocate-step-row.done .relocate-step-mark {
+  color: var(--green);
+}
+
+.relocate-step-row.failed .relocate-step-mark {
+  color: var(--red);
+}
+
+.relocate-step-mark .spinner {
+  font-size: 13px;
+}
+
+/* A step to come: a hollow dot. */
+.relocate-step-dot {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--faint);
+}
+
+.relocate-step-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.relocate-step-amount {
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+/* Under the step's text, once the bytes are known. */
+.relocate-step-bar {
+  grid-column: 2 / -1;
+  margin-top: 6px;
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.relocate-step-error {
+  grid-column: 2 / -1;
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--red);
+  animation: unfold var(--motion-in) var(--ease-out) backwards;
+}
+
+/* Says what Esc does while a transfer can be given up, at the left of the buttons. */
+.relocate-esc {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--dim);
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.relocate-esc.leaving {
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
+}
+
+/* Give up folds open and shut by its width, with the gap before it, so that what stands beside it
+   moves with it. The clip leaves room for the focus ring. */
+.give-up-fold {
+  display: inline-grid;
+  grid-template-columns: 1fr;
+  animation: give-up-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.give-up-fold.leaving {
+  animation: give-up-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.give-up-clip {
+  display: flex;
+  min-width: 0;
+  margin: -3px;
+  padding: 3px;
+  overflow: hidden;
+}
+
+@keyframes give-up-in {
+  from {
+    grid-template-columns: 0fr;
+    margin-left: calc(-1 * var(--give-up-gap, 8px));
+    opacity: 0;
+  }
+}
+
+@keyframes give-up-out {
+  to {
+    grid-template-columns: 0fr;
+    margin-left: calc(-1 * var(--give-up-gap, 8px));
+    opacity: 0;
+  }
+}
+
+.relocate-bar {
+  grid-column: 1 / -1;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line-control);
+  overflow: hidden;
+}
+
+.relocate-bar div {
+  height: 100%;
+  background: var(--teal);
+  transition: width var(--motion-in) var(--ease-out);
+}
+
+.dialog-text {
+  margin: 0;
+  padding: 4px 20px 18px;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+/* Why the changes of a task cannot be saved, in the dialog of its Run now. */
+.dialog-text.dialog-refusal {
+  margin-top: -10px;
+  color: var(--red);
+}
+
+.dialog.close-agent .dialog-actions,
+.dialog.stop-agent .dialog-actions,
+.dialog.stop-session .dialog-actions,
+.dialog.stop-idle .dialog-actions {
+  padding: 0 16px 16px;
+}
+
+/* A box between a dialog's text and its buttons, as "Stop without asking next time". */
+.dialog-tick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 16px 14px;
+  color: var(--text-soft);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.dialog-tick input {
+  margin: 0;
+  accent-color: var(--teal);
+}
+
+.dialog-head h2,
+.page-head h2 {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+/* The "Open file" dialog: a path field over the entries of the folder it names. */
+
+.dialog.open-file {
+  width: 640px;
+}
+
+.open-file-path {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 20px 12px;
+}
+
+.open-file-path .folder-field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.open-file-list {
+  max-height: 420px;
+  border-top: 1px solid var(--line-divider);
+}
+
+.open-file-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 0 10px;
+  color: var(--muted);
+}
+
+.switcher-row.open-file-row {
+  min-height: 32px;
+  color: var(--muted);
+}
+
+.open-file-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.open-file-link {
+  flex: none;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.open-file-size {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.open-file-section {
+  padding: 10px 10px 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+.open-file-row.placeholder {
+  cursor: default;
+}
+
+.dialog-tabs,
+.section-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line-divider);
+}
+
+.dialog-tab,
+.section-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 0 8px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.dialog-tab .icon,
+.section-tab .icon {
+  color: var(--dim);
+}
+
+.dialog-tab.selected,
+.section-tab.selected {
+  border-bottom-color: var(--teal);
+  color: var(--text);
+}
+
+.dialog-tab.selected .icon,
+.section-tab.selected .icon {
+  color: var(--teal);
+}
+
+.dialog-body,
+.page-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px;
+  overflow-y: auto;
+}
+
+.page-footer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 20px 18px;
+  border-top: 1px solid var(--line-divider);
+}
+
+.dialog-note,
+.page-note,
+.folder-note {
+  font-size: 12.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}

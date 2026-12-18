@@ -456,7 +456,7 @@ mod tests {
 
     #[test]
     fn the_exit_lasts_at_least_the_stylesheet_exit_animation() {
-        const STYLESHEET: &str = include_str!("../style.css");
+        use crate::style::STYLESHEET;
         const TOKEN: &str = "--motion-out:";
 
         let declared = STYLESHEET

@@ -1,6 +1,6 @@
-/* Yetack on a phone. The colors, the sizes and the motion are the desktop app's
-   (crates/cockpit_desktop/src/style.css), with controls drawn at its size and touch areas around
-   them of 48 px where there is room. */
+/* Yetack on a phone. The colors, the sizes and the motion are the desktop app's (the files of
+   crates/cockpit_desktop/src/style/), with controls drawn at its size and touch areas around them
+   of 48 px where there is room. */
 
 :root {
   --bg: #181818;

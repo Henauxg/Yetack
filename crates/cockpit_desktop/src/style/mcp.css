@@ -1,0 +1,616 @@
+/* MCP servers. */
+
+.mcp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0 -6px;
+}
+
+.mcp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font-size: 12.5px;
+}
+
+.mcp-row-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mcp-row:hover {
+  background: var(--hover);
+}
+
+.mcp-row.hidden-server {
+  opacity: 0.6;
+}
+
+.mcp-row .icon {
+  color: var(--faint);
+}
+
+.mcp-connected {
+  --mcp: var(--green);
+  --mcp-fill: var(--green);
+  --mcp-bg: rgba(74, 194, 107, 0.14);
+}
+
+.mcp-failed {
+  --mcp: var(--red);
+  --mcp-fill: var(--red);
+  --mcp-bg: rgba(244, 112, 103, 0.14);
+}
+
+.mcp-needs-auth {
+  --mcp: var(--amber);
+  --mcp-fill: transparent;
+  --mcp-bg: rgba(245, 165, 36, 0.14);
+}
+
+.mcp-pending {
+  --mcp: var(--teal);
+  --mcp-fill: transparent;
+  --mcp-bg: rgba(45, 212, 191, 0.12);
+}
+
+.mcp-disabled {
+  --mcp: var(--muted);
+  --mcp-fill: transparent;
+  --mcp-bg: rgba(255, 255, 255, 0.06);
+}
+
+.mcp-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--mcp-fill);
+  border: 2px solid var(--mcp);
+}
+
+.mcp-detail {
+  flex: none;
+  font-size: 12px;
+  color: var(--mcp);
+}
+
+.mcp-row.mcp-connected .mcp-detail {
+  color: var(--dim);
+}
+
+.hidden-tag {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.mcp-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* The body's 8px gap spaces it from the list. The 2px side padding puts its text where the rows'
+     text is, 8px in from the list's -6px margin. */
+  padding: 0 2px;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.mcp-foot .link-button {
+  font-size: 12px;
+}
+
+.mcp-detail-view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* The page takes the wide card's width, less the body's padding, from the start: WebKitGTK keeps
+   the height a tab's panel had at the narrow width while the card widens. The card hides what
+   passes its edge meanwhile. */
+.block-card.wide {
+  overflow: hidden;
+}
+
+.block-card.wide .mcp-detail-view {
+  width: 356px;
+}
+
+.back-button {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.mcp-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mcp-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mcp-chip {
+  flex: none;
+  margin-right: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--mcp-bg);
+  color: var(--mcp);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.tooltip-anchor {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+}
+
+.tooltip {
+  display: none;
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 8;
+  width: max-content;
+  max-width: 340px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--tooltip-line);
+  background: var(--tooltip-bg);
+  color: var(--text-soft);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: normal;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+}
+
+/* The app's tooltip for a `title` (`ui/tooltip.rs`): over everything but the performance info,
+   blind to the pointer. The script places it and sets where its arrow points. */
+.app-tooltip {
+  --arrow-x: 50%;
+  position: fixed;
+  z-index: 9000;
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  max-width: 340px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--tooltip-line);
+  background: var(--tooltip-bg);
+  color: var(--text-soft);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-3px);
+  transition:
+    opacity var(--motion-out) var(--ease-in),
+    transform var(--motion-out) var(--ease-in),
+    visibility 0s linear var(--motion-out);
+}
+
+.app-tooltip.above {
+  transform: translateY(3px);
+}
+
+/* The lines. The script caps the tooltip's height to the room the window has, and this box cuts
+   what goes past it: the tooltip itself cannot, since its arrow sticks out of it. */
+.app-tooltip-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.app-tooltip.shown {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition:
+    opacity var(--motion-in) var(--ease-out),
+    transform var(--motion-in) var(--ease-out);
+}
+
+.app-tooltip b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.app-tooltip .key-hint {
+  margin-left: 6px;
+  vertical-align: 1px;
+}
+
+/* The arrow: a square turned on its corner, half under the box's edge, at the anchor's middle. */
+.app-tooltip::before {
+  content: "";
+  position: absolute;
+  top: -6px;
+  left: calc(var(--arrow-x) - 5px);
+  width: 10px;
+  height: 10px;
+  border-left: 1px solid var(--tooltip-line);
+  border-top: 1px solid var(--tooltip-line);
+  background: var(--tooltip-bg);
+  transform: rotate(45deg);
+}
+
+.app-tooltip.above::before {
+  top: auto;
+  bottom: -6px;
+  transform: rotate(225deg);
+}
+
+.tooltip-anchor:hover .tooltip,
+.tooltip-anchor:focus-within .tooltip {
+  display: block;
+}
+
+.icon-button.framed[aria-busy="true"] {
+  cursor: progress;
+}
+
+/* How the last reconnect went, under the server's name. It folds open and shut by its height,
+   so what is under it moves with it. */
+.mcp-reconnect-note {
+  display: grid;
+  grid-template-rows: 1fr;
+  margin: 2px 0 0;
+  animation: note-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.mcp-reconnect-text {
+  min-height: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+@keyframes note-in {
+  from {
+    grid-template-rows: 0fr;
+    margin-top: 0;
+    opacity: 0;
+  }
+}
+
+@keyframes note-out {
+  to {
+    grid-template-rows: 0fr;
+    margin-top: 0;
+    opacity: 0;
+  }
+}
+
+.mcp-reconnect-note.done {
+  color: var(--green);
+}
+
+.mcp-reconnect-note.failed {
+  color: var(--red);
+}
+
+.mcp-reconnect-note.leaving {
+  animation: note-out var(--motion-out) var(--ease-in) forwards;
+}
+
+/* Where the server comes from, in a word after its status. */
+.mcp-scope {
+  flex: none;
+  font-size: 12px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.mcp-chip.mcp-hidden {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--dim);
+  font-weight: 500;
+}
+
+/* The Details tab's facts: a label column wide enough for "Version", and the values. */
+.mcp-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.mcp-fact {
+  display: grid;
+  grid-template-columns: 56px 1fr auto;
+  gap: 12px;
+}
+
+.mcp-remove-link {
+  font-size: 12.5px;
+}
+
+.mcp-fact dt {
+  color: var(--dim);
+}
+
+.mcp-fact dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--text-soft);
+}
+
+.mcp-fact .mono {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* The tabs, lower than a dialog's. */
+.dialog-tabs.mcp-tabs {
+  gap: 14px;
+  padding: 0;
+}
+
+.mcp-tabs .dialog-tab {
+  min-height: 30px;
+  padding: 0 2px;
+  font-size: 12.5px;
+}
+
+/* Both tabs' panels stay on the page: the shown one opens to its height as the other folds shut,
+   so the card's height moves from one tab's to the other's. Both take the timing of the panel
+   that opens, so the height moves straight there without growing past it first. The content's
+   4px padding gives focus rings room inside the clip, and the -4px margin takes it back. */
+.mcp-tab-panels {
+  display: flex;
+  flex-direction: column;
+  margin: -4px;
+}
+
+.mcp-tab-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--motion-in) var(--ease-out),
+    opacity var(--motion-in) var(--ease-out);
+}
+
+.mcp-tab-panel.shown {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.mcp-tab-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mcp-tab-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px;
+}
+
+.error-box,
+.warning-box {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+
+.error-box {
+  border: 1px solid #52302e;
+  background: rgba(244, 112, 103, 0.08);
+  color: #f6a49c;
+}
+
+.warning-box {
+  border: 1px solid #614c23;
+  background: rgba(245, 165, 36, 0.08);
+  color: #f7c46b;
+}
+
+/* The sign-in box on a server's page. It folds open and shut by its height, as the reconnect
+   note does, so what is under it moves with it. */
+.mcp-sign-in {
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: note-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.mcp-sign-in.leaving {
+  animation: note-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.mcp-sign-in-body {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mcp-sign-in-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.done-box {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #2c4a35;
+  background: rgba(74, 194, 107, 0.08);
+  color: var(--green);
+  font-size: 12.5px;
+}
+
+/* The offer to sign in: its sentence and its button on one line. */
+.mcp-sign-in-offer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mcp-sign-in-offer .button {
+  flex: none;
+}
+
+.mcp-sign-in-text {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.mcp-sign-in-text.busy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mcp-sign-in-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.mcp-sign-in-paste {
+  display: flex;
+  gap: 6px;
+}
+
+.mcp-sign-in-paste .text-field {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  font-size: 12px;
+}
+
+.mcp-sign-in-paste .text-field[aria-invalid="true"] {
+  border-color: rgba(244, 112, 103, 0.6);
+}
+
+.mcp-sign-in-error {
+  font-size: 12px;
+  color: var(--red);
+}
+
+.mcp-remove {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tool-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.filter {
+  min-height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid #3e3e3e;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.filter.chosen {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--bg);
+}
+
+.tool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 280px;
+}
+
+.tool-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--well);
+}
+
+.tool-row-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 65%;
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tool-used {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.tool-chip {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+}
+
+.tool-chip.read-only {
+  background: rgba(74, 194, 107, 0.12);
+  color: #7fd99a;
+}
+
+.tool-chip.destructive {
+  background: rgba(244, 112, 103, 0.12);
+  color: #f6a49c;
+}
+
+.tool-description {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

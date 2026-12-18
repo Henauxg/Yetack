@@ -1,0 +1,301 @@
+/* Settings. */
+
+.settings-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+/* A section after the first stands apart from the row above it. */
+.settings-title:not(:first-child) {
+  margin-top: 8px;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.setting-text {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.setting-label {
+  font-size: 13.5px;
+}
+
+.setting-help {
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.setting-row .segmented {
+  flex: none;
+}
+
+.setting-row .segment {
+  white-space: nowrap;
+}
+
+.about-icon {
+  flex: none;
+  width: 32px;
+  height: 32px;
+}
+
+.setting-row .copy-button {
+  position: static;
+  flex: none;
+}
+
+/* A setting and the line under it. The dialog's gap stays above the pair, so only the line's
+   own height moves the rows under it. */
+.setting-block {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Folds open and shut by its height, as a refused shortcut does. */
+.setting-refused {
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: refused-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.presence.leaving > .setting-refused {
+  animation: refused-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.setting-refused .refused-text {
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+
+/* The Keyboard tab: every shortcut, by group. A command's keys are a button that records new
+   ones; a fixed shortcut shows its keys with a lock. */
+.keyboard-tab {
+  gap: 10px;
+}
+
+.shortcut-filter {
+  flex: none;
+}
+
+.shortcut-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.shortcut-group + .shortcut-group {
+  margin-top: 6px;
+}
+
+.shortcut-group > .settings-title {
+  margin-bottom: 4px;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 32px;
+}
+
+.shortcut-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13.5px;
+}
+
+.shortcut-context {
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.shortcut-keys {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shortcut-keys .chord {
+  display: inline-flex;
+  gap: 4px;
+}
+
+/* As far from the end as a command's keys, which sit in a button. */
+.shortcut-row.fixed .shortcut-keys .chord:last-of-type {
+  padding-right: 5px;
+}
+
+.key-cap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  background: #222222;
+  color: var(--text-soft);
+  font: 500 11.5px var(--sans);
+}
+
+.binding {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-soft);
+}
+
+.binding.recording {
+  padding: 0 10px;
+  border-color: var(--teal);
+  background: rgba(45, 212, 191, 0.08);
+  color: var(--teal);
+  font-size: 12px;
+}
+
+.binding-reset {
+  color: var(--dim);
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+/* The column after the keys: a changed shortcut's reset, or a fixed one's lock. */
+.shortcut-end {
+  display: inline-flex;
+  width: 24px;
+  justify-content: center;
+}
+
+.shortcut-lock {
+  color: var(--dim);
+}
+
+/* Folds open and shut by its row's height, so the rows under it move with it. */
+.shortcut-refused {
+  display: grid;
+  grid-template-rows: 1fr;
+  margin: 0 0 4px;
+  animation: refused-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.presence.leaving > .shortcut-refused {
+  animation: refused-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.refused-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.refused-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(244, 112, 103, 0.08);
+  color: var(--red);
+  font-size: 12px;
+}
+
+@keyframes refused-in {
+  from {
+    grid-template-rows: 0fr;
+    margin-bottom: 0;
+    opacity: 0;
+  }
+}
+
+@keyframes refused-out {
+  to {
+    grid-template-rows: 0fr;
+    margin-bottom: 0;
+    opacity: 0;
+  }
+}
+
+.presence.leaving > .binding-reset {
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.shortcut-refused .link-button {
+  color: var(--red);
+}
+
+.shortcut-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.settings-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--line-divider);
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.settings-foot .link-button:disabled {
+  color: var(--dim);
+  text-decoration: none;
+}
+
+/* As wide as the sidebar head's buttons. */
+.foot-settings {
+  width: 30px;
+  height: 30px;
+}
+
+.palette {
+  left: 20px;
+  bottom: calc(100% - 4px);
+  z-index: 7;
+  width: 520px;
+  max-width: calc(100% - 40px);
+  display: flex;
+  flex-direction: column;
+  border-color: var(--line-control);
+  overflow: hidden;
+}
+
+.palette-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line-divider);
+}
+
+.palette-input,
+.search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 30px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  outline: none;
+}

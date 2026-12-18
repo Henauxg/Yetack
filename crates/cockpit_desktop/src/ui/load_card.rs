@@ -448,7 +448,7 @@ fn LoadBar(
 mod tests {
     #[test]
     fn the_session_stop_sits_at_the_right_of_its_row() {
-        const STYLESHEET: &str = include_str!("../style.css");
+        use crate::style::STYLESHEET;
 
         // The row spreads its children apart, so its only child, the Stop, would sit at its left.
         let rule: Vec<&str> = STYLESHEET

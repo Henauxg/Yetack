@@ -1,0 +1,359 @@
+.palette-list {
+  max-height: 340px;
+  padding: 4px;
+}
+
+/* Two lines: the name and its kind, then the description. Neither wraps. The pointer moves the
+   keyboard's highlight, as in the dialogs' lists. A hover, or a fade, would light a second row. */
+.palette-item {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  width: 100%;
+  min-height: 40px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font-size: 12.5px;
+  transition: none;
+}
+
+.palette-item.highlighted {
+  background: var(--selected);
+}
+
+.palette-item:disabled {
+  color: var(--faint);
+}
+
+.palette-item-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.palette-name,
+.palette-description {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.palette-name {
+  flex: 0 1 auto;
+}
+
+.palette-description {
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.palette-kind {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+/* The slash button's menu: sections of actions and settings over the commands. */
+.palette-menu .palette-list {
+  max-height: min(500px, calc(100vh - 280px));
+}
+
+.palette-section {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px 4px;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.palette-action,
+.palette-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font-size: 13px;
+  transition: none;
+}
+
+.palette-setting {
+  min-height: 38px;
+  padding-right: 6px;
+}
+
+.palette-action.highlighted,
+.palette-setting.highlighted {
+  background: var(--selected);
+}
+
+.palette-action:disabled {
+  color: var(--faint);
+}
+
+.palette-hint {
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+/* The settings take the file view's segmented control, a little smaller. */
+.palette-setting .segmented {
+  flex: none;
+  gap: 2px;
+}
+
+.palette-setting .segment {
+  min-height: 24px;
+  padding: 0 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* A command row's place while the commands load. The shimmer is the shared skeleton style. */
+.palette-skeleton {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 5px 10px;
+}
+
+.palette-empty {
+  display: block;
+  padding: 10px;
+  font-size: 12.5px;
+  color: var(--dim);
+}
+
+/* The new agent page's palette opens over the rows above its first message, as wide as it. */
+.palette.in-dialog {
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 4px);
+  width: auto;
+  max-width: none;
+}
+
+/* The palette must stay below the window's top: the list scrolls after four or five commands, and
+   on a short window, where the field sits about 330 px above the window's bottom, sooner. */
+.palette.in-dialog .palette-list {
+  max-height: max(96px, min(236px, calc(100vh - 330px)));
+}
+
+/* A comment's palette, in its card under the field: the layer over the chat would cut a palette
+   that floats. */
+.palette.in-comment {
+  --enter-y: -4px;
+  width: auto;
+  max-width: none;
+  border: 1px solid var(--line-control);
+  border-radius: 10px;
+  background: var(--panel);
+  transform-origin: top left;
+  animation: popover-in var(--motion-in) var(--ease-out) backwards;
+}
+
+/* A short chat view keeps room for the card's head and field above the list. */
+.palette.in-comment .palette-list {
+  max-height: max(72px, min(180px, calc(100vh - 480px)));
+}
+
+/* Its height follows the palette's, so the card grows and shrinks with it rather than jump. */
+.quote-palette-slot {
+  overflow: hidden;
+}
+
+/* Whose commands the dialog's palette lists, when that agent runs in another folder. */
+.palette-source {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--muted);
+}
+
+.palette-source b {
+  font-weight: 600;
+  color: var(--text-soft);
+}
+
+.palette-source-mark {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+  vertical-align: 1px;
+}
+
+.palette-foot,
+.dialog-foot {
+  padding: 6px 10px;
+  border-top: 1px solid var(--line-divider);
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.menu {
+  bottom: calc(100% - 4px);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+}
+
+.model-menu {
+  left: 120px;
+  width: 260px;
+}
+
+.mode-menu {
+  right: 20px;
+  width: 320px;
+}
+
+.menu-title {
+  padding: 6px 10px 4px;
+  font-size: 12px;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+
+/* A title with a note on its right, such as the level a "Default" effort gives. */
+.menu-title-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.menu-title.default-note {
+  color: var(--muted);
+}
+
+.default-note strong {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.menu-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+}
+
+.menu-item.two-lines {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1px;
+  padding: 8px 10px;
+}
+
+/* A menu that scrolls would otherwise squeeze its rows below their content's height. */
+.menu > .menu-item {
+  flex: none;
+}
+
+.menu-item.chosen,
+.menu-item:hover {
+  background: var(--selected);
+}
+
+.menu-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line-divider);
+}
+
+.effort-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px 4px 4px;
+}
+
+.effort {
+  min-height: 32px;
+  padding: 0;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.effort.chosen {
+  background: var(--line-divider);
+  color: var(--text);
+}
+
+/* A note that says what an action did, such as a copy to the clipboard. */
+.error-note.info {
+  border-color: var(--line-control);
+  background: var(--raised);
+  color: var(--text-soft);
+}
+
+.error-notes {
+  position: absolute;
+  left: 20px;
+  bottom: 8px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 460px;
+}
+
+.error-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 8px 8px 12px;
+  border-radius: 8px;
+  border: 1px solid #52302e;
+  background: #271e1e;
+  color: #f6a49c;
+  font-size: 12.5px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.error-note > span {
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.closed-note {
+  align-items: center;
+}
+
+.closed-note .undo-button {
+  flex: none;
+  color: var(--teal);
+  font-weight: 600;
+}

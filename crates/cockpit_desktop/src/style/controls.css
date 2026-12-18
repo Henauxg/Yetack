@@ -1,0 +1,196 @@
+/* Layout. */
+
+.app {
+  position: relative;
+  height: 100vh;
+  min-height: 480px;
+  display: flex;
+  align-items: stretch;
+  /* Clipped rather than hidden: a focus or a scroll into view in a page wider than its dock would
+     otherwise scroll the whole layout sideways. */
+  overflow: hidden;
+  overflow: clip;
+}
+
+/* Common controls. */
+
+.icon-button {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+
+.icon-button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.icon-button.raised {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.icon-button.small {
+  width: 32px;
+  height: 32px;
+}
+
+.icon-button.tiny {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+
+.icon-button.active {
+  background: var(--line-divider);
+  color: var(--text-soft);
+}
+
+.icon-button.framed {
+  width: 30px;
+  height: 30px;
+  border: 1px solid #3e3e3e;
+  background: var(--raised);
+  color: var(--text-soft);
+}
+
+.icon-button.framed.toggled {
+  border-color: #525252;
+  background: var(--line-divider);
+}
+
+.icon-button.framed.toggled-warning {
+  border-color: #614c23;
+  background: #2b271e;
+  color: var(--amber);
+}
+
+.icon {
+  display: inline-flex;
+  flex: none;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line-control);
+  background: var(--raised);
+  color: var(--text);
+}
+
+.button.small {
+  min-height: 32px;
+  padding: 0 12px;
+  font-size: 12.5px;
+}
+
+.button.primary {
+  border: 0;
+  background: var(--text);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+.button.disabled {
+  border: 0;
+  background: var(--line-strong);
+  color: var(--dim);
+}
+
+/* A card's buttons while its answer is on its way. */
+.card-actions .button:disabled:not(.disabled) {
+  opacity: 0.55;
+}
+
+.button.warning-outline {
+  background: transparent;
+  color: var(--amber);
+}
+
+.button.danger {
+  border-color: #52302e;
+  background: rgba(244, 112, 103, 0.12);
+  color: var(--red);
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-soft);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.link-button.danger {
+  align-self: flex-start;
+  color: var(--red);
+  font-size: 12.5px;
+}
+
+.key-hint {
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid #3e3e3e;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.button.primary .key-hint {
+  border-color: #a3a3a3;
+  color: var(--bg);
+}
+
+.button.warning-outline .key-hint {
+  border-color: #614c23;
+  color: var(--amber);
+}
+
+.text-field {
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid #444444;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.chevron {
+  display: inline-flex;
+  color: var(--dim);
+  transition: transform 0.12s;
+}
+
+.chevron.open {
+  transform: rotate(90deg);
+}
+
+.popover {
+  position: absolute;
+  z-index: 6;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.popover-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 4;
+}

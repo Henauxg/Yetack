@@ -1246,7 +1246,7 @@ mod tests {
 
     #[test]
     fn the_server_menu_keeps_its_right_edge_under_its_button_near_the_window_edge() {
-        const STYLESHEET: &str = include_str!("../style.css");
+        use crate::style::STYLESHEET;
         // The window keeps this much room on the menu's right, at most.
         const MARGIN: f64 = 16.0;
 

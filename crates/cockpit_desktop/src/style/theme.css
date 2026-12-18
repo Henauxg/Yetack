@@ -1,0 +1,265 @@
+/* The dark theme of the round 5 mockups: neutral greys, no blue tint, the chat on #181818 as
+   in Cursor's and VS Code's dark themes, the sidebar a step darker. Text keeps at least the
+   contrast it had on the first, near-black background. */
+
+:root {
+  --bg: #181818;
+  --sidebar: #131313;
+  --panel: #212121;
+  --raised: #272727;
+  --hover: #282828;
+  --selected: #2b2b2b;
+  --code-bg: #1f1f1f;
+  --well: #1d1d1d;
+  --line: #2e2e2e;
+  --line-soft: #2b2b2b;
+  --line-strong: #353535;
+  --line-control: #393939;
+  --line-divider: #323232;
+  --tooltip-bg: #262626;
+  --tooltip-line: rgba(255, 255, 255, 0.1);
+  --scrollbar-thumb: #3e3e3e;
+  --scrollbar-thumb-hover: #4d4d4d;
+  --text: #f9f9f9;
+  --text-bright: #ffffff;
+  --text-soft: #e0e0e0;
+  --muted: #b0b0b0;
+  --dim: #939393;
+  --faint: #616161;
+  --teal: #2dd4bf;
+  --amber: #f5a524;
+  --green: #4ac26b;
+  --red: #f47067;
+  /* Agents marked to handle. */
+  --violet: #b392f0;
+  /* The UI font of VS Code and Cursor on Linux. */
+  --sans: system-ui, "Ubuntu", "Droid Sans", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+  --shadow: 0 16px 40px rgba(0, 0, 0, 0.7);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.45;
+  /* JetBrains Mono draws `->` and `-<` as arrows: code shows the characters as typed. */
+  font-variant-ligatures: none;
+  overflow: hidden;
+}
+
+#main {
+  height: 100%;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+/* Its lines wrap, yet WebKitGTK shows an empty horizontal scrollbar under it. */
+textarea {
+  overflow-x: hidden;
+}
+
+button {
+  cursor: pointer;
+}
+
+/* The webview's own selection color barely shows on the dark greys, in text fields too. */
+::selection {
+  background: rgba(45, 212, 191, 0.4);
+  color: var(--text-bright);
+}
+
+button:disabled {
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.mono {
+  font-family: var(--mono);
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.dim {
+  color: var(--dim);
+}
+
+.small {
+  font-size: 12px;
+}
+
+.spacer {
+  flex: 1 1 auto;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.hidden-input {
+  display: none;
+}
+
+.added {
+  color: var(--green);
+}
+
+.removed {
+  color: var(--red);
+}
+
+.warning {
+  color: var(--amber);
+}
+
+/* Thin dark scrollbars, from `::-webkit-scrollbar`. Never set `scrollbar-width` or
+   `scrollbar-color` to draw them: WebKitGTK then draws overlay scrollbars, which paint over menus
+   and tooltips. */
+
+.scroll {
+  overflow-y: auto;
+}
+
+.scroll-x {
+  overflow-x: auto;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 4px;
+}
+
+/* A transparent border thins the thumb to 3px, off the content, and the pointer still takes it. */
+::-webkit-scrollbar-thumb:vertical {
+  border-left: 3px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:horizontal {
+  border-top: 3px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Syntax colors (R3-parts). */
+
+.tok-plain {
+  color: #f3f3f3;
+}
+
+.tok-keyword {
+  color: #c4a7e7;
+}
+
+.tok-string {
+  color: #f6c177;
+}
+
+.tok-type {
+  color: #9ccfd8;
+}
+
+.tok-macro {
+  color: #ebbcba;
+}
+
+.tok-number {
+  color: #eb6f92;
+}
+
+.tok-comment {
+  color: #939393;
+}
+
+/* Status colors. */
+
+.status-needs-you {
+  --status: var(--amber);
+  --status-fill: var(--amber);
+  --status-bg: rgba(245, 165, 36, 0.14);
+}
+
+.status-working {
+  --status: var(--teal);
+  --status-fill: var(--teal);
+  --status-bg: rgba(45, 212, 191, 0.12);
+}
+
+/* Its ring is darker than its text and thinner than the others', so that a quiet agent stays
+   quiet in a list. */
+.status-idle {
+  --status: #c8c8c8;
+  --status-ring: #7a7a7a;
+  --status-ring-width: 1.5px;
+  --status-fill: transparent;
+  --status-bg: rgba(255, 255, 255, 0.06);
+}
+
+/* Idle, with background tasks still running: the working color's ring, unfilled. */
+.status-idle.background-work {
+  --status: var(--teal);
+  --status-ring: var(--teal);
+  --status-ring-width: 2px;
+}
+
+/* Dashed, so that it stays apart from an idle ring of nearly the same grey. */
+.status-exited {
+  --status: var(--dim);
+  --status-ring: #5e5e5e;
+  --status-ring-style: dashed;
+  --status-fill: transparent;
+  --status-bg: rgba(255, 255, 255, 0.04);
+}
+
+.status-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--status-fill);
+  border: var(--status-ring-width, 2px) var(--status-ring-style, solid)
+    var(--status-ring, var(--status));
+}

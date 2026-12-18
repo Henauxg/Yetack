@@ -1,0 +1,595 @@
+/* Quotes: passages of the chat with your comments, until the message goes. The script in
+   ui/quotes.rs draws the highlights and places the layer's children. */
+
+::highlight(quote-pending) {
+  background-color: rgba(45, 212, 191, 0.14);
+  color: var(--text-bright);
+  text-decoration: underline 1.5px rgba(45, 212, 191, 0.65);
+}
+
+::highlight(quote-sent) {
+  text-decoration: underline 1px rgba(45, 212, 191, 0.4);
+}
+
+::highlight(quote-flash) {
+  background-color: rgba(45, 212, 191, 0.32);
+}
+
+/* Under the floating blocks, which notes never cover. */
+.quote-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.quote-links {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  stroke: rgba(45, 212, 191, 0.45);
+  stroke-dasharray: 3 3;
+}
+
+/* Hidden until the script gives them a place. */
+.quote-reply-place,
+.quote-pin-group,
+.quote-note,
+.quote-more,
+.quote-editor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: auto;
+  visibility: hidden;
+  opacity: 0;
+  transition-property: opacity, visibility;
+  transition-duration: var(--motion-out), 0s;
+  transition-timing-function: var(--ease-in), linear;
+  transition-delay: 0s, var(--motion-out);
+}
+
+:is(.quote-reply-place, .quote-pin-group, .quote-note, .quote-more, .quote-editor)[data-placed] {
+  visibility: visible;
+  opacity: 1;
+  transition-duration: var(--motion-in), 0s;
+  transition-timing-function: var(--ease-out), linear;
+  transition-delay: 0s;
+}
+
+/* Its place fades in, so the popover's own animation stays off. */
+.quote-reply-place > .quote-reply {
+  position: static;
+  animation: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 6px 0 10px;
+  border-radius: 9px;
+  color: var(--text-soft);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.quote-pin-group {
+  width: 18px;
+  height: 18px;
+}
+
+.quote-pin,
+.quote-number {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--teal);
+  color: #0b1f1c;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.quote-number.new {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--teal);
+}
+
+/* A number's card, while its comment shows in no note. It extends left, over the text. */
+.quote-pin-card {
+  position: absolute;
+  top: 26px;
+  right: -4px;
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 8px 8px 12px;
+  border-radius: 10px;
+  visibility: hidden;
+  opacity: 0;
+  transition-property: opacity, visibility;
+  transition-duration: var(--motion-out), 0s;
+  transition-timing-function: var(--ease-in), linear;
+  transition-delay: 0s, var(--motion-out);
+}
+
+.quote-pin-group[data-up] .quote-pin-card {
+  top: auto;
+  bottom: 26px;
+}
+
+/* Bridges the gap to the number, so the pointer keeps the card on its way to it. */
+.quote-pin-card::before {
+  content: "";
+  position: absolute;
+  top: -10px;
+  left: 0;
+  right: 0;
+  height: 10px;
+}
+
+.quote-pin-group[data-up] .quote-pin-card::before {
+  top: auto;
+  bottom: -10px;
+}
+
+.quote-pin-group:is(:hover, :focus-within):not([data-note-visible], [data-editing]) .quote-pin-card {
+  visibility: visible;
+  opacity: 1;
+  transition-duration: var(--motion-in), 0s;
+  transition-timing-function: var(--ease-out), linear;
+  transition-delay: 0s;
+}
+
+.quote-note {
+  left: auto;
+  right: 16px;
+  width: 272px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 8px 10px 10px;
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
+}
+
+.quote-note-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  color: var(--dim);
+}
+
+.quote-note-state {
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+/* The padding gives the hover background room around the text, and the negative margin keeps the
+   text in line with the note's head. */
+.quote-comment {
+  margin: 0 -4px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+  transition-property: background-color;
+  transition-duration: var(--motion-hover);
+  transition-timing-function: var(--ease);
+}
+
+.quote-comment.dim {
+  color: var(--dim);
+}
+
+/* The passage, three lines at most. */
+.quote-passage {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  margin: 0;
+  padding-left: 8px;
+  overflow: hidden;
+  box-shadow: inset 2px 0 0 #4a4a4a;
+  color: var(--muted);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A note's copy the script measures at full size, out of sight. */
+.quote-measure {
+  position: absolute;
+  top: 0;
+  left: -10000px;
+  visibility: hidden;
+}
+
+.quote-measure > .quote-note {
+  position: static;
+}
+
+/* A note's passage shows only while a note on one line opens. */
+.quote-note > .quote-passage {
+  display: none;
+}
+
+/* While the notes do not all fit, each takes one line: its number, its comment's start, and its
+   buttons under the pointer. The note's head lends its parts to the line. */
+.quote-layer[data-compact] > .quote-note:not([data-open], :focus-within) {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 6px 0 8px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.quote-layer[data-compact] > .quote-note:not([data-open], :focus-within) .quote-note-head {
+  display: contents;
+}
+
+.quote-layer[data-compact] > .quote-note:not([data-open], :focus-within) :is(.quote-note-state, .spacer) {
+  display: none;
+}
+
+.quote-layer[data-compact] > .quote-note:not([data-open], :focus-within) .quote-note-head .icon-button {
+  order: 2;
+  display: none;
+}
+
+.quote-layer[data-compact] > .quote-note:not([data-open], :focus-within):hover .quote-note-head .icon-button {
+  display: inline-flex;
+}
+
+.quote-layer[data-compact] > .quote-note:not([data-open], :focus-within) .quote-comment {
+  order: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12.5px;
+  background: transparent;
+  pointer-events: none;
+}
+
+/* Opened, a line shows in full over the lines below, which keep their places. */
+.quote-layer[data-compact] > .quote-note:is([data-open], :focus-within) {
+  z-index: 1;
+  outline: 1px solid var(--line-strong);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6);
+  animation: unfold var(--motion-in) var(--ease-out) backwards;
+}
+
+.quote-layer[data-compact] > .quote-note:is([data-open], :focus-within) > .quote-passage {
+  display: -webkit-box;
+}
+
+/* The notes with no room even on one line: their count, then their numbers, each of which opens
+   its card above the line. */
+.quote-more {
+  left: auto;
+  right: 16px;
+  width: 272px;
+  min-height: 30px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  box-sizing: border-box;
+  border-radius: 9px;
+  background: var(--panel);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.quote-more-item {
+  position: relative;
+  display: none;
+}
+
+.quote-more-item[data-shown] {
+  display: inline-flex;
+}
+
+.quote-more-item .quote-pin-card {
+  top: auto;
+  bottom: 26px;
+}
+
+.quote-more-item .quote-pin-card::before {
+  top: auto;
+  bottom: -10px;
+}
+
+.quote-more-item:is(:hover, :focus-within) .quote-pin-card {
+  visibility: visible;
+  opacity: 1;
+  transition-duration: var(--motion-in), 0s;
+  transition-timing-function: var(--ease-out), linear;
+  transition-delay: 0s;
+}
+
+/* The number whose card is open stays marked. */
+.quote-more-item:is(:hover, :focus-within) .quote-pin {
+  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.3);
+}
+
+.quote-editor {
+  width: 360px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 10px;
+  border-radius: 12px;
+}
+
+.quote-editor[data-form="note"]:not([data-fallback]) {
+  left: auto;
+  right: 16px;
+  width: 272px;
+}
+
+.quote-field {
+  field-sizing: content;
+  width: 100%;
+  min-height: 48px;
+  max-height: calc(8lh + 14px);
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(45, 212, 191, 0.55);
+  background: var(--bg);
+  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.12);
+  color: var(--text);
+  font-size: 13px;
+  resize: none;
+  outline: none;
+}
+
+.quote-hint,
+.field-voice-keys {
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.quote-hint kbd,
+.field-voice-keys kbd {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 11px;
+}
+
+/* The key hints, or a dictation's words in their place. They share one cell while they swap, and
+   a script animates the foot's height as they change. */
+.quote-field-foot {
+  overflow: hidden;
+}
+
+.quote-field-foot-body {
+  display: grid;
+}
+
+.quote-field-foot-body > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.quote-hint.returning,
+.field-voice {
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.quote-hint.leaving,
+.field-voice.leaving {
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
+}
+
+/* A dictation's words under a field besides the message. In a narrow field, the keys go under
+   the words. */
+.field-voice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 2px 8px;
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.field-voice > .voice-meter {
+  flex: none;
+  margin-top: 1.5px;
+}
+
+.field-voice > .spinner {
+  margin-top: 2.5px;
+}
+
+/* The last three lines of the words: the older ones go out at the top. */
+.field-voice-words {
+  flex: 1 1 120px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-height: 3lh;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.field-voice-keys {
+  flex: none;
+  margin-left: auto;
+}
+
+/* The words in a row of their own, under a question's "Other" answer or the new agent's first
+   message. The row opens to the words' height from the gap above it, and its clip follows the
+   words as they wrap. */
+.field-voice-row {
+  --row-gap: 0px;
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: field-voice-row-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.question-card .field-voice-row {
+  --row-gap: 10px;
+}
+
+.prompt-box .field-voice-row {
+  --row-gap: 4px;
+}
+
+.field-voice-row.instant {
+  animation: none;
+}
+
+.field-voice-row.leaving {
+  pointer-events: none;
+  animation: field-voice-row-out var(--motion-out) var(--ease-in) forwards;
+}
+
+@keyframes field-voice-row-in {
+  from {
+    grid-template-rows: 0fr;
+    margin-top: calc(-1 * var(--row-gap));
+  }
+}
+
+@keyframes field-voice-row-out {
+  to {
+    grid-template-rows: 0fr;
+    margin-top: calc(-1 * var(--row-gap));
+  }
+}
+
+.field-voice-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.prompt-box .field-voice-body {
+  padding: 0 6px;
+}
+
+/* The composer's list: one line per quote. At most four show; more scroll inside the list. */
+.quote-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 134px;
+  overflow-y: auto;
+}
+
+.quote-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 32px;
+  padding-right: 4px;
+  border-radius: 8px;
+  background: var(--raised);
+}
+
+.quote-row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+}
+
+.quote-row-passage {
+  flex: 0 1 38%;
+  min-width: 0;
+  padding-left: 8px;
+  overflow: hidden;
+  box-shadow: inset 2px 0 0 #4a4a4a;
+  color: var(--muted);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quote-row-comment {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quote-row .icon-button {
+  color: var(--muted);
+}
+
+.quote-row .icon-button.off {
+  color: var(--faint);
+}
+
+/* "You replied", over a passage that a message you sent quotes. The script makes it. */
+.replied-card {
+  position: absolute;
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  pointer-events: auto;
+}
+
+.replied-head {
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.replied-card p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.replied-go {
+  color: var(--teal);
+  font-size: 12.5px;
+}
+
+/* A quote in a message you sent leads back to its passage. */
+.user-bubble blockquote[data-quote-link] {
+  border-radius: 0 6px 6px 0;
+  cursor: pointer;
+  transition-property: background-color, border-color, color;
+  transition-duration: var(--motion-hover);
+  transition-timing-function: var(--ease);
+}

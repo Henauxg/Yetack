@@ -36,6 +36,7 @@ mod service_update;
 mod source_runs;
 #[cfg(all(windows, feature = "voice"))]
 mod speech_library;
+mod style;
 mod terminal_feed;
 mod ui;
 mod update_script;
@@ -72,8 +73,7 @@ use crate::desktop_state::DesktopState;
 use crate::in_app_host::InAppHost;
 use crate::prefs_file::PrefsFile;
 use crate::reach::Places;
-
-const STYLESHEET: &str = include_str!("style.css");
+use crate::style::STYLESHEET;
 
 /// The name the window title, the sidebar and the notifications show.
 const APP_NAME: &str = "Yetack";

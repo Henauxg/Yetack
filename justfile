@@ -131,6 +131,10 @@ check-docs:
 check-docs:
     @echo "the docs' check runs on Linux only"
 
+# Prints the desktop app's style sheet, its files joined in the order style.rs lists, for a mockup.
+stylesheet:
+    @grep -o 'style/[a-z-]*\.css' crates/cockpit_desktop/src/style.rs | sed 's#^#crates/cockpit_desktop/src/#' | xargs cat
+
 # Formats the code: the Rust with the dev shell's nightly rustfmt, the page scripts and the style sheets with Deno.
 fmt:
     cargo fmt

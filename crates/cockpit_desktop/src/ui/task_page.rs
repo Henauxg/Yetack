@@ -978,7 +978,7 @@ mod tests {
     /// must not move as the user types a time.
     #[test]
     fn the_when_line_keeps_the_height_of_two_lines() {
-        const STYLESHEET: &str = include_str!("../style.css");
+        use crate::style::STYLESHEET;
         let px = |selector: &str, property: &str| -> Option<f64> {
             let (_, rest) = STYLESHEET.split_once(&format!("\n{selector} {{"))?;
             let (body, _) = rest.split_once('}')?;

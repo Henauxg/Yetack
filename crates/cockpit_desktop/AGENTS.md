@@ -1,6 +1,6 @@
 # cockpit_desktop
 
-The desktop app: components in `src/ui/`, one style sheet in `src/style.css`. The shared state and logic are in the `cockpit_app` crate, which the mobile app (`cockpit_mobile`) shares. It knows of no desktop feature: what only the desktop has (this computer's daemon, the app's own update, dictation, the config file) goes in this crate, in the desktop's own state (`src/desktop_state.rs`) beside the shared state. Logic any app's screens use, with no Dioxus, goes in `cockpit_app`.
+The desktop app: components in `src/ui/`, and the style sheet in `src/style/`, one file per area of the window, which `src/style.rs` joins in order. The shared state and logic are in the `cockpit_app` crate, which the mobile app (`cockpit_mobile`) shares. It knows of no desktop feature: what only the desktop has (this computer's daemon, the app's own update, dictation, the config file) goes in this crate, in the desktop's own state (`src/desktop_state.rs`) beside the shared state. Logic any app's screens use, with no Dioxus, goes in `cockpit_app`.
 These rules add to the root [AGENTS.md](../../AGENTS.md).
 
 ## Interaction and motion
@@ -28,14 +28,14 @@ Check each new or changed element against these rules before you call the work d
 
 ### Tokens
 
-- Write no duration or easing in a rule: take a token from the style sheet's Motion section, or add one there.
+- Write no duration or easing in a rule: take a token from `src/style/motion.css`, or add one there.
 - The reduced-motion block sets the tokens to 0, so a rule that uses them follows it. A looping animation needs its own line in that block, as the spinner's duration and the skeleton's `animation: none` have.
 - Animate `transform` and `opacity` where they can do the job. A layout property (`width`, `padding`) lays out the chat again on every frame of its animation.
 
 ### Checking it on screen
 
 A 140 ms animation is over before a screenshot is taken.
-To see one, build with the Motion section's entry and exit durations set to 1500ms, capture a frame halfway, then put the values back before you commit.
+To see one, build with the entry and exit durations of `src/style/motion.css` set to 1500ms, capture a frame halfway, then put the values back before you commit.
 An exit still lasts the 120 ms that `ui/presence.rs` sets, whatever the tokens say.
 
 ## Text the app does not write
