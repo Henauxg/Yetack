@@ -1,18 +1,22 @@
-# Builds, lints and tests the workspace on Linux and Windows. Started by hand or by a release tag,
-# it also keeps the Windows desktop app.
+# Lints and tests the workspace on Linux and Windows. What only a release needs is in
+# release-check.yml.
 # Each action is pinned to a commit, since a tag can move: the comment names its version.
 # The dev shell is Nix; CI installs the same libraries with apt and runs plain cargo.
-# It runs on each push to main, each release tag and each pull request. For another branch, start
-# it by hand: `gh workflow run ci.yml --ref <branch>`, or from the Actions tab.
+# It runs on each push to main and on each pull request. For another branch, start it by hand:
+# `gh workflow run ci.yml --ref <branch>`, or from the Actions tab.
 
 name: CI
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
   workflow_dispatch:
+
+# A newer push to the same branch cancels the older one's run: the newer run tests its commits too.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -76,19 +80,6 @@ jobs:
           cargo build -p yetack
           YETACK_BINARY="$PWD/target/debug/yetack" cargo test -p cockpit_client --features russh --test russh_sshd -- --ignored
           cargo test -p cockpit_mobile --features app -- --ignored
-      # The tarball's layout, with the release's script and no run path into target/, and the GPU's
-      # module, as the release builds it. ldd exits 0 when a library is missing, so its output is
-      # searched.
-      - name: Check that the app finds its speech library in lib/ beside it
-        run: |
-          cargo build -p cockpit_desktop --features gpu
-          app=$(mktemp -d)
-          cp target/debug/yetack-desktop "$app/"
-          sh contrib/release/speech-libs.sh target/debug/yetack-desktop "$app/lib"
-          patchelf --set-rpath '$ORIGIN/lib' "$app/yetack-desktop"
-          ldd "$app/yetack-desktop" "$app"/lib/*.so* > "$app/ldd.txt"
-          if grep 'not found' "$app/ldd.txt"; then exit 1; fi
-          test -e "$app/lib/libggml-vulkan.so"
 
   windows:
     runs-on: windows-latest
@@ -105,15 +96,3 @@ jobs:
       - run: cargo clippy -p cockpit_mobile --features app --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo test -p cockpit_mobile --features app
-      # Builds the app, and copies the speech library's DLLs into target/release/speech. The release
-      # build takes minutes, so it runs only when started by hand or by a release tag.
-      - if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
-        run: ./contrib/transcribe/speech-dlls.ps1 release
-      - if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: yetack-desktop-windows
-          path: |
-            target/release/yetack-desktop.exe
-            target/release/speech/*.dll
-          if-no-files-found: error

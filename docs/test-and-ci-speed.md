@@ -23,4 +23,4 @@ A warm `just check` takes about two minutes, and each CI job about ten. These ru
 
 - One step per check: clippy already type-checks, so no `cargo check` of the same targets beside it.
 - A feature set gets its own clippy and test steps only when it compiles code that the other steps do not.
-- A step that builds a release or an artifact runs only when CI is started by hand or by a release tag.
+- A step that builds a release or an artifact goes in the Release check, which runs by hand before a release, not in CI.

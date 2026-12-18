@@ -29,7 +29,8 @@ The release builds in Ubuntu 24.04, which has `libxdo.so.3`. Newer distributions
 3. If the protocol's messages changed since the last release, check that the protocol version in [crates/cockpit_protocol/src/session.rs](../crates/cockpit_protocol/src/session.rs) changed too.
 4. Check the release against the current Claude Code. Update Claude Code (`claude update`), then run the app from this checkout. Start an agent, and take it through a turn with a command, an approval, a question, a plan, a message sent while it works, and a stop. When each shows as it should, set the tested version in [crates/cockpit_app/src/state/claude_code_version.rs](../crates/cockpit_app/src/state/claude_code_version.rs) to the version `claude --version` prints. The app shows a note on each agent whose Claude Code is newer than that version.
 5. Run `just check`, then commit: `git commit -am "Release 0.1.0"`.
-6. Tag and push:
+6. Push `main`, start the Release check workflow on it (`gh workflow run release-check.yml`, or the Actions tab's "Run workflow"), and wait for it to pass. It checks that the Linux app finds its speech library in the tarball's layout, and builds the Windows app with its speech DLLs, kept as an artifact.
+7. Tag and push:
 
    ```sh
    git tag -a v0.1.0 -m "Yetack 0.1.0"
