@@ -41,3 +41,8 @@ unimplemented = "deny"
 unreachable = "deny"
 indexing_slicing = "warn"
 mod_module_files = "deny"
+
+# Dependencies keep only their line tables in dev and test builds: backtraces still give their
+# lines, and the debug binaries shrink to a fraction, which the tests that copy the daemon feel.
+[profile.dev.package."*"]
+debug = "line-tables-only"

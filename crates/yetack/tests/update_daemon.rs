@@ -18,14 +18,18 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tempfile::TempDir;
 
+#[path = "support/stripped_daemon.rs"]
+mod stripped_daemon;
+
 /// How long a step may take. Each wait ends as soon as its step is done, so only a failing test
 /// waits this long, and a machine under heavy load needs most of it.
 const WAIT: Duration = Duration::from_secs(60);
-const BINARY: &str = env!("CARGO_BIN_EXE_yetack");
+static BINARY: LazyLock<String> = LazyLock::new(|| stripped_daemon::path("update_daemon"));
 const SCRIPT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../contrib/update-daemon.sh"
@@ -72,10 +76,11 @@ if [ -f '{broken}' ]; then
     printf '#!/bin/sh\nexit 1\n' >"$2/release/yetack"
     chmod 755 "$2/release/yetack"
 else
-    cp '{BINARY}' "$2/release/yetack"
+    cp '{binary}' "$2/release/yetack"
 fi
 printf '%s' '{mark}' >>"$2/release/yetack"
 "#,
+                binary = BINARY.as_str(),
                 log = machine.path("cargo.log").display(),
                 fails = machine.path("cargo-fails").display(),
                 waits = machine.path("cargo-waits").display(),
@@ -94,7 +99,7 @@ printf '%s' '{mark}' >>"$2/release/yetack"
                 restart = machine.path("service-restart").display(),
             ),
         );
-        fs::copy(BINARY, machine.installed()).unwrap();
+        fs::copy(BINARY.as_str(), machine.installed()).unwrap();
         wait_until_it_runs(&machine.installed());
         fs::write(
             machine.start_file(),
@@ -300,7 +305,8 @@ printf '%s' '{mark}' >>"$2/release/yetack"
         self.write_program(
             "install/yetack",
             &format!(
-                "#!/bin/sh\nif [ \"$1\" = list ]; then printf '%s' '{listing}'; exit 0; fi\nexec '{BINARY}' \"$@\"\n"
+                "#!/bin/sh\nif [ \"$1\" = list ]; then printf '%s' '{listing}'; exit 0; fi\nexec '{binary}' \"$@\"\n",
+                binary = BINARY.as_str(),
             ),
         );
     }
@@ -387,8 +393,11 @@ printf '%s' '{mark}' >>"$2/release/yetack"
     fn sent_binary(&self) -> (PathBuf, String) {
         let sent = self.path("home/cache/yetack/sent/yetack.a1b2c3");
         fs::create_dir_all(sent.parent().unwrap()).unwrap();
-        fs::copy(BINARY, &sent).unwrap();
-        let said = Command::new(BINARY).arg("--version").output().unwrap();
+        fs::copy(BINARY.as_str(), &sent).unwrap();
+        let said = Command::new(BINARY.as_str())
+            .arg("--version")
+            .output()
+            .unwrap();
         let version = String::from_utf8(said.stdout).unwrap();
         let version = version.trim().strip_prefix("yetack ").unwrap().to_owned();
         (sent, version)
@@ -951,7 +960,7 @@ fn refuses_an_agent_that_needs_you_with_a_question_to_answer() {
 fn refuses_while_an_agent_works_under_a_daemon_of_another_name() {
     let machine = Machine::new();
     let renamed = machine.path("install/cockpit-renamed");
-    fs::copy(BINARY, &renamed).unwrap();
+    fs::copy(BINARY.as_str(), &renamed).unwrap();
     wait_until_it_runs(&renamed);
     fs::write(machine.start_file(), machine.start_text(&renamed)).unwrap();
     machine.start_daemon();
@@ -1329,7 +1338,7 @@ fn a_service_restart_that_leaves_the_old_daemon_exits_with_four() {
 fn a_start_file_that_starts_another_binary_exits_with_four() {
     let machine = Machine::new();
     let other = machine.path("install/other-copy");
-    fs::copy(BINARY, &other).unwrap();
+    fs::copy(BINARY.as_str(), &other).unwrap();
     wait_until_it_runs(&other);
     machine.start_daemon();
     fs::write(machine.start_file(), machine.start_text(&other)).unwrap();
@@ -1348,7 +1357,7 @@ fn the_stop_signals_no_process_that_changed_since_it_found_its_pid() {
     let machine = Machine::new();
     machine.start_daemon();
     let mut other = Command::new("sleep")
-        .arg("30")
+        .arg("600")
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
