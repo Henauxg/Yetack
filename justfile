@@ -240,7 +240,6 @@ release:
         echo "commit or stash your changes first: the release builds HEAD" >&2
         exit 1
     fi
-    docker build -q -t yetack-release contrib/release >/dev/null
     # This version's Windows zip and app stay in dist/ and go into SHA256SUMS. Any other file
     # would be published with the release, so the recipe refuses it.
     version=$(cargo pkgid --locked -p yetack | sed 's/.*[#@]//')
@@ -258,6 +257,14 @@ release:
                 exit 1 ;;
         esac
     done
+    # A release without them leaves the Windows apps with no update.
+    for file in "yetack-desktop-$version-windows-x64.zip" "yetack-desktop-$version-windows-x64.exe"; do
+        if [ ! -e "dist/$file" ]; then
+            echo "dist/ lacks $file: download it from the Release Windows workflow first (docs/releasing.md, step 2)" >&2
+            exit 1
+        fi
+    done
+    docker build -q -t yetack-release contrib/release >/dev/null
     # Git for Windows writes CRLF line ends into an archive, as it does on checkout. The packages
     # need LF. tar -m dates every file now: with the commit's dates, cargo would reuse the cached
     # builds of a later commit.

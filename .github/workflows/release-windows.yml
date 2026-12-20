@@ -1,0 +1,120 @@
+# Builds a release's Windows files from its tag, as step 2 of docs/releasing.md says: the zip, with
+# the app, its speech DLLs in speech\ and the static Linux daemons, and the app alone, for the
+# update of the apps of 0.5.0 and before. They are kept as an artifact, which goes into dist/
+# before `just release` writes SHA256SUMS. It runs only when started by hand:
+# `gh workflow run release-windows.yml -f tag=v0.1.0`, or the Actions tab's "Run workflow".
+# Each action is pinned to a commit, since a tag can move: the comment names its version.
+
+name: Release Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release's tag, such as v0.1.0
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag }}
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # The app updates itself from later releases (app_update.rs).
+  YETACK_PACKAGE: zip
+  VULKAN_SDK_VERSION: 1.4.370.0
+  # The SHA-256 that LunarG publishes for the installer of that version.
+  VULKAN_SDK_SHA256: 05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    # No Rust cache: a release builds from nothing, with no object another run left.
+    steps:
+      - name: Check the tag's form
+        run: if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { throw "$env:TAG is not a tag such as v0.1.0" }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+      - name: Check that the tag's version is the workspace's
+        run: |
+          $version = (cargo pkgid --locked -p yetack) -replace '.*[#@]', ''
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ("v$version" -ne $env:TAG) { throw "The workspace's version is $version, not $env:TAG's" }
+          "VERSION=$version" >> $env:GITHUB_ENV
+      # The headers, glslc and SPIRV-Headers build ggml's Vulkan module, for the gpu feature.
+      - name: Install the Vulkan SDK
+        run: |
+          $installer = "$env:RUNNER_TEMP\vulkan-sdk.exe"
+          Invoke-WebRequest -Uri "https://sdk.lunarg.com/sdk/download/$env:VULKAN_SDK_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_SDK_VERSION.exe" -OutFile $installer
+          if ((Get-FileHash -Algorithm SHA256 $installer).Hash -ne $env:VULKAN_SDK_SHA256) {
+            throw "The Vulkan SDK's installer does not have the expected SHA-256"
+          }
+          $sdk = "C:\VulkanSDK\$env:VULKAN_SDK_VERSION"
+          $process = Start-Process -Wait -PassThru $installer -ArgumentList "--root", $sdk, "--accept-licenses", "--default-answer", "--confirm-command", "install"
+          if ($process.ExitCode -ne 0) { throw "The Vulkan SDK's installer failed: $($process.ExitCode)" }
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+          "$sdk\Bin" >> $env:GITHUB_PATH
+      # Visual Studio's x64 build tools, which nmake, the linker and clang-cl need.
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      # The speech model's C++ builds with clang-cl, whose code takes less CPU than
+      # Microsoft's compiler's (docs/voice/investigation.md). clang-cl.cmake gives two of ggml's
+      # CPU modules the flags they need with it. The clang-cl is Visual Studio's own: Visual Studio's
+      # headers refuse an older clang, such as the runner's LLVM.
+      - name: Build the app with its speech DLLs
+        run: |
+          $llvm = Join-Path $env:VCINSTALLDIR "Tools\Llvm\x64\bin"
+          if (-not (Test-Path -LiteralPath "$llvm\clang-cl.exe")) { throw "Visual Studio has no clang-cl in $llvm" }
+          $env:Path = "$llvm;$env:Path"
+          $env:CMAKE_GENERATOR = "NMake Makefiles"
+          $env:CC = "clang-cl"
+          $env:CXX = "clang-cl"
+          # The inner quotes keep a folder name with spaces in one argument.
+          $env:TRANSCRIBE_CMAKE_ARGS = "-DCMAKE_PROJECT_INCLUDE=""$PWD\contrib\transcribe\clang-cl.cmake"""
+          clang-cl --version
+          ./contrib/transcribe/speech-dlls.ps1 release gpu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # As `just linux-daemon` does: the toolchain's own linker builds them on Windows.
+      - name: Build the static Linux daemons
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+        run: |
+          cargo build --release --locked --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl -p yetack --bin yetack
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($cpu in 'x86_64', 'aarch64') {
+            Copy-Item -ErrorAction Stop "target/$cpu-unknown-linux-musl/release/yetack" "target/release/yetack-$cpu-linux"
+          }
+      # Windows' own tar writes the zip's folder names with /, as the format wants, and the
+      # directory the update reads. Compress-Archive writes \, and Git's GNU tar writes no zip.
+      - name: Pack the zip and the app
+        run: |
+          $zip = "target\windows-zip"
+          New-Item -ErrorAction Stop -ItemType Directory -Force "$zip\speech", dist | Out-Null
+          Copy-Item -ErrorAction Stop target\release\yetack-desktop.exe, target\release\yetack-x86_64-linux, target\release\yetack-aarch64-linux, LICENSE $zip
+          Copy-Item -ErrorAction Stop target\release\speech\*.dll "$zip\speech"
+          & "$env:SystemRoot\System32\tar.exe" -a -c -f "dist\yetack-desktop-$env:VERSION-windows-x64.zip" -C $zip yetack-desktop.exe yetack-x86_64-linux yetack-aarch64-linux LICENSE speech
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -ErrorAction Stop target\release\yetack-desktop.exe "dist\yetack-desktop-$env:VERSION-windows-x64.exe"
+      # The update refuses a zip without the app, a daemon or transcribe.dll, and a release's app
+      # runs dictation on the GPU through ggml-vulkan.dll.
+      - name: Check the zip's files
+        run: |
+          $entries = & "$env:SystemRoot\System32\tar.exe" -t -f "dist\yetack-desktop-$env:VERSION-windows-x64.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $entries
+          foreach ($name in 'yetack-desktop.exe', 'yetack-x86_64-linux', 'yetack-aarch64-linux', 'LICENSE', 'speech/transcribe.dll', 'speech/ggml-vulkan.dll') {
+            if ($entries -notcontains $name) { throw "The zip lacks $name" }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: yetack-desktop-windows-${{ env.VERSION }}
+          path: dist/*
+          if-no-files-found: error

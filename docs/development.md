@@ -46,7 +46,7 @@ transcribe.cpp builds as shared libraries: its own, ggml's two, and a CPU module
 
 On Windows the app starts without the DLLs, with dictation off, and Settings' Voice tab says why.
 The dev shell turns off `NIX_ENFORCE_PURITY`: its check would drop the paths into `target` from the app's link and its run path.
-A build with clang-cl rather than Microsoft's compiler needs `TRANSCRIBE_CMAKE_ARGS` as [releasing.md](./releasing.md) sets it, in step 2.
+A build with clang-cl rather than Microsoft's compiler needs `TRANSCRIBE_CMAKE_ARGS` as the release's workflow, `.github/workflows/release-windows.yml`, sets it ([releasing.md](./releasing.md), step 2).
 
 Releases are built as [releasing.md](./releasing.md) says.
 
@@ -81,6 +81,7 @@ It runs plain cargo, without Nix, on Linux and on Windows: it lints and tests th
 Its Windows job is the only real Windows test.
 To run it on another branch, use `gh workflow run ci.yml --ref <branch>` or the Actions tab's "Run workflow".
 The Release check (`.github/workflows/release-check.yml`) builds what only a release needs, and runs only when started by hand, before each release ([releasing.md](./releasing.md)): it puts the Linux app in the tarball's layout with `contrib/release/speech-libs.sh`, as the release does, and checks that ldd finds every library there, and it keeps the Windows app's release build, with its speech DLLs, as an artifact.
+The Release Windows workflow (`.github/workflows/release-windows.yml`), started by hand on a release's tag, builds that release's Windows zip and app ([releasing.md](./releasing.md), step 2).
 [test-and-ci-speed.md](./test-and-ci-speed.md) says how to keep the tests and CI fast.
 
 ## Checking Unix code from Windows
