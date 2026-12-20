@@ -257,6 +257,17 @@ pub fn window_label(window: UsageWindow) -> &'static str {
     }
 }
 
+/// A window's name where room is short, as on a closed account card of the Accounts page.
+pub fn window_short_label(window: UsageWindow) -> &'static str {
+    match window {
+        UsageWindow::FiveHour => "5-hour",
+        UsageWindow::SevenDay => "7-day",
+        UsageWindow::SevenDayOpus => "7-day Opus",
+        UsageWindow::SevenDaySonnet => "7-day Sonnet",
+        UsageWindow::Overage => "Extra usage",
+    }
+}
+
 pub fn scope_word(scope: McpScope) -> &'static str {
     match scope {
         McpScope::User => "user",
@@ -598,6 +609,27 @@ fn moment_in_sentence_on(moment: DateTime, today: Date) -> String {
             moment.year()
         ),
     }
+}
+
+/// When a count started, after "since": "today at 14:32", "20 Dec" this year, "20 Dec 2025"
+/// before.
+pub fn count_start(moment: Timestamp, today: Date) -> Option<String> {
+    Some(count_start_on(local(moment)?, today))
+}
+
+fn count_start_on(moment: DateTime, today: Date) -> String {
+    if moment.date() == today {
+        return format!("today at {}", moment.strftime(TIME_TO_MINUTE));
+    }
+    if moment.year() == today.year() {
+        return format!("{} {}", moment.day(), moment.strftime(SHORT_MONTH));
+    }
+    format!(
+        "{} {} {}",
+        moment.day(),
+        moment.strftime(SHORT_MONTH),
+        moment.year()
+    )
 }
 
 /// The whole moment, for a tooltip: "Wednesday 12 Nov 2026, 13:38:05".
@@ -991,6 +1023,17 @@ mod tests {
             moment_in_sentence_on(last_year, today),
             "on 8 Nov 2025 at 09:12"
         );
+    }
+
+    #[test]
+    fn a_count_start_gives_the_time_today_and_the_day_before() {
+        let today = at(12, 13, 40).date();
+        let last_year = civil::date(2025, 12, 20).at(9, 12, 0, 0);
+
+        assert_eq!(count_start_on(at(12, 0, 5), today), "today at 00:05");
+        assert_eq!(count_start_on(at(11, 23, 59), today), "11 Nov");
+        assert_eq!(count_start_on(at(1, 9, 0), today), "1 Nov");
+        assert_eq!(count_start_on(last_year, today), "20 Dec 2025");
     }
 
     #[test]

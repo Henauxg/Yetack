@@ -142,7 +142,7 @@ pub(crate) fn sign_in_command(
 }
 
 /// The account, its sign-in and the kind of its login, how to sign in to it with `program`, and
-/// its route. Reads the switches of the account's `settings.json`: it blocks.
+/// its route, without its spend. Reads the switches of the account's `settings.json`: it blocks.
 pub(crate) fn account_state(
     account: Account,
     sign_in: SignIn,
@@ -157,6 +157,7 @@ pub(crate) fn account_state(
         sign_in_command: command(LoginKind::Subscription),
         console_sign_in_command: Some(command(LoginKind::Console)),
         login,
+        spend: None,
         route: route(&account),
         account,
     }

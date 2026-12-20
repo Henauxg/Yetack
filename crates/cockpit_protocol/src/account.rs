@@ -8,6 +8,8 @@ use strum::VariantArray;
 
 use crate::ids::AccountId;
 use crate::stored_bool::{FromStoredBool, enum_or_stored_bool};
+use crate::time::Timestamp;
+use crate::usage::CostUsd;
 
 /// The longest account name the daemon keeps: every snapshot carries the accounts.
 pub const MAX_ACCOUNT_NAME_CHARS: usize = 60;
@@ -146,8 +148,16 @@ pub enum ClaudeRoute {
     CustomServer,
 }
 
+/// What an account's agents of one daemon spent, at API prices, from each turn's cost.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AccountSpend {
+    pub spent: CostUsd,
+    /// When the count started: the daemon's first count, or the last `accounts.reset_spend`.
+    pub since: Timestamp,
+}
+
 /// An account as `accounts.list`, `accounts.add` and `accounts.change` answer it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccountState {
     pub account: Account,
     pub sign_in: SignIn,
@@ -162,6 +172,10 @@ pub struct AccountState {
     /// daemon cannot tell, and from older daemons.
     #[serde(default)]
     pub login: Option<LoginKind>,
+    /// What the account's agents of this daemon spent, at API prices, since the count started.
+    /// Older daemons send none.
+    #[serde(default)]
+    pub spend: Option<AccountSpend>,
     #[serde(default)]
     pub route: ClaudeRoute,
 }

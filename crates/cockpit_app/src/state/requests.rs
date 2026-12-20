@@ -31,10 +31,10 @@ use super::transcript::HistoryState;
 use super::transfer::RunId;
 use super::ui_state::{Dialog, OpenFileView, RelocateAction};
 use super::{
-    account_copy, accounts, actions, chat_images, chat_reveal, claude_command, claude_defaults,
-    details_updates, file_edits, file_tree, git, machine_terminals, mcp_auth_check, mcp_reconnect,
-    mcp_sign_in, page_copy, past_sessions, saved_files, send_later, speech_hints, tasks, terminals,
-    transfer,
+    account_copy, account_usage, accounts, actions, chat_images, chat_reveal, claude_command,
+    claude_defaults, details_updates, file_edits, file_tree, git, machine_terminals,
+    mcp_auth_check, mcp_reconnect, mcp_sign_in, page_copy, past_sessions, saved_files, send_later,
+    speech_hints, tasks, terminals, transfer,
 };
 use crate::machine::MachineId;
 use crate::path_style;
@@ -279,6 +279,10 @@ pub enum Purpose {
     },
     /// `accounts.change`: a rename or the environment choice.
     AccountChanged,
+    /// `accounts.refresh_usage` of `account`: its answer ends the refresh, or says why it failed.
+    UsageRefresh {
+        account: AccountId,
+    },
     /// `accounts.add` or `accounts.change` from the "Copy accounts" page: the account `name`
     /// of the machine `from`, with its color there.
     AccountCopied {
@@ -1150,6 +1154,16 @@ pub fn apply_response(
         }
         Purpose::AccountChanged => {
             accounts::changed(state, machine, result.map_err(|failure| failure.message));
+        }
+        Purpose::UsageRefresh { account } => {
+            let outcome = match result {
+                Ok(_) => Ok(()),
+                Err(failure) if failure.unknown_method => {
+                    Err("the daemon needs an update to refresh a plan".to_owned())
+                }
+                Err(failure) => Err(failure.message),
+            };
+            account_usage::refreshed(state, machine, account, outcome);
         }
         Purpose::AccountCopied { from, name, color } => {
             let result = result.map_err(|failure| failure.message);

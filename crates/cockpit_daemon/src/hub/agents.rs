@@ -317,7 +317,10 @@ impl Hub {
         else {
             return;
         };
-        agent.harness.set_restored_cost(&mut agent.view, cost);
+        let account = agent.record.account;
+        if let Some(spent) = agent.harness.set_restored_cost(&mut agent.view, cost) {
+            self.spend_counted(account, spent);
+        }
         self.publish(id);
     }
 
@@ -390,6 +393,7 @@ impl Hub {
                     self.send_next_queued(id);
                 }
                 FollowUp::PlanUsage(report) => self.plan_usage_reported(account, &report),
+                FollowUp::Spent(cost) => self.spend_counted(account, cost),
                 FollowUp::SignInNeeded => {
                     let notice = self.sign_in_notice(account);
                     if let Some(agent) = self.agents.get_mut(&id) {

@@ -13,6 +13,7 @@ use cockpit_protocol::{
     Settings, SlashCommand, Timestamp, ToolCallStatus, TranscriptItem, WaitingPrompt, list_order,
 };
 
+use super::account_usage::UsageRefresh;
 use super::accounts::SignIns;
 use super::chat_images::KeptImage;
 use super::claude_command::ClaudeCommandToSend;
@@ -587,6 +588,8 @@ pub struct MachineState {
     pub other_plan_usage: BTreeMap<AccountId, PlanUsage>,
     /// What `accounts.list` last answered: whether each account is signed in, and how.
     pub sign_ins: SignIns,
+    /// The refreshes of a plan's usage the user asked for, on their way or failed, by account.
+    pub usage_refreshes: BTreeMap<AccountId, UsageRefresh>,
     /// Past Claude sessions, for the new agent page: the newest of every account, then the
     /// older ones "Show older sessions" brought.
     pub sessions: Loadable<Vec<PastSession>>,
@@ -671,6 +674,7 @@ impl MachineState {
             accounts: Vec::new(),
             other_plan_usage: BTreeMap::new(),
             sign_ins: SignIns::default(),
+            usage_refreshes: BTreeMap::new(),
             sessions: Loadable::NotRequested,
             session_counts: None,
             older_sessions: BTreeMap::new(),

@@ -15,7 +15,7 @@ use crate::accounts::{
     check_logins, environment_credentials, sign_in_command,
 };
 use crate::daemon_config::HOME_ENV;
-use crate::harness::PlanUsageReport;
+use crate::harness::{PlanUsageRead, PlanUsageReport};
 use crate::hub::input::{HubInput, Reply};
 use crate::hub::state::{self, Hub};
 use crate::hub::{agents, errors};
@@ -114,7 +114,8 @@ impl Hub {
         });
     }
 
-    /// Keeps what the check found, ends the waits the logins end, then answers `accounts.list`.
+    /// Keeps what the check found, ends the waits the logins end, then answers `accounts.list`
+    /// with each account's spend. An account removed while the check ran starts no count.
     pub(super) fn accounts_checked(
         &mut self,
         mut accounts: Vec<AccountState>,
@@ -129,6 +130,8 @@ impl Hub {
         let waited_on = self.accounts_waited_on();
         for (state, checked) in accounts.iter_mut().zip(logins) {
             state.sign_in = checked.login.sign_in(waited_on.contains(&state.account.id));
+            let id = state.account.id;
+            state.spend = self.account(id).is_ok().then(|| self.spend_or_start(id));
         }
         agents::respond(
             reply,
@@ -320,6 +323,7 @@ impl Hub {
         accounts.remove(id)?;
         self.save_accounts(accounts)?;
         self.plan_usage.remove(&id);
+        self.forget_spend(id);
         Ok(ResponseBody::Done)
     }
 
@@ -340,14 +344,26 @@ impl Hub {
     }
 
     /// Applies what the harness of one of the account's agents said of its plan usage, and tells
-    /// the clients when the usage changed: the default account's with the event an older app reads
-    /// too.
+    /// the clients when the usage changed.
     pub(super) fn plan_usage_reported(&mut self, account: AccountId, report: &PlanUsageReport) {
         let usage = self.plan_usage.entry(account).or_default();
-        if !report.apply(usage, state::now()) {
-            return;
+        if report.apply(usage, state::now()) {
+            self.plan_usage_changed(account);
         }
-        let usage = usage.clone();
+    }
+
+    /// Applies what the harness read of the account's plan usage when asked, and tells the clients
+    /// whatever changed.
+    pub(super) fn plan_usage_refreshed(&mut self, account: AccountId, read: &PlanUsageRead) {
+        let usage = self.plan_usage.entry(account).or_default();
+        read.apply(usage, state::now());
+        self.plan_usage_changed(account);
+    }
+
+    /// Tells the clients the account's usage: the default account's with the event an older app
+    /// reads too.
+    fn plan_usage_changed(&mut self, account: AccountId) {
+        let usage = self.plan_usage.get(&account).cloned().unwrap_or_default();
         let event = if account.is_default() {
             Event::PlanUsageChanged(usage)
         } else {
@@ -393,9 +409,9 @@ impl Hub {
         )
     }
 
-    /// Answers with the account, whether it is signed in and how to sign in to it, from a task:
-    /// the sign-in check runs `claude` and reads the folder.
-    fn answer_with_state(&self, account: Result<Account, ErrorBody>, reply: Reply) {
+    /// Answers with the account, whether it is signed in, how to sign in to it and its spend,
+    /// from a task: the sign-in check runs `claude` and reads the folder.
+    fn answer_with_state(&mut self, account: Result<Account, ErrorBody>, reply: Reply) {
         let account = match account {
             Ok(account) => account,
             Err(error) => return agents::respond(reply, Err(error)),
@@ -404,6 +420,7 @@ impl Hub {
         let source = self.config.claude_config_source;
         let home = self.home.clone();
         let waited_on = self.accounts_waited_on().contains(&account.id);
+        let spend = self.spend_or_start(account.id);
         tokio::spawn(async move {
             let state = async {
                 let checked = check_logins(
@@ -420,8 +437,9 @@ impl Hub {
                     .map_or(SignIn::Unknown, |checked| checked.login.sign_in(waited_on));
                 let kind = checked_login.and_then(|checked| checked.known.kind());
                 let name = checked.program.name;
-                tokio::task::spawn_blocking(move || {
-                    account_state(account, sign_in, kind, SignInShell::CURRENT, &name, source)
+                tokio::task::spawn_blocking(move || AccountState {
+                    spend: Some(spend),
+                    ..account_state(account, sign_in, kind, SignInShell::CURRENT, &name, source)
                 })
                 .await
                 .map_err(|error| error.to_string())
@@ -583,6 +601,85 @@ mod tests {
             "{sent:?}"
         );
         assert_eq!(restored.plan_usage.get(&AccountId::DEFAULT), Some(&latest));
+    }
+
+    /// The list gives each account its spend, and starts no count for an account removed while
+    /// the check ran.
+    #[test]
+    fn the_list_gives_the_spend_of_the_accounts_that_remain() {
+        use cockpit_protocol::{ClaudeRoute, CostUsd};
+        use tokio::sync::oneshot;
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut hub = Hub::for_tests(&temp.path().join("state"));
+        hub.spend_counted(AccountId::DEFAULT, CostUsd::new(0.5));
+        let removed = AccountId::new(4);
+        let state = |id: AccountId| AccountState {
+            account: Account {
+                id,
+                name: format!("Account {}", id.get()),
+                folder: temp.path().join(format!("claude-{}", id.get())),
+                credentials: CredentialSource::SignIn,
+            },
+            sign_in: SignIn::Unknown,
+            sign_in_command: "claude auth login".to_owned(),
+            console_sign_in_command: None,
+            login: None,
+            spend: None,
+            route: ClaudeRoute::Anthropic,
+        };
+        let logins =
+            [AccountId::DEFAULT, removed].map(|id| CheckedLogin::for_tests(id, SignIn::SignedIn));
+        let (reply, answered) = oneshot::channel();
+
+        hub.accounts_checked(
+            vec![state(AccountId::DEFAULT), state(removed)],
+            &logins,
+            reply,
+        );
+
+        let Ok(ResponseBody::Accounts { accounts, .. }) =
+            answered.blocking_recv().unwrap().into_result()
+        else {
+            panic!("expected the accounts");
+        };
+        let spends: Vec<Option<CostUsd>> = accounts
+            .iter()
+            .map(|state| state.spend.map(|spend| spend.spent))
+            .collect();
+        assert_eq!(spends, [Some(CostUsd::new(0.5)), None]);
+        assert!(!hub.spend.counts.contains_key(&removed));
+    }
+
+    /// A removed account's count goes, from the file too, and the others stay.
+    #[test]
+    fn a_removed_account_forgets_its_spend() {
+        use cockpit_protocol::CostUsd;
+
+        use crate::store::{SpendFile, StateDir};
+
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let mut hub = Hub::for_tests(&state);
+        let mut accounts = hub.settings.accounts.clone();
+        let params = AccountAddParams {
+            name: "Work".to_owned(),
+            folder: Some(temp.path().join("work-claude")),
+            credentials: CredentialSource::SignIn,
+        };
+        let work = accounts
+            .add(params, None, &hub.config.claude_config_dir)
+            .unwrap();
+        hub.save_accounts(accounts).unwrap();
+        hub.spend_counted(AccountId::DEFAULT, CostUsd::new(0.5));
+        hub.spend_counted(work.id, CostUsd::new(1.0));
+
+        hub.accounts_remove(work.id).unwrap();
+
+        let saved = SpendFile::load(&StateDir::create(&state).unwrap().spend_file()).unwrap();
+        assert_eq!(saved.counts, hub.spend.counts);
+        assert!(!saved.counts.contains_key(&work.id));
+        assert_eq!(saved.counts[&AccountId::DEFAULT].spent, CostUsd::new(0.5));
     }
 
     /// The notice gives the command for the kind of login the last check found, and without

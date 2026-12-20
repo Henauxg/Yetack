@@ -28,6 +28,9 @@ pub(crate) enum FollowUp {
     TurnEnded,
     /// The account's plan usage may have changed.
     PlanUsage(PlanUsageReport),
+    /// The agent spent this, at API prices, since the last such follow-up: the account's spend
+    /// counts it.
+    Spent(CostUsd),
     /// The harness could not sign in to the agent's account: the transcript needs to say how to
     /// sign in. Once per turn.
     SignInNeeded,

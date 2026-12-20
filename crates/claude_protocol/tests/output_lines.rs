@@ -15,7 +15,8 @@ use claude_protocol::{
     PermissionDestination, PermissionMode, PermissionUpdate, RateLimitStatus, RateLimitType,
     ReloadPluginsResponse, ReloadSkillsResponse, ResetTrigger, ResultMessage, ResultSubtype,
     SessionId, SessionState, SettingsAnswer, SlashCommand, SystemEvent, TaskId,
-    TaskNotificationText, TaskStatus, TerminalReason, ToolInput, ToolUseId, Usage, UserMessage,
+    TaskNotificationText, TaskStatus, TerminalReason, ToolInput, ToolUseId, Usage, UsageAnswer,
+    UsageLimit, UserMessage,
 };
 use serde_json::{Value, json};
 
@@ -870,6 +871,52 @@ fn settings_without_an_applied_effort() {
     });
 
     assert_eq!(answers, [None, None]);
+}
+
+/// The windows read, a null one and one that does not read are `None`, and the keys the daemon
+/// does not know are ignored.
+#[test]
+fn control_response_get_usage() {
+    let body = success_body("control_response_get_usage.json");
+
+    let answer = UsageAnswer::try_from(&body).unwrap();
+
+    let limits = answer.rate_limits.unwrap();
+    let reset = SystemTime::UNIX_EPOCH + Duration::from_secs(1_797_897_600);
+    assert!(answer.rate_limits_available);
+    assert_eq!(limits.five_hour, None);
+    assert_eq!(
+        limits.seven_day,
+        Some(UsageLimit {
+            utilization: Some(42.0),
+            utilization_precise: Some(41.5),
+            resets_at: Some(reset),
+        })
+    );
+    assert_eq!(limits.seven_day.unwrap().fraction(), Some(0.415));
+    assert_eq!(limits.seven_day_opus.unwrap().fraction(), Some(0.07));
+    assert_eq!(limits.seven_day_opus.unwrap().resets_at, Some(reset));
+    assert_eq!(
+        limits.seven_day_sonnet,
+        Some(UsageLimit {
+            utilization: None,
+            utilization_precise: None,
+            resets_at: None,
+        })
+    );
+}
+
+#[test]
+fn usage_of_a_login_without_plan_usage() {
+    let body = json!({
+        "subscription_type": null, "rate_limits_available": false, "rate_limits": null,
+        "session": {"total_cost_usd": 0.25}
+    });
+
+    let answer = UsageAnswer::try_from(&body).unwrap();
+
+    assert!(!answer.rate_limits_available);
+    assert_eq!(answer.rate_limits, None);
 }
 
 #[test]

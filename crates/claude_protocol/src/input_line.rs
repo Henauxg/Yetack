@@ -64,6 +64,13 @@ pub enum ControlRequest {
     GetContextUsage,
     /// The answer says what Claude Code applies, such as the effort level.
     GetSettings,
+    /// The account's plan usage, which Claude Code reads from the API without spending tokens.
+    /// The answer reads as a [`UsageAnswer`](crate::UsageAnswer). Claude Code marks it
+    /// experimental.
+    GetUsage {
+        /// Leaves out the answer's `behaviors`, which nothing reads.
+        skip_behaviors: bool,
+    },
     McpStatus,
     #[serde(rename_all = "camelCase")]
     McpReconnect {

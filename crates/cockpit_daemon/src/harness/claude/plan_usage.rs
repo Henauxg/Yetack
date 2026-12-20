@@ -1,8 +1,8 @@
-//! An account's plan usage, from the `rate_limit_event` lines of its agents.
+//! An account's plan usage, from the `rate_limit_event` lines of its agents and from `get_usage`.
 
 use std::time::{Duration, SystemTime};
 
-use claude_protocol::RateLimitInfo;
+use claude_protocol::{RateLimitInfo, UsageLimits};
 use cockpit_protocol::{PlanUsage, RateLimitStatus, Timestamp, UsageWindow, WindowUsage};
 
 use crate::harness::claude::words;
@@ -20,8 +20,8 @@ const SAME_NUMBERS_REFRESH: Duration = Duration::from_secs(60);
 /// once its last update is [`SAME_NUMBERS_REFRESH`] old.
 ///
 /// An event names one window, and may carry the state of others in `unified_windows`. A value
-/// the event leaves out keeps the last one reported, except a utilization from a window that
-/// has reset since.
+/// the event leaves out keeps the last one reported, except a utilization or a status from a
+/// window that has reset since.
 pub(crate) fn apply(usage: &mut PlanUsage, info: &RateLimitInfo, now: Timestamp) -> bool {
     let before = usage.clone();
     let event_status = words::rate_limit_status(&info.status);
@@ -52,7 +52,36 @@ pub(crate) fn apply(usage: &mut PlanUsage, info: &RateLimitInfo, now: Timestamp)
     *usage != before
 }
 
-/// What an event says of one window.
+/// Applies what `get_usage` answered at `now`. Each window it gives takes `now` as its update
+/// time, whether its numbers changed or not: the user asked for them. A window it gives no state
+/// of stays as it is.
+pub(crate) fn apply_read(usage: &mut PlanUsage, limits: &UsageLimits, now: Timestamp) {
+    let windows = [
+        (UsageWindow::FiveHour, limits.five_hour),
+        (UsageWindow::SevenDay, limits.seven_day),
+        (UsageWindow::SevenDayOpus, limits.seven_day_opus),
+        (UsageWindow::SevenDaySonnet, limits.seven_day_sonnet),
+    ];
+    for (window, limit) in windows {
+        let Some(limit) = limit else {
+            continue;
+        };
+        let reading = Reading {
+            utilization: limit.fraction(),
+            resets_at: limit.resets_at,
+            status: None,
+        };
+        if reading.utilization.is_none() && reading.resets_at.is_none() {
+            continue;
+        }
+        update(usage, window, reading, now);
+        if let Some(entry) = usage.windows.get_mut(&window) {
+            entry.updated_at = Some(now);
+        }
+    }
+}
+
+/// What an event or an answer says of one window.
 struct Reading {
     utilization: Option<f64>,
     resets_at: Option<SystemTime>,
@@ -73,6 +102,7 @@ fn update(usage: &mut PlanUsage, window: UsageWindow, reading: Reading, now: Tim
             .is_some_and(|last| is_later_window(last, resets_at))
         {
             entry.utilization = None;
+            entry.status = RateLimitStatus::Allowed;
         }
         entry.resets_at = Some(resets_at);
     }
@@ -111,7 +141,8 @@ fn is_later_window(last: Timestamp, next: Timestamp) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use claude_protocol::OutputLine;
+    use claude_protocol::{OutputLine, UsageAnswer, UsageLimit};
+    use serde_json::{Value, json};
 
     use super::*;
 
@@ -257,5 +288,112 @@ mod tests {
         assert_eq!(after_move, Some(at(40)));
         assert!(later);
         assert_eq!(updated(&usage), Some(at(100)));
+    }
+
+    /// The windows `get_usage` gives take their numbers and the read's time, the same numbers
+    /// included, and a window it leaves out keeps its own.
+    #[test]
+    fn a_read_moves_the_update_time_of_each_window_it_gives() {
+        let mut usage = PlanUsage::default();
+        let five_hour_event = info(
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","rateLimitType":"five_hour","utilization":0.4,"resetsAt":1800000000}}"#,
+        );
+        apply(&mut usage, &five_hour_event, at(0));
+        let answer = UsageAnswer::try_from(&json!({
+            "rate_limits_available": true,
+            "rate_limits": {
+                "five_hour": null,
+                "seven_day": {"utilization": 99, "utilization_precise": 99.5, "resets_at": "2027-01-15T08:00:00Z"},
+                "seven_day_opus": {"utilization": 20},
+            }
+        }))
+        .unwrap();
+        let limits = answer.rate_limits.unwrap();
+
+        apply_read(&mut usage, &limits, at(10));
+        let first = usage.clone();
+        apply_read(&mut usage, &limits, at(20));
+
+        let five_hour = first.windows[&UsageWindow::FiveHour];
+        assert_eq!(five_hour.utilization, Some(0.4));
+        assert_eq!(five_hour.updated_at, Some(at(0)));
+        let seven_day = first.windows[&UsageWindow::SevenDay];
+        assert_eq!(seven_day.utilization, Some(0.995));
+        assert_eq!(
+            seven_day.resets_at,
+            Some(Timestamp::from_unix_millis(1_800_000_000_000))
+        );
+        assert_eq!(seven_day.status, RateLimitStatus::Allowed);
+        assert_eq!(seven_day.updated_at, Some(at(10)));
+        assert_eq!(
+            first.windows[&UsageWindow::SevenDayOpus].utilization,
+            Some(0.2)
+        );
+        assert_eq!(
+            usage.windows[&UsageWindow::SevenDay].updated_at,
+            Some(at(20))
+        );
+        assert_eq!(
+            usage.windows[&UsageWindow::FiveHour].updated_at,
+            Some(at(0))
+        );
+        assert!(!usage.windows.contains_key(&UsageWindow::SevenDaySonnet));
+        assert_eq!(
+            limits.seven_day_sonnet, None::<UsageLimit>,
+            "a window left out reads as none"
+        );
+    }
+
+    /// The `get_usage` answer of the five-hour window alone.
+    fn five_hour_read(window: &Value) -> UsageLimits {
+        let answer = UsageAnswer::try_from(&json!({
+            "rate_limits_available": true,
+            "rate_limits": {"five_hour": window},
+        }))
+        .unwrap();
+        answer.rate_limits.unwrap()
+    }
+
+    /// `get_usage` gives no status: a read of the window after the one at its limit is no longer
+    /// at its limit, while a read of the same window still is.
+    #[test]
+    fn a_read_of_a_later_window_drops_the_last_windows_status() {
+        let mut usage = PlanUsage::default();
+        let at_limit = info(
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","utilization":1.0,"resetsAt":1800000000}}"#,
+        );
+        apply(&mut usage, &at_limit, at(0));
+        let same =
+            five_hour_read(&json!({"utilization": 100, "resets_at": "2027-01-15T08:00:00Z"}));
+        let next = five_hour_read(&json!({"utilization": 3, "resets_at": "2027-01-15T13:00:00Z"}));
+
+        apply_read(&mut usage, &same, at(10));
+        let same_window = usage.windows[&UsageWindow::FiveHour].status;
+        apply_read(&mut usage, &next, at(20));
+        let next_window = usage.windows[&UsageWindow::FiveHour];
+
+        assert_eq!(same_window, RateLimitStatus::Rejected);
+        assert_eq!(next_window.status, RateLimitStatus::Allowed);
+        assert_eq!(next_window.utilization, Some(0.03));
+    }
+
+    /// A window whose utilization and reset do not read gives no state: it is not added, and one
+    /// already there keeps its update time.
+    #[test]
+    fn a_read_window_without_numbers_changes_nothing() {
+        let unreadable = five_hour_read(&json!({"utilization": "unknown", "resets_at": 12}));
+        let mut empty = PlanUsage::default();
+        let mut known = PlanUsage::default();
+        let event = info(
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","utilization":0.4,"resetsAt":1800000000}}"#,
+        );
+        apply(&mut known, &event, at(0));
+        let before = known.clone();
+
+        apply_read(&mut empty, &unreadable, at(10));
+        apply_read(&mut known, &unreadable, at(10));
+
+        assert!(empty.windows.is_empty(), "{empty:?}");
+        assert_eq!(known, before);
     }
 }

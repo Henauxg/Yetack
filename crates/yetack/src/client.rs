@@ -278,6 +278,7 @@ fn event_agent(event: &Event) -> Option<AgentId> {
         Event::PlanUsageChanged(_)
         | Event::SettingsChanged(_)
         | Event::AccountPlanUsageChanged(_)
+        | Event::AccountSpendChanged { .. }
         | Event::AccountsChanged { .. }
         | Event::ClaudeCommandChanged { .. } => None,
     }

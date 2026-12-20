@@ -37,8 +37,8 @@ use cockpit_protocol::{
     SessionsOlderParams, SetEffortParams, SetModeParams, SetModelParams, Settings, SignIn,
     SignInWait, StartParams, StopProcessParams, StopTaskParams, TerminalId, TerminalInputParams,
     TerminalOpenParams, TerminalOwner, TerminalParams, TerminalResizeParams, TerminalSize,
-    TranscriptItem, TransferAction, TransferParams, TurnOutcome, UsageWindow, WaitingPrompt,
-    WaitingState,
+    Timestamp, TranscriptItem, TransferAction, TransferParams, TurnOutcome, UsageWindow,
+    WaitingPrompt, WaitingState,
 };
 use rustix::process::{Pid, Signal};
 use serde_json::{Value, json};
@@ -2000,6 +2000,7 @@ async fn claude_keeps_the_users_umask_and_the_state_stays_private() {
     }
     files.sort();
     let expected = [
+        "account-spend.json",
         "agents.json",
         "daemon-id",
         "details/1.json",
@@ -2663,6 +2664,137 @@ async fn plan_usage_is_kept_per_account() {
             usage: work_usage.usage,
         }]
     );
+}
+
+/// A refresh asks a `claude` of the account for its plan usage, and the usage event goes out at
+/// each refresh, the same numbers included. A login without plan usage is unsupported, and so is
+/// an account whose folder does not exist, without a `claude`, which would make the folder.
+#[tokio::test]
+async fn a_refresh_reads_the_plan_usage_from_claude_code() {
+    let setup = Setup::new_with(None, DefaultFolder::Home, Vec::new());
+    let mut client = setup.connect().await;
+    std::fs::write(
+        setup.default_folder().join("usage.json"),
+        json!({
+            "subscription_type": "max", "rate_limits_available": true,
+            "rate_limits": {
+                "five_hour": null,
+                "seven_day": {"utilization": 42, "utilization_precise": 41.5,
+                              "resets_at": "2027-01-15T08:00:00+00:00"},
+                "extra_usage": {"is_enabled": false}
+            },
+            "behaviors": null
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let work_folder = setup.temp.path().join("claude-work");
+    std::fs::create_dir_all(&work_folder).unwrap();
+    let work = client
+        .add_account("Work", Some(&work_folder), CredentialSource::SignIn)
+        .await
+        .account;
+    let gone_folder = setup.temp.path().join("claude-gone");
+    let gone = client
+        .add_account("Gone", Some(&gone_folder), CredentialSource::SignIn)
+        .await
+        .account;
+    let refresh = |account| Request::AccountsRefreshUsage(AccountParams { account });
+    let seven_day = |usage: &PlanUsage| usage.windows.get(&UsageWindow::SevenDay).copied();
+    let refreshed = async |client: &mut Client| {
+        assert_eq!(
+            client.ok(refresh(AccountId::DEFAULT)).await,
+            ResponseBody::Done
+        );
+        client
+            .wait_for(|event| match event {
+                Event::PlanUsageChanged(usage) => seven_day(usage),
+                _ => None,
+            })
+            .await
+    };
+
+    let first = refreshed(&mut client).await;
+    let second = refreshed(&mut client).await;
+    let api_key = client.error_code(refresh(work.id)).await;
+    let unknown = client.error_code(refresh(AccountId::new(9))).await;
+    let missing = client.error_code(refresh(gone.id)).await;
+    let launches = setup.wait_for_launches(3);
+
+    assert_eq!(first.utilization, Some(0.415));
+    assert_eq!(
+        first.resets_at,
+        Some(Timestamp::from_unix_millis(1_800_000_000_000))
+    );
+    assert!(first.updated_at.is_some());
+    assert_eq!(second.utilization, first.utilization);
+    assert!(second.updated_at >= first.updated_at);
+    assert_eq!(api_key, ErrorCode::Unsupported);
+    assert_eq!(unknown, ErrorCode::NotFound);
+    assert_eq!(missing, ErrorCode::Unsupported);
+    assert!(!gone_folder.exists(), "no claude made the missing folder");
+    assert_eq!(
+        launches.len(),
+        3,
+        "no claude for an unknown account or a missing folder"
+    );
+    for launch in &launches {
+        assert!(launch.contains(&"--strict-mcp-config".to_owned()));
+    }
+}
+
+/// Each turn adds its cost to its account's spend, which outlives the daemon until a reset.
+#[tokio::test]
+async fn an_accounts_spend_counts_its_turns_until_a_reset() {
+    let mut setup = Setup::new();
+    let mut client = setup.connect().await;
+    let default_spend = |accounts: Vec<AccountState>| {
+        accounts
+            .into_iter()
+            .find(|state| state.account.id == AccountId::DEFAULT)
+            .and_then(|state| state.spend)
+            .expect("the default account's spend")
+    };
+    let spent = async |client: &mut Client, dollars: f64| {
+        client
+            .wait_for(move |event| match event {
+                Event::AccountSpendChanged { account, spend }
+                    if *account == AccountId::DEFAULT && spend.spent == CostUsd::new(dollars) =>
+                {
+                    Some(*spend)
+                }
+                _ => None,
+            })
+            .await
+    };
+
+    let listed_first = default_spend(client.accounts().await);
+    let agent = client.start(&setup.work(), "hello").await;
+    spent(&mut client, 0.01).await;
+    client.prompt(agent, "again").await;
+    let after_two = spent(&mut client, 0.02).await;
+    setup.restart();
+    let client = setup.connect().await;
+    let after_restart = default_spend(client.accounts().await);
+    let reset = client
+        .ok(Request::AccountsResetSpend(AccountParams {
+            account: AccountId::DEFAULT,
+        }))
+        .await;
+    let after_reset = default_spend(client.accounts().await);
+    let unknown = client
+        .error_code(Request::AccountsResetSpend(AccountParams {
+            account: AccountId::new(9),
+        }))
+        .await;
+
+    assert_eq!(listed_first.spent, CostUsd::new(0.0));
+    assert_eq!(after_two.since, listed_first.since);
+    assert_eq!(after_restart, after_two);
+    assert_eq!(reset, ResponseBody::Done);
+    assert_eq!(after_reset.spent, CostUsd::new(0.0));
+    assert!(after_reset.since >= after_two.since);
+    assert_eq!(unknown, ErrorCode::NotFound);
 }
 
 #[tokio::test]

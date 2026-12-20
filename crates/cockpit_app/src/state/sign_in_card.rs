@@ -321,6 +321,7 @@ mod tests {
                 sign_in_command: "claude auth login".to_owned(),
                 console_sign_in_command: None,
                 login: None,
+                spend: None,
                 route: ClaudeRoute::Anthropic,
             },
         );

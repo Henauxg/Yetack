@@ -15,10 +15,10 @@ use cockpit_client::ssh_key::public::{EcdsaPublicKey, Ed25519PublicKey, KeyData}
 use cockpit_client::ssh_key::{HashAlg, PublicKey, Signature};
 use cockpit_client::{SignError, SignFuture, SshSigner};
 use cockpit_protocol::{
-    Account, AccountId, AccountState, AgentId, AgentStatus, AgentSummary, ClaudeRoute, Cores,
-    CostUsd, CredentialSource, EffortSource, LoadHistory, LoginKind, MachineLoad, Mark,
-    PROTOCOL_VERSION, PermissionMode, Position, ReleaseVersion, Repository, ResourceUse,
-    ServerLoad, SessionUse, SignIn, SignInWait, TaskProgress, Timestamp,
+    Account, AccountId, AccountSpend, AccountState, AgentId, AgentStatus, AgentSummary,
+    ClaudeRoute, Cores, CostUsd, CredentialSource, EffortSource, LoadHistory, LoginKind,
+    MachineLoad, Mark, PROTOCOL_VERSION, PermissionMode, Position, ReleaseVersion, Repository,
+    ResourceUse, ServerLoad, SessionUse, SignIn, SignInWait, TaskProgress, Timestamp,
 };
 use p256::ecdsa::VerifyingKey;
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -37,6 +37,8 @@ const HERON: MachineId = MachineId::new(4);
 
 const HOUR: u64 = 60 * 60;
 const DAY: u64 = 24 * HOUR;
+/// The account signed in to an Anthropic Console login.
+const CONSOLE_ACCOUNT: u32 = 2;
 
 /// What the demo opens on: `--demo machines`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, EnumString, IntoStaticStr, VariantArray)]
@@ -285,15 +287,26 @@ fn server(name: &str, user: &str, host: &str) -> Server {
     }
 }
 
-/// Personal is signed in, and Work is not.
+/// Personal is signed in, Work is not, and Team API is signed in to a Console login, whose agents
+/// spent $5.47 here.
 fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, load: MachineLoad) {
-    let accounts = vec![account(0, "Personal"), account(1, "Work")];
+    let accounts = vec![
+        account(0, "Personal"),
+        account(1, "Work"),
+        account(CONSOLE_ACCOUNT, "Team API"),
+    ];
     let states = accounts.iter().map(|account| {
-        let signed_in = account.id == AccountId::DEFAULT;
+        let console = account.id == AccountId::new(CONSOLE_ACCOUNT);
+        let signed_in = account.id == AccountId::DEFAULT || console;
         let sign_in_command = format!(
             "CLAUDE_CONFIG_DIR='{}' claude auth login",
             account.folder.display()
         );
+        let login = if console {
+            LoginKind::Console
+        } else {
+            LoginKind::Subscription
+        };
         let state = AccountState {
             account: account.clone(),
             sign_in: if signed_in {
@@ -303,7 +316,11 @@ fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, loa
             },
             console_sign_in_command: Some(format!("{sign_in_command} --console")),
             sign_in_command,
-            login: signed_in.then_some(LoginKind::Subscription),
+            login: signed_in.then_some(login),
+            spend: console.then(|| AccountSpend {
+                spent: CostUsd::new(5.47),
+                since: ago(2 * DAY),
+            }),
             route: ClaudeRoute::Anthropic,
         };
         (account.id, state)

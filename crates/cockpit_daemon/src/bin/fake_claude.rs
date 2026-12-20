@@ -24,6 +24,9 @@
 //! Its `get_settings` answer applies the `--effort` it was given, or else a default that depends
 //! on the model, as Claude Code's does: `medium` for its own default model, `low` for any other.
 //!
+//! Its `get_usage` answer is what `usage.json` of its config folder holds, else that of an API
+//! key's login, which has no plan usage.
+//!
 //! It has the command `review` and the skill `tidy`. A `reload_skills` finds the skill
 //! `ship-check` too, from then on: the first one sends a `commands_changed` line before its
 //! answer, as Claude Code does. A `reload_plugins` adds the plugin `notes`, with its command
@@ -61,6 +64,8 @@ const RECORDED_ENV: [&str; 4] = [
 ];
 /// A folder that holds each session's name, in a file named after it.
 const SESSION_NAMES_ENV: &str = "FAKE_CLAUDE_SESSION_NAMES";
+/// The file of the config folder that holds the `get_usage` answer.
+const USAGE_FILE: &str = "usage.json";
 const RESUME_INTERRUPTED_TURN_ENV: &str = "CLAUDE_CODE_RESUME_INTERRUPTED_TURN";
 /// The child of `linger`, which outlives any test.
 const LINGERING_CHILD: [&str; 2] = ["sleep", "600"];
@@ -260,6 +265,7 @@ impl<W: Write> Fake<W> {
                 json!({"effective": {}, "sources": [],
                        "applied": {"model": self.model, "effort": effort}})
             }
+            "get_usage" => usage_answer(),
             "mcp_authenticate" => json!({
                 "authUrl": "https://notes.example/authorize?state=s1",
                 "requiresUserAction": true, "callbackExpected": true,
@@ -739,13 +745,28 @@ fn prompt_text(message: &Value) -> String {
     }
 }
 
+/// `CLAUDE_CONFIG_DIR`, else `$HOME/.claude`.
+fn config_folder() -> PathBuf {
+    match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(folder) => PathBuf::from(folder),
+        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude"),
+    }
+}
+
+/// The `get_usage` answer that `usage.json` of the config folder holds, else an API key's.
+fn usage_answer() -> Value {
+    let held = std::fs::read_to_string(config_folder().join(USAGE_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok());
+    held.unwrap_or_else(
+        || json!({"subscription_type": null, "rate_limits_available": false, "rate_limits": null}),
+    )
+}
+
 /// Says whether the config folder holds a login, as `claude auth status --json` does. Exits with 1
 /// when it holds none, as Claude Code does.
 fn auth_status() -> io::Result<()> {
-    let folder = match std::env::var_os("CLAUDE_CONFIG_DIR") {
-        Some(folder) => PathBuf::from(folder),
-        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude"),
-    };
+    let folder = config_folder();
     let config = if std::env::var_os("CLAUDE_CONFIG_DIR").is_some() {
         folder.join(".claude.json")
     } else {

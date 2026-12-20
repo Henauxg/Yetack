@@ -257,6 +257,12 @@ impl Hub {
             Request::AccountsRemove(params) => {
                 agents::respond(reply, self.accounts_remove(params.account));
             }
+            Request::AccountsRefreshUsage(params) => {
+                self.accounts_refresh_usage(params.account, reply);
+            }
+            Request::AccountsResetSpend(params) => {
+                agents::respond(reply, self.reset_spend(params.account));
+            }
             Request::TasksList => agents::respond(reply, Ok(self.list_tasks())),
             Request::TasksSave(params) => self.save_task(params, reply),
             Request::TasksRemove(params) => agents::respond(reply, self.remove_task(params)),

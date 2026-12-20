@@ -138,6 +138,9 @@ pub(crate) struct Reader {
     /// Until the process's first `result`, the cost a resumed session restores can still become
     /// the first turn's base.
     awaits_restored_cost: bool,
+    /// The total of the process's first result, which came before the restored cost: what it
+    /// spent is known once that cost is.
+    unsettled_total: Option<f64>,
     /// Claude Code restates the session's saved name as it starts, before it answers
     /// `initialize`: that name must not replace one the agent got while it was stopped.
     takes_session_titles: bool,
@@ -164,6 +167,7 @@ impl Reader {
             process_cost: 0.0,
             cost_before_process: 0.0,
             awaits_restored_cost: false,
+            unsettled_total: None,
             takes_session_titles: false,
             restated_title: None,
             expected_context: None,
@@ -240,6 +244,11 @@ impl Reader {
             }
             OutputLine::User(message) => self.apply_user(view, message, source, now),
             OutputLine::Result(result) => {
+                if source == LineSource::Process
+                    && let Some(cost) = self.spent_by(&result)
+                {
+                    follow_ups.push(FollowUp::Spent(cost));
+                }
                 if self.apply_result(view, &result, now) {
                     follow_ups.push(FollowUp::TurnEnded);
                 }
@@ -355,6 +364,7 @@ impl Reader {
         };
         self.process_cost = 0.0;
         self.awaits_restored_cost = session == ProcessSession::Resumed;
+        self.unsettled_total = None;
         self.takes_session_titles = false;
         self.restated_title = None;
         self.hidden_prompts.clear();
@@ -384,14 +394,35 @@ impl Reader {
     /// a process killed with the daemon writes no `cost-state`, and a `/clear` starts a session
     /// whose cost leaves out the one before. The agent's total can then read higher than Claude
     /// Code's own `/cost`.
-    pub(crate) fn set_restored_cost(&mut self, view: &mut AgentView, cost: CostUsd) {
+    ///
+    /// Returns what the process spent up to its first result, when that result came first: the
+    /// account's spend counts it from the restored cost, not from 0.
+    pub(crate) fn set_restored_cost(
+        &mut self,
+        view: &mut AgentView,
+        cost: CostUsd,
+    ) -> Option<CostUsd> {
         if !self.awaits_restored_cost {
-            return;
+            let total = self.unsettled_total.take()?;
+            return spent(total - cost.get());
         }
         self.awaits_restored_cost = false;
         self.process_cost = cost.get();
         self.cost_before_process = (view.summary().cost.get() - cost.get()).max(0.0);
         view.set_cost(CostUsd::new(self.cost_before_process + cost.get()));
+        None
+    }
+
+    /// What the result adds to the account's spend: what Claude Code's total grew by since the
+    /// last result. A resumed process's first result before the restored cost is known waits for
+    /// it, since its total holds the session's past cost.
+    fn spent_by(&mut self, result: &ResultMessage) -> Option<CostUsd> {
+        let total = result.total_cost_usd?;
+        if self.awaits_restored_cost {
+            self.unsettled_total = Some(total);
+            return None;
+        }
+        spent(total - self.process_cost)
     }
 
     pub(crate) fn set_commands(&self, view: &mut AgentView, response: &InitializeResponse) {
@@ -1190,6 +1221,11 @@ fn cockpit_image(image: &ImageBlock) -> Option<Image> {
     })
 }
 
+/// `None` for nothing spent.
+fn spent(dollars: f64) -> Option<CostUsd> {
+    (dollars > 0.0).then(|| CostUsd::new(dollars))
+}
+
 fn token_usage(usage: Option<Usage>) -> TokenUsage {
     let usage = usage.unwrap_or_default();
     TokenUsage {
@@ -1320,8 +1356,8 @@ mod tests {
             self.reader.initialized(&self.view)
         }
 
-        fn set_restored_cost(&mut self, cost: CostUsd) {
-            self.reader.set_restored_cost(&mut self.view, cost);
+        fn set_restored_cost(&mut self, cost: CostUsd) -> Option<CostUsd> {
+            self.reader.set_restored_cost(&mut self.view, cost)
         }
 
         fn set_commands(&mut self, response: &InitializeResponse) {
@@ -1535,7 +1571,10 @@ mod tests {
         let follow_ups = apply(&mut view, result(0.25));
         let events = view.take_events();
 
-        assert_eq!(follow_ups, [FollowUp::TurnEnded]);
+        assert_eq!(
+            follow_ups,
+            [FollowUp::Spent(CostUsd::new(0.25)), FollowUp::TurnEnded]
+        );
         assert_eq!(
             bodies(&view),
             [
@@ -3517,6 +3556,88 @@ mod tests {
         );
     }
 
+    /// What the follow-ups of `lines` say the agent spent.
+    fn spent_by(view: &mut TestAgent, lines: impl IntoIterator<Item = Value>) -> f64 {
+        let mut spent = 0.0;
+        for line in lines {
+            for follow_up in apply(view, line) {
+                if let FollowUp::Spent(cost) = follow_up {
+                    spent += cost.get();
+                }
+            }
+        }
+        spent
+    }
+
+    /// Each result spends what Claude Code's total grew by, across processes and a `/clear`, and
+    /// a slash command that makes no API call spends nothing.
+    #[test]
+    fn each_result_spends_what_the_total_grew_by() {
+        let mut view = view();
+        let mut local = result(0.75);
+        local["num_turns"] = json!(0);
+        let first = spent_by(&mut view, [result(0.5), result(0.75), local]);
+        view.process_exited("claude exited".to_owned(), now());
+        view.process_started(ProcessSession::New);
+        let after_a_new_session = spent_by(
+            &mut view,
+            [
+                result(0.25),
+                json!({"type": "conversation_reset", "trigger": "clear", "session_id": "session-1"}),
+                result(0.125),
+            ],
+        );
+
+        assert_eq!(first, 0.75);
+        assert_eq!(after_a_new_session, 0.375);
+    }
+
+    /// A resumed session's total holds its past cost, which the account spent before.
+    #[test]
+    fn a_resumed_session_spends_from_the_cost_claude_code_restores() {
+        let mut view = view();
+        view.process_started(ProcessSession::Resumed);
+
+        let before_restored = view.set_restored_cost(CostUsd::new(86.0));
+        let spent = spent_by(&mut view, [result(88.5), result(89.0)]);
+
+        assert_eq!(before_restored, None);
+        assert_eq!(spent, 3.0);
+    }
+
+    /// A first result before the restored cost waits for it, and the restored cost settles it
+    /// once. The results after it spend as usual.
+    #[test]
+    fn a_first_result_before_the_restored_cost_spends_once_it_comes() {
+        let mut view = view();
+        view.process_started(ProcessSession::Resumed);
+
+        let first = spent_by(&mut view, [result(88.5)]);
+        let second = spent_by(&mut view, [result(89.0)]);
+        let settled = view.set_restored_cost(CostUsd::new(86.0));
+        let again = view.set_restored_cost(CostUsd::new(86.0));
+
+        assert_eq!(first, 0.0);
+        assert_eq!(second, 0.5);
+        assert_eq!(settled, Some(CostUsd::new(2.5)));
+        assert_eq!(again, None);
+    }
+
+    /// A new process drops what the last one left unsettled: the hub drops that process's
+    /// restored cost.
+    #[test]
+    fn a_new_process_drops_what_the_last_one_left_unsettled() {
+        let mut view = view();
+        view.process_started(ProcessSession::Resumed);
+        spent_by(&mut view, [result(88.5)]);
+        view.process_exited("claude exited".to_owned(), now());
+
+        view.process_started(ProcessSession::New);
+        let settled = view.set_restored_cost(CostUsd::new(86.0));
+
+        assert_eq!(settled, None);
+    }
+
     fn turn_costs(view: &AgentView) -> Vec<CostUsd> {
         view.items()
             .iter()
@@ -4117,7 +4238,10 @@ mod tests {
 
         assert_eq!(after_rename, []);
         assert!(busy_after_rename, "the prompt's turn runs on");
-        assert_eq!(after_turn, [FollowUp::TurnEnded]);
+        assert_eq!(
+            after_turn,
+            [FollowUp::Spent(CostUsd::new(0.01)), FollowUp::TurnEnded]
+        );
         assert!(!view.is_busy());
         assert_eq!(view.summary().turns, 1);
     }
@@ -4139,7 +4263,10 @@ mod tests {
         apply(&mut view, local_result());
 
         assert!(busy_in_its_turn);
-        assert_eq!(after_turn, [FollowUp::TurnEnded]);
+        assert_eq!(
+            after_turn,
+            [FollowUp::Spent(CostUsd::new(0.01)), FollowUp::TurnEnded]
+        );
         assert!(!busy_in_the_rename);
         assert!(!view.is_busy());
         assert_eq!(view.summary().turns, 1);

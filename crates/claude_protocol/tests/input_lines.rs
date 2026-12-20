@@ -94,6 +94,12 @@ fn control_requests() {
             r#"{"subtype":"get_context_usage"}"#,
         ),
         (ControlRequest::GetSettings, r#"{"subtype":"get_settings"}"#),
+        (
+            ControlRequest::GetUsage {
+                skip_behaviors: true,
+            },
+            r#"{"subtype":"get_usage","skip_behaviors":true}"#,
+        ),
         (ControlRequest::McpStatus, r#"{"subtype":"mcp_status"}"#),
         (
             ControlRequest::McpReconnect {

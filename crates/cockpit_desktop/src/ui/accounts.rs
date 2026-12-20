@@ -8,9 +8,10 @@ use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::path_style::{self, PathStyle};
 use cockpit_app::prefs::AccountColor;
+use cockpit_app::state::account_usage::{self, UsageRefresh};
 use cockpit_app::state::accounts::{
     self, AccountChoice, AccountLabel, AccountsPage, AccountsView, AddAccountForm, Billing,
-    ChoiceDetail, RemoveBlock, SignIns,
+    CardUsage, ChoiceDetail, RemoveBlock, SignIns,
 };
 use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::sign_in_card::{self, Emphasis, StatusTone, TextPart};
@@ -29,7 +30,7 @@ use crate::ui::code::{CopyButton, CopyLook};
 use crate::ui::field_help::HelpMark;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::MachinePicker;
-use crate::ui::presence::Presence;
+use crate::ui::presence::{Presence, use_presence};
 use crate::{bridge, local};
 
 /// The add page's fields, which the page's script fills.
@@ -305,6 +306,7 @@ fn percent_text(percent: Option<u8>) -> String {
 
 fn choice_detail(detail: ChoiceDetail) -> Element {
     match detail {
+        ChoiceDetail::Console => rsx! { "API billing (Console), billed per token" },
         ChoiceDetail::Environment => {
             rsx! { "API key or token from the environment, no plan limits" }
         }
@@ -330,53 +332,83 @@ fn choice_detail(detail: ChoiceDetail) -> Element {
     }
 }
 
-/// The plan card's accounts, the selected agent's first.
+/// The plan card's accounts, the selected agent's first, under "Plans" and two tools: a refresh
+/// of every plan of the machine, when it has one, and the Accounts page.
 #[component]
 pub fn PlanAccounts(machine: MachineId, agent_account: AccountId) -> Element {
     let cockpit: Cockpit = use_context();
-    let ids = accounts::plan_card_accounts(&cockpit.state.read(), machine, agent_account);
+    let (ids, refreshing, has_plan) = {
+        let state = cockpit.state.read();
+        (
+            accounts::plan_card_accounts(&state, machine, agent_account),
+            account_usage::any_running(&state, machine),
+            account_usage::has_plan(&state, machine),
+        )
+    };
     rsx! {
         div { class: "card-section",
-            span { class: "section-title", "Plans" }
+            div { class: "plans-head",
+                span { class: "section-title", "Plans" }
+                span { class: "plans-tools",
+                    if has_plan {
+                        button {
+                            class: "icon-button plans-tool",
+                            title: "Refresh every plan",
+                            aria_label: "Refresh every plan",
+                            onclick: move |_| cockpit.change(|state| account_usage::refresh_every_plan(state, machine)),
+                            if refreshing {
+                                span { class: "spinner", role: "status", aria_label: "Refreshing the plans" }
+                            } else {
+                                Icon { kind: IconKind::Reconnect, size: 15 }
+                            }
+                        }
+                    }
+                    button {
+                        class: "icon-button plans-tool",
+                        title: "Manage accounts",
+                        aria_label: "Manage accounts",
+                        onclick: move |_| cockpit.update(|state| accounts::open_accounts(state, None)),
+                        Icon { kind: IconKind::Person, size: 15 }
+                    }
+                }
+            }
             for id in ids {
                 PlanAccount { key: "{id.get()}", machine, account: id, current: id == agent_account }
             }
-            div { class: "card-links",
-                button {
-                    class: "link-button small",
-                    onclick: move |_| cockpit.update(|state| accounts::open_accounts(state, None)),
-                    "Manage accounts"
-                }
-            }
         }
     }
+}
+
+/// The account's plan windows, as Claude Code last reported them.
+pub fn plan_windows(
+    state: &AppState,
+    machine: MachineId,
+    account: AccountId,
+) -> Vec<(UsageWindow, WindowUsage)> {
+    accounts::plan_usage(state, machine, account)
+        .map(|usage| {
+            usage
+                .windows
+                .iter()
+                .map(|(window, usage)| (*window, *usage))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[component]
 fn PlanAccount(machine: MachineId, account: AccountId, current: bool) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
-    let (label, billing, windows, updated_at) = {
+    let (label, billing, windows) = {
         let state = cockpit.state.read();
         let Some(label) = accounts::label_of(&state, machine, account) else {
             return rsx! {};
         };
-        let usage = accounts::plan_usage(&state, machine, account);
-        let windows: Vec<(UsageWindow, WindowUsage)> = usage
-            .map(|usage| {
-                usage
-                    .windows
-                    .iter()
-                    .map(|(window, usage)| (*window, *usage))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let updated_at = usage.and_then(accounts::updated_at);
         let billing = accounts::billing(&state, machine, account);
-        (label, billing, windows, updated_at)
+        (label, billing, plan_windows(&state, machine, account))
     };
     let now = now();
-    let updated = updated_at.map(|moment| format::ago_in_sentence(moment, now));
     rsx! {
         div {
             class: if current { "plan-acct current" } else { "plan-acct" },
@@ -386,20 +418,19 @@ fn PlanAccount(machine: MachineId, account: AccountId, current: bool) -> Element
                 if current {
                     span { class: "this-agent", "This agent" }
                 }
-                span { class: "kind",
-                    match billing {
-                        Billing::Environment => rsx! { "API key or token from the environment" },
-                        Billing::NotSignedIn => rsx! { span { class: "warning", "{sign_in_card::NOT_SIGNED_IN}" } },
-                        Billing::Plan => match &updated {
-                            // The windows below say it is a subscription.
-                            Some(updated) => rsx! { "Updated {updated}" },
-                            None => rsx! { "Claude subscription" },
-                        },
-                        Billing::Provider(route) => rsx! { "{format::route_label(route)}" },
-                    }
+                match billing {
+                    // The windows below say it is a subscription.
+                    Billing::Plan => rsx! { RefreshChip { machine, account } },
+                    Billing::Console => rsx! { span { class: "kind", "API billing" } },
+                    Billing::Environment => rsx! { span { class: "kind", "API key or token from the environment" } },
+                    Billing::NotSignedIn => rsx! {
+                        span { class: "kind", span { class: "warning", "{sign_in_card::NOT_SIGNED_IN}" } }
+                    },
+                    Billing::Provider(route) => rsx! { span { class: "kind", "{format::route_label(route)}" } },
                 }
             }
             match billing {
+                Billing::Console => rsx! { SpendLines { machine, account } },
                 Billing::Environment => rsx! {
                     span { class: "muted small", "No plan limits: Claude bills the API key or token per token." }
                 },
@@ -416,17 +447,139 @@ fn PlanAccount(machine: MachineId, account: AccountId, current: bool) -> Element
                         }
                     }
                 },
-                Billing::Plan if windows.is_empty() => rsx! {
-                    span { class: "muted small", "Claude Code has not reported this plan's usage yet." }
-                },
                 Billing::Plan => rsx! {
-                    div { class: "plan-windows",
-                        for (window, usage) in windows {
-                            PlanWindow { key: "{format::window_label(window)}", window, usage, now }
+                    RefreshFailure { machine, account }
+                    if windows.is_empty() {
+                        span { class: "muted small", "{UNREPORTED_PLAN}" }
+                    } else {
+                        div { class: "plan-windows",
+                            for (window, usage) in windows {
+                                PlanWindow { key: "{format::window_label(window)}", window, usage, now }
+                            }
                         }
                     }
                 },
             }
+        }
+    }
+}
+
+/// What a plan says before Claude Code reported its usage.
+const UNREPORTED_PLAN: &str = "Claude Code has not reported this plan's usage yet.";
+
+/// A plan's refresh, which says when Claude Code last reported its usage: "Updated 34 min ago".
+/// While the refresh runs, it shows a spinner and "Refreshing".
+#[component]
+pub fn RefreshChip(machine: MachineId, account: AccountId) -> Element {
+    let cockpit: Cockpit = use_context();
+    let Clock(now) = use_context::<Clock>();
+    let (running, updated_at) = {
+        let state = cockpit.state.read();
+        let running =
+            account_usage::refresh_state(&state, machine, account) == Some(&UsageRefresh::Running);
+        let updated_at =
+            accounts::plan_usage(&state, machine, account).and_then(accounts::updated_at);
+        (running, updated_at)
+    };
+    let updated = updated_at.map_or_else(
+        || "Not updated yet".to_owned(),
+        |moment| format!("Updated {}", format::ago_in_sentence(moment, now())),
+    );
+    rsx! {
+        button {
+            class: "outline-chip",
+            aria_busy: running,
+            title: if running { "Reading this plan's usage from Claude Code" } else { "Refresh this plan's usage" },
+            onclick: move |_| {
+                if !running {
+                    cockpit.change(|state| account_usage::refresh(state, machine, account));
+                }
+            },
+            if running {
+                span { class: "spinner", aria_hidden: true }
+                "Refreshing"
+            } else {
+                Icon { kind: IconKind::Reconnect, size: 11 }
+                "{updated}"
+            }
+        }
+    }
+}
+
+/// Why a plan's last refresh failed, under its head. The plan keeps its last numbers. The line
+/// folds open and shut, so what is under it moves with it.
+#[component]
+pub fn RefreshFailure(machine: MachineId, account: AccountId) -> Element {
+    let cockpit: Cockpit = use_context();
+    let failure = match account_usage::refresh_state(&cockpit.state.read(), machine, account) {
+        Some(UsageRefresh::Failed(message)) => Some(account_usage::failure_line(message)),
+        Some(UsageRefresh::Running) | None => None,
+    };
+    let Some(shown) = use_presence(failure) else {
+        return rsx! {};
+    };
+    rsx! {
+        div {
+            class: if shown.leaving { "refresh-failure leaving" } else { "refresh-failure" },
+            inert: shown.leaving.then_some(true),
+            div { class: "refresh-failure-clip",
+                p { class: "refresh-failure-text", role: "status", "{shown.value}" }
+            }
+        }
+    }
+}
+
+/// What a Console login's agents spent on the machine since the count started, and its reset.
+/// An older daemon does not count it.
+#[component]
+pub fn SpendLines(machine: MachineId, account: AccountId) -> Element {
+    let cockpit: Cockpit = use_context();
+    let Clock(now) = use_context::<Clock>();
+    let (spend, machine_name) = {
+        let state = cockpit.state.read();
+        let machine_name = state
+            .machines
+            .get(machine)
+            .map(|known| known.daemon.machine.clone())
+            .unwrap_or_default();
+        (accounts::spend(&state, machine, account), machine_name)
+    };
+    let Some(spend) = spend else {
+        return rsx! {
+            span { class: "muted small", "Billed per token: no plan limits." }
+        };
+    };
+    let note = match format::count_start(spend.since, format::local_day(now())) {
+        Some(since) => {
+            format!("Since {since}, at API prices. Agents on other machines are not counted.")
+        }
+        None => "At API prices. Agents on other machines are not counted.".to_owned(),
+    };
+    rsx! {
+        div { class: "spend-lines",
+            div { class: "card-row",
+                span { class: "spend-place", title: "Spent on {machine_name}", "Spent on {machine_name}" }
+                span { "{format::cost(spend.spent)}" }
+            }
+            div { class: "card-row spend-note",
+                span { class: "muted small", "{note}" }
+                ResetChip { machine, account }
+            }
+        }
+    }
+}
+
+/// Starts a Console login's spend count on the machine again from $0.
+#[component]
+fn ResetChip(machine: MachineId, account: AccountId) -> Element {
+    let cockpit: Cockpit = use_context();
+    rsx! {
+        button {
+            class: "outline-chip",
+            title: "Start the count again from $0",
+            onclick: move |_| cockpit.change(|_| account_usage::reset_spend(machine, account)),
+            Icon { kind: IconKind::Reset, size: 11 }
+            "Reset"
         }
     }
 }
@@ -701,9 +854,16 @@ struct CardData {
     agents: usize,
     blocked: Option<RemoveBlock>,
     machine: String,
+    /// The short note of usage in the head.
+    usage: Option<CardUsage>,
 }
 
-fn card_data(state: &AppState, machine: MachineId, id: AccountId) -> Option<CardData> {
+fn card_data(
+    state: &AppState,
+    machine: MachineId,
+    id: AccountId,
+    now: SystemTime,
+) -> Option<CardData> {
     let known = state.machines.get(machine)?;
     let account = accounts::account(state, machine, id)?;
     Some(CardData {
@@ -715,6 +875,7 @@ fn card_data(state: &AppState, machine: MachineId, id: AccountId) -> Option<Card
         agents: accounts::agent_count(state, machine, id),
         blocked: accounts::remove_block(state, machine, id),
         machine: known.daemon.machine.clone(),
+        usage: accounts::card_usage(state, machine, id, now),
     })
 }
 
@@ -726,7 +887,8 @@ fn AccountCard(
     picked: Option<LoginKind>,
 ) -> Element {
     let cockpit: Cockpit = use_context();
-    let Some(data) = card_data(&cockpit.state.read(), machine, account) else {
+    let Clock(now) = use_context::<Clock>();
+    let Some(data) = card_data(&cockpit.state.read(), machine, account, now()) else {
         return rsx! {};
     };
     let agents = format::count(data.agents, "agent", "agents");
@@ -776,6 +938,13 @@ fn AccountCard(
                     }
                     span { class: "acct-card-folder", title: "{data.folder}", "{data.folder}" }
                 }
+                if let Some(usage) = &data.usage {
+                    span {
+                        class: if usage.near_limit { "acct-card-usage warning" } else { "acct-card-usage" },
+                        title: "{usage.text}",
+                        "{usage.text}"
+                    }
+                }
                 span { class: state_class,
                     span { class: "status-dot", aria_hidden: true }
                     "{state_text}"
@@ -822,6 +991,11 @@ fn AccountCard(
                         },
                         onchange: move |uses| cockpit.change(|_| accounts::set_environment_credentials(machine, account, uses)),
                     }
+                    match data.billing {
+                        Billing::Console => rsx! { CardSpend { machine, account } },
+                        Billing::Plan => rsx! { CardPlan { machine, account } },
+                        Billing::Environment | Billing::NotSignedIn | Billing::Provider(_) => rsx! {},
+                    }
                     if !data.uses_environment {
                         div { class: "field-group",
                             span { class: "field-label", "Sign in again, or to another login, in a terminal on {data.machine}" }
@@ -861,6 +1035,72 @@ fn AccountCard(
     }
 }
 
+/// The note on an open Console card's usage, in its title's tooltip.
+const SPEND_HELP: &str = "At API prices, from each turn's cost. Use outside Yetack, such as direct API calls, is not counted.";
+
+/// An open Console card's usage: what its agents spent on the machine since the count started,
+/// and its reset. An older daemon does not count it.
+#[component]
+fn CardSpend(machine: MachineId, account: AccountId) -> Element {
+    let cockpit: Cockpit = use_context();
+    let Clock(now) = use_context::<Clock>();
+    let (spend, machine_name) = {
+        let state = cockpit.state.read();
+        let machine_name = state
+            .machines
+            .get(machine)
+            .map(|known| known.daemon.machine.clone())
+            .unwrap_or_default();
+        (accounts::spend(&state, machine, account), machine_name)
+    };
+    let Some(spend) = spend else {
+        return rsx! {};
+    };
+    let place = match format::count_start(spend.since, format::local_day(now())) {
+        Some(since) => format!("Spent on {machine_name} since {since}"),
+        None => format!("Spent on {machine_name}"),
+    };
+    rsx! {
+        div { class: "field-group",
+            span { class: "field-label", title: SPEND_HELP, "Usage" HelpMark {} }
+            div { class: "usage-line",
+                span { class: "usage-place", title: "{place}", "{place}" }
+                span { class: "usage-sum", "{format::cost(spend.spent)}" }
+                ResetChip { machine, account }
+            }
+        }
+    }
+}
+
+/// An open plan card's usage: its windows, and its refresh by the title.
+#[component]
+fn CardPlan(machine: MachineId, account: AccountId) -> Element {
+    let cockpit: Cockpit = use_context();
+    let Clock(now) = use_context::<Clock>();
+    let windows = plan_windows(&cockpit.state.read(), machine, account);
+    let now = now();
+    rsx! {
+        div { class: "field-group",
+            div { class: "usage-head",
+                span { class: "field-label", "Usage" }
+                RefreshChip { machine, account }
+            }
+            RefreshFailure { machine, account }
+            div { class: "usage-box",
+                if windows.is_empty() {
+                    span { class: "hint", "{UNREPORTED_PLAN}" }
+                } else {
+                    div { class: "plan-windows",
+                        for (window, usage) in windows {
+                            PlanWindow { key: "{format::window_label(window)}", window, usage, now }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The two steps of a new account: its name, color, folder and environment choice, then, once the
 /// daemon added it, how to sign in to it.
 #[component]
@@ -876,9 +1116,9 @@ pub fn AddAccountPage(form: AddAccountForm) -> Element {
     let folder_seed = use_hook(|| folder.clone());
     let (machine, key_is_set, added, windows, proposes) = {
         let state = cockpit.state.read();
-        let added = form
-            .added
-            .and_then(|id| card_data(&state, form.machine, id).map(|data| (id, data)));
+        let added = form.added.and_then(|id| {
+            card_data(&state, form.machine, id, SystemTime::now()).map(|data| (id, data))
+        });
         let known = state
             .machines
             .get(form.machine)
@@ -1198,6 +1438,7 @@ mod tests {
             sign_in_command: SUBSCRIPTION_COMMAND.to_owned(),
             console_sign_in_command: console.map(str::to_owned),
             login: None,
+            spend: None,
             route: ClaudeRoute::Anthropic,
         }
     }

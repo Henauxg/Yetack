@@ -84,6 +84,8 @@ pub enum IconKind {
     Keyboard,
     /// Back to the default.
     Undo,
+    /// A count that starts again from zero: a counter-clockwise arrow.
+    Reset,
     /// A setting that does not change.
     Lock,
     /// A speech bubble, for the messages the user sent.
@@ -241,6 +243,7 @@ impl IconKind {
             Self::Keyboard => {
                 r#"<rect x="2" y="6" width="20" height="12" rx="2"></rect><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"></path>"#
             }
+            Self::Reset => r#"<path d="M3 12a9 9 0 1 0 2.6-6.4"></path><path d="M3 4v5h5"></path>"#,
             Self::Undo => {
                 r#"<path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path>"#
             }

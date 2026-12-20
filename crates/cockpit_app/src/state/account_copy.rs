@@ -291,7 +291,7 @@ fn what_for(
     }
     let provider = match accounts::billing(state, from, label.id) {
         Billing::Provider(route) => Some(route),
-        Billing::Plan | Billing::Environment | Billing::NotSignedIn => None,
+        Billing::Plan | Billing::Console | Billing::Environment | Billing::NotSignedIn => None,
     };
     let environment = uses_environment(state, from, label.id);
     if label.id.is_default() {
@@ -550,6 +550,7 @@ mod tests {
             sign_in_command: "claude auth login".to_owned(),
             console_sign_in_command: None,
             login: None,
+            spend: None,
             route: ClaudeRoute::Bedrock,
         };
         the_machine_mut(&mut state)
@@ -637,6 +638,7 @@ mod tests {
                 sign_in_command: "claude auth login".to_owned(),
                 console_sign_in_command: None,
                 login: None,
+                spend: None,
                 route,
             };
             the_machine_mut(&mut state)
@@ -734,6 +736,7 @@ mod tests {
             sign_in_command: "claude auth login".to_owned(),
             console_sign_in_command: None,
             login: None,
+            spend: None,
             route: Default::default(),
         };
 
@@ -827,6 +830,7 @@ mod tests {
             sign_in_command: "claude auth login".to_owned(),
             console_sign_in_command: None,
             login: None,
+            spend: None,
             route: Default::default(),
         };
 

@@ -29,6 +29,7 @@ const AGENTS_FILE: &str = "agents.json";
 const SETTINGS_FILE: &str = "settings.json";
 const CLOSED_SESSIONS_FILE: &str = "closed-sessions.json";
 const TASKS_FILE: &str = "tasks.json";
+const SPEND_FILE: &str = "account-spend.json";
 const NO_HOOKS_SETTINGS_FILE: &str = "no-hooks-settings.json";
 const EVENTS_FOLDER: &str = "events";
 const RAW_FOLDER: &str = "raw";
@@ -170,6 +171,11 @@ impl StateDir {
     /// The scheduled tasks.
     pub(crate) fn tasks_file(&self) -> PathBuf {
         self.root.join(TASKS_FILE)
+    }
+
+    /// What each account's agents spent, since its count started.
+    pub(crate) fn spend_file(&self) -> PathBuf {
+        self.root.join(SPEND_FILE)
     }
 
     /// Claude Code settings that turn every hook off, for the `claude` of `claude.defaults`.

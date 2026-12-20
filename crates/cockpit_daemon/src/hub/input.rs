@@ -6,14 +6,15 @@ use std::time::Instant;
 #[cfg(unix)]
 use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
-    AccountState, AgentId, CostUsd, DaemonId, ErrorBody, Frame, MoveProgress, PermissionMode,
-    Repository, Request, ResponseBody, ResponseResult, Seq, SessionSearchParams, ShellChoice,
-    SlashCommand, Snapshot, TaskId, TerminalId, Timestamp, TransferAction, TransferId,
+    AccountId, AccountState, AgentId, CostUsd, DaemonId, ErrorBody, Frame, MoveProgress,
+    PermissionMode, Repository, Request, ResponseBody, ResponseResult, Seq, SessionSearchParams,
+    ShellChoice, SlashCommand, Snapshot, TaskId, TerminalId, Timestamp, TransferAction, TransferId,
 };
 use tokio::sync::{mpsc, oneshot};
 
 use crate::accounts::CheckedLogin;
 use crate::blocking::BlockingError;
+use crate::harness::PlanUsageRead;
 use crate::hub::folders::{BeforeMove, Clearing, ForkCopied, ForkOf};
 use crate::hub::past_sessions::SearchProgress;
 use crate::hub::start::{FolderRequest, Start};
@@ -148,6 +149,12 @@ pub(crate) enum HubInput {
         at: Timestamp,
         result: ResponseResult,
         reply: Option<Reply>,
+    },
+    /// `accounts.refresh_usage` read the account's plan usage, or could not.
+    UsageRead {
+        account: AccountId,
+        read: Result<PlanUsageRead, ErrorBody>,
+        reply: Reply,
     },
     /// The periodic check found the accounts' logins. `None` when it could not run.
     SignInsChecked(Option<Vec<CheckedLogin>>),

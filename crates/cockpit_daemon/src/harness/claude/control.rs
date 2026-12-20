@@ -3,12 +3,15 @@
 use claude_protocol::{
     ContextUsage as ClaudeContextUsage, ControlRequest, InitializeResponse, McpSignInStart,
     McpStatus, ParseError, ReloadPluginsResponse, ReloadSkillsResponse, SettingsAnswer, TaskId,
+    UsageAnswer,
 };
 use cockpit_protocol::{ContextUsage, McpServer, McpSignIn, SlashCommand};
 use serde_json::Value;
 
 use crate::harness::claude::{Reader, words};
-use crate::harness::{AppliedSettings, HarnessRequest, PluginsReloaded, SkillsReloaded};
+use crate::harness::{
+    AppliedSettings, HarnessRequest, PlanUsageRead, PluginsReloaded, SkillsReloaded,
+};
 use crate::transcript::AgentView;
 
 /// The prompts an interrupted `claude` still holds, in its answer to `interrupt`.
@@ -24,6 +27,9 @@ pub(crate) fn control_request(request: HarnessRequest) -> ControlRequest {
         HarnessRequest::SetModel(model) => ControlRequest::SetModel { model: Some(model) },
         HarnessRequest::ContextUsage => ControlRequest::GetContextUsage,
         HarnessRequest::AppliedSettings => ControlRequest::GetSettings,
+        HarnessRequest::PlanUsage => ControlRequest::GetUsage {
+            skip_behaviors: true,
+        },
         HarnessRequest::McpStatus => ControlRequest::McpStatus,
         HarnessRequest::McpReconnect { server } => ControlRequest::McpReconnect {
             server_name: server,
@@ -80,6 +86,16 @@ pub(crate) fn read_applied_settings(body: &Value) -> Result<AppliedSettings, Str
         model: answer.applied.model,
         effort,
     })
+}
+
+/// The windows of a `get_usage` answer, `None` for a login without plan usage, such as an API
+/// key's, or an answer that gives no window.
+pub(crate) fn read_plan_usage(body: &Value) -> Result<Option<PlanUsageRead>, String> {
+    let answer = parse::<UsageAnswer>(body)?;
+    Ok(answer
+        .rate_limits
+        .filter(|limits| answer.rate_limits_available && limits.has_window())
+        .map(PlanUsageRead::Claude))
 }
 
 pub(crate) fn read_mcp_status(

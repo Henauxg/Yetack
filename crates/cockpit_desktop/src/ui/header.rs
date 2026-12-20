@@ -22,7 +22,9 @@ use strum::{EnumString, IntoStaticStr, VariantArray};
 
 use crate::bridge;
 use crate::connection::{Clock, Cockpit};
-use crate::ui::accounts::{AccountDot, AccountTag, PlanAccounts};
+use crate::ui::accounts::{
+    AccountDot, AccountTag, PlanAccounts, RefreshChip, RefreshFailure, SpendLines, plan_windows,
+};
 use crate::ui::agent_schedules::{RunOfChip, SchedulesChip};
 use crate::ui::branch_card::CardHover;
 use crate::ui::emoji_picker::EmojiPicker;
@@ -166,7 +168,10 @@ pub fn Header() -> Element {
     let chip = accounts::plan_chip(&state, machine, account, now);
     let plan = match chip {
         PlanChip::Percent(percent) => percent,
-        PlanChip::Environment | PlanChip::NotSignedIn | PlanChip::Provider(_) => None,
+        PlanChip::Console(_)
+        | PlanChip::Environment
+        | PlanChip::NotSignedIn
+        | PlanChip::Provider(_) => None,
     };
     let context = context_percent(entry);
     let files = file_tree::changes(entry);
@@ -184,6 +189,8 @@ pub fn Header() -> Element {
     let context_text = context.map_or_else(|| "?".to_owned(), |percent| format!("{percent}%"));
     let plan_words = match chip {
         PlanChip::Percent(_) => format!("plan {plan_text}"),
+        PlanChip::Console(Some(spent)) => format!("API {}", format::cost(spent)),
+        PlanChip::Console(None) => "API billing".to_owned(),
         PlanChip::Environment => "API key".to_owned(),
         PlanChip::NotSignedIn => "not signed in".to_owned(),
         PlanChip::Provider(route) => format::route_label(route).to_owned(),
@@ -331,6 +338,12 @@ pub fn Header() -> Element {
                             PlanChip::Percent(_) => rsx! {
                                 span { span { class: "chip-key", "Plan" } " {plan_text}" }
                             },
+                            PlanChip::Console(Some(spent)) => rsx! {
+                                span { span { class: "chip-key", "API" } " {format::cost(spent)}" }
+                            },
+                            PlanChip::Console(None) => rsx! {
+                                span { class: "chip-key", "API" }
+                            },
                             PlanChip::Environment => rsx! {
                                 span { class: "chip-key", "API key" }
                             },
@@ -438,19 +451,11 @@ fn UsageCard() -> Element {
     let machine = MachineId::of(entry.id());
     let several = accounts::shows_labels(&state, machine);
     let usage = accounts::plan_usage(&state, machine, agent_account);
-    let windows: Vec<(UsageWindow, WindowUsage)> = usage
-        .map(|usage| {
-            usage
-                .windows
-                .iter()
-                .map(|(window, usage)| (*window, *usage))
-                .collect()
-        })
-        .unwrap_or_default();
+    let windows = plan_windows(&state, machine, agent_account);
     let updated = usage
         .and_then(accounts::updated_at)
         .map(|moment| format::ago_in_sentence(moment, now));
-    let billed_to_key = accounts::billing(&state, machine, agent_account) == Billing::Environment;
+    let billing = accounts::billing(&state, machine, agent_account);
     // Before the connection, the plan's windows are unknown, not missing.
     let plan_loading = !state
         .selected_machine_state()
@@ -480,13 +485,23 @@ fn UsageCard() -> Element {
         div { class: if several { "popover usage-card accounts-card" } else { "popover usage-card" },
             if several {
                 PlanAccounts { machine, agent_account }
+            } else if billing == Billing::Console {
+                div { class: "card-section",
+                    span { class: "section-title", "API billing, all agents" }
+                    SpendLines { machine, account: agent_account }
+                }
             } else {
                 div { class: "card-section",
-                    div { class: "card-row",
+                    div { class: "card-row plan-head",
                         span { class: "section-title", "Plan, all agents" }
-                        if let Some(updated) = &updated {
+                        if billing == Billing::Plan {
+                            RefreshChip { machine, account: agent_account }
+                        } else if let Some(updated) = &updated {
                             span { class: "muted small", "Updated {updated}" }
                         }
+                    }
+                    if billing == Billing::Plan {
+                        RefreshFailure { machine, account: agent_account }
                     }
                     if windows.is_empty() && plan_loading {
                         for width in ["104px", "92px"] {
@@ -531,12 +546,19 @@ fn UsageCard() -> Element {
                 }
                 div { class: "card-row", span { "Turns" } span { "{turns}" } }
                 div { class: "card-row", span { "Cost at API prices" } span { "{cost}" } }
-                if billed_to_key {
-                    span { class: "muted small", "Billed to the API key at these prices." }
-                } else {
-                    span { class: "muted small", "An estimate. The plan does not charge per token." }
-                }
+                span { class: "muted small", "{cost_note(billing)}" }
             }
+        }
+    }
+}
+
+/// What the agent's cost at API prices means for its account.
+fn cost_note(billing: Billing) -> &'static str {
+    match billing {
+        Billing::Environment => "Billed to the API key at these prices.",
+        Billing::Console => "Billed per token, at these prices.",
+        Billing::Plan | Billing::NotSignedIn | Billing::Provider(_) => {
+            "An estimate. The plan does not charge per token."
         }
     }
 }
@@ -680,6 +702,22 @@ mod tests {
             WindowLevel::AtLimit
         );
         assert_eq!(level(0.5, RateLimitStatus::Rejected), WindowLevel::AtLimit);
+    }
+
+    #[test]
+    fn the_cost_note_says_who_bills_per_token() {
+        assert_eq!(
+            cost_note(Billing::Console),
+            "Billed per token, at these prices."
+        );
+        assert_eq!(
+            cost_note(Billing::Environment),
+            "Billed to the API key at these prices."
+        );
+        assert_eq!(
+            cost_note(Billing::Plan),
+            "An estimate. The plan does not charge per token."
+        );
     }
 
     #[test]

@@ -16,7 +16,7 @@ pub(crate) mod words;
 
 pub(crate) use control::{
     control_request, read_applied_settings, read_context, read_holds_no_prompt, read_mcp_sign_in,
-    read_mcp_status, read_opened, read_plugins_reload, read_skills_reload,
+    read_mcp_status, read_opened, read_plan_usage, read_plugins_reload, read_skills_reload,
 };
 pub(crate) use launch::{ClaudeCommand, InterruptedTurn, UserSetup, spawn};
 pub(crate) use past_transcript::PastTranscript;

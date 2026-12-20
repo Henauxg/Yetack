@@ -82,8 +82,13 @@ impl Harness {
         }
     }
 
-    /// The cost the harness restored with a resumed session, read from its session file.
-    pub(crate) fn set_restored_cost(&mut self, view: &mut AgentView, cost: CostUsd) {
+    /// The cost the harness restored with a resumed session, read from its session file. Returns
+    /// what the process spent before that cost came, for the account's spend.
+    pub(crate) fn set_restored_cost(
+        &mut self,
+        view: &mut AgentView,
+        cost: CostUsd,
+    ) -> Option<CostUsd> {
         match self {
             Self::Claude(reader) => reader.set_restored_cost(view, cost),
         }

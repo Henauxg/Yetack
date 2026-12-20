@@ -2,11 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::account::Account;
+use crate::account::{Account, AccountSpend};
 use crate::agent::AgentSummary;
 use crate::details::{AgentDetails, SlashCommand};
 use crate::details_change::DetailsChange;
-use crate::ids::{AgentId, Seq};
+use crate::ids::{AccountId, AgentId, Seq};
 use crate::settings::Settings;
 use crate::transcript::TranscriptItem;
 use crate::usage::{AccountPlanUsage, PlanUsage};
@@ -52,6 +52,11 @@ pub enum Event {
     SettingsChanged(Settings),
     /// The plan usage of an account other than the default one changed.
     AccountPlanUsageChanged(AccountPlanUsage),
+    /// What an account's agents spent changed, at a turn's end or a reset.
+    AccountSpendChanged {
+        account: AccountId,
+        spend: AccountSpend,
+    },
     /// Replaces the accounts. The daemon also sends it when an account signs in or out, so that
     /// clients ask `accounts.list` again.
     AccountsChanged {

@@ -6,11 +6,12 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use cockpit_protocol::{
-    Account, AccountAddParams, AccountChangeParams, AccountId, AccountParams, AccountState,
-    AgentId, AgentStatus, AgentSummary, CLAUDE_HOME_FOLDER, ClaudeRoute, CredentialSource,
-    EnvironmentCredentials, FOLDER_SEPARATOR, ItemBody, ItemId, LoginKind, NoticeKind, PlanUsage,
-    Prompt, PromptDelivery, PromptParams, Request, ResponseBody, SignIn, SignInWait, Timestamp,
-    TranscriptItem, TurnOutcome, UsageWindow, UserMessage, WindowUsage, account_folder_name,
+    Account, AccountAddParams, AccountChangeParams, AccountId, AccountParams, AccountSpend,
+    AccountState, AgentId, AgentStatus, AgentSummary, CLAUDE_HOME_FOLDER, ClaudeRoute, CostUsd,
+    CredentialSource, EnvironmentCredentials, FOLDER_SEPARATOR, ItemBody, ItemId, LoginKind,
+    NoticeKind, PlanUsage, Prompt, PromptDelivery, PromptParams, Request, ResponseBody, SignIn,
+    SignInWait, Timestamp, TranscriptItem, TurnOutcome, UsageWindow, UserMessage, WindowUsage,
+    account_folder_name,
 };
 
 use super::account_copy::CopyAccountsForm;
@@ -27,7 +28,7 @@ use crate::path_style::PathStyle;
 use crate::prefs::AccountColor;
 
 /// What `accounts.list` last answered.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SignIns {
     pub states: BTreeMap<AccountId, AccountState>,
     /// Whether the daemon's environment has `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`.
@@ -66,6 +67,12 @@ impl SignIns {
         self.states.get(&account)?.login
     }
 
+    /// What the account's agents spent on this machine since the count started. `None` until
+    /// the daemon answered, and from an older daemon.
+    pub fn spend(&self, account: AccountId) -> Option<AccountSpend> {
+        self.states.get(&account)?.spend
+    }
+
     /// Asks the daemon again, at once or once its answer on the way arrives.
     pub fn refresh(&mut self) {
         if self.checking {
@@ -91,7 +98,7 @@ pub fn login_note(kind: LoginKind) -> &'static str {
             "Signs in with a Claude Pro, Max, Team or Enterprise plan: agents use its limits."
         }
         LoginKind::Console => {
-            "Signs in with an Anthropic Console account: agents bill per token, like an API key, to the organization you pick."
+            "Signs in with an Anthropic Console account: agents bill per token, like an API key."
         }
     }
 }
@@ -218,6 +225,8 @@ pub enum Billing {
     /// A Claude subscription's plan, with its windows. Also an account whose sign-in the daemon
     /// cannot tell, or has not told yet.
     Plan,
+    /// An Anthropic Console login: billed per token at API prices, with no plan limits.
+    Console,
     /// The daemon's `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`: no plan limits.
     Environment,
     NotSignedIn,
@@ -241,8 +250,16 @@ pub fn billing(state: &AppState, machine: MachineId, id: AccountId) -> Billing {
     }
     match sign_ins.and_then(|sign_ins| sign_ins.sign_in(id)) {
         Some(SignIn::NotSignedIn) => Billing::NotSignedIn,
+        _ if sign_ins.and_then(|sign_ins| sign_ins.login(id)) == Some(LoginKind::Console) => {
+            Billing::Console
+        }
         Some(SignIn::SignedIn | SignIn::Unknown) | None => Billing::Plan,
     }
+}
+
+/// What the account's agents spent on `machine`, at API prices, since the count started.
+pub fn spend(state: &AppState, machine: MachineId, id: AccountId) -> Option<AccountSpend> {
+    known(state, machine)?.sign_ins.spend(id)
 }
 
 /// The account's plan usage: the default account's comes apart from the others'.
@@ -303,10 +320,12 @@ pub fn plan_percent(usage: &PlanUsage, now: SystemTime) -> Option<u8> {
 }
 
 /// What the header's Plan chip shows for the selected agent's account.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlanChip {
     /// The plan's percent, `None` while Claude Code has reported none.
     Percent(Option<u8>),
+    /// What a Console login's agents spent on the machine, `None` from an older daemon.
+    Console(Option<CostUsd>),
     Environment,
     NotSignedIn,
     Provider(ClaudeRoute),
@@ -314,12 +333,57 @@ pub enum PlanChip {
 
 pub fn plan_chip(state: &AppState, machine: MachineId, id: AccountId, now: SystemTime) -> PlanChip {
     match billing(state, machine, id) {
+        Billing::Console => PlanChip::Console(spend(state, machine, id).map(|spend| spend.spent)),
         Billing::Environment => PlanChip::Environment,
         Billing::NotSignedIn => PlanChip::NotSignedIn,
         Billing::Provider(route) => PlanChip::Provider(route),
         Billing::Plan => PlanChip::Percent(
             plan_usage(state, machine, id).and_then(|usage| plan_percent(usage, now)),
         ),
+    }
+}
+
+/// The short note of usage on a closed card of the Accounts page, before the account's state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardUsage {
+    /// "$5.47 on devbox" for a Console login, the fullest window for a plan: "7-day 53%".
+    pub text: String,
+    /// The fullest window is close to its limit.
+    pub near_limit: bool,
+}
+
+/// `None` for an account that is neither a plan with a window reported nor a Console login
+/// with a spend.
+pub fn card_usage(
+    state: &AppState,
+    machine: MachineId,
+    id: AccountId,
+    now: SystemTime,
+) -> Option<CardUsage> {
+    match billing(state, machine, id) {
+        Billing::Console => {
+            let spent = spend(state, machine, id)?.spent;
+            let machine_name = &known(state, machine)?.daemon.machine;
+            Some(CardUsage {
+                text: format!("{} on {machine_name}", format::cost(spent)),
+                near_limit: false,
+            })
+        }
+        Billing::Plan => {
+            let windows = plan_usage(state, machine, id)?.windows.iter();
+            let (window, percent) = windows
+                .filter(|(window, _)| **window != UsageWindow::Overage)
+                .filter_map(|(window, usage)| {
+                    let utilization = current_utilization(usage, now)?;
+                    Some((*window, format::percent(utilization)))
+                })
+                .max_by_key(|(_, percent)| *percent)?;
+            Some(CardUsage {
+                text: format!("{} {percent}%", format::window_short_label(window)),
+                near_limit: percent >= format::CLOSE_TO_LIMIT_PERCENT,
+            })
+        }
+        Billing::Environment | Billing::NotSignedIn | Billing::Provider(_) => None,
     }
 }
 
@@ -396,6 +460,8 @@ pub enum ChoiceDetail {
         five_hour: Option<u8>,
         seven_day: Option<u8>,
     },
+    /// A Console login, billed per token.
+    Console,
     Environment,
     NotSignedIn,
     Provider(ClaudeRoute),
@@ -411,6 +477,7 @@ pub fn choices(state: &AppState, machine: MachineId, now: SystemTime) -> Vec<Acc
     let all = labels(state, machine).into_iter();
     let choices = all.map(|label| {
         let detail = match billing(state, machine, label.id) {
+            Billing::Console => ChoiceDetail::Console,
             Billing::Environment => ChoiceDetail::Environment,
             Billing::NotSignedIn => ChoiceDetail::NotSignedIn,
             Billing::Provider(route) => ChoiceDetail::Provider(route),
@@ -1325,6 +1392,7 @@ mod tests {
                 sign_in_command: "claude auth login".to_owned(),
                 console_sign_in_command: None,
                 login: None,
+                spend: None,
                 route: ClaudeRoute::Anthropic,
             },
         );
@@ -1562,6 +1630,94 @@ mod tests {
         }));
     }
 
+    /// Work signed in to a Console login, which spent `spend` on build-box.
+    fn console_login(state: &mut AppState, sign_in: SignIn, spend: Option<AccountSpend>) {
+        signed(state, work(), sign_in);
+        if let Some(kept) = the_machine_mut(state).sign_ins.states.get_mut(&work()) {
+            kept.login = Some(LoginKind::Console);
+            kept.spend = spend;
+        }
+    }
+
+    #[test]
+    fn a_console_login_bills_per_token_and_shows_its_spend_not_a_plan() {
+        let mut state = state_with(Vec::new());
+        three_accounts(&mut state);
+        // Numbers from before the account signed in to the Console.
+        the_machine_mut(&mut state)
+            .other_plan_usage
+            .insert(work(), usage(0.81, 0.34));
+        let spend = AccountSpend {
+            spent: CostUsd::new(5.468),
+            since: Timestamp::from_unix_millis(1_700_000_000_000),
+        };
+        console_login(&mut state, SignIn::SignedIn, None);
+        let older_chip = plan_chip(&state, MACHINE, work(), now());
+        let older_note = card_usage(&state, MACHINE, work(), now());
+        console_login(&mut state, SignIn::SignedIn, Some(spend));
+        let chip = plan_chip(&state, MACHINE, work(), now());
+        let note = card_usage(&state, MACHINE, work(), now());
+        let detail = choices(&state, MACHINE, now())[1].detail;
+        console_login(&mut state, SignIn::NotSignedIn, Some(spend));
+        let signed_out = billing(&state, MACHINE, work());
+
+        assert_eq!(older_chip, PlanChip::Console(None));
+        assert_eq!(older_note, None);
+        assert_eq!(chip, PlanChip::Console(Some(spend.spent)));
+        assert_eq!(
+            note,
+            Some(CardUsage {
+                text: "$5.47 on build-box".to_owned(),
+                near_limit: false
+            })
+        );
+        assert_eq!(detail, ChoiceDetail::Console);
+        assert_eq!(signed_out, Billing::NotSignedIn);
+    }
+
+    #[test]
+    fn a_plans_card_names_its_fullest_window_still_running() {
+        let mut state = state_with(Vec::new());
+        three_accounts(&mut state);
+        let passed = Timestamp::from_system_time(now() - Duration::from_secs(3600));
+        let mut plan = usage(0.95, 0.53);
+        if let Some(window) = plan.windows.get_mut(&UsageWindow::FiveHour) {
+            window.resets_at = passed;
+        }
+        plan.windows.insert(
+            UsageWindow::Overage,
+            WindowUsage {
+                utilization: Some(0.99),
+                resets_at: None,
+                status: RateLimitStatus::Allowed,
+                updated_at: None,
+            },
+        );
+        the_machine_mut(&mut state).plan_usage = plan;
+        the_machine_mut(&mut state)
+            .other_plan_usage
+            .insert(work(), usage(0.81, 0.34));
+        let note = |state: &AppState, id| card_usage(state, MACHINE, id, now());
+
+        assert_eq!(
+            note(&state, AccountId::DEFAULT),
+            Some(CardUsage {
+                text: "7-day 53%".to_owned(),
+                near_limit: false
+            })
+        );
+        assert_eq!(
+            note(&state, work()),
+            Some(CardUsage {
+                text: "5-hour 81%".to_owned(),
+                near_limit: true
+            })
+        );
+        assert_eq!(note(&state, lab()), None);
+        the_machine_mut(&mut state).other_plan_usage.clear();
+        assert_eq!(note(&state, work()), None);
+    }
+
     #[test]
     fn a_drop_and_the_keys_order_the_accounts_everywhere() {
         let mut state = state_with(Vec::new());
@@ -1789,6 +1945,7 @@ mod tests {
                     "CLAUDE_CONFIG_DIR='/home/sam/.claude-client-work' claude auth login".to_owned(),
                 console_sign_in_command: None,
                 login: None,
+                spend: None,
                 route: ClaudeRoute::Anthropic,
             })),
         );
@@ -2120,6 +2277,7 @@ mod tests {
                 sign_in_command: "claude auth login".to_owned(),
                 console_sign_in_command: Some("claude auth login --console".to_owned()),
                 login,
+                spend: None,
                 route: ClaudeRoute::Anthropic,
             }],
             environment_credentials: EnvironmentCredentials::Unset,
@@ -2196,6 +2354,7 @@ mod tests {
                     sign_in_command: "claude auth login".to_owned(),
                     console_sign_in_command: Some("claude auth login --console".to_owned()),
                     login: Some(LoginKind::Console),
+                    spend: None,
                     route: ClaudeRoute::Anthropic,
                 })),
             );

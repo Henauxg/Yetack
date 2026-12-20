@@ -21,6 +21,7 @@ use cockpit_app::sample::{
     PARSER_FOLDER, PLAN_AGENT, POSITION_FILE, QUESTION_AGENT, SIGN_IN_AGENT, SummaryParts,
     TEST_FILE, TEST_TEXT,
 };
+use cockpit_app::state::accounts::{self, Billing};
 use cockpit_app::state::daemon_probe::{
     DaemonOwner, DaemonProbe, InstalledDaemon, LinuxCpu, PackageFormat, ServerInstall,
 };
@@ -48,22 +49,23 @@ use cockpit_app::state::{
 };
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    Account, AccountId, AccountState, AgentDetails, AgentHistory, AgentId, AgentLoad, AgentStatus,
-    Answer, AnswerState, Approval, BackgroundTaskStatus, Base64, BlameRun, BranchState,
-    BuildCommit, CheckoutKind, CheckoutState, ClaudeDefaults, ClaudeLoad, ClaudeRoute,
+    Account, AccountId, AccountSpend, AccountState, AgentDetails, AgentHistory, AgentId, AgentLoad,
+    AgentStatus, Answer, AnswerState, Approval, BackgroundTaskStatus, Base64, BlameRun,
+    BranchState, BuildCommit, CheckoutKind, CheckoutState, ClaudeDefaults, ClaudeLoad, ClaudeRoute,
     ClaudeSessionId, CommandChanges, CommandKind, CommandLoad, Commit, CommitHash, CommitTexts,
-    Completeness, ConversationSize, Cores, CredentialSource, DaemonId, DirEntry, DirListing,
-    Effort, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, FileChange,
-    FileStatus, GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus, HistoryPage, IgnoredSearch,
-    IgnoredSearched, Image, ImageMediaType, ItemBody, ItemId, LineCounts as GitLineCounts,
-    LoadAverage, LoadHistory, LogEntry, LoginKind, MachineLoad, MachineTerminalInfo,
-    McpServerStatus, NOT_SERVING_HINT, Notes, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession,
-    PlanUsage, Position, ProcessId, Prompt, PromptId, RateLimitStatus, ReleaseVersion, Remote,
-    Repository, Request, ResourceUse, ResponseBody, ScheduledPrompt, ScheduledPromptId,
-    SendTrigger, ServerLoad, ServerPoint, ShellChoice, SignIn, SignInWait, SlashCommand,
-    SpeechHintsFile, SubagentRun, SubagentStatus, TaskId, TaskProgress, TaskStatus, TerminalChange,
-    TerminalId, TerminalInfo, TerminalOwner, TerminalUpdate, Timestamp, TranscriptItem, Upstream,
-    UsageWindow, UserMessage, WaitingPrompt, WaitingState, WindowUsage, is_pdf_name,
+    Completeness, ConversationSize, Cores, CostUsd, CredentialSource, DaemonId, DirEntry,
+    DirListing, Effort, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode,
+    FileChange, FileStatus, GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus, HistoryPage,
+    IgnoredSearch, IgnoredSearched, Image, ImageMediaType, ItemBody, ItemId,
+    LineCounts as GitLineCounts, LoadAverage, LoadHistory, LogEntry, LoginKind, MachineLoad,
+    MachineTerminalInfo, McpServerStatus, NOT_SERVING_HINT, Notes, OlderItems, OnRemote,
+    PROTOCOL_VERSION, PastSession, PlanUsage, Position, ProcessId, Prompt, PromptId,
+    RateLimitStatus, ReleaseVersion, Remote, Repository, Request, ResourceUse, ResponseBody,
+    ScheduledPrompt, ScheduledPromptId, SendTrigger, ServerLoad, ServerPoint, ShellChoice, SignIn,
+    SignInWait, SlashCommand, SpeechHintsFile, SubagentRun, SubagentStatus, TaskId, TaskProgress,
+    TaskStatus, TerminalChange, TerminalId, TerminalInfo, TerminalOwner, TerminalUpdate, Timestamp,
+    TranscriptItem, Upstream, UsageWindow, UserMessage, WaitingPrompt, WaitingState, WindowUsage,
+    is_pdf_name,
 };
 use dioxus::prelude::{Signal, WritableExt};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -262,6 +264,12 @@ const WORK_AGENTS: [u32; 2] = [PLAN_AGENT, BENCHMARK_AGENT];
 const LAB_ACCOUNT: u32 = 2;
 /// An account no one signed in to yet, whose agent waits for the sign-in.
 const CLIENT_ACCOUNT: u32 = 3;
+/// An account signed in to an Anthropic Console login, which bills per token: the question's agent
+/// uses it.
+const CONSOLE_ACCOUNT: u32 = 4;
+/// What the Console account's agents spent on this computer, and since how long ago.
+const CONSOLE_SPENT: f64 = 5.47;
+const CONSOLE_COUNT_AGE: Duration = Duration::from_secs(2 * 24 * 3600 + 3 * 3600);
 
 /// A one-page PDF in the parser's folder, written by hand in plain ASCII.
 const GRAMMAR_PDF: &str = include_str!("../assets/demo-grammar.pdf");
@@ -1837,7 +1845,11 @@ pub fn state(daemon: &ReachLabel) -> AppState {
     let agent_accounts = WORK_AGENTS
         .map(|agent| (agent, WORK_ACCOUNT))
         .into_iter()
-        .chain([(MAP_AGENT, LAB_ACCOUNT), (SIGN_IN_AGENT, CLIENT_ACCOUNT)]);
+        .chain([
+            (MAP_AGENT, LAB_ACCOUNT),
+            (SIGN_IN_AGENT, CLIENT_ACCOUNT),
+            (QUESTION_AGENT, CONSOLE_ACCOUNT),
+        ]);
     for (agent, account) in agent_accounts {
         if let Some(entry) = state.agents.get_mut(&AgentId::new(agent)) {
             entry.summary.account = AccountId::new(account);
@@ -2373,6 +2385,8 @@ pub fn latency(request: &Request) -> Duration {
         Request::AgentResume(_) => Duration::from_millis(500),
         // The daemon starts a `claude` to ask it.
         Request::ClaudeDefaults(_) => Duration::from_millis(1200),
+        // The daemon starts a `claude` to read the plan.
+        Request::AccountsRefreshUsage(_) => Duration::from_millis(1500),
         // The screen must come after the pane fits the terminal to its box, past its opening. A
         // screen drawn narrower wraps its prompt, and the widening leaves the cursor in the middle
         // of it: the demo has no shell to draw the prompt again.
@@ -2665,9 +2679,11 @@ pub fn answer_from(
             Ok(ResponseBody::MachineLoad(load))
         }
         Request::AccountsList => Ok(accounts_list(state, machine)),
-        Request::AccountsAdd(_) | Request::AccountsChange(_) | Request::AccountsRemove(_) => {
-            account_answer(state, machine, request)
-        }
+        Request::AccountsAdd(_)
+        | Request::AccountsChange(_)
+        | Request::AccountsRemove(_)
+        | Request::AccountsRefreshUsage(_)
+        | Request::AccountsResetSpend(_) => account_answer(state, machine, request),
         Request::AgentListDir(_) | Request::AgentReadFile(_) | Request::AgentFindFiles(_) => Err(
             refused(ErrorCode::NotFound, "The demo has no files on its server."),
         ),
@@ -2863,9 +2879,10 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
             "The demo does not start agents.",
         )),
         Request::AccountsList => Ok(accounts_list(state, local::THIS)),
-        Request::AccountsAdd(_) | Request::AccountsChange(_) => {
-            account_answer(state, local::THIS, request)
-        }
+        Request::AccountsAdd(_)
+        | Request::AccountsChange(_)
+        | Request::AccountsRefreshUsage(_)
+        | Request::AccountsResetSpend(_) => account_answer(state, local::THIS, request),
         Request::AgentGitStatus(params) => Ok(ResponseBody::GitStatus(demo_git_status(
             state,
             params.agent,
@@ -3943,6 +3960,12 @@ fn accounts() -> Vec<Account> {
             folder: PathBuf::from("/home/dev/.claude-client"),
             credentials: CredentialSource::SignIn,
         },
+        Account {
+            id: AccountId::new(CONSOLE_ACCOUNT),
+            name: "Team API".to_owned(),
+            folder: PathBuf::from("/home/dev/.claude-team-api"),
+            credentials: CredentialSource::SignIn,
+        },
     ]
 }
 
@@ -3962,6 +3985,7 @@ fn account_state(state: &AppState, machine: MachineId, account: Account) -> Acco
         .is_some_and(|known| known.accounts.iter().any(|kept| kept.id == account.id));
     let signed_in = match account.id.get() {
         _ if !this => listed,
+        CONSOLE_ACCOUNT => true,
         CLIENT_ACCOUNT => known == Some(SignIn::SignedIn) || card_asks,
         id if id > CLIENT_ACCOUNT => known.is_some(),
         _ => true,
@@ -3978,7 +4002,22 @@ fn account_state(state: &AppState, machine: MachineId, account: Account) -> Acco
         format!("CLAUDE_CONFIG_DIR='{folder}' claude auth login")
     };
     let console_sign_in_command = Some(format!("{sign_in_command} --console"));
-    let login = signed_in.then_some(LoginKind::Subscription);
+    let console = this && account.id.get() == CONSOLE_ACCOUNT;
+    let login = signed_in.then_some(if console {
+        LoginKind::Console
+    } else {
+        LoginKind::Subscription
+    });
+    // The count goes on from what the demo kept, as after a reset.
+    let spend = console.then(|| {
+        local::this(state)
+            .sign_ins
+            .spend(account.id)
+            .unwrap_or_else(|| AccountSpend {
+                spent: CostUsd::new(CONSOLE_SPENT),
+                since: sample::at(SystemTime::now(), CONSOLE_COUNT_AGE.as_secs()),
+            })
+    });
     // This computer's work account runs through Amazon Bedrock, which its settings choose.
     let route = if this && account.id.get() == WORK_ACCOUNT {
         ClaudeRoute::Bedrock
@@ -3991,6 +4030,7 @@ fn account_state(state: &AppState, machine: MachineId, account: Account) -> Acco
         sign_in_command,
         console_sign_in_command,
         login,
+        spend,
         route,
     }
 }
@@ -4012,7 +4052,8 @@ fn accounts_list(state: &AppState, machine: MachineId) -> ResponseBody {
 }
 
 /// What `machine`'s demo daemon answers to an account's addition or change: the account, made
-/// from that machine's accounts. A removal needs only an answer.
+/// from that machine's accounts. A plan's refresh fails where a daemon's would, and a removal and a
+/// spend's reset need only an answer.
 fn account_answer(
     state: &AppState,
     machine: MachineId,
@@ -4068,6 +4109,23 @@ fn account_answer(
                 state, machine, account,
             )))
         }
+        // The client account's `claude` hangs once it signed in, so that its refresh fails.
+        Request::AccountsRefreshUsage(params)
+            if machine == local::THIS && params.account.get() == CLIENT_ACCOUNT =>
+        {
+            Err(refused(
+                ErrorCode::Timeout,
+                "claude did not answer within 15 seconds",
+            ))
+        }
+        Request::AccountsRefreshUsage(params)
+            if accounts::billing(state, machine, params.account) != Billing::Plan =>
+        {
+            Err(refused(
+                ErrorCode::Unsupported,
+                "Claude Code reports no plan usage for this login",
+            ))
+        }
         _ => Ok(ResponseBody::Done),
     }
 }
@@ -4113,6 +4171,36 @@ fn apply_account_request(state: &mut AppState, machine: MachineId, request: &Req
                 known
                     .accounts
                     .retain(|account| account.id != params.account);
+            }
+        }
+        // Claude Code reads the plan again: its numbers stay, as just updated.
+        Request::AccountsRefreshUsage(params) => {
+            let Some(known) = state.machines.get_mut(machine) else {
+                return;
+            };
+            let usage = if params.account.is_default() {
+                Some(&mut known.plan_usage)
+            } else {
+                known.other_plan_usage.get_mut(&params.account)
+            };
+            let Some(usage) = usage else {
+                return;
+            };
+            let now = Timestamp::from_system_time(SystemTime::now());
+            for window in usage.windows.values_mut() {
+                window.updated_at = now;
+            }
+        }
+        Request::AccountsResetSpend(params) => {
+            let kept = state
+                .machines
+                .get_mut(machine)
+                .and_then(|known| known.sign_ins.states.get_mut(&params.account));
+            if let Some(kept) = kept {
+                kept.spend = Some(AccountSpend {
+                    spent: CostUsd::new(0.0),
+                    since: sample::at(SystemTime::now(), 0),
+                });
             }
         }
         _ => {}
@@ -4223,10 +4311,10 @@ mod tests {
     use cockpit_app::state::daemon_update::{DaemonUpdate, FailedUpdate};
     use cockpit_app::state::{Dialog, HistoryState, WaitingKind};
     use cockpit_protocol::{
-        AgentParams, AnswerParams, ClaudeDefaultsParams, FileEdit, FoldersListParams,
-        HistoryParams, Mark, MarkParams, PathOrigin, PendingId, PlanAnswer, PlanDecision,
-        PromptDelivery, PromptParams, ReadFileParams, RenameParams, TerminalOpenParams,
-        TerminalParams, TerminalSize, ToolCallStatus,
+        AccountParams, AgentParams, AnswerParams, ClaudeDefaultsParams, FileEdit,
+        FoldersListParams, HistoryParams, Mark, MarkParams, PathOrigin, PendingId, PlanAnswer,
+        PlanDecision, PromptDelivery, PromptParams, ReadFileParams, RenameParams,
+        TerminalOpenParams, TerminalParams, TerminalSize, ToolCallStatus,
     };
 
     use super::*;
@@ -4470,8 +4558,79 @@ mod tests {
             .map(|note| note.text.as_str())
             .collect();
 
-        assert_eq!(names, ["Personal", "Work", "Lab", "Client"]);
+        assert_eq!(names, ["Personal", "Work", "Lab", "Client", "Team API"]);
         assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn the_demos_plans_refresh_and_its_console_count_resets() {
+        use cockpit_app::state::account_usage::{self, UsageRefresh};
+        use cockpit_app::state::{Outgoing, apply_response};
+
+        let mut state = state(&label());
+        let mut drafts = Drafts::default();
+        // As the demo's connection runs each request.
+        let mut run = |state: &mut AppState, sent: Vec<Outgoing>| {
+            for outgoing in sent {
+                let machine = outgoing.to;
+                let result = answer_from(state, machine, &outgoing.request);
+                if result.is_ok() {
+                    apply(state, machine, &outgoing.request);
+                }
+                let method = outgoing.request.method();
+                apply_response(
+                    state,
+                    &mut drafts,
+                    method,
+                    outgoing.purpose,
+                    result,
+                    machine,
+                );
+            }
+        };
+        let console = AccountId::new(CONSOLE_ACCOUNT);
+        let client = AccountId::new(CLIENT_ACCOUNT);
+        let list = accounts::list_request(&mut state, local::THIS);
+        run(&mut state, list.into_iter().collect());
+        let updated = |state: &AppState| {
+            accounts::plan_usage(state, local::THIS, AccountId::DEFAULT)
+                .and_then(accounts::updated_at)
+        };
+        let before = updated(&state);
+        let spent_before = accounts::spend(&state, local::THIS, console).map(|spend| spend.spent);
+
+        let every_plan = account_usage::refresh_every_plan(&mut state, local::THIS);
+        let refreshed: Vec<Request> = every_plan
+            .iter()
+            .map(|outgoing| outgoing.request.clone())
+            .collect();
+        run(&mut state, every_plan);
+        let client_refresh = account_usage::refresh(&mut state, local::THIS, client);
+        run(&mut state, client_refresh);
+        run(&mut state, account_usage::reset_spend(local::THIS, console));
+
+        assert_eq!(
+            refreshed,
+            [Request::AccountsRefreshUsage(AccountParams {
+                account: AccountId::DEFAULT
+            })]
+        );
+        assert!(updated(&state) > before);
+        assert_eq!(
+            account_usage::refresh_state(&state, local::THIS, AccountId::DEFAULT),
+            None
+        );
+        assert_eq!(
+            account_usage::refresh_state(&state, local::THIS, client),
+            Some(&UsageRefresh::Failed(
+                "claude did not answer within 15 seconds".to_owned()
+            ))
+        );
+        assert_eq!(spent_before, Some(CostUsd::new(CONSOLE_SPENT)));
+        assert_eq!(
+            accounts::spend(&state, local::THIS, console).map(|spend| spend.spent),
+            Some(CostUsd::new(0.0))
+        );
     }
 
     #[test]

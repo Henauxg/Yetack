@@ -5,6 +5,7 @@ mod accounts;
 mod agents;
 mod claude_command;
 mod claude_defaults;
+mod claude_probe;
 mod closed_choices;
 mod control;
 mod errors;
@@ -17,12 +18,14 @@ mod requests;
 mod restore;
 mod scheduled;
 mod shells;
+mod spend;
 mod start;
 mod state;
 mod tasks;
 mod terminal_text;
 mod terminals;
 mod transfers;
+mod usage_refresh;
 
 #[cfg(unix)]
 pub(crate) use input::AgentSession;

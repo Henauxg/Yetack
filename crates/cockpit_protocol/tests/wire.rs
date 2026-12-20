@@ -15,17 +15,17 @@ use std::time::Duration;
 
 use cockpit_protocol::{
     Account, AccountAddParams, AccountChangeParams, AccountId, AccountParams, AccountPlanUsage,
-    AccountState, AgentDetails, AgentHistory, AgentId, AgentLoad, AgentParams, AgentStatus,
-    AgentSummary, AgentWorks, Answer, AnswerParams, AnswerState, Approval, ApprovalAnswer,
-    ApprovalDecision, AskedQuestion, BackgroundTask, BackgroundTaskId, BackgroundTaskKind,
-    BackgroundTaskStatus, Base64, BlameRun, BranchState, BuildCommit, ByteCount, Catchup,
-    ChangedFile, CheckoutKind, CheckoutState, ClaudeCodeVersion, ClaudeCommandParams,
-    ClaudeDefaults, ClaudeDefaultsParams, ClaudeLoad, ClaudeRoute, ClaudeSessionId, ClientMessage,
-    CommandChanges, CommandKind, CommandLoad, Commit, CommitHash, CommitTexts, Completeness,
-    ContextCategory, ContextUsage, Conversation, ConversationParams, ConversationPlace,
-    ConversationSize, Cores, CostUsd, CredentialSource, DEFAULT_TITLE_MAX_CHARS, DaemonId,
-    DetailsChange, DirEntry, DirListing, EditTexts, Effort, EffortSource, EntryKind, EntryLink,
-    EnvironmentCredentials, ErrorBody, ErrorCode, Event, EventRecord, ExportEndParams,
+    AccountSpend, AccountState, AgentDetails, AgentHistory, AgentId, AgentLoad, AgentParams,
+    AgentStatus, AgentSummary, AgentWorks, Answer, AnswerParams, AnswerState, Approval,
+    ApprovalAnswer, ApprovalDecision, AskedQuestion, BackgroundTask, BackgroundTaskId,
+    BackgroundTaskKind, BackgroundTaskStatus, Base64, BlameRun, BranchState, BuildCommit,
+    ByteCount, Catchup, ChangedFile, CheckoutKind, CheckoutState, ClaudeCodeVersion,
+    ClaudeCommandParams, ClaudeDefaults, ClaudeDefaultsParams, ClaudeLoad, ClaudeRoute,
+    ClaudeSessionId, ClientMessage, CommandChanges, CommandKind, CommandLoad, Commit, CommitHash,
+    CommitTexts, Completeness, ContextCategory, ContextUsage, Conversation, ConversationParams,
+    ConversationPlace, ConversationSize, Cores, CostUsd, CredentialSource, DEFAULT_TITLE_MAX_CHARS,
+    DaemonId, DetailsChange, DirEntry, DirListing, EditTexts, Effort, EffortSource, EntryKind,
+    EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, Event, EventRecord, ExportEndParams,
     ExportOutcome, ExportReadParams, ExportStartParams, FileChange, FileEdit, FileLocation,
     FileNow, FileStatus, FindFilesParams, FoldersListParams, FoundFile, GitBlame, GitCommitFile,
     GitFile, GitFileParams, GitIgnore, GitShowParams, GitStatus, HistoryPage, HistoryParams,
@@ -219,7 +219,15 @@ fn work_account_state() -> AccountState {
             "CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude --console".to_owned(),
         ),
         login: Some(LoginKind::Console),
+        spend: Some(work_spend()),
         route: ClaudeRoute::Bedrock,
+    }
+}
+
+fn work_spend() -> AccountSpend {
+    AccountSpend {
+        spent: CostUsd::new(12.5),
+        since: Timestamp::from_unix_millis(1_700_000_000_000),
     }
 }
 
@@ -1008,6 +1016,12 @@ fn requests() -> Vec<Request> {
         Request::AccountsRemove(AccountParams {
             account: work_account().id,
         }),
+        Request::AccountsRefreshUsage(AccountParams {
+            account: work_account().id,
+        }),
+        Request::AccountsResetSpend(AccountParams {
+            account: work_account().id,
+        }),
         Request::TasksList,
         Request::TasksSave(TaskSaveParams {
             task: Some(TaskId::new(2)),
@@ -1596,6 +1610,7 @@ fn response_bodies() -> Vec<ResponseBody> {
                     sign_in_command: "claude".to_owned(),
                     console_sign_in_command: None,
                     login: None,
+                    spend: None,
                     route: ClaudeRoute::Anthropic,
                 },
                 work_account_state(),
@@ -1655,6 +1670,10 @@ fn events() -> Vec<Event> {
             account: work_account().id,
             usage: plan_usage(),
         }),
+        Event::AccountSpendChanged {
+            account: work_account().id,
+            spend: work_spend(),
+        },
         Event::AccountsChanged {
             accounts: vec![default_account(), work_account()],
         },
@@ -1963,6 +1982,8 @@ fn method_names_are_pinned() {
             "accounts.add",
             "accounts.change",
             "accounts.remove",
+            "accounts.refresh_usage",
+            "accounts.reset_spend",
             "tasks.list",
             "tasks.save",
             "tasks.remove",
@@ -2081,6 +2102,7 @@ fn message_and_body_tags_are_pinned() {
             "plan_usage_changed",
             "settings_changed",
             "account_plan_usage_changed",
+            "account_spend_changed",
             "accounts_changed",
             "claude_command_changed",
         ]
@@ -4778,6 +4800,12 @@ fn account_requests_on_the_wire() {
     let remove = Request::AccountsRemove(AccountParams {
         account: AccountId::new(2),
     });
+    let refresh = Request::AccountsRefreshUsage(AccountParams {
+        account: AccountId::new(2),
+    });
+    let reset = Request::AccountsResetSpend(AccountParams {
+        account: AccountId::new(2),
+    });
 
     assert_wire(&list, json!({"method": "accounts.list"}));
     assert_wire(
@@ -4799,6 +4827,14 @@ fn account_requests_on_the_wire() {
     assert_wire(
         &remove,
         json!({"method": "accounts.remove", "params": {"account": 2}}),
+    );
+    assert_wire(
+        &refresh,
+        json!({"method": "accounts.refresh_usage", "params": {"account": 2}}),
+    );
+    assert_wire(
+        &reset,
+        json!({"method": "accounts.reset_spend", "params": {"account": 2}}),
     );
 }
 
@@ -4840,6 +4876,7 @@ fn the_accounts_answer_on_the_wire() {
                 "sign_in_command": "CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude",
                 "console_sign_in_command": "CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude --console",
                 "login": "console",
+                "spend": {"spent": 12.5, "since": 1_700_000_000_000_u64},
                 "route": "bedrock",
             }],
             "environment_credentials": "unset",
@@ -4861,6 +4898,7 @@ fn an_account_without_a_route_reads_as_anthropic() {
     assert_eq!(state.route, ClaudeRoute::Anthropic);
     assert_eq!(state.console_sign_in_command, None);
     assert_eq!(state.login, None);
+    assert_eq!(state.spend, None);
 }
 
 #[test]
@@ -4872,10 +4910,19 @@ fn account_events_on_the_wire() {
     let accounts = Event::AccountsChanged {
         accounts: vec![default_account()],
     };
+    let spend = Event::AccountSpendChanged {
+        account: AccountId::new(2),
+        spend: work_spend(),
+    };
 
     assert_wire(
         &usage,
         json!({"type": "account_plan_usage_changed", "account": 2, "usage": {"windows": {}}}),
+    );
+    assert_wire(
+        &spend,
+        json!({"type": "account_spend_changed", "account": 2,
+               "spend": {"spent": 12.5, "since": 1_700_000_000_000_u64}}),
     );
     assert_wire(
         &accounts,

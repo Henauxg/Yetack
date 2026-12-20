@@ -32,13 +32,13 @@ use crate::hub::restore::{Restored, RestoredAgent};
 use crate::hub::start::StartingAgent;
 use crate::hub::terminals::{self, Terminals};
 use crate::hub::transfers::Transfers;
-use crate::hub::{claude_defaults, tasks};
+use crate::hub::{claude_probe, spend, tasks};
 use crate::machine_load::LoadSampler;
 use crate::process::ProcessHandle;
 use crate::session_copy;
 use crate::store::{
     AgentRecord, AgentsFile, DaemonSettings, DetailsFrame, EventLogs, LogName, ScheduledFile,
-    StateDir, TasksFile,
+    SpendFile, StateDir, TasksFile,
 };
 use crate::transcript::AgentView;
 
@@ -73,6 +73,8 @@ pub(crate) struct Hub {
     pub(super) settings: DaemonSettings,
     /// Each account's plan usage, once one of its agents reported it.
     pub(super) plan_usage: BTreeMap<AccountId, PlanUsage>,
+    /// What each account's agents spent, as `account-spend.json` keeps it.
+    pub(super) spend: SpendFile,
     pub(super) logs: EventLogs,
     pub(super) last_seq: Option<Seq>,
     pub(super) clients: Vec<mpsc::Sender<Frame>>,
@@ -290,6 +292,7 @@ impl Hub {
         let runs = agents.values().filter_map(|agent| agent.record.task);
         let mut tasks = tasks::load_tasks(&state.tasks_file(), runs);
         tasks::count_task_images(&state, &mut tasks);
+        let spend = spend::load_spend(&state.spend_file());
         Self {
             state,
             daemon_id: restored.daemon_id,
@@ -300,6 +303,7 @@ impl Hub {
             replay_floor: restored.replay_floor,
             settings: restored.settings,
             plan_usage: restored.plan_usage,
+            spend,
             logs,
             last_seq: restored.last_seq,
             clients: Vec::new(),
@@ -316,7 +320,7 @@ impl Hub {
             fork_copies: Vec::new(),
             clearing: Vec::new(),
             transfers: Transfers::default(),
-            claude_probes: Arc::new(Semaphore::new(claude_defaults::MAX_PROBES)),
+            claude_probes: Arc::new(Semaphore::new(claude_probe::MAX_PROBES)),
             tasks,
             task_runs_starting: BTreeSet::new(),
         }
@@ -467,6 +471,11 @@ impl Hub {
                 reply,
             } => self.accounts_checked(accounts, &logins, reply),
             HubInput::SignInsChecked(check) => self.sign_ins_checked(check),
+            HubInput::UsageRead {
+                account,
+                read,
+                reply,
+            } => self.usage_read(account, read, reply),
             HubInput::TaskRunStarted {
                 task,
                 at,

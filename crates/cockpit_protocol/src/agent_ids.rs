@@ -95,6 +95,8 @@ impl Request {
             | Self::AccountsAdd(_)
             | Self::AccountsChange(_)
             | Self::AccountsRemove(_)
+            | Self::AccountsRefreshUsage(_)
+            | Self::AccountsResetSpend(_)
             // A task names its machine by `to`, and `map_agents` maps its picked agent.
             | Self::TasksList
             | Self::TasksSave(_)
@@ -206,6 +208,7 @@ impl Event {
             Self::PlanUsageChanged(_)
             | Self::SettingsChanged(_)
             | Self::AccountPlanUsageChanged(_)
+            | Self::AccountSpendChanged { .. }
             | Self::AccountsChanged { .. }
             | Self::ClaudeCommandChanged { .. } => {}
         }

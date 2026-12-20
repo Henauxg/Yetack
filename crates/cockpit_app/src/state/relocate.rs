@@ -234,7 +234,9 @@ pub fn account_choices(state: &AppState, form: &RelocateForm) -> Vec<AccountChoi
         .map(|label| {
             let blocked = match accounts::billing(state, form.machine, label.id) {
                 Billing::NotSignedIn => Some("not signed in"),
-                Billing::Plan | Billing::Environment | Billing::Provider(_) => None,
+                Billing::Plan | Billing::Console | Billing::Environment | Billing::Provider(_) => {
+                    None
+                }
             };
             AccountChoice {
                 own: same_machine && own == Some(label.id),
@@ -994,6 +996,7 @@ mod tests {
                     sign_in_command: String::new(),
                     console_sign_in_command: None,
                     login: None,
+                    spend: None,
                     route: ClaudeRoute::Anthropic,
                 };
                 (account.id, state)

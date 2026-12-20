@@ -10,4 +10,6 @@ mod reports;
 pub(crate) use agent_harness::{Harness, ProcessSession};
 pub(crate) use harness_kind::HarnessKind;
 pub(crate) use lines::{Answered, HarnessRequest, Line, Message, Received, RequestId, RequestLine};
-pub(crate) use reports::{AppliedSettings, PlanUsageReport, PluginsReloaded, SkillsReloaded};
+pub(crate) use reports::{
+    AppliedSettings, PlanUsageRead, PlanUsageReport, PluginsReloaded, SkillsReloaded,
+};

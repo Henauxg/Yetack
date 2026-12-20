@@ -49,9 +49,9 @@ mod transfer;
 mod usage;
 
 pub use account::{
-    Account, AccountState, CLAUDE_HOME_FOLDER, CONSOLE_LOGIN_FLAG, ClaudeRoute, CredentialSource,
-    EnvironmentCredentials, FOLDER_SEPARATOR, LoginKind, MAX_ACCOUNT_NAME_CHARS, SignIn,
-    account_folder_name,
+    Account, AccountSpend, AccountState, CLAUDE_HOME_FOLDER, CONSOLE_LOGIN_FLAG, ClaudeRoute,
+    CredentialSource, EnvironmentCredentials, FOLDER_SEPARATOR, LoginKind, MAX_ACCOUNT_NAME_CHARS,
+    SignIn, account_folder_name,
 };
 pub use agent::{
     AgentStatus, AgentSummary, ClaudeCodeVersion, Effort, EffortSource, Mark, PermissionMode,

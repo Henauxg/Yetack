@@ -248,6 +248,14 @@ pub enum Request {
     /// Removes an account that no agent uses, and leaves its folder as it is. Answered by
     /// `Done`, and an `AccountsChanged` event, or by `AccountInUse`.
     AccountsRemove(AccountParams),
+    /// Reads the account's plan usage from Claude Code now, as a `claude` started for that alone
+    /// says it, without spending tokens. Answered by `Done` once read, and by the usage event
+    /// of the account, or by `Unsupported` when Claude Code reports no plan usage for its login,
+    /// as for an API key's.
+    AccountsRefreshUsage(AccountParams),
+    /// Starts the account's spend count again from zero, now. Answered by `Done`, and an
+    /// `AccountSpendChanged` event.
+    AccountsResetSpend(AccountParams),
     /// Every scheduled task. Answered by `Tasks`.
     TasksList,
     /// Adds a task, or replaces one, and computes its next run. Answered by `Task`, and a
@@ -431,6 +439,10 @@ pub enum Method {
     AccountsChange,
     #[strum(serialize = "accounts.remove")]
     AccountsRemove,
+    #[strum(serialize = "accounts.refresh_usage")]
+    AccountsRefreshUsage,
+    #[strum(serialize = "accounts.reset_spend")]
+    AccountsResetSpend,
     #[strum(serialize = "tasks.list")]
     TasksList,
     #[strum(serialize = "tasks.save")]
@@ -955,6 +967,8 @@ impl Request {
             Self::AccountsAdd(_) => Method::AccountsAdd,
             Self::AccountsChange(_) => Method::AccountsChange,
             Self::AccountsRemove(_) => Method::AccountsRemove,
+            Self::AccountsRefreshUsage(_) => Method::AccountsRefreshUsage,
+            Self::AccountsResetSpend(_) => Method::AccountsResetSpend,
             Self::TasksList => Method::TasksList,
             Self::TasksSave(_) => Method::TasksSave,
             Self::TasksRemove(_) => Method::TasksRemove,
@@ -1069,6 +1083,9 @@ impl Serialize for Request {
             Self::AccountsAdd(params) => tagged(method, params, serializer),
             Self::AccountsChange(params) => tagged(method, params, serializer),
             Self::AccountsRemove(params) => tagged(method, params, serializer),
+            Self::AccountsRefreshUsage(params) | Self::AccountsResetSpend(params) => {
+                tagged(method, params, serializer)
+            }
             Self::TasksSave(params) => tagged(method, params, serializer),
             Self::TasksRemove(params) | Self::TasksRunNow(params) | Self::TasksImages(params) => {
                 tagged(method, params, serializer)
@@ -1171,6 +1188,8 @@ impl<'de> Deserialize<'de> for Request {
             Method::AccountsAdd => Self::AccountsAdd(params(raw)?),
             Method::AccountsChange => Self::AccountsChange(params(raw)?),
             Method::AccountsRemove => Self::AccountsRemove(params(raw)?),
+            Method::AccountsRefreshUsage => Self::AccountsRefreshUsage(params(raw)?),
+            Method::AccountsResetSpend => Self::AccountsResetSpend(params(raw)?),
             Method::TasksList => Self::TasksList,
             Method::TasksSave => Self::TasksSave(params(raw)?),
             Method::TasksRemove => Self::TasksRemove(params(raw)?),

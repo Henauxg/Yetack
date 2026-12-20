@@ -2,7 +2,9 @@ use claude_protocol::InputLine;
 use cockpit_protocol::Prompt;
 use serde_json::Value;
 
-use crate::harness::{AppliedSettings, HarnessRequest, Line, Received, RequestLine, claude};
+use crate::harness::{
+    AppliedSettings, HarnessRequest, Line, PlanUsageRead, Received, RequestLine, claude,
+};
 
 /// The kind of harness an agent runs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -57,6 +59,14 @@ impl HarnessKind {
     pub(crate) fn read_applied_settings(self, body: &Value) -> Result<AppliedSettings, String> {
         match self {
             Self::Claude => claude::read_applied_settings(body),
+        }
+    }
+
+    /// Reads the answer to [`HarnessRequest::PlanUsage`]: `None` when the account's login has no
+    /// plan usage.
+    pub(crate) fn read_plan_usage(self, body: &Value) -> Result<Option<PlanUsageRead>, String> {
+        match self {
+            Self::Claude => claude::read_plan_usage(body),
         }
     }
 }

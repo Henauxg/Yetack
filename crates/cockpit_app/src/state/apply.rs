@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use cockpit_client::{SessionError, SessionUpdate, Welcome};
 use cockpit_protocol::{
-    AgentId, AgentStatus, AgentSummary, AnswerState, Catchup, Event, EventRecord, ItemBody,
-    PendingId, SignInWait, Snapshot, TranscriptItem,
+    AccountId, AgentId, AgentStatus, AgentSummary, AnswerState, Catchup, Event, EventRecord,
+    ItemBody, PendingId, SignInWait, Snapshot, TranscriptItem,
 };
 
 use super::accounts::{self, SignIns};
@@ -19,10 +19,10 @@ use super::drafts::Drafts;
 use super::sending::Sending;
 use super::transcript::Transcript;
 use super::{
-    actions, claude_command, daemon_start, daemon_update, details_updates, file_reread, file_tree,
-    git, grouping, machine_sources, move_progress, notification_levels, pages, past_sessions,
-    project_menu, projects, resume, saved_files, sending, speech_hints, tasks, terminal_menu,
-    terminals,
+    account_usage, actions, claude_command, daemon_start, daemon_update, details_updates,
+    file_reread, file_tree, git, grouping, machine_sources, move_progress, notification_levels,
+    pages, past_sessions, project_menu, projects, resume, saved_files, sending, speech_hints,
+    tasks, terminal_menu, terminals,
 };
 use crate::machine::MachineId;
 
@@ -250,6 +250,7 @@ pub fn apply_catchup(
             .map(|account| (account.account, account.usage))
             .collect();
     }
+    account_usage::snapshot_arrived(state, machine);
     // The snapshot holds the agents the daemon still has, closed or not.
     state
         .ui
@@ -521,6 +522,7 @@ pub fn apply(
             if let Some(known) = state.machines.get_mut(machine) {
                 known.plan_usage = plan_usage;
             }
+            account_usage::usage_arrived(state, machine, AccountId::DEFAULT);
             None
         }
         Event::SettingsChanged(settings) => {
@@ -530,11 +532,15 @@ pub fn apply(
             None
         }
         Event::AccountPlanUsageChanged(changed) => {
+            let account = changed.account;
             if let Some(known) = state.machines.get_mut(machine) {
-                known
-                    .other_plan_usage
-                    .insert(changed.account, changed.usage);
+                known.other_plan_usage.insert(account, changed.usage);
             }
+            account_usage::usage_arrived(state, machine, account);
+            None
+        }
+        Event::AccountSpendChanged { account, spend } => {
+            account_usage::spend_changed(state, machine, account, spend);
             None
         }
         Event::AccountsChanged { accounts } => {

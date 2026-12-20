@@ -289,6 +289,12 @@ label.icon-button,
   color: var(--text);
 }
 
+.outline-chip:not([aria-busy="true"]):hover {
+  border-color: #444444;
+  background: var(--hover);
+  color: var(--text);
+}
+
 /* Links: a brighter color, and the underline comes in. */
 
 .md-link,
@@ -375,7 +381,8 @@ label.icon-button,
 .file-list-close:active,
 .notification-tag:active,
 .file-reload:not(:disabled):active,
-.zoom-frame.opens:active {
+.zoom-frame.opens:active,
+.outline-chip:not([aria-busy="true"]):active {
   transform: scale(var(--press-scale));
 }
 
@@ -717,12 +724,14 @@ html.splitting .sidebar {
 }
 
 .machine-trouble-fold,
-.machine-strip {
+.machine-strip,
+.refresh-failure {
   animation: line-fold-in var(--motion-in) var(--ease-out) backwards;
 }
 
 .machine-trouble-fold.leaving,
-.machine-strip.leaving {
+.machine-strip.leaving,
+.refresh-failure.leaving {
   animation: line-fold-out var(--motion-out) var(--ease-in) forwards;
 }
 
