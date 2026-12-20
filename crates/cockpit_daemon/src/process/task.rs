@@ -571,7 +571,7 @@ where
 /// Does nothing once `claude` is reaped: its pid, which names the group, may then name another
 /// process.
 #[cfg(unix)]
-fn kill_group(child: &mut Child) {
+pub(crate) fn kill_group(child: &mut Child) {
     use rustix::process::{Pid, Signal};
 
     let group = child
@@ -591,7 +591,7 @@ fn kill_group(child: &mut Child) {
 /// Puts `child`, started suspended, in a job of its own, then lets it run. On an error, the
 /// child is killed.
 #[cfg(windows)]
-fn contain(child: &mut Child) -> std::io::Result<Option<Job>> {
+pub(crate) fn contain(child: &mut Child) -> std::io::Result<Option<Job>> {
     let (Some(process), Some(pid)) = (child.raw_handle(), child.id()) else {
         return Err(std::io::Error::other("claude ended before it ran"));
     };

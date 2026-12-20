@@ -8,8 +8,8 @@ use std::time::SystemTime;
 use cockpit_protocol::{
     Account, AccountAddParams, AccountChangeParams, AccountId, AccountParams, AccountState,
     AgentId, AgentStatus, AgentSummary, CLAUDE_HOME_FOLDER, ClaudeRoute, CredentialSource,
-    EnvironmentCredentials, FOLDER_SEPARATOR, ItemBody, ItemId, NoticeKind, PlanUsage, Prompt,
-    PromptDelivery, PromptParams, Request, ResponseBody, SignIn, SignInWait, Timestamp,
+    EnvironmentCredentials, FOLDER_SEPARATOR, ItemBody, ItemId, LoginKind, NoticeKind, PlanUsage,
+    Prompt, PromptDelivery, PromptParams, Request, ResponseBody, SignIn, SignInWait, Timestamp,
     TranscriptItem, TurnOutcome, UsageWindow, UserMessage, WindowUsage, account_folder_name,
 };
 
@@ -50,10 +50,20 @@ impl SignIns {
         self.states.get(&account).map(|state| state.route)
     }
 
-    pub fn command(&self, account: AccountId) -> Option<&str> {
-        self.states
-            .get(&account)
-            .map(|state| state.sign_in_command.as_str())
+    /// The command that signs in to the account with a login of `kind`. `None` for a Console
+    /// login when the daemon predates it.
+    pub fn command(&self, account: AccountId, kind: LoginKind) -> Option<&str> {
+        let state = self.states.get(&account)?;
+        match kind {
+            LoginKind::Subscription => Some(state.sign_in_command.as_str()),
+            LoginKind::Console => state.console_sign_in_command.as_deref(),
+        }
+    }
+
+    /// The kind of login the daemon last found for the account. `None` without a login, when the
+    /// daemon cannot tell, and with an older daemon.
+    pub fn login(&self, account: AccountId) -> Option<LoginKind> {
+        self.states.get(&account)?.login
     }
 
     /// Asks the daemon again, at once or once its answer on the way arrives.
@@ -62,6 +72,26 @@ impl SignIns {
             self.ask_again = true;
         } else {
             self.checked_at = None;
+        }
+    }
+}
+
+/// The choice of a login, as the user picks it before copying its sign-in command.
+pub fn login_label(kind: LoginKind) -> &'static str {
+    match kind {
+        LoginKind::Subscription => "Claude subscription",
+        LoginKind::Console => "API billing (Console)",
+    }
+}
+
+/// What signing in with a login of `kind` means, under its command.
+pub fn login_note(kind: LoginKind) -> &'static str {
+    match kind {
+        LoginKind::Subscription => {
+            "Signs in with a Claude Pro, Max, Team or Enterprise plan: agents use its limits."
+        }
+        LoginKind::Console => {
+            "Signs in with an Anthropic Console account: agents bill per token, like an API key, to the organization you pick."
         }
     }
 }
@@ -477,10 +507,10 @@ pub fn credentials_refused(state: &AppState, machine: MachineId, id: AccountId) 
 
 /// Whether "Send the message again" sends: the account signed in since the turn failed, or no
 /// check can end the wait; the app holds the message, and the card has not sent it yet. No check
-/// ends the wait when the daemon cannot see the sign-in (a login in the macOS Keychain), or when
-/// the account's credentials come from the environment. A login from before the failure keeps
-/// the wait: Claude Code failed on it, as on an OAuth session it could not refresh, and the same
-/// message would fail again at once.
+/// ends the wait when the daemon cannot see the sign-in (a login in the macOS Keychain, or a
+/// Console key, which it cannot date), or when the account's credentials come from the
+/// environment. A login from before the failure keeps the wait: Claude Code failed on it, as on
+/// an OAuth session it could not refresh, and the same message would fail again at once.
 pub fn can_send_again(state: &AppState, entry: &AgentEntry, turn: &SignInTurn) -> bool {
     let id = entry.summary.account;
     let machine = MachineId::of(entry.id());
@@ -665,6 +695,9 @@ pub struct AccountsView {
     pub expanded: Option<AccountId>,
     /// The machine dropdown is open.
     pub machine_menu: bool,
+    /// The login the user picked for the open card's sign-in command. `None` shows the one the
+    /// daemon finds for the account, which may arrive after the card opened.
+    pub login: Option<LoginKind>,
 }
 
 /// Shows the Accounts page's list, with the card of `expanded` open. An Accounts page already
@@ -698,6 +731,7 @@ pub fn open_accounts(state: &mut AppState, expanded: Option<AccountId>) {
             machine,
             expanded,
             machine_menu: false,
+            login: None,
         })),
     );
     check_again(state, machine);
@@ -733,6 +767,27 @@ pub fn close_machine_menu(state: &mut AppState) {
 pub fn toggle_account(state: &mut AppState, id: AccountId) {
     if let Some(AccountsPage::List(view)) = state.ui.pages.accounts_mut() {
         view.expanded = (view.expanded != Some(id)).then_some(id);
+        view.login = None;
+    }
+}
+
+/// The login an account's sign-in command makes: the one the user `picked`, else the one the
+/// daemon last found, else a subscription's.
+pub fn shown_login(
+    state: &AppState,
+    machine: MachineId,
+    id: AccountId,
+    picked: Option<LoginKind>,
+) -> LoginKind {
+    picked
+        .or_else(|| state.machines.get(machine)?.sign_ins.login(id))
+        .unwrap_or_default()
+}
+
+/// Picks the login the open card's sign-in command makes.
+pub fn pick_card_login(state: &mut AppState, kind: LoginKind) {
+    if let Some(AccountsPage::List(view)) = state.ui.pages.accounts_mut() {
+        view.login = Some(kind);
     }
 }
 
@@ -830,6 +885,8 @@ pub struct AddAccountForm {
     pub machine: MachineId,
     pub color: AccountColor,
     pub use_environment: bool,
+    /// The login the user picked for the sign-in command. `None` shows the one the daemon finds.
+    pub login: Option<LoginKind>,
     /// The `accounts.add` request is on its way.
     pub adding: bool,
     /// The account, once the daemon added it: the page then shows how to sign in to it.
@@ -856,6 +913,7 @@ pub fn open_add_account(state: &mut AppState, drafts: &mut Drafts) {
             machine,
             color: free_color(state, machine),
             use_environment: false,
+            login: None,
             adding: false,
             added: None,
             error: None,
@@ -1004,6 +1062,7 @@ pub fn close_add_account(state: &mut AppState) {
         machine: form.machine,
         expanded: form.added,
         machine_menu: false,
+        login: form.login,
     };
     state
         .ui
@@ -1264,6 +1323,8 @@ mod tests {
                 account,
                 sign_in,
                 sign_in_command: "claude auth login".to_owned(),
+                console_sign_in_command: None,
+                login: None,
                 route: ClaudeRoute::Anthropic,
             },
         );
@@ -1516,6 +1577,7 @@ mod tests {
                 machine: MACHINE,
                 expanded: None,
                 machine_menu: false,
+                login: None,
             })));
 
         drop_account(&mut state, lab(), Some(AccountId::DEFAULT));
@@ -1725,6 +1787,8 @@ mod tests {
                 sign_in: SignIn::NotSignedIn,
                 sign_in_command:
                     "CLAUDE_CONFIG_DIR='/home/sam/.claude-client-work' claude auth login".to_owned(),
+                console_sign_in_command: None,
+                login: None,
                 route: ClaudeRoute::Anthropic,
             })),
         );
@@ -1759,6 +1823,7 @@ mod tests {
                 machine: MACHINE,
                 expanded: Some(new.id),
                 machine_menu: false,
+                login: None,
             }))
         );
     }
@@ -1945,6 +2010,7 @@ mod tests {
             machine: MACHINE,
             expanded: None,
             machine_menu: false,
+            login: None,
         }));
         assert_eq!(held, list);
         assert_eq!(beside, kept);
@@ -2036,6 +2102,117 @@ mod tests {
         assert_eq!(typed(&drafts), typed_before);
     }
 
+    /// The login the open card's sign-in command makes, as the page shows it.
+    fn card_login(state: &AppState) -> Option<LoginKind> {
+        let Some(AccountsPage::List(view)) = state.ui.pages.accounts() else {
+            return None;
+        };
+        let id = view.expanded?;
+        Some(shown_login(state, view.machine, id, view.login))
+    }
+
+    /// What `accounts.list` answers of the Work account, signed in with a login of `login`.
+    fn work_with_login(state: &AppState, login: Option<LoginKind>) -> ResponseBody {
+        ResponseBody::Accounts {
+            accounts: vec![AccountState {
+                account: account(state, MACHINE, work()).cloned().unwrap(),
+                sign_in: SignIn::SignedIn,
+                sign_in_command: "claude auth login".to_owned(),
+                console_sign_in_command: Some("claude auth login --console".to_owned()),
+                login,
+                route: ClaudeRoute::Anthropic,
+            }],
+            environment_credentials: EnvironmentCredentials::Unset,
+        }
+    }
+
+    /// A card opens on the kind of login the daemon found for its account, else on a
+    /// subscription's, and from a link as from a click.
+    #[test]
+    fn a_card_opens_on_the_accounts_kind_of_login() {
+        let mut state = state_with(vec![in_folder(1, "/work/app", work())]);
+        three_accounts(&mut state);
+        signed(&mut state, work(), SignIn::SignedIn);
+        signed(&mut state, lab(), SignIn::NotSignedIn);
+        if let Some(known) = the_machine_mut(&mut state).sign_ins.states.get_mut(&work()) {
+            known.login = Some(LoginKind::Console);
+        }
+
+        open_accounts(&mut state, None);
+        toggle_account(&mut state, work());
+        let clicked = card_login(&state);
+        toggle_account(&mut state, lab());
+        let unknown = card_login(&state);
+        pages::close(&mut state, PageKey::Accounts);
+        open_accounts(&mut state, Some(work()));
+        let linked = card_login(&state);
+
+        assert_eq!(clicked, Some(LoginKind::Console));
+        assert_eq!(unknown, Some(LoginKind::Subscription));
+        assert_eq!(linked, Some(LoginKind::Console));
+    }
+
+    /// A card opened before the daemon told the account's kind of login, as while `accounts.list`
+    /// runs `claude auth status` after a connection, shows the kind once the answer arrives. A
+    /// login the user picked stays picked.
+    #[test]
+    fn a_card_opened_before_the_daemon_answered_shows_the_kind_it_finds() {
+        let mut state = state_with(vec![in_folder(1, "/work/app", work())]);
+        three_accounts(&mut state);
+        open_accounts(&mut state, Some(work()));
+        let before = card_login(&state);
+        let answer = work_with_login(&state, Some(LoginKind::Console));
+        listed(&mut state, MACHINE, Ok(answer));
+        let answered = card_login(&state);
+        pick_card_login(&mut state, LoginKind::Subscription);
+        let answer = work_with_login(&state, Some(LoginKind::Console));
+        listed(&mut state, MACHINE, Ok(answer));
+        let picked = card_login(&state);
+
+        assert_eq!(before, Some(LoginKind::Subscription));
+        assert_eq!(answered, Some(LoginKind::Console));
+        assert_eq!(picked, Some(LoginKind::Subscription));
+    }
+
+    /// The add page closes onto the new account's card with the login picked on the page, else
+    /// with the one the daemon found, as in a folder that already holds a Console key.
+    #[test]
+    fn the_add_page_closes_onto_the_login_picked_else_found() {
+        let closed_onto = |picked: Option<LoginKind>| {
+            let mut state = state_with(Vec::new());
+            three_accounts(&mut state);
+            let mut drafts = Drafts::default();
+            open_add_account(&mut state, &mut drafts);
+            type_account_name(&state, &mut drafts, "Client Work".to_owned());
+            add_account(&mut state, &drafts);
+            let new = named(AccountId::new(3), "Client Work", "/home/sam/.claude-client");
+            added(
+                &mut state,
+                MACHINE,
+                AccountColor::Sand,
+                Ok(ResponseBody::Account(AccountState {
+                    account: new,
+                    sign_in: SignIn::SignedIn,
+                    sign_in_command: "claude auth login".to_owned(),
+                    console_sign_in_command: Some("claude auth login --console".to_owned()),
+                    login: Some(LoginKind::Console),
+                    route: ClaudeRoute::Anthropic,
+                })),
+            );
+            if let Some(kind) = picked {
+                with_add_form(&mut state, |form| form.login = Some(kind));
+            }
+            close_add_account(&mut state);
+            card_login(&state)
+        };
+
+        assert_eq!(closed_onto(None), Some(LoginKind::Console));
+        assert_eq!(
+            closed_onto(Some(LoginKind::Subscription)),
+            Some(LoginKind::Subscription)
+        );
+    }
+
     #[test]
     fn the_accounts_page_renames_changes_and_removes_only_a_free_account() {
         let mut state = state_with(vec![in_folder(1, "/work/app", work())]);
@@ -2058,6 +2235,7 @@ mod tests {
                 machine: MACHINE,
                 expanded: Some(work()),
                 machine_menu: false,
+                login: None,
             }))
         );
         assert_eq!(closed, Some(AccountsPage::List(AccountsView::default())));

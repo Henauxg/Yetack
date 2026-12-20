@@ -7,16 +7,16 @@ use std::path::PathBuf;
 use claude_protocol::RateLimitInfo;
 use cockpit_protocol::{
     Account, AccountAddParams, AccountChangeParams, AccountId, AccountPlanUsage, AccountState,
-    AgentId, CredentialSource, EnvironmentCredentials, ErrorBody, ErrorCode, Event, ResponseBody,
-    SignIn, SignInWait,
+    AgentId, CONSOLE_LOGIN_FLAG, CredentialSource, EnvironmentCredentials, ErrorBody, ErrorCode,
+    Event, ResponseBody, SignIn, SignInWait,
 };
 
 use crate::accounts::{
-    API_KEY_ENV, AUTH_TOKEN_ENV, AccountList, SignInShell, account_state, environment_credentials,
-    failed_sign_in, login_written, sign_in_command, sign_in_of,
+    API_KEY_ENV, AUTH_TOKEN_ENV, AccountList, CheckedLogin, KnownLogin, SignInShell, account_state,
+    check_logins, environment_credentials, sign_in_command,
 };
 use crate::daemon_config::HOME_ENV;
-use crate::hub::input::{AccountLogin, HubInput, Reply, SignInCheck};
+use crate::hub::input::{HubInput, Reply};
 use crate::hub::state::{self, Hub};
 use crate::hub::{agents, errors};
 use crate::process::program;
@@ -49,38 +49,55 @@ impl Hub {
         folders.collect()
     }
 
+    /// Asks Claude Code about every account's login, whatever the last check found: the user
+    /// may have signed in a moment ago.
     pub(super) fn accounts_list(&self, reply: Reply) {
         let accounts = self.accounts();
         let inputs = self.inputs.clone();
         let launcher = self.claude_launcher();
         let source = self.config.claude_config_source;
+        let home = self.home.clone();
         tokio::spawn(async move {
-            let checked = tokio::task::spawn_blocking(move || {
-                let program = program::resolve(&launcher).name;
-                let mut logins = Vec::new();
-                let mut states = Vec::with_capacity(accounts.len());
-                for account in accounts {
-                    if let Some(written) = login_written(&account) {
-                        logins.push(AccountLogin {
-                            account: account.id,
-                            written,
-                        });
-                    }
-                    states.push(account_state(
-                        account,
-                        SignInShell::CURRENT,
-                        &program,
-                        source,
-                    ));
-                }
-                (states, logins)
-            })
-            .await;
-            let (accounts, logins) = match checked {
+            let checked = async {
+                let checked = check_logins(
+                    accounts.clone(),
+                    launcher,
+                    source,
+                    home,
+                    BTreeMap::new(),
+                    BTreeSet::new(),
+                )
+                .await?;
+                let name = checked.program.name;
+                let logins = checked.logins;
+                let states = tokio::task::spawn_blocking(move || {
+                    let states: Vec<AccountState> = accounts
+                        .into_iter()
+                        .zip(&logins)
+                        .map(|(account, checked)| {
+                            // Not waited on: `accounts_checked` sets the sign-in again with the
+                            // agents' waits.
+                            let sign_in = checked.login.sign_in(false);
+                            let kind = checked.known.kind();
+                            account_state(
+                                account,
+                                sign_in,
+                                kind,
+                                SignInShell::CURRENT,
+                                &name,
+                                source,
+                            )
+                        })
+                        .collect();
+                    (states, logins)
+                })
+                .await
+                .map_err(|error| error.to_string())?;
+                Ok::<_, String>(states)
+            };
+            let (accounts, logins) = match checked.await {
                 Ok(checked) => checked,
-                Err(error) => {
-                    return agents::respond(reply, Err(errors::internal(error.to_string())));
-                }
+                Err(error) => return agents::respond(reply, Err(errors::internal(error))),
             };
             let input = HubInput::AccountsChecked {
                 accounts,
@@ -98,17 +115,21 @@ impl Hub {
         });
     }
 
-    /// Ends the waits the logins end, then answers `accounts.list`.
+    /// Keeps what the check found, ends the waits the logins end, then answers `accounts.list`.
     pub(super) fn accounts_checked(
         &mut self,
         mut accounts: Vec<AccountState>,
-        logins: &[AccountLogin],
+        logins: &[CheckedLogin],
         reply: Reply,
     ) {
+        for checked in logins {
+            self.known_logins
+                .insert(checked.account, checked.known.clone());
+        }
         self.end_sign_in_waits(logins);
         let waited_on = self.accounts_waited_on();
-        for state in &mut accounts {
-            state.sign_in = usable(state.sign_in, waited_on.contains(&state.account.id));
+        for (state, checked) in accounts.iter_mut().zip(logins) {
+            state.sign_in = checked.login.sign_in(waited_on.contains(&state.account.id));
         }
         agents::respond(
             reply,
@@ -139,15 +160,34 @@ impl Hub {
         waited_on
     }
 
+    /// The accounts one of whose agents runs a `claude`, none of which waits on a sign-in. Their
+    /// turns tell whether the login works, while their `claude` rewrite `.claude.json` all the
+    /// time: the periodic check asks Claude Code nothing on that file's changes alone.
+    fn accounts_at_work(&self) -> BTreeSet<AccountId> {
+        let waited_on: BTreeSet<AccountId> = self
+            .agents
+            .values()
+            .filter(|agent| agent.view.summary().sign_in_wait == SignInWait::Waiting)
+            .map(|agent| agent.record.account)
+            .collect();
+        self.agents
+            .values()
+            .filter(|agent| agent.process.is_some())
+            .map(|agent| agent.record.account)
+            .filter(|account| !waited_on.contains(account))
+            .collect()
+    }
+
     /// Ends the wait of each agent whose account signed in after its turn found no login.
-    fn end_sign_in_waits(&mut self, logins: &[AccountLogin]) {
+    fn end_sign_in_waits(&mut self, logins: &[CheckedLogin]) {
         let mut signed_in: Vec<AgentId> = Vec::new();
         for agent in self.agents.values_mut() {
-            let login = logins
+            let written = logins
                 .iter()
-                .find(|login| login.account == agent.record.account);
-            if let Some(login) = login
-                && agent.view.account_signed_in(login.written)
+                .find(|login| login.account == agent.record.account)
+                .and_then(|login| login.written);
+            if let Some(written) = written
+                && agent.view.account_signed_in(written)
             {
                 signed_in.push(agent.record.id);
             }
@@ -157,7 +197,8 @@ impl Hub {
         }
     }
 
-    /// Reads the accounts' folders away from the hub, unless the last check still runs.
+    /// Checks the accounts' logins away from the hub, unless the last check still runs. Claude
+    /// Code is asked only about the accounts whose files changed since the last check.
     pub(super) fn check_sign_ins(&mut self) {
         if self.checking_sign_ins {
             return;
@@ -165,50 +206,59 @@ impl Hub {
         self.checking_sign_ins = true;
         let accounts = self.accounts();
         let inputs = self.inputs.clone();
+        let launcher = self.claude_launcher();
+        let source = self.config.claude_config_source;
+        let home = self.home.clone();
+        let known = self.known_logins.clone();
+        let at_work = self.accounts_at_work();
         tokio::spawn(async move {
-            let checked = tokio::task::spawn_blocking(move || {
-                let mut sign_ins = BTreeMap::new();
-                let mut logins = Vec::new();
-                for account in &accounts {
-                    sign_ins.insert(account.id, sign_in_of(account));
-                    if let Some(written) = login_written(account) {
-                        logins.push(AccountLogin {
-                            account: account.id,
-                            written,
-                        });
-                    }
+            let checked = check_logins(accounts, launcher, source, home, known, at_work).await;
+            let logins = match checked {
+                Ok(checked) => Some(checked.logins),
+                Err(error) => {
+                    tracing::warn!("cannot check the accounts' sign-ins: {error}");
+                    None
                 }
-                SignInCheck { sign_ins, logins }
-            })
-            .await;
-            if let Err(error) = &checked {
-                tracing::warn!("cannot check the accounts' sign-ins: {error}");
-            }
+            };
             // The hub is gone once the daemon stops.
-            let _ = inputs.send(HubInput::SignInsChecked(checked.ok())).await;
+            let _ = inputs.send(HubInput::SignInsChecked(logins)).await;
         });
     }
 
-    /// Ends the waits the check's logins end, and tells the clients when an account signed in or
-    /// out since the last check, so that they ask `accounts.list` again. An account the last
-    /// check did not see counts as changed: it may have signed in since its client listed it. The
-    /// daemon's first check tells nothing, as a client lists the accounts when it connects.
-    pub(super) fn sign_ins_checked(&mut self, check: Option<SignInCheck>) {
+    /// Keeps what the check found, ends the waits its logins end, and tells the clients when an
+    /// account signed in or out, or changed its kind of login, since the last check, so that they
+    /// ask `accounts.list` again. An account the last check did not see counts as changed: it may
+    /// have signed in since its client listed it. The daemon's first check tells nothing, as a
+    /// client lists the accounts when it connects.
+    pub(super) fn sign_ins_checked(&mut self, logins: Option<Vec<CheckedLogin>>) {
         self.checking_sign_ins = false;
-        let Some(SignInCheck { sign_ins, logins }) = check else {
+        let Some(logins) = logins else {
             return;
         };
         self.end_sign_in_waits(&logins);
         let waited_on = self.accounts_waited_on();
-        let sign_ins: BTreeMap<AccountId, SignIn> = sign_ins
+        let sign_ins: BTreeMap<AccountId, SignIn> = logins
+            .iter()
+            .map(|checked| {
+                let waits = waited_on.contains(&checked.account);
+                (checked.account, checked.login.sign_in(waits))
+            })
+            .collect();
+        let kind_changed = logins.iter().any(|checked| {
+            self.known_logins
+                .get(&checked.account)
+                .is_some_and(|known| known.kind() != checked.known.kind())
+        });
+        self.known_logins = logins
             .into_iter()
-            .map(|(account, sign_in)| (account, usable(sign_in, waited_on.contains(&account))))
+            .map(|checked| (checked.account, checked.known))
             .collect();
         let first = self.sign_ins.is_empty();
         let changed = !first
-            && sign_ins
-                .iter()
-                .any(|(account, sign_in)| self.sign_ins.get(account) != Some(sign_in));
+            && (kind_changed
+                || sign_ins
+                    .iter()
+                    .any(|(account, sign_in)| self.sign_ins.get(account) != Some(sign_in)));
         self.sign_ins = sign_ins;
         if changed {
             let accounts = self.accounts();
@@ -306,8 +356,9 @@ impl Hub {
         self.emit(LogName::Daemon, event);
     }
 
-    /// What the transcript says when Claude Code finds no valid login for the account. Looks for
-    /// the `claude` program on Windows, as starting an agent does.
+    /// What the transcript says when Claude Code finds no valid login for the account, with the
+    /// command for the kind of login the last check found, else the subscription's and a word on
+    /// the Console's. Looks for the `claude` program on Windows, as starting an agent does.
     pub(super) fn sign_in_notice(&self, id: AccountId) -> String {
         let Ok(account) = self.account(id) else {
             return format!(
@@ -315,28 +366,35 @@ impl Hub {
                 id.get()
             );
         };
+        let kind = self.known_logins.get(&id).and_then(KnownLogin::kind);
         let program = program::resolve(&self.claude_launcher()).name;
         let command = sign_in_command(
             &account,
             SignInShell::CURRENT,
             &program,
             self.config.claude_config_source,
+            kind.unwrap_or_default(),
         );
+        let console_note = if kind.is_none() {
+            format!(" (add {CONSOLE_LOGIN_FLAG} for an Anthropic Console account)")
+        } else {
+            String::new()
+        };
         let name = &account.name;
         if account.credentials == CredentialSource::Environment
             && environment_credentials() == EnvironmentCredentials::Set
         {
             return format!(
-                "Claude Code refused the API key or token in the daemon's environment ({API_KEY_ENV}, {AUTH_TOKEN_ENV}), which the account {name} uses. Check them, or stop the account from using them and run this command in a terminal on the daemon's machine to sign in: {command}"
+                "Claude Code refused the API key or token in the daemon's environment ({API_KEY_ENV}, {AUTH_TOKEN_ENV}), which the account {name} uses. Check them, or stop the account from using them and run this command in a terminal on the daemon's machine to sign in{console_note}: {command}"
             );
         }
         format!(
-            "The account {name} is not signed in, or its login expired. Run this command in a terminal on the daemon's machine to sign in, then send your message again: {command}"
+            "The account {name} is not signed in, or its login expired. Run this command in a terminal on the daemon's machine to sign in{console_note}, then send your message again: {command}"
         )
     }
 
     /// Answers with the account, whether it is signed in and how to sign in to it, from a task:
-    /// the sign-in check reads the folder.
+    /// the sign-in check runs `claude` and reads the folder.
     fn answer_with_state(&self, account: Result<Account, ErrorBody>, reply: Reply) {
         let account = match account {
             Ok(account) => account,
@@ -344,30 +402,36 @@ impl Hub {
         };
         let launcher = self.claude_launcher();
         let source = self.config.claude_config_source;
+        let home = self.home.clone();
         let waited_on = self.accounts_waited_on().contains(&account.id);
         tokio::spawn(async move {
-            let state = tokio::task::spawn_blocking(move || {
-                let program = program::resolve(&launcher).name;
-                let mut state = account_state(account, SignInShell::CURRENT, &program, source);
-                state.sign_in = usable(state.sign_in, waited_on);
-                state
-            })
-            .await;
-            let result = match state {
+            let state = async {
+                let checked = check_logins(
+                    vec![account.clone()],
+                    launcher,
+                    source,
+                    home,
+                    BTreeMap::new(),
+                    BTreeSet::new(),
+                )
+                .await?;
+                let checked_login = checked.logins.first();
+                let sign_in = checked_login
+                    .map_or(SignIn::Unknown, |checked| checked.login.sign_in(waited_on));
+                let kind = checked_login.and_then(|checked| checked.known.kind());
+                let name = checked.program.name;
+                tokio::task::spawn_blocking(move || {
+                    account_state(account, sign_in, kind, SignInShell::CURRENT, &name, source)
+                })
+                .await
+                .map_err(|error| error.to_string())
+            };
+            let result = match state.await {
                 Ok(state) => Ok(ResponseBody::Account(state)),
-                Err(error) => Err(errors::internal(error.to_string())),
+                Err(error) => Err(errors::internal(error)),
             };
             agents::respond(reply, result);
         });
-    }
-}
-
-/// What the account's sign-in is once its agents' turns are known.
-fn usable(sign_in: SignIn, waited_on: bool) -> SignIn {
-    if waited_on {
-        failed_sign_in(sign_in)
-    } else {
-        sign_in
     }
 }
 
@@ -378,11 +442,8 @@ mod tests {
 
     use super::*;
 
-    fn check(sign_in: SignIn) -> Option<SignInCheck> {
-        Some(SignInCheck {
-            sign_ins: BTreeMap::from([(AccountId::DEFAULT, sign_in)]),
-            logins: Vec::new(),
-        })
+    fn check(sign_in: SignIn) -> Option<Vec<CheckedLogin>> {
+        Some(vec![CheckedLogin::for_tests(AccountId::DEFAULT, sign_in)])
     }
 
     /// The frames the client got, as text.
@@ -425,6 +486,35 @@ mod tests {
         );
     }
 
+    /// The kind of login goes with the account's state, so a change of it alone tells the clients.
+    #[test]
+    fn a_change_of_the_kind_of_login_tells_the_clients() {
+        use cockpit_protocol::LoginKind;
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut hub = Hub::for_tests(&temp.path().join("state"));
+        let (client, mut frames) = mpsc::channel(16);
+        hub.clients.push(client);
+        let check = |kind| {
+            Some(vec![CheckedLogin {
+                known: KnownLogin::for_tests(Some(kind)),
+                ..CheckedLogin::for_tests(AccountId::DEFAULT, SignIn::SignedIn)
+            }])
+        };
+
+        hub.sign_ins_checked(check(LoginKind::Subscription));
+        hub.sign_ins_checked(check(LoginKind::Subscription));
+        let unchanged = sent(&mut frames);
+        hub.sign_ins_checked(check(LoginKind::Console));
+        let console = sent(&mut frames);
+
+        assert!(unchanged.is_empty(), "{unchanged:?}");
+        assert!(
+            matches!(console.as_slice(), [frame] if frame.contains(r#""type":"accounts_changed""#)),
+            "{console:?}"
+        );
+    }
+
     #[test]
     fn an_account_added_since_the_last_check_tells_the_clients_and_a_removed_one_does_not() {
         let temp = tempfile::tempdir().unwrap();
@@ -432,12 +522,11 @@ mod tests {
         let (client, mut frames) = mpsc::channel(16);
         hub.clients.push(client);
         let work = AccountId::new(1);
-        let checked = |accounts: &[AccountId]| SignInCheck {
-            sign_ins: accounts
+        let checked = |accounts: &[AccountId]| -> Vec<CheckedLogin> {
+            accounts
                 .iter()
-                .map(|account| (*account, SignIn::NotSignedIn))
-                .collect(),
-            logins: Vec::new(),
+                .map(|account| CheckedLogin::for_tests(*account, SignIn::NotSignedIn))
+                .collect()
         };
 
         hub.sign_ins_checked(Some(checked(&[AccountId::DEFAULT])));
@@ -499,5 +588,35 @@ mod tests {
             "{sent:?}"
         );
         assert_eq!(restored.plan_usage.get(&AccountId::DEFAULT), Some(&latest));
+    }
+
+    /// The notice gives the command for the kind of login the last check found, and without
+    /// one, the subscription's with a word on the Console's.
+    #[test]
+    fn the_sign_in_notice_gives_the_command_of_the_accounts_login() {
+        use cockpit_protocol::LoginKind;
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut hub = Hub::for_tests(&temp.path().join("state"));
+        let mut notice = |kind| {
+            hub.known_logins
+                .insert(AccountId::DEFAULT, KnownLogin::for_tests(kind));
+            hub.sign_in_notice(AccountId::DEFAULT)
+        };
+
+        let signed_out = notice(None);
+        let console = notice(Some(LoginKind::Console));
+        let subscription = notice(Some(LoginKind::Subscription));
+
+        assert!(
+            signed_out.contains(" to sign in (add --console for an Anthropic Console account),")
+                && signed_out.contains(" auth login"),
+            "{signed_out}"
+        );
+        assert!(console.contains(" auth login --console"), "{console}");
+        assert!(
+            subscription.contains(" auth login") && !subscription.contains("--console"),
+            "{subscription}"
+        );
     }
 }

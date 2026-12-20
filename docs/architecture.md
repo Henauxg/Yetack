@@ -495,18 +495,21 @@ An account's folder must be absolute and be no other account's, the default one'
 The default account and an account that an agent uses cannot be removed. Ids are never reused.
 
 The user signs in by running `claude auth login`, with `CLAUDE_CONFIG_DIR` set, in a terminal on the daemon's machine. The daemon writes this command for a POSIX shell, or for PowerShell on a Windows daemon, and names the program it runs (module `process::program`): with a Claude command, its words, each quoted only when the shell would read it.
+It writes it twice: for a Claude subscription, and with `--console` for an Anthropic Console account, which bills per token like an API key. The app's sign-in step and each account's card offer the choice, and an older daemon sends the first alone.
+With each account goes the kind of login the last check found, a subscription's or a key's, which bills per token as a Console account's does. An account's card opens on that kind, and the chat's sign-in card and the daemon's notice give its command. Without a kind, as after a logout, they give the subscription's and say to add `--console` for a Console account.
 On Windows, it names plain `claude` only when PowerShell's own lookup finds the same file: PowerShell runs an npm install's `claude.ps1` first, and its execution policy may refuse it.
 
-An account counts as signed in when `.credentials.json` exists in its folder, unless one of its agents waits on a sign-in: that agent's turn failed on the login after the file was last written, as when Claude Code could not refresh an expired OAuth session. The daemon never opens the file.
+Whether an account is signed in is what `claude auth status --json` says, run through the Claude command with the account's environment, as for its folder's login (module `accounts::login_check`). The daemon reads only whether it is signed in and whether to a subscription: the answer's email and organization are left out. A subscription keeps its login in `.credentials.json` or the macOS Keychain, a Console account its key in `.claude.json` or the Keychain.
+`claude` costs a process, so the hub's check every 3 seconds asks again only for an account whose `.credentials.json` or `.claude.json` changed size or write time since, or once the Claude command changed, while `accounts.list` always asks. An account one of whose agents runs a `claude`, none waiting on a sign-in, is not asked about on a change of `.claude.json` alone: those `claude` rewrite it all the time, and their turns tell whether the login works. The change asks once the account rests. `claude` is never run for another account's missing folder, which it would make: such an account is not signed in. The default account's runs, as its agents would make the folder anyway.
+A `claude` that does not answer within 10 seconds is ended with every process it started: its process group on Unix, its job on Windows, as an agent's. Without its answer, the credentials file tells: signed in when it holds more than the `{}` that `claude auth logout` leaves. The daemon never opens it. On macOS, a missing file then means the sign-in state is unknown: the login may be in the Keychain.
+While one of its agents waits on a sign-in, an account counts as not signed in: that agent's turn failed on the login after the credentials file was last written, as when Claude Code could not refresh an expired OAuth session. The daemon cannot date a Console key, which Claude Code rewrites with the rest of `.claude.json`, nor a Keychain login, so such an account's state is then unknown.
 The wait of an agent whose account takes the daemon's API key or token does not count: its turn never tried the file.
-On macOS, the login lives in the Keychain, so a missing file means the sign-in state is unknown, and so does a file an agent waits on: a new sign-in may be in the Keychain.
-A Console or `apiKeyHelper` login may keep its key elsewhere, so the check can say not signed in although `claude` works.
 An API key never passes through the cockpit.
 
 An agent without a valid login fails its first prompt with `authentication_failed`. The daemon shows the sign-in command in place of Claude Code's text, which names a command the cockpit has no place for.
-The agent then needs you until a message goes to `claude`, or until `accounts.list` or the hub's check every 3 seconds finds the credentials file written after the failed turn.
-A Keychain login, or an account that takes the daemon's API key or token, leaves no file to find, so only a message ends the wait.
-The hub's check also sends `AccountsChanged` when an account's sign-in state changes.
+The agent then needs you until a message goes to `claude`, or until `accounts.list` or the hub's check every 3 seconds finds the credentials file written after the failed turn, and Claude Code does not say the account is signed out.
+A Keychain login, a Console key, or an account that takes the daemon's API key or token, leaves no file to find, so only a message ends the wait.
+The hub's check also sends `AccountsChanged` when an account's sign-in state or its kind of login changes.
 
 Claude Code also marks a 403 from Cloudflare, in front of the API, `authentication_failed`. No sign-in fixes it, and it passes, so the daemon shows it as a refused request.
 The daemon does not pass `--enable-auth-status`: its lines report a login in progress, not a missing one.

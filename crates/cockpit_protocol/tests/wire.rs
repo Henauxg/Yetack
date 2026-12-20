@@ -31,30 +31,31 @@ use cockpit_protocol::{
     GitFile, GitFileParams, GitIgnore, GitShowParams, GitStatus, HistoryPage, HistoryParams,
     IgnoredSearch, IgnoredSearched, Image, ImageMediaType, ImportStartParams, ImportWriteParams,
     ItemBody, ItemId, KeepRuns, LastRunWorks, LineCounts, ListDirParams, LoadAverage, LoadHistory,
-    LocateFilesParams, LogEntry, MachineLoad, MachineTerminalInfo, MachineTerminalOpenParams, Mark,
-    MarkParams, MatchedLine, McpCallbackParams, McpRemoveParams, McpScope, McpServer,
-    McpServerParams, McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, McpTool,
-    McpTransport, MemoryCopy, MessageOrigin, Method, MissedRun, MoveParams, MoveProgress, MoveStep,
-    Notes, NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PathOrigin, PendingId,
-    PermissionMode, PlaceParams, Plan, PlanAnswer, PlanDecision, PlanUsage, Position, ProcessId,
-    Prompt, PromptDelivery, PromptId, PromptParams, Question, QuestionAnswer, QuestionOption,
-    QueuedPromptParams, RateLimitStatus, ReadFileParams, ReleaseVersion, Remote, RenameParams,
-    Repository, Request, RequestId, ResourceUse, ResponseBody, ResponseResult, RunOf, RunOutcome,
-    RunsIn, Schedule, ScheduleParams, ScheduledPrompt, ScheduledPromptId, ScheduledPromptParams,
-    SearchOutcome, SearchScope, Selection, SendTrigger, Seq, ServerLoad, ServerMessage,
-    ServerPoint, SessionCount, SessionCursor, SessionLookupParams, SessionMatch,
-    SessionResumeParams, SessionSearchEnd, SessionSearchId, SessionSearchParams,
-    SessionSearchProgress, SessionUse, SessionsOlderParams, SetEffortParams, SetModeParams,
-    SetModelParams, Settings, ShellChoice, SignIn, SignInWait, SlashCommand, Snapshot, Speaker,
-    SpeechHintsFile, SpeechHintsParams, StartParams, StopProcessParams, StopTaskParams, Subagent,
-    SubagentRun, SubagentStatus, SubagentToolCall, Task, TaskDate, TaskId, TaskListItem,
-    TaskParams, TaskPauseParams, TaskProgress, TaskRun, TaskSaveParams, TaskSpec, TaskStatus,
-    TaskTime, TaskZone, TerminalChange, TerminalCursor, TerminalExit, TerminalId, TerminalInfo,
-    TerminalInputParams, TerminalOpenParams, TerminalOwner, TerminalParams, TerminalReadParams,
-    TerminalRenameParams, TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt,
-    TerminalUpdate, TextRead, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TranscriptItem,
-    TransferAction, TransferFile, TransferId, TransferParams, TransferPart, TurnEnd, TurnOutcome,
-    Upstream, UsageWindow, UserMessage, WaitingPrompt, WaitingState, Weekday, WindowUsage,
+    LocateFilesParams, LogEntry, LoginKind, MachineLoad, MachineTerminalInfo,
+    MachineTerminalOpenParams, Mark, MarkParams, MatchedLine, McpCallbackParams, McpRemoveParams,
+    McpScope, McpServer, McpServerParams, McpServerStatus, McpSignIn, McpToggleAction,
+    McpToggleParams, McpTool, McpTransport, MemoryCopy, MessageOrigin, Method, MissedRun,
+    MoveParams, MoveProgress, MoveStep, Notes, NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION,
+    PastSession, PathOrigin, PendingId, PermissionMode, PlaceParams, Plan, PlanAnswer,
+    PlanDecision, PlanUsage, Position, ProcessId, Prompt, PromptDelivery, PromptId, PromptParams,
+    Question, QuestionAnswer, QuestionOption, QueuedPromptParams, RateLimitStatus, ReadFileParams,
+    ReleaseVersion, Remote, RenameParams, Repository, Request, RequestId, ResourceUse,
+    ResponseBody, ResponseResult, RunOf, RunOutcome, RunsIn, Schedule, ScheduleParams,
+    ScheduledPrompt, ScheduledPromptId, ScheduledPromptParams, SearchOutcome, SearchScope,
+    Selection, SendTrigger, Seq, ServerLoad, ServerMessage, ServerPoint, SessionCount,
+    SessionCursor, SessionLookupParams, SessionMatch, SessionResumeParams, SessionSearchEnd,
+    SessionSearchId, SessionSearchParams, SessionSearchProgress, SessionUse, SessionsOlderParams,
+    SetEffortParams, SetModeParams, SetModelParams, Settings, ShellChoice, SignIn, SignInWait,
+    SlashCommand, Snapshot, Speaker, SpeechHintsFile, SpeechHintsParams, StartParams,
+    StopProcessParams, StopTaskParams, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
+    Task, TaskDate, TaskId, TaskListItem, TaskParams, TaskPauseParams, TaskProgress, TaskRun,
+    TaskSaveParams, TaskSpec, TaskStatus, TaskTime, TaskZone, TerminalChange, TerminalCursor,
+    TerminalExit, TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalOwner,
+    TerminalParams, TerminalReadParams, TerminalRenameParams, TerminalResizeParams,
+    TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate, TextRead, Timestamp,
+    TokenUsage, ToolCall, ToolCallStatus, TranscriptItem, TransferAction, TransferFile, TransferId,
+    TransferParams, TransferPart, TurnEnd, TurnOutcome, Upstream, UsageWindow, UserMessage,
+    WaitingPrompt, WaitingState, Weekday, WindowUsage,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -214,6 +215,10 @@ fn work_account_state() -> AccountState {
         account: work_account(),
         sign_in: SignIn::NotSignedIn,
         sign_in_command: "CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude".to_owned(),
+        console_sign_in_command: Some(
+            "CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude --console".to_owned(),
+        ),
+        login: Some(LoginKind::Console),
         route: ClaudeRoute::Bedrock,
     }
 }
@@ -1589,6 +1594,8 @@ fn response_bodies() -> Vec<ResponseBody> {
                     account: default_account(),
                     sign_in: SignIn::SignedIn,
                     sign_in_command: "claude".to_owned(),
+                    console_sign_in_command: None,
+                    login: None,
                     route: ClaudeRoute::Anthropic,
                 },
                 work_account_state(),
@@ -2251,6 +2258,7 @@ fn words_are_pinned() {
         ]
     );
     assert_eq!(words::<SignIn>(), ["signed_in", "not_signed_in", "unknown"]);
+    assert_eq!(words::<LoginKind>(), ["subscription", "console"]);
     assert_eq!(
         words::<ClaudeRoute>(),
         ["anthropic", "bedrock", "vertex", "foundry", "custom_server"]
@@ -4830,6 +4838,8 @@ fn the_accounts_answer_on_the_wire() {
                 },
                 "sign_in": "not_signed_in",
                 "sign_in_command": "CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude",
+                "console_sign_in_command": "CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude --console",
+                "login": "console",
                 "route": "bedrock",
             }],
             "environment_credentials": "unset",
@@ -4837,7 +4847,8 @@ fn the_accounts_answer_on_the_wire() {
     );
 }
 
-/// An older daemon sends no route: its accounts read as on Anthropic's service.
+/// An older daemon sends no route and no Console command: its accounts read as on Anthropic's
+/// service, with the subscription's command alone.
 #[test]
 fn an_account_without_a_route_reads_as_anthropic() {
     let state: AccountState = serde_json::from_value(json!({
@@ -4848,6 +4859,8 @@ fn an_account_without_a_route_reads_as_anthropic() {
     .unwrap();
 
     assert_eq!(state.route, ClaudeRoute::Anthropic);
+    assert_eq!(state.console_sign_in_command, None);
+    assert_eq!(state.login, None);
 }
 
 #[test]

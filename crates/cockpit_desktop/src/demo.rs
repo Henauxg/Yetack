@@ -56,14 +56,14 @@ use cockpit_protocol::{
     Effort, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, FileChange,
     FileStatus, GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus, HistoryPage, IgnoredSearch,
     IgnoredSearched, Image, ImageMediaType, ItemBody, ItemId, LineCounts as GitLineCounts,
-    LoadAverage, LoadHistory, LogEntry, MachineLoad, MachineTerminalInfo, McpServerStatus,
-    NOT_SERVING_HINT, Notes, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PlanUsage,
-    Position, ProcessId, Prompt, PromptId, RateLimitStatus, ReleaseVersion, Remote, Repository,
-    Request, ResourceUse, ResponseBody, ScheduledPrompt, ScheduledPromptId, SendTrigger,
-    ServerLoad, ServerPoint, ShellChoice, SignIn, SignInWait, SlashCommand, SpeechHintsFile,
-    SubagentRun, SubagentStatus, TaskId, TaskProgress, TaskStatus, TerminalChange, TerminalId,
-    TerminalInfo, TerminalOwner, TerminalUpdate, Timestamp, TranscriptItem, Upstream, UsageWindow,
-    UserMessage, WaitingPrompt, WaitingState, WindowUsage, is_pdf_name,
+    LoadAverage, LoadHistory, LogEntry, LoginKind, MachineLoad, MachineTerminalInfo,
+    McpServerStatus, NOT_SERVING_HINT, Notes, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession,
+    PlanUsage, Position, ProcessId, Prompt, PromptId, RateLimitStatus, ReleaseVersion, Remote,
+    Repository, Request, ResourceUse, ResponseBody, ScheduledPrompt, ScheduledPromptId,
+    SendTrigger, ServerLoad, ServerPoint, ShellChoice, SignIn, SignInWait, SlashCommand,
+    SpeechHintsFile, SubagentRun, SubagentStatus, TaskId, TaskProgress, TaskStatus, TerminalChange,
+    TerminalId, TerminalInfo, TerminalOwner, TerminalUpdate, Timestamp, TranscriptItem, Upstream,
+    UsageWindow, UserMessage, WaitingPrompt, WaitingState, WindowUsage, is_pdf_name,
 };
 use dioxus::prelude::{Signal, WritableExt};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -3977,6 +3977,8 @@ fn account_state(state: &AppState, machine: MachineId, account: Account) -> Acco
     } else {
         format!("CLAUDE_CONFIG_DIR='{folder}' claude auth login")
     };
+    let console_sign_in_command = Some(format!("{sign_in_command} --console"));
+    let login = signed_in.then_some(LoginKind::Subscription);
     // This computer's work account runs through Amazon Bedrock, which its settings choose.
     let route = if this && account.id.get() == WORK_ACCOUNT {
         ClaudeRoute::Bedrock
@@ -3987,6 +3989,8 @@ fn account_state(state: &AppState, machine: MachineId, account: Account) -> Acco
         account,
         sign_in,
         sign_in_command,
+        console_sign_in_command,
+        login,
         route,
     }
 }
@@ -4434,6 +4438,7 @@ mod tests {
                 machine: local::THIS,
                 expanded: None,
                 machine_menu: false,
+                login: None,
             })));
         account_copy::open(&mut state);
 

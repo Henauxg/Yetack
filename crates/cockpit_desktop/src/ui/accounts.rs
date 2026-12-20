@@ -10,16 +10,18 @@ use cockpit_app::path_style::{self, PathStyle};
 use cockpit_app::prefs::AccountColor;
 use cockpit_app::state::accounts::{
     self, AccountChoice, AccountLabel, AccountsPage, AccountsView, AddAccountForm, Billing,
-    ChoiceDetail, RemoveBlock,
+    ChoiceDetail, RemoveBlock, SignIns,
 };
 use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::sign_in_card::{self, Emphasis, StatusTone, TextPart};
 use cockpit_app::state::{AppState, account_copy, actions, machine_picker};
 use cockpit_daemon::{API_KEY_ENV, AUTH_TOKEN_ENV, CLAUDE_CONFIG_DIR_ENV};
 use cockpit_protocol::{
-    AccountId, AgentId, CredentialSource, EnvironmentCredentials, SignIn, UsageWindow, WindowUsage,
+    AccountId, AgentId, CONSOLE_LOGIN_FLAG, CredentialSource, EnvironmentCredentials, LoginKind,
+    SignIn, UsageWindow, WindowUsage,
 };
 use dioxus::prelude::*;
+use strum::VariantArray;
 
 use crate::connection::{Clock, Cockpit};
 use crate::ui::account_copy::CopyAccountsPage;
@@ -474,6 +476,91 @@ pub fn Swatches(chosen: AccountColor, onpick: EventHandler<AccountColor>) -> Ele
     }
 }
 
+/// What an account's sign-in step shows of its commands, as the daemon last told them.
+#[derive(Debug, PartialEq, Eq)]
+enum SignInCommands {
+    /// The daemon has not told them yet.
+    Unknown,
+    /// An older daemon's, which gives the subscription's alone.
+    Subscription(String),
+    /// A command for each kind of login, in the order of the choice.
+    Each(Vec<(LoginKind, String)>),
+}
+
+fn sign_in_commands(sign_ins: Option<&SignIns>, account: AccountId) -> SignInCommands {
+    let Some(sign_ins) = sign_ins else {
+        return SignInCommands::Unknown;
+    };
+    let each: Option<Vec<(LoginKind, String)>> = LoginKind::VARIANTS
+        .iter()
+        .map(|&kind| Some((kind, sign_ins.command(account, kind)?.to_owned())))
+        .collect();
+    match (each, sign_ins.command(account, LoginKind::Subscription)) {
+        (Some(each), _) => SignInCommands::Each(each),
+        (None, Some(command)) => SignInCommands::Subscription(command.to_owned()),
+        (None, None) => SignInCommands::Unknown,
+    }
+}
+
+/// The command that signs in to an account, under the choice of the login it makes when the
+/// daemon gives a command for each: the one `picked`, else the one the daemon found. Each login's
+/// command and note share one place, so that a pick moves nothing below them, and each box keeps
+/// its own "Copied".
+#[component]
+fn SignInCommand(
+    machine: MachineId,
+    account: AccountId,
+    picked: Option<LoginKind>,
+    onpick: EventHandler<LoginKind>,
+) -> Element {
+    let cockpit: Cockpit = use_context();
+    let (commands, login) = {
+        let state = cockpit.state.read();
+        let commands = sign_in_commands(
+            state.machines.get(machine).map(|known| &known.sign_ins),
+            account,
+        );
+        (
+            commands,
+            accounts::shown_login(&state, machine, account, picked),
+        )
+    };
+    match commands {
+        SignInCommands::Unknown => rsx! {},
+        SignInCommands::Subscription(command) => rsx! {
+            CommandBox { command }
+            span { class: "hint",
+                "You can sign in with a Claude subscription (Pro, Max, Team or Enterprise), or with an Anthropic Console account, which bills per token like an API key: add "
+                span { class: "mono", "{CONSOLE_LOGIN_FLAG}" }
+                " to the command for that."
+            }
+        },
+        SignInCommands::Each(each) => rsx! {
+            div { class: "segmented login-kind", role: "group", aria_label: "Kind of login",
+                for &kind in LoginKind::VARIANTS {
+                    button {
+                        key: "{accounts::login_label(kind)}",
+                        class: if kind == login { "segment chosen" } else { "segment" },
+                        aria_pressed: kind == login,
+                        onclick: move |_| onpick.call(kind),
+                        "{accounts::login_label(kind)}"
+                    }
+                }
+            }
+            div { class: "login-commands",
+                for (kind, command) in each {
+                    div {
+                        key: "{accounts::login_label(kind)}",
+                        class: if kind == login { "login-command chosen" } else { "login-command" },
+                        CommandBox { command }
+                        span { class: "hint", "{accounts::login_note(kind)}" }
+                    }
+                }
+            }
+        },
+    }
+}
+
 /// Whether the account takes its credentials from the daemon's environment, and what it means:
 /// under the box, or in the line's tooltip behind a "?" when `note_in_tooltip`.
 #[component]
@@ -576,7 +663,7 @@ pub fn AccountsListPage(view: AccountsView) -> Element {
                 }
                 div { id: ACCOUNTS_LIST_ID, class: "acct-list",
                     for id in ids {
-                        AccountCard { key: "{id.get()}", machine, account: id, open: view.expanded == Some(id) }
+                        AccountCard { key: "{id.get()}", machine, account: id, open: view.expanded == Some(id), picked: view.login }
                     }
                 }
             }
@@ -611,7 +698,6 @@ struct CardData {
     uses_environment: bool,
     billing: Billing,
     sign_in: Option<SignIn>,
-    command: Option<String>,
     agents: usize,
     blocked: Option<RemoveBlock>,
     machine: String,
@@ -626,7 +712,6 @@ fn card_data(state: &AppState, machine: MachineId, id: AccountId) -> Option<Card
         uses_environment: account.credentials == CredentialSource::Environment,
         billing: accounts::billing(state, machine, id),
         sign_in: known.sign_ins.sign_in(id),
-        command: known.sign_ins.command(id).map(str::to_owned),
         agents: accounts::agent_count(state, machine, id),
         blocked: accounts::remove_block(state, machine, id),
         machine: known.daemon.machine.clone(),
@@ -634,7 +719,12 @@ fn card_data(state: &AppState, machine: MachineId, id: AccountId) -> Option<Card
 }
 
 #[component]
-fn AccountCard(machine: MachineId, account: AccountId, open: bool) -> Element {
+fn AccountCard(
+    machine: MachineId,
+    account: AccountId,
+    open: bool,
+    picked: Option<LoginKind>,
+) -> Element {
     let cockpit: Cockpit = use_context();
     let Some(data) = card_data(&cockpit.state.read(), machine, account) else {
         return rsx! {};
@@ -735,8 +825,11 @@ fn AccountCard(machine: MachineId, account: AccountId, open: bool) -> Element {
                     if !data.uses_environment {
                         div { class: "field-group",
                             span { class: "field-label", "Sign in again, or to another login, in a terminal on {data.machine}" }
-                            if let Some(command) = data.command.clone() {
-                                CommandBox { command }
+                            SignInCommand {
+                                machine,
+                                account,
+                                picked,
+                                onpick: move |kind| cockpit.update(|state| accounts::pick_card_login(state, kind)),
                             }
                             SignInStatus { machine, account }
                         }
@@ -931,20 +1024,19 @@ pub fn AddAccountPage(form: AddAccountForm) -> Element {
                     }
                 } else {
                     div { class: "step-title", span { class: "step-number", "2" } "Sign in" }
-                    if let Some((id, data)) = added {
+                    if let Some((id, _)) = added {
                         span { class: "page-note",
                             "Run this in {shell} on "
                             b { "{machine}" }
                             ". Claude Code opens the sign-in page, and exits once you are signed in."
                         }
-                        if let Some(command) = data.command {
-                            CommandBox { command }
+                        SignInCommand {
+                            machine: form.machine,
+                            account: id,
+                            picked: form.login,
+                            onpick: move |kind| cockpit.update(|state| accounts::with_add_form(state, |form| form.login = Some(kind))),
                         }
-                        span { class: "hint",
-                            "You can sign in with a Claude subscription (Pro, Max, Team or Enterprise), or with an Anthropic Console account, which bills per token like an API key: add "
-                            span { class: "mono", "--console" }
-                            " to the command for that. The sign-in stays in the account's folder: the app never sees or stores a key."
-                        }
+                        span { class: "hint", "The sign-in stays in the account's folder: the app never sees or stores a key." }
                         SignInStatus { machine: form.machine, account: id }
                     } else {
                         span { class: "hint", "The command that signs in shows here once the account is added." }
@@ -1059,6 +1151,12 @@ pub fn page(page: AccountsPage) -> Element {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use cockpit_app::state::fixtures::{MACHINE, the_machine_mut};
+    use cockpit_protocol::{Account, AccountState, ClaudeRoute};
+    use dioxus::dioxus_core::Mutation;
+
     use super::*;
 
     #[test]
@@ -1075,5 +1173,102 @@ mod tests {
     fn the_shared_help_names_the_daemons_variables() {
         assert!(sign_in_card::REFUSED_HELP.contains(API_KEY_ENV));
         assert!(sign_in_card::REFUSED_HELP.contains(AUTH_TOKEN_ENV));
+    }
+
+    const SUBSCRIPTION_COMMAND: &str =
+        "CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude auth login";
+    const CONSOLE_COMMAND: &str =
+        "CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude auth login --console";
+
+    fn work() -> AccountId {
+        AccountId::new(1)
+    }
+
+    /// What a daemon says of the Work account: `console` is `None` from one that predates the
+    /// Console command.
+    fn work_state(console: Option<&str>) -> AccountState {
+        AccountState {
+            account: Account {
+                id: work(),
+                name: "Work".to_owned(),
+                folder: PathBuf::from("/home/sam/.claude-work"),
+                credentials: CredentialSource::SignIn,
+            },
+            sign_in: SignIn::NotSignedIn,
+            sign_in_command: SUBSCRIPTION_COMMAND.to_owned(),
+            console_sign_in_command: console.map(str::to_owned),
+            login: None,
+            route: ClaudeRoute::Anthropic,
+        }
+    }
+
+    /// The Work account's sign-in step, with the subscription picked, on a daemon that gives
+    /// both commands.
+    #[component]
+    fn WorkSignIn() -> Element {
+        crate::connection::use_test_cockpit(|| {
+            let mut state = cockpit_app::state::state_with(Vec::new());
+            the_machine_mut(&mut state)
+                .sign_ins
+                .states
+                .insert(work(), work_state(Some(CONSOLE_COMMAND)));
+            state
+        });
+        rsx! {
+            SignInCommand {
+                machine: MACHINE,
+                account: work(),
+                picked: Some(LoginKind::Subscription),
+                onpick: |_| {},
+            }
+        }
+    }
+
+    /// Each login's command has its box, the one not picked hidden in the same place: a pick
+    /// moves nothing below, and "Copied" stays with the command it copied.
+    #[test]
+    fn each_logins_command_has_its_own_box() {
+        let mut dom = VirtualDom::new(WorkSignIn);
+        let texts: Vec<String> = dom
+            .rebuild_to_vec()
+            .edits
+            .into_iter()
+            .filter_map(|edit| match edit {
+                Mutation::CreateTextNode { value, .. } => Some(value),
+                _ => None,
+            })
+            .collect();
+
+        assert!(texts.iter().any(|text| text == SUBSCRIPTION_COMMAND));
+        assert!(texts.iter().any(|text| text == CONSOLE_COMMAND));
+    }
+
+    /// Before the daemon tells an account's commands, as after a connection, the step shows no
+    /// hint about adding `--console` to a command it does not show. An older daemon's command
+    /// comes alone, with that hint.
+    #[test]
+    fn the_commands_show_as_the_daemon_tells_them() {
+        let mut sign_ins = SignIns::default();
+        let unknown = sign_in_commands(Some(&sign_ins), work());
+        sign_ins.states.insert(work(), work_state(None));
+        let older = sign_in_commands(Some(&sign_ins), work());
+        sign_ins
+            .states
+            .insert(work(), work_state(Some(CONSOLE_COMMAND)));
+        let both = sign_in_commands(Some(&sign_ins), work());
+
+        assert_eq!(unknown, SignInCommands::Unknown);
+        assert_eq!(sign_in_commands(None, work()), SignInCommands::Unknown);
+        assert_eq!(
+            older,
+            SignInCommands::Subscription(SUBSCRIPTION_COMMAND.to_owned())
+        );
+        assert_eq!(
+            both,
+            SignInCommands::Each(vec![
+                (LoginKind::Subscription, SUBSCRIPTION_COMMAND.to_owned()),
+                (LoginKind::Console, CONSOLE_COMMAND.to_owned()),
+            ])
+        );
     }
 }

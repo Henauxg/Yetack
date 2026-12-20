@@ -13,6 +13,8 @@ use crate::stored_bool::{FromStoredBool, enum_or_stored_bool};
 pub const MAX_ACCOUNT_NAME_CHARS: usize = 60;
 /// The name of Claude Code's own config folder, in the home folder.
 pub const CLAUDE_HOME_FOLDER: &str = ".claude";
+/// The flag of `claude auth login` that signs in to an Anthropic Console account.
+pub const CONSOLE_LOGIN_FLAG: &str = "--console";
 /// A proposed folder's name: this, then the account's name made safe.
 const FOLDER_PREFIX: &str = ".claude-";
 /// Takes the place of each run of characters a folder name should not hold.
@@ -94,17 +96,31 @@ pub enum EnvironmentCredentials {
     Unset,
 }
 
-/// Whether an account's folder holds a login, as far as the daemon can tell without reading it.
+/// Whether an account has a login, as `claude auth status` says, else as far as the daemon can
+/// tell from the folder's credentials file without reading it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, VariantArray)]
 #[serde(rename_all = "snake_case")]
 pub enum SignIn {
-    /// The folder holds Claude Code's credentials file.
+    /// Claude Code finds a login: a Claude subscription's or an Anthropic Console account's.
     SignedIn,
-    /// The folder holds no credentials file.
+    /// Claude Code finds no login.
     NotSignedIn,
-    /// The folder holds no credentials file, and Claude Code may keep the login elsewhere, as in
-    /// the macOS Keychain.
+    /// The daemon cannot tell, as when `claude` did not answer and the login may be outside the
+    /// folder, in the macOS Keychain, or after a turn failed on a login the daemon cannot date.
     Unknown,
+}
+
+/// The kind of login an account signs in with, which decides how its agents pay.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginKind {
+    /// A Claude subscription's: Pro, Max, Team or Enterprise, with its plan's limits.
+    #[default]
+    Subscription,
+    /// An Anthropic Console account's key, which bills per token like an API key.
+    Console,
 }
 
 /// Where an account's agents send their requests, as the switches of the account's
@@ -138,6 +154,14 @@ pub struct AccountState {
     /// The command that signs in to the account, typed in a terminal on the daemon's machine:
     /// for a POSIX shell, or for PowerShell on Windows.
     pub sign_in_command: String,
+    /// The same command for an Anthropic Console account, which bills per token like an API key.
+    /// Older daemons send none.
+    #[serde(default)]
+    pub console_sign_in_command: Option<String>,
+    /// The kind of login Claude Code found for the account. `None` without a login, when the
+    /// daemon cannot tell, and from older daemons.
+    #[serde(default)]
+    pub login: Option<LoginKind>,
     #[serde(default)]
     pub route: ClaudeRoute,
 }

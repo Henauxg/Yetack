@@ -992,6 +992,8 @@ mod tests {
                     account: account.clone(),
                     sign_in: *sign_in,
                     sign_in_command: String::new(),
+                    console_sign_in_command: None,
+                    login: None,
                     route: ClaudeRoute::Anthropic,
                 };
                 (account.id, state)

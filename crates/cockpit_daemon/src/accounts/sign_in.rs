@@ -1,13 +1,11 @@
 use std::path::Path;
 
-use cockpit_protocol::{Account, AccountState, SignIn, Timestamp};
+use cockpit_protocol::{Account, AccountState, CONSOLE_LOGIN_FLAG, LoginKind, SignIn};
 
 use crate::accounts::route;
 use crate::daemon_config::{CLAUDE_CONFIG_DIR_ENV, ClaudeConfigSource, DEFAULT_CLAUDE_PROGRAM};
 use crate::process::program::TerminalName;
 
-/// Where Claude Code keeps a login in its folder, outside the macOS Keychain.
-const CREDENTIALS_FILE: &str = ".credentials.json";
 /// The quote a PowerShell word is written in.
 const SINGLE_QUOTE: char = '\'';
 /// The characters PowerShell reads as a single quote: the ASCII one and four typographic ones.
@@ -39,10 +37,15 @@ impl SignInShell {
     #[cfg(not(windows))]
     pub(crate) const CURRENT: Self = Self::Posix;
 
-    /// The command that runs `program auth login` with `folder` as its config folder, or with
-    /// none. In PowerShell, the variable is removed after, so the terminal's next `claude` uses
-    /// its own folder again.
-    pub(crate) fn command(self, folder: Option<&Path>, program: &TerminalName) -> String {
+    /// The command that runs `program auth login`, for a login of `kind`, with `folder` as its
+    /// config folder, or with none. In PowerShell, the variable is removed after, so the
+    /// terminal's next `claude` uses its own folder again.
+    pub(crate) fn command(
+        self,
+        folder: Option<&Path>,
+        program: &TerminalName,
+        kind: LoginKind,
+    ) -> String {
         let program = match program {
             TerminalName::Plain => DEFAULT_CLAUDE_PROGRAM.to_owned(),
             TerminalName::Path(path) => {
@@ -68,7 +71,10 @@ impl SignInShell {
                 }
             }
         };
-        let login = format!("{program} {AUTH_LOGIN}");
+        let login = match kind {
+            LoginKind::Subscription => format!("{program} {AUTH_LOGIN}"),
+            LoginKind::Console => format!("{program} {AUTH_LOGIN} {CONSOLE_LOGIN_FLAG}"),
+        };
         let Some(folder) = folder else {
             return login;
         };
@@ -117,93 +123,40 @@ impl SignInShell {
     }
 }
 
-/// Where Claude Code can keep a login, which decides what a missing credentials file means.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LoginStore {
-    File,
-    /// The macOS Keychain, or the folder's file when the Keychain cannot be used.
-    #[cfg_attr(
-        not(any(target_os = "macos", test)),
-        expect(dead_code, reason = "only macOS has the Keychain")
-    )]
-    KeychainOrFile,
-}
-
-impl LoginStore {
-    #[cfg(target_os = "macos")]
-    const CURRENT: Self = Self::KeychainOrFile;
-    #[cfg(not(target_os = "macos"))]
-    const CURRENT: Self = Self::File;
-
-    fn sign_in(self, has_credentials_file: bool) -> SignIn {
-        match (has_credentials_file, self) {
-            (true, _) => SignIn::SignedIn,
-            (false, Self::File) => SignIn::NotSignedIn,
-            (false, Self::KeychainOrFile) => SignIn::Unknown,
-        }
-    }
-
-    /// The sign-in, once a turn failed on the login after the credentials file was last written:
-    /// the file holds no login Claude Code can use. The Keychain, which the daemon cannot see,
-    /// may hold a newer one.
-    fn failed_on(self, sign_in: SignIn) -> SignIn {
-        match (sign_in, self) {
-            (SignIn::SignedIn, Self::File) => SignIn::NotSignedIn,
-            (SignIn::SignedIn, Self::KeychainOrFile) => SignIn::Unknown,
-            (SignIn::NotSignedIn | SignIn::Unknown, _) => sign_in,
-        }
-    }
-}
-
-/// The command that signs in to the account with `program`, the `claude` the daemon runs. The
-/// default account's `claude` gets the daemon's own `CLAUDE_CONFIG_DIR`, so its command sets the
-/// variable only when the daemon's environment does (`source`).
+/// The command that signs in to the account with `program`, the `claude` the daemon runs, to a
+/// login of `kind`. The default account's `claude` gets the daemon's own `CLAUDE_CONFIG_DIR`, so
+/// its command sets the variable only when the daemon's environment does (`source`).
 pub(crate) fn sign_in_command(
     account: &Account,
     shell: SignInShell,
     program: &TerminalName,
     source: ClaudeConfigSource,
+    kind: LoginKind,
 ) -> String {
     let variable = if account.id.is_default() && source == ClaudeConfigSource::Home {
         None
     } else {
         Some(account.folder.as_path())
     };
-    shell.command(variable, program)
+    shell.command(variable, program, kind)
 }
 
-/// When the account's credentials file was last written, as by a sign-in. `None` without the
-/// file, as on macOS, where the Keychain holds the login. Reads the file's metadata: it blocks.
-pub(crate) fn login_written(account: &Account) -> Option<Timestamp> {
-    let metadata = std::fs::metadata(account.folder.join(CREDENTIALS_FILE)).ok()?;
-    Timestamp::from_system_time(metadata.modified().ok()?)
-}
-
-/// Whether the account's folder holds a login. Looks at the credentials file's metadata, never at
-/// its content: it blocks.
-pub(crate) fn sign_in_of(account: &Account) -> SignIn {
-    LoginStore::CURRENT.sign_in(account.folder.join(CREDENTIALS_FILE).is_file())
-}
-
-/// The account's sign-in, once one of its agents' turns failed on the login after the credentials
-/// file was last written, as when Claude Code could not refresh an expired OAuth session.
-pub(crate) fn failed_sign_in(sign_in: SignIn) -> SignIn {
-    LoginStore::CURRENT.failed_on(sign_in)
-}
-
-/// The account, whether its folder holds a login, how to sign in to it with `program`, and its
-/// route. Looks at the credentials file's metadata, never at its content, and reads the switches
-/// of the account's `settings.json`: it blocks.
+/// The account, its sign-in and the kind of its login, how to sign in to it with `program`, and
+/// its route. Reads the switches of the account's `settings.json`: it blocks.
 pub(crate) fn account_state(
     account: Account,
+    sign_in: SignIn,
+    login: Option<LoginKind>,
     shell: SignInShell,
     program: &TerminalName,
     source: ClaudeConfigSource,
 ) -> AccountState {
-    let sign_in_command = sign_in_command(&account, shell, program, source);
+    let command = |kind| sign_in_command(&account, shell, program, source, kind);
     AccountState {
-        sign_in: sign_in_of(&account),
-        sign_in_command,
+        sign_in,
+        sign_in_command: command(LoginKind::Subscription),
+        console_sign_in_command: Some(command(LoginKind::Console)),
+        login,
         route: route(&account),
         account,
     }
@@ -219,6 +172,7 @@ mod tests {
 
     const PLAIN: TerminalName = TerminalName::Plain;
     const HOME: ClaudeConfigSource = ClaudeConfigSource::Home;
+    const SUBSCRIPTION: LoginKind = LoginKind::Subscription;
 
     fn path(text: &str) -> TerminalName {
         TerminalName::Path(PathBuf::from(text))
@@ -226,9 +180,16 @@ mod tests {
 
     #[test]
     fn a_posix_command_quotes_the_folder_in_single_quotes() {
-        let plain = SignInShell::Posix.command(Some(Path::new("/home/sam/.claude-work")), &PLAIN);
-        let tricky =
-            SignInShell::Posix.command(Some(Path::new("/home/sam/it's $HOME `x`")), &PLAIN);
+        let plain = SignInShell::Posix.command(
+            Some(Path::new("/home/sam/.claude-work")),
+            &PLAIN,
+            SUBSCRIPTION,
+        );
+        let tricky = SignInShell::Posix.command(
+            Some(Path::new("/home/sam/it's $HOME `x`")),
+            &PLAIN,
+            SUBSCRIPTION,
+        );
 
         assert_eq!(
             plain,
@@ -242,11 +203,15 @@ mod tests {
 
     #[test]
     fn a_powershell_command_doubles_every_kind_of_single_quote() {
-        let plain =
-            SignInShell::PowerShell.command(Some(Path::new(r"C:\Users\sam\.claude-work")), &PLAIN);
+        let plain = SignInShell::PowerShell.command(
+            Some(Path::new(r"C:\Users\sam\.claude-work")),
+            &PLAIN,
+            SUBSCRIPTION,
+        );
         let tricky = SignInShell::PowerShell.command(
             Some(Path::new("C:\\Users\\sam\\it's \u{2019}$env:x\u{2018}")),
             &PLAIN,
+            SUBSCRIPTION,
         );
 
         assert_eq!(
@@ -261,10 +226,11 @@ mod tests {
 
     #[test]
     fn a_posix_command_names_a_program_off_the_path_by_its_quoted_path() {
-        let alone = SignInShell::Posix.command(None, &path("/opt/claude/bin/claude"));
+        let alone = SignInShell::Posix.command(None, &path("/opt/claude/bin/claude"), SUBSCRIPTION);
         let tricky = SignInShell::Posix.command(
             Some(Path::new("/home/sam/.claude-work")),
             &path("/home/sam/it's $HOME/claude"),
+            SUBSCRIPTION,
         );
 
         assert_eq!(alone, "'/opt/claude/bin/claude' auth login");
@@ -279,10 +245,13 @@ mod tests {
         let native = path(r"C:\Users\sam\.local\bin\claude.exe");
         let npm = path("C:\\Users\\o'neil \u{2018}x\u{2019}\\AppData\\Roaming\\npm\\claude.cmd");
 
-        let alone = SignInShell::PowerShell.command(None, &native);
-        let in_folder =
-            SignInShell::PowerShell.command(Some(Path::new(r"C:\Users\sam\.claude-work")), &native);
-        let tricky = SignInShell::PowerShell.command(None, &npm);
+        let alone = SignInShell::PowerShell.command(None, &native, SUBSCRIPTION);
+        let in_folder = SignInShell::PowerShell.command(
+            Some(Path::new(r"C:\Users\sam\.claude-work")),
+            &native,
+            SUBSCRIPTION,
+        );
+        let tricky = SignInShell::PowerShell.command(None, &npm, SUBSCRIPTION);
 
         assert_eq!(alone, r"& 'C:\Users\sam\.local\bin\claude.exe' auth login");
         assert_eq!(
@@ -298,32 +267,13 @@ mod tests {
     #[test]
     fn without_a_folder_the_command_is_the_login_alone() {
         assert_eq!(
-            SignInShell::Posix.command(None, &PLAIN),
+            SignInShell::Posix.command(None, &PLAIN, SUBSCRIPTION),
             "claude auth login"
         );
         assert_eq!(
-            SignInShell::PowerShell.command(None, &PLAIN),
+            SignInShell::PowerShell.command(None, &PLAIN, SUBSCRIPTION),
             "claude auth login"
         );
-    }
-
-    #[test]
-    fn a_missing_credentials_file_means_no_login_unless_the_keychain_may_hold_it() {
-        assert_eq!(LoginStore::File.sign_in(true), SignIn::SignedIn);
-        assert_eq!(LoginStore::File.sign_in(false), SignIn::NotSignedIn);
-        assert_eq!(LoginStore::KeychainOrFile.sign_in(true), SignIn::SignedIn);
-        assert_eq!(LoginStore::KeychainOrFile.sign_in(false), SignIn::Unknown);
-    }
-
-    #[test]
-    fn a_login_a_turn_failed_on_is_none_unless_the_keychain_may_hold_a_newer_one() {
-        let file = LoginStore::File;
-        let keychain = LoginStore::KeychainOrFile;
-
-        assert_eq!(file.failed_on(SignIn::SignedIn), SignIn::NotSignedIn);
-        assert_eq!(keychain.failed_on(SignIn::SignedIn), SignIn::Unknown);
-        assert_eq!(file.failed_on(SignIn::NotSignedIn), SignIn::NotSignedIn);
-        assert_eq!(keychain.failed_on(SignIn::Unknown), SignIn::Unknown);
     }
 
     /// The default account's `claude` finds `.claude` by itself, so its command names the folder
@@ -339,7 +289,7 @@ mod tests {
         let default = account(AccountId::DEFAULT, "/home/sam/.claude");
         let work = account(AccountId::new(1), "/home/sam/.claude-work");
         let command = |account: &Account, source| {
-            sign_in_command(account, SignInShell::Posix, &PLAIN, source)
+            sign_in_command(account, SignInShell::Posix, &PLAIN, source, SUBSCRIPTION)
         };
 
         assert_eq!(command(&default, HOME), "claude auth login");
@@ -353,29 +303,54 @@ mod tests {
         );
     }
 
+    /// The Console flag goes after `auth login`, before PowerShell removes the variable.
     #[test]
-    fn an_account_is_signed_in_once_its_folder_holds_the_credentials_file() {
-        let temp = tempfile::tempdir().unwrap();
+    fn a_console_command_signs_in_with_the_console_flag() {
+        let folder = Some(Path::new("/home/sam/.claude-work"));
+        let windows = Some(Path::new(r"C:\Users\sam\.claude-work"));
+
+        let posix = SignInShell::Posix.command(folder, &PLAIN, LoginKind::Console);
+        let powershell = SignInShell::PowerShell.command(windows, &PLAIN, LoginKind::Console);
+
+        assert_eq!(
+            posix,
+            "CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude auth login --console"
+        );
+        assert_eq!(
+            powershell,
+            r"$env:CLAUDE_CONFIG_DIR = 'C:\Users\sam\.claude-work'; claude auth login --console; Remove-Item Env:CLAUDE_CONFIG_DIR"
+        );
+    }
+
+    #[test]
+    fn an_accounts_state_gives_both_commands() {
         let account = Account {
             id: AccountId::new(1),
             name: "Work".to_owned(),
-            folder: temp.path().join(".claude-work"),
+            folder: PathBuf::from("/home/sam/.claude-work"),
             credentials: CredentialSource::SignIn,
         };
 
-        let before = account_state(account.clone(), SignInShell::Posix, &PLAIN, HOME);
-        std::fs::create_dir(&account.folder).unwrap();
-        std::fs::write(account.folder.join(CREDENTIALS_FILE), "{}").unwrap();
-        let after = account_state(account.clone(), SignInShell::Posix, &PLAIN, HOME);
-
-        assert_eq!(before.sign_in, LoginStore::CURRENT.sign_in(false));
-        assert!(login_written(&account).is_some());
-        assert_eq!(after.sign_in, SignIn::SignedIn);
-        assert_eq!(
-            after.sign_in_command,
-            SignInShell::Posix.command(Some(&account.folder), &PLAIN)
+        let state = account_state(
+            account.clone(),
+            SignIn::SignedIn,
+            Some(LoginKind::Console),
+            SignInShell::Posix,
+            &PLAIN,
+            HOME,
         );
-        assert_eq!(after.account, account);
+
+        assert_eq!(state.sign_in, SignIn::SignedIn);
+        assert_eq!(state.login, Some(LoginKind::Console));
+        assert_eq!(
+            state.sign_in_command,
+            "CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude auth login"
+        );
+        assert_eq!(
+            state.console_sign_in_command.as_deref(),
+            Some("CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude auth login --console")
+        );
+        assert_eq!(state.account, account);
     }
 
     fn words(words: &[&str]) -> TerminalName {
@@ -387,10 +362,14 @@ mod tests {
         let direnv = words(&["direnv", "exec", ".", "claude"]);
         let tricky = words(&["/opt/my tools/wrap", "--env=A B", "it's", "claude"]);
 
-        let posix = SignInShell::Posix.command(Some(Path::new("/home/sam/.claude-work")), &direnv);
-        let posix_tricky = SignInShell::Posix.command(None, &tricky);
-        let powershell = SignInShell::PowerShell.command(None, &direnv);
-        let powershell_tricky = SignInShell::PowerShell.command(None, &tricky);
+        let posix = SignInShell::Posix.command(
+            Some(Path::new("/home/sam/.claude-work")),
+            &direnv,
+            SUBSCRIPTION,
+        );
+        let posix_tricky = SignInShell::Posix.command(None, &tricky, SUBSCRIPTION);
+        let powershell = SignInShell::PowerShell.command(None, &direnv, SUBSCRIPTION);
+        let powershell_tricky = SignInShell::PowerShell.command(None, &tricky, SUBSCRIPTION);
 
         assert_eq!(
             posix,
@@ -411,8 +390,8 @@ mod tests {
     fn powershell_gets_a_word_that_starts_with_a_dash_quoted() {
         let wrap = words(&["wrap", "-Dconfig.file", "-p:a.b", "--verbose", "claude"]);
 
-        let posix = SignInShell::Posix.command(None, &wrap);
-        let powershell = SignInShell::PowerShell.command(None, &wrap);
+        let posix = SignInShell::Posix.command(None, &wrap, SUBSCRIPTION);
+        let powershell = SignInShell::PowerShell.command(None, &wrap, SUBSCRIPTION);
 
         assert_eq!(
             posix,

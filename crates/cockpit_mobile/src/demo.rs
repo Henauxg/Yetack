@@ -16,9 +16,9 @@ use cockpit_client::ssh_key::{HashAlg, PublicKey, Signature};
 use cockpit_client::{SignError, SignFuture, SshSigner};
 use cockpit_protocol::{
     Account, AccountId, AccountState, AgentId, AgentStatus, AgentSummary, ClaudeRoute, Cores,
-    CostUsd, CredentialSource, EffortSource, LoadHistory, MachineLoad, Mark, PROTOCOL_VERSION,
-    PermissionMode, Position, ReleaseVersion, Repository, ResourceUse, ServerLoad, SessionUse,
-    SignIn, SignInWait, TaskProgress, Timestamp,
+    CostUsd, CredentialSource, EffortSource, LoadHistory, LoginKind, MachineLoad, Mark,
+    PROTOCOL_VERSION, PermissionMode, Position, ReleaseVersion, Repository, ResourceUse,
+    ServerLoad, SessionUse, SignIn, SignInWait, TaskProgress, Timestamp,
 };
 use p256::ecdsa::VerifyingKey;
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -289,17 +289,21 @@ fn server(name: &str, user: &str, host: &str) -> Server {
 fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, load: MachineLoad) {
     let accounts = vec![account(0, "Personal"), account(1, "Work")];
     let states = accounts.iter().map(|account| {
+        let signed_in = account.id == AccountId::DEFAULT;
+        let sign_in_command = format!(
+            "CLAUDE_CONFIG_DIR='{}' claude auth login",
+            account.folder.display()
+        );
         let state = AccountState {
             account: account.clone(),
-            sign_in: if account.id == AccountId::DEFAULT {
+            sign_in: if signed_in {
                 SignIn::SignedIn
             } else {
                 SignIn::NotSignedIn
             },
-            sign_in_command: format!(
-                "CLAUDE_CONFIG_DIR='{}' claude auth login",
-                account.folder.display()
-            ),
+            console_sign_in_command: Some(format!("{sign_in_command} --console")),
+            sign_in_command,
+            login: signed_in.then_some(LoginKind::Subscription),
             route: ClaudeRoute::Anthropic,
         };
         (account.id, state)
@@ -595,6 +599,29 @@ mod tests {
 
         assert!(accounts::sign_in_turn(&entry).is_some());
         assert_eq!(entry.summary.sign_in_wait, SignInWait::Waiting);
+    }
+
+    /// The demo's daemon answers as a current one: its sign-in card gives the subscription's
+    /// command, and says how to sign in to a Console account.
+    #[test]
+    fn the_demo_sign_in_card_names_the_console_login() {
+        use cockpit_app::state::sign_in_card;
+
+        let (mut state, _) = agents();
+        let agent = ATLAS.app_agent(AgentId::new(6));
+        let sample = &samples(&state)[&agent];
+        let mut entry = AgentEntry::new(sample.summary.clone());
+        for item in sample.items.clone() {
+            entry.transcript.append(item);
+        }
+        state.agents.insert(agent, entry);
+        let card = sign_in_card::card(&state, agent).unwrap();
+
+        assert!(card.console_hint);
+        assert!(
+            card.command
+                .is_some_and(|command| !command.contains("--console"))
+        );
     }
 
     #[test]

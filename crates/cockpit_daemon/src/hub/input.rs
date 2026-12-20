@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -7,13 +6,13 @@ use std::time::Instant;
 #[cfg(unix)]
 use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
-    AccountId, AccountState, AgentId, CostUsd, DaemonId, ErrorBody, Frame, MoveProgress,
-    PermissionMode, Repository, Request, ResponseBody, ResponseResult, Seq, SessionSearchParams,
-    ShellChoice, SignIn, SlashCommand, Snapshot, TaskId, TerminalId, Timestamp, TransferAction,
-    TransferId,
+    AccountState, AgentId, CostUsd, DaemonId, ErrorBody, Frame, MoveProgress, PermissionMode,
+    Repository, Request, ResponseBody, ResponseResult, Seq, SessionSearchParams, ShellChoice,
+    SlashCommand, Snapshot, TaskId, TerminalId, Timestamp, TransferAction, TransferId,
 };
 use tokio::sync::{mpsc, oneshot};
 
+use crate::accounts::CheckedLogin;
 use crate::blocking::BlockingError;
 use crate::hub::folders::{BeforeMove, Clearing, ForkCopied, ForkOf};
 use crate::hub::past_sessions::SearchProgress;
@@ -70,11 +69,11 @@ pub(crate) enum HubInput {
         asked_at: Instant,
         reply: Reply,
     },
-    /// `accounts.list` read the accounts' folders. The hub answers once the agents that waited
+    /// `accounts.list` checked the accounts' logins. The hub answers once the agents that waited
     /// for a sign-in that happened since no longer wait.
     AccountsChecked {
         accounts: Vec<AccountState>,
-        logins: Vec<AccountLogin>,
+        logins: Vec<CheckedLogin>,
         reply: Reply,
     },
     /// The folder the app sent with `agent.start`, `agent.fork` or `agent.change_folder`, resolved
@@ -150,8 +149,8 @@ pub(crate) enum HubInput {
         result: ResponseResult,
         reply: Option<Reply>,
     },
-    /// The periodic check read the accounts' folders. `None` when it could not run.
-    SignInsChecked(Option<SignInCheck>),
+    /// The periodic check found the accounts' logins. `None` when it could not run.
+    SignInsChecked(Option<Vec<CheckedLogin>>),
     /// The cost Claude Code restored as one of the agent's processes resumed its session.
     RestoredCost {
         agent: AgentId,
@@ -191,18 +190,6 @@ pub(crate) enum HubInput {
         folder: PathBuf,
         read: Result<Option<Repository>, BlockingError>,
     },
-}
-
-/// Whether each account is signed in, and when its login was written.
-pub(crate) struct SignInCheck {
-    pub(crate) sign_ins: BTreeMap<AccountId, SignIn>,
-    pub(crate) logins: Vec<AccountLogin>,
-}
-
-/// When an account's login was last written.
-pub(crate) struct AccountLogin {
-    pub(crate) account: AccountId,
-    pub(crate) written: Timestamp,
 }
 
 /// A client's place among the hub's clients.

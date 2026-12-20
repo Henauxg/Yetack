@@ -34,6 +34,11 @@
 //! writes it, then its arguments. With `FAKE_CLAUDE_ENV_FILE` set, it appends the variables that
 //! carry a login, or the folder that holds one, as a JSON object per line, `null` for a variable
 //! it does not have. It exits when its stdin closes.
+//!
+//! `auth status --json` answers as Claude Code does, and records nothing: signed in to a
+//! subscription when the credentials file of `CLAUDE_CONFIG_DIR`, else of `$HOME/.claude`, holds
+//! a JSON object with a field, else to a Console account when `.claude.json` beside it holds
+//! `primaryApiKey`.
 
 use std::collections::VecDeque;
 use std::fs::OpenOptions;
@@ -65,6 +70,8 @@ const MODEL_FLAG: &str = "--model=";
 const EFFORT_FLAG: &str = "--effort=";
 const DEFAULT_MODEL: &str = "fake-model";
 const INTERRUPTED_NOTICE: &str = "[Request interrupted by user]";
+/// The command line of `claude auth status`, as the daemon runs it.
+const AUTH_STATUS_ARGS: [&str; 3] = ["auth", "status", "--json"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Script {
@@ -116,6 +123,9 @@ fn run() -> io::Result<()> {
     use std::io::BufRead;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == AUTH_STATUS_ARGS {
+        return auth_status();
+    }
     if let Some(path) = std::env::var_os(ARGS_FILE_ENV) {
         let resume_turn = std::env::var_os(RESUME_INTERRUPTED_TURN_ENV)
             .map(|value| format!("{RESUME_INTERRUPTED_TURN_ENV}={}", value.to_string_lossy()));
@@ -726,5 +736,40 @@ fn prompt_text(message: &Value) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
+    }
+}
+
+/// Says whether the config folder holds a login, as `claude auth status --json` does. Exits with 1
+/// when it holds none, as Claude Code does.
+fn auth_status() -> io::Result<()> {
+    let folder = match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(folder) => PathBuf::from(folder),
+        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude"),
+    };
+    let config = if std::env::var_os("CLAUDE_CONFIG_DIR").is_some() {
+        folder.join(".claude.json")
+    } else {
+        PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude.json")
+    };
+    let read = |path: PathBuf| -> Option<Map<String, Value>> {
+        let text = std::fs::read_to_string(path).ok()?;
+        match serde_json::from_str(&text).ok()? {
+            Value::Object(object) => Some(object),
+            _ => None,
+        }
+    };
+    let subscription =
+        read(folder.join(".credentials.json")).is_some_and(|login| !login.is_empty());
+    let key = read(config).is_some_and(|config| config.contains_key("primaryApiKey"));
+    let answer = match (subscription, key) {
+        (true, _) => json!({"loggedIn": true, "authMethod": "claude.ai"}),
+        (false, true) => json!({"loggedIn": true, "authMethod": "api_key"}),
+        (false, false) => json!({"loggedIn": false, "authMethod": "none"}),
+    };
+    println!("{answer}");
+    if subscription || key {
+        Ok(())
+    } else {
+        std::process::exit(1)
     }
 }

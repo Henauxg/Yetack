@@ -401,6 +401,7 @@ pub fn copy(state: &mut AppState) -> Vec<Outgoing> {
             machine: to,
             expanded: None,
             machine_menu: false,
+            login: None,
         })));
     accounts::check_again(state, to);
     outgoing
@@ -509,6 +510,7 @@ mod tests {
                 machine: MACHINE,
                 expanded: None,
                 machine_menu: false,
+                login: None,
             })));
         (state, devbox)
     }
@@ -546,6 +548,8 @@ mod tests {
             ),
             sign_in: SignIn::NotSignedIn,
             sign_in_command: "claude auth login".to_owned(),
+            console_sign_in_command: None,
+            login: None,
             route: ClaudeRoute::Bedrock,
         };
         the_machine_mut(&mut state)
@@ -631,6 +635,8 @@ mod tests {
                 account,
                 sign_in: SignIn::NotSignedIn,
                 sign_in_command: "claude auth login".to_owned(),
+                console_sign_in_command: None,
+                login: None,
                 route,
             };
             the_machine_mut(&mut state)
@@ -726,6 +732,8 @@ mod tests {
             ),
             sign_in: SignIn::NotSignedIn,
             sign_in_command: "claude auth login".to_owned(),
+            console_sign_in_command: None,
+            login: None,
             route: Default::default(),
         };
 
@@ -817,6 +825,8 @@ mod tests {
             ),
             sign_in: SignIn::NotSignedIn,
             sign_in_command: "claude auth login".to_owned(),
+            console_sign_in_command: None,
+            login: None,
             route: Default::default(),
         };
 
@@ -863,6 +873,7 @@ mod tests {
                 machine: devbox,
                 expanded: None,
                 machine_menu: false,
+                login: None,
             })));
 
         open(&mut state);

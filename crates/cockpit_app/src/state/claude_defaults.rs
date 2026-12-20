@@ -582,6 +582,8 @@ mod tests {
             },
             sign_in,
             sign_in_command: String::new(),
+            console_sign_in_command: None,
+            login: None,
             route: ClaudeRoute::Anthropic,
         }
     }

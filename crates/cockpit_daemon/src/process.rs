@@ -13,4 +13,8 @@ pub(crate) use claude_command::{ClaudeCommand, InterruptedTurn, UserSetup};
 #[cfg(windows)]
 pub(crate) use job::Job;
 pub use process_error::ProcessError;
+#[cfg(windows)]
+pub(crate) use task::contain;
+#[cfg(unix)]
+pub(crate) use task::kill_group;
 pub(crate) use task::{ControlFailure, ProcessEvent, ProcessHandle, STOP_TIMEOUT, Spawned, spawn};

@@ -29,7 +29,8 @@ const WAIT: Duration = Duration::from_secs(15);
 /// that was cut off.
 const RESUME_INTERRUPTED_TURN: &str = "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1";
 
-/// A state folder, an agent folder and a Claude folder, and a `claude` that runs the fake.
+/// A state folder, an agent folder and a Claude folder, and a `claude` that runs the fake. It
+/// records the pid of each `claude` but those of `claude auth status`, which checks a login.
 struct Setup {
     temp: TempDir,
 }
@@ -46,7 +47,7 @@ impl Setup {
         // The daemon runs in the test's process, whose environment the test leaves alone: the
         // fake's settings go through a script.
         let script = format!(
-            "#!/bin/sh\necho $$ >> '{pids}'\nFAKE_CLAUDE_ARGS_FILE='{args}' exec '{fake}' \"$@\"\n",
+            "#!/bin/sh\n[ \"$1\" = auth ] || echo $$ >> '{pids}'\nFAKE_CLAUDE_ARGS_FILE='{args}' exec '{fake}' \"$@\"\n",
             pids = setup.pids_file().display(),
             args = setup.args_file().display(),
             fake = env!("CARGO_BIN_EXE_fake-claude"),

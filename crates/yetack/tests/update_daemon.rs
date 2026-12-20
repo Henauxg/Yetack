@@ -148,10 +148,14 @@ printf '%s' '{mark}' >>"$2/release/yetack"
         self.path("home/state/yetack")
     }
 
+    /// Writes the program beside its path, then moves it there: the daemon may be running the
+    /// one it replaces, as `claude auth status`, and a running program cannot be written.
     fn write_program(&self, relative: &str, text: &str) {
         let path = self.path(relative);
-        fs::write(&path, text).unwrap();
-        fs::set_permissions(&path, Permissions::from_mode(0o755)).unwrap();
+        let written = self.path(&format!("{relative}.new"));
+        fs::write(&written, text).unwrap();
+        fs::set_permissions(&written, Permissions::from_mode(0o755)).unwrap();
+        fs::rename(&written, &path).unwrap();
         wait_until_it_runs(&path);
     }
 

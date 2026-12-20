@@ -20,6 +20,7 @@ use tokio::sync::oneshot;
 use tokio::sync::{Semaphore, mpsc};
 use tokio::time::MissedTickBehavior;
 
+use crate::accounts::KnownLogin;
 use crate::agent_tools::AgentTools;
 use crate::daemon_config::DaemonConfig;
 use crate::hub::closed_choices::ClosedChoices;
@@ -45,8 +46,8 @@ use crate::transcript::AgentView;
 /// it reconnects.
 pub(super) const CLIENT_QUEUE: usize = 4096;
 
-/// How often the hub checks whether each account signed in or out: a file's metadata per
-/// account.
+/// How often the hub checks whether each account signed in or out: two files' metadata per
+/// account, and `claude auth status` for an account whose files changed.
 const SIGN_IN_CHECK: Duration = Duration::from_secs(3);
 /// How often the hub looks for working agents that turned quiet.
 const QUIET_CHECK: Duration = Duration::from_secs(1);
@@ -81,7 +82,10 @@ pub(crate) struct Hub {
     pub(super) load: LoadSampler,
     /// Whether each account was signed in at the last periodic check.
     pub(super) sign_ins: BTreeMap<AccountId, SignIn>,
-    /// A periodic check of the accounts' folders runs.
+    /// What the last checks found of each account's login, which the next periodic check asks
+    /// Claude Code about again only once its files changed.
+    pub(super) known_logins: BTreeMap<AccountId, KnownLogin>,
+    /// A periodic check of the accounts' logins runs.
     pub(super) checking_sign_ins: bool,
     pub(super) terminals: Terminals,
     /// Where a terminal of the machine starts when the client names no folder.
@@ -295,6 +299,7 @@ impl Hub {
             inputs,
             load: LoadSampler::default(),
             sign_ins: BTreeMap::new(),
+            known_logins: BTreeMap::new(),
             checking_sign_ins: false,
             terminals: Terminals::default(),
             home: terminals::home_folder(),

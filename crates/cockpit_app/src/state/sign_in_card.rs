@@ -3,7 +3,9 @@
 
 use std::time::{Duration, SystemTime};
 
-use cockpit_protocol::{AccountId, AgentId, ClaudeRoute, SignIn, SignInWait};
+use cockpit_protocol::{
+    AccountId, AgentId, CONSOLE_LOGIN_FLAG, ClaudeRoute, LoginKind, SignIn, SignInWait,
+};
 
 use super::accounts;
 use super::app_state::AppState;
@@ -14,7 +16,7 @@ pub const SEND_AGAIN: &str = "Send the message again";
 pub const CHECK_AGAIN: &str = "Check again";
 pub const SIGNED_IN: &str = "Signed in";
 pub const NOT_SIGNED_IN: &str = "Not signed in";
-/// The daemon cannot see the login, as one in the macOS Keychain.
+/// The daemon cannot see the login, as one in the macOS Keychain, or date a Console key.
 pub const CANNOT_TELL: &str = "Cannot tell";
 /// The daemon has not answered yet.
 pub const CHECKING: &str = "Checking";
@@ -55,8 +57,12 @@ pub struct SignInCard {
     pub folder: Option<String>,
     /// The daemon's machine, where the command runs.
     pub machine_name: String,
-    /// The command that signs in, once the daemon said it.
+    /// The command that signs in, once the daemon said it: for the kind of login the daemon last
+    /// found, else for a subscription.
     pub command: Option<String>,
+    /// The daemon found no kind of login, and has a Console command: the card says how to sign in
+    /// to a Console account.
+    pub console_hint: bool,
     /// Claude Code refused the key or token of the daemon's environment: no login helps.
     pub refused: bool,
     /// The agent waits for the sign-in.
@@ -76,6 +82,7 @@ pub fn card(state: &AppState, agent: AgentId) -> Option<SignInCard> {
     let known = state.machines.get(machine);
     // `accounts::account` falls back to the first machine, whose account of this id is another.
     let account = known.and_then(|_| accounts::account(state, machine, id));
+    let sign_ins = known.map(|known| &known.sign_ins);
     Some(SignInCard {
         machine,
         account: id,
@@ -85,7 +92,13 @@ pub fn card(state: &AppState, agent: AgentId) -> Option<SignInCard> {
             || "the daemon's machine".to_owned(),
             |known| known.daemon.machine.clone(),
         ),
-        command: known.and_then(|known| known.sign_ins.command(id).map(str::to_owned)),
+        command: sign_ins.and_then(|sign_ins| {
+            let kind = sign_ins.login(id).unwrap_or_default();
+            sign_ins.command(id, kind).map(str::to_owned)
+        }),
+        console_hint: sign_ins.is_some_and(|sign_ins| {
+            sign_ins.login(id).is_none() && sign_ins.command(id, LoginKind::Console).is_some()
+        }),
         refused: accounts::credentials_refused(state, machine, id),
         waits: entry.summary.sign_in_wait == SignInWait::Waiting,
         sends: accounts::sends_again(state, agent),
@@ -125,7 +138,7 @@ impl SignInCard {
         if self.refused {
             return vec![part(REFUSED_HELP, Emphasis::Plain)];
         }
-        vec![
+        let mut parts = vec![
             part(
                 format!("Sign in to {} in a terminal on ", self.name),
                 Emphasis::Plain,
@@ -135,7 +148,16 @@ impl SignInCard {
                 " with this command. It exits once you are signed in.",
                 Emphasis::Plain,
             ),
-        ]
+        ];
+        if self.console_hint {
+            parts.push(part(
+                " For an Anthropic Console account, add ",
+                Emphasis::Plain,
+            ));
+            parts.push(part(CONSOLE_LOGIN_FLAG, Emphasis::Code));
+            parts.push(part(" to it.", Emphasis::Plain));
+        }
+        parts
     }
 
     /// What the card says once the agent no longer waits.
@@ -205,7 +227,7 @@ pub fn status(
         (None, Some(SignIn::Unknown)) => (
             StatusTone::Plain,
             CANNOT_TELL,
-            "The login may be in the macOS Keychain".to_owned(),
+            "The daemon cannot check a Console key, or a login in the macOS Keychain".to_owned(),
         ),
         (None, None) => (StatusTone::Plain, CHECKING, String::new()),
     };
@@ -297,6 +319,8 @@ mod tests {
                 account,
                 sign_in,
                 sign_in_command: "claude auth login".to_owned(),
+                console_sign_in_command: None,
+                login: None,
                 route: ClaudeRoute::Anthropic,
             },
         );
@@ -328,6 +352,43 @@ mod tests {
         assert_eq!(
             card.others_note().as_deref(),
             Some("One other agent of Work waits for the same sign-in.")
+        );
+    }
+
+    /// The card gives the command for the kind of login the daemon found, and without one, the
+    /// subscription's with a word on the Console's.
+    #[test]
+    fn the_card_gives_the_command_of_the_accounts_login() {
+        let card_with = |login| {
+            let mut state = waiting();
+            signed(&mut state, SignIn::Unknown);
+            let known = the_machine_mut(&mut state)
+                .sign_ins
+                .states
+                .get_mut(&work())
+                .unwrap();
+            known.console_sign_in_command = Some("claude auth login --console".to_owned());
+            known.login = login;
+            card(&state, AgentId::new(1)).unwrap()
+        };
+
+        let console = card_with(Some(LoginKind::Console));
+        let subscription = card_with(Some(LoginKind::Subscription));
+        let unknown = card_with(None);
+
+        assert_eq!(
+            console.command.as_deref(),
+            Some("claude auth login --console")
+        );
+        assert!(!words(&console.how_to()).contains("--console"));
+        assert_eq!(subscription.command.as_deref(), Some("claude auth login"));
+        assert!(!words(&subscription.how_to()).contains("--console"));
+        assert_eq!(unknown.command.as_deref(), Some("claude auth login"));
+        assert!(
+            words(&unknown.how_to())
+                .ends_with(" For an Anthropic Console account, add --console to it."),
+            "{:?}",
+            unknown.how_to()
         );
     }
 
@@ -397,6 +458,24 @@ mod tests {
         assert_eq!(missing.tone, StatusTone::Missing);
         assert_eq!(missing.detail, "Checked 20 s ago");
         assert_eq!((after.tone, after.word), (StatusTone::Signed, SIGNED_IN));
+    }
+
+    /// A daemon on any system cannot tell once a turn failed on a Console key, which it cannot
+    /// date: the status names the key as well as the macOS Keychain.
+    #[test]
+    fn a_status_the_daemon_cannot_tell_names_a_console_key() {
+        let mut state = waiting();
+        signed(&mut state, SignIn::Unknown);
+
+        let unknown = status(&state, MACHINE, work(), SystemTime::UNIX_EPOCH).unwrap();
+
+        assert_eq!(unknown.word, CANNOT_TELL);
+        assert!(unknown.detail.contains("Console key"), "{}", unknown.detail);
+        assert!(
+            unknown.detail.contains("macOS Keychain"),
+            "{}",
+            unknown.detail
+        );
     }
 
     #[test]

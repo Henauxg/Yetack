@@ -414,10 +414,11 @@ fn a_command_under_an_agent_says_it_cannot_drive_the_daemon() {
         let out = temp.join("under-agent.txt");
         let (state, out) = (state.display(), out.display());
         // The hub knows the agent's `claude` once it runs, a moment after the script starts. The
-        // script runs with no argument first, to check that it can run.
+        // script runs with no argument first, to check that it can run, and the daemon runs it as
+        // `claude auth status`: neither run is the agent's.
         format!(
             r#"#!/bin/sh
-[ $# -gt 0 ] || exit 0
+[ $# -gt 0 ] && [ "$1" != auth ] || exit 0
 for try in $(seq 50); do
     "{BINARY}" --state-dir "{state}" list > "{out}.new" 2>&1
     grep -q "no agent's claude" "{out}.new" || break

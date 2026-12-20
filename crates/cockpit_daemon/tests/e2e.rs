@@ -26,18 +26,19 @@ use cockpit_protocol::{
     EnvironmentCredentials, ErrorCode, Event, EventRecord, ExportEndParams, ExportOutcome,
     ExportReadParams, ExportStartParams, FileEdit, FileLocation, FileNow, HistoryParams,
     IgnoredSearch, IgnoredSearched, Image, ImageMediaType, ImportStartParams, ImportWriteParams,
-    ItemBody, LocateFilesParams, MAX_CHUNK_BYTES, MAX_LOCATED_FILES, MachineTerminalOpenParams,
-    McpCallbackParams, McpRemoveParams, McpScope, McpServerParams, McpServerStatus, McpSignIn,
-    McpToggleAction, McpToggleParams, MemoryCopy, MoveParams, PROTOCOL_VERSION, PathOrigin,
-    PendingId, PermissionMode, Plan, PlanAnswer, PlanDecision, PlanUsage, ProcessId, Prompt,
-    PromptDelivery, PromptParams, Question, QuestionAnswer, QueuedPromptParams, ReadFileParams,
-    RenameParams, Request, RequestId, ResponseBody, ResponseResult, SearchOutcome, SearchScope,
-    Seq, ServerMessage, SessionCount, SessionCursor, SessionLookupParams, SessionResumeParams,
-    SessionSearchId, SessionSearchParams, SessionsOlderParams, SetEffortParams, SetModeParams,
-    SetModelParams, Settings, SignIn, SignInWait, StartParams, StopProcessParams, StopTaskParams,
-    TerminalId, TerminalInputParams, TerminalOpenParams, TerminalOwner, TerminalParams,
-    TerminalResizeParams, TerminalSize, TranscriptItem, TransferAction, TransferParams,
-    TurnOutcome, UsageWindow, WaitingPrompt, WaitingState,
+    ItemBody, LocateFilesParams, LoginKind, MAX_CHUNK_BYTES, MAX_LOCATED_FILES,
+    MachineTerminalOpenParams, McpCallbackParams, McpRemoveParams, McpScope, McpServerParams,
+    McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, MemoryCopy, MoveParams,
+    PROTOCOL_VERSION, PathOrigin, PendingId, PermissionMode, Plan, PlanAnswer, PlanDecision,
+    PlanUsage, ProcessId, Prompt, PromptDelivery, PromptParams, Question, QuestionAnswer,
+    QueuedPromptParams, ReadFileParams, RenameParams, Request, RequestId, ResponseBody,
+    ResponseResult, SearchOutcome, SearchScope, Seq, ServerMessage, SessionCount, SessionCursor,
+    SessionLookupParams, SessionResumeParams, SessionSearchId, SessionSearchParams,
+    SessionsOlderParams, SetEffortParams, SetModeParams, SetModelParams, Settings, SignIn,
+    SignInWait, StartParams, StopProcessParams, StopTaskParams, TerminalId, TerminalInputParams,
+    TerminalOpenParams, TerminalOwner, TerminalParams, TerminalResizeParams, TerminalSize,
+    TranscriptItem, TransferAction, TransferParams, TurnOutcome, UsageWindow, WaitingPrompt,
+    WaitingState,
 };
 use rustix::process::{Pid, Signal};
 use serde_json::{Value, json};
@@ -47,6 +48,8 @@ const WAIT: Duration = Duration::from_secs(15);
 const SESSION_ID: &str = "11111111-2222-3333-4444-555555555555";
 /// The file in an account's folder whose presence says it is signed in.
 const CREDENTIALS_FILE: &str = ".credentials.json";
+/// A made-up login, as Claude Code writes in the credentials file.
+const LOGIN: &str = r#"{"claudeAiOauth": {"accessToken": "made-up-token"}}"#;
 /// The fake `claude` records this first on its command line when it should carry on with a turn
 /// that was cut off.
 const RESUME_INTERRUPTED_TURN: &str = "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1";
@@ -2552,7 +2555,7 @@ async fn the_default_account_runs_without_the_variable_and_a_new_one_signs_in_be
     let agent = client.start(&setup.work(), "hello").await;
     client.says(agent, "Echo: hello").await;
     let before = client.accounts().await;
-    std::fs::write(setup.default_folder().join(CREDENTIALS_FILE), "{}").unwrap();
+    std::fs::write(setup.default_folder().join(CREDENTIALS_FILE), LOGIN).unwrap();
     let after = client.accounts().await;
     let added = client
         .add_account("Client Work", None, CredentialSource::SignIn)
@@ -2809,7 +2812,7 @@ async fn an_agent_without_a_login_needs_you_until_its_account_signs_in() {
     // The login must be written after the failed turn, on a clock that counts milliseconds.
     tokio::time::sleep(Duration::from_millis(20)).await;
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join(CREDENTIALS_FILE), "{}").unwrap();
+    std::fs::write(folder.join(CREDENTIALS_FILE), LOGIN).unwrap();
     client.ok(Request::AccountsList).await;
     let (_listing, catchup) = setup.connect_after(None).await;
     let Catchup::Snapshot(listed) = catchup else {
@@ -2831,6 +2834,52 @@ async fn an_agent_without_a_login_needs_you_until_its_account_signs_in() {
     assert_eq!(signed_in.status, AgentStatus::Idle);
 }
 
+/// Claude Code says which accounts hold a login: a Console account's key in `.claude.json` is
+/// one, and the `{}` that `claude auth logout` leaves in the credentials file is none.
+#[tokio::test]
+async fn claude_code_tells_a_console_login_and_a_logout_apart() {
+    let setup = Setup::new();
+    let client = setup.connect().await;
+    let console = setup.temp.path().join("claude-console");
+    let logged_out = setup.temp.path().join("claude-logged-out");
+    std::fs::create_dir_all(&console).unwrap();
+    std::fs::write(
+        console.join(".claude.json"),
+        r#"{"primaryApiKey": "made-up-key"}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(&logged_out).unwrap();
+    std::fs::write(logged_out.join(CREDENTIALS_FILE), "{}").unwrap();
+
+    let console = client
+        .add_account("Console", Some(&console), CredentialSource::SignIn)
+        .await;
+    let logged_out = client
+        .add_account("Logged out", Some(&logged_out), CredentialSource::SignIn)
+        .await;
+    let listed = client.accounts().await;
+    let sign_in = |id| {
+        listed
+            .iter()
+            .find(|state| state.account.id == id)
+            .map(|state| state.sign_in)
+    };
+
+    assert_eq!(console.sign_in, SignIn::SignedIn);
+    assert_eq!(logged_out.sign_in, SignIn::NotSignedIn);
+    assert_eq!(console.login, Some(LoginKind::Console));
+    assert_eq!(logged_out.login, None);
+    assert_eq!(sign_in(console.account.id), Some(SignIn::SignedIn));
+    assert_eq!(sign_in(logged_out.account.id), Some(SignIn::NotSignedIn));
+    assert!(
+        console
+            .console_sign_in_command
+            .as_deref()
+            .is_some_and(|command| command.ends_with(" auth login --console")),
+        "{console:?}"
+    );
+}
+
 /// A credentials file Claude Code can no longer use, as one whose OAuth session expired and could
 /// not be refreshed, is no sign-in: a turn failed on it after it was written.
 #[tokio::test]
@@ -2839,7 +2888,7 @@ async fn a_login_a_turn_failed_on_after_it_was_written_is_no_sign_in() {
     let mut client = setup.connect().await;
     let folder = setup.temp.path().join("claude-work");
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join(CREDENTIALS_FILE), "{}").unwrap();
+    std::fs::write(folder.join(CREDENTIALS_FILE), LOGIN).unwrap();
     let work = client
         .add_account("Work", Some(&folder), CredentialSource::SignIn)
         .await;
@@ -2872,7 +2921,7 @@ async fn a_login_a_turn_failed_on_after_it_was_written_is_no_sign_in() {
     let failed_on = listed(client.ok(Request::AccountsList).await);
     // A new sign-in writes the file again.
     tokio::time::sleep(Duration::from_millis(20)).await;
-    std::fs::write(folder.join(CREDENTIALS_FILE), "{}").unwrap();
+    std::fs::write(folder.join(CREDENTIALS_FILE), LOGIN).unwrap();
     let signed_in_again = listed(client.ok(Request::AccountsList).await);
 
     assert_eq!(failed_on, Some(SignIn::NotSignedIn));
@@ -2891,7 +2940,7 @@ async fn a_refused_api_key_leaves_the_folders_login_signed_in() {
     let mut client = setup.connect().await;
     let folder = setup.temp.path().join("claude-keyed");
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join(CREDENTIALS_FILE), "{}").unwrap();
+    std::fs::write(folder.join(CREDENTIALS_FILE), LOGIN).unwrap();
     let keyed = client
         .add_account("Keyed", Some(&folder), CredentialSource::Environment)
         .await;
@@ -2951,7 +3000,7 @@ async fn a_sign_in_ends_the_wait_and_tells_the_clients_without_a_check() {
     // The login must be written after the failed turn, on a clock that counts milliseconds.
     tokio::time::sleep(Duration::from_millis(20)).await;
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join(CREDENTIALS_FILE), "{}").unwrap();
+    std::fs::write(folder.join(CREDENTIALS_FILE), LOGIN).unwrap();
     let mut accounts_changed = false;
     let mut signed_in = None;
     while !accounts_changed || signed_in.is_none() {
@@ -2979,7 +3028,7 @@ async fn a_turn_that_fails_on_the_login_tells_the_clients_without_a_check() {
     let mut setup = Setup::new();
     let folder = setup.temp.path().join("claude-work");
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join(CREDENTIALS_FILE), "{}").unwrap();
+    std::fs::write(folder.join(CREDENTIALS_FILE), LOGIN).unwrap();
     let work = setup
         .connect()
         .await
