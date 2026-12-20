@@ -1,5 +1,5 @@
 //! Claude Code's lines on its stdin and stdout: what each line it writes is, the daemon's control
-//! requests with their let Some(id) = response.request_id().map(|id| RequestId::new(id.as_str().to_owned())) elses, and a line as the raw log keeps it.
+//! requests with the ids their answers come back under, and a line as the raw log keeps it.
 
 use claude_protocol::{
     ControlRequestId, ControlResponse, IncomingRequest, InputLine, OutputLine, ParseError,
