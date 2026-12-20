@@ -17,7 +17,7 @@ A warm `just check` takes about two minutes, and each CI job about ten. These ru
 
 - Dependencies keep only line tables in dev and test builds, as the workspace's `Cargo.toml` sets, and CI keeps only line tables for every crate. Keep both.
 - A heavy dependency, with C or C++ code, a procedural macro or a large tree of crates, goes behind a feature when only some builds need it, as the speech library is behind `voice`.
-- While working, test the crate you change with `cargo test -p <crate>`, and run `just check` before a commit. On a laptop, build at low priority with fewer jobs: `nice -n 19 env CARGO_BUILD_JOBS=4 cargo ...`.
+- While working, test the crate you change with `cargo test -p <crate>`, and run `just check-fast` before a commit, or `just check` for a change to dictation. On a laptop, build at low priority with fewer jobs: `nice -n 19 env CARGO_BUILD_JOBS=4 cargo ...`.
 
 ## CI
 

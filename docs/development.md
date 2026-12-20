@@ -8,10 +8,11 @@ Everything runs inside the dev shell, which has stable Rust, nightly rustfmt, cl
 
 ```sh
 nix develop
-just          # lists the recipes
-just run      # builds the Linux daemons it carries, then builds and runs the app
-just check    # the tests, clippy and Deno's checks as CI runs them, and shellcheck on the shell scripts
-just fmt      # formats the code: the Rust, the page scripts and the style sheets
+just             # lists the recipes
+just run         # builds the Linux daemons it carries, then builds and runs the app
+just check       # the tests, clippy and Deno's checks as CI runs them, and shellcheck on the shell scripts
+just check-fast  # the same without dictation's crate, which builds C++: the usual check, unless the change touches dictation
+just fmt         # formats the code: the Rust, the page scripts and the style sheets
 ```
 
 With [direnv](https://direnv.net), run `direnv allow` once in the checkout: the dev shell then loads whenever you enter the folder, with no `nix develop`. [nix-direnv](https://github.com/nix-community/nix-direnv) caches it, so that it loads at once after the first time. Put your own additions in `.envrc.local`, which git ignores.

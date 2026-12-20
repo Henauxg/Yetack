@@ -14,7 +14,8 @@ Several agent sessions work on this repository at once, so each task gets its ow
    Commit it on the branch in `docs/mockups/<topic>/`, with whatever generates it, and push the branch then and after each round, so that a lost computer loses no mockup.
    A mockup's names, paths and text are made up, as in test fixtures: a pushed branch is public.
    Send it to the user, and build only once they have picked one.
-3. Build the feature or the fix in the worktree. Run `just check` and `just fmt` in the dev shell, then commit on the branch.
+3. Build the feature or the fix in the worktree. Run `just check-fast` and `just fmt` in the dev shell, then commit on the branch.
+   `just check-fast` leaves out dictation, whose C++ build takes minutes: run `just check` instead for a change to dictation.
    Each bug fix comes with a test that failed before the fix.
 4. Run `/review fix`, then `/review-standard fix`, and commit their fixes on the branch.
    Both reviews cover the whole branch, which is the skills' default target: give them no commit or range.

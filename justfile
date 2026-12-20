@@ -96,6 +96,26 @@ clippy:
     cargo clippy -q -p cockpit_client --features russh --all-targets -- -D warnings
     cargo clippy -q -p cockpit_mobile --features app --all-targets -- -D warnings
 
+# Dictation's crate builds transcribe.cpp and ggml from C++, which takes minutes in a new worktree.
+# Without it, the app builds without the `voice` feature, so code behind it is left out.
+
+# Runs `check` without dictation: the usual check, unless the change touches dictation.
+check-fast: test-fast clippy-fast check-js test-js shellcheck check-docs
+
+# Runs the workspace's tests without dictation.
+test-fast:
+    cargo test -q --workspace --exclude cockpit_voice --exclude cockpit_desktop
+    cargo test -q -p cockpit_desktop --no-default-features
+    cargo test -q -p cockpit_client --features russh
+    cargo test -q -p cockpit_mobile --features app
+
+# Runs clippy without dictation.
+clippy-fast:
+    cargo clippy -q --workspace --exclude cockpit_voice --exclude cockpit_desktop --all-targets -- -D warnings
+    cargo clippy -q -p cockpit_desktop --no-default-features --all-targets -- -D warnings
+    cargo clippy -q -p cockpit_client --features russh --all-targets -- -D warnings
+    cargo clippy -q -p cockpit_mobile --features app --all-targets -- -D warnings
+
 # deno.json sets what they check. Deno must be the dev shell's version, which CI installs too.
 
 # Lints the scripts the apps run in their pages and checks their types, and checks the format of the scripts and the style sheets.
