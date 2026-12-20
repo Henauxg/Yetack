@@ -892,7 +892,7 @@ pub fn listed(
     terminals.shells = shells;
     terminals.shells_listed = listed.is_some();
     let Some(listed) = listed else {
-        terminals.opening = true;
+        terminals.open_failed = true;
         return;
     };
     for info in listed {
@@ -1422,6 +1422,36 @@ mod tests {
 
         assert!(after_failure.is_empty(), "{after_failure:?}");
         assert_eq!(asked.len(), 1);
+    }
+
+    /// No terminal is on its way, so the "+" stays usable and the dock waits for none.
+    #[test]
+    fn a_failed_listing_opens_no_terminal_and_waits_for_the_user() {
+        let mut state = reachable();
+        state.ui.selected = Some(agent());
+        toggle_pane(&mut state);
+        let list = needed_requests(&mut state);
+
+        listed(&mut state, agent(), None, Vec::new());
+        let after_failure = needed_requests(&mut state);
+
+        assert!(matches!(
+            list.as_slice(),
+            [Outgoing {
+                request: Request::AgentTerminals(_),
+                ..
+            }]
+        ));
+        assert!(after_failure.is_empty(), "{after_failure:?}");
+        assert!(
+            !state.agents[&agent()].terminals.opening,
+            "no `agent.terminal_open` went out, and the \"+\" is disabled while one is on its way"
+        );
+        assert!(
+            !waits_in(&state, agent(), Dock::Bottom),
+            "nothing comes to the dock"
+        );
+        assert_eq!(open(&mut state, agent(), None, Dock::Bottom).len(), 1);
     }
 
     #[test]
