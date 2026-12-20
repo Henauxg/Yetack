@@ -1,7 +1,7 @@
 # Builds what only a release needs, to check it before the release is tagged: the Linux app in the
-# tarball's layout, which must find its speech library, and the Windows app with its speech DLLs,
-# kept as an artifact. It runs only when started by hand: `gh workflow run release-check.yml`, or
-# the Actions tab's "Run workflow".
+# tarball's layout, which must find its speech library, and the Windows zip and app as the release
+# builds them, with release-windows.yml, kept as an artifact. It runs only when started by hand:
+# `gh workflow run release-check.yml`, or the Actions tab's "Run workflow".
 # Each action is pinned to a commit, since a tag can move: the comment names its version.
 
 name: Release check
@@ -22,7 +22,7 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The runner has cmake and a C++ compiler, which the speech model's C++ needs.
       # The Vulkan headers, SPIRV-Headers and glslc build the speech library's GPU module.
       - name: Install the WebKitGTK, ALSA and Vulkan libraries, glslc, and patchelf
@@ -48,19 +48,6 @@ jobs:
           test -e "$app/lib/libggml-vulkan.so"
 
   windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # Builds the app, and copies the speech library's DLLs into target/release/speech.
-      - run: ./contrib/transcribe/speech-dlls.ps1 release
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: yetack-desktop-windows
-          path: |
-            target/release/yetack-desktop.exe
-            target/release/speech/*.dll
-          if-no-files-found: error
+    uses: ./.github/workflows/release-windows.yml
+    with:
+      ref: ${{ github.sha }}

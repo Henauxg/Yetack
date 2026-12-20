@@ -29,7 +29,7 @@ The release builds in Ubuntu 24.04, which has `libxdo.so.3`. Newer distributions
 3. If the protocol's messages changed since the last release, check that the protocol version in [crates/cockpit_protocol/src/session.rs](../crates/cockpit_protocol/src/session.rs) changed too.
 4. Check the release against the current Claude Code. Update Claude Code (`claude update`), then run the app from this checkout. Start an agent, and take it through a turn with a command, an approval, a question, a plan, a message sent while it works, and a stop. When each shows as it should, set the tested version in [crates/cockpit_app/src/state/claude_code_version.rs](../crates/cockpit_app/src/state/claude_code_version.rs) to the version `claude --version` prints. The app shows a note on each agent whose Claude Code is newer than that version.
 5. Run `just check`, then commit: `git commit -am "Release 0.1.0"`.
-6. Push `main`, start the Release check workflow on it (`gh workflow run release-check.yml`, or the Actions tab's "Run workflow"), and wait for it to pass. It checks that the Linux app finds its speech library in the tarball's layout, and builds the Windows app with its speech DLLs, kept as an artifact.
+6. Push `main`, start the Release check workflow on it (`gh workflow run release-check.yml`, or the Actions tab's "Run workflow"), and wait for it to pass. It checks that the Linux app finds its speech library in the tarball's layout, and builds the Windows zip and app from this commit as step 2 builds them from the tag, so that a Windows build that fails shows before the tag. It takes about half an hour.
 7. Tag and push:
 
    ```sh
@@ -42,7 +42,7 @@ The release builds in Ubuntu 24.04, which has `libxdo.so.3`. Newer distributions
 Start the Release Windows workflow on the tag, wait for it to pass, and download its files into `dist/`. Take the run's id from the runs started by hand, once the new one shows in the list: only someone with write access to the repository starts one, while a fork's pull request can run a workflow of its own that uploads an artifact of the same name.
 
 ```sh
-gh workflow run release-windows.yml -f tag=v0.1.0
+gh workflow run release-windows.yml -f ref=v0.1.0
 gh run list --workflow release-windows.yml --event workflow_dispatch --limit 3
 run=<the new run's id>
 gh run watch "$run" --exit-status
@@ -57,7 +57,7 @@ The apps of 0.5.0 and before download the app alone, `yetack-desktop-<version>-w
 
 The speech model's C++ builds with clang, whose code takes 13 to 20% less CPU than Microsoft's compiler's ([voice/investigation.md](voice/investigation.md)). Two of ggml's CPU modules need flags with clang, which `TRANSCRIBE_CMAKE_ARGS` adds through [contrib/transcribe/clang-cl.cmake](../contrib/transcribe/clang-cl.cmake). The workflow installs the Vulkan SDK of a pinned version, and checks its installer's SHA-256 against the one LunarG publishes.
 
-To build the files on a Windows machine instead, run the workflow's steps in a PowerShell with Visual Studio's x64 build tools (`Launch-VsDevShell.ps1 -Arch amd64 -HostArch amd64`, in Visual Studio's `Common7\Tools` folder), after installing LLVM (`winget install LLVM.LLVM`), cmake and the Vulkan SDK (`winget install KhronosGroup.VulkanSDK`, then a new PowerShell, which has its `VULKAN_SDK` variable). Without clang's lines, Microsoft's compiler builds the speech library, and the app works the same, a little slower.
+To build the files on a Windows machine instead, run the workflow's steps in PowerShell, after installing Visual Studio's C++ build tools with its clang ("C++ Clang tools for Windows") and the Vulkan SDK (`winget install KhronosGroup.VulkanSDK`, then a new PowerShell, which has its `VULKAN_SDK` variable). The build step loads Visual Studio's x64 build tools with its `Launch-VsDevShell.ps1`. Without clang's lines, Microsoft's compiler builds the speech library, and the app works the same, a little slower.
 
 ## 3. Build the Linux files
 
