@@ -72,9 +72,18 @@ fn model_help(model: DictationModel) -> &'static str {
 enum RowEnd {
     /// The download's state, and its button.
     Download,
-    /// "Needs a GPU", for a model that needs one without it, and Remove when its files are on
-    /// this computer.
+    /// "Needs a GPU", or "Needs a GPU build" in a build without GPU support, for a model that
+    /// needs one without it, and Remove when its files are on this computer.
     NeedsGpu { removable: bool },
+}
+
+/// What a model that needs a GPU says without one, in a build with GPU support or without.
+fn needs_gpu_label(built: bool) -> &'static str {
+    if built {
+        "Needs a GPU"
+    } else {
+        "Needs a GPU build"
+    }
 }
 
 /// What the row of a model with `status` shows at its right. One that is `unusable` without a
@@ -177,7 +186,7 @@ fn ModelRow(
             div { class: "model-state",
                 match row_end(unusable, status) {
                     RowEnd::NeedsGpu { removable } => rsx! {
-                        span { class: "model-missing", "Needs a GPU" }
+                        span { class: "model-missing", {needs_gpu_label(GPU_BUILT)} }
                         if removable {
                             button {
                                 class: "button small",
@@ -301,9 +310,14 @@ fn runs_status(on: Option<&RunsOn>, turned_off: bool, model: DictationModel) -> 
     let why = status
         .detail
         .unwrap_or_else(|| "The GPU is off.".to_owned());
+    let value = if on == Some(&RunsOn::CpuInstead(CpuBecause::NotBuilt)) {
+        "No GPU build"
+    } else {
+        "No GPU"
+    };
     RunsStatus {
         dot: Some(DOT_WARN),
-        value: "No GPU".to_owned(),
+        value: value.to_owned(),
         detail: Some(format!("{} runs only on a GPU. {why}", model_name(model))),
     }
 }
@@ -349,6 +363,15 @@ fn runs_status_of(on: Option<&RunsOn>, turned_off: bool) -> RunsStatus {
             value: "Unknown".to_owned(),
             detail: Some(why.clone()),
         },
+    }
+}
+
+/// Where the tab says the model runs `on`, in a build with GPU support or without. Without it the
+/// switch is locked, so a saved Off is the build's doing.
+fn shown_on(on: Option<RunsOn>, built: bool) -> Option<RunsOn> {
+    match on {
+        Some(RunsOn::Cpu) if !built => Some(RunsOn::CpuInstead(CpuBecause::NotBuilt)),
+        on => on,
     }
 }
 
@@ -536,13 +559,17 @@ fn VoiceSettings(recording: Option<Command>, refused: Option<RefusedChord>) -> E
             .iter()
             .map(|&model| (model, state.model_row(model, model == chosen_model)))
             .collect();
-        let on = state.runs_on(chosen_model, prefs.processor).cloned();
+        let on = shown_on(
+            state.runs_on(chosen_model, prefs.processor).cloned(),
+            GPU_BUILT,
+        );
         // As "Runs on" shows it: Whisper loaded on a GPU takes memory that the tab's later check
         // finds missing.
         let gpu = state
             .gpu_missing(DictationModel::WhisperTurbo, prefs.processor)
             .is_none();
-        let turned_off = state.gpu_turned_off && prefs.processor == SpeechProcessor::Cpu;
+        let turned_off =
+            GPU_BUILT && state.gpu_turned_off && prefs.processor == SpeechProcessor::Cpu;
         (rows, state.microphones.clone(), on, gpu, turned_off)
     };
     // The microphones and the GPU are looked for at each opening of the tab, so that a
@@ -781,6 +808,45 @@ mod tests {
             Some("Whisper turbo runs only on a GPU. The GPU is off.")
         );
         assert_eq!(on_gpu.value, "Example GPU 7000");
+    }
+
+    /// A build from source without the `gpu` feature says so where the eye lands, and how to
+    /// build one with it.
+    #[test]
+    fn a_build_without_gpu_support_says_so_and_how_to_get_one() {
+        let not_built = RunsOn::CpuInstead(CpuBecause::NotBuilt);
+
+        let whisper = runs_status(Some(&not_built), false, DictationModel::WhisperTurbo);
+        let english = runs_status(Some(&not_built), false, DictationModel::ParakeetUnifiedEn);
+
+        assert_eq!(
+            whisper,
+            RunsStatus {
+                dot: Some("runs-dot warn"),
+                value: "No GPU build".to_owned(),
+                detail: Some(
+                    "Whisper turbo runs only on a GPU. This build has no GPU support. Build it with --features gpu, as just run-gpu does."
+                        .to_owned()
+                ),
+            }
+        );
+        assert_eq!(english.value, "CPU");
+        assert_eq!(needs_gpu_label(false), "Needs a GPU build");
+        assert_eq!(needs_gpu_label(true), "Needs a GPU");
+    }
+
+    /// The switch is locked in a build without GPU support, so a saved Off, from a build with it,
+    /// says that the build has none, not that the GPU is off.
+    #[test]
+    fn a_build_without_gpu_support_says_so_with_the_gpu_off_too() {
+        let not_built = RunsOn::CpuInstead(CpuBecause::NotBuilt);
+        let gpu = RunsOn::Gpu("Example GPU 7000".to_owned());
+
+        assert_eq!(shown_on(Some(RunsOn::Cpu), false), Some(not_built.clone()));
+        assert_eq!(shown_on(Some(not_built.clone()), false), Some(not_built));
+        assert_eq!(shown_on(None, false), None);
+        assert_eq!(shown_on(Some(RunsOn::Cpu), true), Some(RunsOn::Cpu));
+        assert_eq!(shown_on(Some(gpu.clone()), true), Some(gpu));
     }
 
     #[test]

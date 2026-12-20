@@ -101,7 +101,10 @@ impl CpuBecause {
     /// Why, as Settings' "Runs on" says it.
     pub fn sentence(&self) -> String {
         match self {
-            Self::NotBuilt => "This build has no GPU support.".to_owned(),
+            Self::NotBuilt => {
+                "This build has no GPU support. Build it with --features gpu, as just run-gpu does."
+                    .to_owned()
+            }
             Self::NoneFound => "No GPU found that can run it.".to_owned(),
             Self::LowMemory { gpu, free, needs } => format!(
                 "{gpu} has only {} free, and the model needs {}.",
