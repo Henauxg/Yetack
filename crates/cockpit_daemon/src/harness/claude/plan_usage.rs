@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 use claude_protocol::RateLimitInfo;
 use cockpit_protocol::{PlanUsage, RateLimitStatus, Timestamp, UsageWindow, WindowUsage};
 
-use crate::transcript::words;
+use crate::harness::claude::words;
 
 /// How far a window's reset may move and still be the same window. A new window resets 5 hours
 /// or 7 days after the last.

@@ -27,9 +27,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use strum::{IntoStaticStr, VariantArray};
 
+use crate::harness::claude::{PastTranscript, words};
 use crate::read_file;
 use crate::store::PastFile;
-use crate::transcript::{PastTranscript, words};
 
 pub(crate) const PROJECTS_FOLDER: &str = "projects";
 const SESSION_EXTENSION: &str = "jsonl";

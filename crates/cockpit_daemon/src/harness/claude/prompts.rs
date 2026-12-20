@@ -4,7 +4,7 @@ use claude_protocol::{Base64Image, ContentBlock, ImageBlock, ImageSource, InputL
 use cockpit_protocol::{Effort, Prompt};
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
-use crate::transcript::words;
+use crate::harness::claude::words;
 
 /// Names the Claude session, for Claude Code's resume list and `sessions.list`.
 const RENAME_COMMAND: &str = "/rename";

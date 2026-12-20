@@ -21,13 +21,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time;
 
 use crate::blocking::{self, BlockingError, Scope};
+use crate::harness::claude::InterruptedTurn;
 use crate::hub::agents::respond;
 use crate::hub::input::{HubInput, Reply};
 use crate::hub::start::{AfterStart, FolderRequest, Opening};
 use crate::hub::state::{CLIENT_QUEUE, Hub};
 use crate::hub::transfers::{self, Arrival, Leaving};
 use crate::hub::{errors, state};
-use crate::process::InterruptedTurn;
 use crate::project_memory;
 use crate::session_copy::{
     self, Copied, CopyCount, CopyError, CopyTicket, Placed, SessionPlace, SideFiles, Source,
@@ -1363,7 +1363,7 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use claude_protocol::OutputLine;
+    use crate::harness::Message;
     use cockpit_protocol::{
         AccountAddParams, CredentialSource, Event, Frame, Repository, Request, ResponseResult,
         SessionResumeParams, SessionUse, StartParams,
@@ -1484,12 +1484,12 @@ done
             "type": "system", "subtype": "init", "session_id": "fork-session",
             "model": "opus", "permissionMode": "default"
         });
-        let line: OutputLine = init.to_string().parse().unwrap();
+        let message = Message::claude(&init.to_string());
         let generation = hub.agents[&agent].generation;
         hub.handle(HubInput::Process {
             agent,
             generation,
-            event: ProcessEvent::Line(Box::new(line)),
+            event: ProcessEvent::Message(message),
         });
         let summary = hub.agents[&agent].view.summary();
         assert_eq!(summary.session_use, SessionUse::Own, "its own session now");

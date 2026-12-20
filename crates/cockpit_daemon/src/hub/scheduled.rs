@@ -8,12 +8,12 @@ use cockpit_protocol::{
     Timestamp,
 };
 
+use crate::harness::HarnessKind;
+use crate::harness::claude::InterruptedTurn;
 use crate::hub::start::AfterStart;
 use crate::hub::state::{Agent, Hub};
 use crate::hub::{errors, state};
-use crate::process::InterruptedTurn;
 use crate::store::StoredPrompt;
-use crate::transcript::prompts;
 
 /// The longest text of a scheduled prompt, written as JSON. Every details event carries the texts
 /// of all of them, which must stay well under a frame.
@@ -39,7 +39,12 @@ impl Hub {
             at,
             trigger,
         } = params;
-        check_prompt(&prompt)?;
+        // An agent that does not exist gets its error further on.
+        let harness = self
+            .agents
+            .get(&id)
+            .map_or(HarnessKind::default(), |agent| agent.harness.kind());
+        check_prompt(harness, &prompt)?;
         let ahead = u64::try_from(MAX_SCHEDULE_AHEAD.as_millis()).unwrap_or(u64::MAX);
         let latest = now.unix_millis().saturating_add(ahead);
         if at.unix_millis() > latest {
@@ -252,9 +257,9 @@ fn must_wait(agent: &Agent) -> Option<ErrorBody> {
     })
 }
 
-/// The checks of a prompt the daemon keeps: it goes to `claude` as any prompt does, and its text
-/// travels in every details event.
-fn check_prompt(prompt: &Prompt) -> Result<(), ErrorBody> {
+/// The checks of a prompt the daemon keeps: it goes to the agent's harness as any prompt does, and
+/// its text travels in every details event.
+fn check_prompt(harness: HarnessKind, prompt: &Prompt) -> Result<(), ErrorBody> {
     if prompt.text.trim().is_empty() && prompt.images.is_empty() {
         return Err(errors::invalid("the message is empty".to_owned()));
     }
@@ -264,7 +269,8 @@ fn check_prompt(prompt: &Prompt) -> Result<(), ErrorBody> {
             "a scheduled message holds at most {MAX_TEXT_BYTES} bytes of text"
         )));
     }
-    prompts::prompt_line(prompt)
+    harness
+        .prompt_line(prompt)
         .map(|_| ())
         .ok_or_else(|| errors::internal("cannot encode the prompt".to_owned()))
 }

@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use claude_protocol::RateLimitInfo;
 use cockpit_protocol::{
     Account, AccountAddParams, AccountChangeParams, AccountId, AccountPlanUsage, AccountState,
     AgentId, CONSOLE_LOGIN_FLAG, CredentialSource, EnvironmentCredentials, ErrorBody, ErrorCode,
@@ -16,13 +15,13 @@ use crate::accounts::{
     check_logins, environment_credentials, sign_in_command,
 };
 use crate::daemon_config::HOME_ENV;
+use crate::harness::PlanUsageReport;
 use crate::hub::input::{HubInput, Reply};
 use crate::hub::state::{self, Hub};
 use crate::hub::{agents, errors};
 use crate::process::program;
 use crate::sessions::AccountFolder;
 use crate::store::{DaemonSettings, LogName};
-use crate::transcript::plan_usage;
 
 impl Hub {
     pub(super) fn account(&self, id: AccountId) -> Result<Account, ErrorBody> {
@@ -340,11 +339,12 @@ impl Hub {
         Ok(())
     }
 
-    /// Applies a `rate_limit_event` of one of the account's agents, and tells the clients when
-    /// the usage changed: the default account's with the event an older app reads too.
-    pub(super) fn plan_usage_reported(&mut self, account: AccountId, info: &RateLimitInfo) {
+    /// Applies what the harness of one of the account's agents said of its plan usage, and tells
+    /// the clients when the usage changed: the default account's with the event an older app reads
+    /// too.
+    pub(super) fn plan_usage_reported(&mut self, account: AccountId, report: &PlanUsageReport) {
         let usage = self.plan_usage.entry(account).or_default();
-        if !plan_usage::apply(usage, info, state::now()) {
+        if !report.apply(usage, state::now()) {
             return;
         }
         let usage = usage.clone();
@@ -546,7 +546,6 @@ mod tests {
     /// restart reads the last reading's time back from the log.
     #[test]
     fn plan_usage_reported_goes_out_and_comes_back_with_its_time() {
-        use claude_protocol::{OutputLine, RateLimitInfo};
         use cockpit_protocol::{PlanUsage, UsageWindow};
 
         use crate::store::StateDir;
@@ -556,14 +555,10 @@ mod tests {
         let mut hub = Hub::for_tests(&state);
         let (client, mut frames) = mpsc::channel(16);
         hub.clients.push(client);
-        let info = |utilization: f64| -> RateLimitInfo {
-            let line = format!(
+        let info = |utilization: f64| {
+            PlanUsageReport::claude(&format!(
                 r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"allowed","rateLimitType":"five_hour","utilization":{utilization},"resetsAt":1800000000}}}}"#
-            );
-            let OutputLine::RateLimitEvent(event) = line.parse().unwrap() else {
-                panic!("not a rate limit event");
-            };
-            event.rate_limit_info
+            ))
         };
 
         hub.plan_usage_reported(AccountId::DEFAULT, &info(0.4));

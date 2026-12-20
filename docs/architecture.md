@@ -272,7 +272,7 @@ The new list of commands goes to every client in a `CommandsChanged` event.
 
 `agent.read_file`, `agent.list_dir` and `agent.find_files` reach any file the daemon's user can read, as an IDE does, since the agent's commands already can.
 A path with `..` is refused.
-A relative name is also searched for in each git checkout that holds a file the agent read or changed, unless that checkout is `/` or holds the home folder.
+A relative name is also searched for in each git checkout that holds a file the agent read or changed, unless that checkout is `/` or holds the home folder. The daemon knows those files from what each tool call does, which the harness says whatever its tools are called: running a command, reading or changing a file, searching, the web, an MCP tool, a subagent or a skill (module `transcript::tools`). A call read back from the log gets it from the harness too.
 The path of a file the agent changed is searched for only in the checkout that held it, by its name, once the file is gone: the agent may have moved it (`read_file.rs`).
 `agent.read_file` opens only a regular file, because opening a device can act on it (a serial port resets its board).
 Each request checks again what it opened, so a link swapped in after the checks cannot reach a device or a FIFO.
@@ -354,9 +354,10 @@ The shutdown blocks, so the app calls it from a thread outside any runtime.
 ### Tasks and ownership
 
 The daemon is a set of tokio tasks that talk over channels. No state is shared behind a mutex.
-The **Hub** owns every agent's state, numbers and logs the events, and sends them to every client. Its module `transcript` is the only place that turns Claude Code messages into transcript items.
+The **Hub** owns every agent's state, numbers and logs the events, and sends them to every client.
+The hub asks an agent's harness for what it needs in neutral requests, and gets back what the harness read of its answers and lines (module `harness`), so that no harness's wire format reaches it. Each agent has its harness, which holds what reading its process's lines needs. Claude Code is the only harness so far: module `harness::claude` holds its command line, its control requests, and its reader, which turns its lines into the agent's view. The view (module `transcript`) keeps its own rules, whatever the harness: what waits for an answer, whether a turn runs, and how subagents and tasks end.
 The hub handles one input at a time, so a wait on an agent's folder on a mount that never answers would hold every agent and every client. Resolving a folder the app sends, checking an agent's folder, starting `claude` in it (module `hub::start`) and starting a terminal's shell there (module `hub::terminals`) run in tasks, as the file and git requests do, and the hub carries on when the answer comes back as one of its inputs.
-A **Claude process** task owns each running `claude`. The **Server** checks each peer, and a **Connection** task serves each client.
+A **Process** task owns each agent's running process (module `process`), and knows no harness: the agent's harness reads each line the process writes, encodes each line for it, says how the raw log keeps a line, and picks the ids of the daemon's requests (`harness/claude/wire.rs` for Claude Code). The **Server** checks each peer, and a **Connection** task serves each client.
 A client that reads too slowly is disconnected rather than buffered without bound. It reconnects with the number of the last event it got.
 A client that answers pings and goes silent for 90 seconds is disconnected too (see [Heartbeat](#heartbeat)). The **Connection** task sends the pings and watches the silence, so the hub knows nothing of it.
 
@@ -390,7 +391,7 @@ A client that answers pings and goes silent for 90 seconds is disconnected too (
   Either way, stopping the agent stops its MCP servers and commands too, and on Windows the job also ends when the app dies. When Windows cannot make the job, `claude` runs and stops alone.
 - An agent given no effort runs at the one Claude Code picks, which the daemon asks for with `get_settings`. It does not read the settings files itself, since the user's own `effortLevel` counts only for some models. `claude.defaults` asks a `claude` of its own the same question before an agent starts.
 - Effort and the session's name have no control request, so the daemon sends `/effort` and `/rename` as prompts.
-  Claude Code runs them without Claude: they show no working agent, and their `result` ends no turn, even one a prompt sent meanwhile started (`transcript/agent_view.rs`).
+  Claude Code runs them without Claude: they show no working agent, and their `result` ends no turn, even one a prompt sent meanwhile started (`harness/claude/reader.rs`).
   Claude Code restates the session's saved name as it starts, but the daemon keeps the agent's own, so a rename made while the agent was stopped stays.
 - A prompt goes to stdin as a `user` message, never as an argument: other users can read arguments with `ps`.
   A prompt sent while the agent works is either queued in the daemon until a turn ends with every steered prompt read, or steered: written to stdin at once, for Claude Code to read at the next tool boundary or turn.
@@ -484,7 +485,7 @@ The "Resume a session" tab has three more requests. They came after protocol 20,
 
 The bypass permissions mode comes back only for the app's undo, a resume within 30 seconds of the close. A later resume gives the default mode, so that it never skips the permission checks unasked. From the file, the plan mode gives the default mode too, since the file does not record a plan's approval. An unknown mode name gives the default mode. A recorded default mode goes as `--permission-mode=default`: without the flag, the settings' default mode would apply.
 A fork names the session it forks until its `claude` reports its own, so `sessions.resume` of that session never opens the fork: it resumes the agent that has the session, or makes a new one.
-It reads the session file before the agent exists, through the same conversion as `claude`'s stdout (`transcript/past_transcript.rs`).
+It reads the session file before the agent exists, through the same conversion as `claude`'s stdout (`harness/claude/past_transcript.rs`).
 The newest 2,000 items show, with ids up to 2,001. The agent numbers its own items from 2,002, so the ids never clash.
 The past items go in no event: `agent.history` serves them. A restarted daemon reads the same bytes again, since Claude Code only appends to the file.
 

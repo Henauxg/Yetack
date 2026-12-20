@@ -707,11 +707,11 @@ mod tests {
     use cockpit_protocol::{ItemBody, MessageOrigin, PromptDelivery, Request};
     use tokio::sync::mpsc;
 
+    use crate::harness::ProcessSession;
     use crate::hub::folders::{MoveStage, PendingMove};
     use crate::store::{AgentRecord, AgentsFile, LogName, ResumeAs, StateDir};
     #[cfg(unix)]
     use crate::test_script;
-    use crate::transcript::ProcessSession;
     use crate::windows_path;
 
     use super::*;
@@ -1411,8 +1411,11 @@ mod tests {
         tasks_file_with(&state_dir, id, spec(runs_in));
         let mut hub = Hub::for_tests(&state_dir);
         hub.agents.get_mut(&AgentId::new(2)).unwrap().starting = true;
-        let working = &mut hub.agents.get_mut(&AgentId::new(3)).unwrap().view;
-        working.process_started(ProcessSession::Resumed);
+        let agent = hub.agents.get_mut(&AgentId::new(3)).unwrap();
+        agent
+            .harness
+            .process_started(&mut agent.view, ProcessSession::Resumed);
+        let working = &mut agent.view;
         working.add_prompt(
             &Prompt {
                 text: "Go on".to_owned(),

@@ -7,10 +7,6 @@ use std::pin::Pin;
 use std::process::ExitStatus;
 use std::time::{Duration, SystemTime};
 
-use claude_protocol::{
-    ControlRequest, ControlRequestId, ControlResponse, IncomingRequest, InputLine, OutputLine,
-    ParseError,
-};
 use cockpit_protocol::{ProcessId, Timestamp};
 use serde_json::Value;
 use tokio::io::BufReader;
@@ -18,12 +14,13 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::process::claude_command::ClaudeCommand;
+use crate::harness::{
+    HarnessKind, HarnessRequest, Line, Message, Received, RequestId, RequestLine,
+};
 #[cfg(windows)]
 use crate::process::job::{self, Job};
 use crate::process::line_reader::{LineReader, ReadLine};
 use crate::process::process_error::ProcessError;
-use crate::process::program;
 #[cfg(windows)]
 use crate::process::program::Launch;
 use crate::store::{Direction, RawLog};
@@ -38,17 +35,13 @@ const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
 /// Stderr lines waiting for the task before the stderr reader stops reading.
 const STDERR_BUFFER: usize = 64;
 
-const CONTROL_ID_PREFIX: &str = "cockpit-";
-/// What a control request the daemon cannot handle gets as an answer.
-const UNHANDLED_REQUEST: &str = "Yetack does not handle this request";
-
 /// What the hub asks of the process.
 #[derive(Debug)]
 enum ProcessCommand<T> {
-    Write(InputLine),
+    Write(Line),
     /// The answer comes back as a [`ProcessEvent::ControlAnswer`] carrying `tag`.
     Control {
-        request: ControlRequest,
+        request: HarnessRequest,
         tag: T,
     },
     /// Closes stdin, and kills `claude` if it does not exit in time.
@@ -61,7 +54,7 @@ enum ProcessCommand<T> {
 #[derive(Debug)]
 pub(crate) enum ProcessEvent<T> {
     /// A line that is not an answer to the daemon's control requests.
-    Line(Box<OutputLine>),
+    Message(Message),
     ControlAnswer {
         tag: T,
         result: Result<Value, ControlFailure>,
@@ -107,13 +100,13 @@ impl<T> ProcessHandle<T> {
         self.job.as_ref()
     }
 
-    pub(crate) fn write(&self, line: InputLine) {
+    pub(crate) fn write(&self, line: Line) {
         // A process that ended reports it with `Exited`.
         let _ = self.commands.send(ProcessCommand::Write(line));
     }
 
     /// Returns the tag when the process has ended, so its caller can answer.
-    pub(crate) fn control(&self, request: ControlRequest, tag: T) -> Result<(), T> {
+    pub(crate) fn control(&self, request: HarnessRequest, tag: T) -> Result<(), T> {
         match self.commands.send(ProcessCommand::Control { request, tag }) {
             Ok(()) => Ok(()),
             Err(unsent) => match unsent.0 {
@@ -158,42 +151,13 @@ impl<T> fmt::Debug for Spawned<T> {
     }
 }
 
-/// Starts `claude`, and makes the task that owns it. Each event goes to `events` through `wrap`.
-/// It waits until `claude` runs in its folder, so a folder on a stuck mount holds it.
-pub(crate) fn spawn<T, M, W>(
-    command: &ClaudeCommand,
-    raw_log: Option<RawLog>,
-    events: mpsc::Sender<M>,
-    wrap: W,
-) -> Result<Spawned<T>, ProcessError>
-where
-    T: Send + 'static,
-    M: Send + 'static,
-    W: Fn(ProcessEvent<T>) -> M + Send + 'static,
-{
-    let program = program::resolve(&command.launcher);
-    let process = command
-        .to_command(&program)
-        .map_err(|source| ProcessError::Spawn {
-            program: program.path.clone(),
-            source,
-        })?;
-    #[cfg(windows)]
-    let launch = program.launch();
-    start(
-        process,
-        &program.path,
-        raw_log,
-        events,
-        wrap,
-        #[cfg(windows)]
-        launch,
-    )
-}
-
-fn start<T, M, W>(
+/// Starts `command`, whose lines `harness` reads and writes, and makes the task that owns it. Each
+/// event goes to `events` through `wrap`. It waits until the process runs in its folder, so a
+/// folder on a stuck mount holds it.
+pub(crate) fn start<T, M, W>(
     mut command: Command,
     program: &Path,
+    harness: HarnessKind,
     raw_log: Option<RawLog>,
     events: mpsc::Sender<M>,
     wrap: W,
@@ -243,6 +207,7 @@ where
         child,
         #[cfg(windows)]
         job,
+        harness,
         stdin: Some(stdin_lines),
         raw_log,
         pending: HashMap::new(),
@@ -278,13 +243,14 @@ struct PendingControl<T> {
 
 struct Task<T, M, W> {
     child: Child,
+    harness: HarnessKind,
     /// Holds `claude` and every process it started. `None` when Windows could not make one.
     #[cfg(windows)]
     job: Option<Job>,
     /// `None` once stdin is closed.
     stdin: Option<mpsc::UnboundedSender<String>>,
     raw_log: Option<RawLog>,
-    pending: HashMap<ControlRequestId, PendingControl<T>>,
+    pending: HashMap<RequestId, PendingControl<T>>,
     next_control: u64,
     stop_deadline: Option<Instant>,
     events: mpsc::Sender<M>,
@@ -414,9 +380,10 @@ where
                     };
                     return self.report(answer).await;
                 }
-                let id = ControlRequestId::new(format!("{CONTROL_ID_PREFIX}{}", self.next_control));
+                let RequestLine { id, line } =
+                    self.harness.request_line(self.next_control, request);
                 self.next_control = self.next_control.saturating_add(1);
-                self.send_line(&InputLine::control_request(id.clone(), request));
+                self.send_line(&line);
                 let deadline = Instant::now() + CONTROL_TIMEOUT;
                 self.pending.insert(id, PendingControl { tag, deadline });
                 Ok(())
@@ -432,52 +399,44 @@ where
 
     async fn received(&mut self, line: &str) -> Result<(), HubGone> {
         self.raw(Direction::FromClaude, line);
-        let parsed: OutputLine = match line.parse() {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                tracing::warn!(%error, "skipped a line from claude");
-                if let ParseError::MalformedLine {
-                    request_id: Some(id),
-                    ..
-                } = error
-                {
-                    self.refuse(id);
-                }
-                return Ok(());
-            }
-        };
-        match parsed {
-            OutputLine::ControlResponse(response) => self.answered(response).await,
-            OutputLine::ControlRequest(request)
-                if matches!(request.request, IncomingRequest::Other(_)) =>
-            {
-                self.refuse(request.request_id);
+        match self.harness.read_line(line) {
+            Received::Answer { id, result } => self.answered(&id, result).await,
+            Received::Message(message) => self.report(ProcessEvent::Message(message)).await,
+            Received::Unhandled { refusal } => {
+                self.refuse(&refusal);
                 Ok(())
             }
-            line => self.report(ProcessEvent::Line(Box::new(line))).await,
+            Received::Unreadable { error, refusal } => {
+                tracing::warn!(%error, "skipped a line from claude");
+                if let Some(refusal) = refusal {
+                    self.refuse(&refusal);
+                }
+                Ok(())
+            }
+            Received::Ignored => Ok(()),
         }
     }
 
-    /// Answers a control request the daemon cannot handle, so Claude Code does not wait forever.
-    fn refuse(&mut self, id: ControlRequestId) {
-        tracing::warn!(id = id.as_str(), "refused a control request from claude");
-        self.send_line(&InputLine::control_error(id, UNHANDLED_REQUEST.to_owned()));
+    /// Answers a request the daemon cannot handle, so the process does not wait forever.
+    fn refuse(&mut self, refusal: &RequestLine) {
+        let id = refusal.id.as_str();
+        tracing::warn!(id, "refused a control request from claude");
+        self.send_line(&refusal.line);
     }
 
-    /// Routes an answer to one of the daemon's control requests. Claude Code also echoes the
-    /// answers the daemon sends to its own requests: those carry ids the daemon did not pick.
-    async fn answered(&mut self, response: ControlResponse) -> Result<(), HubGone> {
-        let Some(control) = response.request_id().and_then(|id| self.pending.remove(id)) else {
+    /// Routes an answer to one of the daemon's requests. An answer under an id the daemon did not
+    /// pick, or whose request expired, goes nowhere.
+    async fn answered(
+        &mut self,
+        id: &RequestId,
+        result: Result<Value, String>,
+    ) -> Result<(), HubGone> {
+        let Some(control) = self.pending.remove(id) else {
             return Ok(());
-        };
-        let result = match response {
-            ControlResponse::Success(success) => Ok(success.response),
-            ControlResponse::Error(error) => Err(ControlFailure::Refused(error.error)),
-            ControlResponse::Unknown(body) => Err(ControlFailure::Refused(body.to_string())),
         };
         self.report(ProcessEvent::ControlAnswer {
             tag: control.tag,
-            result,
+            result: result.map_err(ControlFailure::Refused),
         })
         .await
     }
@@ -491,7 +450,7 @@ where
             tracing::warn!("claude did not exit after its stdin closed: killing it");
             self.kill_tree();
         }
-        let expired: Vec<ControlRequestId> = self
+        let expired: Vec<RequestId> = self
             .pending
             .iter()
             .filter(|(_, control)| control.deadline <= now)
@@ -520,8 +479,8 @@ where
         }
     }
 
-    fn send_line(&mut self, line: &InputLine) {
-        let text = match line.to_line() {
+    fn send_line(&mut self, line: &Line) {
+        let text = match self.harness.encode(line) {
             Ok(text) => text,
             Err(error) => {
                 tracing::warn!(%error, "cannot encode a line for claude");
@@ -532,7 +491,7 @@ where
             tracing::debug!("dropped a line for claude: its stdin is closed");
             return;
         }
-        match line.redacted().map(|redacted| redacted.to_line()) {
+        match self.harness.redacted(line) {
             None => self.raw(Direction::ToClaude, &text),
             Some(Ok(redacted)) => self.raw(Direction::ToClaude, &redacted),
             Some(Err(error)) => tracing::warn!(%error, "cannot encode a redacted line for the log"),
@@ -667,6 +626,8 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
     use std::process::Stdio;
 
+    use claude_protocol::OutputLine;
+
     use super::*;
 
     #[test]
@@ -728,6 +689,7 @@ mod tests {
         let handle: ProcessHandle<u8> = start(
             shell(script),
             Path::new("sh"),
+            HarnessKind::Claude,
             None,
             events_sender,
             |event| event,
@@ -735,14 +697,14 @@ mod tests {
         .unwrap()
         .run();
 
-        handle.control(ControlRequest::Initialize, 7).unwrap();
+        handle.control(HarnessRequest::Open, 7).unwrap();
 
         let ProcessEvent::ControlAnswer { tag, result } = next(&mut events).await else {
             panic!("expected the answer first");
         };
         assert_eq!(tag, 7);
         assert_eq!(result.unwrap()["commands"], serde_json::json!([]));
-        let ProcessEvent::Line(line) = next(&mut events).await else {
+        let ProcessEvent::Message(Message::Claude(line)) = next(&mut events).await else {
             panic!("expected a line: the task handles the lines before it");
         };
         let OutputLine::System(_) = *line else {
@@ -752,7 +714,7 @@ mod tests {
             panic!("expected the exit");
         };
         assert_eq!(notice, "claude exited with status 3");
-        assert_eq!(handle.control(ControlRequest::Interrupt, 8), Err(8));
+        assert_eq!(handle.control(HarnessRequest::Interrupt, 8), Err(8));
     }
 
     #[tokio::test]
@@ -761,6 +723,7 @@ mod tests {
         let handle: ProcessHandle<u8> = start(
             shell("read -r line"),
             Path::new("sh"),
+            HarnessKind::Claude,
             None,
             events_sender,
             |event| event,
@@ -768,7 +731,7 @@ mod tests {
         .unwrap()
         .run();
 
-        handle.control(ControlRequest::McpStatus, 1).unwrap();
+        handle.control(HarnessRequest::McpStatus, 1).unwrap();
 
         let ProcessEvent::ControlAnswer { tag, result } = next(&mut events).await else {
             panic!("expected the failed answer");
@@ -786,6 +749,7 @@ mod tests {
         let handle: ProcessHandle<u8> = start(
             shell("while read -r line; do :; done; exit 0"),
             Path::new("sh"),
+            HarnessKind::Claude,
             None,
             events_sender,
             |event| event,
@@ -808,6 +772,7 @@ mod tests {
         let handle: ProcessHandle<u8> = start(
             shell("exec sleep 600"),
             Path::new("sh"),
+            HarnessKind::Claude,
             None,
             events_sender,
             |event| event,

@@ -6,10 +6,13 @@ use std::process::Stdio;
 use claude_protocol::PermissionMode;
 use cockpit_protocol::ClaudeSessionId;
 use tokio::process::Command;
+use tokio::sync::mpsc;
 
 use crate::accounts::ClaudeEnv;
+use crate::harness::HarnessKind;
 use crate::process::program::{self, ClaudeLauncher, ClaudeProgram};
-use crate::store::ResumeAs;
+use crate::process::{self, ProcessError, ProcessEvent, Spawned};
+use crate::store::{RawLog, ResumeAs};
 
 const STREAM_JSON: &str = "stream-json";
 /// JSON in and out, approvals over stdio, and prompts echoed back.
@@ -141,6 +144,40 @@ impl ClaudeCommand {
 
 fn flag(name: &str, value: &str) -> OsString {
     OsString::from(format!("{name}={value}"))
+}
+
+/// Starts `claude`, and makes the task that owns it. Each event goes to `events` through `wrap`.
+/// It waits until `claude` runs in its folder, so a folder on a stuck mount holds it.
+pub(crate) fn spawn<T, M, W>(
+    command: &ClaudeCommand,
+    raw_log: Option<RawLog>,
+    events: mpsc::Sender<M>,
+    wrap: W,
+) -> Result<Spawned<T>, ProcessError>
+where
+    T: Send + 'static,
+    M: Send + 'static,
+    W: Fn(ProcessEvent<T>) -> M + Send + 'static,
+{
+    let program = program::resolve(&command.launcher);
+    let child = command
+        .to_command(&program)
+        .map_err(|source| ProcessError::Spawn {
+            program: program.path.clone(),
+            source,
+        })?;
+    #[cfg(windows)]
+    let launch = program.launch();
+    process::start(
+        child,
+        &program.path,
+        HarnessKind::Claude,
+        raw_log,
+        events,
+        wrap,
+        #[cfg(windows)]
+        launch,
+    )
 }
 
 #[cfg(test)]

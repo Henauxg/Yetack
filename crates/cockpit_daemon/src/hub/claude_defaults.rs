@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use claude_protocol::{ControlRequest, SettingsAnswer};
 use cockpit_protocol::{ClaudeDefaults, ClaudeDefaultsParams, ErrorBody, ErrorCode, ResponseBody};
 use serde_json::Value;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
@@ -15,15 +14,14 @@ use tokio::time::{self, Instant};
 
 use crate::accounts::ClaudeEnv;
 use crate::blocking::{self, Scope};
+use crate::harness::claude::{self, ClaudeCommand, InterruptedTurn, UserSetup};
+use crate::harness::{HarnessKind, HarnessRequest};
 use crate::hub::agents::{self, respond};
 use crate::hub::input::Reply;
 use crate::hub::state::Hub;
 use crate::hub::{errors, start};
-use crate::process::{
-    self, ClaudeCommand, ControlFailure, InterruptedTurn, ProcessEvent, ProcessHandle, UserSetup,
-};
+use crate::process::{ControlFailure, ProcessEvent, ProcessHandle};
 use crate::store::{self, ResumeAs};
-use crate::transcript::words;
 
 /// The most `claude` processes of `claude.defaults` that run at once, across the daemon.
 pub(super) const MAX_PROBES: usize = 4;
@@ -159,7 +157,7 @@ async fn ask(
     let folder = command.folder.clone();
     let (events, mut received) = mpsc::channel(EVENTS);
     let spawned = blocking::run(deadline, Scope::Folder(&folder), move || {
-        process::spawn(&command, None, events, std::convert::identity)
+        claude::spawn(&command, None, events, std::convert::identity)
     })
     .await
     .map_err(|error| start::not_answered(&folder, &error))?
@@ -167,7 +165,7 @@ async fn ask(
     let process = KillOnDrop(spawned.run());
     process
         .0
-        .control(ControlRequest::GetSettings, ())
+        .control(HarnessRequest::AppliedSettings, ())
         .map_err(|()| exited("claude exited"))?;
     loop {
         match received.recv().await {
@@ -179,7 +177,7 @@ async fn ask(
                     permit,
                 });
             }
-            Some(ProcessEvent::Line(_)) => {}
+            Some(ProcessEvent::Message(_)) => {}
             Some(ProcessEvent::Exited { notice }) => return Err(exited(&notice)),
             None => return Err(exited("claude exited")),
         }
@@ -216,12 +214,12 @@ fn defaults(result: Result<Value, ControlFailure>) -> Result<ResponseBody, Error
         ),
         ControlFailure::Exited => exited("claude exited"),
     })?;
-    let answer = SettingsAnswer::try_from(&body)
-        .map_err(|error| ErrorBody::new(ErrorCode::ClaudeFailed, error.to_string()))?;
-    let effort = answer.applied.effort.as_deref();
+    let applied = HarnessKind::Claude
+        .read_applied_settings(&body)
+        .map_err(|error| ErrorBody::new(ErrorCode::ClaudeFailed, error))?;
     Ok(ResponseBody::ClaudeDefaults(ClaudeDefaults {
-        model: answer.applied.model,
-        effort: effort.and_then(words::effort_from_word),
+        model: applied.model,
+        effort: applied.effort,
     }))
 }
 

@@ -12,6 +12,7 @@ mod daemon;
 mod daemon_config;
 mod error_chain;
 mod git;
+mod harness;
 mod hub;
 mod in_app_daemon;
 mod lock_holder;

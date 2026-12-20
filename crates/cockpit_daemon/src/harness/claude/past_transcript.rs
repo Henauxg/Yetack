@@ -3,21 +3,21 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use claude_protocol::OutputLine;
 use cockpit_protocol::{ItemBody, ItemId, NoticeKind, TranscriptItem};
 
-use crate::transcript::agent_view::AgentView;
+use crate::harness::claude::Reader;
+use crate::transcript::{AgentView, LAST_PAST_ID};
 
 /// The most items a past session shows. The app keeps as many for an agent it does not show.
 const MAX_PAST_ITEMS: usize = 2_000;
-/// The id of a past session's newest item, whatever the number of items. An agent made from a
-/// past session numbers its own items after it, so the two never share an id.
-pub(crate) const LAST_PAST_ID: u32 = 2_001;
 const LEFT_OUT_NOTICE: &str = "Older messages of this session are not shown";
 
 pub(crate) struct PastTranscript {
     view: AgentView,
+    reader: Reader,
     left_out: bool,
 }
 
@@ -26,13 +26,14 @@ impl PastTranscript {
     pub(crate) fn new(folder: PathBuf) -> Self {
         Self {
             view: AgentView::new_for_session_file(folder),
+            reader: Reader::new(Duration::ZERO),
             left_out: false,
         }
     }
 
     /// Reads one line of the session file.
     pub(crate) fn add(&mut self, line: OutputLine) {
-        self.view.apply_session_line(line);
+        self.reader.apply_session_line(&mut self.view, line);
         // Trimmed in batches, so it holds at most twice the items it keeps.
         if self.view.items().len() > 2 * MAX_PAST_ITEMS {
             self.view.keep_newest(MAX_PAST_ITEMS);

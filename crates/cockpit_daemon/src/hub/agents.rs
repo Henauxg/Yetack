@@ -6,7 +6,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use claude_protocol::{ControlRequest, InputLine, OutputLine};
 use cockpit_protocol::{
     AccountId, AgentId, AgentStatus, AgentSummary, AnswerParams, COMMAND_PREFIX, ClaudeSessionId,
     CostUsd, EffortSource, ErrorBody, ErrorCode, Event, MAX_TITLE_CHARS, Mark, MarkParams,
@@ -18,17 +17,19 @@ use tokio::runtime::Handle;
 use tokio::time;
 
 use crate::blocking::{self, BlockingError, Scope};
+use crate::harness::claude::InterruptedTurn;
+use crate::harness::claude::prompts::{self, TypedSetting};
+use crate::harness::{Harness, HarnessKind, HarnessRequest, Message};
 use crate::hub::closed_choices::{Choices, Found};
 use crate::hub::folders::{PendingMove, Place};
 use crate::hub::input::{ControlPurpose, HubInput, Reply};
 use crate::hub::start::{AfterStart, FolderRequest, Opening};
 use crate::hub::state::{Agent, DetailsOut, Hub, QueuedPrompt};
 use crate::hub::{errors, start, state};
-use crate::process::{InterruptedTurn, ProcessEvent, STOP_TIMEOUT, Spawned};
+use crate::process::{ProcessEvent, STOP_TIMEOUT, Spawned};
 use crate::sessions::{FoundSession, SessionPast};
 use crate::store::{AgentRecord, LogName, ResumeAs, ScheduledFile};
-use crate::transcript::prompts::TypedSetting;
-use crate::transcript::{AgentView, AnswerError, FollowUp, prompts, words};
+use crate::transcript::{AgentView, AnswerError, FollowUp};
 use crate::{repository, sessions};
 
 /// The longest model name a client may set: every summary carries it.
@@ -54,9 +55,8 @@ impl Hub {
                 // The first snapshot shows it running, as when `claude` started before the hub
                 // served any client.
                 if let Some(agent) = self.agents.get_mut(&id) {
-                    agent
-                        .view
-                        .process_started(start::process_session(&agent.record));
+                    let session = start::process_session(&agent.record);
+                    agent.harness.process_started(&mut agent.view, session);
                 }
                 self.start_process(id, InterruptedTurn::Resume, AfterStart::Restored);
                 self.publish(id);
@@ -147,14 +147,17 @@ impl Hub {
             .values()
             .find(|other| other.record.folder == record.folder)
             .and_then(|other| other.view.summary().repository.clone());
-        let mut view = AgentView::new(summary, self.settings.prompt_cache_ttl());
+        let mut view = AgentView::new(summary);
+        let harness = Harness::new(HarnessKind::Claude, self.settings.prompt_cache_ttl());
         if let Some(past) = past {
             view.show_past(past);
         }
+        harness.classify_tool_calls(&mut view);
         self.agents.insert(
             id,
             Agent {
                 record,
+                harness,
                 view,
                 process: None,
                 generation: start::FIRST_GENERATION,
@@ -314,7 +317,7 @@ impl Hub {
         else {
             return;
         };
-        agent.view.set_restored_cost(cost);
+        agent.harness.set_restored_cost(&mut agent.view, cost);
         self.publish(id);
     }
 
@@ -345,18 +348,18 @@ impl Hub {
             return;
         }
         match event {
-            ProcessEvent::Line(line) => self.claude_line(id, *line),
+            ProcessEvent::Message(message) => self.harness_message(id, message),
             ProcessEvent::ControlAnswer { tag, result } => self.control_answered(id, tag, result),
             ProcessEvent::Exited { notice } => self.process_exited(id, notice),
         }
     }
 
-    fn claude_line(&mut self, id: AgentId, line: OutputLine) {
+    fn harness_message(&mut self, id: AgentId, message: Message) {
         let Some(agent) = self.agents.get_mut(&id) else {
             return;
         };
         let model_before = agent.view.summary().model.clone();
-        let follow_ups = agent.view.apply(line, state::now());
+        let follow_ups = agent.harness.apply(&mut agent.view, message, state::now());
         // A `/model` typed in the composer shows in the next turn's `system/init`: the new model
         // has its own default effort.
         let refresh_effort = model_before.is_some()
@@ -381,12 +384,12 @@ impl Hub {
                 FollowUp::TurnEnded => {
                     self.control(
                         id,
-                        ControlRequest::GetContextUsage,
+                        HarnessRequest::ContextUsage,
                         ControlPurpose::ContextRefresh,
                     );
                     self.send_next_queued(id);
                 }
-                FollowUp::RateLimit(info) => self.plan_usage_reported(account, &info),
+                FollowUp::PlanUsage(report) => self.plan_usage_reported(account, &report),
                 FollowUp::SignInNeeded => {
                     let notice = self.sign_in_notice(account);
                     if let Some(agent) = self.agents.get_mut(&id) {
@@ -401,7 +404,7 @@ impl Hub {
         if refresh_effort {
             self.control(
                 id,
-                ControlRequest::GetSettings,
+                HarnessRequest::AppliedSettings,
                 ControlPurpose::DefaultEffort,
             );
         }
@@ -453,7 +456,9 @@ impl Hub {
         if agent.moving.as_ref().is_some_and(PendingMove::is_stopping) {
             return Err(errors::agent_moving(id));
         }
-        let line = prompts::prompt_line(&prompt)
+        let harness = agent.harness.kind();
+        let line = harness
+            .prompt_line(&prompt)
             .ok_or_else(|| errors::internal("cannot encode the prompt".to_owned()))?;
         let mark = agent.record.mark.after_prompt();
         let mut record_changed = mark != agent.record.mark;
@@ -464,6 +469,7 @@ impl Hub {
         match process {
             Some(process) if !busy => {
                 agent.view.add_prompt_from(&prompt, origin, state::now());
+                agent.harness.prompt_sent(prompt.text.clone());
                 process.write(line);
                 record_changed |= record_typed_setting(agent, &prompt.text);
             }
@@ -518,10 +524,11 @@ impl Hub {
                     agent
                         .view
                         .queued_prompt_started(prompt, &queued.prompt, state::now());
+                    agent.harness.prompt_sent(queued.prompt.text.clone());
                     shown_text = Some(queued.prompt.text);
                     break;
                 }
-                None => agent.view.hidden_prompt_sent(queued.prompt.text),
+                None => agent.harness.hidden_prompt_sent(queued.prompt.text),
             }
         }
         if shown_text.is_some_and(|text| record_typed_setting(agent, &text)) {
@@ -585,7 +592,10 @@ impl Hub {
         if agent.process.is_none() || !agent.record.running {
             return Err(errors::agent_exited(id));
         }
-        let answered = match agent.view.answer(&params.pending, params.answer) {
+        let answered = match agent
+            .harness
+            .answer(&mut agent.view, &params.pending, params.answer)
+        {
             Ok(answered) => answered,
             // Claude Code has it from the first request.
             Err(AnswerError::AlreadyGiven(_)) => return Ok(ResponseBody::Done),
@@ -601,10 +611,11 @@ impl Hub {
         }
         agent.view.note_answer(state::now());
         if let Some(mode) = answered.then_mode {
-            let request = ControlRequest::SetPermissionMode {
-                mode: words::mode_to_claude(mode),
-            };
-            self.control(id, request, ControlPurpose::SetMode { mode, reply: None });
+            self.control(
+                id,
+                HarnessRequest::SetMode(mode),
+                ControlPurpose::SetMode { mode, reply: None },
+            );
         }
         self.publish(id);
         Ok(ResponseBody::Done)
@@ -695,7 +706,7 @@ impl Hub {
         self.closed_choices
             .keep(&agent.record, Instant::now(), state::now());
         if agent.process.is_some() && agent.view.is_busy() {
-            self.control(id, ControlRequest::Interrupt, ControlPurpose::Closing);
+            self.control(id, HarnessRequest::Interrupt, ControlPurpose::Closing);
         }
         self.discard(id);
         Ok(ResponseBody::Done)
@@ -970,11 +981,12 @@ fn send_hidden_prompt(agent: &mut Agent, text: String) {
     if agent.process.is_none() && !agent.starting {
         return;
     }
-    let line = InputLine::prompt(text.clone());
+    let harness = agent.harness.kind();
+    let line = harness.text_line(text.clone());
     match &agent.process {
         Some(process) if !agent.view.is_busy() && agent.queue.is_empty() => {
             process.write(line);
-            agent.view.hidden_prompt_sent(text);
+            agent.harness.hidden_prompt_sent(text);
         }
         Some(_) | None => agent.queue.push_back(QueuedPrompt {
             id: None,
@@ -992,8 +1004,9 @@ fn send_hidden_prompt(agent: &mut Agent, text: String) {
 fn send_quiet_prompt(agent: &mut Agent, text: String) {
     match &agent.process {
         Some(process) if !agent.view.is_busy() && agent.queue.is_empty() => {
-            process.write(InputLine::prompt(text.clone()));
-            agent.view.quiet_prompt_sent(text);
+            let harness = agent.harness.kind();
+            process.write(harness.text_line(text.clone()));
+            agent.harness.quiet_prompt_sent(text);
         }
         Some(_) | None => send_hidden_prompt(agent, text),
     }
@@ -2210,7 +2223,7 @@ mod tests {
             "usage": {"input_tokens": 10, "output_tokens": 20,
                       "cache_creation_input_tokens": 30, "cache_read_input_tokens": 40}
         });
-        hub.claude_line(agent, result.to_string().parse().unwrap());
+        hub.harness_message(agent, Message::claude(&result.to_string()));
         let (reply, _answer) = oneshot::channel();
 
         hub.control_answered(

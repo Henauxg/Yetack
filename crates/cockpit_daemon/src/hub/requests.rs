@@ -4,7 +4,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use claude_protocol::{ControlRequest, TaskId};
 use cockpit_protocol::{
     AgentId, ErrorBody, ErrorCode, Event, FindFilesParams, FoldersListParams, HistoryParams,
     ListDirParams, LocateFilesParams, MAX_LINE_BYTES, MAX_LOCATED_FILES, McpRemoveParams,
@@ -17,6 +16,8 @@ use crate::accounts::ClaudeEnv;
 use crate::blocking::{self, Scope};
 use crate::daemon_config::HOME_ENV;
 use crate::git::GitError;
+use crate::harness::HarnessRequest;
+use crate::harness::claude::words;
 use crate::hub::input::{ControlPurpose, HubInput, Reply};
 use crate::hub::state::{Agent, Hub};
 use crate::hub::{agents, errors, history, start};
@@ -24,7 +25,7 @@ use crate::machine_load::AgentRoot;
 use crate::read_file::{Content, Found};
 use crate::sessions::AccountFolder;
 use crate::store::{DaemonSettings, LogName};
-use crate::transcript::{finished_edits, touched_files, words};
+use crate::transcript::finished_edits;
 use crate::{browse, git, machine_load, mcp_remove, read_file, sessions, speech_hints};
 
 /// The most JSON bytes of edits a file's answer holds.
@@ -63,7 +64,7 @@ impl Hub {
             Request::AgentAnswer(params) => agents::respond(reply, self.answer(params)),
             Request::AgentInterrupt(params) => self.control(
                 params.agent,
-                ControlRequest::Interrupt,
+                HarnessRequest::Interrupt,
                 ControlPurpose::Interrupt(reply),
             ),
             Request::AgentStop(params) => agents::respond(reply, self.stop(params.agent)),
@@ -100,49 +101,47 @@ impl Hub {
             Request::AgentMove(params) => agents::respond(reply, self.move_agent(params)),
             Request::AgentContextUsage(params) => self.control(
                 params.agent,
-                ControlRequest::GetContextUsage,
+                HarnessRequest::ContextUsage,
                 ControlPurpose::ContextUsage(reply),
             ),
             Request::AgentStopTask(params) => self.control(
                 params.agent,
-                ControlRequest::StopTask {
-                    task_id: TaskId::new(params.task.as_str().to_owned()),
-                },
+                HarnessRequest::StopTask(params.task),
                 ControlPurpose::Done(reply),
             ),
             Request::AgentStopProcess(params) => self.stop_process(params, reply),
             Request::AgentMcpStatus(params) => self.control(
                 params.agent,
-                ControlRequest::McpStatus,
+                HarnessRequest::McpStatus,
                 ControlPurpose::McpStatus(Some(reply)),
             ),
             Request::AgentMcpReconnect(params) => self.control(
                 params.agent,
-                ControlRequest::McpReconnect {
-                    server_name: params.server,
+                HarnessRequest::McpReconnect {
+                    server: params.server,
                 },
                 ControlPurpose::McpChanged(reply),
             ),
             Request::AgentMcpToggle(params) => self.control(
                 params.agent,
-                ControlRequest::McpToggle {
-                    server_name: params.server,
+                HarnessRequest::McpToggle {
+                    server: params.server,
                     enabled: params.action == McpToggleAction::Enable,
                 },
                 ControlPurpose::McpChanged(reply),
             ),
             Request::AgentMcpSignIn(params) => self.control(
                 params.agent,
-                ControlRequest::McpAuthenticate {
-                    server_name: params.server,
+                HarnessRequest::McpSignIn {
+                    server: params.server,
                 },
                 ControlPurpose::McpSignIn(reply),
             ),
             Request::AgentMcpSignInCallback(params) => self.control(
                 params.agent,
-                ControlRequest::McpOauthCallbackUrl {
-                    server_name: params.server.clone(),
-                    callback_url: params.callback_url,
+                HarnessRequest::McpSignInCallback {
+                    server: params.server.clone(),
+                    url: params.callback_url,
                 },
                 ControlPurpose::McpSignInFinished {
                     server: params.server,
@@ -153,7 +152,7 @@ impl Hub {
                 let before = self.commands_of(params.agent);
                 self.control(
                     params.agent,
-                    ControlRequest::ReloadSkills,
+                    HarnessRequest::ReloadSkills,
                     ControlPurpose::ReloadSkills { reply, before },
                 );
             }
@@ -161,7 +160,7 @@ impl Hub {
                 let before = self.commands_of(params.agent);
                 self.control(
                     params.agent,
-                    ControlRequest::ReloadPlugins,
+                    HarnessRequest::ReloadPlugins,
                     ControlPurpose::ReloadPlugins { reply, before },
                 );
             }
@@ -293,7 +292,7 @@ impl Hub {
         let agent = self.agent(agent)?;
         Ok(FileAccess {
             folder: agent.record.folder.clone(),
-            touched: touched_files(agent.view.items(), &agent.view.details().changed_files),
+            touched: agent.view.touched_files(),
             home: std::env::var_os(HOME_ENV).map(PathBuf::from),
         })
     }

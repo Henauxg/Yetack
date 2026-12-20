@@ -75,7 +75,7 @@ fn stop_leftovers(restored: &mut Restored) {
     let recorded: Vec<RecordedProcess> = restored
         .agents
         .iter_mut()
-        .filter_map(|(record, _)| record.process.take())
+        .filter_map(|agent| agent.record.process.take())
         .collect();
     machine_load::stop_leftovers(&recorded);
 }
@@ -175,7 +175,7 @@ mod tests {
 
         let status = leftover.wait().unwrap();
         assert_eq!(status.signal(), Some(Signal::TERM.as_raw()));
-        let (record, _) = prepared.restored.agents.first().unwrap();
+        let record = &prepared.restored.agents.first().unwrap().record;
         assert_eq!(record.process, None);
         assert!(record.running, "the agent still resumes");
     }

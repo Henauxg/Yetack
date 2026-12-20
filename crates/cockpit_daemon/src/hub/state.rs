@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use claude_protocol::InputLine;
 use cockpit_protocol::{
     AccountId, AccountPlanUsage, AgentDetails, AgentId, DaemonId, DetailsChange, Event,
     EventRecord, Frame, PlanUsage, Prompt, PromptId, Seq, ServerMessage, SignIn, Snapshot, TaskId,
@@ -23,12 +22,13 @@ use tokio::time::MissedTickBehavior;
 use crate::accounts::KnownLogin;
 use crate::agent_tools::AgentTools;
 use crate::daemon_config::DaemonConfig;
+use crate::harness::{Harness, Line};
 use crate::hub::closed_choices::ClosedChoices;
 use crate::hub::folders::{Clearing, ForkCopy, PendingMove};
 #[cfg(unix)]
 use crate::hub::input::AgentSession;
 use crate::hub::input::{ControlPurpose, HubInput, Joined, Registration};
-use crate::hub::restore::Restored;
+use crate::hub::restore::{Restored, RestoredAgent};
 use crate::hub::start::StartingAgent;
 use crate::hub::terminals::{self, Terminals};
 use crate::hub::transfers::Transfers;
@@ -112,6 +112,7 @@ pub(crate) struct Hub {
 
 pub(super) struct Agent {
     pub(super) record: AgentRecord,
+    pub(super) harness: Harness,
     pub(super) view: AgentView,
     /// `None` while the agent is exited. A stopped agent keeps it, with its stdin closed and
     /// `record.running` false, until the process ends.
@@ -238,7 +239,7 @@ impl Agent {
 pub(super) struct QueuedPrompt {
     /// `None` for a prompt the transcript does not show, such as `/effort high`.
     pub(super) id: Option<PromptId>,
-    pub(super) line: InputLine,
+    pub(super) line: Line,
     pub(super) prompt: Prompt,
 }
 
@@ -255,7 +256,12 @@ impl Hub {
         let agents: BTreeMap<AgentId, Agent> = restored
             .agents
             .into_iter()
-            .map(|(record, mut view)| {
+            .map(|restored_agent| {
+                let RestoredAgent {
+                    record,
+                    mut view,
+                    harness,
+                } = restored_agent;
                 let latest = details.remove(&record.id).map(|latest| DetailsFrame {
                     seq: latest.seq,
                     frame: latest.frame,
@@ -264,6 +270,7 @@ impl Hub {
                 view.set_scheduled_prompts(scheduled.summaries());
                 let agent = Agent {
                     record,
+                    harness,
                     view,
                     scheduled,
                     process: None,

@@ -9,6 +9,7 @@ use cockpit_protocol::{
     SessionUse, SlashCommand, TranscriptItem,
 };
 
+use crate::harness::{Harness, HarnessKind};
 use crate::hub::agents::initial_summary;
 use crate::hub::errors;
 use crate::sessions;
@@ -19,9 +20,16 @@ use crate::store::{
 };
 use crate::transcript::AgentView;
 
+/// An agent read back from the state, with its view and its harness.
+pub(crate) struct RestoredAgent {
+    pub(crate) record: AgentRecord,
+    pub(crate) view: AgentView,
+    pub(crate) harness: Harness,
+}
+
 pub(crate) struct Restored {
     pub(crate) daemon_id: DaemonId,
-    pub(crate) agents: Vec<(AgentRecord, AgentView)>,
+    pub(crate) agents: Vec<RestoredAgent>,
     pub(crate) next_agent: AgentId,
     pub(crate) replay_floor: Option<Seq>,
     pub(crate) settings: DaemonSettings,
@@ -87,7 +95,7 @@ pub(crate) fn restore(state: &StateDir, default_folder: &Path) -> Result<Restore
         details.insert(agent, latest);
     }
     let ttl = settings.prompt_cache_ttl();
-    let agents: Vec<(AgentRecord, AgentView)> = file
+    let agents: Vec<RestoredAgent> = file
         .agents
         .into_iter()
         .map(|record| {
@@ -108,14 +116,20 @@ pub(crate) fn restore(state: &StateDir, default_folder: &Path) -> Result<Restore
                 (Some((_, logged)), None) => logged,
                 (None, None) => AgentDetails::default(),
             };
-            let mut view = AgentView::restore(summary, agent_details, logged.commands, items, ttl);
+            let mut view = AgentView::restore(summary, agent_details, logged.commands, items);
+            let harness = Harness::restored(HarnessKind::Claude, ttl, view.summary().cost);
             // Set on the built view: when the logged summary lacks it, the next publish sends it.
             view.set_session_use(SessionUse::from(record.resume_as));
             let account = settings.accounts.get(record.account, default_folder);
             if let (Some(file), Some(account)) = (&record.past, account) {
                 view.show_past(sessions::past_items(&account.folder, &record.folder, file));
             }
-            (record, view)
+            harness.classify_tool_calls(&mut view);
+            RestoredAgent {
+                record,
+                view,
+                harness,
+            }
         })
         .collect();
     Ok(Restored {
@@ -259,11 +273,11 @@ mod tests {
 
         assert_eq!(restored.last_seq, Some(Seq::new(5)));
         assert_eq!(restored.next_agent, AgentId::new(3));
-        let (_, first) = &restored.agents[0];
+        let first = &restored.agents[0].view;
         assert_eq!(first.summary().turns, 4);
         assert_eq!(first.summary().status, AgentStatus::Exited);
         assert_eq!(first.items(), [notice(1, "changed")]);
-        let (_, second) = &restored.agents[1];
+        let second = &restored.agents[1].view;
         assert_eq!(second.summary().title, "Agent 2");
         assert!(second.items().is_empty());
     }
@@ -293,7 +307,7 @@ mod tests {
 
         let restored = restore(&state, &temp.path().join("claude")).unwrap();
 
-        let (_, view) = &restored.agents[0];
+        let view = &restored.agents[0].view;
         assert_eq!(
             view.summary().claude_code_version,
             Some(ClaudeCodeVersion::new("9.9.9".to_owned()))
@@ -335,7 +349,7 @@ mod tests {
 
         let restored = restore(&state, &temp.path().join("claude")).unwrap();
 
-        let (_, view) = &restored.agents[0];
+        let view = &restored.agents[0].view;
         let tasks: Vec<&str> = view
             .details()
             .tasks
@@ -395,7 +409,7 @@ mod tests {
         let marks: Vec<Mark> = restored
             .agents
             .iter()
-            .map(|(_, view)| view.summary().mark)
+            .map(|agent| agent.view.summary().mark)
             .collect();
         assert_eq!(marks, [Mark::ToHandle, Mark::Unmarked]);
     }
@@ -438,7 +452,7 @@ mod tests {
 
         let mut restored = restore(&state, &temp.path().join("claude")).unwrap();
 
-        let (_, view) = &mut restored.agents[0];
+        let view = &mut restored.agents[0].view;
         assert_eq!(view.summary().session_use, SessionUse::Fork);
         let updates: Vec<SessionUse> = view
             .take_events()
@@ -542,10 +556,10 @@ mod tests {
             restored.plan_usage,
             BTreeMap::from([(AccountId::DEFAULT, usage)])
         );
-        let (_, first) = &restored.agents[0];
+        let first = &restored.agents[0].view;
         assert_eq!(first.summary().turns, 2);
         assert_eq!(first.details(), &details);
-        let (_, second) = &restored.agents[1];
+        let second = &restored.agents[1].view;
         assert_eq!(second.items(), [notice(1, "a"), notice(2, "b")]);
     }
 
@@ -622,7 +636,7 @@ mod tests {
 
         let restored = restore(&state, &temp.path().join("claude")).unwrap();
 
-        let (_, view) = &restored.agents[0];
+        let view = &restored.agents[0].view;
         let ids: Vec<u32> = view.items().iter().map(|item| item.id.get()).collect();
         assert_eq!(ids, [2001, 2002]);
         let ItemBody::UserMessage(message) = &view.items()[0].body else {

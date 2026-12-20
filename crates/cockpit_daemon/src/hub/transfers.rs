@@ -20,6 +20,7 @@ use cockpit_protocol::{
 };
 use tokio::sync::mpsc;
 
+use crate::harness::claude::InterruptedTurn;
 use crate::hub::folders::{
     self, COPY_TIME, Clearing, MoveStage, PendingMove, Place, PlacedCopy, USED_HERE,
     WAITING_FORK_HERE,
@@ -28,7 +29,6 @@ use crate::hub::input::{HubInput, Reply};
 use crate::hub::start::{AfterStart, FolderRequest, Opening};
 use crate::hub::state::Hub;
 use crate::hub::{agents, errors, state};
-use crate::process::InterruptedTurn;
 use crate::session_copy::{self, CopyTicket, Placed, SessionPlace, SideFiles};
 use crate::session_transfer::{self, Incoming, Outgoing, TransferError};
 use crate::sessions::{self, SessionPast};

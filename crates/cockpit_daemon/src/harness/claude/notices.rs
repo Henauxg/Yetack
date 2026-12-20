@@ -3,7 +3,7 @@
 use claude_protocol::{MessageOrigin, OpenWord, OriginKind, TaskNotificationText};
 use cockpit_protocol::{BackgroundTaskStatus, NoticeKind};
 
-use crate::transcript::words;
+use crate::harness::claude::words;
 
 /// The longest notice made from the first line of a message, in characters.
 const MAX_LINE_NOTICE_CHARS: usize = 200;
@@ -23,7 +23,7 @@ const TASK_ENDED: &str = "A background task ended";
 ///   `scheduled: Run the nightly check`.
 ///
 /// A first line is cut to [`MAX_LINE_NOTICE_CHARS`].
-pub(super) fn notices(
+pub(crate) fn notices(
     origin: Option<&MessageOrigin>,
     text: &str,
 ) -> Option<Vec<(String, NoticeKind)>> {
@@ -80,7 +80,7 @@ fn message_line(text: &str) -> &str {
 /// A peer's message without the wrapper Claude Code adds, to unfold under its line: the tags
 /// around it and the bracketed preamble go, and its lines lose their common indent, which
 /// Markdown would draw as a code block. `None` when the body is no more than the line.
-pub(super) fn message_body(text: &str) -> Option<String> {
+pub(crate) fn message_body(text: &str) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
     let start = lines
         .iter()

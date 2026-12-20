@@ -10,7 +10,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use claude_protocol::ControlRequest;
 use cockpit_protocol::{
     AccountId, AgentId, ErrorBody, ErrorCode, ImportStartParams, MessageOrigin, Prompt,
     ResponseBody, ScheduledPromptId, StartParams, TranscriptItem,
@@ -20,6 +19,8 @@ use tokio::time;
 
 use crate::accounts::ClaudeEnv;
 use crate::blocking::{self, BlockingError, Scope};
+use crate::harness::claude::{ClaudeCommand, InterruptedTurn, UserSetup, words};
+use crate::harness::{HarnessRequest, ProcessSession};
 use crate::hub::agents::{STOPPED_WHILE_STARTING, respond};
 use crate::hub::folders::{PlacedCopy, Target};
 use crate::hub::input::{ControlPurpose, HubInput, Reply};
@@ -27,9 +28,8 @@ use crate::hub::state::{Agent, Hub};
 use crate::hub::tasks::{TaskSave, TaskStart};
 use crate::hub::transfers::{self, Arrival};
 use crate::hub::{errors, state};
-use crate::process::{ClaudeCommand, InterruptedTurn, Spawned, UserSetup};
+use crate::process::Spawned;
 use crate::store::{AgentRecord, RawLog};
-use crate::transcript::{ProcessSession, words};
 use crate::{machine_load, read_file};
 
 /// How long resolving a folder, or checking it and starting `claude` or a terminal's shell in it,
@@ -439,16 +439,15 @@ impl Hub {
             return;
         };
         let process = spawned.run();
-        if let Err(purpose) =
-            process.control(ControlRequest::Initialize, ControlPurpose::Initialize)
-        {
+        if let Err(purpose) = process.control(HarnessRequest::Open, ControlPurpose::Initialize) {
             purpose.fail(errors::agent_exited(id));
         }
         agent.starting = false;
         agent.record.process = process.pid().and_then(machine_load::record_process);
         agent.process = Some(process);
         let generation = agent.generation;
-        agent.view.process_started(process_session(&agent.record));
+        let session = process_session(&agent.record);
+        agent.harness.process_started(&mut agent.view, session);
         if let (Some(session), Ok(folder)) = (agent.record.session.clone(), account_folder) {
             self.read_restored_cost(id, generation, folder, session);
         }
@@ -599,7 +598,7 @@ fn spawn_in_folder(
         generation,
         event,
     };
-    crate::process::spawn(command, raw_log, inputs, wrap)
+    crate::harness::claude::spawn(command, raw_log, inputs, wrap)
         .map_err(|error| ErrorBody::new(ErrorCode::ClaudeFailed, errors::chain(&error)))
 }
 
