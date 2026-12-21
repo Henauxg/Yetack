@@ -1,6 +1,7 @@
 //! The messages Claude has not read yet, as the agent's page draws them: the rows above the
 //! composer, and the messages on their way at the end of the chat.
 
+use std::path::PathBuf;
 use std::time::SystemTime;
 
 use cockpit_app::format;
@@ -9,8 +10,7 @@ use cockpit_app::state::waiting_messages::{self, HeldBy, WaitingWords};
 use cockpit_app::state::{AppState, send_later};
 use cockpit_protocol::{AgentId, PromptId, ScheduledPromptId, WaitingState};
 
-/// How many rows that left stay listed, each to fold away in its place.
-const LEFT_ROWS: usize = 8;
+use crate::left_keys::keep_left;
 
 /// Names a message above the composer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,45 +134,33 @@ pub struct Slot {
 
 /// The slots of `rows`, with those `drawn` before that left, in their places.
 pub fn slots(drawn: &[Slot], rows: Vec<WaitingRow>) -> Vec<Slot> {
-    let gone = |slot: &Slot| rows.iter().all(|row| row.key != slot.key);
-    let mut left: Vec<&Slot> = drawn.iter().filter(|slot| gone(slot)).collect();
-    let mut slots: Vec<Slot> = Vec::with_capacity(rows.len() + left.len());
+    let now: Vec<WaitingKey> = rows.iter().map(|row| row.key).collect();
+    let mut before: Vec<&Slot> = drawn.iter().collect();
+    let mut arrived = Vec::new();
     for row in &rows {
         let is_new = drawn.iter().all(|slot| slot.key != row.key);
-        let on_its_way = left.iter().position(|slot| {
+        if !is_new || !matches!(row.key, WaitingKey::Waiting(_)) {
+            continue;
+        }
+        let on_its_way = before.iter().position(|slot| {
             matches!(slot.key, WaitingKey::Sending(_))
+                && !now.contains(&slot.key)
                 && slot.row.as_ref().is_some_and(|sent| sent.text == row.text)
         });
-        let instant = match on_its_way {
-            Some(at) if is_new && matches!(row.key, WaitingKey::Waiting(_)) => {
-                left.remove(at);
-                true
-            }
-            _ => false,
-        };
-        slots.push(Slot {
-            key: row.key,
-            row: Some(row.clone()),
-            instant,
-        });
-    }
-    left.drain(..left.len().saturating_sub(LEFT_ROWS));
-    let kept = drawn
-        .iter()
-        .filter(|slot| !gone(slot) || left.iter().any(|leaving| leaving.key == slot.key));
-    for (at, slot) in kept.enumerate() {
-        if gone(slot) {
-            slots.insert(
-                at.min(slots.len()),
-                Slot {
-                    key: slot.key,
-                    row: None,
-                    instant: false,
-                },
-            );
+        if let Some(at) = on_its_way {
+            before.remove(at);
+            arrived.push(row.key);
         }
     }
-    slots
+    let before: Vec<WaitingKey> = before.into_iter().map(|slot| slot.key).collect();
+    keep_left(&before, &now)
+        .into_iter()
+        .map(|key| Slot {
+            key,
+            row: rows.iter().find(|row| row.key == key).cloned(),
+            instant: arrived.contains(&key),
+        })
+        .collect()
 }
 
 /// A message on its way that starts a turn, which shows at the end of the chat until its echo.
@@ -180,6 +168,8 @@ pub fn slots(drawn: &[Slot], rows: Vec<WaitingRow>) -> Vec<Slot> {
 pub struct OnItsWay {
     pub id: SendingId,
     pub text: String,
+    /// What the paths of its text are relative to.
+    pub folder: PathBuf,
     /// "1 image" when the message holds some.
     pub images: Option<String>,
 }
@@ -194,6 +184,7 @@ pub fn on_their_way(state: &AppState, agent: AgentId) -> Vec<OnItsWay> {
         .map(|prompt| OnItsWay {
             id: prompt.id,
             text: prompt.text.clone(),
+            folder: entry.summary.folder.clone(),
             images: (!prompt.images.is_empty())
                 .then(|| format::count(prompt.images.len(), "image", "images")),
         })
@@ -307,29 +298,6 @@ mod tests {
         assert_eq!(keys(&shown), keys(&drawn));
         let kept: Vec<bool> = shown.iter().map(|slot| slot.row.is_some()).collect();
         assert_eq!(kept, [true, false, true]);
-    }
-
-    #[test]
-    fn only_the_last_rows_that_left_stay_listed() {
-        let prompts = (1..=20).map(|id| waiting(id, "A message", WaitingState::Queued));
-        let mut listed = rows(
-            &state(AgentStatus::Working, prompts.collect()),
-            agent(),
-            NOW,
-        );
-        let drawn = slots(&[], listed.clone());
-        let last = listed.split_off(19);
-
-        let shown = slots(&drawn, last.clone());
-        let emptied = slots(&drawn, Vec::new());
-
-        assert_eq!(shown.len(), LEFT_ROWS + 1);
-        assert_eq!(
-            keys(&shown),
-            keys(&drawn[11..]),
-            "the one that stays is last"
-        );
-        assert_eq!(keys(&emptied), keys(&drawn[12..]));
     }
 
     #[test]

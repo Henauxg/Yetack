@@ -6,6 +6,7 @@ use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
 use super::icons::{Icon, IconKind};
+use super::markdown::Markdown;
 use super::parts;
 use super::presence::use_presence;
 use crate::phone::{Clock, Phone};
@@ -130,7 +131,9 @@ pub fn MessagesOnTheirWay(agent: AgentId) -> Element {
         for message in messages() {
             div { key: "{message.id.get()}", class: "user-message on-its-way appear",
                 div { class: "user-bubble",
-                    "{message.text}"
+                    if !message.text.is_empty() {
+                        Markdown { markdown: message.text, folder: message.folder }
+                    }
                     if let Some(images) = message.images {
                         span { class: "bubble-images", "{images}" }
                     }

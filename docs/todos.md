@@ -62,6 +62,7 @@ Ideas and fixes noted for later. None of them is planned yet.
 - **The SSH test's minute.** CI's test of the SSH client against sshd takes about a minute because one test waits for a dead link to end, by the client's own timeout. If the client let a test set that timeout shorter, the wait would drop to a few seconds. Not checked yet whether the client can.
 - **Message origins across machines.** A conversation moved or forked to another machine rebuilds its history there from Claude Code's session file, which does not keep where a message came from. So on the new machine, a message a task or Send later sent reads as one the user typed. Keeping it would mean carrying the daemon's event log, or the origins alone, along with the session.
 - **The origin of joined messages.** When Claude Code joins two sent messages into one echo, the transcript's message takes the first one's origin, so a task's message joined after a typed one reads as typed, and the other way round.
+- **A selection in the text Claude is writing.** Text selected in the paragraph that still grows loses its selection at each update, on the desktop and on the phone: the page's text changes under it. Finished paragraphs keep theirs.
 
 ## Not checked yet
 

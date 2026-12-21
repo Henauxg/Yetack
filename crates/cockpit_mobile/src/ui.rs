@@ -16,6 +16,7 @@ mod notes;
 mod parts;
 mod pickers;
 mod presence;
+mod quotes;
 mod ssh_key;
 mod stopped;
 mod waiting;

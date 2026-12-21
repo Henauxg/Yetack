@@ -27,12 +27,17 @@ struct Settings {
     near: u16,
 }
 
+/// The id of the element that scrolls `agent`'s chat.
+pub fn scroll_id(agent: AgentId) -> String {
+    format!("chat-{}", agent.get())
+}
+
 /// The chat's messages. `new`: how many came below while the chat is scrolled up, `None` at its
 /// end.
 #[component]
 pub fn ChatScroll(agent: AgentId, new: Option<usize>, children: Element) -> Element {
     let phone: Phone = use_context();
-    let id = format!("chat-{}", agent.get());
+    let id = scroll_id(agent);
     let script = use_hook(|| Rc::new(Cell::new(None::<document::Eval>)));
     // An agent left scrolled up is still marked so until the script says where the page opened.
     let mut placed = use_signal(|| false);

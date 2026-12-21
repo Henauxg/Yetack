@@ -250,7 +250,7 @@ fn RequestLineView(request: RequestLine, linked: &'static str, arriving: bool) -
 }
 
 #[component]
-pub fn PlanCard(agent: AgentId, plan: PlanView) -> Element {
+pub fn PlanCard(agent: AgentId, item: ItemId, plan: PlanView) -> Element {
     let phone: Phone = use_context();
     let PlanView {
         pending,
@@ -278,7 +278,9 @@ pub fn PlanCard(agent: AgentId, plan: PlanView) -> Element {
                 span { class: "card-title", "{cards::PLAN_HEADING}" }
                 WaitingPill { shown: waiting && !sent }
             }
-            Markdown { markdown, folder }
+            div { class: "quotable", "data-quote-item": "{item.get()}",
+                Markdown { markdown, folder }
+            }
             Fold { open: waiting, instant: true,
                 div { class: "card-actions column",
                     for (decision , class) in [

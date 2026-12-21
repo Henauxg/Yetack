@@ -23,6 +23,7 @@ pub enum IconKind {
     Person,
     Plus,
     Reconnect,
+    Reply,
     Search,
     Server,
     Shield,
@@ -71,6 +72,9 @@ impl IconKind {
             Self::Plus => r#"<path d="M12 5v14"></path><path d="M5 12h14"></path>"#,
             Self::Reconnect => {
                 r#"<path d="M20 11a8 8 0 1 0-2.3 5.7"></path><path d="M20 4v7h-7"></path>"#
+            }
+            Self::Reply => {
+                r#"<path d="M10 7l-5 5 5 5"></path><path d="M5 12h10a4 4 0 0 1 4 4v2"></path>"#
             }
             Self::Search => {
                 r#"<circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path>"#

@@ -1,5 +1,13 @@
 document.title = "Yetack";
 window.yetackBack = () => {
+  // As Android's own menu does, back first lets go of the text selected in the chat.
+  const selection = document.getSelection();
+  const { anchorNode: anchor } = selection;
+  const holder = anchor instanceof Element ? anchor : anchor?.parentElement;
+  if (holder?.closest(".quotable") && !selection.isCollapsed) {
+    selection.removeAllRanges();
+    return true;
+  }
   const buttons = /** @type {HTMLElement[]} */ ([...document.querySelectorAll("[data-back]")]);
   const open = buttons.filter((button) => !button.closest("[inert]"));
   const last = open.at(-1);

@@ -116,8 +116,10 @@ pub struct Step {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepShape {
+    /// Your message, whose Markdown's paths are relative to `folder`.
     User {
         text: String,
+        folder: PathBuf,
         /// "1 image" when the message holds some.
         images: Option<String>,
         time: Option<String>,
@@ -430,6 +432,7 @@ impl Chat<'_> {
         let shape = match &item.body {
             ItemBody::UserMessage(message) => StepShape::User {
                 text: message.text.clone(),
+                folder: self.entry.summary.folder.clone(),
                 images: (!message.images.is_empty())
                     .then(|| format::count(message.images.len(), "image", "images")),
                 time: message

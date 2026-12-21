@@ -54,3 +54,9 @@ declare function nearView(
   cap: number,
 ): [number, number];
 declare function sameRange(a: AbstractRange, b: AbstractRange): boolean;
+
+/** The mobile app's `ui/quote_text.js`, in front of `ui/quotes.js`. */
+declare function nearestPlace(text: string, raw: string, start: number): number;
+type PackedText = { packed: string; offsets: number[] };
+declare function packText(text: string): PackedText;
+declare function placeInPacked(text: PackedText, wanted: string): [number, number] | null;

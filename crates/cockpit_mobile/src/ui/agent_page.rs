@@ -11,27 +11,51 @@ use cockpit_protocol::{AgentId, AnswerState, ItemId, NoticeKind};
 use dioxus::prelude::*;
 
 use super::cards::{ApprovalStepView, PlanCard, QuestionCard, SignInCard};
-use super::chat_scroll::ChatScroll;
+use super::chat_scroll::{self, ChatScroll};
 use super::composer::Composer;
 use super::exited_bar::ExitedBarView;
 use super::icons::{Icon, IconKind};
 use super::markdown::Markdown;
 use super::parts::{AppBar, Empty, Fold, Lead};
 use super::presence::use_presence;
+use super::quotes::{QuoteField, QuoteLayer};
 use super::waiting::{MessagesOnTheirWay, WaitingMessages};
 use crate::chat_view::{
     self, CallLine, ChatView, CountedEdits, FoldKey, HistoryLine, Step, StepShape,
 };
 use crate::phone::{Clock, Phone};
+use crate::quotes_view;
 
-/// The parts the user opened or folded, against what each shows by itself.
-type Decided = Signal<BTreeMap<FoldKey, bool>>;
+/// Which parts of the chat are open.
+#[derive(Clone, Copy, PartialEq)]
+struct Folds {
+    /// The parts the user opened or folded, against what each shows by itself.
+    decided: Signal<BTreeMap<FoldKey, bool>>,
+    /// The entry with the passage being commented: the page marks a passage only while its entry
+    /// shows, so it opens the parts that hold it.
+    commented: Memo<Option<ItemId>>,
+}
+
+impl Folds {
+    /// Whether `fold` is open. `opens`: it shows by itself. `holds`: it holds an entry.
+    fn open(self, fold: FoldKey, opens: bool, holds: impl Fn(ItemId) -> bool) -> bool {
+        let commented = self.commented.read().is_some_and(holds);
+        commented || self.decided.read().get(&fold).copied().unwrap_or(opens)
+    }
+
+    fn decide(mut self, fold: FoldKey, open: bool) {
+        self.decided.write().insert(fold, open);
+    }
+}
 
 #[component]
 pub fn AgentPage(agent: AgentId) -> Element {
     let phone: Phone = use_context();
     let Clock(now) = use_context();
-    let decided: Decided = use_signal(BTreeMap::new);
+    let folds = Folds {
+        decided: use_signal(BTreeMap::new),
+        commented: use_memo(move || quotes_view::commented_item(&phone.drafts.read(), agent)),
+    };
     let mut counted = use_hook(|| CopyValue::new(CountedEdits::new()));
     // The chat is built again only when what it shows from changes: other agents' events and the
     // clock's seconds leave it as it is.
@@ -84,16 +108,18 @@ pub fn AgentPage(agent: AgentId) -> Element {
             div { class: "chat",
                 HistoryView { agent, history }
                 for step in steps {
-                    StepView { key: "{step.id.get()}", agent, step, decided }
+                    StepView { key: "{step.id.get()}", agent, step, folds }
                 }
                 MessagesOnTheirWay { agent }
                 if working {
                     WorkingLine { agent }
                 }
+                QuoteLayer { agent, chat: chat_scroll::scroll_id(agent) }
             }
         }
         WaitingMessages { agent }
         ExitedBarView { agent }
+        QuoteField { agent }
         Composer { agent }
     }
 }
@@ -150,7 +176,7 @@ fn HistoryView(agent: AgentId, history: HistoryLine) -> Element {
 }
 
 #[component]
-fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
+fn StepView(agent: AgentId, step: Step, folds: Folds) -> Element {
     let Step {
         id,
         shape,
@@ -159,10 +185,19 @@ fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
     } = step;
     let linked = if linked_below { " linked-below" } else { "" };
     let shape = match shape {
-        StepShape::User { text, images, time } => rsx! {
+        StepShape::User {
+            text,
+            folder,
+            images,
+            time,
+        } => rsx! {
             div { class: "user-message",
                 div { class: "user-bubble",
-                    "{text}"
+                    if !text.is_empty() {
+                        div { class: "quotable", "data-quote-item": "{id.get()}",
+                            Markdown { markdown: text, folder }
+                        }
+                    }
                     if let Some(images) = images {
                         span { class: "bubble-images", "{images}" }
                     }
@@ -175,14 +210,16 @@ fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
         StepShape::Says { markdown, folder } => rsx! {
             div { class: "step agent-says{linked}",
                 span { class: "step-dot", aria_hidden: true }
-                Markdown { markdown, folder }
+                div { class: "quotable", "data-quote-item": "{id.get()}",
+                    Markdown { markdown, folder }
+                }
             }
         },
         StepShape::Thought => rsx! {
             LineStep { state: StepState::Plain, linked, words: "Thought" }
         },
         StepShape::Call(call) => rsx! {
-            CallView { agent, item: id, call, linked, decided }
+            CallView { agent, item: id, call, linked, folds }
         },
         StepShape::Run {
             fold,
@@ -192,7 +229,7 @@ fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
             opens,
             steps,
         } => {
-            let open = decided.read().get(&fold).copied().unwrap_or(opens);
+            let open = folds.open(fold, opens, |item| holds(&steps, item));
             let class = step_class(state);
             rsx! {
                 div { class: "step {class} work-run step-call{linked}",
@@ -202,7 +239,7 @@ fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
                         r#type: "button",
                         aria_expanded: open,
                         onclick: move |_| {
-                            decided.write().insert(fold, !open);
+                            folds.decide(fold, !open);
                         },
                         span { class: "work-words", "{words}" }
                         if failed > 0 {
@@ -213,7 +250,7 @@ fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
                     Fold { open,
                         div { class: "run-steps",
                             for step in steps {
-                                StepView { key: "{step.id.get()}", agent, step, decided }
+                                StepView { key: "{step.id.get()}", agent, step, folds }
                             }
                         }
                     }
@@ -239,7 +276,7 @@ fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
             rsx! {
                 div { class: "{class}{linked}",
                     span { class: "step-dot", aria_hidden: true }
-                    PlanCard { agent, plan }
+                    PlanCard { agent, item: id, plan }
                 }
             }
         }
@@ -280,6 +317,17 @@ fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
     }
 }
 
+/// Whether `item` is among `steps`, or in a run of theirs.
+fn holds(steps: &[Step], item: ItemId) -> bool {
+    steps.iter().any(|step| {
+        let inner = match &step.shape {
+            StepShape::Run { steps, .. } => holds(steps, item),
+            _ => false,
+        };
+        step.id == item || inner
+    })
+}
+
 /// A step that is one line of words, which no tap opens.
 #[component]
 fn LineStep(state: StepState, linked: &'static str, words: &'static str) -> Element {
@@ -300,7 +348,7 @@ fn CallView(
     item: ItemId,
     call: CallLine,
     linked: &'static str,
-    decided: Decided,
+    folds: Folds,
 ) -> Element {
     let fold = FoldKey::Call(item);
     let CallLine {
@@ -314,7 +362,7 @@ fn CallView(
         output,
     } = call;
     let foldable = input.is_some() || output.is_some();
-    let open = foldable && decided.read().get(&fold).copied().unwrap_or(false);
+    let open = foldable && folds.open(fold, false, |held| held == item);
     let stop = use_presence((stage == CallStage::Running).then_some(()));
     let class = step_class(StepState::from(stage));
     rsx! {
@@ -327,7 +375,7 @@ fn CallView(
                     disabled: !foldable,
                     aria_expanded: foldable.then_some(open),
                     onclick: move |_| {
-                        decided.write().insert(fold, !open);
+                        folds.decide(fold, !open);
                     },
                     span { class: "tool-name", "{name}" }
                     if let Some(file) = file {
@@ -363,7 +411,7 @@ fn CallView(
                 }
             }
             Fold { open,
-                div { class: "io",
+                div { class: "io quotable", "data-quote-item": "{item.get()}",
                     if let Some(input) = input {
                         div {
                             span { class: "k", "IN" }
