@@ -3,13 +3,13 @@
 
 use cockpit_app::format::{self, MODE_CHOICES, MODEL_CHOICES};
 use cockpit_app::prefs::AccountColor;
-use cockpit_app::state::actions::{self, MenuAction, MenuPick};
+use cockpit_app::state::actions::{self, MenuAction, MenuPick, WindowAction};
 use cockpit_protocol::{AgentId, CommandKind, Effort};
 use dioxus::prelude::*;
 
-use super::composer;
 use super::icons::{Icon, IconKind};
 use super::presence::use_presence;
+use super::{attachments, composer};
 use crate::agents_view;
 use crate::composer_view::{self, MenuRow};
 use crate::phone::Phone;
@@ -211,7 +211,7 @@ fn ModeChoices(agent: AgentId) -> Element {
     }
 }
 
-/// The slash button's menu: a filter, Compact and Clear, then the agent's commands and skills. A
+/// The slash button's menu: a filter, the actions, then the agent's commands and skills. A
 /// command goes at the start of the message, ready for what follows it; the others go at once.
 #[component]
 fn CommandMenu(agent: AgentId) -> Element {
@@ -252,10 +252,16 @@ fn CommandMenu(agent: AgentId) -> Element {
 /// Acts on a row of the slash button's menu, and closes the menu.
 fn pick_entry(phone: Phone, agent: AgentId, entry: MenuPick) {
     let command = matches!(entry, MenuPick::Command(_));
+    let mut window = None;
     phone.change_with_drafts(|state, drafts| {
-        actions::pick_entry(state, drafts, agent, entry).requests
+        let picked = actions::pick_entry(state, drafts, agent, entry);
+        window = picked.window;
+        picked.requests
     });
     phone.change_phone(|own| own.picker = None);
+    if window == Some(WindowAction::ChooseImages) {
+        attachments::choose_images(phone, agent);
+    }
     if command {
         composer::focus_message(agent);
     }
@@ -334,13 +340,13 @@ fn CommandChoice(
 }
 
 /// The icon of an action of the slash button's menu, as the mockups draw it. The phone lists
-/// Compact and Clear alone.
+/// only those with an icon of their own.
 fn action_icon(action: MenuAction) -> IconKind {
     match action {
         MenuAction::ClearConversation => IconKind::Undo,
         MenuAction::CompactConversation => IconKind::Collapse,
-        MenuAction::AttachImage
-        | MenuAction::ExportConversation
+        MenuAction::AttachImage => IconKind::Plus,
+        MenuAction::ExportConversation
         | MenuAction::Rename
         | MenuAction::SetEmoji
         | MenuAction::SendLater

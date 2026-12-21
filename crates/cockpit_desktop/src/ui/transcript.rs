@@ -33,7 +33,6 @@ use dioxus::prelude::*;
 use jiff::civil::Date;
 use serde::Serialize;
 
-use crate::bridge;
 use crate::connection::{Clock, Cockpit, Today};
 use crate::perf_box::{self, ChatStage};
 use crate::ui::accounts::SignInCard;
@@ -1659,7 +1658,7 @@ fn UserBubble(
                             cockpit.update(|state| chat_images::open_attached_image(state, agent, image));
                         }
                     },
-                    img { class: "message-image", src: bridge::image_url(&image), alt: "Attached image" }
+                    img { class: "message-image", src: render::image_url(&image), alt: "Attached image" }
                 }
             }
             if !text.is_empty() {

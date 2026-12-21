@@ -3,6 +3,7 @@
 //! Rust sends it, and passes them on with the window's focus and pasted images.
 
 use cockpit_app::keymap::{Command, Reach};
+use cockpit_app::render;
 use cockpit_app::state::field_palette::Field as PaletteField;
 use cockpit_app::state::folder_field::FieldOwner;
 use cockpit_app::state::pages::{KEY_SEPARATOR, MAP_PAGE_PREFIX, PageKey};
@@ -12,7 +13,7 @@ use cockpit_app::state::{
     ANSWER_KEYS, AppState, KeyPress, PAGE_RELOAD_KEY, PaletteOrigin, Popover, Travel, Utf16Offset,
     WaitingKind, accounts, actions, agent_map, escape_under_cover, find, handle_key,
 };
-use cockpit_protocol::{AgentId, Base64, Image, ImageMediaType, ItemBody};
+use cockpit_protocol::{AgentId, Base64, Image, ItemBody};
 use dioxus::dioxus_core::{queue_effect, spawn_forever};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -625,7 +626,7 @@ fn receive(cockpit: Cockpit, voice: VoiceDesk, message: BridgeMessage) {
             data,
             page,
         } => {
-            let Some(media_type) = image_media_type(&media_type) else {
+            let Some(media_type) = render::image_media_type(&media_type) else {
                 tracing::warn!("cannot attach an image of type {media_type}");
                 return;
             };
@@ -644,27 +645,6 @@ fn receive(cockpit: Cockpit, voice: VoiceDesk, message: BridgeMessage) {
             }
         }
     }
-}
-
-/// The protocol's serde names are the MIME types, so its parsing decides.
-pub fn image_media_type(mime: &str) -> Option<ImageMediaType> {
-    serde_json::from_value(serde_json::Value::String(mime.to_owned())).ok()
-}
-
-pub fn mime_type(media_type: ImageMediaType) -> String {
-    match serde_json::to_value(media_type) {
-        Ok(serde_json::Value::String(mime)) => mime,
-        Ok(_) | Err(_) => String::new(),
-    }
-}
-
-/// A `data:` URL that shows an image in the page.
-pub fn image_url(image: &Image) -> String {
-    format!(
-        "data:{};base64,{}",
-        mime_type(image.media_type),
-        image.data.as_str()
-    )
 }
 
 pub fn copy_to_clipboard(text: String) {
@@ -960,13 +940,6 @@ mod tests {
                 "{id} is taken twice"
             );
         }
-    }
-
-    #[test]
-    fn media_types_follow_the_protocol() {
-        assert_eq!(image_media_type("image/png"), Some(ImageMediaType::Png));
-        assert_eq!(image_media_type("image/tiff"), None);
-        assert_eq!(mime_type(ImageMediaType::Webp), "image/webp");
     }
 
     #[test]

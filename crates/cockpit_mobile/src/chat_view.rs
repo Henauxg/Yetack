@@ -119,9 +119,9 @@ pub enum StepShape {
     /// Your message, whose Markdown's paths are relative to `folder`.
     User {
         text: String,
+        /// How many images the message holds, which its bubble shows from the state.
+        images: usize,
         folder: PathBuf,
-        /// "1 image" when the message holds some.
-        images: Option<String>,
         time: Option<String>,
     },
     /// Claude's Markdown, whose paths are relative to `folder`.
@@ -432,9 +432,8 @@ impl Chat<'_> {
         let shape = match &item.body {
             ItemBody::UserMessage(message) => StepShape::User {
                 text: message.text.clone(),
+                images: message.images.len(),
                 folder: self.entry.summary.folder.clone(),
-                images: (!message.images.is_empty())
-                    .then(|| format::count(message.images.len(), "image", "images")),
                 time: message
                     .sent_at
                     .and_then(|sent_at| format::message_time(sent_at, today)),
@@ -922,7 +921,7 @@ mod tests {
     }
 
     #[test]
-    fn a_message_with_images_says_how_many() {
+    fn a_message_counts_its_images() {
         use cockpit_protocol::{Base64, Image, ImageMediaType};
 
         let mut message = sample::user("The test says:");
@@ -935,9 +934,10 @@ mod tests {
 
         let shown = chat(AgentStatus::Idle, vec![item(1, None, message)]);
 
-        assert!(
-            matches!(&shown.steps[0].shape, StepShape::User { images: Some(images), .. } if images == "1 image")
-        );
+        assert!(matches!(
+            &shown.steps[0].shape,
+            StepShape::User { images: 1, .. }
+        ));
     }
 
     #[test]

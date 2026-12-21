@@ -1,6 +1,7 @@
 //! What the screens hold: the state, and the task that keeps the servers' connections.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::machine::MachineId;
@@ -9,7 +10,7 @@ use cockpit_app::state::{self, AppState, ConnectionState, Drafts, Outgoing, acti
 use cockpit_client::ssh_key::{HashAlg, PublicKey};
 use cockpit_client::{Backoff, Transport};
 use cockpit_link::{Link, Router};
-use cockpit_protocol::{AgentId, Timestamp};
+use cockpit_protocol::{AgentId, Image, Timestamp};
 use dioxus::prelude::*;
 use tokio::sync::mpsc;
 
@@ -89,7 +90,12 @@ impl Phone {
         self.change_phone(|phone| phone.open(screen));
     }
 
-    /// Closes the menu, else the top screen. Leaving an agent's page selects no agent.
+    /// Shows `image` over the whole screen.
+    pub fn view_image(&self, image: Arc<Image>) {
+        self.change_phone(|phone| phone.viewed_image = Some(image));
+    }
+
+    /// Closes the image or the menu, else the top screen. Leaving an agent's page selects no agent.
     pub fn back(&self) {
         if !self.phone.peek().leaves_agent() {
             self.change_phone(PhoneState::back);

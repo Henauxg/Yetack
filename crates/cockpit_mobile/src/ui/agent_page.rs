@@ -15,6 +15,7 @@ use super::chat_scroll::{self, ChatScroll};
 use super::composer::Composer;
 use super::exited_bar::ExitedBarView;
 use super::icons::{Icon, IconKind};
+use super::images::Thumbnails;
 use super::markdown::Markdown;
 use super::parts::{AppBar, Empty, Fold, Lead};
 use super::presence::use_presence;
@@ -24,7 +25,7 @@ use crate::chat_view::{
     self, CallLine, ChatView, CountedEdits, FoldKey, HistoryLine, Step, StepShape,
 };
 use crate::phone::{Clock, Phone};
-use crate::quotes_view;
+use crate::{message_images, quotes_view};
 
 /// Which parts of the chat are open.
 #[derive(Clone, Copy, PartialEq)]
@@ -192,14 +193,14 @@ fn StepView(agent: AgentId, step: Step, folds: Folds) -> Element {
             time,
         } => rsx! {
             div { class: "user-message",
-                div { class: "user-bubble",
-                    if !text.is_empty() {
+                if images > 0 {
+                    MessageImages { agent, item: id }
+                }
+                if !text.is_empty() {
+                    div { class: "user-bubble",
                         div { class: "quotable", "data-quote-item": "{id.get()}",
                             Markdown { markdown: text, folder }
                         }
-                    }
-                    if let Some(images) = images {
-                        span { class: "bubble-images", "{images}" }
                     }
                 }
                 if let Some(time) = time {
@@ -314,6 +315,17 @@ fn StepView(agent: AgentId, step: Step, folds: Folds) -> Element {
             div { class: "new-divider appear", role: "separator", "New" }
         }
         {shape}
+    }
+}
+
+/// The images of a message, above its bubble. A message never changes, so they are taken from the
+/// state once, and the builds of the chat copy none of their bytes.
+#[component]
+fn MessageImages(agent: AgentId, item: ItemId) -> Element {
+    let phone: Phone = use_context();
+    let images = use_hook(|| message_images::sent(&phone.state.peek(), agent, item));
+    rsx! {
+        Thumbnails { images }
     }
 }
 

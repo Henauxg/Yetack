@@ -8,13 +8,13 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use cockpit_app::render;
 use cockpit_app::state::{AppState, docks};
 use cockpit_protocol::{AgentId, Image};
 use dioxus::html::geometry::{ClientPoint, ElementPoint, PixelsSize, PixelsVector2D, WheelDelta};
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 
-use crate::bridge;
 use crate::connection::Cockpit;
 
 /// The image's first size is 1: fitted to its frame when large, its own size when small. It goes no
@@ -335,7 +335,7 @@ fn ZoomFrame(
 #[component]
 fn Picture(image: Arc<Image>, alt: String) -> Element {
     rsx! {
-        img { src: bridge::image_url(&image), alt: "{alt}", draggable: false }
+        img { src: render::image_url(&image), alt: "{alt}", draggable: false }
     }
 }
 

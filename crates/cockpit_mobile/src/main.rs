@@ -14,6 +14,7 @@ mod demo;
 mod key;
 mod left_keys;
 mod machines_view;
+mod message_images;
 mod needs_user;
 mod phone;
 mod phone_state;

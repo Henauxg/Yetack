@@ -1,5 +1,5 @@
-//! The composer under an agent's chat: the message, when Claude reads it, the slash button's
-//! menu, the model and the mode, and Send or Stop.
+//! The composer under an agent's chat: the message and its images, when Claude reads it, the slash
+//! button's menu, the model and the mode, and Send or Stop.
 
 use cockpit_app::format;
 use cockpit_app::state::actions;
@@ -7,10 +7,11 @@ use cockpit_app::state::composer::{EndButton, STOP_AFTER_SEND};
 use cockpit_protocol::{AgentId, PermissionMode, PromptDelivery};
 use dioxus::prelude::*;
 
+use super::attachments::{AttachButton, AttachmentList};
 use super::icons::{Icon, IconKind};
 use super::parts::Fold;
 use super::quotes::QuoteRows;
-use crate::composer_view::{self, ComposerView};
+use crate::composer_view::{self, ComposerView, Holds};
 use crate::phone::Phone;
 use crate::phone_state::Picker;
 use crate::quotes_view;
@@ -19,9 +20,9 @@ use crate::quotes_view;
 /// field keeps the focus, so the keyboard stays up.
 const FIELD_TEXT_SCRIPT: &str = include_str!("composer_field_text.js");
 
-/// Gives the field it receives the focus, at the end of its text, which opens the keyboard. The page under a menu stays
-/// inert until the render that closes the menu. An inert field takes no focus, so the script
-/// waits up to ten frames.
+/// Gives the field it receives the focus, at the end of its text, which opens the keyboard. The
+/// page under a menu stays inert until the render that closes the menu. An inert field takes no
+/// focus, so the script waits up to ten frames.
 const FOCUS_SCRIPT: &str = include_str!("composer_focus.js");
 
 /// The id of `agent`'s message field.
@@ -71,7 +72,10 @@ pub fn Composer(agent: AgentId) -> Element {
         &phone.state.read(),
         &phone.drafts.read(),
         agent,
-        just_sent().is_some(),
+        Holds {
+            just_sent: just_sent().is_some(),
+            attaching: phone.phone.read().is_attaching(agent),
+        },
     );
     let Some(ComposerView {
         placeholder,
@@ -123,6 +127,7 @@ pub fn Composer(agent: AgentId) -> Element {
             div { class: "composer-wrap",
                 div { class: if exited { "composer exited" } else { "composer" },
                     QuoteRows { agent }
+                    AttachmentList { agent }
                     textarea {
                         id: "{field_id}",
                         class: "composer-input",
@@ -157,6 +162,7 @@ pub fn Composer(agent: AgentId) -> Element {
                         }
                     }
                     div { class: "composer-tools",
+                        AttachButton { agent, disabled: exited }
                         button {
                             class: "tap",
                             r#type: "button",
@@ -211,7 +217,7 @@ pub fn Composer(agent: AgentId) -> Element {
 
 /// Leaves the focus where it is: a tap on a button would take it off the message, and the
 /// keyboard would close.
-fn keep_focus(event: MouseEvent) {
+pub(super) fn keep_focus(event: MouseEvent) {
     event.prevent_default();
 }
 

@@ -55,6 +55,48 @@ declare function nearView(
 ): [number, number];
 declare function sameRange(a: AbstractRange, b: AbstractRange): boolean;
 
+/** The mobile app's `ui/image_fit.js`: what the page does with an image, in front of `pick_images.js`. */
+declare function typeOf(bytes: Uint8Array): string;
+declare function goesAsItIs(
+  image: { type: string; size: number; width: number; height: number },
+  limits: { types: string[]; max_bytes: number; max_pixels: number },
+): boolean;
+declare function withRetries<Read>(
+  read: () => Promise<Read>,
+  times: number,
+  waitMs: number,
+): Promise<Read>;
+declare function fittedSize(
+  width: number,
+  height: number,
+  longest: number,
+): { width: number; height: number };
+
+/** The mobile app's `ui/zoom.js`: the geometry of a zoomed image, in front of `image_zoom.js`. */
+type Point = { x: number; y: number };
+type Zoom = { scale: number; x: number; y: number };
+declare const UNZOOMED: Zoom;
+/** `width` and `height`: the frame. `picture`: what the image draws in its middle. */
+type ZoomFrame = {
+  width: number;
+  height: number;
+  picture?: { width: number; height: number };
+};
+declare function zoomMoved(
+  zoom: Zoom,
+  from: Point,
+  to: Point,
+  factor: number,
+  frame: ZoomFrame,
+): Zoom;
+declare function distanceOf(a: Point, b: Point): number;
+declare function zoomDragged(
+  zoom: Zoom,
+  before: Point[],
+  now: Point[],
+  frame: ZoomFrame,
+): Zoom;
+
 /** The mobile app's `ui/quote_text.js`, in front of `ui/quotes.js`. */
 declare function nearestPlace(text: string, raw: string, start: number): number;
 type PackedText = { packed: string; offsets: number[] };

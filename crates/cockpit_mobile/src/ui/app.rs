@@ -3,6 +3,7 @@ use dioxus::prelude::*;
 use super::add_server::AddServer;
 use super::agent_page::AgentPage;
 use super::agents::Agents;
+use super::images::ImageViewer;
 use super::machines::Machines;
 use super::notes::Notes;
 use super::pickers::PickerSheet;
@@ -14,10 +15,10 @@ use crate::phone_state::{MAX_SCREENS, Screen};
 use crate::startup::Startup;
 
 /// Names the page, says when the app comes back in front, and gives the system's back gesture
-/// something to press: the top screen's own way back, or the open menu's. `yetackBack` returns
-/// false when nothing is left to close, which `MainActivity` reads. The renderer's page has a title
-/// of its own, which a second `<title>` would not replace. It also measures the device pixel that
-/// the spinner's squares fall on, as the page's `--device-px`.
+/// something to press: the top screen's own way back, or that of the menu or the image over it.
+/// `yetackBack` returns false when nothing is left to close, which `MainActivity` reads. The
+/// renderer's page has a title of its own, which a second `<title>` would not replace. It also
+/// measures the device pixel that the spinner's squares fall on, as the page's `--device-px`.
 const PAGE_SCRIPT: &str = include_str!("app.js");
 
 #[component]
@@ -33,7 +34,7 @@ pub fn App() -> Element {
     });
     let covered = {
         let phone = phone.phone.read();
-        !phone.screens.is_empty() || phone.picker.is_some()
+        !phone.screens.is_empty() || phone.is_covered()
     };
     rsx! {
         div { class: "app",
@@ -41,6 +42,7 @@ pub fn App() -> Element {
             for depth in 0..MAX_SCREENS {
                 Layer { key: "{depth}", depth }
             }
+            ImageViewer {}
             Notes {}
             PickerSheet {}
         }
@@ -55,7 +57,7 @@ fn Layer(depth: usize) -> Element {
         let phone = phone.phone.read();
         (
             phone.screens.get(depth).copied(),
-            phone.screens.len() == depth + 1 && phone.picker.is_none(),
+            phone.screens.len() == depth + 1 && !phone.is_covered(),
         )
     };
     let Some(shown) = use_presence(screen) else {

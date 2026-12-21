@@ -1,14 +1,17 @@
 //! The messages Claude has not read yet, pinned above the composer, and the messages on their way
 //! at the end of the chat.
 
+use cockpit_app::state::sending::SendingId;
 use cockpit_app::state::{actions, send_later, waiting_messages};
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
 use super::icons::{Icon, IconKind};
+use super::images::Thumbnails;
 use super::markdown::Markdown;
 use super::parts;
 use super::presence::use_presence;
+use crate::message_images;
 use crate::phone::{Clock, Phone};
 use crate::waiting_view::{self, Slot, Tone, WaitingKey, WaitingRow};
 
@@ -122,6 +125,16 @@ fn WaitingSlot(agent: AgentId, row: Option<WaitingRow>, instant: bool) -> Elemen
     }
 }
 
+/// The images of a message on its way, taken from the state once, as those of a sent one.
+#[component]
+fn ImagesOnTheirWay(agent: AgentId, id: SendingId) -> Element {
+    let phone: Phone = use_context();
+    let images = use_hook(|| message_images::on_its_way(&phone.state.peek(), agent, id));
+    rsx! {
+        Thumbnails { images }
+    }
+}
+
 /// The messages that start a turn, until their echo takes their place in the chat.
 #[component]
 pub fn MessagesOnTheirWay(agent: AgentId) -> Element {
@@ -130,12 +143,12 @@ pub fn MessagesOnTheirWay(agent: AgentId) -> Element {
     rsx! {
         for message in messages() {
             div { key: "{message.id.get()}", class: "user-message on-its-way appear",
-                div { class: "user-bubble",
-                    if !message.text.is_empty() {
+                if message.has_images {
+                    ImagesOnTheirWay { agent, id: message.id }
+                }
+                if !message.text.is_empty() {
+                    div { class: "user-bubble",
                         Markdown { markdown: message.text, folder: message.folder }
-                    }
-                    if let Some(images) = message.images {
-                        span { class: "bubble-images", "{images}" }
                     }
                 }
                 span { class: "message-time", "{waiting_messages::SENDING}" }

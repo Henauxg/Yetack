@@ -7,21 +7,19 @@
 //! a screenshot, and a later message showing that path is about the new one. A message keeps the
 //! copy it first read while it is kept.
 
-use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use cockpit_protocol::{
-    AgentId, IgnoredSearch, Image, ImageMediaType, ItemId, PathOrigin, ReadFileParams, Request,
+    AgentId, IgnoredSearch, Image, ItemId, PathOrigin, ReadFileParams, Request,
 };
-use image::metadata::Orientation;
-use image::{ImageFormat, ImageReader};
 
 use super::app_state::{AgentEntry, AppState, Loadable};
 use super::pages::{self, Page};
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::ImageView;
 use crate::machine::MachineId;
+use crate::render::ImageSize;
 
 /// An image is up to 8 MiB: a few dozen would hold hundreds of megabytes.
 const KEPT: usize = 16;
@@ -60,50 +58,12 @@ pub struct ChatImage {
 
 impl ChatImage {
     pub fn new(image: Image) -> Self {
-        let size = image_size(&image);
+        let size = ImageSize::of(&image);
         Self {
             image: Arc::new(image),
             size,
         }
     }
-}
-
-/// An image's size in pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ImageSize {
-    pub width: u32,
-    pub height: u32,
-}
-
-/// The size the web view draws the image at, from the file's header, without decoding its
-/// pixels. The web view turns an image as its Exif data says, as a phone's photo needs.
-fn image_size(image: &Image) -> Option<ImageSize> {
-    use image::ImageDecoder as _;
-
-    let bytes = image.data.decode().ok()?;
-    let format = match image.media_type {
-        ImageMediaType::Png => ImageFormat::Png,
-        ImageMediaType::Jpeg => ImageFormat::Jpeg,
-        ImageMediaType::Gif => ImageFormat::Gif,
-        ImageMediaType::Webp => ImageFormat::WebP,
-    };
-    let mut decoder = ImageReader::with_format(Cursor::new(bytes), format)
-        .into_decoder()
-        .ok()?;
-    let (width, height) = decoder.dimensions();
-    let turned = matches!(
-        decoder.orientation().ok()?,
-        Orientation::Rotate90
-            | Orientation::Rotate270
-            | Orientation::Rotate90FlipH
-            | Orientation::Rotate270FlipH
-    );
-    let (width, height) = if turned {
-        (height, width)
-    } else {
-        (width, height)
-    };
-    (width > 0 && height > 0).then_some(ImageSize { width, height })
 }
 
 /// The image of `key` in the agent's messages, once a message asked for it.
@@ -382,71 +342,6 @@ mod tests {
 
         assert_eq!(refused, Some(Loadable::Failed("Not readable".to_owned())));
         assert_eq!(asked(&mut state).len(), 1);
-    }
-
-    /// The size comes from the header, and a header that does not read gives none.
-    #[test]
-    fn an_image_reads_its_size_from_its_header() {
-        let mut file = Cursor::new(Vec::new());
-        image::RgbaImage::new(900, 60)
-            .write_to(&mut file, ImageFormat::Png)
-            .unwrap();
-        let wide = Image {
-            media_type: ImageMediaType::Png,
-            data: Base64::encode(&file.into_inner()),
-        };
-        let mislabelled = Image {
-            media_type: ImageMediaType::Jpeg,
-            data: wide.data.clone(),
-        };
-
-        assert_eq!(
-            ChatImage::new(wide).size,
-            Some(ImageSize {
-                width: 900,
-                height: 60
-            })
-        );
-        assert_eq!(ChatImage::new(mislabelled).size, None);
-        assert_eq!(ChatImage::new(png()).size, None, "a header cut short");
-    }
-
-    /// A photo stored on its side, with Exif data that turns it, as a phone writes it: the web
-    /// view draws it turned, so its size is the turned one.
-    #[test]
-    fn a_photo_turned_by_its_exif_data_reads_turned() {
-        use image::codecs::jpeg::JpegEncoder;
-        use image::{ExtendedColorType, ImageEncoder as _, RgbImage};
-
-        // A TIFF header, big endian, then one entry: the orientation (0x0112), a short, 6 for a
-        // quarter turn clockwise.
-        let exif = vec![
-            0x4d, 0x4d, 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0,
-            0,
-        ];
-        let mut file = Vec::new();
-        let mut encoder = JpegEncoder::new(&mut file);
-        encoder.set_exif_metadata(exif).unwrap();
-        encoder
-            .write_image(
-                RgbImage::new(40, 30).as_raw(),
-                40,
-                30,
-                ExtendedColorType::Rgb8,
-            )
-            .unwrap();
-        let photo = Image {
-            media_type: ImageMediaType::Jpeg,
-            data: Base64::encode(&file),
-        };
-
-        assert_eq!(
-            ChatImage::new(photo).size,
-            Some(ImageSize {
-                width: 30,
-                height: 40
-            })
-        );
     }
 
     /// A chat that shows more images than are kept still shows each of them.

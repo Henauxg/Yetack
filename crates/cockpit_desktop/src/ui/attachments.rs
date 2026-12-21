@@ -1,11 +1,11 @@
 //! The images of a prompt box: the attach button and its file input, and the row of thumbnails.
 
+use cockpit_app::render;
 use cockpit_app::state::actions::ImageTooLarge;
 use cockpit_protocol::{Base64, Image, ImageMediaType};
 use dioxus::html::FileData;
 use dioxus::prelude::*;
 
-use crate::bridge;
 use crate::connection::Cockpit;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::prompt_box::{self, PromptTarget};
@@ -31,7 +31,7 @@ pub fn AttachButton(
             id: "{input_id}",
             class: "hidden-input",
             r#type: "file",
-            accept: accepted_images(),
+            accept: render::accepted_image_types().join(","),
             multiple: true,
             disabled: busy,
             onchange: move |event: FormEvent| async move {
@@ -64,10 +64,10 @@ pub fn Attachments(
                             title: "Show the image",
                             aria_label: "Show image {numbered_after + index + 1}",
                             onclick: move |_| on_open.call(index),
-                            img { class: "attachment-thumb", src: bridge::image_url(image), alt: "" }
+                            img { class: "attachment-thumb", src: render::image_url(image), alt: "" }
                         }
                     } else {
-                        img { class: "attachment-thumb", src: bridge::image_url(image), alt: "" }
+                        img { class: "attachment-thumb", src: render::image_url(image), alt: "" }
                     }
                     span { class: "mono", "Image {numbered_after + index + 1}" }
                     button {
@@ -82,24 +82,13 @@ pub fn Attachments(
     }
 }
 
-/// The `accept` list of the file input: the image types Claude reads.
-fn accepted_images() -> String {
-    use strum::VariantArray;
-
-    let types: Vec<String> = ImageMediaType::VARIANTS
-        .iter()
-        .map(|media_type| bridge::mime_type(*media_type))
-        .collect();
-    types.join(",")
-}
-
 async fn attach(cockpit: Cockpit, target: PromptTarget, files: Vec<FileData>) {
     for file in files {
         let name = file.name();
         let media_type = file
             .content_type()
             .as_deref()
-            .and_then(bridge::image_media_type)
+            .and_then(render::image_media_type)
             .or_else(|| ImageMediaType::from_file_name(&name));
         let Some(media_type) = media_type else {
             cockpit.update(|state| {
@@ -129,18 +118,5 @@ async fn attach(cockpit: Cockpit, target: PromptTarget, files: Vec<FileData>) {
                 cockpit.update(|state| state.ui.report(format!("Cannot read {name}: {error}")));
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_file_input_accepts_the_protocol_image_types() {
-        assert_eq!(
-            accepted_images(),
-            "image/png,image/jpeg,image/gif,image/webp"
-        );
     }
 }

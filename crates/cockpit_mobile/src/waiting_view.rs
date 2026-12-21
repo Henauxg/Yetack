@@ -4,7 +4,6 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use cockpit_app::format;
 use cockpit_app::state::sending::{SendingId, SendingPlace};
 use cockpit_app::state::waiting_messages::{self, HeldBy, WaitingWords};
 use cockpit_app::state::{AppState, send_later};
@@ -44,7 +43,7 @@ pub struct WaitingRow {
     pub images: Option<String>,
     /// The name of the button that sends it now.
     pub send_now: Option<&'static str>,
-    /// It can come back to the composer, which shows no image yet: a message with some stays.
+    /// It can come back to the composer.
     pub edits: bool,
     pub cancels: bool,
     /// A button's request is on its way.
@@ -115,7 +114,7 @@ pub fn rows(state: &AppState, agent: AgentId, now: SystemTime) -> Vec<WaitingRow
             } else {
                 waiting_messages::SEND_NOW
             }),
-            edits: prompt.image_count == 0,
+            edits: true,
             cancels: true,
             busy: send_later::is_pending(state, pending),
         }
@@ -170,8 +169,8 @@ pub struct OnItsWay {
     pub text: String,
     /// What the paths of its text are relative to.
     pub folder: PathBuf,
-    /// "1 image" when the message holds some.
-    pub images: Option<String>,
+    /// It holds images, which `message_images` gives.
+    pub has_images: bool,
 }
 
 pub fn on_their_way(state: &AppState, agent: AgentId) -> Vec<OnItsWay> {
@@ -185,8 +184,7 @@ pub fn on_their_way(state: &AppState, agent: AgentId) -> Vec<OnItsWay> {
             id: prompt.id,
             text: prompt.text.clone(),
             folder: entry.summary.folder.clone(),
-            images: (!prompt.images.is_empty())
-                .then(|| format::count(prompt.images.len(), "image", "images")),
+            has_images: !prompt.images.is_empty(),
         })
         .collect()
 }
@@ -358,6 +356,6 @@ mod tests {
         assert_eq!(names, [Some("Send now"), Some("Retry")]);
         assert!(rows[1].label.contains("claude did not start"));
         let edits: Vec<bool> = rows.iter().map(|row| row.edits).collect();
-        assert_eq!(edits, [true, false], "the composer shows no image yet");
+        assert_eq!(edits, [true, true]);
     }
 }

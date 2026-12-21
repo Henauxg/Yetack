@@ -4,14 +4,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cockpit_app::format;
 use cockpit_app::state::sending::{self, SendingPrompt};
 use cockpit_app::state::waiting_messages::{self, HeldBy, WaitingWords};
 use cockpit_app::state::{MessageHold, RevealPlace, actions, chat_images, send_later};
+use cockpit_app::{format, render};
 use cockpit_protocol::{AgentId, Image, PromptId, ScheduledPrompt, WaitingPrompt, WaitingState};
 use dioxus::prelude::*;
 
-use crate::bridge;
 use crate::connection::{Clock, Cockpit};
 use crate::ui::agent_schedules::scheduled_row_id;
 use crate::ui::find_folds::FoldKey;
@@ -208,7 +207,7 @@ fn Thumbnails(agent: AgentId, images: Vec<Arc<Image>>) -> Element {
                             cockpit.update(|state| chat_images::open_attached_image(state, agent, image));
                         }
                     },
-                    img { src: bridge::image_url(&image), alt: "" }
+                    img { src: render::image_url(&image), alt: "" }
                 }
             }
             if more > 0 {

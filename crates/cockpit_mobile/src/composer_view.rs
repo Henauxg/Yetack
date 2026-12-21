@@ -15,8 +15,9 @@ use cockpit_app::state::{AppState, Draft, Drafts, accounts};
 use cockpit_protocol::{AgentId, AgentStatus, CommandKind, PermissionMode};
 
 /// The actions the slash button's menu lists before the commands. The others are the desktop's
-/// alone, or wait for the phone's images and files.
-const MENU_ACTIONS: [MenuAction; 2] = [
+/// alone, or wait for the phone's files.
+const MENU_ACTIONS: [MenuAction; 3] = [
+    MenuAction::AttachImage,
     MenuAction::CompactConversation,
     MenuAction::ClearConversation,
 ];
@@ -28,7 +29,7 @@ pub struct ComposerView {
     /// The button sent a message a moment ago: it shows an inactive Send, so that a second tap
     /// stops nothing.
     pub resting: bool,
-    /// The message can go: it has text, and the agent has not exited.
+    /// The message can go: it holds something, its images are read, and the agent has not exited.
     pub can_send: bool,
     /// Claude reads the message during a turn: the user chooses when.
     pub steers: bool,
@@ -39,19 +40,27 @@ pub struct ComposerView {
     pub exited: bool,
 }
 
-/// The composer of `agent`, or `None` once it is gone. `just_sent`: the button sent to this agent
-/// within `STOP_AFTER_SEND`.
+/// What holds the send button, apart from the message and the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Holds {
+    /// The button sent to this agent within `STOP_AFTER_SEND`.
+    pub just_sent: bool,
+    /// The page still reads images picked for the message, which would leave without them.
+    pub attaching: bool,
+}
+
+/// The composer of `agent`, or `None` once it is gone.
 pub fn view(
     state: &AppState,
     drafts: &Drafts,
     agent: AgentId,
-    just_sent: bool,
+    holds: Holds,
 ) -> Option<ComposerView> {
     let summary = &state.agents.get(&agent)?.summary;
     let empty = Draft::default();
     let draft = drafts.draft(agent).unwrap_or(&empty);
     let status = accounts::turn_status(summary);
-    let resting = just_sent && draft.is_empty();
+    let resting = holds.just_sent && draft.is_empty();
     let end = if resting {
         EndButton::Send
     } else {
@@ -62,7 +71,7 @@ pub fn view(
         placeholder: placeholder(status),
         end,
         resting,
-        can_send: !exited && !draft.is_empty(),
+        can_send: !exited && !holds.attaching && !draft.is_empty(),
         steers: end == EndButton::SendNow,
         model: summary
             .model
@@ -110,7 +119,7 @@ pub fn exited_bar(state: &AppState, agent: AgentId, now: SystemTime) -> Option<E
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuRow {
     Section(MenuSection),
-    /// `disabled`: it sends a prompt, which an agent that exited does not read.
+    /// `disabled`: it is for a prompt, which an agent that exited does not read.
     Action {
         action: MenuAction,
         disabled: bool,
@@ -169,7 +178,8 @@ pub fn menu_rows(state: &AppState, drafts: &Drafts, agent: AgentId) -> Option<Ve
         rows.push(match listed {
             PaletteEntry::Action(action) => MenuRow::Action {
                 action,
-                disabled: exited && action.needs_running_agent(),
+                disabled: exited
+                    && (action.needs_running_agent() || action == MenuAction::AttachImage),
             },
             PaletteEntry::Command(command) => MenuRow::Command {
                 name: command.name.clone(),
@@ -205,7 +215,7 @@ mod tests {
     use std::time::Duration;
 
     use cockpit_app::state::fixtures::{state_with, summary};
-    use cockpit_protocol::{SignInWait, SlashCommand, Timestamp};
+    use cockpit_protocol::{Base64, Image, ImageMediaType, SignInWait, SlashCommand, Timestamp};
 
     use super::*;
 
@@ -217,7 +227,27 @@ mod tests {
         let state = state_with(vec![summary(1, status)]);
         let mut drafts = Drafts::default();
         drafts.draft_mut(agent()).text = text.to_owned();
-        view(&state, &drafts, agent(), false).unwrap()
+        view(&state, &drafts, agent(), Holds::default()).unwrap()
+    }
+
+    const JUST_SENT: Holds = Holds {
+        just_sent: true,
+        attaching: false,
+    };
+
+    #[test]
+    fn a_message_waits_for_the_images_the_page_still_reads() {
+        let state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let mut drafts = Drafts::default();
+        drafts.draft_mut(agent()).text = "What does it say?".to_owned();
+        let reading = Holds {
+            attaching: true,
+            ..Holds::default()
+        };
+
+        assert!(!view(&state, &drafts, agent(), reading).unwrap().can_send);
+        let read = view(&state, &drafts, agent(), Holds::default()).unwrap();
+        assert!(read.can_send);
     }
 
     #[test]
@@ -230,6 +260,23 @@ mod tests {
         assert!(written.can_send);
         assert!(!written.steers, "an idle agent reads it at once");
         assert_eq!(empty.placeholder, "Ask for a change.");
+    }
+
+    #[test]
+    fn a_message_of_images_alone_can_go_but_not_to_an_agent_that_exited() {
+        let with_image = |status| {
+            let state = state_with(vec![summary(1, status)]);
+            let mut drafts = Drafts::default();
+            drafts.draft_mut(agent()).images.push(Image {
+                media_type: ImageMediaType::Png,
+                data: Base64::encode(b"shot"),
+            });
+            view(&state, &drafts, agent(), Holds::default()).unwrap()
+        };
+
+        assert!(with_image(AgentStatus::Idle).can_send);
+        assert_eq!(with_image(AgentStatus::Working).end, EndButton::SendNow);
+        assert!(!with_image(AgentStatus::Exited).can_send);
     }
 
     #[test]
@@ -254,7 +301,7 @@ mod tests {
         waiting.pending_count = 0;
         let state = state_with(vec![waiting]);
 
-        let shown = view(&state, &Drafts::default(), agent(), false).unwrap();
+        let shown = view(&state, &Drafts::default(), agent(), Holds::default()).unwrap();
 
         assert_eq!(shown.end, EndButton::Send);
         assert_eq!(shown.placeholder, "Ask for a change.");
@@ -264,8 +311,8 @@ mod tests {
     fn right_after_a_send_the_button_rests_instead_of_stopping() {
         let state = state_with(vec![summary(1, AgentStatus::Working)]);
 
-        let resting = view(&state, &Drafts::default(), agent(), true).unwrap();
-        let later = view(&state, &Drafts::default(), agent(), false).unwrap();
+        let resting = view(&state, &Drafts::default(), agent(), JUST_SENT).unwrap();
+        let later = view(&state, &Drafts::default(), agent(), Holds::default()).unwrap();
 
         assert_eq!(resting.end, EndButton::Send);
         assert!(resting.resting);
@@ -353,13 +400,17 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_lists_compact_and_clear_then_the_commands() {
+    fn the_menu_lists_its_actions_then_the_commands() {
         let rows = menu(AgentStatus::Idle, "");
 
         assert_eq!(
-            rows[..3],
+            rows[..4],
             [
                 MenuRow::Section(MenuSection::Context),
+                MenuRow::Action {
+                    action: MenuAction::AttachImage,
+                    disabled: false
+                },
                 MenuRow::Action {
                     action: MenuAction::CompactConversation,
                     disabled: false
@@ -370,8 +421,8 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(rows[3], MenuRow::Section(MenuSection::Commands));
-        assert_eq!(rows[4].pick(), Some(MenuPick::Command("review".to_owned())));
+        assert_eq!(rows[4], MenuRow::Section(MenuSection::Commands));
+        assert_eq!(rows[5].pick(), Some(MenuPick::Command("review".to_owned())));
         assert!(
             rows.iter().any(|row| matches!(
                 row,
@@ -417,7 +468,7 @@ mod tests {
             .map(|row| row.pick().is_some())
             .collect();
 
-        assert_eq!(taken, [false, false, true, true, false, false]);
+        assert_eq!(taken, [false, false, false, true, true, false, false]);
     }
 
     #[test]
@@ -440,10 +491,14 @@ mod tests {
     fn the_model_reads_as_its_family_and_version() {
         let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
         let drafts = Drafts::default();
-        let before = view(&state, &drafts, agent(), false).unwrap().model;
+        let before = view(&state, &drafts, agent(), Holds::default())
+            .unwrap()
+            .model;
         state.agents.get_mut(&agent()).unwrap().summary.model = Some("claude-opus-4-6".to_owned());
 
-        let after = view(&state, &drafts, agent(), false).unwrap().model;
+        let after = view(&state, &drafts, agent(), Holds::default())
+            .unwrap()
+            .model;
 
         assert_eq!(before, "Default model");
         assert_eq!(after, "Opus 4.6");

@@ -5,13 +5,14 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use cockpit_app::render::{self, Block, FileRef, Inline, parse_markdown, parse_markdown_file};
-use cockpit_app::state::chat_images::{self, ImageKey, ImageSize};
+use cockpit_app::render::{
+    self, Block, FileRef, ImageSize, Inline, parse_markdown, parse_markdown_file,
+};
+use cockpit_app::state::chat_images::{self, ImageKey};
 use cockpit_app::state::{Loadable, actions};
 use cockpit_protocol::{AgentId, ItemId};
 use dioxus::prelude::*;
 
-use crate::bridge;
 use crate::connection::Cockpit;
 use crate::ui::code::CodeBlock;
 use crate::ui::icons::{Icon, IconKind};
@@ -301,9 +302,9 @@ fn ChatImage(agent: AgentId, item: Option<ItemId>, path: String, alt: String) ->
     let body = match shown() {
         Some(Loadable::Loaded(loaded)) => rsx! {
             img {
-                src: bridge::image_url(&loaded.image),
+                src: render::image_url(&loaded.image),
                 alt: "{label}",
-                style: image_style(loaded.size),
+                style: loaded.size.map(ImageSize::room_style),
             }
         },
         Some(Loadable::Failed(message)) => rsx! {
@@ -331,36 +332,5 @@ fn ChatImage(agent: AgentId, item: Option<ItemId>, path: String, alt: String) ->
             },
             {body}
         }
-    }
-}
-
-/// The image's room before the web view decodes it: its own width, narrower when it is taller
-/// than the chat lets an image be, with its shape. The style sheet narrows it to the column.
-fn image_style(size: Option<ImageSize>) -> String {
-    size.map_or_else(String::new, |ImageSize { width, height }| {
-        let width_style =
-            format!("width: min({width}px, calc(var(--chat-image-height) * {width} / {height}));");
-        format!("{width_style} aspect-ratio: {width} / {height};")
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A wide, short picture keeps its own height: its width is its own, and its shape holds as
-    /// the column narrows it. An image without a known size takes the style sheet's limits alone.
-    #[test]
-    fn an_image_is_drawn_at_its_own_size_up_to_the_chat_height() {
-        let strip = ImageSize {
-            width: 900,
-            height: 60,
-        };
-
-        assert_eq!(
-            image_style(Some(strip)),
-            "width: min(900px, calc(var(--chat-image-height) * 900 / 60)); aspect-ratio: 900 / 60;"
-        );
-        assert_eq!(image_style(None), "");
     }
 }

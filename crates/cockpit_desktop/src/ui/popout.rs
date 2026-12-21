@@ -21,7 +21,7 @@ use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::prompt_box::PromptField;
 use cockpit_app::state::{AppState, KeyPress, Utf16Offset, actions, file_reread, find, handle_key};
-use cockpit_app::{format, path_style};
+use cockpit_app::{format, path_style, render};
 use cockpit_protocol::{AgentId, Base64, Image};
 use dioxus::desktop::DesktopContext;
 use dioxus::prelude::*;
@@ -586,7 +586,7 @@ fn heard(cockpit: Cockpit, id: PopoutId, message: FromPage) {
             let Some(target) = page.as_deref().and_then(pasted_into) else {
                 return;
             };
-            let Some(media_type) = bridge::image_media_type(&media_type) else {
+            let Some(media_type) = render::image_media_type(&media_type) else {
                 return;
             };
             let image = Image {

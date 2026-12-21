@@ -2,6 +2,7 @@
 //! of its agents list.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use cockpit_app::machine::MachineId;
@@ -9,7 +10,7 @@ use cockpit_app::prefs::{GroupBy, ProjectSplit};
 use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::{AppState, SelectionRule, Shown, actions, grouping};
-use cockpit_protocol::AgentId;
+use cockpit_protocol::{AgentId, Image};
 use strum::VariantArray;
 
 use crate::add_server_form::{AddServerForm, FormError};
@@ -104,6 +105,10 @@ pub struct PhoneState {
     /// The screens over the agents list, from bottom to top.
     pub screens: Vec<Screen>,
     pub picker: Option<Picker>,
+    /// The image shown over the whole screen.
+    pub viewed_image: Option<Arc<Image>>,
+    /// How many picks of images the page still reads, by the agent whose message gets them.
+    pub attaching: BTreeMap<AgentId, u32>,
     pub servers: BTreeMap<MachineId, Server>,
     /// The servers that wait for the user.
     pub stops: BTreeMap<MachineId, NeedsUser>,
@@ -130,6 +135,25 @@ pub struct PhoneState {
 }
 
 impl PhoneState {
+    /// The page reads images picked for `agent`'s message.
+    pub fn is_attaching(&self, agent: AgentId) -> bool {
+        self.attaching.contains_key(&agent)
+    }
+
+    pub fn attaching_started(&mut self, agent: AgentId) {
+        let picks = self.attaching.entry(agent).or_default();
+        *picks = picks.saturating_add(1);
+    }
+
+    pub fn attaching_ended(&mut self, agent: AgentId) {
+        if let Some(picks) = self.attaching.get_mut(&agent) {
+            *picks = picks.saturating_sub(1);
+            if *picks == 0 {
+                self.attaching.remove(&agent);
+            }
+        }
+    }
+
     /// The phone that reaches `servers`, and their machines in the shared state. Numbers start at
     /// 1, as the desktop's servers do.
     /// The phone selects an agent only when the user opens it. It shows no git or terminals, and
@@ -160,6 +184,7 @@ impl PhoneState {
 
     pub fn open(&mut self, screen: Screen) {
         self.picker = None;
+        self.viewed_image = None;
         if self.screens.last() != Some(&screen) && self.screens.len() < MAX_SCREENS {
             self.screens.push(screen);
         }
@@ -187,14 +212,19 @@ impl PhoneState {
         })
     }
 
-    /// Whether `back` leaves an agent's page.
-    pub fn leaves_agent(&self) -> bool {
-        self.picker.is_none() && matches!(self.screens.last(), Some(Screen::Agent(_)))
+    /// Whether the menu or an image covers the screens.
+    pub fn is_covered(&self) -> bool {
+        self.picker.is_some() || self.viewed_image.is_some()
     }
 
-    /// Closes the menu, else the top screen.
+    /// Whether `back` leaves an agent's page.
+    pub fn leaves_agent(&self) -> bool {
+        !self.is_covered() && matches!(self.screens.last(), Some(Screen::Agent(_)))
+    }
+
+    /// Closes the image or the menu, else the top screen.
     pub fn back(&mut self) {
-        if self.picker.take().is_some() {
+        if self.viewed_image.take().is_some() || self.picker.take().is_some() {
             return;
         }
         match self.screens.pop() {
@@ -327,6 +357,21 @@ mod tests {
 
     fn unknown_key() -> NeedsUser {
         NeedsUser::UnknownHostKey(PublicKey::from_openssh(KEY).unwrap())
+    }
+
+    #[test]
+    fn an_agents_picks_are_read_until_the_last_one_ends() {
+        let mut phone = PhoneState::default();
+        let agent = AgentId::new(1);
+
+        phone.attaching_started(agent);
+        phone.attaching_started(agent);
+        phone.attaching_ended(agent);
+        let one_left = phone.is_attaching(agent);
+        phone.attaching_ended(agent);
+
+        assert!(one_left);
+        assert!(!phone.is_attaching(agent));
     }
 
     #[test]
@@ -523,6 +568,26 @@ mod tests {
         phone.back();
         phone.back();
         assert!(phone.screens.is_empty());
+    }
+
+    #[test]
+    fn back_closes_an_image_before_it_leaves_the_agents_page() {
+        use cockpit_protocol::{Base64, ImageMediaType};
+
+        let agent = AgentId::new(1);
+        let mut phone = PhoneState::default();
+        phone.open(Screen::Agent(agent));
+        phone.viewed_image = Some(Arc::new(Image {
+            media_type: ImageMediaType::Png,
+            data: Base64::encode(b"shot"),
+        }));
+
+        assert!(!phone.leaves_agent());
+        phone.back();
+
+        assert_eq!(phone.viewed_image, None);
+        assert_eq!(phone.screens, [Screen::Agent(agent)]);
+        assert!(phone.leaves_agent());
     }
 
     #[test]
