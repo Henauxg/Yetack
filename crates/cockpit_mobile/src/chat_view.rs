@@ -38,6 +38,9 @@ pub struct ChatView {
     pub steps: Vec<Step>,
     /// A turn runs: the working line ends the chat.
     pub working: bool,
+    /// How many new entries came while the chat is scrolled up, a run counting once. `None` at
+    /// its end.
+    pub new: Option<usize>,
 }
 
 /// What the chat of an agent shows from: a change of it builds the chat again.
@@ -47,6 +50,8 @@ pub struct ChatSource {
     summary: AgentSummary,
     history: HistoryState,
     divider: Option<ItemId>,
+    /// The last entry seen before the chat scrolled up, while it is. `Some(None)`: it was empty.
+    scrolled_up: Option<Option<ItemId>>,
     /// The cards whose answer is on its way, whose buttons take no second tap.
     answers_sent: BTreeSet<PendingId>,
     /// Today, which the messages' times name or leave out.
@@ -61,6 +66,7 @@ pub fn source(state: &AppState, agent: AgentId, now: SystemTime) -> Option<ChatS
         summary: entry.summary.clone(),
         history: entry.transcript.history().clone(),
         divider: actions::new_divider(state, agent),
+        scrolled_up: state.ui.chat_scrolled_up.get(&agent).copied(),
         answers_sent: entry.answers_sent.clone(),
         day: format::local_day(now).to_string(),
     })
@@ -104,6 +110,8 @@ pub struct Step {
     pub shape: StepShape,
     /// The line that links a turn's steps goes on below this one.
     pub linked_below: bool,
+    /// The "New" divider goes above the step: it holds the first new entry.
+    pub new_above: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -299,7 +307,13 @@ pub fn view(
         .units
         .iter()
         .enumerate()
-        .filter_map(|(at, unit)| chat.unit_step(&units.rows, unit, working && at == last))
+        .filter_map(|(at, unit)| {
+            let step = chat.unit_step(&units.rows, unit, working && at == last)?;
+            let new_above = units
+                .divider
+                .is_some_and(|first_new| holds(&units.rows, unit, first_new));
+            Some(Step { new_above, ..step })
+        })
         .collect();
     let mut steps = linked(steps);
     // The steps' line goes down to the working line's spinner.
@@ -314,7 +328,18 @@ pub fn view(
         history: history_line(entry.transcript.history()),
         steps,
         working,
+        new: state
+            .ui
+            .chat_scrolled_up
+            .contains_key(&agent)
+            .then(|| work_runs::waiting_units(state, entry, &units.rows, &units.units)),
     })
+}
+
+/// Whether `item` shows in `unit`.
+fn holds(rows: &[Row<'_>], unit: &Unit, item: ItemId) -> bool {
+    let mut items = unit.rows(rows).iter().flat_map(Row::items);
+    items.any(|held| held.id == item)
 }
 
 fn history_line(history: &HistoryState) -> HistoryLine {
@@ -369,6 +394,7 @@ impl Chat<'_> {
                 steps: linked(steps),
             },
             linked_below: false,
+            new_above: false,
         })
     }
 
@@ -393,6 +419,7 @@ impl Chat<'_> {
                         steps: linked(steps),
                     },
                     linked_below: false,
+                    new_above: false,
                 })
             }
         }
@@ -469,6 +496,7 @@ impl Chat<'_> {
             id: item.id,
             shape,
             linked_below: false,
+            new_above: false,
         })
     }
 
@@ -595,10 +623,12 @@ fn is_step(step: &Step) -> bool {
     )
 }
 
-/// Links each step to the next one of the same turn.
+/// Links each step to the next one of the same turn. The "New" divider breaks the line.
 fn linked(mut steps: Vec<Step>) -> Vec<Step> {
     for at in 0..steps.len() {
-        let next_is_step = steps.get(at + 1).is_some_and(is_step);
+        let next_is_step = steps
+            .get(at + 1)
+            .is_some_and(|next| is_step(next) && !next.new_above);
         if let Some(step) = steps.get_mut(at) {
             step.linked_below = is_step(step) && next_is_step;
         }
@@ -1193,6 +1223,40 @@ mod tests {
             ),
             "only the last turn's end is a card: {earlier:?}"
         );
+    }
+
+    #[test]
+    fn the_new_divider_stands_above_the_first_entry_that_came_while_scrolled_up() {
+        let mut state = state(
+            AgentStatus::Idle,
+            vec![item(1, None, sample::text("Found it."))],
+        );
+        let agent = AgentId::new(AGENT);
+        let built = |state: &AppState| {
+            view(state, agent, SystemTime::now(), &mut CountedEdits::new()).unwrap()
+        };
+        let at_its_end = built(&state).new;
+
+        actions::chat_at_bottom(&mut state, agent, false);
+        let transcript = &mut state.agents.get_mut(&agent).unwrap().transcript;
+        transcript.append(item(2, None, sample::text("Fixed it.")));
+        transcript.append(bash(3, ToolCallStatus::Done));
+        transcript.append(bash(4, ToolCallStatus::Done));
+        let scrolled_up = built(&state);
+        let before = source(&state, agent, SystemTime::now());
+        actions::chat_at_bottom(&mut state, agent, true);
+        let back = built(&state);
+
+        assert_eq!(at_its_end, None);
+        assert_eq!(scrolled_up.new, Some(2), "a run counts once");
+        let new_above = |view: &ChatView| -> Vec<bool> {
+            view.steps.iter().map(|step| step.new_above).collect()
+        };
+        assert_eq!(new_above(&scrolled_up), [false, true, false]);
+        assert_eq!(links(&scrolled_up.steps), [false, true, false]);
+        assert_eq!(back.new, None);
+        assert_eq!(new_above(&back), [false, true, false], "it stays once read");
+        assert_ne!(before, source(&state, agent, SystemTime::now()));
     }
 
     #[test]

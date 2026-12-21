@@ -5,7 +5,7 @@ use std::time::Duration;
 use dioxus::prelude::*;
 
 use super::icons::{Icon, IconKind};
-use super::presence::use_presence;
+use super::presence::{Shown, use_presence};
 use crate::phone::Phone;
 use crate::platform::Platform;
 
@@ -204,6 +204,18 @@ pub fn Empty(icon: IconKind, title: String, text: String, children: Element) -> 
     }
 }
 
+/// The class of a part that unfolds, and folds away before it leaves. `instant`: open as the page
+/// draws it, it shows at once the first time.
+pub fn fold_class<T>(shown: &Shown<T>, instant: bool) -> &'static str {
+    if shown.leaving {
+        "chat-fold leaving"
+    } else if instant && shown.opening == 1 {
+        "chat-fold instant"
+    } else {
+        "chat-fold"
+    }
+}
+
 /// What opens below a line, or above the tools: it unfolds, and folds away before it leaves the page.
 /// `instant`: open as the page draws it, it shows at once the first time, as a card drawn answered
 /// does.
@@ -212,13 +224,7 @@ pub fn Fold(open: bool, #[props(default)] instant: bool, children: Element) -> E
     let Some(shown) = use_presence(open.then_some(())) else {
         return rsx! {};
     };
-    let class = if shown.leaving {
-        "chat-fold leaving"
-    } else if instant && shown.opening == 1 {
-        "chat-fold instant"
-    } else {
-        "chat-fold"
-    };
+    let class = fold_class(&shown, instant);
     rsx! {
         div { class, inert: shown.leaving.then_some(true),
             div { class: "fold-clip", {children} }

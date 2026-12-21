@@ -5,6 +5,7 @@ mod agent_page;
 mod agents;
 mod app;
 mod cards;
+mod chat_scroll;
 mod composer;
 mod exited_bar;
 mod host_key;
@@ -17,5 +18,6 @@ mod pickers;
 mod presence;
 mod ssh_key;
 mod stopped;
+mod waiting;
 
 pub use app::App;

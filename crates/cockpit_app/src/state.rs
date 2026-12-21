@@ -93,12 +93,13 @@ pub mod unread;
 pub mod update_offer;
 pub mod update_plan;
 mod utf16_offset;
+pub mod waiting_messages;
 pub mod work_runs;
 
 pub use app_state::{
-    AgentEntry, AppState, CARD_EXIT, ConnectionState, FileFreshness, FileRead, FileUpdate,
-    IgnoredSearchRun, LastError, Loadable, MachineState, MessageHold, NotFound, Reread, StatusChip,
-    StatusChips, TurnStart,
+    AgentEntry, AppState, BlockingCall, CARD_EXIT, ConnectionState, FileFreshness, FileRead,
+    FileUpdate, IgnoredSearchRun, LastError, Loadable, MachineState, MessageHold, NotFound, Reread,
+    StatusChip, StatusChips, TurnStart,
 };
 pub use apply::{
     Alert, AlertKind, apply_update, error_chain, next_finish_due, release_finishes, stop_for_user,

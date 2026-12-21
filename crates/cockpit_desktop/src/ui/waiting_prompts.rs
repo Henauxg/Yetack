@@ -6,10 +6,9 @@ use std::time::{Duration, Instant};
 
 use cockpit_app::format;
 use cockpit_app::state::sending::{self, SendingPrompt};
-use cockpit_app::state::{MessageHold, RevealPlace, actions, chat_images, send_later, tool_shape};
-use cockpit_protocol::{
-    AgentId, COMMAND_PREFIX, Image, PromptId, ScheduledPrompt, WaitingPrompt, WaitingState,
-};
+use cockpit_app::state::waiting_messages::{self, HeldBy, WaitingWords};
+use cockpit_app::state::{MessageHold, RevealPlace, actions, chat_images, send_later};
+use cockpit_protocol::{AgentId, Image, PromptId, ScheduledPrompt, WaitingPrompt, WaitingState};
 use dioxus::prelude::*;
 
 use crate::bridge;
@@ -37,7 +36,7 @@ pub fn WaitingPrompts(
         return rsx! {};
     }
     rsx! {
-        div { class: "waiting-prompts", role: "list", aria_label: "Messages Claude has not read yet",
+        div { class: "waiting-prompts", role: "list", aria_label: waiting_messages::LIST_NAME,
             for prompt in prompts {
                 WaitingRow { key: "{prompt.id.get()}", agent, images: images.get(&prompt.id).cloned(), prompt, hold: hold.clone() }
             }
@@ -69,7 +68,7 @@ fn SendingRow(agent: AgentId, prompt: SendingPrompt) -> Element {
             if let Some(left) = left {
                 span { class: "waiting-state", title: "Leaves in a moment: Cancel can still stop it", "Sending in {left} s" }
             } else {
-                span { class: "waiting-state", title: "On its way to the agent", "Sending" }
+                span { class: "waiting-state", title: "On its way to the agent", "{waiting_messages::SENDING}" }
             }
             span { class: "waiting-text", title: "{prompt.text}", "{prompt.text}" }
             if !images.is_empty() {
@@ -78,14 +77,14 @@ fn SendingRow(agent: AgentId, prompt: SendingPrompt) -> Element {
             if left.is_some() {
                 button {
                     class: "icon-button tiny",
-                    aria_label: "Send now",
-                    title: "Send now",
+                    aria_label: waiting_messages::SEND_NOW,
+                    title: waiting_messages::SEND_NOW,
                     onclick: move |_| cockpit.change(|state| sending::send_now(state, agent, id)),
                     Icon { kind: IconKind::Send, size: 13 }
                 }
                 button {
                     class: "icon-button tiny",
-                    aria_label: "Cancel the message",
+                    aria_label: waiting_messages::CANCEL,
                     title: "Cancel: the text goes back to the composer",
                     onclick: move |_| cockpit.update_with_drafts(|state, drafts| sending::cancel(state, drafts, agent, id)),
                     Icon { kind: IconKind::Close, size: 13 }
@@ -111,52 +110,23 @@ fn WaitingRow(
         &cockpit.state.read(),
         send_later::Pending::Queued { agent, prompt: id },
     );
-    let hold = hold.filter(|_| prompt.state == WaitingState::Sent);
-    let (class, label, title) = match (prompt.state, &hold) {
-        (WaitingState::Sent, Some(MessageHold::Answer { .. })) => (
-            "waiting-row sent blocked",
-            "Sent · waits for ",
-            "Claude has it, and reads it once you answer".to_owned(),
-        ),
-        (WaitingState::Sent, Some(MessageHold::Calls(call))) => (
-            "waiting-row sent blocked",
-            "Sent · waits for ",
-            match call.others {
-                0 => "Claude has it, and reads it when this call ends. Stop the call in the chat to have it read now.".to_owned(),
-                others => format!("Claude has it, and reads it when its {} running calls end", others + 1),
-            },
-        ),
-        (WaitingState::Sent, None) => (
-            "waiting-row sent",
-            "Sent · read at the next step",
-            "Claude has it, and reads it at its next step".to_owned(),
-        ),
-        (WaitingState::Queued, _) => (
-            "waiting-row queued",
-            "After this turn",
-            "Sent when the turn ends".to_owned(),
-        ),
+    let WaitingWords { label, title } = WaitingWords::of(prompt.state, hold.as_ref());
+    let held_by = HeldBy::of(prompt.state, hold.as_ref());
+    let class = match (prompt.state, &held_by) {
+        (WaitingState::Sent, Some(_)) => "waiting-row sent blocked",
+        (WaitingState::Sent, None) => "waiting-row sent",
+        (WaitingState::Queued, _) => "waiting-row queued",
     };
     // What the label's link shows in the chat, its name, and the call's time.
-    let held_by = hold.map(|hold| match hold {
-        MessageHold::Answer { item } => (item, "your answer".to_owned(), None),
-        MessageHold::Calls(call) => {
+    let held_by = held_by.map(|held| {
+        let elapsed = held.since.map(|since| {
             // The time follows the clock's tick, once a second.
             let _ = now();
-            let elapsed = call
-                .since
-                .map(|since| format::duration(Duration::from_secs(since.elapsed().as_secs())));
-            let name = match call.others {
-                0 => tool_shape::call_name(&call.tool),
-                others => format!("{} +{others}", tool_shape::call_name(&call.tool)),
-            };
-            (call.item, name, elapsed)
-        }
+            format::duration(Duration::from_secs(since.elapsed().as_secs()))
+        });
+        (held.item, held.name, elapsed)
     });
-    let count = (prompt.image_count > 0).then(|| {
-        let count = usize::try_from(prompt.image_count).unwrap_or(usize::MAX);
-        format!("+{}", format::count(count, "image", "images"))
-    });
+    let count = waiting_messages::images_count(prompt.image_count);
     rsx! {
         div { class, role: "listitem",
             span { class: "waiting-state", title,
@@ -189,11 +159,10 @@ fn WaitingRow(
                 },
                 _ => rsx! {},
             }
-            // A slash command waits for the turn's end: the daemon refuses to send it sooner.
-            if prompt.state == WaitingState::Queued && !prompt.text.starts_with(COMMAND_PREFIX) {
+            if waiting_messages::can_send_now(&prompt) {
                 button {
                     class: "icon-button tiny",
-                    aria_label: "Send now",
+                    aria_label: waiting_messages::SEND_NOW,
                     title: "Send now: Claude reads it at its next step",
                     aria_busy: busy,
                     aria_disabled: busy,
@@ -204,8 +173,8 @@ fn WaitingRow(
             if prompt.state == WaitingState::Queued {
                 button {
                     class: "icon-button tiny",
-                    aria_label: "Cancel the message",
-                    title: "Cancel the message",
+                    aria_label: waiting_messages::CANCEL,
+                    title: waiting_messages::CANCEL,
                     aria_busy: busy,
                     aria_disabled: busy,
                     onclick: move |_| cockpit.change(|state| actions::cancel_queued(state, agent, id)),
@@ -264,10 +233,7 @@ fn ScheduledRow(agent: AgentId, prompt: ScheduledPrompt) -> Element {
         send_later::Pending::Scheduled { agent, prompt: id },
     );
     let failed = prompt.failed.is_some();
-    let count = (prompt.image_count > 0).then(|| {
-        let count = usize::try_from(prompt.image_count).unwrap_or(usize::MAX);
-        format!("+{}", format::count(count, "image", "images"))
-    });
+    let count = waiting_messages::images_count(prompt.image_count);
     let state_title = if failed {
         label.clone()
     } else {
@@ -288,8 +254,8 @@ fn ScheduledRow(agent: AgentId, prompt: ScheduledPrompt) -> Element {
             }
             button {
                 class: "icon-button tiny",
-                aria_label: if failed { "Retry" } else { "Send now" },
-                title: if failed { "Retry: send it now" } else { "Send now" },
+                aria_label: if failed { waiting_messages::RETRY } else { waiting_messages::SEND_NOW },
+                title: if failed { "Retry: send it now" } else { waiting_messages::SEND_NOW },
                 aria_busy: busy,
                 aria_disabled: busy,
                 onclick: move |_| cockpit.change(|state| send_later::send_now(state, agent, id)),
@@ -297,7 +263,7 @@ fn ScheduledRow(agent: AgentId, prompt: ScheduledPrompt) -> Element {
             }
             button {
                 class: "icon-button tiny",
-                aria_label: "Edit the message",
+                aria_label: waiting_messages::EDIT,
                 title: "Edit: the message comes back to the composer, after any text there",
                 aria_busy: busy,
                 aria_disabled: busy,
@@ -306,8 +272,8 @@ fn ScheduledRow(agent: AgentId, prompt: ScheduledPrompt) -> Element {
             }
             button {
                 class: "icon-button tiny",
-                aria_label: "Cancel the message",
-                title: "Cancel the message",
+                aria_label: waiting_messages::CANCEL,
+                title: waiting_messages::CANCEL,
                 aria_busy: busy,
                 aria_disabled: busy,
                 onclick: move |_| cockpit.change(|state| send_later::cancel(state, agent, id)),

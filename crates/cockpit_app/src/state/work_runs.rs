@@ -35,6 +35,15 @@ impl Unit {
             Self::Run(range) => range.start,
         }
     }
+
+    /// Its rows, among the `rows` it indexes.
+    pub fn rows<'rows, 'items>(&self, rows: &'rows [Row<'items>]) -> &'rows [Row<'items>] {
+        let held = match self {
+            Self::Row(index) => rows.get(*index..=*index),
+            Self::Run(range) => rows.get(range.clone()),
+        };
+        held.unwrap_or_default()
+    }
 }
 
 /// The rows grouped into runs, in order. A run holds the work of one agent: its rows have the same
@@ -126,11 +135,7 @@ pub fn new_units(rows: &[Row<'_>], units: &[Unit], first_new: Option<ItemId>) ->
     units
         .iter()
         .filter(|unit| {
-            let held = match unit {
-                Unit::Row(index) => rows.get(*index..=*index),
-                Unit::Run(range) => rows.get(range.clone()),
-            };
-            held.unwrap_or_default().iter().any(|row| {
+            unit.rows(rows).iter().any(|row| {
                 let first = row.first();
                 first.id >= first_new && actions::is_counted(first)
             })

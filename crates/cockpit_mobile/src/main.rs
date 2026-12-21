@@ -25,6 +25,7 @@ mod server_shell;
 mod startup;
 mod storage;
 mod ui;
+mod waiting_view;
 
 use std::path::PathBuf;
 

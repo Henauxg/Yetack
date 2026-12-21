@@ -1,20 +1,24 @@
 //! An agent's page: its chat, and the composer under it, with the bar of an agent that exited.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use cockpit_app::format;
 use cockpit_app::state::actions;
 use cockpit_app::state::call_stage::{CallStage, StepState};
 use cockpit_app::state::cards::RequestAnswer;
-use cockpit_protocol::{AgentId, AnswerState, NoticeKind};
+use cockpit_protocol::{AgentId, AnswerState, ItemId, NoticeKind};
 use dioxus::prelude::*;
 
 use super::cards::{ApprovalStepView, PlanCard, QuestionCard, SignInCard};
+use super::chat_scroll::ChatScroll;
 use super::composer::Composer;
 use super::exited_bar::ExitedBarView;
 use super::icons::{Icon, IconKind};
 use super::markdown::Markdown;
 use super::parts::{AppBar, Empty, Fold, Lead};
+use super::presence::use_presence;
+use super::waiting::{MessagesOnTheirWay, WaitingMessages};
 use crate::chat_view::{
     self, CallLine, ChatView, CountedEdits, FoldKey, HistoryLine, Step, StepShape,
 };
@@ -61,6 +65,7 @@ pub fn AgentPage(agent: AgentId) -> Element {
         history,
         steps,
         working,
+        new,
     } = view;
     let status_word = format::status_label(status);
     rsx! {
@@ -75,18 +80,19 @@ pub fn AgentPage(agent: AgentId) -> Element {
                 span { class: "place", "{place}" }
             },
         }
-        // The scroll runs in reverse: the chat opens at its end, and stays there as steps come.
-        main { class: "chat-scroll",
+        ChatScroll { agent, new,
             div { class: "chat",
                 HistoryView { agent, history }
                 for step in steps {
                     StepView { key: "{step.id.get()}", agent, step, decided }
                 }
+                MessagesOnTheirWay { agent }
                 if working {
                     WorkingLine { agent }
                 }
             }
         }
+        WaitingMessages { agent }
         ExitedBarView { agent }
         Composer { agent }
     }
@@ -149,9 +155,10 @@ fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
         id,
         shape,
         linked_below,
+        new_above,
     } = step;
     let linked = if linked_below { " linked-below" } else { "" };
-    match shape {
+    let shape = match shape {
         StepShape::User { text, images, time } => rsx! {
             div { class: "user-message",
                 div { class: "user-bubble",
@@ -175,7 +182,7 @@ fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
             LineStep { state: StepState::Plain, linked, words: "Thought" }
         },
         StepShape::Call(call) => rsx! {
-            CallView { fold: FoldKey::Call(id), call, linked, decided }
+            CallView { agent, item: id, call, linked, decided }
         },
         StepShape::Run {
             fold,
@@ -264,6 +271,12 @@ fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
                 div { class, "{text}" }
             }
         }
+    };
+    rsx! {
+        if new_above {
+            div { class: "new-divider appear", role: "separator", "New" }
+        }
+        {shape}
     }
 }
 
@@ -282,7 +295,14 @@ fn LineStep(state: StepState, linked: &'static str, words: &'static str) -> Elem
 }
 
 #[component]
-fn CallView(fold: FoldKey, call: CallLine, linked: &'static str, decided: Decided) -> Element {
+fn CallView(
+    agent: AgentId,
+    item: ItemId,
+    call: CallLine,
+    linked: &'static str,
+    decided: Decided,
+) -> Element {
+    let fold = FoldKey::Call(item);
     let CallLine {
         name,
         meta,
@@ -295,45 +315,51 @@ fn CallView(fold: FoldKey, call: CallLine, linked: &'static str, decided: Decide
     } = call;
     let foldable = input.is_some() || output.is_some();
     let open = foldable && decided.read().get(&fold).copied().unwrap_or(false);
+    let stop = use_presence((stage == CallStage::Running).then_some(()));
     let class = step_class(StepState::from(stage));
     rsx! {
         div { class: "step {class} step-call{linked}",
             span { class: "step-dot", aria_hidden: true }
-            button {
-                class: "tool-head",
-                r#type: "button",
-                disabled: !foldable,
-                aria_expanded: foldable.then_some(open),
-                onclick: move |_| {
-                    decided.write().insert(fold, !open);
-                },
-                span { class: "tool-name", "{name}" }
-                if let Some(file) = file {
-                    span { class: "path-link", "{file}" }
-                }
-                if let Some(changes) = changes {
-                    span { class: "line-changes",
-                        span { class: "added", "+{changes.added}" }
-                        " "
-                        span { class: "removed", "-{changes.removed}" }
+            div { class: "call-row",
+                button {
+                    class: "tool-head",
+                    r#type: "button",
+                    disabled: !foldable,
+                    aria_expanded: foldable.then_some(open),
+                    onclick: move |_| {
+                        decided.write().insert(fold, !open);
+                    },
+                    span { class: "tool-name", "{name}" }
+                    if let Some(file) = file {
+                        span { class: "path-link", "{file}" }
+                    }
+                    if let Some(changes) = changes {
+                        span { class: "line-changes",
+                            span { class: "added", "+{changes.added}" }
+                            " "
+                            span { class: "removed", "-{changes.removed}" }
+                        }
+                    }
+                    if let Some(meta) = meta {
+                        span { class: "call-description", "{meta}" }
+                    }
+                    if allowed {
+                        span {
+                            class: "answer-tag",
+                            title: RequestAnswer::Allowed.title(),
+                            Icon { kind: IconKind::Check, size: 13 }
+                            "{RequestAnswer::Allowed.word()}"
+                        }
+                    }
+                    if stage == CallStage::Running {
+                        span { class: "running-word", "running" }
+                    }
+                    if foldable {
+                        Chevron { open }
                     }
                 }
-                if let Some(meta) = meta {
-                    span { class: "call-description", "{meta}" }
-                }
-                if allowed {
-                    span {
-                        class: "answer-tag",
-                        title: RequestAnswer::Allowed.title(),
-                        Icon { kind: IconKind::Check, size: 13 }
-                        "{RequestAnswer::Allowed.word()}"
-                    }
-                }
-                if stage == CallStage::Running {
-                    span { class: "running-word", "running" }
-                }
-                if foldable {
-                    Chevron { open }
+                if let Some(stop) = stop {
+                    StopCall { agent, item, leaving: stop.leaving }
                 }
             }
             Fold { open,
@@ -352,6 +378,51 @@ fn CallView(fold: FoldKey, call: CallLine, linked: &'static str, decided: Decide
                     }
                 }
             }
+        }
+    }
+}
+
+/// How long a call's Stop takes no other tap.
+const STOP_REST: Duration = Duration::from_secs(3);
+
+/// Stops a running call alone: Claude gets it as stopped, and goes on. Nothing for a call Claude
+/// Code runs as no task, which cannot stop alone.
+#[component]
+fn StopCall(agent: AgentId, item: ItemId, leaving: bool) -> Element {
+    let phone: Phone = use_context();
+    let mut asked = use_signal(|| false);
+    // A call that ended is no task any more, and its button leaves with the task it had.
+    let mut last = use_hook(|| CopyValue::new(None));
+    let task = use_memo(move || {
+        let state = phone.state.read();
+        let task = state.agents.get(&agent)?.call_task(item)?;
+        Some(task.id.clone())
+    });
+    if let Some(task) = task() {
+        last.set(Some(task));
+    }
+    let Some(task) = last.cloned() else {
+        return rsx! {};
+    };
+    let stop = move |_| {
+        asked.set(true);
+        phone.change(|_, _| actions::stop_task(agent, task.clone()));
+        // The call may go on, as when the daemon refuses: the button then works again.
+        spawn(async move {
+            tokio::time::sleep(STOP_REST).await;
+            asked.set(false);
+        });
+    };
+    rsx! {
+        button {
+            class: if leaving { "call-stop leaving" } else { "call-stop appear" },
+            r#type: "button",
+            aria_label: "Stop this call",
+            disabled: asked(),
+            inert: leaving.then_some(true),
+            onclick: stop,
+            span { class: "stop-square", aria_hidden: true }
+            "Stop"
         }
     }
 }

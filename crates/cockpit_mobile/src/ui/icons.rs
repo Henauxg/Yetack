@@ -4,6 +4,7 @@ use dioxus::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconKind {
+    ArrowDown,
     ArrowLeft,
     ArrowUp,
     Bolt,
@@ -34,6 +35,7 @@ impl IconKind {
     /// The shapes inside the 24 by 24 view box.
     fn shapes(self) -> &'static str {
         match self {
+            Self::ArrowDown => r#"<path d="M12 5v14"></path><path d="M6 13l6 6 6-6"></path>"#,
             Self::ArrowLeft => r#"<path d="M19 12H5"></path><path d="M11 6l-6 6 6 6"></path>"#,
             Self::ArrowUp => r#"<path d="M12 19V5"></path><path d="M6 11l6-6 6 6"></path>"#,
             Self::Bolt => r#"<path d="M13 3L5 14h6l-1 7 8-11h-6z"></path>"#,
