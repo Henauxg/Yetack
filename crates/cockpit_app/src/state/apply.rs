@@ -7,22 +7,22 @@ use std::time::{Duration, Instant};
 
 use cockpit_client::{SessionError, SessionUpdate, Welcome};
 use cockpit_protocol::{
-    AccountId, AgentId, AgentStatus, AgentSummary, AnswerState, Catchup, Event, EventRecord,
-    ItemBody, PendingId, SignInWait, Snapshot, TranscriptItem,
+    AgentId, AgentStatus, AgentSummary, AnswerState, Catchup, Event, EventRecord, ItemBody,
+    PendingId, ProfileId, SignInWait, Snapshot, TranscriptItem,
 };
 
-use super::accounts::{self, SignIns};
 use super::app_state::{
     AgentEntry, AppState, Arrival, CARD_EXIT, ConnectionState, HeldFinish, LastError,
 };
 use super::drafts::Drafts;
+use super::profiles::{self, SignIns};
 use super::sending::Sending;
 use super::transcript::Transcript;
 use super::{
-    account_usage, actions, claude_command, daemon_start, daemon_update, details_updates,
-    file_reread, file_tree, git, grouping, machine_sources, move_progress, notification_levels,
-    pages, past_sessions, project_menu, projects, resume, saved_files, sending, speech_hints,
-    tasks, terminal_menu, terminals,
+    actions, claude_command, daemon_start, daemon_update, details_updates, file_reread, file_tree,
+    git, grouping, machine_sources, move_progress, notification_levels, pages, past_sessions,
+    profile_usage, project_menu, projects, resume, saved_files, sending, speech_hints, tasks,
+    terminal_menu, terminals,
 };
 use crate::machine::MachineId;
 
@@ -87,11 +87,13 @@ fn apply_session_update(
             claude_command,
             home,
             daemon_id,
+            harnesses,
         }) => {
             known.connection = ConnectionState::Connected;
             known.retry_error = None;
             known.agent_tools = agent_tools;
             known.daemon_id = Some(daemon_id);
+            known.harnesses = harnesses;
             known.claude_command = claude_command;
             known.home = home;
             known.daemon_version = Some(daemon_version);
@@ -172,11 +174,11 @@ fn apply_session_update(
 /// Keeps when the app saw the agent's turn start, for a daemon that does not send its own. A
 /// turn runs while the agent works or waits for an answer. The daemon sends a queued prompt as a
 /// turn ends, so the agent works on without a pause: a turn's end starts the next one, until the
-/// agent idles. An agent that waits only for its account's sign-in runs no turn.
+/// agent idles. An agent that waits only for its profile's sign-in runs no turn.
 fn note_turn_start(state: &mut AppState, event: &Event, now: Instant) {
     let in_turn = |summary: &AgentSummary| {
         matches!(
-            accounts::turn_status(summary),
+            profiles::turn_status(summary),
             AgentStatus::Working | AgentStatus::NeedsYou
         )
     };
@@ -219,7 +221,7 @@ pub fn apply_catchup(
         plan_usage,
         settings,
         last_seq: _,
-        accounts,
+        profiles,
         other_plan_usage,
     } = snapshot;
     // The messages the app still holds have not left: they stay with their agent.
@@ -242,15 +244,15 @@ pub fn apply_catchup(
     if let Some(known) = state.machines.get_mut(machine) {
         known.plan_usage = plan_usage;
         known.settings = settings;
-        known.accounts = accounts;
-        // A new connection may reach another daemon: its accounts' sign-ins are asked again.
+        known.profiles = profiles;
+        // A new connection may reach another daemon: its profiles' sign-ins are asked again.
         known.sign_ins = SignIns::default();
         known.other_plan_usage = other_plan_usage
             .into_iter()
-            .map(|account| (account.account, account.usage))
+            .map(|profile| (profile.profile, profile.usage))
             .collect();
     }
-    account_usage::snapshot_arrived(state, machine);
+    profile_usage::snapshot_arrived(state, machine);
     // The snapshot holds the agents the daemon still has, closed or not.
     state
         .ui
@@ -522,7 +524,7 @@ pub fn apply(
             if let Some(known) = state.machines.get_mut(machine) {
                 known.plan_usage = plan_usage;
             }
-            account_usage::usage_arrived(state, machine, AccountId::DEFAULT);
+            profile_usage::usage_arrived(state, machine, ProfileId::DEFAULT);
             None
         }
         Event::SettingsChanged(settings) => {
@@ -531,21 +533,21 @@ pub fn apply(
             }
             None
         }
-        Event::AccountPlanUsageChanged(changed) => {
-            let account = changed.account;
+        Event::ProfilePlanUsageChanged(changed) => {
+            let profile = changed.profile;
             if let Some(known) = state.machines.get_mut(machine) {
-                known.other_plan_usage.insert(account, changed.usage);
+                known.other_plan_usage.insert(profile, changed.usage);
             }
-            account_usage::usage_arrived(state, machine, account);
+            profile_usage::usage_arrived(state, machine, profile);
             None
         }
-        Event::AccountSpendChanged { account, spend } => {
-            account_usage::spend_changed(state, machine, account, spend);
+        Event::ProfileSpendChanged { profile, spend } => {
+            profile_usage::spend_changed(state, machine, profile, spend);
             None
         }
-        Event::AccountsChanged { accounts } => {
+        Event::ProfilesChanged { profiles } => {
             if let Some(known) = state.machines.get_mut(machine) {
-                known.accounts = accounts;
+                known.profiles = profiles;
                 known.sign_ins.refresh();
             }
             None
@@ -644,8 +646,8 @@ fn update_agent(state: &mut AppState, summary: AgentSummary) -> Option<Alert> {
     if state.ui.closing.contains(&agent) {
         return None;
     }
-    let account_name = accounts::account(state, MachineId::of(agent), summary.account)
-        .map(|account| account.name.clone());
+    let profile_name = profiles::profile(state, MachineId::of(agent), summary.profile)
+        .map(|profile| profile.name.clone());
     let Some(entry) = state.agents.get_mut(&agent) else {
         state.agents.insert(agent, AgentEntry::new(summary));
         saved_files::restore(state, agent);
@@ -658,9 +660,9 @@ fn update_agent(state: &mut AppState, summary: AgentSummary) -> Option<Alert> {
     let after = summary.status;
     if after == AgentStatus::NeedsYou && before != AgentStatus::NeedsYou {
         let body = if summary.sign_in_wait == SignInWait::Waiting {
-            match account_name {
-                Some(name) => format!("The account {name} is not signed in."),
-                None => "Its account is not signed in.".to_owned(),
+            match profile_name {
+                Some(name) => format!("The profile {name} is not signed in."),
+                None => "Its profile is not signed in.".to_owned(),
             }
         } else {
             summary.activity.clone().unwrap_or_else(|| {
@@ -799,9 +801,10 @@ mod tests {
 
     use cockpit_client::ConnectError;
     use cockpit_protocol::{
-        AgentDetails, Approval, ApprovalAnswer, ApprovalDecision, Base64, BuildCommit, CostUsd,
-        Image, ImageMediaType, ItemId, NoticeKind, PendingId, PlanUsage, Question, ReleaseVersion,
-        Seq, Settings, TaskProgress, TerminalId, TokenUsage, TranscriptItem, TurnEnd, TurnOutcome,
+        AgentDetails, Approval, ApprovalAnswer, ApprovalDecision, Base64, BuildCommit, Capability,
+        CostUsd, HarnessInfo, HarnessKind, Image, ImageMediaType, ItemId, NoticeKind, PendingId,
+        PlanUsage, Question, ReleaseVersion, Seq, Settings, TaskProgress, TerminalId, TokenUsage,
+        TranscriptItem, TurnEnd, TurnOutcome,
     };
 
     use super::*;
@@ -837,7 +840,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: None,
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -866,7 +869,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: None,
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -893,7 +896,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: Some(Seq::new(40)),
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -957,7 +960,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: None,
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -995,7 +998,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: None,
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -1043,7 +1046,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: None,
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -1108,7 +1111,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: None,
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             })),
             Instant::now(),
@@ -1356,6 +1359,33 @@ mod tests {
         assert_eq!(without, None);
     }
 
+    /// Each welcome gives the machine's harnesses, in place of those the last one gave.
+    #[test]
+    fn the_welcome_gives_the_machines_harnesses() {
+        let mut state = state_with(Vec::new());
+        let with = |capabilities| {
+            let harnesses = vec![HarnessInfo {
+                kind: HarnessKind::ClaudeCode,
+                capabilities,
+            }];
+            let mut update = connected_update(Catchup::Replay);
+            if let SessionUpdate::Connected(welcome) = &mut update {
+                welcome.harnesses.clone_from(&harnesses);
+            }
+            (update, harnesses)
+        };
+        let (first, first_harnesses) = with(vec![Capability::Fork, Capability::Cost]);
+        let (second, second_harnesses) = with(vec![Capability::Cost]);
+
+        connect(&mut state, first);
+        let stored_first = the_machine(&state).harnesses.clone();
+        connect(&mut state, second);
+        let stored_second = the_machine(&state).harnesses.clone();
+
+        assert_eq!(stored_first, first_harnesses);
+        assert_eq!(stored_second, second_harnesses);
+    }
+
     /// Applies `summary` as the event numbered `seq`, at `now`.
     fn updated(state: &mut AppState, seq: u64, summary: AgentSummary, now: Instant) -> Vec<Alert> {
         let record = EventRecord {
@@ -1504,7 +1534,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: Some(Seq::new(2)),
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             })),
         );
@@ -1818,7 +1848,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: Some(Seq::new(40)),
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -1868,7 +1898,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: Some(Seq::new(40)),
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -1917,7 +1947,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: Some(Seq::new(40)),
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -2052,7 +2082,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: Some(Seq::new(40)),
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -2121,7 +2151,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: Some(Seq::new(40)),
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -2204,7 +2234,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: Some(Seq::new(40)),
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -2260,7 +2290,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: settings.clone(),
                 last_seq: Some(Seq::new(40)),
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -2300,7 +2330,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_for_the_accounts_sign_in_runs_no_turn() {
+    fn a_wait_for_the_profiles_sign_in_runs_no_turn() {
         let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
         let agent = AgentId::new(1);
         let start = Instant::now();

@@ -1,4 +1,4 @@
-//! An account's plan usage, from the `rate_limit_event` lines of its agents and from `get_usage`.
+//! A profile's plan usage, from the `rate_limit_event` lines of its agents and from `get_usage`.
 
 use std::time::{Duration, SystemTime};
 

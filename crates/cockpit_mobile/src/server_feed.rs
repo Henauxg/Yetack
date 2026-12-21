@@ -114,7 +114,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: None,
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             })));
         }

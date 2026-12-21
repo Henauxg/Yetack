@@ -1,8 +1,8 @@
-//! Where an account's agents send their requests: Anthropic's service, or another one that a
-//! switch in the account's `settings.json` chooses, as Claude Code reads the file's `env` block.
+//! Where a profile's agents send their requests: Anthropic's service, or another one that a
+//! switch in the profile's `settings.json` chooses, as Claude Code reads the file's `env` block.
 //!
-//! The same switches in the daemon's own environment would send every account's agents there, so
-//! an agent's `claude` gets them only when its account takes its credentials from the
+//! The same switches in the daemon's own environment would send every profile's agents there, so
+//! an agent's `claude` gets them only when its profile takes its credentials from the
 //! environment ([`ROUTE_ENV`]).
 //!
 //! The daemon reads only the switches: the file's other values, credentials among them, are
@@ -12,12 +12,12 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
 
-use cockpit_protocol::{Account, ClaudeRoute, CredentialSource};
+use cockpit_protocol::{ClaudeRoute, CredentialSource, Profile};
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-/// Claude Code's settings in an account's folder.
+/// Claude Code's settings in a profile's folder.
 const SETTINGS_FILE: &str = "settings.json";
 
 const BEDROCK_ENV: &str = "CLAUDE_CODE_USE_BEDROCK";
@@ -33,7 +33,7 @@ const SWITCHES: [(&str, ClaudeRoute); 4] = [
     (BASE_URL_ENV, ClaudeRoute::CustomServer),
 ];
 
-/// The variables that send Claude Code's requests elsewhere than the account's folder login: the
+/// The variables that send Claude Code's requests elsewhere than the profile's folder login: the
 /// switches, the providers' own addresses and keys. The credentials a provider takes from the
 /// environment, such as `AWS_PROFILE`, stay: without a switch Claude Code ignores them, and the
 /// agents' own commands may need them.
@@ -52,12 +52,12 @@ pub const ROUTE_ENV: [&str; 9] = [
 /// The values Claude Code reads as a switch turned on, whatever their case.
 const ON_WORDS: [&str; 4] = ["1", "true", "yes", "on"];
 
-/// The account's route: its `settings.json`'s switches, and for an account that takes its
+/// The profile's route: its `settings.json`'s switches, and for a profile that takes its
 /// credentials from the environment, the daemon's own. A missing or unreadable file sets none.
 /// Reads the file: it blocks.
-pub(crate) fn route(account: &Account) -> ClaudeRoute {
-    let mut on = settings_switches(&account.folder.join(SETTINGS_FILE));
-    if account.credentials == CredentialSource::Environment {
+pub(crate) fn route(profile: &Profile) -> ClaudeRoute {
+    let mut on = settings_switches(&profile.folder.join(SETTINGS_FILE));
+    if profile.credentials == CredentialSource::Environment {
         on.extend(environment_switches());
     }
     route_of(&on)
@@ -150,23 +150,24 @@ impl<'de> Visitor<'de> for SwitchesVisitor {
 mod tests {
     use std::path::PathBuf;
 
-    use cockpit_protocol::AccountId;
+    use cockpit_protocol::{HarnessKind, ProfileId};
 
     use super::*;
 
-    fn account(folder: PathBuf, credentials: CredentialSource) -> Account {
-        Account {
-            id: AccountId::new(1),
+    fn profile(folder: PathBuf, credentials: CredentialSource) -> Profile {
+        Profile {
+            id: ProfileId::new(1),
             name: "Work".to_owned(),
             folder,
             credentials,
+            harness: HarnessKind::ClaudeCode,
         }
     }
 
     fn route_with(settings: &str) -> ClaudeRoute {
         let temp = tempfile::tempdir().unwrap();
         std::fs::write(temp.path().join(SETTINGS_FILE), settings).unwrap();
-        route(&account(temp.path().to_owned(), CredentialSource::SignIn))
+        route(&profile(temp.path().to_owned(), CredentialSource::SignIn))
     }
 
     #[test]
@@ -192,7 +193,7 @@ mod tests {
     #[test]
     fn no_file_a_broken_file_or_no_switch_is_anthropic() {
         let temp = tempfile::tempdir().unwrap();
-        let without = account(temp.path().join("missing"), CredentialSource::SignIn);
+        let without = profile(temp.path().join("missing"), CredentialSource::SignIn);
 
         assert_eq!(route(&without), ClaudeRoute::Anthropic);
         assert_eq!(route_with("{not json"), ClaudeRoute::Anthropic);

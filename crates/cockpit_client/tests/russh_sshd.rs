@@ -301,7 +301,7 @@ fn start_params(folder: PathBuf, title: &str) -> Request {
         effort: None,
         mode: None,
         prompt: None,
-        account: Default::default(),
+        profile: Default::default(),
     })
 }
 

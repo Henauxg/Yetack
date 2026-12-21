@@ -15,7 +15,7 @@ use super::transcript::WaitingKind;
 use super::ui_state::{Dialog, PaletteOrigin, Popover, Travel};
 use super::utf16_offset::Utf16Offset;
 use super::{
-    accounts, agent_map, blocks_view, file_reread, file_tree, open_file, quotes, terminals,
+    agent_map, blocks_view, file_reread, file_tree, open_file, profiles, quotes, terminals,
     to_handle,
 };
 use crate::keymap::{Chord, Command};
@@ -301,7 +301,7 @@ fn page_key(state: &mut AppState, drafts: &mut Drafts, agent: AgentId, key: &str
         .get(&agent)
         .is_some_and(|entry| entry.transcript.waiting().is_some());
     if !waits && key == KEY_ENTER {
-        return accounts::send_again(state, agent);
+        return profiles::send_again(state, agent);
     }
     card_key(state, drafts, agent, key).unwrap_or_default()
 }
@@ -561,6 +561,7 @@ mod tests {
         let call = ToolCall {
             tool: "Agent".to_owned(),
             summary: "Clean up".to_owned(),
+            kind: None,
             input: Value::Null,
             status: ToolCallStatus::Running,
             output: None,
@@ -703,7 +704,7 @@ mod tests {
     /// the agent's turn.
     #[test]
     fn escape_closes_the_move_pages_dropdown_and_leaves_the_page_and_the_turn() {
-        use cockpit_protocol::ClaudeSessionId;
+        use cockpit_protocol::SessionId;
 
         use crate::state::{RelocateAction, RelocateMenu};
 
@@ -711,10 +712,10 @@ mod tests {
         let mut state = state(AgentStatus::Working, None);
         let agent = AgentId::new(1);
         if let Some(entry) = state.agents.get_mut(&agent) {
-            entry.summary.session = Some(ClaudeSessionId::new("session-1".to_owned()));
+            entry.summary.session = Some(SessionId::new("session-1".to_owned()));
         }
         crate::state::relocate::open(&mut state, &mut drafts, agent, RelocateAction::Fork);
-        crate::state::relocate::toggle_menu(&mut state, RelocateMenu::Account, agent);
+        crate::state::relocate::toggle_menu(&mut state, RelocateMenu::Profile, agent);
         let page = PageKey::Relocate(agent);
         let mut escape = |state: &mut AppState| {
             handle_key(
@@ -1912,7 +1913,7 @@ mod tests {
                 cost: CostUsd::new(0.0),
                 usage: TokenUsage::default(),
                 outcome: TurnOutcome::NotSignedIn,
-                error: Some("The account is not signed in".to_owned()),
+                error: Some("The profile is not signed in".to_owned()),
                 ended_at: None,
             }),
         ];

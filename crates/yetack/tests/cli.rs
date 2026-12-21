@@ -308,22 +308,22 @@ fn list_prints_no_control_character() {
 }
 
 #[test]
-fn adds_an_account_starts_an_agent_with_it_and_refuses_to_remove_it_while_used() {
+fn adds_a_profile_starts_an_agent_with_it_and_refuses_to_remove_it_while_used() {
     let daemon = Daemon::start();
     let folder = daemon.temp.path().join("claude-work");
     let work = daemon.work();
 
-    let added = daemon.ok(&["account", "add", "Work", "--folder", folder_arg(&folder)]);
+    let added = daemon.ok(&["profile", "add", "Work", "--folder", folder_arg(&folder)]);
     daemon.ok(&[
         "start",
-        "--account",
+        "--profile",
         "1",
         folder_arg(&work),
         "Fix the parser",
     ]);
-    let refused = daemon.run(&["account", "remove", "1"]);
-    daemon.ok(&["account", "change", "1", "--name", "Client work"]);
-    let listed = daemon.ok(&["account", "list"]);
+    let refused = daemon.run(&["profile", "remove", "1"]);
+    daemon.ok(&["profile", "change", "1", "--name", "Client work"]);
+    let listed = daemon.ok(&["profile", "list"]);
 
     let command = format!(
         "CLAUDE_CONFIG_DIR='{}' '{}' auth login",
@@ -337,7 +337,7 @@ fn adds_an_account_starts_an_agent_with_it_and_refuses_to_remove_it_while_used()
     );
     assert!(!refused.status.success());
     let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("use the account"), "{stderr}");
+    assert!(stderr.contains("use the profile"), "{stderr}");
     let ids: Vec<&str> = listed
         .lines()
         .skip(1)

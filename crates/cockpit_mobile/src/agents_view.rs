@@ -4,10 +4,10 @@ use std::time::{Duration, SystemTime};
 
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
-use cockpit_app::prefs::{AccountColor, HiddenStatuses, SidebarPrefs};
-use cockpit_app::state::accounts::{self, AccountLabel, SignInLine};
+use cockpit_app::prefs::{HiddenStatuses, ProfileColor, SidebarPrefs};
 use cockpit_app::state::grouping::{self, GroupKey};
 use cockpit_app::state::machines::MachineName;
+use cockpit_app::state::profiles::{self, ProfileLabel, SignInLine};
 use cockpit_app::state::projects::{self, ProjectKey};
 use cockpit_app::state::{AgentEntry, AppState, actions};
 use cockpit_protocol::{AgentId, AgentStatus, AgentSummary, Mark, Timestamp};
@@ -144,7 +144,7 @@ pub struct GroupHead {
 pub enum GroupIcon {
     Machine,
     /// The project's color, `None` for "No project".
-    Project(Option<AccountColor>),
+    Project(Option<ProfileColor>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -165,7 +165,7 @@ pub struct AgentRow {
     pub status_class: String,
     pub exited: bool,
     pub activity: String,
-    /// The activity says the account is not signed in.
+    /// The activity says the profile is not signed in.
     pub warns: bool,
     pub pending: u16,
     pub unread: bool,
@@ -175,8 +175,8 @@ pub struct AgentRow {
     /// "3/5".
     pub tasks: Option<String>,
     pub time: Option<RowTime>,
-    /// The account, with two accounts or more.
-    pub account: Option<AccountLabel>,
+    /// The profile, with two profiles or more.
+    pub profile: Option<ProfileLabel>,
     pub context: Option<ContextShare>,
     /// The machine, when nothing above the row says it.
     pub machine: Option<String>,
@@ -251,7 +251,7 @@ impl AgentRow {
     fn new(state: &AppState, phone: &PhoneState, entry: &AgentEntry) -> Self {
         let summary = &entry.summary;
         let id = summary.id;
-        let sign_in = accounts::sign_in_line(state, entry);
+        let sign_in = profiles::sign_in_line(state, entry);
         Self {
             id,
             title: summary.title.clone(),
@@ -267,7 +267,7 @@ impl AgentRow {
                 .task_progress
                 .map(|progress| format!("{}/{}", progress.done, progress.total)),
             time: RowTime::of(summary),
-            account: accounts::label(state, MachineId::of(id), summary.account),
+            profile: profiles::label(state, MachineId::of(id), summary.profile),
             context: summary.context_percent.map(ContextShare::new),
             machine: row_machine(state, entry),
         }
@@ -434,7 +434,7 @@ fn panel(state: &AppState, phone: &PhoneState, key: GroupKey, rows: &[&AgentEntr
 pub struct Choice<K> {
     pub key: Option<K>,
     pub name: String,
-    pub color: Option<AccountColor>,
+    pub color: Option<ProfileColor>,
     pub count: usize,
     pub chosen: bool,
 }

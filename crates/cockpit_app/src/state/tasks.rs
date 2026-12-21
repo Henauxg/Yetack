@@ -8,16 +8,15 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use cockpit_protocol::{
-    AccountId, AgentId, AgentStatus, AgentWorks, Effort, Image, KeepRuns, LastRunWorks, MissedRun,
-    PermissionMode, Request, RunOutcome, RunsIn, Schedule, Task, TaskDate, TaskId, TaskParams,
-    TaskPauseParams, TaskSaveParams, TaskSpec, TaskTime, TaskZone, Timestamp, Weekday,
+    AgentId, AgentStatus, AgentWorks, Effort, Image, KeepRuns, LastRunWorks, MissedRun,
+    PermissionMode, ProfileId, Request, RunOutcome, RunsIn, Schedule, Task, TaskDate, TaskId,
+    TaskParams, TaskPauseParams, TaskSaveParams, TaskSpec, TaskTime, TaskZone, Timestamp, Weekday,
     check_task_images,
 };
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use strum::VariantArray;
 
-use super::accounts;
 use super::actions::{Direction, ImageTooLarge};
 use super::app_state::AppState;
 use super::drafts::{Drafts, FolderDraft};
@@ -27,6 +26,7 @@ use super::machine_picker::{self, MachineOption};
 use super::machines::MachineName;
 pub use super::pages::TaskTab;
 use super::pages::{self, Page, PageKey};
+use super::profiles;
 use super::prompt_box::PromptDraft;
 use super::requests::{Outgoing, Purpose};
 use super::send_later::Pending;
@@ -517,7 +517,7 @@ impl WhenKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskMenu {
     Machine,
-    Account,
+    Profile,
     Agent,
     Model,
     Mode,
@@ -549,7 +549,7 @@ pub struct TaskForm {
     pub effort: Option<Effort>,
     pub mode: Option<PermissionMode>,
     pub place: Place,
-    pub account: AccountId,
+    pub profile: ProfileId,
     /// The app's id of the existing agent the runs go to.
     pub agent: Option<AgentId>,
     pub when: WhenKind,
@@ -635,7 +635,7 @@ pub struct TaskDraft {
     pub agents: ListSearch,
 }
 
-/// Opens the task page for a new task, on the selected agent's machine, account and folder.
+/// Opens the task page for a new task, on the selected agent's machine, profile and folder.
 pub fn open_new(state: &mut AppState, drafts: &mut Drafts, now: SystemTime) {
     if state.ui.pages.contains(&PageKey::Task(TaskTab::New)) {
         pages::show(state, PageKey::Task(TaskTab::New));
@@ -648,7 +648,7 @@ pub fn open_new(state: &mut AppState, drafts: &mut Drafts, now: SystemTime) {
         .map(|entry| {
             (
                 entry.id(),
-                entry.summary.account,
+                entry.summary.profile,
                 entry.summary.folder.clone(),
             )
         });
@@ -660,9 +660,9 @@ pub fn open_new(state: &mut AppState, drafts: &mut Drafts, now: SystemTime) {
     let Some(machine) = machine else {
         return;
     };
-    let (account, folder) = selected.map_or(
-        (AccountId::DEFAULT, PathBuf::new()),
-        |(_, account, folder)| (account, folder),
+    let (profile, folder) = selected.map_or(
+        (ProfileId::DEFAULT, PathBuf::new()),
+        |(_, profile, folder)| (profile, folder),
     );
     let form = TaskForm {
         machine,
@@ -671,7 +671,7 @@ pub fn open_new(state: &mut AppState, drafts: &mut Drafts, now: SystemTime) {
         effort: None,
         mode: None,
         place: Place::NewAgent,
-        account,
+        profile,
         agent: None,
         when: WhenKind::default(),
         days: WORKDAYS.into_iter().collect(),
@@ -734,7 +734,7 @@ pub fn open_task(state: &mut AppState, drafts: &mut Drafts, key: TaskKey, now: S
         effort: spec.effort,
         mode: spec.mode,
         place: Place::NewAgent,
-        account: AccountId::DEFAULT,
+        profile: ProfileId::DEFAULT,
         agent: None,
         when: WhenKind::default(),
         days: WORKDAYS.into_iter().collect(),
@@ -764,12 +764,12 @@ pub fn open_task(state: &mut AppState, drafts: &mut Drafts, key: TaskKey, now: S
     let mut folder = PathBuf::new();
     match spec.runs_in {
         RunsIn::NewAgent {
-            account,
+            profile,
             folder: task_folder,
             if_last_run_works,
             keep,
         } => {
-            form.account = account;
+            form.profile = profile;
             folder = task_folder;
             form.if_last_run_works = if_last_run_works;
             form.keep = keep;
@@ -871,7 +871,7 @@ pub fn toggle_menu(state: &mut AppState, tab: TaskTab, menu: TaskMenu) {
     });
 }
 
-/// Picks the machine the task runs on. Its account and its agent are that machine's own. A saved
+/// Picks the machine the task runs on. Its profile and its agent are that machine's own. A saved
 /// task stays on its machine, since another daemon gives its id to a task of its own.
 pub fn pick_machine(state: &mut AppState, tab: TaskTab, machine: MachineId) {
     with_form(state, tab, |form| {
@@ -880,7 +880,7 @@ pub fn pick_machine(state: &mut AppState, tab: TaskTab, machine: MachineId) {
             return;
         }
         if form.machine != machine {
-            form.account = AccountId::DEFAULT;
+            form.profile = ProfileId::DEFAULT;
             form.agent = None;
             form.folders = None;
         }
@@ -889,9 +889,9 @@ pub fn pick_machine(state: &mut AppState, tab: TaskTab, machine: MachineId) {
     });
 }
 
-pub fn pick_account(state: &mut AppState, tab: TaskTab, account: AccountId) {
+pub fn pick_profile(state: &mut AppState, tab: TaskTab, profile: ProfileId) {
     with_form(state, tab, |form| {
-        form.account = account;
+        form.profile = profile;
         form.menu = None;
     });
 }
@@ -1023,7 +1023,7 @@ pub fn spec(
         Place::NewAgent => {
             let folder = folder_field::typed(state, drafts, FieldOwner::Task(form.tab()))?;
             RunsIn::NewAgent {
-                account: form.account,
+                profile: form.profile,
                 folder,
                 if_last_run_works: form.if_last_run_works,
                 keep: form.keep,
@@ -1133,7 +1133,7 @@ pub fn form_differs(state: &AppState, drafts: &Drafts, form: &TaskForm) -> bool 
     let runs_in_differs = match (&saved.runs_in, form.place) {
         (
             RunsIn::NewAgent {
-                account,
+                profile,
                 folder,
                 if_last_run_works,
                 keep,
@@ -1141,7 +1141,7 @@ pub fn form_differs(state: &AppState, drafts: &Drafts, form: &TaskForm) -> bool 
             Place::NewAgent,
         ) => {
             let typed = drafts.folder(FieldOwner::Task(form.tab())).trim();
-            *account != form.account
+            *profile != form.profile
                 || typed != shown_folder(folder)
                 || *if_last_run_works != form.if_last_run_works
                 || *keep != form.keep
@@ -1485,13 +1485,13 @@ pub fn machine_options(state: &AppState, form: &TaskForm) -> Vec<MachineOption> 
         .collect()
 }
 
-/// The account the form names, or the default one when its machine lost it.
-pub fn form_account(state: &AppState, form: &TaskForm) -> AccountId {
-    let known = accounts::label_of(state, form.machine, form.account).is_some();
+/// The profile the form names, or the default one when its machine lost it.
+pub fn form_profile(state: &AppState, form: &TaskForm) -> ProfileId {
+    let known = profiles::label_of(state, form.machine, form.profile).is_some();
     if known {
-        form.account
+        form.profile
     } else {
-        AccountId::DEFAULT
+        ProfileId::DEFAULT
     }
 }
 
@@ -1585,7 +1585,7 @@ mod tests {
 
     fn new_agent(folder: &str) -> RunsIn {
         RunsIn::NewAgent {
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
             folder: PathBuf::from(folder),
             if_last_run_works: LastRunWorks::Skip,
             keep: KeepRuns::All,
@@ -1795,7 +1795,7 @@ mod tests {
             MACHINE,
             tab,
             AfterSave::RunNow,
-            SaveAnswer::Refused("the account 4 does not exist".to_owned()),
+            SaveAnswer::Refused("the profile 4 does not exist".to_owned()),
         );
         let refused = form(&state, tab).and_then(|form| form.error.clone());
         save(&mut state, &drafts, tab, AfterSave::RunNow, now());
@@ -1808,7 +1808,7 @@ mod tests {
         );
         let runs = needed_requests(&mut state);
 
-        assert_eq!(refused.as_deref(), Some("The account 4 does not exist."));
+        assert_eq!(refused.as_deref(), Some("The profile 4 does not exist."));
         assert_eq!(form(&state, tab), None, "the page closes once saved");
         assert!(runs.iter().any(|outgoing| outgoing.request
             == Request::TasksRunNow(TaskParams {

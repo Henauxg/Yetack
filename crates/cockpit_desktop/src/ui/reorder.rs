@@ -1,4 +1,4 @@
-//! Dragging a sidebar row, or a floating block or an account card by its head, to another place
+//! Dragging a sidebar row, or a floating block or a profile card by its head, to another place
 //! in its list.
 //!
 //! The page's script follows the pointer: a lifted copy of the row moves with it, and a line
@@ -8,17 +8,17 @@
 
 use cockpit_app::prefs::ProjectId;
 use cockpit_app::state::projects::{self, ProjectKey};
-use cockpit_app::state::{Block, accounts, actions};
-use cockpit_protocol::{AccountId, AgentId};
+use cockpit_app::state::{Block, actions, profiles};
+use cockpit_protocol::{AgentId, ProfileId};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
 use crate::connection::Cockpit;
-use crate::ui::accounts::{
-    ACCOUNT_CARD_CLASS, ACCOUNT_CARD_ID_PREFIX, ACCOUNT_HEAD_CLASS, ACCOUNTS_LIST_ID,
-};
 use crate::ui::blocks::{BLOCK_CARD_CLASS, BLOCK_HEAD_CLASS, BLOCKS_LIST_ID};
+use crate::ui::profiles::{
+    PROFILE_CARD_CLASS, PROFILE_CARD_ID_PREFIX, PROFILE_HEAD_CLASS, PROFILES_LIST_ID,
+};
 
 /// The sidebar's list of rows.
 pub const LIST_ID: &str = "agent-list";
@@ -107,13 +107,13 @@ impl Settings {
         )
     }
 
-    /// The Accounts page's cards, dragged by their heads: an open card's body holds fields.
-    fn accounts() -> Self {
+    /// The Profiles page's cards, dragged by their heads: an open card's body holds fields.
+    fn profiles() -> Self {
         Self::of(
-            ACCOUNTS_LIST_ID,
-            ACCOUNT_CARD_CLASS,
-            ACCOUNT_CARD_ID_PREFIX,
-            Some(ACCOUNT_HEAD_CLASS),
+            PROFILES_LIST_ID,
+            PROFILE_CARD_CLASS,
+            PROFILE_CARD_ID_PREFIX,
+            Some(PROFILE_HEAD_CLASS),
         )
     }
 
@@ -170,7 +170,7 @@ fn block_of(index: u32) -> Option<Block> {
 }
 
 /// Runs the drag's script for the window's life, once for each list. It finds the rows by their
-/// class, so it keeps working as rows come and go, and as the Accounts page opens and closes.
+/// class, so it keeps working as rows come and go, and as the Profiles page opens and closes.
 pub fn use_reorder(cockpit: Cockpit) {
     use_hook(|| {
         follow_drops(Settings::sidebar(), "sidebar", move |dropped| {
@@ -191,10 +191,10 @@ pub fn use_reorder(cockpit: Cockpit) {
             let before = dropped.before.and_then(block_of);
             cockpit.update(|state| actions::drop_block(state, block, before));
         });
-        follow_drops(Settings::accounts(), "accounts", move |dropped| {
-            let account = AccountId::new(dropped.item);
-            let before = dropped.before.map(AccountId::new);
-            cockpit.update(|state| accounts::drop_account(state, account, before));
+        follow_drops(Settings::profiles(), "profiles", move |dropped| {
+            let profile = ProfileId::new(dropped.item);
+            let before = dropped.before.map(ProfileId::new);
+            cockpit.update(|state| profiles::drop_profile(state, profile, before));
         });
     });
 }

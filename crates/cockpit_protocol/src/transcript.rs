@@ -169,6 +169,10 @@ pub struct ToolCall {
     pub tool: String,
     /// One line for the card's title: the command, the file path, the pattern.
     pub summary: String,
+    /// What the call does, as its harness says. `None` in an event log saved before kinds existed:
+    /// the daemon gives such a call its kind when it reads the log, but replays the log as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ToolKind>,
     pub input: Value,
     pub status: ToolCallStatus,
     /// `None` while the call runs. For a subagent started in the background, whose call returns only
@@ -178,6 +182,33 @@ pub struct ToolCall {
     pub exit_code: Option<i32>,
     /// For `Edit` and `Write`: the file and its text before and after.
     pub edit: Option<FileEdit>,
+}
+
+/// What a tool call does, whatever its harness calls the tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToolKind {
+    Command,
+    FileRead {
+        path: PathBuf,
+    },
+    FileEdit {
+        path: PathBuf,
+    },
+    /// A search in the files.
+    Search,
+    Web,
+    Mcp(McpToolId),
+    Subagent,
+    Skill,
+    Other,
+}
+
+/// An MCP server's tool, by its name on the server.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct McpToolId {
+    pub server: String,
+    pub tool: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, VariantArray)]
@@ -364,7 +395,7 @@ pub enum TurnOutcome {
     /// The user stopped the turn, with an interrupt.
     Stopped,
     Failed,
-    /// The turn found no valid login for the agent's account.
+    /// The turn found no valid login for the agent's profile.
     NotSignedIn,
 }
 

@@ -5,37 +5,37 @@ use std::rc::Rc;
 
 use cockpit_app::machine::MachineId;
 use cockpit_app::path_style;
-use cockpit_app::state::accounts::{self, AccountLabel};
 use cockpit_app::state::actions::Direction;
 use cockpit_app::state::folder_field::FieldOwner;
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::move_progress::{self, Phase, Run, StepLine, StepState};
-use cockpit_app::state::relocate::{self, AccountChoice, Changed, Line, WhatHappens};
+use cockpit_app::state::profiles::{self, ProfileLabel};
+use cockpit_app::state::relocate::{self, Changed, Line, ProfileChoice, WhatHappens};
 use cockpit_app::state::{RelocateAction, RelocateForm, RelocateMenu};
-use cockpit_protocol::{AccountId, AgentId};
+use cockpit_protocol::{AgentId, ProfileId};
 use dioxus::prelude::*;
 
 use crate::bridge::{self, HIGHLIGHTED_CLASS, HighlightedList, MOVE_FOLDER_ID};
 use crate::connection::Cockpit;
-use crate::ui::accounts::AccountDot;
 use crate::ui::folder_field::{self, FolderRows};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::{self, MachinePicker, MenuSpot};
 use crate::ui::machines::machine_icon;
 use crate::ui::presence::{Presence, use_presence};
+use crate::ui::profiles::ProfileDot;
 
 const MACHINE_PICKER_ID: &str = "relocate-machine";
-const ACCOUNT_LIST_ID: &str = "relocate-accounts";
+const PROFILE_LIST_ID: &str = "relocate-profiles";
 
 /// What the page shows, read once per render.
 struct Shown {
     title: String,
     from_machine: MachineName,
-    from_account: Option<AccountLabel>,
-    to_account: Option<AccountLabel>,
+    from_profile: Option<ProfileLabel>,
+    to_profile: Option<ProfileLabel>,
     from_folder: PathBuf,
     several_machines: bool,
-    has_accounts: bool,
+    has_profiles: bool,
     changed: Changed,
     suggestion: Option<String>,
     what: WhatHappens,
@@ -57,16 +57,16 @@ fn shown(cockpit: Cockpit, form: &RelocateForm) -> Option<Shown> {
     Some(Shown {
         title: summary.title.clone(),
         from_machine: MachineName::of(&state, own),
-        from_account: accounts::label_of(&state, own, summary.account),
-        to_account: form
-            .account
-            .and_then(|account| accounts::label_of(&state, form.machine, account)),
+        from_profile: profiles::label_of(&state, own, summary.profile),
+        to_profile: form
+            .profile
+            .and_then(|profile| profiles::label_of(&state, form.machine, profile)),
         from_folder: summary.folder.clone(),
         several_machines: state.machines.several(),
-        has_accounts: accounts::shows_labels(&state, own)
-            || accounts::shows_labels(&state, form.machine)
-            // The machine's only account is signed out: its row says why the button waits.
-            || form.account.is_none(),
+        has_profiles: profiles::shows_labels(&state, own)
+            || profiles::shows_labels(&state, form.machine)
+            // The machine's only profile is signed out: its row says why the button waits.
+            || form.profile.is_none(),
         changed: relocate::changed(&state, form, &form.folder),
         suggestion: relocate::suggestion(&state, form),
         what: relocate::what_happens(&state, form, &form.folder),
@@ -191,18 +191,18 @@ pub fn RelocatePage(form: RelocateForm) -> Element {
                             Arrow { on: shown.changed.machine }
                             RelocateMachine { form: form.clone() }
                         }
-                        if shown.has_accounts {
-                            span { class: "relocate-row", "Account" }
-                            if let Some(label) = shown.from_account.clone() {
+                        if shown.has_profiles {
+                            span { class: "relocate-row", "Profile" }
+                            if let Some(label) = shown.from_profile.clone() {
                                 span { class: "name-badge", title: "{label.name}",
-                                    AccountDot { color: label.color }
+                                    ProfileDot { color: label.color }
                                     span { class: "name-badge-text", "{label.name}" }
                                 }
                             } else {
                                 span {}
                             }
-                            Arrow { on: shown.changed.account }
-                            RelocateAccount { form: form.clone(), label: shown.to_account.clone() }
+                            Arrow { on: shown.changed.profile }
+                            RelocateProfile { form: form.clone(), label: shown.to_profile.clone() }
                         }
                         label { class: "relocate-row", r#for: MOVE_FOLDER_ID, "Folder" }
                         span { class: "relocate-path mono", title: "{folder_tooltip}", "{folder_short}" }
@@ -505,8 +505,8 @@ fn choose_machine(cockpit: Cockpit, agent: AgentId, machine: MachineId) {
     }
 }
 
-fn choose_account(cockpit: Cockpit, agent: AgentId, account: AccountId) {
-    cockpit.update(|state| relocate::pick_account(state, account, agent));
+fn choose_profile(cockpit: Cockpit, agent: AgentId, profile: ProfileId) {
+    cockpit.update(|state| relocate::pick_profile(state, profile, agent));
     focus_after_pick(cockpit, agent);
 }
 
@@ -525,10 +525,10 @@ fn focus_after_pick(cockpit: Cockpit, agent: AgentId) {
 }
 
 #[component]
-fn RelocateAccount(form: RelocateForm, label: Option<AccountLabel>) -> Element {
+fn RelocateProfile(form: RelocateForm, label: Option<ProfileLabel>) -> Element {
     let cockpit: Cockpit = use_context();
     let agent = form.agent;
-    let open = form.menu == Some(RelocateMenu::Account);
+    let open = form.menu == Some(RelocateMenu::Profile);
     let mut picker = use_signal(|| None::<Rc<MountedData>>);
     let spot = use_signal(MenuSpot::default);
     rsx! {
@@ -537,46 +537,46 @@ fn RelocateAccount(form: RelocateForm, label: Option<AccountLabel>) -> Element {
                 class: if open { "menu-button relocate-picker open" } else { "menu-button relocate-picker" },
                 aria_haspopup: "listbox",
                 aria_expanded: open,
-                aria_label: "Account",
-                title: label.as_ref().map(|label| format!("Account: {}", label.name)),
+                aria_label: "Profile",
+                title: label.as_ref().map(|label| format!("Profile: {}", label.name)),
                 disabled: form.sending,
                 onmounted: move |event| picker.set(Some(event.data())),
                 onclick: move |event| {
                     event.stop_propagation();
-                    toggle_menu(cockpit, agent, RelocateMenu::Account, picker(), spot);
+                    toggle_menu(cockpit, agent, RelocateMenu::Profile, picker(), spot);
                 },
                 if let Some(label) = &label {
-                    AccountDot { color: label.color }
+                    ProfileDot { color: label.color }
                     span { class: "name-badge-text", "{label.name}" }
                 } else {
-                    "Pick an account"
+                    "Pick a profile"
                 }
                 Icon { kind: IconKind::ChevronDown, size: 12 }
             }
-            Presence { open, AccountList { form: form.clone(), spot: spot() } }
+            Presence { open, ProfileList { form: form.clone(), spot: spot() } }
         }
     }
 }
 
 #[component]
-fn AccountList(form: RelocateForm, spot: MenuSpot) -> Element {
+fn ProfileList(form: RelocateForm, spot: MenuSpot) -> Element {
     let cockpit: Cockpit = use_context();
     let agent = form.agent;
     let mut lit = use_signal(|| None::<usize>);
-    let choices: Vec<AccountChoice> = relocate::account_choices(&cockpit.state.read(), &form);
+    let choices: Vec<ProfileChoice> = relocate::profile_choices(&cockpit.state.read(), &form);
     let current = lit().or_else(|| {
         choices
             .iter()
-            .position(|choice| Some(choice.label.id) == form.account)
+            .position(|choice| Some(choice.label.id) == form.profile)
     });
     let for_keys = choices.clone();
     rsx! {
         div {
-            id: ACCOUNT_LIST_ID,
+            id: PROFILE_LIST_ID,
             class: "popover menu picker-menu scroll",
             style: "--menu-x: {spot.x}px; --menu-y: {spot.y}px",
             role: "listbox",
-            aria_label: "Accounts",
+            aria_label: "Profiles",
             tabindex: -1,
             onclick: move |event| event.stop_propagation(),
             onmounted: move |event| async move {
@@ -612,7 +612,7 @@ fn AccountList(form: RelocateForm, spot: MenuSpot) -> Element {
                         event.prevent_default();
                         event.stop_propagation();
                         if let Some(choice) = current.and_then(|at| for_keys.get(at)) {
-                            choose_account(cockpit, agent, choice.label.id);
+                            choose_profile(cockpit, agent, choice.label.id);
                         }
                     }
                     Key::Tab => event.prevent_default(),
@@ -626,7 +626,7 @@ fn AccountList(form: RelocateForm, spot: MenuSpot) -> Element {
                     class: row_class(current == Some(index)),
                     role: "option",
                     tabindex: -1,
-                    aria_selected: Some(choice.label.id) == form.account,
+                    aria_selected: Some(choice.label.id) == form.profile,
                     title: "{choice.label.name}",
                     disabled: choice.blocked.is_some(),
                     onmousemove: move |_| {
@@ -634,8 +634,8 @@ fn AccountList(form: RelocateForm, spot: MenuSpot) -> Element {
                             lit.set(Some(index));
                         }
                     },
-                    onclick: move |_| choose_account(cockpit, agent, choice.label.id),
-                    AccountDot { color: choice.label.color }
+                    onclick: move |_| choose_profile(cockpit, agent, choice.label.id),
+                    ProfileDot { color: choice.label.color }
                     span { class: "menu-label", "{choice.label.name}" }
                     span { class: "menu-value", "{row_note(choice.own, choice.blocked)}" }
                 }

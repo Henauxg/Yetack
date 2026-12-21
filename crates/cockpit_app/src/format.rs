@@ -257,7 +257,7 @@ pub fn window_label(window: UsageWindow) -> &'static str {
     }
 }
 
-/// A window's name where room is short, as on a closed account card of the Accounts page.
+/// A window's name where room is short, as on a closed profile card of the Profiles page.
 pub fn window_short_label(window: UsageWindow) -> &'static str {
     match window {
         UsageWindow::FiveHour => "5-hour",
@@ -296,7 +296,7 @@ pub fn route_short_label(route: ClaudeRoute) -> &'static str {
     }
 }
 
-/// The service an account's agents send their requests to.
+/// The service a profile's agents send their requests to.
 pub fn route_label(route: ClaudeRoute) -> &'static str {
     match route {
         ClaudeRoute::Anthropic => "Anthropic",

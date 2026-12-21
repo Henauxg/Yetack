@@ -336,7 +336,7 @@ document.addEventListener("keydown", (event) => {
     binding.alt === event.altKey && binding.shift === event.shiftKey
   );
   const titleField = target !== null && settings.title_field_ids.includes(target.id);
-  // A block's or an account card's head moves it with Alt+Up and Alt+Down, rather than the
+  // A block's or a profile card's head moves it with Alt+Up and Alt+Down, rather than the
   // selected agent.
   const moves = event.altKey && !command && !event.shiftKey &&
     (key === "ArrowUp" || key === "ArrowDown");

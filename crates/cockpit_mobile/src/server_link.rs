@@ -392,7 +392,7 @@ mod tests {
                     plan_usage: PlanUsage::default(),
                     settings: Settings::default(),
                     last_seq: Some(Seq::new(7)),
-                    accounts: Vec::new(),
+                    profiles: Vec::new(),
                     other_plan_usage: Vec::new(),
                 }),
                 replayed_through: None,
@@ -401,6 +401,7 @@ mod tests {
                 claude_command: None,
                 home: None,
                 daemon_id: DaemonId::new("a-daemon".to_owned()),
+                harnesses: Vec::new(),
             })
             .await;
         }

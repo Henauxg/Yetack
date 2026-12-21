@@ -14,7 +14,7 @@ use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::tool_shape::{self, ToolShape};
 use cockpit_app::state::work_runs::{self, Unit, WorkSummary};
 use cockpit_app::state::{
-    AgentEntry, AppState, HistoryState, Revision, accounts, actions, cards, file_edits,
+    AgentEntry, AppState, HistoryState, Revision, actions, cards, file_edits, profiles,
 };
 use cockpit_app::{format, path_style, render};
 use cockpit_protocol::{
@@ -159,7 +159,7 @@ pub enum StepShape {
         failed: bool,
     },
     /// The end of the last turn, which found no login: the sign-in card, which reads the
-    /// account's state itself. `waits`: the agent waits for the sign-in.
+    /// profile's state itself. `waits`: the agent waits for the sign-in.
     SignIn {
         waits: bool,
     },
@@ -297,7 +297,7 @@ pub fn view(
     let working = summary.status == AgentStatus::Working;
     let mut chat = Chat {
         entry,
-        sign_in_end: accounts::sign_in_turn(entry).map(|turn| turn.turn_end),
+        sign_in_end: profiles::sign_in_turn(entry).map(|turn| turn.turn_end),
         awaiting: &units.awaiting,
         allowed: &units.allowed,
         leaving: &units.leaving,
@@ -1179,7 +1179,7 @@ mod tests {
             )
         };
         let notice = ItemBody::Notice {
-            text: "The account Work is not signed in.".to_owned(),
+            text: "The profile Work is not signed in.".to_owned(),
             detail: None,
             kind: NoticeKind::Plain,
         };

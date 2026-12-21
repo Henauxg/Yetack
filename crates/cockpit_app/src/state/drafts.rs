@@ -109,9 +109,9 @@ pub struct FolderDraft {
     pub highlighted: Option<usize>,
 }
 
-/// The "Add an account" page's fields, while it is open.
+/// The "Add a profile" page's fields, while it is open.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct AddAccountDraft {
+pub struct AddProfileDraft {
     pub name: String,
     pub folder: String,
     /// The folder was typed in: it no longer follows the name.
@@ -161,7 +161,7 @@ pub struct Drafts {
     /// The text of the title field, the header's or a sidebar row's, while a title is edited.
     pub title: String,
     pub new_agent: NewAgentDraft,
-    pub add_account: AddAccountDraft,
+    pub add_profile: AddProfileDraft,
     pub switcher: SwitcherDraft,
     pub open_file: OpenFileDraft,
     pub file_list: FileListDraft,

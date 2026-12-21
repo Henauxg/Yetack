@@ -6,14 +6,14 @@ use std::time::{Duration, SystemTime};
 
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    AgentId, AgentLoad, AgentStatus, AgentSummary, ClaudeCodeVersion, ClaudeLoad, Cores, ErrorCode,
+    AgentId, AgentLoad, AgentStatus, AgentSummary, Cores, ErrorCode, HarnessLoad, HarnessVersion,
     MachineLoad, ProcessId, Request, ResponseBody, ServerLoad, StopProcessParams,
 };
 
 use super::app_state::AppState;
 use super::requests::Outgoing;
 use super::ui_state::Popover;
-use super::{accounts, actions, stop_session, title_emoji};
+use super::{actions, profiles, stop_session, title_emoji};
 use crate::machine::MachineId;
 
 /// How often the app asks for the load while connected: the daemon's sampling interval.
@@ -217,7 +217,7 @@ impl TurnPill {
 
 /// `None` for an exited agent: it has no turn.
 fn turn_pill(summary: &AgentSummary, measured: &AgentLoad, now: SystemTime) -> Option<TurnPill> {
-    match accounts::turn_status(summary) {
+    match profiles::turn_status(summary) {
         AgentStatus::Working => Some(TurnPill::Working),
         AgentStatus::NeedsYou => Some(TurnPill::NeedsYou),
         AgentStatus::Idle => {
@@ -233,10 +233,7 @@ fn turn_pill(summary: &AgentSummary, measured: &AgentLoad, now: SystemTime) -> O
 
 /// What the card says of an agent's `claude`: "Claude Code 2.1.322", "running 5 h 20 min",
 /// "39 min of CPU". Each part the daemon does not give is left out.
-pub fn claude_facts(
-    claude: Option<ClaudeLoad>,
-    version: Option<&ClaudeCodeVersion>,
-) -> Vec<String> {
+pub fn claude_facts(claude: Option<HarnessLoad>, version: Option<&HarnessVersion>) -> Vec<String> {
     let mut facts = Vec::new();
     if let Some(version) = version {
         facts.push(format!("Claude Code {version}"));
@@ -406,7 +403,7 @@ pub(crate) mod tests {
             memory_bytes: memory_gib * GIB,
             processes: 1,
             heaviest: Vec::new(),
-            claude: None,
+            harness: None,
         }
     }
 
@@ -640,13 +637,13 @@ pub(crate) mod tests {
 
     #[test]
     fn the_facts_of_claude_count_whole_minutes() {
-        let claude = ClaudeLoad {
+        let claude = HarnessLoad {
             cpu: Cores::new(4.4),
             memory_bytes: GIB,
             running_seconds: 5 * 3600 + 20 * 60 + 42,
             cpu_seconds: 40,
         };
-        let version = ClaudeCodeVersion::new("2.1.322".to_owned());
+        let version = HarnessVersion::new("2.1.322".to_owned());
 
         assert_eq!(
             claude_facts(Some(claude), Some(&version)),
@@ -738,7 +735,7 @@ pub(crate) mod tests {
         ]);
         state.ui.load_agent_folded = true;
         let with_claude = |id: u32, agent_cpu: f64, claude_cpu: f64| AgentLoad {
-            claude: Some(ClaudeLoad {
+            harness: Some(HarnessLoad {
                 cpu: Cores::new(claude_cpu),
                 memory_bytes: GIB,
                 running_seconds: 3600,

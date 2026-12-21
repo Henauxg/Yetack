@@ -398,6 +398,7 @@ mod tests {
             body: ItemBody::ToolCall(ToolCall {
                 tool: "Edit".to_owned(),
                 summary: String::new(),
+                kind: None,
                 input: Value::Null,
                 status,
                 output: None,

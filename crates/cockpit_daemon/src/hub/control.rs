@@ -343,5 +343,5 @@ fn parse_for_client<T>(
     read: impl FnOnce(&Value) -> Result<T, String>,
 ) -> Result<T, ErrorBody> {
     let body = result.map_err(|failure| errors::control_failed(id, failure))?;
-    read(&body).map_err(|error| ErrorBody::new(ErrorCode::ClaudeFailed, error))
+    read(&body).map_err(|error| ErrorBody::new(ErrorCode::HarnessFailed, error))
 }

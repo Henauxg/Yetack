@@ -27,8 +27,8 @@ pub enum EndButton {
 }
 
 impl EndButton {
-    /// `status` is the agent's turn status (`accounts::turn_status`): an agent that waits only for
-    /// its account's sign-in has no turn to stop.
+    /// `status` is the agent's turn status (`profiles::turn_status`): an agent that waits only for
+    /// its profile's sign-in has no turn to stop.
     pub fn new(status: AgentStatus, draft: &Draft) -> Self {
         match status {
             AgentStatus::Working | AgentStatus::NeedsYou if draft.is_empty() => Self::Stop,

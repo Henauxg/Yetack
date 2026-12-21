@@ -3,11 +3,11 @@
 //! lists its agent's commands, and so does a task's that runs in an existing agent.
 //!
 //! The agent of the new agent page, or of a task's run in a new agent, has not started yet, so it
-//! has no list of commands: the palette lists those of an agent of the same machine and account.
+//! has no list of commands: the palette lists those of an agent of the same machine and profile.
 //! An agent in the page's folder has the very list the new agent will have; one in another
 //! folder may lack this folder's own commands, or have some that do not work here.
 
-use cockpit_protocol::{AccountId, AgentId, SlashCommand};
+use cockpit_protocol::{AgentId, ProfileId, SlashCommand};
 
 use super::actions::{self, Direction, PaletteEntry};
 use super::app_state::{AgentEntry, AppState};
@@ -19,7 +19,7 @@ use super::requests::Outgoing;
 use super::tasks::{self, Place};
 use super::ui_state::PaletteOrigin;
 use super::utf16_offset::Utf16Offset;
-use super::{accounts, folder_field};
+use super::{folder_field, profiles};
 use crate::machine::MachineId;
 
 /// The field a palette serves.
@@ -104,7 +104,7 @@ pub enum SourcePlace {
 }
 
 /// The open palette. Its source is chosen as it opens, so that the list stays the same under the
-/// highlight: a change of folder, account or machine takes the focus out of the prompt, which
+/// highlight: a change of folder, profile or machine takes the focus out of the prompt, which
 /// closes the palette.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenPalette {
@@ -114,14 +114,14 @@ pub struct OpenPalette {
 
 /// The agent whose commands the palette of `prompt` lists, its folder field holding `folder`.
 /// A task that runs in an existing agent lists that agent's. Otherwise it is an agent of the
-/// page's machine and account: one in `folder` first, then one whose commands the app has, then
+/// page's machine and profile: one in `folder` first, then one whose commands the app has, then
 /// the latest one active.
 pub fn source(state: &AppState, prompt: PromptField, folder: &str) -> Option<CommandSource> {
     match prompt {
         PromptField::NewAgent => {
             let form = state.ui.pages.new_agent()?;
-            let account = accounts::new_agent_account(state, form);
-            among(state, form.machine, account, FieldOwner::NewAgent, folder)
+            let profile = profiles::new_agent_profile(state, form);
+            among(state, form.machine, profile, FieldOwner::NewAgent, folder)
         }
         PromptField::Task(tab) => {
             let form = tasks::form(state, tab)?;
@@ -134,20 +134,20 @@ pub fn source(state: &AppState, prompt: PromptField, folder: &str) -> Option<Com
                         place: SourcePlace::SameFolder,
                     }),
                 Place::NewAgent => {
-                    let account = tasks::form_account(state, form);
-                    among(state, form.machine, account, FieldOwner::Task(tab), folder)
+                    let profile = tasks::form_profile(state, form);
+                    among(state, form.machine, profile, FieldOwner::Task(tab), folder)
                 }
             }
         }
     }
 }
 
-/// The agent of `machine` and `account` whose commands stand for a new agent's in `folder`, which
+/// The agent of `machine` and `profile` whose commands stand for a new agent's in `folder`, which
 /// the field of `owner` holds.
 fn among(
     state: &AppState,
     machine: MachineId,
-    account: AccountId,
+    profile: ProfileId,
     owner: FieldOwner,
     folder: &str,
 ) -> Option<CommandSource> {
@@ -163,7 +163,7 @@ fn among(
     let best = state
         .agents
         .values()
-        .filter(|entry| MachineId::of(entry.id()) == machine && entry.summary.account == account)
+        .filter(|entry| MachineId::of(entry.id()) == machine && entry.summary.profile == profile)
         .max_by_key(|entry| {
             (
                 in_folder(entry),
@@ -440,7 +440,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::SystemTime;
 
-    use cockpit_protocol::{AccountId, AgentDetails, AgentStatus, CommandKind, Request, Timestamp};
+    use cockpit_protocol::{AgentDetails, AgentStatus, CommandKind, ProfileId, Request, Timestamp};
 
     use super::*;
     use crate::state::app_state::Loadable;
@@ -463,8 +463,8 @@ mod tests {
     }
 
     /// Agent 1 in `/work/shop`, agent 2 in `/work/blog`, active later, and agent 3 of another
-    /// account in `/work/shop`, active latest of all. The new agent page is open on this
-    /// machine, with the default account.
+    /// profile in `/work/shop`, active latest of all. The new agent page is open on this
+    /// machine, with the default profile.
     fn state() -> AppState {
         let mut shop = summary(1, AgentStatus::Idle);
         shop.folder = PathBuf::from("/work/shop");
@@ -472,13 +472,13 @@ mod tests {
         let mut blog = summary(2, AgentStatus::Idle);
         blog.folder = PathBuf::from("/work/blog");
         blog.last_activity_at = Some(Timestamp::from_unix_millis(2_000));
-        let mut other_account = summary(3, AgentStatus::Idle);
-        other_account.folder = PathBuf::from("/work/shop");
-        other_account.account = AccountId::new(7);
-        other_account.last_activity_at = Some(Timestamp::from_unix_millis(3_000));
-        let mut state = state_with(vec![shop, blog, other_account]);
+        let mut other_profile = summary(3, AgentStatus::Idle);
+        other_profile.folder = PathBuf::from("/work/shop");
+        other_profile.profile = ProfileId::new(7);
+        other_profile.last_activity_at = Some(Timestamp::from_unix_millis(3_000));
+        let mut state = state_with(vec![shop, blog, other_profile]);
         state.ui.pages.open(Page::NewAgent(NewAgentForm {
-            account: Some(AccountId::DEFAULT),
+            profile: Some(ProfileId::DEFAULT),
             ..NewAgentForm::default()
         }));
         for (id, name) in [(1, "review"), (2, "release-notes"), (3, "refactor")] {
@@ -518,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn the_source_is_an_agent_of_the_account_in_the_folder_else_the_latest() {
+    fn the_source_is_an_agent_of_the_profile_in_the_folder_else_the_latest() {
         let state = state();
 
         let in_folder = source(&state, PromptField::NewAgent, "/work/shop/");
@@ -538,7 +538,7 @@ mod tests {
                 agent: agent(2),
                 place: SourcePlace::OtherFolder
             }),
-            "agent 3 is the latest, but of another account"
+            "agent 3 is the latest, but of another profile"
         );
         assert_eq!(untyped.map(|source| source.agent), Some(agent(2)));
     }
@@ -559,7 +559,7 @@ mod tests {
     fn an_agent_of_another_machine_is_no_source() {
         let mut state = state();
         for entry in state.agents.values_mut() {
-            entry.summary.account = AccountId::new(7);
+            entry.summary.profile = ProfileId::new(7);
         }
         let server = MachineId::new(4);
         let mut remote = summary(1, AgentStatus::Idle);
@@ -904,7 +904,7 @@ mod tests {
         );
     }
 
-    /// The new task page, opened with agent 2 selected: on its machine, account and folder.
+    /// The new task page, opened with agent 2 selected: on its machine, profile and folder.
     fn task_page(state: &mut AppState, drafts: &mut Drafts) -> Field {
         state.ui.selected = Some(agent(2));
         tasks::open_new(state, drafts, SystemTime::UNIX_EPOCH);

@@ -61,8 +61,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use cockpit_protocol::{
-        AccountId, ClaudeSessionId, Effort, ErrorCode, Mark, PastSession, PermissionMode, Position,
-        RenameParams, Request, StartParams, Timestamp,
+        Effort, ErrorCode, HarnessKind, Mark, PastSession, PermissionMode, Position, ProfileId,
+        RenameParams, Request, SessionId, StartParams, Timestamp,
     };
     use tokio::sync::{mpsc, oneshot};
 
@@ -96,7 +96,7 @@ mod tests {
             effort: None,
             mode: None,
             prompt: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
         };
         match hub.ask(inputs, Request::AgentStart(params)).await {
             Ok(ResponseBody::AgentStarted { agent }) => agent,
@@ -241,7 +241,8 @@ mod tests {
             past: None,
             position: Position::default(),
             process: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
+            harness: HarnessKind::ClaudeCode,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task: None,
@@ -282,7 +283,7 @@ mod tests {
 
     /// The past session [`SESSION`] in `folder`, found on disk, whose file records `recorded`.
     fn past_session(folder: &Path, recorded: Recorded) -> FoundSession {
-        let id = ClaudeSessionId::new(SESSION.to_owned());
+        let id = SessionId::new(SESSION.to_owned());
         FoundSession {
             session: PastSession {
                 id: id.clone(),
@@ -291,7 +292,7 @@ mod tests {
                 last_activity: Timestamp::from_unix_millis(0),
                 turns: 1,
                 first_prompt: None,
-                account: AccountId::DEFAULT,
+                profile: ProfileId::DEFAULT,
             },
             past: SessionPast {
                 items: Vec::new(),
@@ -312,7 +313,7 @@ mod tests {
         let (mut hub, mut inputs) = hub(temp.path());
         let first = start(&mut hub, &mut inputs, temp.path(), "First").await;
         if let Some(agent) = hub.agents.get_mut(&first) {
-            agent.record.session = Some(ClaudeSessionId::new(SESSION.to_owned()));
+            agent.record.session = Some(SessionId::new(SESSION.to_owned()));
             agent.record.model = choices.model;
             agent.record.effort = choices.effort;
             agent.record.mode = choices.mode;
@@ -419,7 +420,7 @@ mod tests {
         let (mut hub, mut inputs) = hub(temp.path());
         let first = start(&mut hub, &mut inputs, temp.path(), "First").await;
         if let Some(agent) = hub.agents.get_mut(&first) {
-            agent.record.session = Some(ClaudeSessionId::new(SESSION.to_owned()));
+            agent.record.session = Some(SessionId::new(SESSION.to_owned()));
             agent.record.model = Some("opus[1m]".to_owned());
             agent.record.effort = Some(Effort::High);
             agent.record.mode = Some(PermissionMode::Auto);
@@ -493,7 +494,7 @@ mod tests {
         let (mut hub, mut inputs) = hub(temp.path());
         let first = start(&mut hub, &mut inputs, temp.path(), "First").await;
         if let Some(agent) = hub.agents.get_mut(&first) {
-            agent.record.session = Some(ClaudeSessionId::new(SESSION.to_owned()));
+            agent.record.session = Some(SessionId::new(SESSION.to_owned()));
             agent.record.mode = Some(PermissionMode::AcceptEdits);
         }
         hub.close(first).unwrap();

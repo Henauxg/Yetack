@@ -20,18 +20,18 @@ use cockpit_app::state::daemon_update::{
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::update_offer::{self, GapKind, ProgramBuild, UpdateOffer};
 use cockpit_app::state::update_plan::{SendProgress, UpdatePlan, UpdateStep};
-use cockpit_app::state::{AppState, accounts};
+use cockpit_app::state::{AppState, profiles};
 use cockpit_protocol::{AgentId, AgentStatus, PROGRAM, PROTOCOL_VERSION};
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
 use crate::no_daemon::{self, DaemonChoice};
-use crate::ui::accounts::CommandBox;
 use crate::ui::app_update::ZypperNote;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machines::machine_icon;
 use crate::ui::no_daemon::{EveryTimeTick, IN_APP_DETAIL};
 use crate::ui::presence::use_presence;
+use crate::ui::profiles::CommandBox;
 use crate::{app_update, local};
 
 const TITLE_ID: &str = "no-daemon-title";
@@ -651,7 +651,7 @@ pub fn busy_rows(state: &AppState, agents: &[AgentId]) -> Vec<BusyAgent> {
         .filter_map(|agent| state.agents.get(agent))
         .map(|entry| {
             let background = usize::from(entry.summary.background_running);
-            let (status, doing) = match accounts::turn_status(&entry.summary) {
+            let (status, doing) = match profiles::turn_status(&entry.summary) {
                 AgentStatus::NeedsYou => (AgentStatus::NeedsYou, "waits for you".to_owned()),
                 AgentStatus::Idle if background > 0 => (
                     AgentStatus::Idle,

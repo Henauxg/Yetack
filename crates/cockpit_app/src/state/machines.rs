@@ -674,7 +674,7 @@ pub fn forget(state: &mut AppState, drafts: &mut Drafts, machine: MachineId) {
         if let Some(form) = state.ui.pages.new_agent_mut() {
             form.menu.take_if(|menu| *menu == FormMenu::Machine);
         }
-        if let Some(page) = state.ui.pages.accounts_mut() {
+        if let Some(page) = state.ui.pages.profiles_mut() {
             page.close_menu();
         }
     }
@@ -689,11 +689,11 @@ mod tests {
 
     use super::*;
     use crate::prefs::Dock;
-    use crate::state::accounts::{AccountsPage, AccountsView};
     use crate::state::claude_command::ClaudeCommandToSend;
     use crate::state::daemon_probe::DaemonProbe;
     use crate::state::daemon_update::UpdateLink;
     use crate::state::fixtures::{here, state_on, state_with, summary, the_machine_mut};
+    use crate::state::profiles::{ProfilesPage, ProfilesView};
     use crate::state::update_offer::{GapKind, ProgramBuild, VersionGap};
     use crate::state::update_plan::{CarriedDaemons, ServerPlan, UpdatePlan};
     use crate::state::{AgentEntry, MachineState, machine_status};
@@ -1600,17 +1600,17 @@ mod tests {
         );
         pages::open(
             &mut state,
-            Page::Accounts(AccountsPage::List(AccountsView {
+            Page::Profiles(ProfilesPage::List(ProfilesView {
                 machine_menu: true,
-                ..AccountsView::default()
+                ..ProfilesView::default()
             })),
         );
 
         forget(&mut state, &mut Drafts::default(), devbox);
 
         assert!(matches!(
-            state.ui.pages.accounts(),
-            Some(AccountsPage::List(view)) if !view.machine_menu
+            state.ui.pages.profiles(),
+            Some(ProfilesPage::List(view)) if !view.machine_menu
         ));
         assert!(!state.ui.close_one_step(), "Esc has nothing left to close");
     }

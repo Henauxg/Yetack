@@ -2708,7 +2708,7 @@ button.option-row:enabled:active {
   color: var(--dim);
 }
 
-/* The sign-in card: the account, the command, whether it is signed in now. */
+/* The sign-in card: the profile, the command, whether it is signed in now. */
 
 .card-path {
   font-family: var(--mono);

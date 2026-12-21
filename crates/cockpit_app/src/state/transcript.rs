@@ -364,6 +364,7 @@ mod tests {
         ToolCall {
             tool: tool.to_owned(),
             summary: summary.to_owned(),
+            kind: None,
             input: Value::Null,
             status,
             output: None,

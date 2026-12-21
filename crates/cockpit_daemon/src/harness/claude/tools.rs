@@ -4,11 +4,11 @@
 use std::path::{Path, PathBuf};
 
 use claude_protocol::{ContentBlock, ToolInput};
-use cockpit_protocol::{EditTexts, FileEdit, McpServer};
+use cockpit_protocol::{EditTexts, FileEdit, McpServer, McpToolId, ToolKind};
 use serde_json::{Map, Value};
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
-use crate::transcript::tools::{MAX_OUTPUT_BYTES, McpToolId, ToolKind, one_line, truncate};
+use crate::transcript::tools::{MAX_OUTPUT_BYTES, one_line, truncate};
 
 /// The tools that run a subagent. Claude Code has called it both names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString)]
@@ -117,8 +117,8 @@ pub(crate) fn tool_kind(tool: &str, input: &Value, servers: &[McpServer]) -> Too
             .find_map(|field| input.get(<&str>::from(field))?.as_str())
             .map(PathBuf::from);
         return match (file_tool, path) {
-            (FileTool::Read, Some(path)) => ToolKind::FileRead(path),
-            (_, Some(path)) => ToolKind::FileEdit(path),
+            (FileTool::Read, Some(path)) => ToolKind::FileRead { path },
+            (_, Some(path)) => ToolKind::FileEdit { path },
             (_, None) => ToolKind::Other,
         };
     }
@@ -335,8 +335,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn touched_files_come_most_recent_first_from_finished_file_tools() {
-        use std::collections::HashMap;
-
         use cockpit_protocol::{
             ChangedFile, ItemBody, ItemId, ToolCall, ToolCallStatus, TranscriptItem,
         };
@@ -349,6 +347,7 @@ mod tests {
             body: ItemBody::ToolCall(ToolCall {
                 tool: tool.to_owned(),
                 summary: String::new(),
+                kind: Some(tool_kind(tool, &input, &[])),
                 input,
                 status,
                 output: None,
@@ -392,17 +391,7 @@ mod tests {
             lines_removed: 0,
         }];
 
-        let kinds: HashMap<ItemId, ToolKind> = items
-            .iter()
-            .filter_map(|item| match &item.body {
-                ItemBody::ToolCall(call) => {
-                    Some((item.id, tool_kind(&call.tool, &call.input, &[])))
-                }
-                _ => None,
-            })
-            .collect();
-
-        let files = touched_files(&items, &kinds, &changed);
+        let files = touched_files(&items, &changed);
 
         assert_eq!(
             files,
@@ -463,11 +452,15 @@ mod tests {
         assert_eq!(kind("Bash", json!({"command": "ls"})), ToolKind::Command);
         assert_eq!(
             kind("Read", json!({"file_path": "/w/a.rs"})),
-            ToolKind::FileRead(PathBuf::from("/w/a.rs"))
+            ToolKind::FileRead {
+                path: PathBuf::from("/w/a.rs")
+            }
         );
         assert_eq!(
             kind("NotebookEdit", json!({"notebook_path": "/w/n.ipynb"})),
-            ToolKind::FileEdit(PathBuf::from("/w/n.ipynb"))
+            ToolKind::FileEdit {
+                path: PathBuf::from("/w/n.ipynb")
+            }
         );
         assert_eq!(kind("Edit", json!({})), ToolKind::Other);
         assert_eq!(kind("Grep", json!({"pattern": "x"})), ToolKind::Search);

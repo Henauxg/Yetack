@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use cockpit_protocol::{
-    AccountId, AgentDetails, AgentId, AgentSummary, DaemonId, Event, ItemId, PlanUsage, Seq,
+    AgentDetails, AgentId, AgentSummary, DaemonId, Event, ItemId, PlanUsage, ProfileId, Seq,
     SessionUse, SlashCommand, TranscriptItem,
 };
 
@@ -33,8 +33,8 @@ pub(crate) struct Restored {
     pub(crate) next_agent: AgentId,
     pub(crate) replay_floor: Option<Seq>,
     pub(crate) settings: DaemonSettings,
-    /// Each account's plan usage, once one of its agents reported it.
-    pub(crate) plan_usage: BTreeMap<AccountId, PlanUsage>,
+    /// Each profile's plan usage, once one of its agents reported it.
+    pub(crate) plan_usage: BTreeMap<ProfileId, PlanUsage>,
     /// The last sequence number in the logs, the details or the replay floor, which numbering
     /// continues from.
     pub(crate) last_seq: Option<Seq>,
@@ -52,13 +52,13 @@ struct LoggedAgent {
     items: BTreeMap<ItemId, TranscriptItem>,
 }
 
-/// `default_folder` is the default account's Claude Code folder. An account's folder holds the
+/// `default_folder` is the default profile's Claude Code folder. A profile's folder holds the
 /// session files that agents made from past sessions read again.
 pub(crate) fn restore(state: &StateDir, default_folder: &Path) -> Result<Restored, StoreError> {
     let file = AgentsFile::load(&state.agents_file())?;
     let settings = DaemonSettings::load(&state.settings_file())?;
     let mut last_seq: Option<Seq> = None;
-    let mut plan_usage: BTreeMap<AccountId, PlanUsage> = BTreeMap::new();
+    let mut plan_usage: BTreeMap<ProfileId, PlanUsage> = BTreeMap::new();
     let mut logged: HashMap<AgentId, LoggedAgent> = HashMap::new();
     let logs = EventLogs::new(state.events(), state.details()).list()?;
     // An older daemon logged every details change: they move out of the logs once.
@@ -75,10 +75,10 @@ pub(crate) fn restore(state: &StateDir, default_folder: &Path) -> Result<Restore
             match log {
                 LogName::Daemon => match record.event {
                     Event::PlanUsageChanged(usage) => {
-                        plan_usage.insert(AccountId::DEFAULT, usage);
+                        plan_usage.insert(ProfileId::DEFAULT, usage);
                     }
-                    Event::AccountPlanUsageChanged(changed) => {
-                        plan_usage.insert(changed.account, changed.usage);
+                    Event::ProfilePlanUsageChanged(changed) => {
+                        plan_usage.insert(changed.profile, changed.usage);
                     }
                     _ => {}
                 },
@@ -105,7 +105,8 @@ pub(crate) fn restore(state: &StateDir, default_folder: &Path) -> Result<Restore
             summary.title = record.title.clone();
             summary.folder = record.folder.clone();
             summary.position = record.position;
-            summary.account = record.account;
+            summary.profile = record.profile;
+            summary.harness = record.harness;
             summary.task = record.task;
             summary.mark = record.mark;
             let items: Vec<TranscriptItem> = logged.items.into_values().collect();
@@ -117,12 +118,13 @@ pub(crate) fn restore(state: &StateDir, default_folder: &Path) -> Result<Restore
                 (None, None) => AgentDetails::default(),
             };
             let mut view = AgentView::restore(summary, agent_details, logged.commands, items);
-            let harness = Harness::restored(HarnessKind::Claude, ttl, view.summary().cost);
+            let harness =
+                Harness::restored(HarnessKind::from(record.harness), ttl, view.summary().cost);
             // Set on the built view: when the logged summary lacks it, the next publish sends it.
             view.set_session_use(SessionUse::from(record.resume_as));
-            let account = settings.accounts.get(record.account, default_folder);
-            if let (Some(file), Some(account)) = (&record.past, account) {
-                view.show_past(sessions::past_items(&account.folder, &record.folder, file));
+            let profile = settings.profiles.get(record.profile, default_folder);
+            if let (Some(file), Some(profile)) = (&record.past, profile) {
+                view.show_past(sessions::past_items(&profile.folder, &record.folder, file));
             }
             harness.classify_tool_calls(&mut view);
             RestoredAgent {
@@ -160,9 +162,9 @@ impl LoggedAgent {
             | Event::AgentRemoved { .. }
             | Event::PlanUsageChanged(_)
             | Event::SettingsChanged(_)
-            | Event::AccountPlanUsageChanged(_)
-            | Event::AccountSpendChanged { .. }
-            | Event::AccountsChanged { .. }
+            | Event::ProfilePlanUsageChanged(_)
+            | Event::ProfileSpendChanged { .. }
+            | Event::ProfilesChanged { .. }
             | Event::ClaudeCommandChanged { .. } => {}
         }
     }
@@ -173,8 +175,9 @@ mod tests {
     use std::path::PathBuf;
 
     use cockpit_protocol::{
-        AgentStatus, ClaudeCodeVersion, ClaudeSessionId, EventRecord, Frame, ItemBody, Mark,
-        NoticeKind, Position, ServerMessage, Settings, TaskListItem, TaskStatus, Timestamp,
+        AgentStatus, EffortSource, EventRecord, Frame, HarnessVersion, ItemBody, Mark, NoticeKind,
+        Position, ServerMessage, SessionId, Settings, TaskListItem, TaskStatus, Timestamp,
+        ToolKind,
     };
 
     use crate::store::{PastFile, ResumeAs};
@@ -195,7 +198,8 @@ mod tests {
             past: None,
             position: Position::default(),
             process: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
+            harness: cockpit_protocol::HarnessKind::ClaudeCode,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task: None,
@@ -298,7 +302,7 @@ mod tests {
         .unwrap();
         let mut logs = EventLogs::new(state.events(), state.details());
         let mut summary = initial_summary(&record(1));
-        summary.claude_code_version = Some(ClaudeCodeVersion::new("9.9.9".to_owned()));
+        summary.harness_version = Some(HarnessVersion::new("9.9.9".to_owned()));
         log(
             &mut logs,
             LogName::Agent(AgentId::new(1)),
@@ -310,8 +314,8 @@ mod tests {
 
         let view = &restored.agents[0].view;
         assert_eq!(
-            view.summary().claude_code_version,
-            Some(ClaudeCodeVersion::new("9.9.9".to_owned()))
+            view.summary().harness_version,
+            Some(HarnessVersion::new("9.9.9".to_owned()))
         );
     }
 
@@ -423,7 +427,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let state = StateDir::create(temp.path()).unwrap();
         let fork = AgentRecord {
-            session: Some(ClaudeSessionId::new(
+            session: Some(SessionId::new(
                 "11111111-2222-3333-4444-555555555555".to_owned(),
             )),
             running: false,
@@ -555,7 +559,7 @@ mod tests {
         assert_eq!(restored.last_seq, Some(Seq::new(6)));
         assert_eq!(
             restored.plan_usage,
-            BTreeMap::from([(AccountId::DEFAULT, usage)])
+            BTreeMap::from([(ProfileId::DEFAULT, usage)])
         );
         let first = &restored.agents[0].view;
         assert_eq!(first.summary().turns, 2);
@@ -594,7 +598,7 @@ mod tests {
     fn an_agent_made_from_a_past_session_reads_its_past_again_above_its_own_items() {
         let temp = tempfile::tempdir().unwrap();
         let state = StateDir::create(temp.path()).unwrap();
-        let session = ClaudeSessionId::new("11111111-2222-3333-4444-555555555555".to_owned());
+        let session = SessionId::new("11111111-2222-3333-4444-555555555555".to_owned());
         let project = temp.path().join("claude/projects/-srv-work");
         std::fs::create_dir_all(&project).unwrap();
         let past = r#"{"type":"user","message":{"role":"user","content":"Fix the cart"}}"#;
@@ -646,10 +650,10 @@ mod tests {
         assert_eq!(message.text, "Fix the cart");
     }
 
-    /// Each account keeps the last usage logged for it.
+    /// Each profile keeps the last usage logged for it.
     #[test]
-    fn plan_usage_comes_back_per_account() {
-        use cockpit_protocol::{AccountPlanUsage, RateLimitStatus, UsageWindow, WindowUsage};
+    fn plan_usage_comes_back_per_profile() {
+        use cockpit_protocol::{ProfilePlanUsage, RateLimitStatus, UsageWindow, WindowUsage};
 
         let temp = tempfile::tempdir().unwrap();
         let state = StateDir::create(temp.path()).unwrap();
@@ -664,12 +668,12 @@ mod tests {
                 },
             )]),
         };
-        let work = AccountId::new(2);
+        let work = ProfileId::new(2);
         let mut logs = EventLogs::new(state.events(), state.details());
         let events = [
             Event::PlanUsageChanged(usage(0.1)),
-            Event::AccountPlanUsageChanged(AccountPlanUsage {
-                account: work,
+            Event::ProfilePlanUsageChanged(ProfilePlanUsage {
+                profile: work,
                 usage: usage(0.6),
             }),
             Event::PlanUsageChanged(usage(0.2)),
@@ -682,7 +686,71 @@ mod tests {
 
         assert_eq!(
             restored.plan_usage,
-            BTreeMap::from([(AccountId::DEFAULT, usage(0.2)), (work, usage(0.6))])
+            BTreeMap::from([(ProfileId::DEFAULT, usage(0.2)), (work, usage(0.6))])
+        );
+    }
+
+    /// Files as a daemon of protocol 22 wrote them: accounts, Claude Code's own words, no harness
+    /// and no tool kind.
+    #[test]
+    fn a_state_folder_from_before_harnesses_and_profiles_restores() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = StateDir::create(temp.path()).unwrap();
+        std::fs::write(
+            state.agents_file(),
+            r#"{"next_agent": 2, "agents": [{"id": 1, "title": "Cart", "folder": "/srv/shop",
+                "session": "session-1", "model": null, "effort": null, "mode": null,
+                "running": true, "started_at": 1700000000000, "account": 2}]}"#,
+        )
+        .unwrap();
+        let logs = EventLogs::new(state.events(), state.details());
+        std::fs::write(
+            logs.path(LogName::Agent(AgentId::new(1))),
+            [
+                r#"{"type":"event","seq":1,"event":{"type":"agent_added","id":1,"title":"Cart","folder":"/srv/shop","status":"idle","activity":null,"pending_count":0,"model":"opus","effort":"high","effort_source":"claude_code_default","mode":"default","task_progress":null,"context_percent":null,"cache_expires_at":null,"turns":3,"cost":1.5,"started_at":1700000000000,"session":"session-1","account":2,"claude_code_version":"9.9.9"}}"#,
+                "\n",
+                r#"{"type":"event","seq":2,"event":{"type":"transcript_appended","agent":1,"item":{"id":1,"parent":null,"body":{"type":"tool_call","tool":"Read","summary":"src/cart.rs","input":{"file_path":"/srv/shop/src/cart.rs"},"status":"done","output":null,"exit_code":null,"edit":null}}}}"#,
+                "\n",
+            ]
+            .concat(),
+        )
+        .unwrap();
+        std::fs::write(
+            logs.path(LogName::Daemon),
+            [
+                r#"{"type":"event","seq":3,"event":{"type":"account_plan_usage_changed","account":2,"usage":{"windows":{}}}}"#,
+                "\n",
+                r#"{"type":"event","seq":4,"event":{"type":"account_spend_changed","account":2,"spend":{"spent":1.5,"since":1700000000000}}}"#,
+                "\n",
+                r#"{"type":"event","seq":5,"event":{"type":"accounts_changed","accounts":[{"id":2,"name":"Work","folder":"/home/sam/.claude-work","credentials":"sign_in"}]}}"#,
+                "\n",
+            ]
+            .concat(),
+        )
+        .unwrap();
+
+        let restored = restore(&state, &temp.path().join("claude")).unwrap();
+
+        assert_eq!(restored.last_seq, Some(Seq::new(5)));
+        assert!(restored.plan_usage.contains_key(&ProfileId::new(2)));
+        let agent = &restored.agents[0];
+        assert_eq!(agent.record.profile, ProfileId::new(2));
+        let summary = agent.view.summary();
+        assert_eq!(summary.turns, 3);
+        assert_eq!(summary.profile, ProfileId::new(2));
+        assert_eq!(summary.harness, cockpit_protocol::HarnessKind::ClaudeCode);
+        assert_eq!(summary.effort_source, EffortSource::HarnessDefault);
+        assert_eq!(
+            summary.harness_version,
+            Some(HarnessVersion::new("9.9.9".to_owned()))
+        );
+        let [item] = agent.view.items() else {
+            panic!("expected the tool call: {:?}", agent.view.items());
+        };
+        assert!(
+            matches!(&item.body, ItemBody::ToolCall(call)
+                if call.kind == Some(ToolKind::FileRead { path: PathBuf::from("/srv/shop/src/cart.rs") })),
+            "{item:?}"
         );
     }
 

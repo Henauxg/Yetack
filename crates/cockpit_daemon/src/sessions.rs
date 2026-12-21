@@ -20,8 +20,8 @@ use claude_protocol::{
     MessageOrigin, OutputLine, PermissionMode as ClaudePermissionMode, TypedCommand,
 };
 use cockpit_protocol::{
-    AccountId, ClaudeSessionId, CostUsd, MAX_FIRST_PROMPT_CHARS, MAX_LINE_BYTES, MAX_TITLE_CHARS,
-    PastSession, PermissionMode, SessionCount, SessionCursor, Timestamp, TranscriptItem,
+    CostUsd, MAX_FIRST_PROMPT_CHARS, MAX_LINE_BYTES, MAX_TITLE_CHARS, PastSession, PermissionMode,
+    ProfileId, SessionCount, SessionCursor, SessionId, Timestamp, TranscriptItem,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -40,7 +40,7 @@ const PROJECT_NAME_FILL: char = '-';
 const MAX_PROJECT_NAME_CHARS: usize = 200;
 /// The bytes read from each end of a file for its title and folder.
 const CHUNK_BYTES: u64 = 64 * 1024;
-/// The most sessions a list holds: `sessions.list` of all accounts, or a page of `sessions.older`.
+/// The most sessions a list holds: `sessions.list` of all profiles, or a page of `sessions.older`.
 const MAX_SESSIONS: usize = 100;
 /// How long listing or finding the sessions may take: each reads the start of many transcripts.
 pub(crate) const READ_TIME: Duration = Duration::from_secs(30);
@@ -77,25 +77,25 @@ enum TitleKey {
     Summary,
 }
 
-/// An account's Claude Code folder.
+/// A profile's Claude Code folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AccountFolder {
-    pub(crate) account: AccountId,
+pub(crate) struct ProfileFolder {
+    pub(crate) profile: ProfileId,
     pub(crate) folder: PathBuf,
 }
 
-/// A session file found in an account's folder.
+/// A session file found in a profile's folder.
 pub(crate) struct SessionFile {
     pub(crate) modified: Timestamp,
-    pub(crate) id: ClaudeSessionId,
+    pub(crate) id: SessionId,
     pub(crate) path: PathBuf,
-    pub(crate) account: AccountId,
+    pub(crate) profile: ProfileId,
 }
 
 impl SessionFile {
     /// The order of every list: newest first, then by id from last to first, as [`SessionCursor`]
     /// says.
-    fn order(&self) -> Reverse<(Timestamp, &ClaudeSessionId)> {
+    fn order(&self) -> Reverse<(Timestamp, &SessionId)> {
         Reverse((self.modified, &self.id))
     }
 
@@ -106,20 +106,20 @@ impl SessionFile {
 
 /// What `sessions.list` answers.
 pub(crate) struct Listing {
-    /// The newest sessions of all the accounts, newest first.
+    /// The newest sessions of all the profiles, newest first.
     pub(crate) sessions: Vec<PastSession>,
-    /// Each account's count of sessions, in the order of the accounts given.
+    /// Each profile's count of sessions, in the order of the profiles given.
     pub(crate) totals: Vec<SessionCount>,
 }
 
-/// The newest sessions of all the accounts, newest first, and each account's count.
-pub(crate) fn list(accounts: &[AccountFolder]) -> Listing {
+/// The newest sessions of all the profiles, newest first, and each profile's count.
+pub(crate) fn list(profiles: &[ProfileFolder]) -> Listing {
     let mut files: Vec<SessionFile> = Vec::new();
-    let mut totals = Vec::with_capacity(accounts.len());
-    for account in accounts {
-        let own = session_files(account);
+    let mut totals = Vec::with_capacity(profiles.len());
+    for profile in profiles {
+        let own = session_files(profile);
         totals.push(SessionCount {
-            account: account.account,
+            profile: profile.profile,
             sessions: count(own.len()),
         });
         files.extend(own);
@@ -133,16 +133,16 @@ pub(crate) fn list(accounts: &[AccountFolder]) -> Listing {
 
 /// What `sessions.older` answers.
 pub(crate) struct Page {
-    /// The account's sessions after the cursor, newest first.
+    /// The profile's sessions after the cursor, newest first.
     pub(crate) sessions: Vec<PastSession>,
-    /// The account's count of sessions.
+    /// The profile's count of sessions.
     pub(crate) total: u32,
 }
 
-/// The account's sessions after `cursor`, or from its newest without one, newest first, and its
+/// The profile's sessions after `cursor`, or from its newest without one, newest first, and its
 /// count of sessions.
-pub(crate) fn older(account: &AccountFolder, cursor: Option<&SessionCursor>) -> Page {
-    let files = session_files(account);
+pub(crate) fn older(profile: &ProfileFolder, cursor: Option<&SessionCursor>) -> Page {
+    let files = session_files(profile);
     let total = count(files.len());
     let after = files
         .into_iter()
@@ -153,15 +153,15 @@ pub(crate) fn older(account: &AccountFolder, cursor: Option<&SessionCursor>) -> 
     }
 }
 
-/// The session `id` of each account that has it. An id that is not a UUID names no file.
-pub(crate) fn lookup(accounts: &[AccountFolder], id: &ClaudeSessionId) -> Vec<PastSession> {
+/// The session `id` of each profile that has it. An id that is not a UUID names no file.
+pub(crate) fn lookup(profiles: &[ProfileFolder], id: &SessionId) -> Vec<PastSession> {
     // Claude Code names its files in lower case.
-    let id = ClaudeSessionId::new(id.as_str().to_ascii_lowercase());
-    accounts
+    let id = SessionId::new(id.as_str().to_ascii_lowercase());
+    profiles
         .iter()
-        .filter_map(|account| {
-            let path = find_file(&account.folder, &id)?;
-            read_session(&path, account.account)
+        .filter_map(|profile| {
+            let path = find_file(&profile.folder, &id)?;
+            read_session(&path, profile.profile)
         })
         .collect()
 }
@@ -170,7 +170,7 @@ pub(crate) fn lookup(accounts: &[AccountFolder], id: &ClaudeSessionId) -> Vec<Pa
 fn read_sessions(files: impl IntoIterator<Item = SessionFile>) -> Vec<PastSession> {
     files
         .into_iter()
-        .filter_map(|file| read_session(&file.path, file.account))
+        .filter_map(|file| read_session(&file.path, file.profile))
         .take(MAX_SESSIONS)
         .collect()
 }
@@ -179,11 +179,11 @@ fn count(files: usize) -> u32 {
     u32::try_from(files).unwrap_or(u32::MAX)
 }
 
-/// The session files of the account's folder, newest first. A session copied to another folder's
+/// The session files of the profile's folder, newest first. A session copied to another folder's
 /// project, by a fork or a move, counts once: its newest file.
-pub(crate) fn session_files(account: &AccountFolder) -> Vec<SessionFile> {
+pub(crate) fn session_files(profile: &ProfileFolder) -> Vec<SessionFile> {
     let mut files = Vec::new();
-    let projects = account.folder.join(PROJECTS_FOLDER);
+    let projects = profile.folder.join(PROJECTS_FOLDER);
     let Ok(project_folders) = std::fs::read_dir(&projects) else {
         return files;
     };
@@ -204,15 +204,15 @@ pub(crate) fn session_files(account: &AccountFolder) -> Vec<SessionFile> {
             if let Some(modified) = modified {
                 files.push(SessionFile {
                     modified,
-                    id: ClaudeSessionId::new(id),
+                    id: SessionId::new(id),
                     path,
-                    account: account.account,
+                    profile: profile.profile,
                 });
             }
         }
     }
     files.sort_by(|left, right| left.order().cmp(&right.order()));
-    let mut seen: BTreeSet<ClaudeSessionId> = BTreeSet::new();
+    let mut seen: BTreeSet<SessionId> = BTreeSet::new();
     files.retain(|file| seen.insert(file.id.clone()));
     files
 }
@@ -233,11 +233,11 @@ pub(crate) struct SessionPast {
     pub(crate) last_prompt_at: Option<Timestamp>,
 }
 
-/// The session with this id, in any project of the account's folder, and the transcript of its
+/// The session with this id, in any project of the profile's folder, and the transcript of its
 /// whole lines.
-pub(crate) fn find(account: &AccountFolder, id: &ClaudeSessionId) -> Option<FoundSession> {
-    let path = find_file(&account.folder, id)?;
-    let session = read_session(&path, account.account)?;
+pub(crate) fn find(profile: &ProfileFolder, id: &SessionId) -> Option<FoundSession> {
+    let path = find_file(&profile.folder, id)?;
+    let session = read_session(&path, profile.profile)?;
     let past = read_past(&path, &session.folder, id, None);
     Some(FoundSession { session, past })
 }
@@ -256,13 +256,13 @@ pub(crate) fn past_items(
 }
 
 /// The transcript of the session `id` in the file `path`, which an agent in `folder` takes over.
-pub(crate) fn past_of(path: &Path, folder: &Path, id: &ClaudeSessionId) -> SessionPast {
+pub(crate) fn past_of(path: &Path, folder: &Path, id: &SessionId) -> SessionPast {
     read_past(path, folder, id, None)
 }
 
 /// The transcript of the file's whole lines, within its first `limit` bytes when given. It has no
 /// items when the file cannot be opened.
-fn read_past(path: &Path, folder: &Path, id: &ClaudeSessionId, limit: Option<u64>) -> SessionPast {
+fn read_past(path: &Path, folder: &Path, id: &SessionId, limit: Option<u64>) -> SessionPast {
     match read_file::open_to_read(path) {
         Ok(file) => past_within(file, limit, folder, id),
         Err(_) => past_within(io::empty(), limit, folder, id),
@@ -272,12 +272,7 @@ fn read_past(path: &Path, folder: &Path, id: &ClaudeSessionId, limit: Option<u64
 /// The transcript of `file`'s whole lines, within its first `limit` bytes when given. A line that
 /// does not read, or is longer than [`MAX_LINE_BYTES`], is skipped, and a read error ends the
 /// transcript there.
-fn past_within(
-    file: impl Read,
-    limit: Option<u64>,
-    folder: &Path,
-    id: &ClaudeSessionId,
-) -> SessionPast {
+fn past_within(file: impl Read, limit: Option<u64>, folder: &Path, id: &SessionId) -> SessionPast {
     // The agent's own lines follow the limit: they are never read.
     let mut reader = BufReader::new(file.take(limit.unwrap_or(u64::MAX)));
     let mut transcript = PastTranscript::new(folder.to_owned());
@@ -365,7 +360,7 @@ fn past_line(value: Value) -> Option<OutputLine> {
 ///
 /// Claude Code writes a `cost-state` line when its process exits. A process killed before that
 /// writes none, so the next `--resume` restores the last line's cost.
-pub(crate) fn restored_cost(claude_folder: &Path, id: &ClaudeSessionId) -> Option<CostUsd> {
+pub(crate) fn restored_cost(claude_folder: &Path, id: &SessionId) -> Option<CostUsd> {
     let file = read_file::open_to_read(&find_file(claude_folder, id)?).ok()?;
     let mut reader = BufReader::new(file);
     let mut cost = 0.0;
@@ -446,7 +441,7 @@ pub(crate) fn next_line(
 }
 
 /// The session's file in any project, the newest when a fork or a move copied it to several.
-pub(crate) fn find_file(claude_folder: &Path, id: &ClaudeSessionId) -> Option<PathBuf> {
+pub(crate) fn find_file(claude_folder: &Path, id: &SessionId) -> Option<PathBuf> {
     if !is_session_id(id.as_str()) {
         return None;
     }
@@ -463,7 +458,7 @@ pub(crate) fn find_file(claude_folder: &Path, id: &ClaudeSessionId) -> Option<Pa
         .map(|(_, path)| path)
 }
 
-pub(crate) fn session_file_name(id: &ClaudeSessionId) -> String {
+pub(crate) fn session_file_name(id: &SessionId) -> String {
     format!("{}.{SESSION_EXTENSION}", id.as_str())
 }
 
@@ -486,8 +481,8 @@ pub(crate) fn project_name(folder: &Path) -> Option<String> {
     (name.chars().count() <= MAX_PROJECT_NAME_CHARS).then_some(name)
 }
 
-fn read_session(path: &Path, account: AccountId) -> Option<PastSession> {
-    let Heading { mut session, file } = read_heading(path, account)?;
+fn read_session(path: &Path, profile: ProfileId) -> Option<PastSession> {
+    let Heading { mut session, file } = read_heading(path, profile)?;
     session.turns = count_prompts(file);
     Some(session)
 }
@@ -500,7 +495,7 @@ pub(crate) struct Heading {
     pub(crate) file: File,
 }
 
-pub(crate) fn read_heading(path: &Path, account: AccountId) -> Option<Heading> {
+pub(crate) fn read_heading(path: &Path, profile: ProfileId) -> Option<Heading> {
     let id = session_id(path)?;
     let mut file = read_file::open_to_read(path).ok()?;
     let metadata = file.metadata().ok()?;
@@ -533,13 +528,13 @@ pub(crate) fn read_heading(path: &Path, account: AccountId) -> Option<Heading> {
         .find_map(first_prompt)
         .map(|text| cut(&text, MAX_FIRST_PROMPT_CHARS));
     let session = PastSession {
-        id: ClaudeSessionId::new(id),
+        id: SessionId::new(id),
         title,
         folder,
         last_activity,
         turns: 0,
         first_prompt,
-        account,
+        profile,
     };
     Some(Heading { session, file })
 }
@@ -719,9 +714,9 @@ mod tests {
     const FIRST: &str = "11111111-2222-3333-4444-555555555555";
     const SECOND: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
-    fn default_account(folder: &Path) -> AccountFolder {
-        AccountFolder {
-            account: AccountId::DEFAULT,
+    fn default_profile(folder: &Path) -> ProfileFolder {
+        ProfileFolder {
+            profile: ProfileId::DEFAULT,
             folder: folder.to_owned(),
         }
     }
@@ -773,7 +768,7 @@ mod tests {
             &[prompt("x")],
         );
 
-        let mut sessions = list(&[default_account(temp.path())]).sessions;
+        let mut sessions = list(&[default_profile(temp.path())]).sessions;
         sessions.sort_by(|left, right| left.title.cmp(&right.title));
 
         let summary: Vec<(&str, &str, u32)> = sessions
@@ -790,9 +785,9 @@ mod tests {
         assert_eq!(sessions[1].folder, PathBuf::from("/srv/work/shop"));
     }
 
-    /// Two accounts' folders list together, newest first, each session with its account.
+    /// Two profiles' folders list together, newest first, each session with its profile.
     #[test]
-    fn each_accounts_sessions_list_with_their_account() {
+    fn each_profiles_sessions_list_with_their_profile() {
         let temp = tempfile::tempdir().unwrap();
         let personal = temp.path().join("claude");
         let work = temp.path().join("claude-work");
@@ -803,8 +798,8 @@ mod tests {
             &[prompt("Draft a post")],
         );
         write_session(&work, "-srv-work-shop", SECOND, &[prompt("Fix the cart")]);
-        let work_account = AccountFolder {
-            account: AccountId::new(2),
+        let work_profile = ProfileFolder {
+            profile: ProfileId::new(2),
             folder: work,
         };
         let older = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -818,22 +813,22 @@ mod tests {
             .set_modified(older)
             .unwrap();
 
-        let sessions = list(&[default_account(&personal), work_account.clone()]).sessions;
-        let found = find(&work_account, &session(SECOND)).unwrap();
-        let elsewhere = find(&default_account(&personal), &session(SECOND));
+        let sessions = list(&[default_profile(&personal), work_profile.clone()]).sessions;
+        let found = find(&work_profile, &session(SECOND)).unwrap();
+        let elsewhere = find(&default_profile(&personal), &session(SECOND));
 
-        let listed: Vec<(&str, AccountId, &str)> = sessions
+        let listed: Vec<(&str, ProfileId, &str)> = sessions
             .iter()
-            .map(|session| (session.id.as_str(), session.account, session.title.as_str()))
+            .map(|session| (session.id.as_str(), session.profile, session.title.as_str()))
             .collect();
         assert_eq!(
             listed,
             [
-                (SECOND, AccountId::new(2), "Fix the cart"),
-                (FIRST, AccountId::DEFAULT, "Draft a post"),
+                (SECOND, ProfileId::new(2), "Fix the cart"),
+                (FIRST, ProfileId::DEFAULT, "Draft a post"),
             ]
         );
-        assert_eq!(found.session.account, AccountId::new(2));
+        assert_eq!(found.session.profile, ProfileId::new(2));
         assert!(elsewhere.is_none());
     }
 
@@ -849,7 +844,7 @@ mod tests {
         notification["origin"] = json!({"kind": "task-notification"});
         write_session(temp.path(), "p", FIRST, &[notification, typed]);
 
-        let sessions = list(&[default_account(temp.path())]).sessions;
+        let sessions = list(&[default_profile(temp.path())]).sessions;
 
         let summary: Vec<(&str, u32)> = sessions
             .iter()
@@ -858,8 +853,8 @@ mod tests {
         assert_eq!(summary, [("Fix the cart total", 1)]);
     }
 
-    fn session(id: &str) -> ClaudeSessionId {
-        ClaudeSessionId::new(id.to_owned())
+    fn session(id: &str) -> SessionId {
+        SessionId::new(id.to_owned())
     }
 
     fn texts(items: &[TranscriptItem]) -> Vec<String> {
@@ -915,7 +910,7 @@ mod tests {
         let mut file = OpenOptions::new().append(true).open(&path).unwrap();
         file.write_all(br#"{"type":"user","message":"#).unwrap();
 
-        let found = find(&default_account(temp.path()), &session(FIRST)).unwrap();
+        let found = find(&default_profile(temp.path()), &session(FIRST)).unwrap();
 
         assert_eq!(
             texts(&found.past.items),
@@ -967,7 +962,7 @@ mod tests {
             ],
         );
 
-        let found = find(&default_account(temp.path()), &session(FIRST)).unwrap();
+        let found = find(&default_profile(temp.path()), &session(FIRST)).unwrap();
 
         let shown: Vec<&ItemBody> = found.past.items.iter().map(|item| &item.body).collect();
         assert_eq!(shown.len(), 3, "{shown:?}");
@@ -990,7 +985,7 @@ mod tests {
             FIRST,
             &[prompt("Before"), prompt("Also before")],
         );
-        let found = find(&default_account(temp.path()), &session(FIRST)).unwrap();
+        let found = find(&default_profile(temp.path()), &session(FIRST)).unwrap();
         write_session(
             temp.path(),
             "p",
@@ -1024,7 +1019,7 @@ mod tests {
             .collect();
         write_session(temp.path(), "p", FIRST, &prompts);
 
-        let found = find(&default_account(temp.path()), &session(FIRST)).unwrap();
+        let found = find(&default_profile(temp.path()), &session(FIRST)).unwrap();
 
         let items = &found.past.items;
         assert_eq!(items.len(), 2_001);
@@ -1074,7 +1069,7 @@ mod tests {
             .join(format!("{FIRST}.jsonl"));
         let whole = std::fs::metadata(&path).unwrap().len();
 
-        let found = find(&default_account(temp.path()), &session(FIRST)).unwrap();
+        let found = find(&default_profile(temp.path()), &session(FIRST)).unwrap();
 
         assert_eq!(texts(&found.past.items), ["user: Before", "user: After"]);
         assert_eq!(found.past.file.bytes, whole);
@@ -1223,16 +1218,16 @@ mod tests {
         write_session(temp.path(), "-srv-work-shop", FIRST, &[prompt("Hello")]);
 
         let found = find(
-            &default_account(temp.path()),
-            &ClaudeSessionId::new(FIRST.to_owned()),
+            &default_profile(temp.path()),
+            &SessionId::new(FIRST.to_owned()),
         );
         let missing = find(
-            &default_account(temp.path()),
-            &ClaudeSessionId::new(SECOND.to_owned()),
+            &default_profile(temp.path()),
+            &SessionId::new(SECOND.to_owned()),
         );
         let path = find(
-            &default_account(temp.path()),
-            &ClaudeSessionId::new("../../etc/passwd".to_owned()),
+            &default_profile(temp.path()),
+            &SessionId::new("../../etc/passwd".to_owned()),
         );
 
         assert_eq!(
@@ -1262,7 +1257,7 @@ mod tests {
             &[json!({"type": "user", "message": {"content": "no folder"}})],
         );
 
-        assert!(list(&[default_account(temp.path())]).sessions.is_empty());
+        assert!(list(&[default_profile(temp.path())]).sessions.is_empty());
     }
 
     #[cfg(unix)]
@@ -1282,7 +1277,7 @@ mod tests {
         // Opening a FIFO waits for a writer: the listing runs in a thread the test can leave
         // behind.
         std::thread::spawn(move || {
-            let _ = sender.send(list(&[default_account(&claude)]).sessions);
+            let _ = sender.send(list(&[default_profile(&claude)]).sessions);
         });
 
         let sessions = receiver
@@ -1321,7 +1316,7 @@ mod tests {
             &[prompt("Fix the cart"), later, elsewhere],
         );
 
-        let listed = list(&[default_account(temp.path())]).sessions;
+        let listed = list(&[default_profile(temp.path())]).sessions;
 
         assert_eq!(listed[0].folder, PathBuf::from("/srv/work/shop-fix"));
     }
@@ -1344,8 +1339,8 @@ mod tests {
             .unwrap();
         write_session(claude, "-srv-work-shop-fix", FIRST, &[prompt("New copy")]);
 
-        let listed = list(&[default_account(claude)]).sessions;
-        let found = find_file(claude, &ClaudeSessionId::new(FIRST.to_owned())).unwrap();
+        let listed = list(&[default_profile(claude)]).sessions;
+        let found = find_file(claude, &SessionId::new(FIRST.to_owned())).unwrap();
 
         assert_eq!(listed.len(), 1);
         assert!(found.starts_with(claude.join(PROJECTS_FOLDER).join("-srv-work-shop-fix")));
@@ -1382,7 +1377,7 @@ mod tests {
         let long = "x".repeat(MAX_FIRST_PROMPT_CHARS + 10);
         write_session(temp.path(), "p", SECOND, &[prompt(&long)]);
 
-        let mut sessions = list(&[default_account(temp.path())]).sessions;
+        let mut sessions = list(&[default_profile(temp.path())]).sessions;
         sessions.sort_by(|left, right| left.id.cmp(&right.id));
 
         assert_eq!(
@@ -1395,7 +1390,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_counts_each_accounts_sessions_once() {
+    fn the_list_counts_each_profiles_sessions_once() {
         let temp = tempfile::tempdir().unwrap();
         let personal = temp.path().join("claude");
         let work = temp.path().join("claude-work");
@@ -1404,21 +1399,21 @@ mod tests {
         write_session(&personal, "-srv-b", FIRST, &[prompt("Its copy")]);
         write_session(&personal, "-srv-a", SECOND, &[prompt("Two")]);
         write_session(&work, "-srv-a", FIRST, &[prompt("Work")]);
-        let account = |id: u32, folder: &Path| AccountFolder {
-            account: AccountId::new(id),
+        let profile = |id: u32, folder: &Path| ProfileFolder {
+            profile: ProfileId::new(id),
             folder: folder.to_owned(),
         };
 
         let listing = list(&[
-            default_account(&personal),
-            account(2, &work),
-            account(3, &empty),
+            default_profile(&personal),
+            profile(2, &work),
+            profile(3, &empty),
         ]);
 
         let totals: Vec<(u32, u32)> = listing
             .totals
             .iter()
-            .map(|count| (count.account.get(), count.sessions))
+            .map(|count| (count.profile.get(), count.sessions))
             .collect();
         assert_eq!(totals, [(0, 2), (2, 1), (3, 0)]);
         assert_eq!(listing.sessions.len(), 3);
@@ -1441,24 +1436,24 @@ mod tests {
         modified_at(temp.path(), "p", ids[1], 1_000);
         modified_at(temp.path(), "p", ids[2], 2_000);
         modified_at(temp.path(), "p", ids[3], 2_000);
-        let account = default_account(temp.path());
-        let in_order: Vec<String> = list(std::slice::from_ref(&account))
+        let profile = default_profile(temp.path());
+        let in_order: Vec<String> = list(std::slice::from_ref(&profile))
             .sessions
             .iter()
             .map(|session| session.id.as_str().to_owned())
             .collect();
         let after = |index: usize| SessionCursor {
             last_activity: Timestamp::from_unix_millis(if index < 2 { 1_000 } else { 2_000 }),
-            id: ClaudeSessionId::new(ids[index].to_owned()),
+            id: SessionId::new(ids[index].to_owned()),
         };
 
         let Page {
             sessions: after_newest,
             total,
-        } = older(&account, Some(&after(3)));
-        let after_tie = older(&account, Some(&after(1))).sessions;
-        let after_oldest = older(&account, Some(&after(0))).sessions;
-        let from_newest = older(&account, None).sessions;
+        } = older(&profile, Some(&after(3)));
+        let after_tie = older(&profile, Some(&after(1))).sessions;
+        let after_oldest = older(&profile, Some(&after(0))).sessions;
+        let from_newest = older(&profile, None).sessions;
 
         assert_eq!(in_order, [ids[3], ids[2], ids[1], ids[0]]);
         let ids_of = |sessions: &[PastSession]| -> Vec<String> {
@@ -1482,8 +1477,8 @@ mod tests {
             write_session(temp.path(), "p", &id, &[prompt("Hello")]);
             modified_at(temp.path(), "p", &id, 10_000 + index);
         }
-        let account = default_account(temp.path());
-        let newest = list(std::slice::from_ref(&account)).sessions;
+        let profile = default_profile(temp.path());
+        let newest = list(std::slice::from_ref(&profile)).sessions;
         let last = newest.last().unwrap();
         let cursor = SessionCursor {
             last_activity: last.last_activity,
@@ -1493,30 +1488,30 @@ mod tests {
         let Page {
             sessions: next,
             total,
-        } = older(&account, Some(&cursor));
+        } = older(&profile, Some(&cursor));
 
         assert_eq!((newest.len(), next.len(), total), (100, 5, 105));
         assert_eq!(next[0].last_activity, Timestamp::from_unix_millis(10_004));
     }
 
     #[test]
-    fn a_lookup_finds_the_session_in_each_account_that_has_it() {
+    fn a_lookup_finds_the_session_in_each_profile_that_has_it() {
         let temp = tempfile::tempdir().unwrap();
         let personal = temp.path().join("claude");
         let work = temp.path().join("claude-work");
         write_session(&personal, "-srv-a", FIRST, &[prompt("Mine")]);
         write_session(&work, "-srv-a", SECOND, &[prompt("Work")]);
-        let accounts = [
-            default_account(&personal),
-            AccountFolder {
-                account: AccountId::new(2),
+        let profiles = [
+            default_profile(&personal),
+            ProfileFolder {
+                profile: ProfileId::new(2),
                 folder: work,
             },
         ];
         let found = |id: &str| -> Vec<(u32, String)> {
-            lookup(&accounts, &session(id))
+            lookup(&profiles, &session(id))
                 .iter()
-                .map(|session| (session.account.get(), session.title.clone()))
+                .map(|session| (session.profile.get(), session.title.clone()))
                 .collect()
         };
 
@@ -1533,7 +1528,7 @@ mod tests {
         write_session(temp.path(), "-srv-a", SECOND, &[prompt("Work")]);
 
         let found = lookup(
-            &[default_account(temp.path())],
+            &[default_profile(temp.path())],
             &session(&SECOND.to_ascii_uppercase()),
         );
 

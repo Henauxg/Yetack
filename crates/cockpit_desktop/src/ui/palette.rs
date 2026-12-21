@@ -607,7 +607,7 @@ pub fn FieldPalette(field: Field) -> Element {
                     span { class: "palette-empty", "Pick the agent first: the list shows its commands." }
                 } else if source.is_none() {
                     span { class: "palette-empty",
-                        "No agent of this account has run on this machine yet, so there is no list of commands. A command you type still works once the agent starts."
+                        "No agent of this profile has run on this machine yet, so there is no list of commands. A command you type still works once the agent starts."
                     }
                 } else if commands.is_empty() && !loading {
                     span { class: "palette-empty", "No command or skill matches." }

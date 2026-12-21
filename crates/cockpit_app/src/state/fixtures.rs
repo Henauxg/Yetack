@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use cockpit_client::{SessionUpdate, Welcome};
 use cockpit_protocol::{
-    AccountId, AgentId, AgentStatus, AgentSummary, BuildCommit, Catchup, CostUsd, DaemonId,
-    EffortSource, Mark, PermissionMode, Position, ReleaseVersion, SessionUse, SignInWait,
+    AgentId, AgentStatus, AgentSummary, BuildCommit, Catchup, CostUsd, DaemonId, EffortSource,
+    HarnessKind, Mark, PermissionMode, Position, ProfileId, ReleaseVersion, SessionUse, SignInWait,
     Timestamp,
 };
 
@@ -38,12 +38,13 @@ pub fn summary(id: u32, status: AgentStatus) -> AgentSummary {
         session: None,
         session_use: SessionUse::Own,
         position: Position::default(),
-        account: AccountId::DEFAULT,
+        profile: ProfileId::DEFAULT,
+        harness: HarnessKind::ClaudeCode,
         sign_in_wait: SignInWait::NotWaiting,
         background_running: 0,
         mark: Mark::Unmarked,
         repository: None,
-        claude_code_version: None,
+        harness_version: None,
         next_scheduled_at: None,
         task: None,
     }
@@ -81,6 +82,7 @@ pub fn connected_update(catchup: Catchup) -> SessionUpdate {
         claude_command: None,
         home: None,
         daemon_id: DaemonId::new("this-daemon".to_owned()),
+        harnesses: Vec::new(),
     })
 }
 

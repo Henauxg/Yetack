@@ -13,10 +13,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_protocol::{
-    AccountId, AgentId, Base64, ClaudeSessionId, Conversation, ConversationParams, ErrorBody,
-    ErrorCode, ExportEndParams, ExportOutcome, ExportReadParams, ExportStartParams,
-    ImportStartParams, ImportWriteParams, MAX_CHUNK_BYTES, Mark, MemoryCopy, PermissionMode,
-    Position, ResponseBody, TransferAction, TransferId,
+    AgentId, Base64, Conversation, ConversationParams, ErrorBody, ErrorCode, ExportEndParams,
+    ExportOutcome, ExportReadParams, ExportStartParams, ImportStartParams, ImportWriteParams,
+    MAX_CHUNK_BYTES, Mark, MemoryCopy, PermissionMode, Position, ProfileId, ResponseBody,
+    SessionId, TransferAction, TransferId,
 };
 use tokio::sync::mpsc;
 
@@ -71,7 +71,7 @@ impl Default for Transfers {
 struct Export {
     agent: AgentId,
     action: TransferAction,
-    session: ClaudeSessionId,
+    session: SessionId,
     files: Arc<Vec<Outgoing>>,
     used: Instant,
     /// The end of the last file that holds something was read.
@@ -131,15 +131,15 @@ impl Transfers {
         TransferId::new(self.last_id)
     }
 
-    /// Whether an import of the session goes to the account.
-    pub(super) fn takes(&self, session: &ClaudeSessionId, account: AccountId) -> bool {
+    /// Whether an import of the session goes to the profile.
+    pub(super) fn takes(&self, session: &SessionId, profile: ProfileId) -> bool {
         self.imports
             .values()
-            .any(|import| import.conversation.session == *session && import.to.account == account)
+            .any(|import| import.conversation.session == *session && import.to.profile == profile)
     }
 
     /// Whether an import of the session goes to the Claude Code project of `place`.
-    pub(super) fn comes_to(&self, session: &ClaudeSessionId, place: &Place) -> bool {
+    pub(super) fn comes_to(&self, session: &SessionId, place: &Place) -> bool {
         self.imports
             .values()
             .any(|import| import.conversation.session == *session && import.to.shares_files(place))
@@ -150,10 +150,10 @@ impl Transfers {
         self.starting.remove(&transfer)
     }
 
-    pub(super) fn uses_account(&self, account: AccountId) -> bool {
+    pub(super) fn uses_profile(&self, profile: ProfileId) -> bool {
         self.imports
             .values()
-            .any(|import| import.to.account == account)
+            .any(|import| import.to.profile == profile)
     }
 }
 
@@ -220,7 +220,7 @@ impl Hub {
                 .map(|to| {
                     self.session_place(&Place {
                         folder: to.folder,
-                        account: to.account,
+                        profile: to.profile,
                     })
                 })
                 .transpose()?;
@@ -564,7 +564,7 @@ impl Hub {
     ) {
         let to = Place {
             folder,
-            account: params.account,
+            profile: params.profile,
         };
         let title = self
             .can_take(&params.conversation, params.action, &to)
@@ -601,7 +601,7 @@ impl Hub {
         action: TransferAction,
         to: &Place,
     ) -> Result<(), ErrorBody> {
-        self.account(to.account)?;
+        self.profile(to.profile)?;
         if let Some(model) = &conversation.model {
             agents::check_model(model)?;
         }
@@ -612,7 +612,7 @@ impl Hub {
         }
         let session = &conversation.session;
         let used =
-            self.transfers.takes(session, to.account) || self.session_used(session, to, action);
+            self.transfers.takes(session, to.profile) || self.session_used(session, to, action);
         if used {
             return Err(errors::invalid(
                 "an agent there has this conversation already: close it first".to_owned(),
@@ -804,7 +804,8 @@ impl Hub {
             past: Some(past.file),
             position: Position::default(),
             process: None,
-            account: to.account,
+            profile: to.profile,
+            harness: self.harness_of(to.profile),
             mark,
             resume_as,
             task: None,
@@ -905,7 +906,7 @@ done
                 claude_folder: self.hub.config.claude_config_dir.clone(),
                 folder: self.work.clone(),
             };
-            session_copy::session_file(&ClaudeSessionId::new(SESSION.to_owned()), &place).unwrap()
+            session_copy::session_file(&SessionId::new(SESSION.to_owned()), &place).unwrap()
         }
 
         fn only_agent(&self) -> Option<AgentId> {
@@ -935,14 +936,14 @@ done
             effort: None,
             mode: Some(PermissionMode::BypassPermissions),
             prompt: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
         };
         let Ok(ResponseBody::AgentStarted { agent }) = here.ask(Request::AgentStart(start)).await
         else {
             panic!("the agent did not start");
         };
         if let Some(started) = here.hub.agents.get_mut(&agent) {
-            started.record.session = Some(ClaudeSessionId::new(SESSION.to_owned()));
+            started.record.session = Some(SessionId::new(SESSION.to_owned()));
         }
         let file = here.file();
         let side = file.parent().unwrap().join(SESSION).join("subagents");
@@ -981,7 +982,7 @@ done
         let params = ImportStartParams {
             conversation: conversation.clone(),
             action,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
             folder: there.work.clone(),
             memory: MemoryCopy::Leave,
         };
@@ -1062,7 +1063,7 @@ done
         assert_eq!(record.model.as_deref(), Some("opus"));
         assert_eq!(record.resume_as, ResumeAs::Same);
         assert_eq!(
-            record.session.as_ref().map(ClaudeSessionId::as_str),
+            record.session.as_ref().map(SessionId::as_str),
             Some(SESSION)
         );
         assert_eq!(
@@ -1216,7 +1217,7 @@ done
         here.run_until(|hub| hub.agents[&agent].process.is_some())
             .await;
 
-        assert_eq!(failed.code, ErrorCode::ClaudeFailed);
+        assert_eq!(failed.code, ErrorCode::HarnessFailed);
         assert!(there.only_agent().is_none());
         let there_file = there.file();
         for _ in 0..200 {
@@ -1404,8 +1405,8 @@ done
 
         let resumed = there
             .ask(Request::SessionsResume(SessionResumeParams {
-                session: ClaudeSessionId::new(SESSION.to_owned()),
-                account: AccountId::DEFAULT,
+                session: SessionId::new(SESSION.to_owned()),
+                profile: ProfileId::DEFAULT,
             }))
             .await;
 
@@ -1413,7 +1414,7 @@ done
         assert!(there.only_agent().is_none() && there.hub.new_agents.is_empty());
     }
 
-    /// An agent elsewhere in the account, which a fork that comes in does not exclude.
+    /// An agent elsewhere in the profile, which a fork that comes in does not exclude.
     #[tokio::test]
     async fn an_agent_does_not_move_or_fork_where_its_conversation_comes_in() {
         let temp = tempfile::tempdir().unwrap();
@@ -1424,7 +1425,7 @@ done
         let params = ImportStartParams {
             conversation,
             action: TransferAction::Fork,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
             folder: elsewhere.clone(),
             memory: MemoryCopy::Leave,
         };
@@ -1434,7 +1435,7 @@ done
         let place = PlaceParams {
             agent,
             folder: elsewhere,
-            account: None,
+            profile: None,
             memory: MemoryCopy::Leave,
         };
 
@@ -1599,7 +1600,7 @@ done
             .ask(Request::SessionsImportStart(ImportStartParams {
                 conversation,
                 action: TransferAction::Fork,
-                account: AccountId::DEFAULT,
+                profile: ProfileId::DEFAULT,
                 folder: there.work.clone(),
                 memory: MemoryCopy::Copy,
             }))

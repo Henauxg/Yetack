@@ -6,13 +6,12 @@ use std::time::Instant;
 #[cfg(unix)]
 use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
-    AccountId, AccountState, AgentId, CostUsd, DaemonId, ErrorBody, Frame, MoveProgress,
-    PermissionMode, Repository, Request, ResponseBody, ResponseResult, Seq, SessionSearchParams,
+    AgentId, CostUsd, DaemonId, ErrorBody, Frame, MoveProgress, PermissionMode, ProfileId,
+    ProfileState, Repository, Request, ResponseBody, ResponseResult, Seq, SessionSearchParams,
     ShellChoice, SlashCommand, Snapshot, TaskId, TerminalId, Timestamp, TransferAction, TransferId,
 };
 use tokio::sync::{mpsc, oneshot};
 
-use crate::accounts::CheckedLogin;
 use crate::blocking::BlockingError;
 use crate::harness::PlanUsageRead;
 use crate::hub::folders::{BeforeMove, Clearing, ForkCopied, ForkOf};
@@ -21,6 +20,7 @@ use crate::hub::start::{FolderRequest, Start};
 use crate::hub::terminals::{SpawnedShell, TerminalKind};
 use crate::hub::transfers::Landed;
 use crate::process::{ProcessEvent, Spawned};
+use crate::profiles::CheckedLogin;
 use crate::session_copy::Copied;
 use crate::session_transfer::{Incoming, Outgoing};
 use crate::sessions::FoundSession;
@@ -70,10 +70,10 @@ pub(crate) enum HubInput {
         asked_at: Instant,
         reply: Reply,
     },
-    /// `accounts.list` checked the accounts' logins. The hub answers once the agents that waited
+    /// `profiles.list` checked the profiles' logins. The hub answers once the agents that waited
     /// for a sign-in that happened since no longer wait.
-    AccountsChecked {
-        accounts: Vec<AccountState>,
+    ProfilesChecked {
+        profiles: Vec<ProfileState>,
         logins: Vec<CheckedLogin>,
         reply: Reply,
     },
@@ -150,13 +150,13 @@ pub(crate) enum HubInput {
         result: ResponseResult,
         reply: Option<Reply>,
     },
-    /// `accounts.refresh_usage` read the account's plan usage, or could not.
+    /// `profiles.refresh_usage` read the profile's plan usage, or could not.
     UsageRead {
-        account: AccountId,
+        profile: ProfileId,
         read: Result<PlanUsageRead, ErrorBody>,
         reply: Reply,
     },
-    /// The periodic check found the accounts' logins. `None` when it could not run.
+    /// The periodic check found the profiles' logins. `None` when it could not run.
     SignInsChecked(Option<Vec<CheckedLogin>>),
     /// The cost Claude Code restored as one of the agent's processes resumed its session.
     RestoredCost {

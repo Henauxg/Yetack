@@ -1,76 +1,76 @@
-//! The Claude accounts in the window: their colors and labels, the new agent page's account,
+//! The profiles in the window: their colors and labels, the new agent page's profile,
 //! the plan chip and card, the resume list's filter, an agent that waits for a sign-in, and the
-//! "Add an account" and "Accounts" pages.
+//! "Add a profile" and "Profiles" pages.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use cockpit_protocol::{
-    Account, AccountAddParams, AccountChangeParams, AccountId, AccountParams, AccountSpend,
-    AccountState, AgentId, AgentStatus, AgentSummary, CLAUDE_HOME_FOLDER, ClaudeRoute, CostUsd,
-    CredentialSource, EnvironmentCredentials, FOLDER_SEPARATOR, ItemBody, ItemId, LoginKind,
-    NoticeKind, PlanUsage, Prompt, PromptDelivery, PromptParams, Request, ResponseBody, SignIn,
-    SignInWait, Timestamp, TranscriptItem, TurnOutcome, UsageWindow, UserMessage, WindowUsage,
-    account_folder_name,
+    AgentId, AgentStatus, AgentSummary, CLAUDE_HOME_FOLDER, ClaudeRoute, CostUsd, CredentialSource,
+    EnvironmentCredentials, FOLDER_SEPARATOR, ItemBody, ItemId, LoginKind, NoticeKind, PlanUsage,
+    Profile, ProfileAddParams, ProfileChangeParams, ProfileId, ProfileParams, ProfileSpend,
+    ProfileState, Prompt, PromptDelivery, PromptParams, Request, ResponseBody, SignIn, SignInWait,
+    Timestamp, TranscriptItem, TurnOutcome, UsageWindow, UserMessage, WindowUsage,
+    profile_folder_name,
 };
 
-use super::account_copy::CopyAccountsForm;
 use super::actions::Direction;
 use super::app_state::{AgentEntry, AppState, MachineState};
 use super::drafts::Drafts;
 use super::pages::{self, Page, PageKey};
+use super::profile_copy::CopyProfilesForm;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::NewAgentForm;
 use super::{claude_defaults, folder_field, sign_in_card};
 use crate::format;
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
-use crate::prefs::AccountColor;
+use crate::prefs::ProfileColor;
 
-/// What `accounts.list` last answered.
+/// What `profiles.list` last answered.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SignIns {
-    pub states: BTreeMap<AccountId, AccountState>,
+    pub states: BTreeMap<ProfileId, ProfileState>,
     /// Whether the daemon's environment has `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`.
     pub environment_credentials: EnvironmentCredentials,
     /// When the daemon last answered. `None` asks it again.
     pub checked_at: Option<SystemTime>,
-    /// An `accounts.list` is on its way.
+    /// A `profiles.list` is on its way.
     pub checking: bool,
     /// Something changed while the daemon was asked: its answer may predate it.
     pub ask_again: bool,
 }
 
 impl SignIns {
-    pub fn sign_in(&self, account: AccountId) -> Option<SignIn> {
-        self.states.get(&account).map(|state| state.sign_in)
+    pub fn sign_in(&self, profile: ProfileId) -> Option<SignIn> {
+        self.states.get(&profile).map(|state| state.sign_in)
     }
 
-    /// Where the account's agents send their requests, as the daemon last answered.
-    pub fn route(&self, account: AccountId) -> Option<ClaudeRoute> {
-        self.states.get(&account).map(|state| state.route)
+    /// Where the profile's agents send their requests, as the daemon last answered.
+    pub fn route(&self, profile: ProfileId) -> Option<ClaudeRoute> {
+        self.states.get(&profile).map(|state| state.route)
     }
 
-    /// The command that signs in to the account with a login of `kind`. `None` for a Console
+    /// The command that signs in to the profile with a login of `kind`. `None` for a Console
     /// login when the daemon predates it.
-    pub fn command(&self, account: AccountId, kind: LoginKind) -> Option<&str> {
-        let state = self.states.get(&account)?;
+    pub fn command(&self, profile: ProfileId, kind: LoginKind) -> Option<&str> {
+        let state = self.states.get(&profile)?;
         match kind {
             LoginKind::Subscription => Some(state.sign_in_command.as_str()),
             LoginKind::Console => state.console_sign_in_command.as_deref(),
         }
     }
 
-    /// The kind of login the daemon last found for the account. `None` without a login, when the
+    /// The kind of login the daemon last found for the profile. `None` without a login, when the
     /// daemon cannot tell, and with an older daemon.
-    pub fn login(&self, account: AccountId) -> Option<LoginKind> {
-        self.states.get(&account)?.login
+    pub fn login(&self, profile: ProfileId) -> Option<LoginKind> {
+        self.states.get(&profile)?.login
     }
 
-    /// What the account's agents spent on this machine since the count started. `None` until
+    /// What the profile's agents spent on this machine since the count started. `None` until
     /// the daemon answered, and from an older daemon.
-    pub fn spend(&self, account: AccountId) -> Option<AccountSpend> {
-        self.states.get(&account)?.spend
+    pub fn spend(&self, profile: ProfileId) -> Option<ProfileSpend> {
+        self.states.get(&profile)?.spend
     }
 
     /// Asks the daemon again, at once or once its answer on the way arrives.
@@ -103,102 +103,102 @@ pub fn login_note(kind: LoginKind) -> &'static str {
     }
 }
 
-/// An account's name in its color, as the sidebar, the header and the lists show it.
+/// A profile's name in its color, as the sidebar, the header and the lists show it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AccountLabel {
-    pub id: AccountId,
+pub struct ProfileLabel {
+    pub id: ProfileId,
     pub name: String,
-    pub color: AccountColor,
+    pub color: ProfileColor,
 }
 
-/// What the app knows of `machine`, whose daemon has the accounts, else of the first machine.
-/// Each machine numbers its own accounts, so an account id means something only with its machine.
+/// What the app knows of `machine`, whose daemon has the profiles, else of the first machine.
+/// Each machine numbers its own profiles, so a profile id means something only with its machine.
 /// `None` while the app knows no machine.
 pub(super) fn known(state: &AppState, machine: MachineId) -> Option<&MachineState> {
     state.machines.get_or_first(machine)
 }
 
-/// Labels show once there is a choice: two accounts or more on the machine.
+/// Labels show once there is a choice: two profiles or more on the machine.
 pub fn shows_labels(state: &AppState, machine: MachineId) -> bool {
-    known(state, machine).is_some_and(|known| known.accounts.len() >= 2)
+    known(state, machine).is_some_and(|known| known.profiles.len() >= 2)
 }
 
-pub fn account(state: &AppState, machine: MachineId, id: AccountId) -> Option<&Account> {
+pub fn profile(state: &AppState, machine: MachineId, id: ProfileId) -> Option<&Profile> {
     known(state, machine)?
-        .accounts
+        .profiles
         .iter()
-        .find(|account| account.id == id)
+        .find(|profile| profile.id == id)
 }
 
-pub fn color(state: &AppState, machine: MachineId, id: AccountId) -> AccountColor {
+pub fn color(state: &AppState, machine: MachineId, id: ProfileId) -> ProfileColor {
     match known(state, machine) {
-        Some(known) => state.prefs.accounts.color(&known.daemon.machine, id),
-        None => AccountColor::for_id(id),
+        Some(known) => state.prefs.profiles.color(&known.daemon.machine, id),
+        None => ProfileColor::for_id(id),
     }
 }
 
-/// The account's label, whatever the number of accounts.
-pub fn label_of(state: &AppState, machine: MachineId, id: AccountId) -> Option<AccountLabel> {
-    let account = account(state, machine, id)?;
-    Some(AccountLabel {
+/// The profile's label, whatever the number of profiles.
+pub fn label_of(state: &AppState, machine: MachineId, id: ProfileId) -> Option<ProfileLabel> {
+    let profile = profile(state, machine, id)?;
+    Some(ProfileLabel {
         id,
-        name: account.name.clone(),
+        name: profile.name.clone(),
         color: color(state, machine, id),
     })
 }
 
-/// The label an agent, a folder or a session shows: `None` with fewer than two accounts.
-pub fn label(state: &AppState, machine: MachineId, id: AccountId) -> Option<AccountLabel> {
+/// The label an agent, a folder or a session shows: `None` with fewer than two profiles.
+pub fn label(state: &AppState, machine: MachineId, id: ProfileId) -> Option<ProfileLabel> {
     shows_labels(state, machine)
         .then(|| label_of(state, machine, id))
         .flatten()
 }
 
-/// Every account's label, in the order chosen in the Accounts page.
-pub fn labels(state: &AppState, machine: MachineId) -> Vec<AccountLabel> {
+/// Every profile's label, in the order chosen in the Profiles page.
+pub fn labels(state: &AppState, machine: MachineId) -> Vec<ProfileLabel> {
     ordered_ids(state, machine)
         .into_iter()
         .filter_map(|id| label_of(state, machine, id))
         .collect()
 }
 
-/// The machine's accounts in the order chosen in the Accounts page, else the daemon's.
-pub fn ordered_ids(state: &AppState, machine: MachineId) -> Vec<AccountId> {
+/// The machine's profiles in the order chosen in the Profiles page, else the daemon's.
+pub fn ordered_ids(state: &AppState, machine: MachineId) -> Vec<ProfileId> {
     let Some(known) = known(state, machine) else {
         return Vec::new();
     };
-    let ids: Vec<AccountId> = known.accounts.iter().map(|account| account.id).collect();
-    state.prefs.accounts.ordered(&known.daemon.machine, &ids)
+    let ids: Vec<ProfileId> = known.profiles.iter().map(|profile| profile.id).collect();
+    state.prefs.profiles.ordered(&known.daemon.machine, &ids)
 }
 
-/// Puts `account` just above `before`, or last, in the order of the machine the Accounts page
+/// Puts `profile` just above `before`, or last, in the order of the machine the Profiles page
 /// shows, as a drop there does.
-pub fn drop_account(state: &mut AppState, account: AccountId, before: Option<AccountId>) {
-    let Some(AccountsPage::List(view)) = state.ui.pages.accounts() else {
+pub fn drop_profile(state: &mut AppState, profile: ProfileId, before: Option<ProfileId>) {
+    let Some(ProfilesPage::List(view)) = state.ui.pages.profiles() else {
         return;
     };
     let machine = view.machine;
     let mut order = ordered_ids(state, machine);
-    if !order.contains(&account) {
+    if !order.contains(&profile) {
         return;
     }
-    order.retain(|other| *other != account);
+    order.retain(|other| *other != profile);
     let at = before
         .and_then(|before| order.iter().position(|other| *other == before))
         .unwrap_or(order.len());
-    order.insert(at, account);
+    order.insert(at, profile);
     save_order(state, machine, order);
 }
 
-/// Moves `account` past the next account up or down, as Alt+Up and Alt+Down on its card do.
-pub fn step_account(
+/// Moves `profile` past the next profile up or down, as Alt+Up and Alt+Down on its card do.
+pub fn step_profile(
     state: &mut AppState,
     machine: MachineId,
-    account: AccountId,
+    profile: ProfileId,
     direction: Direction,
 ) {
     let mut order = ordered_ids(state, machine);
-    let Some(at) = order.iter().position(|other| *other == account) else {
+    let Some(at) = order.iter().position(|other| *other == profile) else {
         return;
     };
     let to = match direction {
@@ -212,17 +212,17 @@ pub fn step_account(
     save_order(state, machine, order);
 }
 
-pub(super) fn save_order(state: &mut AppState, machine: MachineId, order: Vec<AccountId>) {
+pub(super) fn save_order(state: &mut AppState, machine: MachineId, order: Vec<ProfileId>) {
     let Some(name) = known(state, machine).map(|known| known.daemon.machine.clone()) else {
         return;
     };
-    state.prefs.accounts.set_order(&name, order);
+    state.prefs.profiles.set_order(&name, order);
 }
 
-/// How an account's agents pay for Claude.
+/// How a profile's agents pay for Claude.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Billing {
-    /// A Claude subscription's plan, with its windows. Also an account whose sign-in the daemon
+    /// A Claude subscription's plan, with its windows. Also a profile whose sign-in the daemon
     /// cannot tell, or has not told yet.
     Plan,
     /// An Anthropic Console login: billed per token at API prices, with no plan limits.
@@ -230,12 +230,12 @@ pub enum Billing {
     /// The daemon's `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`: no plan limits.
     Environment,
     NotSignedIn,
-    /// Another provider, such as Amazon Bedrock, which the account's settings choose: it needs no
+    /// Another provider, such as Amazon Bedrock, which the profile's settings choose: it needs no
     /// Claude login, and has no plan limits.
     Provider(ClaudeRoute),
 }
 
-pub fn billing(state: &AppState, machine: MachineId, id: AccountId) -> Billing {
+pub fn billing(state: &AppState, machine: MachineId, id: ProfileId) -> Billing {
     let sign_ins = known(state, machine).map(|known| &known.sign_ins);
     if let Some(route) = sign_ins
         .and_then(|sign_ins| sign_ins.route(id))
@@ -243,8 +243,8 @@ pub fn billing(state: &AppState, machine: MachineId, id: AccountId) -> Billing {
     {
         return Billing::Provider(route);
     }
-    if account(state, machine, id)
-        .is_some_and(|account| account.credentials == CredentialSource::Environment)
+    if profile(state, machine, id)
+        .is_some_and(|profile| profile.credentials == CredentialSource::Environment)
     {
         return Billing::Environment;
     }
@@ -257,13 +257,13 @@ pub fn billing(state: &AppState, machine: MachineId, id: AccountId) -> Billing {
     }
 }
 
-/// What the account's agents spent on `machine`, at API prices, since the count started.
-pub fn spend(state: &AppState, machine: MachineId, id: AccountId) -> Option<AccountSpend> {
+/// What the profile's agents spent on `machine`, at API prices, since the count started.
+pub fn spend(state: &AppState, machine: MachineId, id: ProfileId) -> Option<ProfileSpend> {
     known(state, machine)?.sign_ins.spend(id)
 }
 
-/// The account's plan usage: the default account's comes apart from the others'.
-pub fn plan_usage(state: &AppState, machine: MachineId, id: AccountId) -> Option<&PlanUsage> {
+/// The profile's plan usage: the default profile's comes apart from the others'.
+pub fn plan_usage(state: &AppState, machine: MachineId, id: ProfileId) -> Option<&PlanUsage> {
     let known = known(state, machine)?;
     if id.is_default() {
         return Some(&known.plan_usage);
@@ -272,7 +272,7 @@ pub fn plan_usage(state: &AppState, machine: MachineId, id: AccountId) -> Option
 }
 
 /// Whether the window reset after Claude Code last reported it: its numbers are from a window
-/// that ended, and no turn of the account has reported the new one yet.
+/// that ended, and no turn of the profile has reported the new one yet.
 pub fn has_reset(window: &WindowUsage, now: SystemTime) -> bool {
     window
         .resets_at
@@ -288,7 +288,7 @@ pub fn current_utilization(window: &WindowUsage, now: SystemTime) -> Option<f64>
     window.utilization
 }
 
-/// When Claude Code last reported the account's plan: its latest window's update. `None` from a
+/// When Claude Code last reported the profile's plan: its latest window's update. `None` from a
 /// daemon that predates it.
 pub fn updated_at(usage: &PlanUsage) -> Option<Timestamp> {
     usage
@@ -319,7 +319,7 @@ pub fn plan_percent(usage: &PlanUsage, now: SystemTime) -> Option<u8> {
     window_percent(Some(usage), UsageWindow::FiveHour, now).or_else(|| any().map(format::percent))
 }
 
-/// What the header's Plan chip shows for the selected agent's account.
+/// What the header's Plan chip shows for the selected agent's profile.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlanChip {
     /// The plan's percent, `None` while Claude Code has reported none.
@@ -331,7 +331,7 @@ pub enum PlanChip {
     Provider(ClaudeRoute),
 }
 
-pub fn plan_chip(state: &AppState, machine: MachineId, id: AccountId, now: SystemTime) -> PlanChip {
+pub fn plan_chip(state: &AppState, machine: MachineId, id: ProfileId, now: SystemTime) -> PlanChip {
     match billing(state, machine, id) {
         Billing::Console => PlanChip::Console(spend(state, machine, id).map(|spend| spend.spent)),
         Billing::Environment => PlanChip::Environment,
@@ -343,7 +343,7 @@ pub fn plan_chip(state: &AppState, machine: MachineId, id: AccountId, now: Syste
     }
 }
 
-/// The short note of usage on a closed card of the Accounts page, before the account's state.
+/// The short note of usage on a closed card of the Profiles page, before the profile's state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardUsage {
     /// "$5.47 on devbox" for a Console login, the fullest window for a plan: "7-day 53%".
@@ -352,12 +352,12 @@ pub struct CardUsage {
     pub near_limit: bool,
 }
 
-/// `None` for an account that is neither a plan with a window reported nor a Console login
+/// `None` for a profile that is neither a plan with a window reported nor a Console login
 /// with a spend.
 pub fn card_usage(
     state: &AppState,
     machine: MachineId,
-    id: AccountId,
+    id: ProfileId,
     now: SystemTime,
 ) -> Option<CardUsage> {
     match billing(state, machine, id) {
@@ -387,24 +387,24 @@ pub fn card_usage(
     }
 }
 
-/// The plan card's accounts: the agent's first, then the others in the chosen order.
-pub fn plan_card_accounts(
+/// The plan card's profiles: the agent's first, then the others in the chosen order.
+pub fn plan_card_profiles(
     state: &AppState,
     machine: MachineId,
-    agent_account: AccountId,
-) -> Vec<AccountId> {
+    agent_profile: ProfileId,
+) -> Vec<ProfileId> {
     let ordered = ordered_ids(state, machine);
-    let mut ids: Vec<AccountId> = Vec::with_capacity(ordered.len());
-    if ordered.contains(&agent_account) {
-        ids.push(agent_account);
+    let mut ids: Vec<ProfileId> = Vec::with_capacity(ordered.len());
+    if ordered.contains(&agent_profile) {
+        ids.push(agent_profile);
     }
-    ids.extend(ordered.into_iter().filter(|&id| id != agent_account));
+    ids.extend(ordered.into_iter().filter(|&id| id != agent_profile));
     ids
 }
 
-/// The agent whose account the new agent copies: the agent selected when the page opened, when
+/// The agent whose profile the new agent copies: the agent selected when the page opened, when
 /// it runs on the page's machine, else the last one started there.
-fn copied_account_agent<'state>(
+fn copied_profile_agent<'state>(
     state: &'state AppState,
     form: &NewAgentForm,
 ) -> Option<&'state AgentSummary> {
@@ -423,37 +423,37 @@ fn copied_account_agent<'state>(
         .map(|entry| &entry.summary)
 }
 
-/// The account a new agent runs with: the one picked, else the copied agent's, else the default
-/// one. An account the daemon no longer has counts as none. The folder plays no part.
-pub fn new_agent_account(state: &AppState, form: &NewAgentForm) -> AccountId {
+/// The profile a new agent runs with: the one picked, else the copied agent's, else the default
+/// one. A profile the daemon no longer has counts as none. The folder plays no part.
+pub fn new_agent_profile(state: &AppState, form: &NewAgentForm) -> ProfileId {
     let machine = form.machine;
-    let has = |id: &AccountId| account(state, machine, *id).is_some();
-    form.account
+    let has = |id: &ProfileId| profile(state, machine, *id).is_some();
+    form.profile
         .filter(has)
         .or_else(|| {
-            copied_account_agent(state, form)
-                .map(|agent| agent.account)
+            copied_profile_agent(state, form)
+                .map(|agent| agent.profile)
                 .filter(has)
         })
-        .unwrap_or(AccountId::DEFAULT)
+        .unwrap_or(ProfileId::DEFAULT)
 }
 
-/// The account menu's title: why the button shows the account it shows.
+/// The profile menu's title: why the button shows the profile it shows.
 pub fn picker_title(state: &AppState, form: &NewAgentForm) -> String {
-    let copied = copied_account_agent(state, form).and_then(|agent| {
-        let account = account(state, form.machine, agent.account)?;
-        Some((agent.id, account))
+    let copied = copied_profile_agent(state, form).and_then(|agent| {
+        let profile = profile(state, form.machine, agent.profile)?;
+        Some((agent.id, profile))
     });
     match copied {
-        Some((agent, account)) if form.selected == Some(agent) => {
-            format!("Account · {} runs the selected agent", account.name)
+        Some((agent, profile)) if form.selected == Some(agent) => {
+            format!("Profile · {} runs the selected agent", profile.name)
         }
-        Some((_, account)) => format!("Account · {} ran the last agent started", account.name),
-        None => "Account · the default account".to_owned(),
+        Some((_, profile)) => format!("Profile · {} ran the last agent started", profile.name),
+        None => "Profile · the default profile".to_owned(),
     }
 }
 
-/// What the account menu says under an account's name.
+/// What the profile menu says under a profile's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChoiceDetail {
     Plan {
@@ -468,12 +468,12 @@ pub enum ChoiceDetail {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AccountChoice {
-    pub label: AccountLabel,
+pub struct ProfileChoice {
+    pub label: ProfileLabel,
     pub detail: ChoiceDetail,
 }
 
-pub fn choices(state: &AppState, machine: MachineId, now: SystemTime) -> Vec<AccountChoice> {
+pub fn choices(state: &AppState, machine: MachineId, now: SystemTime) -> Vec<ProfileChoice> {
     let all = labels(state, machine).into_iter();
     let choices = all.map(|label| {
         let detail = match billing(state, machine, label.id) {
@@ -489,27 +489,27 @@ pub fn choices(state: &AppState, machine: MachineId, now: SystemTime) -> Vec<Acc
                 }
             }
         };
-        AccountChoice { label, detail }
+        ProfileChoice { label, detail }
     });
     choices.collect()
 }
 
-/// The new agent page's account menu picks an account for as long as the page stays on its
-/// machine. The resume list then shows that account's sessions, with the first one highlighted.
-pub fn pick_new_agent_account(state: &mut AppState, drafts: &mut Drafts, id: AccountId) {
+/// The new agent page's profile menu picks a profile for as long as the page stays on its
+/// machine. The resume list then shows that profile's sessions, with the first one highlighted.
+pub fn pick_new_agent_profile(state: &mut AppState, drafts: &mut Drafts, id: ProfileId) {
     if let Some(form) = state.ui.pages.new_agent_mut() {
-        form.account = Some(id);
+        form.profile = Some(id);
         form.menu = None;
         form.defaults_folder = claude_defaults::field_folder(drafts);
         drafts.new_agent.sessions.highlighted = 0;
     }
 }
 
-/// The account whose sessions the "Resume a session" tab lists: the page's account. `None` when
-/// the machine has one account, and the tab then lists every session.
-pub fn resume_account(state: &AppState) -> Option<AccountId> {
+/// The profile whose sessions the "Resume a session" tab lists: the page's profile. `None` when
+/// the machine has one profile, and the tab then lists every session.
+pub fn resume_profile(state: &AppState) -> Option<ProfileId> {
     let form = state.ui.pages.new_agent()?;
-    shows_labels(state, form.machine).then(|| new_agent_account(state, form))
+    shows_labels(state, form.machine).then(|| new_agent_profile(state, form))
 }
 
 /// The turn of an agent that found no login, while no message went after it: the chat shows it
@@ -563,28 +563,28 @@ pub fn sign_in_turn(entry: &AgentEntry) -> Option<SignInTurn> {
     })
 }
 
-/// Whether Claude Code refused the API key or token the account takes from the daemon's
+/// Whether Claude Code refused the API key or token the profile takes from the daemon's
 /// environment. With neither variable set, Claude Code used the folder's login instead.
-pub fn credentials_refused(state: &AppState, machine: MachineId, id: AccountId) -> bool {
+pub fn credentials_refused(state: &AppState, machine: MachineId, id: ProfileId) -> bool {
     known(state, machine)
         .is_some_and(|known| known.sign_ins.environment_credentials == EnvironmentCredentials::Set)
-        && account(state, machine, id)
-            .is_some_and(|account| account.credentials == CredentialSource::Environment)
+        && profile(state, machine, id)
+            .is_some_and(|profile| profile.credentials == CredentialSource::Environment)
 }
 
-/// Whether "Send the message again" sends: the account signed in since the turn failed, or no
+/// Whether "Send the message again" sends: the profile signed in since the turn failed, or no
 /// check can end the wait; the app holds the message, and the card has not sent it yet. No check
 /// ends the wait when the daemon cannot see the sign-in (a login in the macOS Keychain, or a
-/// Console key, which it cannot date), or when the account's credentials come from the
+/// Console key, which it cannot date), or when the profile's credentials come from the
 /// environment. A login from before the failure keeps the wait: Claude Code failed on it, as on
 /// an OAuth session it could not refresh, and the same message would fail again at once.
 pub fn can_send_again(state: &AppState, entry: &AgentEntry, turn: &SignInTurn) -> bool {
-    let id = entry.summary.account;
+    let id = entry.summary.profile;
     let machine = MachineId::of(entry.id());
     let checked = known(state, machine).and_then(|known| known.sign_ins.sign_in(id));
     let cannot_tell = checked == Some(SignIn::Unknown)
-        || account(state, machine, id)
-            .is_some_and(|account| account.credentials == CredentialSource::Environment);
+        || profile(state, machine, id)
+            .is_some_and(|profile| profile.credentials == CredentialSource::Environment);
     let signed_in = entry.summary.sign_in_wait == SignInWait::NotWaiting || cannot_tell;
     signed_in && turn.message.is_some() && entry.sent_again != Some(turn.turn_end)
 }
@@ -641,7 +641,7 @@ pub fn send_again_failed(state: &mut AppState, agent: AgentId, turn_end: ItemId,
         .report(format!("The message was not sent: {error}"));
 }
 
-/// The agent's status as its turn sees it: an agent that waits only for its account's sign-in
+/// The agent's status as its turn sees it: an agent that waits only for its profile's sign-in
 /// has no turn running, so the composer sends, and nothing stops or is lost on close.
 pub fn turn_status(summary: &AgentSummary) -> AgentStatus {
     let only_sign_in = summary.sign_in_wait == SignInWait::Waiting && summary.pending_count == 0;
@@ -654,9 +654,9 @@ pub fn turn_status(summary: &AgentSummary) -> AgentStatus {
 /// The sidebar's second line for an agent whose turn found no login.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignInLine {
-    /// The agent waits for its account's sign-in: "Work is not signed in".
+    /// The agent waits for its profile's sign-in: "Work is not signed in".
     NotSignedIn(String),
-    /// The account signed in, and the message waits to go again.
+    /// The profile signed in, and the message waits to go again.
     SendAgain,
 }
 
@@ -674,69 +674,69 @@ pub fn sign_in_line(state: &AppState, entry: &AgentEntry) -> Option<SignInLine> 
     if entry.summary.sign_in_wait == SignInWait::NotWaiting {
         return sends_again(state, entry.id()).then_some(SignInLine::SendAgain);
     }
-    let line = match account(state, MachineId::of(entry.id()), entry.summary.account) {
-        Some(account) => format!("{} is not signed in", account.name),
+    let line = match profile(state, MachineId::of(entry.id()), entry.summary.profile) {
+        Some(profile) => format!("{} is not signed in", profile.name),
         None => sign_in_card::NOT_SIGNED_IN.to_owned(),
     };
     Some(SignInLine::NotSignedIn(line))
 }
 
-/// How many agents besides `agent`, on its machine, wait for the same account's sign-in.
-pub fn others_waiting(state: &AppState, agent: AgentId, id: AccountId) -> usize {
+/// How many agents besides `agent`, on its machine, wait for the same profile's sign-in.
+pub fn others_waiting(state: &AppState, agent: AgentId, id: ProfileId) -> usize {
     let machine = MachineId::of(agent);
     let others = state.agents.values().filter(|entry| {
         entry.id() != agent
             && MachineId::of(entry.id()) == machine
-            && entry.summary.account == id
+            && entry.summary.profile == id
             && entry.summary.sign_in_wait == SignInWait::Waiting
     });
     others.count()
 }
 
-/// The agents of an account of `machine`, running or not.
-pub fn agent_count(state: &AppState, machine: MachineId, id: AccountId) -> usize {
+/// The agents of a profile of `machine`, running or not.
+pub fn agent_count(state: &AppState, machine: MachineId, id: ProfileId) -> usize {
     let agents = state.agents.values();
     agents
-        .filter(|entry| MachineId::of(entry.id()) == machine && entry.summary.account == id)
+        .filter(|entry| MachineId::of(entry.id()) == machine && entry.summary.profile == id)
         .count()
 }
 
-/// `accounts.list` to `machine`, when the window needs its sign-in states and they are not on
+/// `profiles.list` to `machine`, when the window needs its sign-in states and they are not on
 /// their way.
 pub fn list_request(state: &mut AppState, machine: MachineId) -> Option<Outgoing> {
     let known = state.machines.get_mut(machine)?;
     let sign_ins = &mut known.sign_ins;
-    if known.accounts.is_empty() || sign_ins.checked_at.is_some() || sign_ins.checking {
+    if known.profiles.is_empty() || sign_ins.checked_at.is_some() || sign_ins.checking {
         return None;
     }
     sign_ins.checking = true;
     Some(Outgoing {
-        request: Request::AccountsList,
-        purpose: Purpose::Accounts,
+        request: Request::ProfilesList,
+        purpose: Purpose::Profiles,
         to: machine,
     })
 }
 
-/// "Check again": the daemon looks at the accounts' folders, and ends the waits of the agents
-/// whose account signed in since.
+/// "Check again": the daemon looks at the profiles' folders, and ends the waits of the agents
+/// whose profile signed in since.
 pub fn check_again(state: &mut AppState, machine: MachineId) {
     if let Some(known) = state.machines.get_mut(machine) {
         known.sign_ins.refresh();
     }
 }
 
-/// The Accounts page: a machine's accounts, or one of the page's steps.
+/// The Profiles page: a machine's profiles, or one of the page's steps.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AccountsPage {
-    List(AccountsView),
-    /// "Add an account".
-    Add(AddAccountForm),
+pub enum ProfilesPage {
+    List(ProfilesView),
+    /// "Add a profile".
+    Add(AddProfileForm),
     /// "Copy to another machine".
-    Copy(CopyAccountsForm),
+    Copy(CopyProfilesForm),
 }
 
-impl AccountsPage {
-    /// The machine whose accounts the page is about.
+impl ProfilesPage {
+    /// The machine whose profiles the page is about.
     pub fn machine(&self) -> MachineId {
         match self {
             Self::List(view) => view.machine,
@@ -755,31 +755,31 @@ impl AccountsPage {
     }
 }
 
-/// The Accounts page's list: which machine's accounts it shows, and which card is open.
+/// The Profiles page's list: which machine's profiles it shows, and which card is open.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct AccountsView {
+pub struct ProfilesView {
     pub machine: MachineId,
-    pub expanded: Option<AccountId>,
+    pub expanded: Option<ProfileId>,
     /// The machine dropdown is open.
     pub machine_menu: bool,
     /// The login the user picked for the open card's sign-in command. `None` shows the one the
-    /// daemon finds for the account, which may arrive after the card opened.
+    /// daemon finds for the profile, which may arrive after the card opened.
     pub login: Option<LoginKind>,
 }
 
-/// Shows the Accounts page's list, with the card of `expanded` open. An Accounts page already
+/// Shows the Profiles page's list, with the card of `expanded` open. A Profiles page already
 /// open is shown as it is, on its list or one of its steps, unless a card is to open.
 ///
-/// It shows the accounts of the machine the page is about, else the new agent page's when it has
+/// It shows the profiles of the machine the page is about, else the new agent page's when it has
 /// the focus, else the selected agent's.
-pub fn open_accounts(state: &mut AppState, expanded: Option<AccountId>) {
+pub fn open_profiles(state: &mut AppState, expanded: Option<ProfileId>) {
     if let Some(form) = state.ui.pages.new_agent_mut() {
         form.menu = None;
     }
     state.ui.popover = None;
-    let machine = match state.ui.pages.accounts() {
+    let machine = match state.ui.pages.profiles() {
         Some(_) if expanded.is_none() => {
-            pages::show(state, PageKey::Accounts);
+            pages::show(state, PageKey::Profiles);
             return;
         }
         Some(page) => page.machine(),
@@ -787,14 +787,14 @@ pub fn open_accounts(state: &mut AppState, expanded: Option<AccountId>) {
             (Some(PageKey::NewAgent), Some(form)) => form.machine,
             _ => match state.selected_machine() {
                 Some(machine) => machine,
-                // No machine has accounts to list.
+                // No machine has profiles to list.
                 None => return,
             },
         },
     };
     pages::replace(
         state,
-        Page::Accounts(AccountsPage::List(AccountsView {
+        Page::Profiles(ProfilesPage::List(ProfilesView {
             machine,
             expanded,
             machine_menu: false,
@@ -804,9 +804,9 @@ pub fn open_accounts(state: &mut AppState, expanded: Option<AccountId>) {
     check_again(state, machine);
 }
 
-/// Shows another machine's accounts in the "Accounts" page.
-pub fn pick_accounts_machine(state: &mut AppState, machine: MachineId) {
-    let Some(AccountsPage::List(view)) = state.ui.pages.accounts_mut() else {
+/// Shows another machine's profiles in the "Profiles" page.
+pub fn pick_profiles_machine(state: &mut AppState, machine: MachineId) {
+    let Some(ProfilesPage::List(view)) = state.ui.pages.profiles_mut() else {
         return;
     };
     view.machine_menu = false;
@@ -819,31 +819,31 @@ pub fn pick_accounts_machine(state: &mut AppState, machine: MachineId) {
 
 /// Opens or closes the page's machine dropdown.
 pub fn toggle_machine_menu(state: &mut AppState) {
-    if let Some(AccountsPage::List(view)) = state.ui.pages.accounts_mut() {
+    if let Some(ProfilesPage::List(view)) = state.ui.pages.profiles_mut() {
         view.machine_menu = !view.machine_menu;
     }
 }
 
 /// A click elsewhere in the page closes its machine dropdown.
 pub fn close_machine_menu(state: &mut AppState) {
-    if let Some(AccountsPage::List(view)) = state.ui.pages.accounts_mut() {
+    if let Some(ProfilesPage::List(view)) = state.ui.pages.profiles_mut() {
         view.machine_menu = false;
     }
 }
 
-pub fn toggle_account(state: &mut AppState, id: AccountId) {
-    if let Some(AccountsPage::List(view)) = state.ui.pages.accounts_mut() {
+pub fn toggle_profile(state: &mut AppState, id: ProfileId) {
+    if let Some(ProfilesPage::List(view)) = state.ui.pages.profiles_mut() {
         view.expanded = (view.expanded != Some(id)).then_some(id);
         view.login = None;
     }
 }
 
-/// The login an account's sign-in command makes: the one the user `picked`, else the one the
+/// The login a profile's sign-in command makes: the one the user `picked`, else the one the
 /// daemon last found, else a subscription's.
 pub fn shown_login(
     state: &AppState,
     machine: MachineId,
-    id: AccountId,
+    id: ProfileId,
     picked: Option<LoginKind>,
 ) -> LoginKind {
     picked
@@ -853,45 +853,45 @@ pub fn shown_login(
 
 /// Picks the login the open card's sign-in command makes.
 pub fn pick_card_login(state: &mut AppState, kind: LoginKind) {
-    if let Some(AccountsPage::List(view)) = state.ui.pages.accounts_mut() {
+    if let Some(ProfilesPage::List(view)) = state.ui.pages.profiles_mut() {
         view.login = Some(kind);
     }
 }
 
-pub fn set_color(state: &mut AppState, machine: MachineId, id: AccountId, color: AccountColor) {
+pub fn set_color(state: &mut AppState, machine: MachineId, id: ProfileId, color: ProfileColor) {
     let Some(name) = known(state, machine).map(|known| known.daemon.machine.clone()) else {
         return;
     };
-    state.prefs.accounts.set_color(&name, id, color);
+    state.prefs.profiles.set_color(&name, id, color);
 }
 
-/// Renames the account, when the name changed and is not empty.
-pub fn rename_account(
+/// Renames the profile, when the name changed and is not empty.
+pub fn rename_profile(
     state: &AppState,
     machine: MachineId,
-    id: AccountId,
+    id: ProfileId,
     name: &str,
 ) -> Vec<Outgoing> {
     let name = name.trim();
-    let unchanged = account(state, machine, id).is_none_or(|account| account.name == name);
+    let unchanged = profile(state, machine, id).is_none_or(|profile| profile.name == name);
     if name.is_empty() || unchanged {
         return Vec::new();
     }
     change_request(
         machine,
-        AccountChangeParams {
-            account: id,
+        ProfileChangeParams {
+            profile: id,
             name: Some(name.to_owned()),
             credentials: None,
         },
     )
 }
 
-pub fn set_environment_credentials(machine: MachineId, id: AccountId, uses: bool) -> Vec<Outgoing> {
+pub fn set_environment_credentials(machine: MachineId, id: ProfileId, uses: bool) -> Vec<Outgoing> {
     change_request(
         machine,
-        AccountChangeParams {
-            account: id,
+        ProfileChangeParams {
+            profile: id,
             name: None,
             credentials: Some(credentials(uses)),
         },
@@ -906,24 +906,24 @@ fn credentials(uses_environment: bool) -> CredentialSource {
     }
 }
 
-fn change_request(machine: MachineId, params: AccountChangeParams) -> Vec<Outgoing> {
+fn change_request(machine: MachineId, params: ProfileChangeParams) -> Vec<Outgoing> {
     vec![Outgoing {
-        request: Request::AccountsChange(params),
-        purpose: Purpose::AccountChanged,
+        request: Request::ProfilesChange(params),
+        purpose: Purpose::ProfileChanged,
         to: machine,
     }]
 }
 
-/// Why an account cannot be removed.
+/// Why a profile cannot be removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoveBlock {
-    /// The default account is the login `claude` has without the cockpit.
+    /// The default profile is the login `claude` has without the cockpit.
     Default,
-    /// Agents use it, running or not: an agent keeps its account.
+    /// Agents use it, running or not: an agent keeps its profile.
     InUse(usize),
 }
 
-pub fn remove_block(state: &AppState, machine: MachineId, id: AccountId) -> Option<RemoveBlock> {
+pub fn remove_block(state: &AppState, machine: MachineId, id: ProfileId) -> Option<RemoveBlock> {
     if id.is_default() {
         return Some(RemoveBlock::Default);
     }
@@ -931,43 +931,43 @@ pub fn remove_block(state: &AppState, machine: MachineId, id: AccountId) -> Opti
     (count > 0).then_some(RemoveBlock::InUse(count))
 }
 
-pub fn remove_account(state: &mut AppState, machine: MachineId, id: AccountId) -> Vec<Outgoing> {
+pub fn remove_profile(state: &mut AppState, machine: MachineId, id: ProfileId) -> Vec<Outgoing> {
     if remove_block(state, machine, id).is_some() {
         return Vec::new();
     }
-    if let Some(AccountsPage::List(view)) = state.ui.pages.accounts_mut() {
+    if let Some(ProfilesPage::List(view)) = state.ui.pages.profiles_mut() {
         view.expanded.take_if(|expanded| *expanded == id);
     }
     vec![Outgoing {
-        request: Request::AccountsRemove(AccountParams { account: id }),
+        request: Request::ProfilesRemove(ProfileParams { profile: id }),
         purpose: Purpose::Action,
         to: machine,
     }]
 }
 
-/// The "Add an account" page. Its text fields are in the drafts.
+/// The "Add a profile" page. Its text fields are in the drafts.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AddAccountForm {
-    /// The machine whose daemon adds the account.
+pub struct AddProfileForm {
+    /// The machine whose daemon adds the profile.
     pub machine: MachineId,
-    pub color: AccountColor,
+    pub color: ProfileColor,
     pub use_environment: bool,
     /// The login the user picked for the sign-in command. `None` shows the one the daemon finds.
     pub login: Option<LoginKind>,
-    /// The `accounts.add` request is on its way.
+    /// The `profiles.add` request is on its way.
     pub adding: bool,
-    /// The account, once the daemon added it: the page then shows how to sign in to it.
-    pub added: Option<AccountId>,
-    /// Why the daemon refused the account.
+    /// The profile, once the daemon added it: the page then shows how to sign in to it.
+    pub added: Option<ProfileId>,
+    /// Why the daemon refused the profile.
     pub error: Option<String>,
 }
 
-pub fn open_add_account(state: &mut AppState, drafts: &mut Drafts) {
+pub fn open_add_profile(state: &mut AppState, drafts: &mut Drafts) {
     let Some(machine) = state
         .ui
         .pages
-        .accounts()
-        .map(AccountsPage::machine)
+        .profiles()
+        .map(ProfilesPage::machine)
         .or_else(|| state.selected_machine())
     else {
         return;
@@ -976,7 +976,7 @@ pub fn open_add_account(state: &mut AppState, drafts: &mut Drafts) {
     state
         .ui
         .pages
-        .replace(Page::Accounts(AccountsPage::Add(AddAccountForm {
+        .replace(Page::Profiles(ProfilesPage::Add(AddProfileForm {
             machine,
             color: free_color(state, machine),
             use_environment: false,
@@ -985,36 +985,36 @@ pub fn open_add_account(state: &mut AppState, drafts: &mut Drafts) {
             added: None,
             error: None,
         })));
-    drafts.add_account = Default::default();
+    drafts.add_profile = Default::default();
 }
 
-/// The first color no account has, else the one the next id would take.
-pub fn free_color(state: &AppState, machine: MachineId) -> AccountColor {
+/// The first color no profile has, else the one the next id would take.
+pub fn free_color(state: &AppState, machine: MachineId) -> ProfileColor {
     use strum::VariantArray;
 
-    let accounts = known(state, machine).map_or(&[][..], |known| known.accounts.as_slice());
-    let taken: Vec<AccountColor> = accounts
+    let profiles = known(state, machine).map_or(&[][..], |known| known.profiles.as_slice());
+    let taken: Vec<ProfileColor> = profiles
         .iter()
-        .map(|account| color(state, machine, account.id))
+        .map(|profile| color(state, machine, profile.id))
         .collect();
-    let free = AccountColor::VARIANTS
+    let free = ProfileColor::VARIANTS
         .iter()
         .copied()
         .find(|color| !taken.contains(color));
-    let next = accounts.iter().map(|account| account.id).max();
-    let next_id = next.and_then(AccountId::next).unwrap_or(AccountId::DEFAULT);
-    free.unwrap_or_else(|| AccountColor::for_id(next_id))
+    let next = profiles.iter().map(|profile| profile.id).max();
+    let next_id = next.and_then(ProfileId::next).unwrap_or(ProfileId::DEFAULT);
+    free.unwrap_or_else(|| ProfileColor::for_id(next_id))
 }
 
-/// The folder the daemon proposes for a new account named `name`: `.claude-<name>` in the home
-/// folder, which the default account's `.claude` shows, with a number added when another account
-/// has it. `None` when the default account's folder is elsewhere, as with `CLAUDE_CONFIG_DIR`,
+/// The folder the daemon proposes for a new profile named `name`: `.claude-<name>` in the home
+/// folder, which the default profile's `.claude` shows, with a number added when another profile
+/// has it. `None` when the default profile's folder is elsewhere, as with `CLAUDE_CONFIG_DIR`,
 /// or relative, as from a home folder that is: the daemon then proposes none.
 pub fn proposed_folder(state: &AppState, machine: MachineId, name: &str) -> Option<String> {
     proposed_folder_after(state, machine, name, &[])
 }
 
-/// The folder the daemon proposes, as [`proposed_folder`] says, once it has added accounts in the
+/// The folder the daemon proposes, as [`proposed_folder`] says, once it has added profiles in the
 /// folders `added`.
 pub(super) fn proposed_folder_after(
     state: &AppState,
@@ -1022,19 +1022,19 @@ pub(super) fn proposed_folder_after(
     name: &str,
     added: &[String],
 ) -> Option<String> {
-    let default = account(state, machine, AccountId::DEFAULT)?;
+    let default = profile(state, machine, ProfileId::DEFAULT)?;
     let text = default.folder.to_string_lossy();
     let style = PathStyle::of_text(&text);
     if style.file_name(&text) != Some(CLAUDE_HOME_FOLDER) || !style.is_absolute(&text) {
         return None;
     }
     let home = style.parent(&text)?;
-    let folder_name = account_folder_name(name);
+    let folder_name = profile_folder_name(name);
     let taken = |folder: &str| {
         let mut folders = known(state, machine)
             .into_iter()
-            .flat_map(|known| &known.accounts);
-        folders.any(|account| style.same_path(&account.folder.to_string_lossy(), folder))
+            .flat_map(|known| &known.profiles);
+        folders.any(|profile| style.same_path(&profile.folder.to_string_lossy(), folder))
             || added.iter().any(|other| style.same_path(other, folder))
     };
     let mut folder = style.join(home, &folder_name);
@@ -1047,14 +1047,14 @@ pub(super) fn proposed_folder_after(
 }
 
 /// Keeps the typed name. Returns the folder field's new text while the folder follows the name.
-pub fn type_account_name(state: &AppState, drafts: &mut Drafts, name: String) -> Option<String> {
-    let draft = &mut drafts.add_account;
+pub fn type_profile_name(state: &AppState, drafts: &mut Drafts, name: String) -> Option<String> {
+    let draft = &mut drafts.add_profile;
     draft.name = name;
     if draft.folder_typed {
         return None;
     }
-    let machine = match state.ui.pages.accounts() {
-        Some(AccountsPage::Add(form)) => form.machine,
+    let machine = match state.ui.pages.profiles() {
+        Some(ProfilesPage::Add(form)) => form.machine,
         _ => state.selected_machine()?,
     };
     let folder = proposed_folder(state, machine, &draft.name).unwrap_or_default();
@@ -1062,23 +1062,23 @@ pub fn type_account_name(state: &AppState, drafts: &mut Drafts, name: String) ->
     Some(folder)
 }
 
-pub fn type_account_folder(drafts: &mut Drafts, folder: String) {
-    let draft = &mut drafts.add_account;
+pub fn type_profile_folder(drafts: &mut Drafts, folder: String) {
+    let draft = &mut drafts.add_profile;
     draft.folder = folder;
     draft.folder_typed = true;
 }
 
-pub fn with_add_form(state: &mut AppState, change: impl FnOnce(&mut AddAccountForm)) {
-    if let Some(AccountsPage::Add(form)) = state.ui.pages.accounts_mut() {
+pub fn with_add_form(state: &mut AppState, change: impl FnOnce(&mut AddProfileForm)) {
+    if let Some(ProfilesPage::Add(form)) = state.ui.pages.profiles_mut() {
         change(form);
     }
 }
 
-/// Asks the daemon to add the account. A folder left as proposed goes as none, so the daemon
+/// Asks the daemon to add the profile. A folder left as proposed goes as none, so the daemon
 /// picks a free one.
-pub fn add_account(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
-    let (style, home) = match state.ui.pages.accounts() {
-        Some(AccountsPage::Add(form)) => {
+pub fn add_profile(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
+    let (style, home) = match state.ui.pages.profiles() {
+        Some(ProfilesPage::Add(form)) => {
             let known = state.machines.get(form.machine);
             let style = known.map_or(PathStyle::Unix, |known| known.daemon.path_style());
             let home = known
@@ -1088,10 +1088,10 @@ pub fn add_account(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
         }
         _ => return Vec::new(),
     };
-    let Some(AccountsPage::Add(form)) = state.ui.pages.accounts_mut() else {
+    let Some(ProfilesPage::Add(form)) = state.ui.pages.profiles_mut() else {
         return Vec::new();
     };
-    let draft = &drafts.add_account;
+    let draft = &drafts.add_profile;
     let name = draft.name.trim();
     if name.is_empty() || form.adding || form.added.is_some() {
         return Vec::new();
@@ -1110,22 +1110,22 @@ pub fn add_account(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
     form.adding = true;
     form.error = None;
     vec![Outgoing {
-        request: Request::AccountsAdd(AccountAddParams {
+        request: Request::ProfilesAdd(ProfileAddParams {
             name: name.to_owned(),
             folder,
             credentials: credentials(form.use_environment),
         }),
-        purpose: Purpose::AccountAdded { color: form.color },
+        purpose: Purpose::ProfileAdded { color: form.color },
         to: form.machine,
     }]
 }
 
-/// Leaves "Add an account" for the list of the Accounts page, on the account just added.
-pub fn close_add_account(state: &mut AppState) {
-    let Some(AccountsPage::Add(form)) = state.ui.pages.accounts() else {
+/// Leaves "Add a profile" for the list of the Profiles page, on the profile just added.
+pub fn close_add_profile(state: &mut AppState) {
+    let Some(ProfilesPage::Add(form)) = state.ui.pages.profiles() else {
         return;
     };
-    let view = AccountsView {
+    let view = ProfilesView {
         machine: form.machine,
         expanded: form.added,
         machine_menu: false,
@@ -1134,28 +1134,28 @@ pub fn close_add_account(state: &mut AppState) {
     state
         .ui
         .pages
-        .replace(Page::Accounts(AccountsPage::List(view)));
+        .replace(Page::Profiles(ProfilesPage::List(view)));
 }
 
-/// Keeps what the daemon says of an account, and the account itself, which the
-/// `AccountsChanged` event also brings.
-pub(super) fn keep_state(state: &mut AppState, machine: MachineId, account_state: AccountState) {
+/// Keeps what the daemon says of a profile, and the profile itself, which the
+/// `ProfilesChanged` event also brings.
+pub(super) fn keep_state(state: &mut AppState, machine: MachineId, profile_state: ProfileState) {
     let Some(known) = state.machines.get_mut(machine) else {
         return;
     };
-    let account = account_state.account.clone();
-    match known.accounts.iter_mut().find(|kept| kept.id == account.id) {
-        Some(kept) => *kept = account,
-        None => known.accounts.push(account),
+    let profile = profile_state.profile.clone();
+    match known.profiles.iter_mut().find(|kept| kept.id == profile.id) {
+        Some(kept) => *kept = profile,
+        None => known.profiles.push(profile),
     }
     let states = &mut known.sign_ins.states;
     known
         .claude_defaults
-        .account_seen(states.get(&account_state.account.id), &account_state);
-    states.insert(account_state.account.id, account_state);
+        .profile_seen(states.get(&profile_state.profile.id), &profile_state);
+    states.insert(profile_state.profile.id, profile_state);
 }
 
-/// An answer to `accounts.list` from `machine`.
+/// An answer to `profiles.list` from `machine`.
 pub fn listed(state: &mut AppState, machine: MachineId, result: Result<ResponseBody, String>) {
     let Some(known) = state.machines.get_mut(machine) else {
         return;
@@ -1165,43 +1165,43 @@ pub fn listed(state: &mut AppState, machine: MachineId, result: Result<ResponseB
     sign_ins.checked_at = (!sign_ins.ask_again).then(SystemTime::now);
     sign_ins.ask_again = false;
     match result {
-        Ok(ResponseBody::Accounts {
-            accounts,
+        Ok(ResponseBody::Profiles {
+            profiles,
             environment_credentials,
         }) => {
             sign_ins.environment_credentials = environment_credentials;
-            for now in &accounts {
-                let before = sign_ins.states.get(&now.account.id);
-                known.claude_defaults.account_seen(before, now);
+            for now in &profiles {
+                let before = sign_ins.states.get(&now.profile.id);
+                known.claude_defaults.profile_seen(before, now);
             }
-            sign_ins.states = accounts
+            sign_ins.states = profiles
                 .into_iter()
-                .map(|account| (account.account.id, account))
+                .map(|profile| (profile.profile.id, profile))
                 .collect();
         }
         Ok(other) => state
             .ui
-            .report(format!("The accounts did not load: unexpected {other:?}")),
+            .report(format!("The profiles did not load: unexpected {other:?}")),
         Err(error) => state
             .ui
-            .report(format!("The accounts did not load: {error}")),
+            .report(format!("The profiles did not load: {error}")),
     }
 }
 
-/// An answer to `accounts.add`: the page shows how to sign in to the account, which keeps the
+/// An answer to `profiles.add`: the page shows how to sign in to the profile, which keeps the
 /// color picked. A form that did not send this request, on another machine or opened since, stays
 /// as it is.
 pub fn added(
     state: &mut AppState,
     machine: MachineId,
-    color: AccountColor,
+    color: ProfileColor,
     result: Result<ResponseBody, String>,
 ) {
     let outcome = match result {
-        Ok(ResponseBody::Account(account_state)) => {
-            let id = account_state.account.id;
+        Ok(ResponseBody::Profile(profile_state)) => {
+            let id = profile_state.profile.id;
             set_color(state, machine, id, color);
-            keep_state(state, machine, account_state);
+            keep_state(state, machine, profile_state);
             Ok(id)
         }
         Ok(other) => Err(format!("unexpected {other:?}")),
@@ -1214,21 +1214,21 @@ pub fn added(
         form.adding = false;
         match outcome {
             Ok(id) => form.added = Some(id),
-            Err(error) => form.error = Some(format!("The daemon did not add the account: {error}")),
+            Err(error) => form.error = Some(format!("The daemon did not add the profile: {error}")),
         }
     });
 }
 
-/// An answer to `accounts.change`.
+/// An answer to `profiles.change`.
 pub fn changed(state: &mut AppState, machine: MachineId, result: Result<ResponseBody, String>) {
     match result {
-        Ok(ResponseBody::Account(account_state)) => keep_state(state, machine, account_state),
+        Ok(ResponseBody::Profile(profile_state)) => keep_state(state, machine, profile_state),
         Ok(other) => state
             .ui
-            .report(format!("The account did not change: unexpected {other:?}")),
+            .report(format!("The profile did not change: unexpected {other:?}")),
         Err(error) => state
             .ui
-            .report(format!("The account did not change: {error}")),
+            .report(format!("The profile did not change: {error}")),
     }
 }
 
@@ -1239,9 +1239,9 @@ mod tests {
 
     use cockpit_client::RequestError;
     use cockpit_protocol::{
-        ClaudeSessionId, CostUsd, Event, EventRecord, HistoryPage, Method, NoticeKind, OlderItems,
-        PastSession, PermissionMode, RateLimitStatus, Seq, Timestamp, TokenUsage, TurnEnd,
-        WindowUsage,
+        CostUsd, Event, EventRecord, HarnessKind, HistoryPage, Method, NoticeKind, OlderItems,
+        PastSession, PermissionMode, RateLimitStatus, Seq, SessionId, Timestamp, TokenUsage,
+        TurnEnd, WindowUsage,
     };
 
     use super::*;
@@ -1254,44 +1254,45 @@ mod tests {
     use crate::state::ui_state::{Dialog, FormMenu};
     use crate::state::{ConnectionState, actions, folder_field, state_with, summary};
 
-    fn work() -> AccountId {
-        AccountId::new(1)
+    fn work() -> ProfileId {
+        ProfileId::new(1)
     }
 
-    fn lab() -> AccountId {
-        AccountId::new(2)
+    fn lab() -> ProfileId {
+        ProfileId::new(2)
     }
 
-    fn named(id: AccountId, name: &str, folder: &str) -> Account {
-        Account {
+    fn named(id: ProfileId, name: &str, folder: &str) -> Profile {
+        Profile {
             id,
             name: name.to_owned(),
             folder: PathBuf::from(folder),
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
         }
     }
 
-    /// Three accounts: the default "Personal", "Work", and "Lab", which uses the environment's
+    /// Three profiles: the default "Personal", "Work", and "Lab", which uses the environment's
     /// API key or token.
-    fn three_accounts(state: &mut AppState) {
-        the_machine_mut(state).accounts = vec![
-            named(AccountId::DEFAULT, "Personal", "/home/sam/.claude"),
+    fn three_profiles(state: &mut AppState) {
+        the_machine_mut(state).profiles = vec![
+            named(ProfileId::DEFAULT, "Personal", "/home/sam/.claude"),
             named(work(), "Work", "/home/sam/.claude-work"),
-            Account {
+            Profile {
                 credentials: CredentialSource::Environment,
                 ..named(lab(), "Lab", "/home/sam/.claude-lab")
             },
         ];
     }
 
-    /// This computer with three accounts, and devbox, whose account 1 is "Build", connected.
+    /// This computer with three profiles, and devbox, whose profile 1 is "Build", connected.
     fn with_devbox(state: &mut AppState) -> MachineId {
         let devbox = MachineId::new(1);
-        three_accounts(state);
+        three_profiles(state);
         let mut known = MachineState::new(DaemonLabel::ssh("devbox".to_owned()));
         known.connection = ConnectionState::Connected;
-        known.accounts = vec![
-            named(AccountId::DEFAULT, "Default", "/home/dev/.claude"),
+        known.profiles = vec![
+            named(ProfileId::DEFAULT, "Default", "/home/dev/.claude"),
             named(work(), "Build", "/home/dev/.claude-build"),
         ];
         state.machines.insert(devbox, known);
@@ -1299,7 +1300,7 @@ mod tests {
     }
 
     #[test]
-    fn an_account_id_names_another_account_on_each_machine() {
+    fn a_profile_id_names_another_profile_on_each_machine() {
         let mut state = state_with(Vec::new());
         let devbox = with_devbox(&mut state);
 
@@ -1312,51 +1313,51 @@ mod tests {
         assert!(label_of(&state, devbox, lab()).is_none());
     }
 
-    /// The sidebar's Accounts button, or "Manage accounts", while the page adds an account.
+    /// The sidebar's Profiles button, or "Manage profiles", while the page adds a profile.
     #[test]
-    fn the_accounts_button_shows_the_page_on_the_step_it_is_on() {
+    fn the_profiles_button_shows_the_page_on_the_step_it_is_on() {
         let mut state = state_with(Vec::new());
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         let mut drafts = Drafts::default();
-        open_accounts(&mut state, None);
-        open_add_account(&mut state, &mut drafts);
-        drafts.add_account.name = "Client".to_owned();
-        let sent = add_account(&mut state, &drafts);
+        open_profiles(&mut state, None);
+        open_add_profile(&mut state, &mut drafts);
+        drafts.add_profile.name = "Client".to_owned();
+        let sent = add_profile(&mut state, &drafts);
         pages::open(&mut state, Page::Settings(Default::default()));
 
-        open_accounts(&mut state, None);
+        open_profiles(&mut state, None);
 
         assert_eq!(sent.len(), 1);
-        assert_eq!(state.ui.pages.focused(), Some(PageKey::Accounts));
+        assert_eq!(state.ui.pages.focused(), Some(PageKey::Profiles));
         assert!(matches!(
-            state.ui.pages.accounts(),
-            Some(AccountsPage::Add(form)) if form.adding
+            state.ui.pages.profiles(),
+            Some(ProfilesPage::Add(form)) if form.adding
         ));
     }
 
     #[test]
-    fn the_accounts_page_shows_the_machine_picked_and_asks_its_sign_ins() {
+    fn the_profiles_page_shows_the_machine_picked_and_asks_its_sign_ins() {
         let mut state = state_with(Vec::new());
         let devbox = with_devbox(&mut state);
         the_machine_mut(&mut state).connection = ConnectionState::Connected;
-        open_accounts(&mut state, Some(work()));
+        open_profiles(&mut state, Some(work()));
         toggle_machine_menu(&mut state);
 
-        pick_accounts_machine(&mut state, devbox);
+        pick_profiles_machine(&mut state, devbox);
         let asked = list_request(&mut state, devbox);
 
         assert!(matches!(
-            state.ui.pages.accounts(),
-            Some(AccountsPage::List(view))
+            state.ui.pages.profiles(),
+            Some(ProfilesPage::List(view))
                 if view.machine == devbox && view.expanded.is_none() && !view.machine_menu
         ));
         assert_eq!(asked.map(|outgoing| outgoing.to), Some(devbox));
     }
 
-    fn in_folder(id: u32, folder: &str, account: AccountId) -> AgentSummary {
+    fn in_folder(id: u32, folder: &str, profile: ProfileId) -> AgentSummary {
         let mut summary = summary(id, AgentStatus::Idle);
         summary.folder = PathBuf::from(folder);
-        summary.account = account;
+        summary.profile = profile;
         summary
     }
 
@@ -1382,12 +1383,12 @@ mod tests {
         usage
     }
 
-    fn signed(state: &mut AppState, id: AccountId, sign_in: SignIn) {
-        let account = account(state, MACHINE, id).cloned().unwrap();
+    fn signed(state: &mut AppState, id: ProfileId, sign_in: SignIn) {
+        let profile = profile(state, MACHINE, id).cloned().unwrap();
         the_machine_mut(state).sign_ins.states.insert(
             id,
-            AccountState {
-                account,
+            ProfileState {
+                profile,
                 sign_in,
                 sign_in_command: "claude auth login".to_owned(),
                 console_sign_in_command: None,
@@ -1399,71 +1400,71 @@ mod tests {
     }
 
     #[test]
-    fn labels_show_only_from_two_accounts() {
+    fn labels_show_only_from_two_profiles() {
         let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
-        let none = label(&state, MACHINE, AccountId::DEFAULT);
-        the_machine_mut(&mut state).accounts =
-            vec![named(AccountId::DEFAULT, "Default", "/home/sam/.claude")];
-        let one = label(&state, MACHINE, AccountId::DEFAULT);
-        let named_alone = label_of(&state, MACHINE, AccountId::DEFAULT).map(|label| label.name);
-        three_accounts(&mut state);
+        let none = label(&state, MACHINE, ProfileId::DEFAULT);
+        the_machine_mut(&mut state).profiles =
+            vec![named(ProfileId::DEFAULT, "Default", "/home/sam/.claude")];
+        let one = label(&state, MACHINE, ProfileId::DEFAULT);
+        let named_alone = label_of(&state, MACHINE, ProfileId::DEFAULT).map(|label| label.name);
+        three_profiles(&mut state);
 
         assert_eq!(none, None);
         assert_eq!(one, None);
         assert_eq!(named_alone.as_deref(), Some("Default"));
         assert_eq!(
-            label(&state, MACHINE, AccountId::DEFAULT),
-            Some(AccountLabel {
-                id: AccountId::DEFAULT,
+            label(&state, MACHINE, ProfileId::DEFAULT),
+            Some(ProfileLabel {
+                id: ProfileId::DEFAULT,
                 name: "Personal".to_owned(),
-                color: AccountColor::Blue,
+                color: ProfileColor::Blue,
             })
         );
         assert_eq!(
             label(&state, MACHINE, work()).map(|label| label.color),
-            Some(AccountColor::Violet)
+            Some(ProfileColor::Violet)
         );
-        assert_eq!(label(&state, MACHINE, AccountId::new(9)), None);
+        assert_eq!(label(&state, MACHINE, ProfileId::new(9)), None);
     }
 
     #[test]
-    fn a_new_agent_takes_the_picked_account_else_the_last_started_agents_else_the_default() {
+    fn a_new_agent_takes_the_picked_profile_else_the_last_started_agents_else_the_default() {
         let mut older = in_folder(1, "/work/parser", work());
         older.started_at = Timestamp::from_unix_millis(1_000);
         let mut newer = in_folder(2, "/work/notes", lab());
         newer.started_at = Timestamp::from_unix_millis(2_000);
         let mut state = state_with(vec![older, newer]);
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         let mut no_agent = state_with(Vec::new());
-        three_accounts(&mut no_agent);
+        three_profiles(&mut no_agent);
         let auto = NewAgentForm::default();
         let picked = NewAgentForm {
-            account: Some(AccountId::DEFAULT),
+            profile: Some(ProfileId::DEFAULT),
             ..NewAgentForm::default()
         };
         let removed = NewAgentForm {
-            account: Some(AccountId::new(7)),
+            profile: Some(ProfileId::new(7)),
             ..NewAgentForm::default()
         };
 
-        assert_eq!(new_agent_account(&state, &auto), lab());
-        assert_eq!(new_agent_account(&state, &picked), AccountId::DEFAULT);
-        assert_eq!(new_agent_account(&state, &removed), lab());
-        assert_eq!(new_agent_account(&no_agent, &auto), AccountId::DEFAULT);
+        assert_eq!(new_agent_profile(&state, &auto), lab());
+        assert_eq!(new_agent_profile(&state, &picked), ProfileId::DEFAULT);
+        assert_eq!(new_agent_profile(&state, &removed), lab());
+        assert_eq!(new_agent_profile(&no_agent, &auto), ProfileId::DEFAULT);
         assert_eq!(
             picker_title(&state, &auto),
-            "Account · Lab ran the last agent started"
+            "Profile · Lab ran the last agent started"
         );
         assert_eq!(
             picker_title(&no_agent, &auto),
-            "Account · the default account"
+            "Profile · the default profile"
         );
     }
 
-    /// Agent 2 started last. On devbox, where the selected agent does not run, the account is the
+    /// Agent 2 started last. On devbox, where the selected agent does not run, the profile is the
     /// one of devbox's last agent.
     #[test]
-    fn a_new_agent_takes_the_selected_agents_account_on_its_machine() {
+    fn a_new_agent_takes_the_selected_agents_profile_on_its_machine() {
         let mut state = state_with(vec![
             in_folder(1, "/work/parser", lab()),
             in_folder(2, "/work/notes", work()),
@@ -1482,26 +1483,26 @@ mod tests {
             ..on_this.clone()
         };
 
-        assert_eq!(new_agent_account(&state, &on_this), lab());
+        assert_eq!(new_agent_profile(&state, &on_this), lab());
         assert_eq!(
             picker_title(&state, &on_this),
-            "Account · Lab runs the selected agent"
+            "Profile · Lab runs the selected agent"
         );
-        assert_eq!(new_agent_account(&state, &on_devbox), work());
+        assert_eq!(new_agent_profile(&state, &on_devbox), work());
         assert_eq!(
             picker_title(&state, &on_devbox),
-            "Account · Build ran the last agent started"
+            "Profile · Build ran the last agent started"
         );
     }
 
     /// A click on a notification selects another agent and leaves the page open.
     #[test]
-    fn the_pages_account_stays_the_one_of_the_agent_selected_when_it_opened() {
+    fn the_pages_profile_stays_the_one_of_the_agent_selected_when_it_opened() {
         let mut state = state_with(vec![
             in_folder(1, "/work/parser", lab()),
             in_folder(2, "/work/notes", work()),
         ]);
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         state.ui.selected = Some(AgentId::new(1));
         actions::open_new_agent(&mut state, &mut Drafts::default());
 
@@ -1510,25 +1511,25 @@ mod tests {
         let Some(form) = state.ui.pages.new_agent() else {
             panic!("no new agent page");
         };
-        assert_eq!(new_agent_account(&state, form), lab());
+        assert_eq!(new_agent_profile(&state, form), lab());
         assert_eq!(
             picker_title(&state, form),
-            "Account · Lab runs the selected agent"
+            "Profile · Lab runs the selected agent"
         );
     }
 
     #[test]
-    fn the_folder_never_changes_the_pages_account() {
+    fn the_folder_never_changes_the_pages_profile() {
         let mut state = state_with(vec![in_folder(1, "/work/parser", work())]);
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         the_machine_mut(&mut state).sessions = Loadable::Loaded(vec![PastSession {
-            id: ClaudeSessionId::new("past".to_owned()),
+            id: SessionId::new("past".to_owned()),
             title: "Old work".to_owned(),
             folder: PathBuf::from("/work/notes"),
             last_activity: Timestamp::from_unix_millis(500),
             turns: 3,
             first_prompt: None,
-            account: lab(),
+            profile: lab(),
         }]);
         let mut drafts = Drafts::default();
         actions::open_new_agent(&mut state, &mut drafts);
@@ -1537,27 +1538,27 @@ mod tests {
             None => panic!("no new agent page"),
         };
 
-        let opened = new_agent_account(&state, &form(&state));
+        let opened = new_agent_profile(&state, &form(&state));
         folder_field::set_text(
             &mut state,
             &mut drafts,
             FieldOwner::NewAgent,
             "/work/notes".to_owned(),
         );
-        let typed = new_agent_account(&state, &form(&state));
-        pick_new_agent_account(&mut state, &mut drafts, AccountId::DEFAULT);
+        let typed = new_agent_profile(&state, &form(&state));
+        pick_new_agent_profile(&mut state, &mut drafts, ProfileId::DEFAULT);
         folder_field::pick(
             &mut state,
             &mut drafts,
             FieldOwner::NewAgent,
             "/work/parser".to_owned(),
         );
-        let picked = new_agent_account(&state, &form(&state));
+        let picked = new_agent_profile(&state, &form(&state));
         let start = actions::start_agent(&mut state, &drafts);
 
         assert_eq!(opened, work());
         assert_eq!(typed, work());
-        assert_eq!(picked, AccountId::DEFAULT);
+        assert_eq!(picked, ProfileId::DEFAULT);
         let [
             Outgoing {
                 request: Request::AgentStart(params),
@@ -1567,15 +1568,15 @@ mod tests {
         else {
             panic!("one start request, not {start:?}");
         };
-        assert_eq!(params.account, AccountId::DEFAULT);
+        assert_eq!(params.profile, ProfileId::DEFAULT);
     }
 
     #[test]
-    fn the_menu_shows_each_accounts_plan_its_api_key_or_its_missing_sign_in() {
+    fn the_menu_shows_each_profiles_plan_its_api_key_or_its_missing_sign_in() {
         let mut state = state_with(Vec::new());
-        three_accounts(&mut state);
-        the_machine_mut(&mut state).accounts.push(named(
-            AccountId::new(3),
+        three_profiles(&mut state);
+        the_machine_mut(&mut state).profiles.push(named(
+            ProfileId::new(3),
             "Client",
             "/home/sam/.claude-client",
         ));
@@ -1583,7 +1584,7 @@ mod tests {
         the_machine_mut(&mut state)
             .other_plan_usage
             .insert(work(), usage(0.81, 0.34));
-        signed(&mut state, AccountId::new(3), SignIn::NotSignedIn);
+        signed(&mut state, ProfileId::new(3), SignIn::NotSignedIn);
 
         let details: Vec<ChoiceDetail> = choices(&state, MACHINE, now())
             .into_iter()
@@ -1608,12 +1609,12 @@ mod tests {
     }
 
     #[test]
-    fn an_account_on_another_provider_needs_no_login_and_has_no_plan() {
+    fn a_profile_on_another_provider_needs_no_login_and_has_no_plan() {
         let mut state = state_with(Vec::new());
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         signed(&mut state, work(), SignIn::NotSignedIn);
-        if let Some(account) = the_machine_mut(&mut state).sign_ins.states.get_mut(&work()) {
-            account.route = ClaudeRoute::Bedrock;
+        if let Some(profile) = the_machine_mut(&mut state).sign_ins.states.get_mut(&work()) {
+            profile.route = ClaudeRoute::Bedrock;
         }
 
         assert_eq!(
@@ -1631,7 +1632,7 @@ mod tests {
     }
 
     /// Work signed in to a Console login, which spent `spend` on build-box.
-    fn console_login(state: &mut AppState, sign_in: SignIn, spend: Option<AccountSpend>) {
+    fn console_login(state: &mut AppState, sign_in: SignIn, spend: Option<ProfileSpend>) {
         signed(state, work(), sign_in);
         if let Some(kept) = the_machine_mut(state).sign_ins.states.get_mut(&work()) {
             kept.login = Some(LoginKind::Console);
@@ -1642,12 +1643,12 @@ mod tests {
     #[test]
     fn a_console_login_bills_per_token_and_shows_its_spend_not_a_plan() {
         let mut state = state_with(Vec::new());
-        three_accounts(&mut state);
-        // Numbers from before the account signed in to the Console.
+        three_profiles(&mut state);
+        // Numbers from before the profile signed in to the Console.
         the_machine_mut(&mut state)
             .other_plan_usage
             .insert(work(), usage(0.81, 0.34));
-        let spend = AccountSpend {
+        let spend = ProfileSpend {
             spent: CostUsd::new(5.468),
             since: Timestamp::from_unix_millis(1_700_000_000_000),
         };
@@ -1678,7 +1679,7 @@ mod tests {
     #[test]
     fn a_plans_card_names_its_fullest_window_still_running() {
         let mut state = state_with(Vec::new());
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         let passed = Timestamp::from_system_time(now() - Duration::from_secs(3600));
         let mut plan = usage(0.95, 0.53);
         if let Some(window) = plan.windows.get_mut(&UsageWindow::FiveHour) {
@@ -1700,7 +1701,7 @@ mod tests {
         let note = |state: &AppState, id| card_usage(state, MACHINE, id, now());
 
         assert_eq!(
-            note(&state, AccountId::DEFAULT),
+            note(&state, ProfileId::DEFAULT),
             Some(CardUsage {
                 text: "7-day 53%".to_owned(),
                 near_limit: false
@@ -1719,53 +1720,53 @@ mod tests {
     }
 
     #[test]
-    fn a_drop_and_the_keys_order_the_accounts_everywhere() {
+    fn a_drop_and_the_keys_order_the_profiles_everywhere() {
         let mut state = state_with(Vec::new());
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         let order = |state: &AppState| ordered_ids(state, MACHINE);
         // Without the page, a drop lands nowhere.
-        drop_account(&mut state, lab(), Some(AccountId::DEFAULT));
+        drop_profile(&mut state, lab(), Some(ProfileId::DEFAULT));
         let closed = order(&state);
         state
             .ui
             .pages
-            .open(Page::Accounts(AccountsPage::List(AccountsView {
+            .open(Page::Profiles(ProfilesPage::List(ProfilesView {
                 machine: MACHINE,
                 expanded: None,
                 machine_menu: false,
                 login: None,
             })));
 
-        drop_account(&mut state, lab(), Some(AccountId::DEFAULT));
+        drop_profile(&mut state, lab(), Some(ProfileId::DEFAULT));
         let dropped = order(&state);
         let names: Vec<String> = labels(&state, MACHINE)
             .into_iter()
             .map(|label| label.name)
             .collect();
-        let menu: Vec<AccountId> = choices(&state, MACHINE, now())
+        let menu: Vec<ProfileId> = choices(&state, MACHINE, now())
             .into_iter()
             .map(|choice| choice.label.id)
             .collect();
-        let card = plan_card_accounts(&state, MACHINE, work());
-        step_account(&mut state, MACHINE, lab(), Direction::Up);
+        let card = plan_card_profiles(&state, MACHINE, work());
+        step_profile(&mut state, MACHINE, lab(), Direction::Up);
         let at_top = order(&state);
-        step_account(&mut state, MACHINE, AccountId::DEFAULT, Direction::Down);
+        step_profile(&mut state, MACHINE, ProfileId::DEFAULT, Direction::Down);
         let stepped = order(&state);
-        drop_account(&mut state, lab(), None);
+        drop_profile(&mut state, lab(), None);
         let last = order(&state);
 
-        assert_eq!(closed, [AccountId::DEFAULT, work(), lab()]);
-        assert_eq!(dropped, [lab(), AccountId::DEFAULT, work()]);
+        assert_eq!(closed, [ProfileId::DEFAULT, work(), lab()]);
+        assert_eq!(dropped, [lab(), ProfileId::DEFAULT, work()]);
         assert_eq!(names, ["Lab", "Personal", "Work"]);
         assert_eq!(menu, dropped);
-        assert_eq!(card, [work(), lab(), AccountId::DEFAULT]);
+        assert_eq!(card, [work(), lab(), ProfileId::DEFAULT]);
         assert_eq!(at_top, dropped);
-        assert_eq!(stepped, [lab(), work(), AccountId::DEFAULT]);
-        assert_eq!(last, [work(), AccountId::DEFAULT, lab()]);
+        assert_eq!(stepped, [lab(), work(), ProfileId::DEFAULT]);
+        assert_eq!(last, [work(), ProfileId::DEFAULT, lab()]);
         assert_eq!(
             state
                 .prefs
-                .accounts
+                .profiles
                 .order
                 .get(&the_machine(&state).daemon.machine),
             Some(&last)
@@ -1773,14 +1774,14 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_chip_shows_the_agents_account() {
+    fn the_plan_chip_shows_the_agents_profile() {
         let mut state = state_with(Vec::new());
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         the_machine_mut(&mut state).plan_usage = usage(0.42, 0.63);
         the_machine_mut(&mut state)
             .other_plan_usage
             .insert(work(), usage(0.81, 0.34));
-        let personal = plan_chip(&state, MACHINE, AccountId::DEFAULT, now());
+        let personal = plan_chip(&state, MACHINE, ProfileId::DEFAULT, now());
         let job = plan_chip(&state, MACHINE, work(), now());
         let keyed = plan_chip(&state, MACHINE, lab(), now());
         signed(&mut state, work(), SignIn::NotSignedIn);
@@ -1797,19 +1798,19 @@ mod tests {
         assert_eq!(unknown, PlanChip::Percent(Some(81)));
         assert_eq!(unreported, PlanChip::Percent(None));
         assert_eq!(
-            plan_card_accounts(&state, MACHINE, lab()),
-            [lab(), AccountId::DEFAULT, work()]
+            plan_card_profiles(&state, MACHINE, lab()),
+            [lab(), ProfileId::DEFAULT, work()]
         );
         assert_eq!(
-            plan_card_accounts(&state, MACHINE, AccountId::DEFAULT),
-            [AccountId::DEFAULT, work(), lab()]
+            plan_card_profiles(&state, MACHINE, ProfileId::DEFAULT),
+            [ProfileId::DEFAULT, work(), lab()]
         );
     }
 
     #[test]
     fn a_window_that_reset_since_its_reading_shows_no_percent() {
         let mut state = state_with(Vec::new());
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         let passed = Timestamp::from_system_time(now() - Duration::from_secs(3600));
         let coming = Timestamp::from_system_time(now() + Duration::from_secs(3600));
         let mut usage = usage(0.72, 0.27);
@@ -1821,13 +1822,13 @@ mod tests {
         reset(UsageWindow::FiveHour, passed);
         reset(UsageWindow::SevenDay, coming);
         the_machine_mut(&mut state).plan_usage = usage.clone();
-        let chip = plan_chip(&state, MACHINE, AccountId::DEFAULT, now());
+        let chip = plan_chip(&state, MACHINE, ProfileId::DEFAULT, now());
         let detail = choices(&state, MACHINE, now())[0].detail;
         if let Some(window) = usage.windows.get_mut(&UsageWindow::SevenDay) {
             window.resets_at = passed;
         }
         the_machine_mut(&mut state).plan_usage = usage;
-        let both_reset = plan_chip(&state, MACHINE, AccountId::DEFAULT, now());
+        let both_reset = plan_chip(&state, MACHINE, ProfileId::DEFAULT, now());
 
         assert_eq!(chip, PlanChip::Percent(Some(27)));
         assert_eq!(
@@ -1841,7 +1842,7 @@ mod tests {
     }
 
     #[test]
-    fn an_accounts_plan_was_updated_with_its_latest_window() {
+    fn a_profiles_plan_was_updated_with_its_latest_window() {
         let earlier = Timestamp::from_system_time(now() - Duration::from_secs(600));
         let later = Timestamp::from_system_time(now() - Duration::from_secs(60));
         let mut usage = usage(0.4, 0.2);
@@ -1872,22 +1873,22 @@ mod tests {
     }
 
     #[test]
-    fn the_resume_list_shows_the_pages_account_or_every_session_with_one_account() {
+    fn the_resume_list_shows_the_pages_profile_or_every_session_with_one_profile() {
         let mut state = state_with(Vec::new());
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         let mut drafts = Drafts::default();
         actions::open_new_agent(&mut state, &mut drafts);
-        let past = |id: &str, account: AccountId| PastSession {
-            id: ClaudeSessionId::new(id.to_owned()),
+        let past = |id: &str, profile: ProfileId| PastSession {
+            id: SessionId::new(id.to_owned()),
             title: id.to_owned(),
             folder: PathBuf::from("/work/app"),
             last_activity: Timestamp::from_unix_millis(1_000),
             turns: 2,
             first_prompt: None,
-            account,
+            profile,
         };
         the_machine_mut(&mut state).sessions = Loadable::Loaded(vec![
-            past("mine", AccountId::DEFAULT),
+            past("mine", ProfileId::DEFAULT),
             past("job", work()),
             past("bench", lab()),
         ]);
@@ -1900,37 +1901,37 @@ mod tests {
 
         let default = listed(&state, &drafts);
         drafts.new_agent.sessions.highlighted = 2;
-        pick_new_agent_account(&mut state, &mut drafts, work());
+        pick_new_agent_profile(&mut state, &mut drafts, work());
         let work_only = listed(&state, &drafts);
         let highlight = drafts.new_agent.sessions.highlighted;
         the_machine_mut(&mut state)
-            .accounts
-            .retain(|account| account.id.is_default());
-        let one_account = listed(&state, &drafts);
+            .profiles
+            .retain(|profile| profile.id.is_default());
+        let one_profile = listed(&state, &drafts);
 
         assert_eq!(default, ["mine"]);
         assert_eq!(work_only, ["job"]);
         assert_eq!(highlight, 0);
-        assert_eq!(one_account.len(), 3);
+        assert_eq!(one_profile.len(), 3);
     }
 
     #[test]
-    fn adding_an_account_proposes_its_folder_then_shows_how_to_sign_in() {
+    fn adding_a_profile_proposes_its_folder_then_shows_how_to_sign_in() {
         let mut state = state_with(Vec::new());
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         let mut drafts = Drafts::default();
-        open_add_account(&mut state, &mut drafts);
-        let form = |state: &AppState| match state.ui.pages.accounts() {
-            Some(AccountsPage::Add(form)) => form.clone(),
+        open_add_profile(&mut state, &mut drafts);
+        let form = |state: &AppState| match state.ui.pages.profiles() {
+            Some(ProfilesPage::Add(form)) => form.clone(),
             other => panic!("the add step, not {other:?}"),
         };
 
         let color = form(&state).color;
-        let proposed = type_account_name(&state, &mut drafts, "Client Work".to_owned());
-        let request = add_account(&mut state, &drafts);
-        let twice = add_account(&mut state, &drafts);
+        let proposed = type_profile_name(&state, &mut drafts, "Client Work".to_owned());
+        let request = add_profile(&mut state, &drafts);
+        let twice = add_profile(&mut state, &drafts);
         let new = named(
-            AccountId::new(3),
+            ProfileId::new(3),
             "Client Work",
             "/home/sam/.claude-client-work",
         );
@@ -1938,8 +1939,8 @@ mod tests {
             &mut state,
             MACHINE,
             color,
-            Ok(ResponseBody::Account(AccountState {
-                account: new.clone(),
+            Ok(ResponseBody::Profile(ProfileState {
+                profile: new.clone(),
                 sign_in: SignIn::NotSignedIn,
                 sign_in_command:
                     "CLAUDE_CONFIG_DIR='/home/sam/.claude-client-work' claude auth login".to_owned(),
@@ -1950,12 +1951,12 @@ mod tests {
             })),
         );
 
-        assert_eq!(color, AccountColor::Sand);
+        assert_eq!(color, ProfileColor::Sand);
         assert_eq!(proposed.as_deref(), Some("/home/sam/.claude-client-work"));
         let [
             Outgoing {
-                request: Request::AccountsAdd(params),
-                purpose: Purpose::AccountAdded { color: sent },
+                request: Request::ProfilesAdd(params),
+                purpose: Purpose::ProfileAdded { color: sent },
                 to: MACHINE,
             },
         ] = request.as_slice()
@@ -1964,19 +1965,19 @@ mod tests {
         };
         assert_eq!(params.name, "Client Work");
         assert_eq!(params.folder, None);
-        assert_eq!(*sent, AccountColor::Sand);
+        assert_eq!(*sent, ProfileColor::Sand);
         assert_eq!(twice, []);
         assert_eq!(form(&state).added, Some(new.id));
-        assert_eq!(color_of(&state, new.id), AccountColor::Sand);
+        assert_eq!(color_of(&state, new.id), ProfileColor::Sand);
         assert_eq!(
             the_machine(&state).sign_ins.sign_in(new.id),
             Some(SignIn::NotSignedIn)
         );
-        assert!(the_machine(&state).accounts.contains(&new));
-        close_add_account(&mut state);
+        assert!(the_machine(&state).profiles.contains(&new));
+        close_add_profile(&mut state);
         assert_eq!(
-            state.ui.pages.accounts(),
-            Some(&AccountsPage::List(AccountsView {
+            state.ui.pages.profiles(),
+            Some(&ProfilesPage::List(ProfilesView {
                 machine: MACHINE,
                 expanded: Some(new.id),
                 machine_menu: false,
@@ -1985,32 +1986,32 @@ mod tests {
         );
     }
 
-    fn color_of(state: &AppState, id: AccountId) -> AccountColor {
+    fn color_of(state: &AppState, id: ProfileId) -> ProfileColor {
         color(state, MACHINE, id)
     }
 
     #[test]
     fn a_typed_folder_stays_and_goes_with_the_request_and_a_refusal_shows() {
         let mut state = state_with(Vec::new());
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         let mut drafts = Drafts::default();
-        open_add_account(&mut state, &mut drafts);
+        open_add_profile(&mut state, &mut drafts);
 
-        type_account_folder(&mut drafts, "/srv/claude/client".to_owned());
-        let follows = type_account_name(&state, &mut drafts, "Client".to_owned());
+        type_profile_folder(&mut drafts, "/srv/claude/client".to_owned());
+        let follows = type_profile_name(&state, &mut drafts, "Client".to_owned());
         with_add_form(&mut state, |form| form.use_environment = true);
-        let request = add_account(&mut state, &drafts);
+        let request = add_profile(&mut state, &drafts);
         added(
             &mut state,
             MACHINE,
-            AccountColor::Pink,
-            Err("an account is already named Client".to_owned()),
+            ProfileColor::Pink,
+            Err("a profile is already named Client".to_owned()),
         );
 
         assert_eq!(follows, None);
         let [
             Outgoing {
-                request: Request::AccountsAdd(params),
+                request: Request::ProfilesAdd(params),
                 ..
             },
         ] = request.as_slice()
@@ -2019,59 +2020,59 @@ mod tests {
         };
         assert_eq!(params.folder, Some(PathBuf::from("/srv/claude/client")));
         assert_eq!(params.credentials, CredentialSource::Environment);
-        let Some(AccountsPage::Add(form)) = state.ui.pages.accounts() else {
+        let Some(ProfilesPage::Add(form)) = state.ui.pages.profiles() else {
             panic!("the add step");
         };
         assert!(!form.adding);
         assert_eq!(form.added, None);
         assert_eq!(
             form.error.as_deref(),
-            Some("The daemon did not add the account: an account is already named Client")
+            Some("The daemon did not add the profile: a profile is already named Client")
         );
     }
 
     #[test]
-    fn add_account_refuses_a_relative_folder() {
+    fn add_profile_refuses_a_relative_folder() {
         let mut state = state_with(Vec::new());
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         let mut drafts = Drafts::default();
-        open_add_account(&mut state, &mut drafts);
-        type_account_name(&state, &mut drafts, "Client".to_owned());
-        type_account_folder(&mut drafts, "claude/client".to_owned());
+        open_add_profile(&mut state, &mut drafts);
+        type_profile_name(&state, &mut drafts, "Client".to_owned());
+        type_profile_folder(&mut drafts, "claude/client".to_owned());
 
-        let request = add_account(&mut state, &drafts);
+        let request = add_profile(&mut state, &drafts);
 
         assert!(request.is_empty(), "{request:?}");
-        let Some(AccountsPage::Add(form)) = state.ui.pages.accounts() else {
+        let Some(ProfilesPage::Add(form)) = state.ui.pages.profiles() else {
             panic!("the add step");
         };
         assert!(!form.adding);
         assert_eq!(form.error.as_deref(), Some(folder_field::WHOLE_PATH));
-        assert_eq!(drafts.add_account.folder, "claude/client");
+        assert_eq!(drafts.add_profile.folder, "claude/client");
     }
 
-    /// The page closed while this computer added an account, and opened again on devbox's.
+    /// The page closed while this computer added a profile, and opened again on devbox's.
     #[test]
     fn an_answer_for_an_add_that_left_its_page_changes_no_other_add() {
         let mut state = state_with(Vec::new());
         let devbox = with_devbox(&mut state);
         let mut drafts = Drafts::default();
-        open_add_account(&mut state, &mut drafts);
-        drafts.add_account.name = "Client".to_owned();
-        let sent = add_account(&mut state, &drafts);
-        pages::close(&mut state, PageKey::Accounts);
+        open_add_profile(&mut state, &mut drafts);
+        drafts.add_profile.name = "Client".to_owned();
+        let sent = add_profile(&mut state, &drafts);
+        pages::close(&mut state, PageKey::Profiles);
         state.ui.selected = Some(devbox.app_agent(AgentId::new(1)));
-        open_add_account(&mut state, &mut drafts);
+        open_add_profile(&mut state, &mut drafts);
 
         added(
             &mut state,
             MACHINE,
-            AccountColor::Pink,
-            Err("an account is already named Client".to_owned()),
+            ProfileColor::Pink,
+            Err("a profile is already named Client".to_owned()),
         );
 
         assert_eq!(sent.len(), 1);
-        let Some(AccountsPage::Add(form)) = state.ui.pages.accounts() else {
+        let Some(ProfilesPage::Add(form)) = state.ui.pages.profiles() else {
             panic!("the add step");
         };
         assert_eq!(form.machine, devbox);
@@ -2079,13 +2080,13 @@ mod tests {
     }
 
     #[test]
-    fn no_folder_is_proposed_when_the_default_account_is_elsewhere() {
+    fn no_folder_is_proposed_when_the_default_profile_is_elsewhere() {
         let mut state = state_with(Vec::new());
-        the_machine_mut(&mut state).accounts =
-            vec![named(AccountId::DEFAULT, "Default", "/srv/claude-config")];
+        the_machine_mut(&mut state).profiles =
+            vec![named(ProfileId::DEFAULT, "Default", "/srv/claude-config")];
         let elsewhere = proposed_folder(&state, MACHINE, "Work");
-        the_machine_mut(&mut state).accounts =
-            vec![named(AccountId::DEFAULT, "Default", "home/.claude")];
+        the_machine_mut(&mut state).profiles =
+            vec![named(ProfileId::DEFAULT, "Default", "home/.claude")];
         let relative = proposed_folder(&state, MACHINE, "Work");
 
         assert_eq!(elsewhere, None);
@@ -2093,12 +2094,12 @@ mod tests {
     }
 
     #[test]
-    fn the_proposed_folder_takes_a_number_as_the_daemon_does_when_another_account_has_it() {
+    fn the_proposed_folder_takes_a_number_as_the_daemon_does_when_another_profile_has_it() {
         let mut state = state_with(Vec::new());
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         let unix = proposed_folder(&state, MACHINE, "Work");
-        the_machine_mut(&mut state).accounts = vec![
-            named(AccountId::DEFAULT, "Default", r"C:\Users\sam\.claude"),
+        the_machine_mut(&mut state).profiles = vec![
+            named(ProfileId::DEFAULT, "Default", r"C:\Users\sam\.claude"),
             named(work(), "Work", r"C:\Users\sam\.Claude-Work"),
             named(lab(), "Work 2", r"c:/users/sam/.claude-work-2"),
         ];
@@ -2108,24 +2109,24 @@ mod tests {
         assert_eq!(windows.as_deref(), Some(r"C:\Users\sam\.claude-work-3"));
     }
 
-    /// The new agent page with a typed folder, message and name, a picked account, model and
-    /// mode, and its account menu open, as "Manage accounts" finds it.
+    /// The new agent page with a typed folder, message and name, a picked profile, model and
+    /// mode, and its profile menu open, as "Manage profiles" finds it.
     fn new_agent_page(state: &mut AppState, drafts: &mut Drafts) -> NewAgentForm {
-        three_accounts(state);
+        three_profiles(state);
         actions::open_new_agent(state, drafts);
         drafts.folder_mut(FieldOwner::NewAgent).text = "/work/app".to_owned();
         drafts.new_agent.prompt.text = "Fix the parser".to_owned();
         drafts.new_agent.name = "Parser fix".to_owned();
-        pick_new_agent_account(state, drafts, lab());
+        pick_new_agent_profile(state, drafts, lab());
         actions::with_new_agent_form(state, |form| {
             form.model = Some("opus".to_owned());
             form.mode = Some(PermissionMode::AcceptEdits);
-            form.menu = Some(FormMenu::Account);
+            form.menu = Some(FormMenu::Profile);
         });
         let Some(form) = state.ui.pages.new_agent().cloned() else {
             panic!("expected the new agent page");
         };
-        // "Manage accounts" in that menu closes it as Accounts opens.
+        // "Manage profiles" in that menu closes it as Profiles opens.
         NewAgentForm { menu: None, ..form }
     }
 
@@ -2138,32 +2139,32 @@ mod tests {
     }
 
     #[test]
-    fn the_new_agent_page_stays_as_it_was_while_accounts_open_and_close() {
+    fn the_new_agent_page_stays_as_it_was_while_profiles_open_and_close() {
         let mut state = state_with(Vec::new());
         let mut drafts = Drafts::default();
         let form = new_agent_page(&mut state, &mut drafts);
         let typed_before = typed(&drafts);
         let kept = Some(form.clone());
 
-        open_accounts(&mut state, None);
-        let held = state.ui.pages.accounts().cloned();
+        open_profiles(&mut state, None);
+        let held = state.ui.pages.profiles().cloned();
         let beside = state.ui.pages.new_agent().cloned();
-        pages::close(&mut state, PageKey::Accounts);
+        pages::close(&mut state, PageKey::Profiles);
         let after_close = state.ui.pages.new_agent().cloned();
-        open_accounts(&mut state, None);
+        open_profiles(&mut state, None);
         let escaped = state.ui.close_overlays();
-        let after_escape = state.ui.pages.accounts().is_some();
-        open_add_account(&mut state, &mut drafts);
-        close_add_account(&mut state);
-        let after_done = state.ui.pages.accounts().cloned();
-        pages::close(&mut state, PageKey::Accounts);
+        let after_escape = state.ui.pages.profiles().is_some();
+        open_add_profile(&mut state, &mut drafts);
+        close_add_profile(&mut state);
+        let after_done = state.ui.pages.profiles().cloned();
+        pages::close(&mut state, PageKey::Profiles);
         let after_done_and_close = state.ui.pages.new_agent().cloned();
-        open_accounts(&mut state, None);
-        open_add_account(&mut state, &mut drafts);
+        open_profiles(&mut state, None);
+        open_add_profile(&mut state, &mut drafts);
         state.ui.close_overlays();
-        let after_add_escape = state.ui.pages.accounts().cloned();
+        let after_add_escape = state.ui.pages.profiles().cloned();
 
-        let list = Some(AccountsPage::List(AccountsView {
+        let list = Some(ProfilesPage::List(ProfilesView {
             machine: MACHINE,
             expanded: None,
             machine_menu: false,
@@ -2176,26 +2177,26 @@ mod tests {
         assert!(after_escape);
         assert_eq!(after_done, list);
         assert_eq!(after_done_and_close, kept);
-        assert!(matches!(after_add_escape, Some(AccountsPage::Add(_))));
+        assert!(matches!(after_add_escape, Some(ProfilesPage::Add(_))));
         assert_eq!(state.ui.pages.new_agent(), kept.as_ref());
         assert_eq!(typed(&drafts), typed_before);
     }
 
     #[test]
-    fn accounts_opened_elsewhere_close_to_nothing() {
+    fn profiles_opened_elsewhere_close_to_nothing() {
         let mut state = state_with(Vec::new());
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         let mut drafts = Drafts::default();
 
-        open_accounts(&mut state, Some(work()));
-        pages::close(&mut state, PageKey::Accounts);
+        open_profiles(&mut state, Some(work()));
+        pages::close(&mut state, PageKey::Profiles);
         let after_close = state.ui.pages.is_empty();
-        open_accounts(&mut state, None);
+        open_profiles(&mut state, None);
         let escaped = state.ui.close_overlays();
-        let after_escape = state.ui.pages.accounts().is_some();
-        open_add_account(&mut state, &mut drafts);
-        close_add_account(&mut state);
-        pages::close(&mut state, PageKey::Accounts);
+        let after_escape = state.ui.pages.profiles().is_some();
+        open_add_profile(&mut state, &mut drafts);
+        close_add_profile(&mut state);
+        pages::close(&mut state, PageKey::Profiles);
         let after_add = state.ui.pages.is_empty();
 
         assert!(after_close);
@@ -2206,41 +2207,41 @@ mod tests {
     }
 
     #[test]
-    fn the_new_agent_page_beside_accounts_follows_its_start() {
+    fn the_new_agent_page_beside_profiles_follows_its_start() {
         let mut state = state_with(Vec::new());
         let mut drafts = Drafts::default();
         let form = new_agent_page(&mut state, &mut drafts);
         actions::with_new_agent_form(&mut state, |form| form.starting = true);
 
-        open_accounts(&mut state, None);
+        open_profiles(&mut state, None);
         if let Some(form) = state.ui.pages.new_agent_mut() {
             form.starting = false;
         }
-        pages::close(&mut state, PageKey::Accounts);
+        pages::close(&mut state, PageKey::Profiles);
         let after_refusal = state.ui.pages.new_agent().cloned();
-        open_accounts(&mut state, None);
+        open_profiles(&mut state, None);
         pages::close(&mut state, PageKey::NewAgent);
 
         assert_eq!(after_refusal, Some(form));
         assert_eq!(state.ui.pages.new_agent(), None);
         assert!(
-            state.ui.pages.accounts().is_some(),
+            state.ui.pages.profiles().is_some(),
             "the start closes the new agent page alone"
         );
     }
 
     #[test]
-    fn shortcuts_keep_the_new_agent_page_beside_accounts() {
+    fn shortcuts_keep_the_new_agent_page_beside_profiles() {
         let mut state = state_with(vec![in_folder(1, "/work/app", work())]);
         state.ui.selected = Some(AgentId::new(1));
         let mut drafts = Drafts::default();
         let form = new_agent_page(&mut state, &mut drafts);
         let typed_before = typed(&drafts);
         let both_open = |state: &AppState| {
-            state.ui.pages.accounts().is_some() && state.ui.pages.new_agent() == Some(&form)
+            state.ui.pages.profiles().is_some() && state.ui.pages.new_agent() == Some(&form)
         };
 
-        open_accounts(&mut state, None);
+        open_profiles(&mut state, None);
         actions::toggle_switcher(&mut state, &mut drafts);
         let switcher = state.ui.dialog.clone();
         let after_switcher = both_open(&state);
@@ -2261,18 +2262,18 @@ mod tests {
 
     /// The login the open card's sign-in command makes, as the page shows it.
     fn card_login(state: &AppState) -> Option<LoginKind> {
-        let Some(AccountsPage::List(view)) = state.ui.pages.accounts() else {
+        let Some(ProfilesPage::List(view)) = state.ui.pages.profiles() else {
             return None;
         };
         let id = view.expanded?;
         Some(shown_login(state, view.machine, id, view.login))
     }
 
-    /// What `accounts.list` answers of the Work account, signed in with a login of `login`.
+    /// What `profiles.list` answers of the Work profile, signed in with a login of `login`.
     fn work_with_login(state: &AppState, login: Option<LoginKind>) -> ResponseBody {
-        ResponseBody::Accounts {
-            accounts: vec![AccountState {
-                account: account(state, MACHINE, work()).cloned().unwrap(),
+        ResponseBody::Profiles {
+            profiles: vec![ProfileState {
+                profile: profile(state, MACHINE, work()).cloned().unwrap(),
                 sign_in: SignIn::SignedIn,
                 sign_in_command: "claude auth login".to_owned(),
                 console_sign_in_command: Some("claude auth login --console".to_owned()),
@@ -2284,25 +2285,25 @@ mod tests {
         }
     }
 
-    /// A card opens on the kind of login the daemon found for its account, else on a
+    /// A card opens on the kind of login the daemon found for its profile, else on a
     /// subscription's, and from a link as from a click.
     #[test]
-    fn a_card_opens_on_the_accounts_kind_of_login() {
+    fn a_card_opens_on_the_profiles_kind_of_login() {
         let mut state = state_with(vec![in_folder(1, "/work/app", work())]);
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         signed(&mut state, work(), SignIn::SignedIn);
         signed(&mut state, lab(), SignIn::NotSignedIn);
         if let Some(known) = the_machine_mut(&mut state).sign_ins.states.get_mut(&work()) {
             known.login = Some(LoginKind::Console);
         }
 
-        open_accounts(&mut state, None);
-        toggle_account(&mut state, work());
+        open_profiles(&mut state, None);
+        toggle_profile(&mut state, work());
         let clicked = card_login(&state);
-        toggle_account(&mut state, lab());
+        toggle_profile(&mut state, lab());
         let unknown = card_login(&state);
-        pages::close(&mut state, PageKey::Accounts);
-        open_accounts(&mut state, Some(work()));
+        pages::close(&mut state, PageKey::Profiles);
+        open_profiles(&mut state, Some(work()));
         let linked = card_login(&state);
 
         assert_eq!(clicked, Some(LoginKind::Console));
@@ -2310,14 +2311,14 @@ mod tests {
         assert_eq!(linked, Some(LoginKind::Console));
     }
 
-    /// A card opened before the daemon told the account's kind of login, as while `accounts.list`
+    /// A card opened before the daemon told the profile's kind of login, as while `profiles.list`
     /// runs `claude auth status` after a connection, shows the kind once the answer arrives. A
     /// login the user picked stays picked.
     #[test]
     fn a_card_opened_before_the_daemon_answered_shows_the_kind_it_finds() {
         let mut state = state_with(vec![in_folder(1, "/work/app", work())]);
-        three_accounts(&mut state);
-        open_accounts(&mut state, Some(work()));
+        three_profiles(&mut state);
+        open_profiles(&mut state, Some(work()));
         let before = card_login(&state);
         let answer = work_with_login(&state, Some(LoginKind::Console));
         listed(&mut state, MACHINE, Ok(answer));
@@ -2332,24 +2333,24 @@ mod tests {
         assert_eq!(picked, Some(LoginKind::Subscription));
     }
 
-    /// The add page closes onto the new account's card with the login picked on the page, else
+    /// The add page closes onto the new profile's card with the login picked on the page, else
     /// with the one the daemon found, as in a folder that already holds a Console key.
     #[test]
     fn the_add_page_closes_onto_the_login_picked_else_found() {
         let closed_onto = |picked: Option<LoginKind>| {
             let mut state = state_with(Vec::new());
-            three_accounts(&mut state);
+            three_profiles(&mut state);
             let mut drafts = Drafts::default();
-            open_add_account(&mut state, &mut drafts);
-            type_account_name(&state, &mut drafts, "Client Work".to_owned());
-            add_account(&mut state, &drafts);
-            let new = named(AccountId::new(3), "Client Work", "/home/sam/.claude-client");
+            open_add_profile(&mut state, &mut drafts);
+            type_profile_name(&state, &mut drafts, "Client Work".to_owned());
+            add_profile(&mut state, &drafts);
+            let new = named(ProfileId::new(3), "Client Work", "/home/sam/.claude-client");
             added(
                 &mut state,
                 MACHINE,
-                AccountColor::Sand,
-                Ok(ResponseBody::Account(AccountState {
-                    account: new,
+                ProfileColor::Sand,
+                Ok(ResponseBody::Profile(ProfileState {
+                    profile: new,
                     sign_in: SignIn::SignedIn,
                     sign_in_command: "claude auth login".to_owned(),
                     console_sign_in_command: Some("claude auth login --console".to_owned()),
@@ -2361,7 +2362,7 @@ mod tests {
             if let Some(kind) = picked {
                 with_add_form(&mut state, |form| form.login = Some(kind));
             }
-            close_add_account(&mut state);
+            close_add_profile(&mut state);
             card_login(&state)
         };
 
@@ -2373,41 +2374,41 @@ mod tests {
     }
 
     #[test]
-    fn the_accounts_page_renames_changes_and_removes_only_a_free_account() {
+    fn the_profiles_page_renames_changes_and_removes_only_a_free_profile() {
         let mut state = state_with(vec![in_folder(1, "/work/app", work())]);
-        three_accounts(&mut state);
-        open_accounts(&mut state, None);
-        toggle_account(&mut state, work());
-        let opened = state.ui.pages.accounts().cloned();
-        toggle_account(&mut state, work());
-        let closed = state.ui.pages.accounts().cloned();
+        three_profiles(&mut state);
+        open_profiles(&mut state, None);
+        toggle_profile(&mut state, work());
+        let opened = state.ui.pages.profiles().cloned();
+        toggle_profile(&mut state, work());
+        let closed = state.ui.pages.profiles().cloned();
 
-        let same_name = rename_account(&state, MACHINE, work(), " Work ");
-        let empty = rename_account(&state, MACHINE, work(), "  ");
-        let renamed = rename_account(&state, MACHINE, work(), "Job");
+        let same_name = rename_profile(&state, MACHINE, work(), " Work ");
+        let empty = rename_profile(&state, MACHINE, work(), "  ");
+        let renamed = rename_profile(&state, MACHINE, work(), "Job");
         let key = set_environment_credentials(MACHINE, work(), true);
-        set_color(&mut state, MACHINE, lab(), AccountColor::Green);
+        set_color(&mut state, MACHINE, lab(), ProfileColor::Green);
 
         assert_eq!(
             opened,
-            Some(AccountsPage::List(AccountsView {
+            Some(ProfilesPage::List(ProfilesView {
                 machine: MACHINE,
                 expanded: Some(work()),
                 machine_menu: false,
                 login: None,
             }))
         );
-        assert_eq!(closed, Some(AccountsPage::List(AccountsView::default())));
+        assert_eq!(closed, Some(ProfilesPage::List(ProfilesView::default())));
         assert_eq!(same_name, []);
         assert_eq!(empty, []);
         assert!(matches!(
             renamed.as_slice(),
-            [Outgoing { request: Request::AccountsChange(AccountChangeParams { name: Some(name), credentials: None, .. }), .. }] if name == "Job"
+            [Outgoing { request: Request::ProfilesChange(ProfileChangeParams { name: Some(name), credentials: None, .. }), .. }] if name == "Job"
         ));
         assert!(matches!(
             key.as_slice(),
             [Outgoing {
-                request: Request::AccountsChange(AccountChangeParams {
+                request: Request::ProfilesChange(ProfileChangeParams {
                     name: None,
                     credentials: Some(CredentialSource::Environment),
                     ..
@@ -2415,9 +2416,9 @@ mod tests {
                 ..
             }]
         ));
-        assert_eq!(color(&state, MACHINE, lab()), AccountColor::Green);
+        assert_eq!(color(&state, MACHINE, lab()), ProfileColor::Green);
         assert_eq!(
-            remove_block(&state, MACHINE, AccountId::DEFAULT),
+            remove_block(&state, MACHINE, ProfileId::DEFAULT),
             Some(RemoveBlock::Default)
         );
         assert_eq!(
@@ -2425,25 +2426,25 @@ mod tests {
             Some(RemoveBlock::InUse(1))
         );
         assert_eq!(remove_block(&state, MACHINE, lab()), None);
-        assert_eq!(remove_account(&mut state, MACHINE, work()), []);
+        assert_eq!(remove_profile(&mut state, MACHINE, work()), []);
         assert!(matches!(
-            remove_account(&mut state, MACHINE, lab()).as_slice(),
-            [Outgoing { request: Request::AccountsRemove(AccountParams { account }), .. }] if *account == lab()
+            remove_profile(&mut state, MACHINE, lab()).as_slice(),
+            [Outgoing { request: Request::ProfilesRemove(ProfileParams { profile }), .. }] if *profile == lab()
         ));
     }
 
     #[test]
     fn the_sign_in_states_are_asked_once_then_again_on_check() {
         let mut state = state_with(Vec::new());
-        let without_accounts = list_request(&mut state, MACHINE);
-        three_accounts(&mut state);
+        let without_profiles = list_request(&mut state, MACHINE);
+        three_profiles(&mut state);
         let first = list_request(&mut state, MACHINE);
         let while_asked = list_request(&mut state, MACHINE);
         listed(
             &mut state,
             MACHINE,
-            Ok(ResponseBody::Accounts {
-                accounts: Vec::new(),
+            Ok(ResponseBody::Profiles {
+                profiles: Vec::new(),
                 environment_credentials: EnvironmentCredentials::Set,
             }),
         );
@@ -2451,11 +2452,11 @@ mod tests {
         check_again(&mut state, MACHINE);
         let again = list_request(&mut state, MACHINE);
 
-        assert_eq!(without_accounts, None);
+        assert_eq!(without_profiles, None);
         assert!(matches!(
             first,
             Some(Outgoing {
-                request: Request::AccountsList,
+                request: Request::ProfilesList,
                 ..
             })
         ));
@@ -2469,25 +2470,25 @@ mod tests {
     }
 
     #[test]
-    fn an_account_change_while_the_daemon_is_asked_asks_it_again() {
+    fn a_profile_change_while_the_daemon_is_asked_asks_it_again() {
         let mut state = state_with(Vec::new());
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         let asked = list_request(&mut state, MACHINE);
-        let accounts = the_machine(&state).accounts.clone();
+        let profiles = the_machine(&state).profiles.clone();
         super::super::apply::apply(
             &mut state,
             &mut Drafts::default(),
             EventRecord {
                 seq: Seq::new(1),
-                event: Event::AccountsChanged { accounts },
+                event: Event::ProfilesChanged { profiles },
             },
             MACHINE,
         );
         listed(
             &mut state,
             MACHINE,
-            Ok(ResponseBody::Accounts {
-                accounts: Vec::new(),
+            Ok(ResponseBody::Profiles {
+                profiles: Vec::new(),
                 environment_credentials: EnvironmentCredentials::Unset,
             }),
         );
@@ -2495,8 +2496,8 @@ mod tests {
         listed(
             &mut state,
             MACHINE,
-            Ok(ResponseBody::Accounts {
-                accounts: Vec::new(),
+            Ok(ResponseBody::Profiles {
+                profiles: Vec::new(),
                 environment_credentials: EnvironmentCredentials::Unset,
             }),
         );
@@ -2520,7 +2521,7 @@ mod tests {
             cost: CostUsd::new(0.0),
             usage: TokenUsage::default(),
             outcome,
-            error: Some("The account is not signed in".to_owned()),
+            error: Some("The profile is not signed in".to_owned()),
             ended_at: None,
         })
     }
@@ -2563,9 +2564,9 @@ mod tests {
         waiting.sign_in_wait = SignInWait::Waiting;
         waiting.status = AgentStatus::NeedsYou;
         let mut state = state_with(vec![waiting.clone()]);
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         let notice = ItemBody::Notice {
-            text: "The account Work is not signed in.".to_owned(),
+            text: "The profile Work is not signed in.".to_owned(),
             detail: None,
             kind: NoticeKind::Plain,
         };
@@ -2630,7 +2631,7 @@ mod tests {
     #[test]
     fn the_message_goes_again_once_and_again_after_a_failed_send() {
         let mut state = state_with(vec![in_folder(1, "/work/app", work())]);
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         let agent = AgentId::new(1);
         let entry = state.agents.get_mut(&agent).unwrap();
         entry.transcript.merge_page(HistoryPage {
@@ -2668,7 +2669,7 @@ mod tests {
         waiting.sign_in_wait = SignInWait::Waiting;
         waiting.status = AgentStatus::NeedsYou;
         let mut state = state_with(vec![waiting]);
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         let agent = AgentId::new(1);
         let entry = state.agents.get_mut(&agent).unwrap();
         entry.transcript.merge_page(HistoryPage {
@@ -2702,7 +2703,7 @@ mod tests {
         waiting.sign_in_wait = SignInWait::Waiting;
         waiting.status = AgentStatus::NeedsYou;
         let mut state = state_with(vec![waiting]);
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         let agent = AgentId::new(1);
         let entry = state.agents.get_mut(&agent).unwrap();
         entry.transcript.merge_page(HistoryPage {
@@ -2731,7 +2732,7 @@ mod tests {
         waiting.sign_in_wait = SignInWait::Waiting;
         waiting.status = AgentStatus::NeedsYou;
         let mut state = state_with(vec![waiting]);
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         signed(&mut state, lab(), SignIn::NotSignedIn);
         let agent = AgentId::new(1);
         let entry = state.agents.get_mut(&agent).unwrap();
@@ -2757,23 +2758,23 @@ mod tests {
     }
 
     #[test]
-    fn only_an_environment_account_with_a_key_or_token_set_had_them_refused() {
+    fn only_an_environment_profile_with_a_key_or_token_set_had_them_refused() {
         let mut state = state_with(Vec::new());
-        three_accounts(&mut state);
+        three_profiles(&mut state);
 
         the_machine_mut(&mut state).sign_ins.environment_credentials =
             EnvironmentCredentials::Unset;
         let without = credentials_refused(&state, MACHINE, lab());
         the_machine_mut(&mut state).sign_ins.environment_credentials = EnvironmentCredentials::Set;
         let with = credentials_refused(&state, MACHINE, lab());
-        let signed_in_account = credentials_refused(&state, MACHINE, work());
+        let signed_in_profile = credentials_refused(&state, MACHINE, work());
 
         assert!(
             !without,
             "with nothing set, Claude Code used the folder's login"
         );
         assert!(with);
-        assert!(!signed_in_account);
+        assert!(!signed_in_profile);
     }
 
     #[test]
@@ -2802,9 +2803,9 @@ mod tests {
     }
 
     #[test]
-    fn the_notification_of_an_agent_without_login_names_its_account() {
+    fn the_notification_of_an_agent_without_login_names_its_profile() {
         let mut state = state_with(vec![in_folder(1, "/work/app", work())]);
-        three_accounts(&mut state);
+        three_profiles(&mut state);
         let mut drafts = Drafts::default();
         let mut waiting = in_folder(1, "/work/app", work());
         waiting.status = AgentStatus::NeedsYou;
@@ -2822,7 +2823,7 @@ mod tests {
 
         assert_eq!(
             alert.map(|alert| alert.body).as_deref(),
-            Some("The account Work is not signed in.")
+            Some("The profile Work is not signed in.")
         );
     }
 }

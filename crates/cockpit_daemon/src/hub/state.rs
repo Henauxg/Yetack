@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_protocol::{
-    AccountId, AccountPlanUsage, AgentDetails, AgentId, DaemonId, DetailsChange, Event,
-    EventRecord, Frame, PlanUsage, Prompt, PromptId, Seq, ServerMessage, SignIn, Snapshot, TaskId,
+    AgentDetails, AgentId, DaemonId, DetailsChange, Event, EventRecord, Frame, PlanUsage,
+    ProfileId, ProfilePlanUsage, Prompt, PromptId, Seq, ServerMessage, SignIn, Snapshot, TaskId,
     Timestamp,
 };
 #[cfg(test)]
@@ -19,7 +19,6 @@ use tokio::sync::oneshot;
 use tokio::sync::{Semaphore, mpsc};
 use tokio::time::MissedTickBehavior;
 
-use crate::accounts::KnownLogin;
 use crate::agent_tools::AgentTools;
 use crate::daemon_config::DaemonConfig;
 use crate::harness::{Harness, Line};
@@ -35,6 +34,7 @@ use crate::hub::transfers::Transfers;
 use crate::hub::{claude_probe, spend, tasks};
 use crate::machine_load::LoadSampler;
 use crate::process::ProcessHandle;
+use crate::profiles::KnownLogin;
 use crate::session_copy;
 use crate::store::{
     AgentRecord, AgentsFile, DaemonSettings, DetailsFrame, EventLogs, LogName, ScheduledFile,
@@ -46,8 +46,8 @@ use crate::transcript::AgentView;
 /// it reconnects.
 pub(super) const CLIENT_QUEUE: usize = 4096;
 
-/// How often the hub checks whether each account signed in or out: two files' metadata per
-/// account, and `claude auth status` for an account whose files changed.
+/// How often the hub checks whether each profile signed in or out: two files' metadata per
+/// profile, and `claude auth status` for a profile whose files changed.
 const SIGN_IN_CHECK: Duration = Duration::from_secs(3);
 /// How often the hub looks for working agents that turned quiet.
 const QUIET_CHECK: Duration = Duration::from_secs(1);
@@ -71,9 +71,9 @@ pub(crate) struct Hub {
     pub(super) next_agent: AgentId,
     pub(super) replay_floor: Option<Seq>,
     pub(super) settings: DaemonSettings,
-    /// Each account's plan usage, once one of its agents reported it.
-    pub(super) plan_usage: BTreeMap<AccountId, PlanUsage>,
-    /// What each account's agents spent, as `account-spend.json` keeps it.
+    /// Each profile's plan usage, once one of its agents reported it.
+    pub(super) plan_usage: BTreeMap<ProfileId, PlanUsage>,
+    /// What each profile's agents spent, as `account-spend.json` keeps it.
     pub(super) spend: SpendFile,
     pub(super) logs: EventLogs,
     pub(super) last_seq: Option<Seq>,
@@ -82,12 +82,12 @@ pub(crate) struct Hub {
     pub(super) inputs: mpsc::Sender<HubInput>,
     /// Samples the machine's load while clients ask for it.
     pub(super) load: LoadSampler,
-    /// Whether each account was signed in at the last periodic check.
-    pub(super) sign_ins: BTreeMap<AccountId, SignIn>,
-    /// What the last checks found of each account's login, which the next periodic check asks
+    /// Whether each profile was signed in at the last periodic check.
+    pub(super) sign_ins: BTreeMap<ProfileId, SignIn>,
+    /// What the last checks found of each profile's login, which the next periodic check asks
     /// Claude Code about again only once its files changed.
-    pub(super) known_logins: BTreeMap<AccountId, KnownLogin>,
-    /// A periodic check of the accounts' logins runs.
+    pub(super) known_logins: BTreeMap<ProfileId, KnownLogin>,
+    /// A periodic check of the profiles' logins runs.
     pub(super) checking_sign_ins: bool,
     pub(super) terminals: Terminals,
     /// Where a terminal of the machine starts when the client names no folder.
@@ -327,7 +327,7 @@ impl Hub {
     }
 
     /// Resumes the agents that were running, then serves inputs until the daemon stops. Every
-    /// [`SIGN_IN_CHECK`], it checks whether each account signed in or out.
+    /// [`SIGN_IN_CHECK`], it checks whether each profile signed in or out.
     pub(crate) async fn run(mut self, mut inputs: mpsc::Receiver<HubInput>) {
         if let Err(error) = self.state.clear_incoming() {
             tracing::warn!(%error, "cannot delete the transfers of an earlier daemon");
@@ -465,17 +465,17 @@ impl Hub {
                 landed,
                 reply,
             } => self.import_landed(transfer, landed, reply),
-            HubInput::AccountsChecked {
-                accounts,
+            HubInput::ProfilesChecked {
+                profiles,
                 logins,
                 reply,
-            } => self.accounts_checked(accounts, &logins, reply),
+            } => self.profiles_checked(profiles, &logins, reply),
             HubInput::SignInsChecked(check) => self.sign_ins_checked(check),
             HubInput::UsageRead {
-                account,
+                profile,
                 read,
                 reply,
-            } => self.usage_read(account, read, reply),
+            } => self.usage_read(profile, read, reply),
             HubInput::TaskRunStarted {
                 task,
                 at,
@@ -541,14 +541,14 @@ impl Hub {
     }
 
     pub(super) fn snapshot(&self) -> Snapshot {
-        let accounts = self.accounts();
-        let other_plan_usage: Vec<AccountPlanUsage> = accounts
+        let profiles = self.profiles();
+        let other_plan_usage: Vec<ProfilePlanUsage> = profiles
             .iter()
-            .filter(|account| !account.id.is_default())
-            .filter_map(|account| {
-                let usage = self.plan_usage.get(&account.id)?.clone();
-                Some(AccountPlanUsage {
-                    account: account.id,
+            .filter(|profile| !profile.id.is_default())
+            .filter_map(|profile| {
+                let usage = self.plan_usage.get(&profile.id)?.clone();
+                Some(ProfilePlanUsage {
+                    profile: profile.id,
                     usage,
                 })
             })
@@ -561,12 +561,12 @@ impl Hub {
                 .collect(),
             plan_usage: self
                 .plan_usage
-                .get(&AccountId::DEFAULT)
+                .get(&ProfileId::DEFAULT)
                 .cloned()
                 .unwrap_or_default(),
             settings: self.settings.shared.clone(),
             last_seq: self.last_seq,
-            accounts,
+            profiles,
             other_plan_usage,
         }
     }
@@ -837,7 +837,7 @@ fn saved_record(agent: &Agent) -> Option<AgentRecord> {
         }
         if let Some(place) = pending.goes_back_to() {
             record.folder.clone_from(&place.folder);
-            record.account = place.account;
+            record.profile = place.profile;
         }
     }
     Some(record)
@@ -863,10 +863,10 @@ mod tests {
     use std::path::Path;
 
     use cockpit_protocol::{
-        AgentParams, BackgroundTaskId, ItemId, Mark, Position, PromptId, Request, ResponseBody,
-        ResponseResult, ScheduledPrompt, ScheduledPromptId, SendTrigger, Settings, Subagent,
-        SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem, TaskStatus, WaitingPrompt,
-        WaitingState,
+        AgentParams, BackgroundTaskId, HarnessKind, ItemId, Mark, Position, PromptId, Request,
+        ResponseBody, ResponseResult, ScheduledPrompt, ScheduledPromptId, SendTrigger, Settings,
+        Subagent, SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem, TaskStatus,
+        WaitingPrompt, WaitingState,
     };
     use tokio::sync::oneshot;
 
@@ -894,7 +894,8 @@ mod tests {
                 past: None,
                 position: Position::default(),
                 process: None,
-                account: AccountId::DEFAULT,
+                profile: ProfileId::DEFAULT,
+                harness: HarnessKind::ClaudeCode,
                 mark: Mark::Unmarked,
                 resume_as: ResumeAs::Same,
                 task: None,

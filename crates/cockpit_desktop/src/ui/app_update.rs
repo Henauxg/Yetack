@@ -17,10 +17,10 @@ use crate::app_update::{
 };
 use crate::connection::{Clock, Cockpit};
 use crate::desktop_state::DesktopState;
-use crate::ui::accounts::CommandBox;
 use crate::ui::code::{CopyButton, CopyLook};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::{Presence, use_presence};
+use crate::ui::profiles::CommandBox;
 use crate::ui::settings::APP_ICON;
 use crate::voice_desk::{VoiceCommand, VoiceDesk};
 use crate::{APP_NAME, self_update};

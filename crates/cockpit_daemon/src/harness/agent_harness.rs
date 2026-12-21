@@ -83,7 +83,7 @@ impl Harness {
     }
 
     /// The cost the harness restored with a resumed session, read from its session file. Returns
-    /// what the process spent before that cost came, for the account's spend.
+    /// what the process spent before that cost came, for the profile's spend.
     pub(crate) fn set_restored_cost(
         &mut self,
         view: &mut AgentView,

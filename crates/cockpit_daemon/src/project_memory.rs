@@ -113,9 +113,9 @@ fn write_note(mut created: File, note: &[u8], path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    fn place(root: &Path, account: &str, folder: &Path) -> SessionPlace {
+    fn place(root: &Path, profile: &str, folder: &Path) -> SessionPlace {
         SessionPlace {
-            claude_folder: root.join(account),
+            claude_folder: root.join(profile),
             folder: folder.to_owned(),
         }
     }

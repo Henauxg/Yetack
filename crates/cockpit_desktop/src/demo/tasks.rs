@@ -13,10 +13,10 @@ use cockpit_app::state::tasks::{self, TaskListing};
 use cockpit_app::state::{AgentEntry, AppState};
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    AccountId, AgentId, AgentStatus, AgentWorks, AnswerState, Approval, Base64, ErrorCode,
-    HistoryPage, Image, ImageMediaType, ItemBody, KeepRuns, LastRunWorks, MAX_RUN_HISTORY,
-    MessageOrigin, MissedRun, OlderItems, PendingId, Position, Request, ResponseBody, RunOutcome,
-    RunsIn, Schedule, SendTrigger, Task, TaskId, TaskRun, TaskSpec, TaskTime, Timestamp, Weekday,
+    AgentId, AgentStatus, AgentWorks, AnswerState, Approval, Base64, ErrorCode, HistoryPage, Image,
+    ImageMediaType, ItemBody, KeepRuns, LastRunWorks, MAX_RUN_HISTORY, MessageOrigin, MissedRun,
+    OlderItems, PendingId, Position, ProfileId, Request, ResponseBody, RunOutcome, RunsIn,
+    Schedule, SendTrigger, Task, TaskId, TaskRun, TaskSpec, TaskTime, Timestamp, Weekday,
 };
 use jiff::tz::TimeZone;
 use serde_json::Value;
@@ -76,7 +76,7 @@ pub fn add(state: &mut AppState, now: SystemTime) {
         if_missed: MissedRun::RunOnce,
     };
     let new_agent = |folder: &str| RunsIn::NewAgent {
-        account: AccountId::DEFAULT,
+        profile: ProfileId::DEFAULT,
         folder: PathBuf::from(folder),
         if_last_run_works: LastRunWorks::Skip,
         keep: KeepRuns::All,

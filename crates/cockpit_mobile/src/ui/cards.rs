@@ -1,5 +1,5 @@
 //! The cards that wait for your answer in the chat: an approval, a plan, Claude's questions and
-//! the sign-in of an account, and the line of a request once answered.
+//! the sign-in of a profile, and the line of a request once answered.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use cockpit_app::render::{self, DiffRow, LineKind};
 use cockpit_app::state::cards::{self, RequestAnswer};
 use cockpit_app::state::sign_in_card::{self, Emphasis, StatusTone, TextPart};
-use cockpit_app::state::{QuestionDraft, accounts, actions};
+use cockpit_app::state::{QuestionDraft, actions, profiles};
 use cockpit_protocol::{
     AgentId, AnswerState, ApprovalDecision, ItemId, PlanDecision, Question, Selection,
 };
@@ -583,7 +583,7 @@ fn EndedQuestion(question: Question) -> Element {
     }
 }
 
-/// The card of an agent whose turn found no login: how to sign in, whether the account is signed
+/// The card of an agent whose turn found no login: how to sign in, whether the profile is signed
 /// in now, and the message to send again.
 #[component]
 pub fn SignInCard(agent: AgentId) -> Element {
@@ -594,7 +594,7 @@ pub fn SignInCard(agent: AgentId) -> Element {
         let Some(card) = sign_in_card::card(&state, agent) else {
             return rsx! {};
         };
-        let status = sign_in_card::status(&state, card.machine, card.account, now());
+        let status = sign_in_card::status(&state, card.machine, card.profile, now());
         (card, status)
     };
     let machine = card.machine;
@@ -629,7 +629,7 @@ pub fn SignInCard(agent: AgentId) -> Element {
                             class: "button",
                             r#type: "button",
                             disabled: status.checking,
-                            onclick: move |_| phone.update(|state, _| accounts::check_again(state, machine)),
+                            onclick: move |_| phone.update(|state, _| profiles::check_again(state, machine)),
                             if status.checking {
                                 span { class: "spinner", aria_hidden: true }
                             } else {
@@ -652,7 +652,7 @@ pub fn SignInCard(agent: AgentId) -> Element {
                 class: if sends { "button primary" } else { "button" },
                 r#type: "button",
                 disabled: !sends,
-                onclick: move |_| phone.change(|state, _| accounts::send_again(state, agent)),
+                onclick: move |_| phone.change(|state, _| profiles::send_again(state, agent)),
                 "{sign_in_card::SEND_AGAIN}"
             }
             if let Some(note) = card.others_note() {

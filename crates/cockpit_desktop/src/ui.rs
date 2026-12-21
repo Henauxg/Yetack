@@ -1,7 +1,5 @@
 //! The components, matching the round 5 mockups.
 
-mod account_copy;
-mod accounts;
 mod agent_map;
 mod agent_schedules;
 mod app;
@@ -53,6 +51,8 @@ mod palette;
 mod popout;
 mod prefs_saver;
 mod presence;
+mod profile_copy;
+mod profiles;
 mod project_menu;
 mod projects_tab;
 mod prompt_box;

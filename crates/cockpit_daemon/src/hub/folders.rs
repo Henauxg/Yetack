@@ -1,4 +1,4 @@
-//! An agent's conversation in another working folder or account of this machine: `agent.fork`
+//! An agent's conversation in another working folder or profile of this machine: `agent.fork`
 //! starts a new agent there on a copy of it, and `agent.change_folder` moves the agent there.
 //!
 //! Claude Code takes the session file of the folder it starts in before any other, so both copy
@@ -13,9 +13,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use cockpit_protocol::{
-    AccountId, AgentId, ByteCount, ClaudeSessionId, Effort, ErrorBody, ErrorCode, MAX_TITLE_CHARS,
-    Mark, MemoryCopy, MoveProgress, MoveStep, PermissionMode, PlaceParams, Position, ResponseBody,
-    ServerMessage, TransferAction, TransferId,
+    AgentId, ByteCount, Effort, ErrorBody, ErrorCode, MAX_TITLE_CHARS, Mark, MemoryCopy,
+    MoveProgress, MoveStep, PermissionMode, PlaceParams, Position, ProfileId, ResponseBody,
+    ServerMessage, SessionId, TransferAction, TransferId,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::time;
@@ -92,20 +92,20 @@ impl MovePlan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Place {
     pub(crate) folder: PathBuf,
-    pub(crate) account: AccountId,
+    pub(crate) profile: ProfileId,
 }
 
 impl Place {
     pub(super) fn of(record: &AgentRecord) -> Self {
         Self {
             folder: record.folder.clone(),
-            account: record.account,
+            profile: record.profile,
         }
     }
 
-    /// Whether both have their sessions in the same Claude Code project of the same account.
+    /// Whether both have their sessions in the same Claude Code project of the same profile.
     pub(super) fn shares_files(&self, other: &Self) -> bool {
-        self.account == other.account
+        self.profile == other.profile
             && sessions::project_name(&self.folder) == sessions::project_name(&other.folder)
     }
 }
@@ -115,7 +115,7 @@ impl Place {
 pub(crate) struct Target {
     agent: AgentId,
     /// The agent's own when `None`.
-    account: Option<AccountId>,
+    profile: Option<ProfileId>,
     memory: MemoryCopy,
 }
 
@@ -123,17 +123,17 @@ impl Target {
     fn of(params: &PlaceParams) -> Self {
         Self {
             agent: params.agent,
-            account: params.account,
+            profile: params.profile,
             memory: params.memory,
         }
     }
 
-    /// The agent's own account, without the memory.
+    /// The agent's own profile, without the memory.
     #[cfg(test)]
     pub(super) fn here(agent: AgentId) -> Self {
         Self {
             agent,
-            account: None,
+            profile: None,
             memory: MemoryCopy::Leave,
         }
     }
@@ -146,7 +146,7 @@ pub(crate) struct ForkOf {
     /// The original's place, which holds the session.
     from: Place,
     to: Place,
-    session: ClaudeSessionId,
+    session: SessionId,
     model: Option<String>,
     effort: Option<Effort>,
     mode: Option<PermissionMode>,
@@ -157,7 +157,7 @@ pub(crate) struct ForkOf {
 pub(crate) struct ForkCopy {
     from: Place,
     to: Place,
-    session: ClaudeSessionId,
+    session: SessionId,
 }
 
 impl ForkCopy {
@@ -195,7 +195,7 @@ enum FileUser {
 /// goes there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Clearing {
-    pub(crate) session: ClaudeSessionId,
+    pub(crate) session: SessionId,
     pub(crate) place: Place,
 }
 
@@ -269,9 +269,9 @@ impl PendingMove {
         }
     }
 
-    fn uses_account(&self, account: AccountId) -> bool {
+    fn uses_profile(&self, profile: ProfileId) -> bool {
         let places = self.to.iter().chain(self.goes_back_to());
-        places.into_iter().any(|place| place.account == account)
+        places.into_iter().any(|place| place.profile == profile)
     }
 
     /// Whether the agent leaves for another machine.
@@ -310,7 +310,7 @@ pub(super) enum MoveStage {
 
 /// What a copy needs, read from the hub before it leaves for its task.
 struct CopyJob {
-    session: ClaudeSessionId,
+    session: SessionId,
     from: SessionPlace,
     to: SessionPlace,
     memory: MemoryCopy,
@@ -471,7 +471,7 @@ impl Hub {
 
     fn copy_job(
         &self,
-        session: &ClaudeSessionId,
+        session: &SessionId,
         from: &Place,
         to: &Place,
         memory: MemoryCopy,
@@ -489,7 +489,7 @@ impl Hub {
 
     pub(super) fn session_place(&self, place: &Place) -> Result<SessionPlace, ErrorBody> {
         Ok(SessionPlace {
-            claude_folder: self.account(place.account)?.folder,
+            claude_folder: self.profile(place.profile)?.folder,
             folder: place.folder.clone(),
         })
     }
@@ -505,13 +505,13 @@ impl Hub {
         let from = Place::of(record);
         let to = Place {
             folder,
-            account: target.account.unwrap_or(record.account),
+            profile: target.profile.unwrap_or(record.profile),
         };
         // Its session file is the one it copies: copied into another project, it would replace
         // the session file there, its source's own once the source has left.
         if record.resume_as == ResumeAs::Fork && !to.shares_files(&from) {
             return Err(errors::invalid(
-                "send the fork a message before forking it into another folder or account"
+                "send the fork a message before forking it into another folder or profile"
                     .to_owned(),
             ));
         }
@@ -598,7 +598,8 @@ impl Hub {
             past: Some(past.file),
             position: Position::default(),
             process: None,
-            account: fork.to.account,
+            profile: fork.to.profile,
+            harness: self.harness_of(fork.to.profile),
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Fork,
             task: None,
@@ -682,9 +683,9 @@ impl Hub {
         let from = Place::of(&agent.record);
         let to = Place {
             folder,
-            account: target.account.unwrap_or(from.account),
+            profile: target.profile.unwrap_or(from.profile),
         };
-        self.account(to.account)?;
+        self.profile(to.profile)?;
         match self.file_user(session, &to, Some(id)) {
             None => {}
             Some(FileUser::HasSession) => {
@@ -717,7 +718,7 @@ impl Hub {
     /// that leaves the place, count as one that moves.
     fn file_user(
         &self,
-        session: &ClaudeSessionId,
+        session: &SessionId,
         place: &Place,
         except: Option<AgentId>,
     ) -> Option<FileUser> {
@@ -977,12 +978,7 @@ impl Hub {
 
     /// Whether a fork that waits for its first message, or is being copied, starts from the
     /// session's file in `place`.
-    pub(super) fn fork_needs(
-        &self,
-        session: &ClaudeSessionId,
-        place: &Place,
-        except: AgentId,
-    ) -> bool {
+    pub(super) fn fork_needs(&self, session: &SessionId, place: &Place, except: AgentId) -> bool {
         let copied_from = self
             .fork_copies
             .iter()
@@ -994,24 +990,24 @@ impl Hub {
     }
 
     /// Whether an agent here needs the session's file in `place`, or, for a move, has the session
-    /// in the account.
+    /// in the profile.
     pub(super) fn session_used(
         &self,
-        session: &ClaudeSessionId,
+        session: &SessionId,
         place: &Place,
         action: TransferAction,
     ) -> bool {
         self.file_user(session, place, None).is_some()
             || (action == TransferAction::Move
-                && self.agent_with_session(session, place.account).is_some())
+                && self.agent_with_session(session, place.profile).is_some())
     }
 
     fn set_place(&mut self, id: AgentId, place: Place) {
         if let Some(agent) = self.agents.get_mut(&id) {
             agent.record.folder.clone_from(&place.folder);
-            agent.record.account = place.account;
+            agent.record.profile = place.profile;
             agent.view.set_folder(place.folder);
-            agent.view.set_account(place.account);
+            agent.view.set_profile(place.profile);
         }
         self.read_repository(id);
         self.save_agents();
@@ -1101,12 +1097,7 @@ impl Hub {
     }
 
     /// Whether another agent has the session in the file `file`, or a fork reads it there.
-    pub(super) fn file_used(
-        &self,
-        session: &ClaudeSessionId,
-        file: &Path,
-        except: AgentId,
-    ) -> bool {
+    pub(super) fn file_used(&self, session: &SessionId, file: &Path, except: AgentId) -> bool {
         let listed = self.agents.iter().map(|(id, agent)| (*id, &agent.record));
         let starting = self
             .new_agents
@@ -1182,27 +1173,27 @@ impl Hub {
         }
     }
 
-    /// Whether the session's file leaves `place`, or comes to its account.
-    pub(super) fn is_on_its_way(&self, session: &ClaudeSessionId, place: &Place) -> bool {
-        self.transfers.takes(session, place.account)
+    /// Whether the session's file leaves `place`, or comes to its profile.
+    pub(super) fn is_on_its_way(&self, session: &SessionId, place: &Place) -> bool {
+        self.transfers.takes(session, place.profile)
             || self
                 .clearing
                 .iter()
                 .any(|clearing| clearing.session == *session && clearing.place.shares_files(place))
     }
 
-    /// Whether an agent or a fork on its way uses the account.
-    pub(super) fn moves_use_account(&self, account: AccountId) -> bool {
+    /// Whether an agent or a fork on its way uses the profile.
+    pub(super) fn moves_use_profile(&self, profile: ProfileId) -> bool {
         let moving = self
             .agents
             .values()
             .filter_map(|agent| agent.moving.as_ref())
-            .any(|pending| pending.uses_account(account));
+            .any(|pending| pending.uses_profile(profile));
         moving
             || self
                 .fork_copies
                 .iter()
-                .any(|copy| copy.from.account == account || copy.to.account == account)
+                .any(|copy| copy.from.profile == profile || copy.to.profile == profile)
     }
 
     /// Answers the move. The conversation moved even when its original stays in the old place.
@@ -1287,7 +1278,7 @@ impl Hub {
     pub(super) fn moving_agent_gone(
         &mut self,
         id: AgentId,
-        session: Option<ClaudeSessionId>,
+        session: Option<SessionId>,
         pending: PendingMove,
     ) {
         match pending.stage {
@@ -1345,7 +1336,7 @@ pub(super) fn fork_title(title: &str) -> String {
 /// Claude Code ended before it answered in the conversation's new place.
 fn ended_at_start() -> ErrorBody {
     ErrorBody::new(
-        ErrorCode::ClaudeFailed,
+        ErrorCode::HarnessFailed,
         "claude ended as it started there".to_owned(),
     )
 }
@@ -1365,7 +1356,7 @@ mod tests {
 
     use crate::harness::Message;
     use cockpit_protocol::{
-        AccountAddParams, CredentialSource, Event, Frame, Repository, Request, ResponseResult,
+        CredentialSource, Event, Frame, ProfileAddParams, Repository, Request, ResponseResult,
         SessionResumeParams, SessionUse, StartParams,
     };
     use tokio::sync::oneshot;
@@ -1418,7 +1409,7 @@ done
             effort: None,
             mode: None,
             prompt: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
         };
         let Ok(ResponseBody::AgentStarted { agent }) =
             hub.ask(&mut inputs, Request::AgentStart(start)).await
@@ -1426,7 +1417,7 @@ done
             panic!("the agent did not start");
         };
         if let Some(started) = hub.agents.get_mut(&agent) {
-            started.record.session = Some(ClaudeSessionId::new(SESSION.to_owned()));
+            started.record.session = Some(SessionId::new(SESSION.to_owned()));
         }
         let file = session_file(&hub, &folder);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1448,7 +1439,7 @@ done
             PlaceParams {
                 agent: original,
                 folder: target.clone(),
-                account: None,
+                profile: None,
                 memory: MemoryCopy::Leave,
             },
             reply,
@@ -1464,10 +1455,7 @@ done
         assert_eq!(fork.folder, target);
         assert_eq!(fork.model.as_deref(), Some("opus"));
         assert_eq!(fork.resume_as, ResumeAs::Fork);
-        assert_eq!(
-            fork.session.as_ref().map(ClaudeSessionId::as_str),
-            Some(SESSION)
-        );
+        assert_eq!(fork.session.as_ref().map(SessionId::as_str), Some(SESSION));
         assert!(session_file(&hub, &target).is_file());
         assert!(hub.agents[&agent].process.is_some());
         assert_eq!(
@@ -1494,7 +1482,7 @@ done
         let summary = hub.agents[&agent].view.summary();
         assert_eq!(summary.session_use, SessionUse::Own, "its own session now");
         assert_eq!(
-            summary.session.as_ref().map(ClaudeSessionId::as_str),
+            summary.session.as_ref().map(SessionId::as_str),
             Some("fork-session")
         );
         assert_eq!(hub.agents[&agent].record.resume_as, ResumeAs::Same);
@@ -1630,7 +1618,7 @@ done
             assert_eq!(refused.code, ErrorCode::InvalidRequest);
             assert_eq!(
                 refused.message,
-                "send the fork a message before forking it into another folder or account"
+                "send the fork a message before forking it into another folder or profile"
             );
         }
         assert_eq!(hub.agents.len(), 2, "no other fork");
@@ -1725,7 +1713,7 @@ done
             PlaceParams {
                 agent,
                 folder: target.clone(),
-                account: None,
+                profile: None,
                 memory: MemoryCopy::Leave,
             },
             reply,
@@ -1737,7 +1725,7 @@ done
         assert_eq!(moved.record.folder, target);
         assert_eq!(moved.view.summary().folder, target);
         assert_eq!(
-            moved.record.session.as_ref().map(ClaudeSessionId::as_str),
+            moved.record.session.as_ref().map(SessionId::as_str),
             Some(SESSION)
         );
         assert_eq!(moved.record.resume_as, ResumeAs::Same);
@@ -1761,7 +1749,7 @@ done
             PlaceParams {
                 agent,
                 folder: target.clone(),
-                account: None,
+                profile: None,
                 memory: MemoryCopy::Leave,
             },
             reply,
@@ -1803,7 +1791,7 @@ done
             PlaceParams {
                 agent,
                 folder: target.clone(),
-                account: None,
+                profile: None,
                 memory: MemoryCopy::Leave,
             },
             reply,
@@ -1927,7 +1915,7 @@ done
             Request::AgentChangeFolder(PlaceParams {
                 agent,
                 folder,
-                account: None,
+                profile: None,
                 memory: MemoryCopy::Leave,
             })
         };
@@ -1950,20 +1938,20 @@ done
         assert_eq!(no_session, ErrorCode::InvalidRequest);
     }
 
-    /// A second account, with its own Claude Code folder.
-    async fn second_account(
+    /// A second profile, with its own Claude Code folder.
+    async fn second_profile(
         hub: &mut Hub,
         inputs: &mut mpsc::Receiver<HubInput>,
         temp: &Path,
-    ) -> AccountId {
-        let params = AccountAddParams {
+    ) -> ProfileId {
+        let params = ProfileAddParams {
             name: "Work".to_owned(),
             folder: Some(temp.join("claude-work")),
             credentials: CredentialSource::SignIn,
         };
-        match hub.ask(inputs, Request::AccountsAdd(params)).await {
-            Ok(ResponseBody::Account(added)) => added.account.id,
-            other => panic!("the account was not added: {other:?}"),
+        match hub.ask(inputs, Request::ProfilesAdd(params)).await {
+            Ok(ResponseBody::Profile(added)) => added.profile.id,
+            other => panic!("the profile was not added: {other:?}"),
         }
     }
 
@@ -1972,7 +1960,7 @@ done
             claude_folder: claude_folder.to_owned(),
             folder: folder.to_owned(),
         };
-        let session = ClaudeSessionId::new(SESSION.to_owned());
+        let session = SessionId::new(SESSION.to_owned());
         session_copy::session_file(&session, &place).unwrap()
     }
 
@@ -1992,13 +1980,13 @@ done
     }
 
     #[tokio::test]
-    async fn a_move_to_another_account_keeps_the_session_and_sets_the_original_aside() {
+    async fn a_move_to_another_profile_keeps_the_session_and_sets_the_original_aside() {
         let temp = tempfile::tempdir().unwrap();
         let (mut hub, mut inputs, agent) = hub_with_agent(temp.path()).await;
-        let account = second_account(&mut hub, &mut inputs, temp.path()).await;
+        let profile = second_profile(&mut hub, &mut inputs, temp.path()).await;
         let folder = hub.agents[&agent].record.folder.clone();
         let target = Target {
-            account: Some(account),
+            profile: Some(profile),
             ..Target::here(agent)
         };
 
@@ -2006,10 +1994,10 @@ done
 
         assert_eq!(result, Ok(ResponseBody::Done));
         let moved = &hub.agents[&agent];
-        assert_eq!(moved.record.account, account);
-        assert_eq!(moved.view.summary().account, account);
+        assert_eq!(moved.record.profile, profile);
+        assert_eq!(moved.view.summary().profile, profile);
         assert_eq!(
-            moved.record.session.as_ref().map(ClaudeSessionId::as_str),
+            moved.record.session.as_ref().map(SessionId::as_str),
             Some(SESSION)
         );
         assert!(moved.process.is_some() && moved.moving.is_none());
@@ -2047,7 +2035,7 @@ done
 
         let result = move_agent_to(&mut hub, &mut inputs, Target::here(agent), &new).await;
 
-        assert_eq!(result.unwrap_err().code, ErrorCode::ClaudeFailed);
+        assert_eq!(result.unwrap_err().code, ErrorCode::HarnessFailed);
         let back = &hub.agents[&agent];
         assert_eq!(back.record.folder, old);
         assert_eq!(back.view.summary().folder, old);
@@ -2103,13 +2091,13 @@ done
     }
 
     #[tokio::test]
-    async fn a_fork_into_another_account_leaves_the_original() {
+    async fn a_fork_into_another_profile_leaves_the_original() {
         let temp = tempfile::tempdir().unwrap();
         let (mut hub, mut inputs, agent) = hub_with_agent(temp.path()).await;
-        let account = second_account(&mut hub, &mut inputs, temp.path()).await;
+        let profile = second_profile(&mut hub, &mut inputs, temp.path()).await;
         let folder = hub.agents[&agent].record.folder.clone();
         let target = Target {
-            account: Some(account),
+            profile: Some(profile),
             ..Target::here(agent)
         };
         let (reply, answered) = oneshot::channel();
@@ -2121,20 +2109,20 @@ done
             panic!("the fork did not start");
         };
 
-        assert_eq!(hub.agents[&fork].record.account, account);
+        assert_eq!(hub.agents[&fork].record.profile, profile);
         assert_eq!(hub.agents[&fork].record.resume_as, ResumeAs::Fork);
-        assert_eq!(hub.agents[&agent].record.account, AccountId::DEFAULT);
+        assert_eq!(hub.agents[&agent].record.profile, ProfileId::DEFAULT);
         assert!(session_file(&hub, &folder).is_file());
         assert_eq!(set_aside_count(&hub), 0);
     }
 
     #[tokio::test]
-    async fn a_move_to_an_account_that_does_not_exist_is_refused() {
+    async fn a_move_to_a_profile_that_does_not_exist_is_refused() {
         let temp = tempfile::tempdir().unwrap();
         let (mut hub, mut inputs, agent) = hub_with_agent(temp.path()).await;
         let folder = hub.agents[&agent].record.folder.clone();
         let target = Target {
-            account: Some(AccountId::new(99)),
+            profile: Some(ProfileId::new(99)),
             ..Target::here(agent)
         };
 
@@ -2168,8 +2156,8 @@ done
             .ask(
                 &mut inputs,
                 Request::SessionsResume(SessionResumeParams {
-                    session: ClaudeSessionId::new(SESSION.to_owned()),
-                    account: AccountId::DEFAULT,
+                    session: SessionId::new(SESSION.to_owned()),
+                    profile: ProfileId::DEFAULT,
                 }),
             )
             .await;
@@ -2223,7 +2211,7 @@ done
 
         let result = move_agent_to(&mut hub, &mut inputs, Target::here(agent), &new).await;
 
-        assert_eq!(result.unwrap_err().code, ErrorCode::ClaudeFailed);
+        assert_eq!(result.unwrap_err().code, ErrorCode::HarnessFailed);
         until(|| std::fs::read_to_string(&there).is_ok_and(|text| text == "later\n")).await;
         assert_eq!(
             std::fs::read_to_string(side.join("output.txt")).unwrap(),
@@ -2257,12 +2245,12 @@ done
         assert!(session_file(&hub, &old).is_file());
     }
 
-    /// Two accounts whose `projects` is one folder: the copy would be the original.
+    /// Two profiles whose `projects` is one folder: the copy would be the original.
     #[tokio::test]
-    async fn a_move_between_accounts_that_share_their_projects_keeps_the_session_in_place() {
+    async fn a_move_between_profiles_that_share_their_projects_keeps_the_session_in_place() {
         let temp = tempfile::tempdir().unwrap();
         let (mut hub, mut inputs, agent) = hub_with_agent(temp.path()).await;
-        let account = second_account(&mut hub, &mut inputs, temp.path()).await;
+        let profile = second_profile(&mut hub, &mut inputs, temp.path()).await;
         std::fs::create_dir_all(temp.path().join("claude-work")).unwrap();
         std::os::unix::fs::symlink(
             hub.config.claude_config_dir.join("projects"),
@@ -2271,7 +2259,7 @@ done
         .unwrap();
         let folder = hub.agents[&agent].record.folder.clone();
         let target = Target {
-            account: Some(account),
+            profile: Some(profile),
             ..Target::here(agent)
         };
 
@@ -2283,36 +2271,36 @@ done
     }
 
     #[tokio::test]
-    async fn an_account_a_move_leaves_or_goes_to_is_not_removed() {
+    async fn a_profile_a_move_leaves_or_goes_to_is_not_removed() {
         let temp = tempfile::tempdir().unwrap();
         let (mut hub, mut inputs, agent) = hub_with_agent(temp.path()).await;
-        let account = second_account(&mut hub, &mut inputs, temp.path()).await;
+        let profile = second_profile(&mut hub, &mut inputs, temp.path()).await;
         let folder = hub.agents[&agent].record.folder.clone();
-        let to = |account| Target {
-            account: Some(account),
+        let to = |profile| Target {
+            profile: Some(profile),
             ..Target::here(agent)
         };
 
         let (reply, there) = oneshot::channel();
-        hub.move_to(to(account), folder.clone(), reply);
-        let target_removed = hub.accounts_remove(account);
+        hub.move_to(to(profile), folder.clone(), reply);
+        let target_removed = hub.profiles_remove(profile);
         hub.await_answer(&mut inputs, there).await.unwrap();
         std::fs::write(folder.join("silent"), "").unwrap();
         let (reply, _back) = oneshot::channel();
-        hub.move_to(to(AccountId::DEFAULT), folder, reply);
+        hub.move_to(to(ProfileId::DEFAULT), folder, reply);
         run_until(&mut hub, &mut inputs, |hub| hub.is_arriving(agent)).await;
-        let source_removed = hub.accounts_remove(account);
+        let source_removed = hub.profiles_remove(profile);
 
-        assert_eq!(target_removed.unwrap_err().code, ErrorCode::AccountInUse);
-        assert_eq!(source_removed.unwrap_err().code, ErrorCode::AccountInUse);
+        assert_eq!(target_removed.unwrap_err().code, ErrorCode::ProfileInUse);
+        assert_eq!(source_removed.unwrap_err().code, ErrorCode::ProfileInUse);
     }
 
-    /// The agent resumed on the original meanwhile, in the account the conversation leaves.
+    /// The agent resumed on the original meanwhile, in the profile the conversation leaves.
     #[tokio::test]
     async fn an_original_another_agent_took_up_is_not_set_aside() {
         let temp = tempfile::tempdir().unwrap();
         let (mut hub, mut inputs, agent) = hub_with_agent(temp.path()).await;
-        let account = second_account(&mut hub, &mut inputs, temp.path()).await;
+        let profile = second_profile(&mut hub, &mut inputs, temp.path()).await;
         let folder = hub.agents[&agent].record.folder.clone();
         let line = serde_json::json!({
             "type": "user", "cwd": folder,
@@ -2320,7 +2308,7 @@ done
         });
         std::fs::write(session_file(&hub, &folder), format!("{line}\n")).unwrap();
         let target = Target {
-            account: Some(account),
+            profile: Some(profile),
             ..Target::here(agent)
         };
         let (reply, answered) = oneshot::channel();
@@ -2329,8 +2317,8 @@ done
         let (reply, resumed) = oneshot::channel();
         hub.request(
             Request::SessionsResume(SessionResumeParams {
-                session: ClaudeSessionId::new(SESSION.to_owned()),
-                account: AccountId::DEFAULT,
+                session: SessionId::new(SESSION.to_owned()),
+                profile: ProfileId::DEFAULT,
             }),
             reply,
         );
@@ -2417,12 +2405,12 @@ done
 
         let temp = tempfile::tempdir().unwrap();
         let (mut hub, mut inputs, agent) = hub_with_agent(temp.path()).await;
-        let account = second_account(&mut hub, &mut inputs, temp.path()).await;
+        let profile = second_profile(&mut hub, &mut inputs, temp.path()).await;
         let old = hub.agents[&agent].record.folder.clone();
         let new = temp.path().join("app_moved");
         std::fs::create_dir_all(&new).unwrap();
         let target = Target {
-            account: Some(account),
+            profile: Some(profile),
             ..Target::here(agent)
         };
         let (reply, answered) = oneshot::channel();
@@ -2437,9 +2425,9 @@ done
         let moved = AgentsFile::load(&hub.state.agents_file()).unwrap();
 
         assert_eq!(saved.agents[0].folder, old);
-        assert_eq!(saved.agents[0].account, AccountId::DEFAULT);
+        assert_eq!(saved.agents[0].profile, ProfileId::DEFAULT);
         assert_eq!(moved.agents[0].folder, new);
-        assert_eq!(moved.agents[0].account, account);
+        assert_eq!(moved.agents[0].profile, profile);
     }
 
     /// Its `claude` takes no more input: the message would be lost.
@@ -2688,7 +2676,7 @@ done
         assert_eq!(reported(&mut frames), (steps.clone(), steps));
     }
 
-    /// Claude Code appends to a session's file in another project of the account when its own
+    /// Claude Code appends to a session's file in another project of the profile when its own
     /// project has none, so a fork into its source's folder copies that file.
     #[tokio::test]
     async fn a_fork_into_its_sources_folder_that_copies_reports_the_copy() {

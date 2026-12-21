@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use cockpit_protocol::{ByteCount, ClaudeSessionId};
+use cockpit_protocol::{ByteCount, SessionId};
 
 use crate::{read_file, sessions, store};
 
@@ -184,7 +184,7 @@ impl Copied {
 /// session already at `to` goes to `aside` first: it may hold later turns. The originals stay.
 /// `count` follows the session's own file.
 pub(crate) fn copy(
-    id: &ClaudeSessionId,
+    id: &SessionId,
     from: &SessionPlace,
     to: &SessionPlace,
     state: Source,
@@ -222,7 +222,7 @@ pub(crate) fn copy(
 /// Moves a session's file and its side files, when it has any, to `target`. A session already
 /// there goes to `aside` first.
 pub(crate) fn put_in_place(
-    id: &ClaudeSessionId,
+    id: &SessionId,
     file: &Path,
     side_files: &Path,
     target: &Path,
@@ -241,11 +241,7 @@ pub(crate) fn put_in_place(
 
 /// Undoes [`put_in_place`] or [`copy`]: the session at its place, which Claude Code may have
 /// written to, goes to `aside`, and the one that was there before comes back.
-pub(crate) fn take_back(
-    id: &ClaudeSessionId,
-    placed: &Placed,
-    aside: &Path,
-) -> Result<(), CopyError> {
+pub(crate) fn take_back(id: &SessionId, placed: &Placed, aside: &Path) -> Result<(), CopyError> {
     set_aside(id, &placed.file, SideFiles::Too, aside, SystemTime::now())?;
     match &placed.replaced {
         Some(replaced) => bring_back(id, replaced, &placed.file),
@@ -254,7 +250,7 @@ pub(crate) fn take_back(
 }
 
 /// Moves the session set aside in the folder `replaced` back to `target`, where nothing is.
-fn bring_back(id: &ClaudeSessionId, replaced: &Path, target: &Path) -> Result<(), CopyError> {
+fn bring_back(id: &SessionId, replaced: &Path, target: &Path) -> Result<(), CopyError> {
     let ticket = CopyTicket::default();
     let partial = Partial::new(id, target)?;
     let side = replaced.join(id.as_str());
@@ -280,7 +276,7 @@ struct Partial {
 }
 
 impl Partial {
-    fn new(id: &ClaudeSessionId, target: &Path) -> Result<Self, CopyError> {
+    fn new(id: &SessionId, target: &Path) -> Result<Self, CopyError> {
         static COPIES: AtomicU64 = AtomicU64::new(0);
 
         let project = parent(target)?;
@@ -298,7 +294,7 @@ impl Partial {
 
     /// Takes the place of the session at `target`, which is set aside first. After a failure the
     /// session that was there is there again.
-    fn land(&self, id: &ClaudeSessionId, target: &Path, aside: &Path) -> Result<Placed, CopyError> {
+    fn land(&self, id: &SessionId, target: &Path, aside: &Path) -> Result<Placed, CopyError> {
         let replaced = set_aside(id, target, SideFiles::Too, aside, SystemTime::now())?;
         let side = side_folder(id, target)?;
         // The side files go first: the session's file makes the conversation there.
@@ -332,7 +328,7 @@ impl Drop for Partial {
 }
 
 /// Brings a session back after `error`, which the caller answers with.
-fn bring_back_after(error: &CopyError, id: &ClaudeSessionId, replaced: &Path, target: &Path) {
+fn bring_back_after(error: &CopyError, id: &SessionId, replaced: &Path, target: &Path) {
     if let Err(second) = bring_back(id, replaced, target) {
         tracing::warn!(%error, %second, "a session set aside stays there");
     }
@@ -357,7 +353,7 @@ fn remove_partials(project: &Path, prefixes: &[&str]) -> Result<(), CopyError> {
     Ok(())
 }
 
-/// Whether both paths lead to one file, as with a link between two accounts' folders.
+/// Whether both paths lead to one file, as with a link between two profiles' folders.
 fn same_file(first: &Path, second: &Path) -> bool {
     first == second
         || match (read_file::canonical(first), read_file::canonical(second)) {
@@ -377,7 +373,7 @@ pub(crate) enum SideFiles {
 /// Moves the session's file to a folder of its own in `aside`, when it exists, and returns that
 /// folder. After a failure the session is where it was.
 pub(crate) fn set_aside(
-    id: &ClaudeSessionId,
+    id: &SessionId,
     file: &Path,
     side_files: SideFiles,
     aside: &Path,
@@ -433,10 +429,7 @@ pub(crate) fn clean_aside(aside: &Path, now: SystemTime) -> io::Result<()> {
 }
 
 /// The session's file in `place`'s project, whether or not it exists.
-pub(crate) fn session_file(
-    id: &ClaudeSessionId,
-    place: &SessionPlace,
-) -> Result<PathBuf, CopyError> {
+pub(crate) fn session_file(id: &SessionId, place: &SessionPlace) -> Result<PathBuf, CopyError> {
     if !sessions::is_session_id(id.as_str()) {
         return Err(CopyError::NotAnId {
             id: id.as_str().to_owned(),
@@ -452,11 +445,8 @@ pub(crate) fn session_file(
         .join(sessions::session_file_name(id)))
 }
 
-/// The session's file in `place`'s project, else the newest in any project of its account.
-pub(crate) fn source_file(
-    id: &ClaudeSessionId,
-    place: &SessionPlace,
-) -> Result<PathBuf, CopyError> {
+/// The session's file in `place`'s project, else the newest in any project of its profile.
+pub(crate) fn source_file(id: &SessionId, place: &SessionPlace) -> Result<PathBuf, CopyError> {
     session_file(id, place)
         .ok()
         .filter(|path| path.is_file())
@@ -474,7 +464,7 @@ fn parent(path: &Path) -> Result<&Path, CopyError> {
 }
 
 /// The folder of the side files of the session in `file`.
-fn side_folder(id: &ClaudeSessionId, file: &Path) -> Result<PathBuf, CopyError> {
+fn side_folder(id: &SessionId, file: &Path) -> Result<PathBuf, CopyError> {
     Ok(parent(file)?.join(id.as_str()))
 }
 
@@ -616,11 +606,7 @@ fn copy_folder(
 
 /// A new folder `<milliseconds since 1970>-<session>` in `aside`, or with a number after it when
 /// the name is taken.
-fn new_aside_folder(
-    id: &ClaudeSessionId,
-    aside: &Path,
-    now: SystemTime,
-) -> Result<PathBuf, CopyError> {
+fn new_aside_folder(id: &SessionId, aside: &Path, now: SystemTime) -> Result<PathBuf, CopyError> {
     let fail = failed("create the folder of the sessions set aside");
     if let Err(error) = store::create_private_folder(aside) {
         return Err(fail(io::Error::other(error)));
@@ -690,8 +676,8 @@ mod tests {
 
     const ID: &str = "11111111-2222-3333-4444-555555555555";
 
-    fn id() -> ClaudeSessionId {
-        ClaudeSessionId::new(ID.to_owned())
+    fn id() -> SessionId {
+        SessionId::new(ID.to_owned())
     }
 
     struct Places {
@@ -701,11 +687,11 @@ mod tests {
         aside: PathBuf,
     }
 
-    /// A session with a side file in the first account, for `/work/shop`, and a second account.
+    /// A session with a side file in the first profile, for `/work/shop`, and a second profile.
     fn places() -> Places {
         let temp = tempfile::tempdir().unwrap();
-        let place = |account: &str| SessionPlace {
-            claude_folder: temp.path().join(account),
+        let place = |profile: &str| SessionPlace {
+            claude_folder: temp.path().join(profile),
             folder: PathBuf::from("/work/shop"),
         };
         let (from, to) = (place("first"), place("second"));
@@ -747,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_copies_to_another_account_and_its_original_stays() {
+    fn a_session_copies_to_another_profile_and_its_original_stays() {
         let places = places();
 
         let copied = copy_now(&places).unwrap();
@@ -891,7 +877,7 @@ mod tests {
     #[test]
     fn a_path_is_no_session_id() {
         let places = places();
-        let path = ClaudeSessionId::new("../../etc/passwd".to_owned());
+        let path = SessionId::new("../../etc/passwd".to_owned());
 
         let result = copy(
             &path,
@@ -1094,7 +1080,7 @@ mod tests {
         assert_eq!(names, [ID, &format!("{ID}.jsonl")]);
     }
 
-    /// As from the state folder to an account's folder on another disk.
+    /// As from the state folder to a profile's folder on another disk.
     #[cfg(unix)]
     #[test]
     fn a_move_to_another_file_system_that_fails_leaves_nothing_there() {

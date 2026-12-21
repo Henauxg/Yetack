@@ -1,11 +1,11 @@
-//! What the transcript shows of a tool call, whatever the harness: what the call does, its
-//! output cut to size, its edit's line counts, and the files the agent touched.
+//! What the transcript shows of a tool call, whatever the harness: its output cut to
+//! size, its edit's line counts, and the files the agent touched.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use cockpit_protocol::{
-    ChangedFile, EditTexts, FileEdit, ItemBody, ItemId, ToolCallStatus, TranscriptItem,
+    ChangedFile, EditTexts, FileEdit, ItemBody, ToolCallStatus, ToolKind, TranscriptItem,
 };
 
 /// The most characters of a summary line.
@@ -26,54 +26,27 @@ pub(crate) struct ChangedLines {
     pub(crate) removed: u32,
 }
 
-/// What a tool call does, whatever its harness calls the tool.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ToolKind {
-    Command,
-    FileRead(PathBuf),
-    FileEdit(PathBuf),
-    Search,
-    Web,
-    Mcp(McpToolId),
-    Subagent,
-    Skill,
-    Other,
-}
-
-/// An MCP server's tool.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct McpToolId {
-    pub(crate) server: String,
-    pub(crate) tool: String,
-}
-
-impl ToolKind {
-    /// The file the call reads or changes.
-    fn file(&self) -> Option<&Path> {
-        match self {
-            Self::FileRead(path) | Self::FileEdit(path) => Some(path),
-            Self::Command
-            | Self::Search
-            | Self::Web
-            | Self::Mcp(_)
-            | Self::Subagent
-            | Self::Skill
-            | Self::Other => None,
-        }
+/// The file a call of this kind reads or changes.
+fn file_of(kind: &ToolKind) -> Option<&Path> {
+    match kind {
+        ToolKind::FileRead { path } | ToolKind::FileEdit { path } => Some(path),
+        ToolKind::Command
+        | ToolKind::Search
+        | ToolKind::Web
+        | ToolKind::Mcp(_)
+        | ToolKind::Subagent
+        | ToolKind::Skill
+        | ToolKind::Other => None,
     }
 }
 
 /// The files the agent read or changed, most recent first, each once: the files of its finished
 /// file calls, subagents' included, then its changed files. Any path that is not absolute, or
 /// that climbs with `..`, is left out.
-pub(crate) fn touched_files(
-    items: &[TranscriptItem],
-    kinds: &HashMap<ItemId, ToolKind>,
-    changed: &[ChangedFile],
-) -> Vec<PathBuf> {
+pub(crate) fn touched_files(items: &[TranscriptItem], changed: &[ChangedFile]) -> Vec<PathBuf> {
     let from_calls = items.iter().rev().filter_map(|item| match &item.body {
         ItemBody::ToolCall(call) if call.status == ToolCallStatus::Done => {
-            kinds.get(&item.id)?.file().map(Path::to_path_buf)
+            call.kind.as_ref().and_then(file_of).map(Path::to_path_buf)
         }
         _ => None,
     });
@@ -239,6 +212,7 @@ mod tests {
             body: ItemBody::ToolCall(ToolCall {
                 tool: "Edit".to_owned(),
                 summary: String::new(),
+                kind: None,
                 input: Value::Null,
                 status,
                 output: None,

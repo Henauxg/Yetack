@@ -5,13 +5,13 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
-use crate::account::{AccountState, EnvironmentCredentials};
 use crate::agent::Effort;
 use crate::base64_bytes::Base64;
 use crate::details::{AgentDetails, ContextUsage, McpServer, SlashCommand};
 use crate::git::{GitBlame, GitCommitFile, GitFile, GitStatus, LogEntry};
-use crate::ids::{AccountId, AgentId, ClaudeSessionId, Seq};
+use crate::ids::{AgentId, ProfileId, Seq, SessionId};
 use crate::machine_load::MachineLoad;
+use crate::profile::{EnvironmentCredentials, ProfileState};
 use crate::request::Prompt;
 use crate::session_search::{SessionCount, SessionSearchEnd};
 use crate::speech_hints::SpeechHintsFile;
@@ -230,7 +230,7 @@ pub enum ResponseBody {
     /// For `sessions.list`, `sessions.lookup` and `sessions.older`.
     Sessions {
         sessions: Vec<PastSession>,
-        /// For `sessions.list`, each account's count; for `sessions.older`, the account's. A
+        /// For `sessions.list`, each profile's count; for `sessions.older`, the profile's. A
         /// daemon that sends the counts to `sessions.list` also answers `sessions.search`,
         /// `sessions.search_cancel`, `sessions.lookup` and `sessions.older`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -239,17 +239,17 @@ pub enum ResponseBody {
     SessionSearchEnded(SessionSearchEnd),
     MachineLoad(MachineLoad),
     ClaudeDefaults(ClaudeDefaults),
-    /// Every account, the default one first.
-    Accounts {
-        accounts: Vec<AccountState>,
+    /// Every profile, the default one first.
+    Profiles {
+        profiles: Vec<ProfileState>,
         /// Whether the daemon's environment has `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`,
-        /// which an account that takes its credentials from it passes to its agents. Older
+        /// which a profile that takes its credentials from it passes to its agents. Older
         /// daemons write `environment_api_key`, about the key alone.
         #[serde(alias = "environment_api_key")]
         environment_credentials: EnvironmentCredentials,
     },
-    /// The account added or changed.
-    Account(AccountState),
+    /// The profile added or changed.
+    Profile(ProfileState),
     /// For `tasks.list`: every task, oldest first.
     Tasks {
         tasks: Vec<Task>,
@@ -437,7 +437,7 @@ pub const MAX_FIRST_PROMPT_CHARS: usize = 500;
 /// A Claude session on the daemon's machine, which `sessions.resume` can bring back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PastSession {
-    pub id: ClaudeSessionId,
+    pub id: SessionId,
     pub title: String,
     pub folder: PathBuf,
     pub last_activity: Timestamp,
@@ -446,10 +446,10 @@ pub struct PastSession {
     /// [`MAX_FIRST_PROMPT_CHARS`]. `None` without one, and from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_prompt: Option<String>,
-    /// The account whose folder holds the session. The default account when missing, as from a
-    /// daemon that predates accounts.
+    /// The profile whose folder holds the session. The default profile when missing, as from a
+    /// daemon that predates profiles.
     #[serde(default)]
-    pub account: AccountId,
+    pub profile: ProfileId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -482,14 +482,14 @@ pub enum ErrorCode {
     AgentRunning,
     /// The file is too large to send, or is not text.
     FileUnreadable,
-    /// Claude Code answered with an error, or could not start.
-    ClaudeFailed,
+    /// The harness answered with an error, or could not start.
+    HarnessFailed,
     /// Claude Code, git or the file system did not answer in time.
     Timeout,
     /// The daemon's machine cannot do it, such as measuring its load without `/proc`.
     Unsupported,
-    /// The account cannot go: an agent uses it.
-    AccountInUse,
+    /// The profile cannot go: an agent uses it.
+    ProfileInUse,
     /// A fault in the daemon.
     Internal,
 }

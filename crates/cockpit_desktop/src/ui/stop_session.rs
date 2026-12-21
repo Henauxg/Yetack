@@ -5,8 +5,8 @@ use std::time::SystemTime;
 
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
-use cockpit_app::state::accounts;
 use cockpit_app::state::machine_load::{LoadView, TurnPill};
+use cockpit_app::state::profiles;
 use cockpit_app::state::stop_session::{self, IdleSession, StopIdleView};
 use cockpit_protocol::{AgentId, AgentStatus, Cores};
 use dioxus::prelude::*;
@@ -25,7 +25,7 @@ pub fn StopSessionDialog(agent: AgentId) -> Element {
             return rsx! {};
         };
         // The turn may end while the dialog is open.
-        let doing = match accounts::turn_status(&entry.summary) {
+        let doing = match profiles::turn_status(&entry.summary) {
             AgentStatus::Working => "is working. The stop ends its turn,",
             AgentStatus::NeedsYou => "waits for you. The stop ends its turn,",
             AgentStatus::Idle | AgentStatus::Exited => "finished its turn. The stop ends",

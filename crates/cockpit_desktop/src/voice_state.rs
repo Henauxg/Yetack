@@ -539,7 +539,7 @@ pub fn field_state(
 /// at the end of its text. A comment or an answer takes the text only while its field is open,
 /// and never sends anything: once closed, it leaves the text at the end of the message. A message
 /// under a dialog, or whose recording a dialog stopped, sends nothing either. The new agent
-/// page's first message keeps the text while the page shows its other tab or "Accounts". A
+/// page's first message keeps the text while the page shows its other tab or "Profiles". A
 /// field gone with its agent or its page takes nothing: the text can come in before the cancel.
 pub fn landing(
     finished: Finished,
@@ -1628,8 +1628,8 @@ mod tests {
     }
 
     #[test]
-    fn accounts_opened_from_the_new_agent_page_stop_its_dictation_and_keep_the_text() {
-        use cockpit_app::state::accounts;
+    fn profiles_opened_from_the_new_agent_page_stop_its_dictation_and_keep_the_text() {
+        use cockpit_app::state::profiles;
 
         let mut state = state_with(Vec::new());
         let drafts = Drafts::default();
@@ -1640,7 +1640,7 @@ mod tests {
             Instant::now(),
         );
 
-        accounts::open_accounts(&mut state, None);
+        profiles::open_profiles(&mut state, None);
 
         assert_eq!(
             voice.fields_changed(&state, &drafts, false),

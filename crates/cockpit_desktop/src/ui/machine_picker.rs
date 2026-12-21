@@ -1,4 +1,4 @@
-//! The machine dropdown of the new agent, Accounts, "Copy accounts", "Move to…" and task pages: a
+//! The machine dropdown of the new agent, Profiles, "Copy profiles", "Move to…" and task pages: a
 //! button with the picked machine, and a list with a filter field and a heading per group.
 
 use std::rc::Rc;

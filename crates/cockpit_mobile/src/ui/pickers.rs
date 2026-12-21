@@ -2,7 +2,7 @@
 //! and slash button.
 
 use cockpit_app::format::{self, MODE_CHOICES, MODEL_CHOICES};
-use cockpit_app::prefs::AccountColor;
+use cockpit_app::prefs::ProfileColor;
 use cockpit_app::state::actions::{self, MenuAction, MenuPick, WindowAction};
 use cockpit_protocol::{AgentId, CommandKind, Effort};
 use dioxus::prelude::*;
@@ -366,7 +366,7 @@ enum Mark {
     Server,
     Icon(IconKind),
     /// A project's color.
-    Swatch(Option<AccountColor>),
+    Swatch(Option<ProfileColor>),
 }
 
 #[component]

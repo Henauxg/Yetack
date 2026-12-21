@@ -1,9 +1,6 @@
 //! The app's state, and the pure functions that change it: daemon events, responses, clicks and
 //! keys. None of them needs a window, so they are tested on their own.
 
-pub mod account_copy;
-pub mod account_usage;
-pub mod accounts;
 pub mod actions;
 pub mod agent_map;
 pub mod agent_schedules;
@@ -56,6 +53,9 @@ pub mod open_file;
 pub mod page_copy;
 pub mod pages;
 pub mod past_sessions;
+pub mod profile_copy;
+pub mod profile_usage;
+pub mod profiles;
 pub mod project_menu;
 pub mod projects;
 pub mod prompt_box;

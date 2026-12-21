@@ -25,16 +25,16 @@ impl AgentId {
     }
 }
 
-/// A Claude account the daemon runs agents with, numbered by the daemon at `accounts.add`.
-/// [`AccountId::DEFAULT`] is the login `claude` has without `CLAUDE_CONFIG_DIR`, which every
-/// daemon has, so a message without an account reads as that one.
+/// A profile the daemon runs agents with, numbered by the daemon at `profiles.add`.
+/// [`ProfileId::DEFAULT`] is the login `claude` has without `CLAUDE_CONFIG_DIR`, which every
+/// daemon has, so a message without a profile reads as that one.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize,
 )]
 #[serde(transparent)]
-pub struct AccountId(u32);
+pub struct ProfileId(u32);
 
-impl AccountId {
+impl ProfileId {
     pub const DEFAULT: Self = Self(0);
 
     #[must_use]
@@ -201,12 +201,13 @@ impl TaskId {
     }
 }
 
-/// Claude Code's `session_id`, which `--resume` takes.
+/// A conversation's id in its harness, which resumes it: for Claude Code, the `session_id` that
+/// `--resume` takes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct ClaudeSessionId(String);
+pub struct SessionId(String);
 
-impl ClaudeSessionId {
+impl SessionId {
     #[must_use]
     pub fn new(raw: String) -> Self {
         Self(raw)

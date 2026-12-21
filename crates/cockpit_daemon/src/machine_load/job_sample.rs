@@ -11,7 +11,9 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use cockpit_protocol::{AgentId, ClaudeLoad, Cores, ProcessId, ResourceUse, ServerLoad, Timestamp};
+use cockpit_protocol::{
+    AgentId, Cores, HarnessLoad, ProcessId, ResourceUse, ServerLoad, Timestamp,
+};
 
 use crate::machine_load::agent_root;
 use crate::process::program::Launch;
@@ -86,7 +88,7 @@ pub(super) struct AgentSample {
     /// Heaviest first, the agent's `claude` left out.
     pub(super) heaviest: Vec<HeavyProcess>,
     /// `None` once it ended.
-    pub(super) claude: Option<ClaudeLoad>,
+    pub(super) harness: Option<HarnessLoad>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -233,7 +235,7 @@ fn agent_sample(earlier: Option<&AgentFigures>, now: &AgentFigures, since: Since
             .sum(),
         processes: u32::try_from(now.processes.len()).unwrap_or(u32::MAX),
         heaviest: heavy,
-        claude: claude.load(now.root, since),
+        harness: claude.load(now.root, since),
     }
 }
 
@@ -255,8 +257,8 @@ impl ClaudeFigures {
     }
 
     /// `None` once every process of it ended.
-    fn load(&self, root: ProcessKey, since: Since) -> Option<ClaudeLoad> {
-        (self.processes > 0).then(|| ClaudeLoad {
+    fn load(&self, root: ProcessKey, since: Since) -> Option<HarnessLoad> {
+        (self.processes > 0).then(|| HarnessLoad {
             cpu: since.cores(self.grown),
             memory_bytes: self.memory_bytes,
             running_seconds: since.now.saturating_sub(root.started) / WHOLE_UNITS_PER_SECOND,
@@ -385,8 +387,8 @@ mod tests {
             [(build, Cores::new(1.0)), (server, Cores::new(0.5))]
         );
         assert_eq!(
-            agent.claude,
-            Some(ClaudeLoad {
+            agent.harness,
+            Some(HarnessLoad {
                 cpu: Cores::new(0.5),
                 memory_bytes: 1_000_000,
                 running_seconds: 52,
@@ -459,8 +461,8 @@ mod tests {
         let sample = pair(vec![before], vec![after]);
 
         assert_eq!(
-            sample.agents.first().unwrap().claude,
-            Some(ClaudeLoad {
+            sample.agents.first().unwrap().harness,
+            Some(HarnessLoad {
                 cpu: Cores::new(2.0),
                 memory_bytes: 2_000_000,
                 running_seconds: 52,

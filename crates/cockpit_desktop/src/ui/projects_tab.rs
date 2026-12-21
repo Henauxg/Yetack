@@ -1,11 +1,11 @@
-//! The Settings page's Projects tab: a card per project, as the Accounts page shows accounts.
+//! The Settings page's Projects tab: a card per project, as the Profiles page shows profiles.
 //! A kept project's card renames it, colors it, edits its rules and deletes it. A temporary
 //! project's card shows its repository and keeps it.
 
 use std::collections::HashMap;
 
 use cockpit_app::format;
-use cockpit_app::prefs::{AccountColor, GroupBy, ProjectId, ProjectRule};
+use cockpit_app::prefs::{GroupBy, ProfileColor, ProjectId, ProjectRule};
 use cockpit_app::state::projects::{self, ProjectKey, RuleKind};
 use cockpit_app::state::{AppState, SettingsView, grouping, settings};
 use cockpit_protocol::Repository;
@@ -13,9 +13,9 @@ use dioxus::prelude::*;
 
 use crate::bridge;
 use crate::connection::Cockpit;
-use crate::ui::accounts::{self, Swatches};
 use crate::ui::grouping::group_by_label;
 use crate::ui::icons::{Icon, IconKind};
+use crate::ui::profiles::{self, Swatches};
 
 /// The open card's fields: one card opens at a time.
 const NAME_FIELD_ID: &str = "project-name-field";
@@ -26,7 +26,7 @@ const RULE_FIELD_ID: &str = "project-rule-field";
 struct ProjectCard {
     key: ProjectKey,
     name: String,
-    color: AccountColor,
+    color: ProfileColor,
     temporary: bool,
     rules: Vec<ProjectRule>,
     agents: usize,
@@ -66,7 +66,7 @@ fn project_cards(state: &AppState) -> Vec<ProjectCard> {
         cards.push(ProjectCard {
             agents: count(&key),
             name: look.name,
-            color: look.color.unwrap_or(AccountColor::Blue),
+            color: look.color.unwrap_or(ProfileColor::Blue),
             temporary: true,
             rules: vec![ProjectRule::Repository(repository.clone())],
             key,
@@ -173,7 +173,7 @@ fn ProjectCardView(
     let agents = format::count(agents, "agent", "agents");
     let summary = rules.iter().map(rule_text).collect::<Vec<_>>().join(" · ");
     let toggled = key.clone();
-    let style = accounts::color_style(color);
+    let style = profiles::color_style(color);
     rsx! {
         div { class: if open { "acct-card open" } else { "acct-card" }, style,
             button {
@@ -218,7 +218,7 @@ fn ProjectCardView(
 fn KeptBody(
     id: ProjectId,
     name: String,
-    color: AccountColor,
+    color: ProfileColor,
     rules: Vec<ProjectRule>,
     adding: Option<RuleKind>,
     fresh: bool,

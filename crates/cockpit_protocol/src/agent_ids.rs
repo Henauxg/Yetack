@@ -91,12 +91,12 @@ impl Request {
             | Self::MachineTerminalOpen(_)
             | Self::MachineLoad
             | Self::MachineTerminals
-            | Self::AccountsList
-            | Self::AccountsAdd(_)
-            | Self::AccountsChange(_)
-            | Self::AccountsRemove(_)
-            | Self::AccountsRefreshUsage(_)
-            | Self::AccountsResetSpend(_)
+            | Self::ProfilesList
+            | Self::ProfilesAdd(_)
+            | Self::ProfilesChange(_)
+            | Self::ProfilesRemove(_)
+            | Self::ProfilesRefreshUsage(_)
+            | Self::ProfilesResetSpend(_)
             // A task names its machine by `to`, and `map_agents` maps its picked agent.
             | Self::TasksList
             | Self::TasksSave(_)
@@ -171,8 +171,8 @@ impl ResponseBody {
             | Self::Sessions { .. }
             | Self::SessionSearchEnded(_)
             | Self::ClaudeDefaults(_)
-            | Self::Accounts { .. }
-            | Self::Account(_)
+            | Self::Profiles { .. }
+            | Self::Profile(_)
             | Self::TaskImages { .. } => {}
         }
     }
@@ -207,9 +207,9 @@ impl Event {
             | Self::CommandsChanged { agent, .. } => *agent = map(*agent),
             Self::PlanUsageChanged(_)
             | Self::SettingsChanged(_)
-            | Self::AccountPlanUsageChanged(_)
-            | Self::AccountSpendChanged { .. }
-            | Self::AccountsChanged { .. }
+            | Self::ProfilePlanUsageChanged(_)
+            | Self::ProfileSpendChanged { .. }
+            | Self::ProfilesChanged { .. }
             | Self::ClaudeCommandChanged { .. } => {}
         }
     }

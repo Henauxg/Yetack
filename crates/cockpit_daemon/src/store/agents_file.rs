@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use cockpit_protocol::{
-    AccountId, AgentId, ClaudeSessionId, Effort, Mark, PermissionMode, Position, ProcessId, Seq,
-    SessionUse, TaskId, Timestamp,
+    AgentId, Effort, HarnessKind, Mark, PermissionMode, Position, ProcessId, ProfileId, Seq,
+    SessionId, SessionUse, TaskId, Timestamp,
 };
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +26,7 @@ pub(crate) struct AgentRecord {
     pub(crate) id: AgentId,
     pub(crate) title: String,
     pub(crate) folder: PathBuf,
-    pub(crate) session: Option<ClaudeSessionId>,
+    pub(crate) session: Option<SessionId>,
     /// `None` keeps Claude Code's default, as do `effort` and `mode`.
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<Effort>,
@@ -46,10 +46,14 @@ pub(crate) struct AgentRecord {
     /// its predecessor left. `None` once it exited, and in a file saved before it existed.
     #[serde(default)]
     pub(crate) process: Option<RecordedProcess>,
-    /// The account the agent runs with. The default account in a file saved before accounts
+    /// The profile the agent runs with. The default profile in a file saved before profiles
     /// existed.
+    #[serde(default, rename = "account")]
+    pub(crate) profile: ProfileId,
+    /// The program the agent runs in, its profile's when it started. Claude Code in a file saved
+    /// before harnesses existed.
     #[serde(default)]
-    pub(crate) account: AccountId,
+    pub(crate) harness: HarnessKind,
     /// `Unmarked` in a file saved before marks existed.
     #[serde(default)]
     pub(crate) mark: Mark,
@@ -115,7 +119,7 @@ impl BootId {
 /// appends to the file, so these bytes do not change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PastFile {
-    pub(crate) session: ClaudeSessionId,
+    pub(crate) session: SessionId,
     pub(crate) bytes: u64,
 }
 
@@ -172,6 +176,7 @@ mod tests {
         "boot": "6e1f0c2a-3b4d-4e5f-8a9b-0c1d2e3f4a5b"
       },
       "account": 5,
+      "harness": "claude_code",
       "mark": "to_handle",
       "resume_as": "fork"
     }
@@ -187,14 +192,14 @@ mod tests {
                 id: AgentId::new(2),
                 title: "Fix the parser".to_owned(),
                 folder: PathBuf::from("/srv/work/parser"),
-                session: Some(ClaudeSessionId::new("session-a".to_owned())),
+                session: Some(SessionId::new("session-a".to_owned())),
                 model: Some("opus".to_owned()),
                 effort: Some(Effort::High),
                 mode: Some(PermissionMode::AcceptEdits),
                 running: true,
                 started_at: Timestamp::from_unix_millis(1_000),
                 past: Some(PastFile {
-                    session: ClaudeSessionId::new("session-a".to_owned()),
+                    session: SessionId::new("session-a".to_owned()),
                     bytes: 52_000,
                 }),
                 position: Position::new(2048),
@@ -205,7 +210,8 @@ mod tests {
                         "6e1f0c2a-3b4d-4e5f-8a9b-0c1d2e3f4a5b".to_owned(),
                     )),
                 }),
-                account: AccountId::new(5),
+                profile: ProfileId::new(5),
+                harness: HarnessKind::ClaudeCode,
                 mark: Mark::ToHandle,
                 resume_as: ResumeAs::Fork,
                 task: None,
@@ -298,20 +304,33 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_saved_without_an_account_runs_with_the_default_one() {
+    fn an_agent_saved_without_a_profile_runs_with_the_default_one() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("agents.json");
-        let without_account = AGENTS_JSON.replace(
+        let without_profile = AGENTS_JSON.replace(
             r#",
       "account": 5"#,
             "",
         );
-        assert_ne!(without_account, AGENTS_JSON);
-        std::fs::write(&path, without_account).unwrap();
+        assert_ne!(without_profile, AGENTS_JSON);
+        std::fs::write(&path, without_profile).unwrap();
 
         let file = AgentsFile::load(&path).unwrap();
 
-        assert_eq!(file.agents[0].account, AccountId::DEFAULT);
+        assert_eq!(file.agents[0].profile, ProfileId::DEFAULT);
+    }
+
+    #[test]
+    fn an_agent_saved_before_harnesses_runs_in_claude_code() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("agents.json");
+        let without_harness = AGENTS_JSON.replace(",\n      \"harness\": \"claude_code\"", "");
+        assert_ne!(without_harness, AGENTS_JSON);
+        std::fs::write(&path, without_harness).unwrap();
+
+        let file = AgentsFile::load(&path).unwrap();
+
+        assert_eq!(file.agents[0].harness, HarnessKind::ClaudeCode);
     }
 
     #[test]

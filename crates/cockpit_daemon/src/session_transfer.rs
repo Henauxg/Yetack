@@ -10,8 +10,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use cockpit_protocol::{
-    ClaudeSessionId, Conversation, ConversationSize, MAX_CHUNK_BYTES, MemoryCopy, Notes,
-    TransferFile, TransferPart,
+    Conversation, ConversationSize, MAX_CHUNK_BYTES, MemoryCopy, Notes, SessionId, TransferFile,
+    TransferPart,
 };
 
 use crate::session_copy::{self, CopyError, CopyTicket, Placed, SessionPlace};
@@ -84,7 +84,7 @@ pub(crate) struct Outgoing {
 /// The files of the session of `place`, its own file first, then the side files, then the notes.
 /// Symbolic links are left out.
 pub(crate) fn outgoing(
-    id: &ClaudeSessionId,
+    id: &SessionId,
     place: &SessionPlace,
     memory: MemoryCopy,
 ) -> Result<Vec<Outgoing>, TransferError> {
@@ -109,7 +109,7 @@ pub(crate) fn outgoing(
 
 /// What a fork or a move of the session to `to` would take. `None` is another machine.
 pub(crate) fn size(
-    id: &ClaudeSessionId,
+    id: &SessionId,
     from: &SessionPlace,
     to: Option<&SessionPlace>,
 ) -> Result<ConversationSize, TransferError> {
@@ -396,7 +396,7 @@ impl Incoming {
     /// a note already there stays as it is.
     pub(crate) fn put_in_place(
         &self,
-        id: &ClaudeSessionId,
+        id: &SessionId,
         place: &SessionPlace,
         aside: &Path,
         ticket: &CopyTicket,
@@ -461,7 +461,7 @@ mod tests {
 
     fn conversation(files: Vec<TransferFile>) -> Conversation {
         Conversation {
-            session: ClaudeSessionId::new(ID.to_owned()),
+            session: SessionId::new(ID.to_owned()),
             title: "Fix the cart".to_owned(),
             model: None,
             effort: None,
@@ -549,7 +549,7 @@ mod tests {
             assert!(check(&conversation(files.clone())).is_err(), "{files:?}");
         }
         let mut other = conversation(vec![session(1)]);
-        other.session = ClaudeSessionId::new("../../x".to_owned());
+        other.session = SessionId::new("../../x".to_owned());
         assert!(check(&other).is_err());
     }
 
@@ -589,7 +589,7 @@ mod tests {
     #[test]
     fn a_conversation_goes_from_one_place_to_another_whole() {
         let temp = tempfile::tempdir().unwrap();
-        let id = ClaudeSessionId::new(ID.to_owned());
+        let id = SessionId::new(ID.to_owned());
         let place = |machine: &str| SessionPlace {
             claude_folder: temp.path().join(machine),
             folder: temp.path().join("work"),
@@ -661,10 +661,10 @@ mod tests {
     #[test]
     fn a_session_id_in_capitals_is_refused() {
         let mut other = conversation(vec![session(1)]);
-        other.session = ClaudeSessionId::new("AAAAAAAA-2222-3333-4444-555555555555".to_owned());
+        other.session = SessionId::new("AAAAAAAA-2222-3333-4444-555555555555".to_owned());
 
         assert!(matches!(check(&other), Err(TransferError::NotAnId { .. })));
-        other.session = ClaudeSessionId::new(other.session.as_str().to_lowercase());
+        other.session = SessionId::new(other.session.as_str().to_lowercase());
         assert!(check(&other).is_ok());
     }
 
@@ -673,7 +673,7 @@ mod tests {
     #[test]
     fn of_two_names_that_differ_by_case_one_goes() {
         let temp = tempfile::tempdir().unwrap();
-        let id = ClaudeSessionId::new(ID.to_owned());
+        let id = SessionId::new(ID.to_owned());
         let place = SessionPlace {
             claude_folder: temp.path().join("claude"),
             folder: temp.path().join("work"),

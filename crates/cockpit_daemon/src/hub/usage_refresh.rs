@@ -1,9 +1,9 @@
-//! `accounts.refresh_usage`: an account's plan usage, as a `claude` started for that question
+//! `profiles.refresh_usage`: a profile's plan usage, as a `claude` started for that question
 //! alone answers `get_usage` (module `claude_probe`), without spending tokens.
 
 use std::path::PathBuf;
 
-use cockpit_protocol::{AccountId, ErrorBody, ErrorCode, ResponseBody};
+use cockpit_protocol::{ErrorBody, ErrorCode, ProfileId, ResponseBody};
 use serde_json::Value;
 
 use crate::harness::{HarnessKind, HarnessRequest, PlanUsageRead};
@@ -13,21 +13,21 @@ use crate::hub::input::{HubInput, Reply};
 use crate::hub::state::Hub;
 
 impl Hub {
-    /// Asks a `claude` of the account, in the home folder, for the plan usage. The hub applies
-    /// the answer once it comes, and answers then. An account whose folder does not exist is not
+    /// Asks a `claude` of the profile, in the home folder, for the plan usage. The hub applies
+    /// the answer once it comes, and answers then. A profile whose folder does not exist is not
     /// asked: `claude` would make the folder, and it holds no login.
-    pub(super) fn accounts_refresh_usage(&self, account: AccountId, reply: Reply) {
+    pub(super) fn profiles_refresh_usage(&self, profile: ProfileId, reply: Reply) {
         let probe = self
             .home
             .clone()
             .ok_or_else(|| errors::internal("the daemon has no home folder".to_owned()))
-            .and_then(|home| self.probe(account, home, None));
+            .and_then(|home| self.probe(profile, home, None));
         let probe = match probe {
             Ok(probe) => probe,
             Err(error) => return respond(reply, Err(error)),
         };
-        // The default account's folder may be missing while its login is elsewhere.
-        let folder = match self.account(account) {
+        // The default profile's folder may be missing while its login is elsewhere.
+        let folder = match self.profile(profile) {
             Ok(found) if !found.id.is_default() => Some(found.folder),
             Ok(_) => None,
             Err(error) => return respond(reply, Err(error)),
@@ -45,7 +45,7 @@ impl Hub {
                     usage_limits,
                     move |read| async move {
                         let input = HubInput::UsageRead {
-                            account,
+                            profile,
                             read,
                             reply,
                         };
@@ -61,16 +61,16 @@ impl Hub {
     }
 
     /// Applies the plan usage `get_usage` gave, and tells the clients even when it did not
-    /// change, since the time it was read did. An account removed meanwhile keeps none.
+    /// change, since the time it was read did. A profile removed meanwhile keeps none.
     pub(super) fn usage_read(
         &mut self,
-        account: AccountId,
+        profile: ProfileId,
         read: Result<PlanUsageRead, ErrorBody>,
         reply: Reply,
     ) {
         let applied = read.and_then(|read| {
-            self.account(account)?;
-            self.plan_usage_refreshed(account, &read);
+            self.profile(profile)?;
+            self.plan_usage_refreshed(profile, &read);
             Ok(ResponseBody::Done)
         });
         respond(reply, applied);
@@ -87,7 +87,7 @@ async fn folder_exists(folder: PathBuf) -> bool {
 fn no_folder() -> ErrorBody {
     ErrorBody::new(
         ErrorCode::Unsupported,
-        "the account's folder does not exist: sign in to it first".to_owned(),
+        "the profile's folder does not exist: sign in to it first".to_owned(),
     )
 }
 
@@ -96,12 +96,12 @@ fn no_folder() -> ErrorBody {
 fn usage_limits(body: Value) -> Result<PlanUsageRead, ErrorBody> {
     let read = HarnessKind::Claude
         .read_plan_usage(&body)
-        .map_err(|error| ErrorBody::new(ErrorCode::ClaudeFailed, error))?;
+        .map_err(|error| ErrorBody::new(ErrorCode::HarnessFailed, error))?;
     match read {
         Some(read) => Ok(read),
         None => Err(ErrorBody::new(
             ErrorCode::Unsupported,
-            "Claude Code reports no plan usage for this account's login".to_owned(),
+            "Claude Code reports no plan usage for this profile's login".to_owned(),
         )),
     }
 }
@@ -151,27 +151,27 @@ mod tests {
             usage_limits(json!({"rate_limits": "none"}))
                 .unwrap_err()
                 .code,
-            ErrorCode::ClaudeFailed
+            ErrorCode::HarnessFailed
         );
     }
 
-    /// The same numbers read twice tell the clients twice, the default account's with the event
-    /// an older app reads, another account's with its own.
+    /// The same numbers read twice tell the clients twice, the default profile's with the event
+    /// an older app reads, another profile's with its own.
     #[test]
     fn each_read_tells_the_clients_and_answers_done() {
         let temp = tempfile::tempdir().unwrap();
         let mut hub = Hub::for_tests(&temp.path().join("state"));
         let (client, mut frames) = mpsc::channel(16);
         hub.clients.push(client);
-        let read = |hub: &mut Hub, account| {
+        let read = |hub: &mut Hub, profile| {
             let (reply, answered) = oneshot::channel();
-            hub.usage_read(account, Ok(limits()), reply);
+            hub.usage_read(profile, Ok(limits()), reply);
             answered.blocking_recv().unwrap().into_result()
         };
 
-        let first = read(&mut hub, AccountId::DEFAULT);
-        let second = read(&mut hub, AccountId::DEFAULT);
-        let unknown = read(&mut hub, AccountId::new(7));
+        let first = read(&mut hub, ProfileId::DEFAULT);
+        let second = read(&mut hub, ProfileId::DEFAULT);
+        let unknown = read(&mut hub, ProfileId::new(7));
         let sent = sent(&mut frames);
 
         assert_eq!(first, Ok(ResponseBody::Done));
@@ -185,10 +185,10 @@ mod tests {
             "{sent:?}"
         );
         assert_eq!(
-            hub.plan_usage[&AccountId::DEFAULT].windows[&UsageWindow::SevenDay].utilization,
+            hub.plan_usage[&ProfileId::DEFAULT].windows[&UsageWindow::SevenDay].utilization,
             Some(0.3)
         );
-        assert!(!hub.plan_usage.contains_key(&AccountId::new(7)));
+        assert!(!hub.plan_usage.contains_key(&ProfileId::new(7)));
     }
 
     #[test]
@@ -198,7 +198,7 @@ mod tests {
         let (reply, answered) = oneshot::channel();
 
         let failure = ErrorBody::new(ErrorCode::Timeout, "too slow".to_owned());
-        hub.usage_read(AccountId::DEFAULT, Err(failure.clone()), reply);
+        hub.usage_read(ProfileId::DEFAULT, Err(failure.clone()), reply);
 
         assert_eq!(
             answered.blocking_recv().unwrap().into_result(),

@@ -317,7 +317,7 @@
   transform-origin: top left;
 }
 
-/* The account letter and the machine's tag of an agent whose machine nothing above it says, in
+/* The profile letter and the machine's tag of an agent whose machine nothing above it says, in
    one chip. The machine's whole name shows on hover. */
 .row-chip {
   flex: none;

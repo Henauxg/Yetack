@@ -346,7 +346,7 @@ fn detail_of(
     let summary = &state.agents.get(&agent)?.summary;
     Some(Detail {
         measured: measured.clone(),
-        facts: machine_load::claude_facts(measured.claude, summary.claude_code_version.as_ref()),
+        facts: machine_load::claude_facts(measured.harness, summary.harness_version.as_ref()),
         busy_idle: pill.is_some_and(TurnPill::is_busy_idle),
         ended: !stop_session::can_stop(summary),
     })
@@ -374,7 +374,7 @@ fn AgentDetail(detail: Option<Detail>) -> Element {
             inert: shown.leaving.then_some(true),
             div { class: "load-idle-clip",
                 div { class: "load-detail",
-                    if let Some(claude) = measured.claude {
+                    if let Some(claude) = measured.harness {
                         div { class: "load-command load-claude",
                             span { class: "load-command-line", "claude, the agent itself" }
                             span { class: "load-figure", "{format::cores(claude.cpu)} cores" }

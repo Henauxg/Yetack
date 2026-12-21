@@ -13,7 +13,7 @@ use cockpit_client::Transport;
 use cockpit_daemon::MCP_SUBCOMMAND;
 use cockpit_daemon::{HOME_ENV, STATE_DIR_FLAG};
 use cockpit_protocol::{
-    AccountId, AgentId, Effort, PendingId, PermissionMode, PlanDecision, RELEASE_VERSION,
+    AgentId, Effort, PendingId, PermissionMode, PlanDecision, ProfileId, RELEASE_VERSION,
     build_commit, version_text,
 };
 
@@ -84,9 +84,9 @@ pub(crate) enum Command {
         mode: Option<ModeArg>,
         #[arg(long, value_enum)]
         effort: Option<EffortArg>,
-        /// The id of the Claude account to run with [default: the default account, 0]
-        #[arg(long, value_parser = account_id)]
-        account: Option<AccountId>,
+        /// The id of the profile to run with [default: the default profile, 0]
+        #[arg(long, alias = "account", value_parser = profile_id)]
+        profile: Option<ProfileId>,
     },
     /// Send a prompt; `-` reads it from stdin. A working agent reads it at its next step
     Prompt {
@@ -152,18 +152,19 @@ pub(crate) enum Command {
         #[arg(value_parser = agent_id)]
         agent: Option<AgentId>,
     },
-    /// List, add, change or remove the Claude accounts agents run with
-    Account {
+    /// List, add, change or remove the profiles agents run with
+    #[command(alias = "account")]
+    Profile {
         #[command(subcommand)]
-        command: AccountCommand,
+        command: ProfileCommand,
     },
 }
 
 #[derive(Debug, Subcommand)]
-pub(crate) enum AccountCommand {
-    /// List the accounts, whether each is signed in, and the command that signs in to it
+pub(crate) enum ProfileCommand {
+    /// List the profiles, whether each is signed in, and the command that signs in to it
     List,
-    /// Add an account, and print the command that signs in to it, to run on the daemon's machine
+    /// Add a profile, and print the command that signs in to it, to run on the daemon's machine
     Add {
         name: String,
         /// Its Claude Code folder, absolute [default: .claude-<name> in the home folder]
@@ -173,20 +174,20 @@ pub(crate) enum AccountCommand {
         #[arg(long, alias = "use-environment-api-key")]
         use_environment_credentials: bool,
     },
-    /// Rename an account, or change whether its agents get the daemon's ANTHROPIC_API_KEY and
+    /// Rename a profile, or change whether its agents get the daemon's ANTHROPIC_API_KEY and
     /// ANTHROPIC_AUTH_TOKEN
     Change {
-        #[arg(value_parser = account_id)]
-        account: AccountId,
+        #[arg(value_parser = profile_id)]
+        profile: ProfileId,
         #[arg(long)]
         name: Option<String>,
         #[arg(long, alias = "use-environment-api-key")]
         use_environment_credentials: Option<bool>,
     },
-    /// Remove an account no agent uses; its folder stays
+    /// Remove a profile no agent uses; its folder stays
     Remove {
-        #[arg(value_parser = account_id)]
-        account: AccountId,
+        #[arg(value_parser = profile_id)]
+        profile: ProfileId,
     },
 }
 
@@ -310,8 +311,8 @@ fn agent_id(text: &str) -> Result<AgentId, ParseIntError> {
     text.parse().map(AgentId::new)
 }
 
-fn account_id(text: &str) -> Result<AccountId, ParseIntError> {
-    text.parse().map(AccountId::new)
+fn profile_id(text: &str) -> Result<ProfileId, ParseIntError> {
+    text.parse().map(ProfileId::new)
 }
 
 fn pending_id(text: &str) -> Result<PendingId, Infallible> {
@@ -379,32 +380,51 @@ mod tests {
         assert_eq!(cli.target.ssh.as_deref(), Some("build-box"));
     }
 
+    /// Scripts written before profiles say `account`.
+    #[test]
+    fn a_profile_parses_under_its_older_word() {
+        let list = Cli::try_parse_from(["yetack", "account", "list"]).unwrap();
+        let start =
+            Cli::try_parse_from(["yetack", "start", "/work/app", "--account", "2"]).unwrap();
+
+        assert!(matches!(
+            list.command,
+            Command::Profile {
+                command: ProfileCommand::List
+            }
+        ));
+        assert!(matches!(
+            start.command,
+            Command::Start { profile: Some(profile), .. } if profile == ProfileId::new(2)
+        ));
+    }
+
     #[test]
     fn the_credentials_flag_parses_under_its_name_and_its_older_one() {
         let added = |flag: &str| {
-            let cli = Cli::try_parse_from(["yetack", "account", "add", "Work", flag]);
+            let cli = Cli::try_parse_from(["yetack", "profile", "add", "Work", flag]);
             match cli.unwrap().command {
-                Command::Account {
+                Command::Profile {
                     command:
-                        AccountCommand::Add {
+                        ProfileCommand::Add {
                             use_environment_credentials,
                             ..
                         },
                 } => use_environment_credentials,
-                other => panic!("expected an account to add, got {other:?}"),
+                other => panic!("expected a profile to add, got {other:?}"),
             }
         };
         let changed = |flag: &str, value: &str| {
-            let cli = Cli::try_parse_from(["yetack", "account", "change", "2", flag, value]);
+            let cli = Cli::try_parse_from(["yetack", "profile", "change", "2", flag, value]);
             match cli.unwrap().command {
-                Command::Account {
+                Command::Profile {
                     command:
-                        AccountCommand::Change {
+                        ProfileCommand::Change {
                             use_environment_credentials,
                             ..
                         },
                 } => use_environment_credentials,
-                other => panic!("expected an account to change, got {other:?}"),
+                other => panic!("expected a profile to change, got {other:?}"),
             }
         };
 

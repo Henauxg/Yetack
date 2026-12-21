@@ -1,5 +1,5 @@
 //! A `claude` started for one control request alone, as `claude.defaults` and
-//! `accounts.refresh_usage` start one. It loads no MCP server and runs no hook, and it starts in
+//! `profiles.refresh_usage` start one. It loads no MCP server and runs no hook, and it starts in
 //! a task, as an agent's `claude` does, so the hub never waits on it. Once it answers, its stdin
 //! closes, and it is killed if it does not exit.
 
@@ -8,18 +8,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use cockpit_protocol::{AccountId, ErrorBody, ErrorCode};
+use cockpit_protocol::{ErrorBody, ErrorCode, ProfileId};
 use serde_json::Value;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::time::{self, Instant};
 
-use crate::accounts::ClaudeEnv;
 use crate::blocking::{self, Scope};
 use crate::harness::HarnessRequest;
 use crate::harness::claude::{self, ClaudeCommand, InterruptedTurn, UserSetup};
 use crate::hub::state::Hub;
 use crate::hub::{errors, start};
 use crate::process::{ControlFailure, ProcessEvent, ProcessHandle};
+use crate::profiles::ClaudeEnv;
 use crate::store::{self, ResumeAs};
 
 /// The most such `claude` processes that run at once, across the daemon.
@@ -28,7 +28,7 @@ pub(super) const MAX_PROBES: usize = 4;
 /// answers in 1 to 3 seconds.
 const ANSWER_TIME: Duration = Duration::from_secs(15);
 /// How long `claude` has to exit once it answered and its stdin closed, before its group is
-/// killed. It exits within 0.4 seconds, and a kill could cut its write of the account's
+/// killed. It exits within 0.4 seconds, and a kill could cut its write of the profile's
 /// `.claude.json`.
 const EXIT_TIME: Duration = Duration::from_secs(2);
 /// The lines `claude` may write before its answer, such as its `system/init`.
@@ -46,15 +46,15 @@ pub(super) struct ClaudeProbe {
 }
 
 impl Hub {
-    /// A `claude` of `account` in `folder`, on `model` or the default one, with none of the
+    /// A `claude` of `profile` in `folder`, on `model` or the default one, with none of the
     /// choices Claude Code would otherwise default. Its time counts from now.
     pub(super) fn probe(
         &self,
-        account: AccountId,
+        profile: ProfileId,
         folder: PathBuf,
         model: Option<String>,
     ) -> Result<ClaudeProbe, ErrorBody> {
-        let account = self.account(account)?;
+        let profile = self.profile(profile)?;
         let no_hooks = self.state.no_hooks_settings_file();
         write_no_hooks_settings(&no_hooks)?;
         let command = ClaudeCommand {
@@ -66,7 +66,7 @@ impl Hub {
             resume: None,
             resume_as: ResumeAs::Same,
             interrupted_turn: InterruptedTurn::Leave,
-            env: ClaudeEnv::new(&account),
+            env: ClaudeEnv::new(&profile),
             agent_tools: Vec::new(),
             setup: UserSetup::SettingsOnly { no_hooks },
         };
@@ -142,7 +142,7 @@ impl ClaudeProbe {
         })
         .await
         .map_err(|error| start::not_answered(&folder, &error))?
-        .map_err(|error| ErrorBody::new(ErrorCode::ClaudeFailed, errors::chain(&error)))?;
+        .map_err(|error| ErrorBody::new(ErrorCode::HarnessFailed, errors::chain(&error)))?;
         let process = KillOnDrop(spawned.run());
         process
             .0
@@ -218,7 +218,7 @@ fn folder_or_home(
 
 fn failed(failure: ControlFailure) -> ErrorBody {
     match failure {
-        ControlFailure::Refused(message) => ErrorBody::new(ErrorCode::ClaudeFailed, message),
+        ControlFailure::Refused(message) => ErrorBody::new(ErrorCode::HarnessFailed, message),
         ControlFailure::TimedOut => ErrorBody::new(
             ErrorCode::Timeout,
             "claude did not answer in time".to_owned(),
@@ -229,7 +229,7 @@ fn failed(failure: ControlFailure) -> ErrorBody {
 
 fn exited(notice: &str) -> ErrorBody {
     ErrorBody::new(
-        ErrorCode::ClaudeFailed,
+        ErrorCode::HarnessFailed,
         format!("{notice} before it answered"),
     )
 }
@@ -276,7 +276,7 @@ mod tests {
     fn a_refused_request_is_claudes_failure() {
         assert_eq!(
             failed(ControlFailure::Refused("unknown request".to_owned())),
-            ErrorBody::new(ErrorCode::ClaudeFailed, "unknown request".to_owned())
+            ErrorBody::new(ErrorCode::HarnessFailed, "unknown request".to_owned())
         );
         assert_eq!(failed(ControlFailure::TimedOut).code, ErrorCode::Timeout);
     }

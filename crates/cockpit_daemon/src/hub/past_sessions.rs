@@ -19,7 +19,7 @@ use crate::hub::closed_choices::ClosedFolders;
 use crate::hub::input::Reply;
 use crate::hub::state::Hub;
 use crate::session_search::{self, SEARCH_LIMITS, Search};
-use crate::sessions::{self, AccountFolder};
+use crate::sessions::{self, ProfileFolder};
 
 /// How long past its own time limit a search may run before its answer gives up on it: the
 /// search checks its time between lines, and a file system that does not answer holds it.
@@ -30,7 +30,7 @@ pub(crate) type SearchProgress = mpsc::Sender<SessionSearchProgress>;
 
 impl Hub {
     pub(super) fn sessions_list(&self, reply: Reply) {
-        let folders = self.account_folders();
+        let folders = self.profile_folders();
         let closed_in = self.closed_choices.folders();
         self.read_sessions(reply, move || {
             let mut listing = sessions::list(&folders);
@@ -43,20 +43,20 @@ impl Hub {
     }
 
     pub(super) fn sessions_older(&self, params: SessionsOlderParams, reply: Reply) {
-        let account = match self.account(params.account) {
-            Ok(account) => account,
+        let profile = match self.profile(params.profile) {
+            Ok(profile) => profile,
             Err(error) => return agents::respond(reply, Err(error)),
         };
-        let folder = AccountFolder {
-            account: account.id,
-            folder: account.folder,
+        let folder = ProfileFolder {
+            profile: profile.id,
+            folder: profile.folder,
         };
         let closed_in = self.closed_choices.folders();
         self.read_sessions(reply, move || {
             let mut page = sessions::older(&folder, params.after.as_ref());
             place(&closed_in, &mut page.sessions);
             let count = SessionCount {
-                account: folder.account,
+                profile: folder.profile,
                 sessions: page.total,
             };
             ResponseBody::Sessions {
@@ -71,7 +71,7 @@ impl Hub {
         if !sessions::is_session_id(id.as_str()) {
             return agents::respond(reply, Err(not_a_session_id()));
         }
-        let folders = self.account_folders();
+        let folders = self.profile_folders();
         let closed_in = self.closed_choices.folders();
         self.read_sessions(reply, move || {
             let mut found = sessions::lookup(&folders, &id);
@@ -103,8 +103,8 @@ impl Hub {
         progress: SearchProgress,
         reply: Reply,
     ) {
-        let account = match self.account(params.account) {
-            Ok(account) => account,
+        let profile = match self.profile(params.profile) {
+            Ok(profile) => profile,
             Err(error) => return agents::respond(reply, Err(error)),
         };
         let query = session_search::query_words(&params.query);
@@ -118,9 +118,9 @@ impl Hub {
                 Err(ErrorBody::new(ErrorCode::InvalidRequest, message)),
             );
         }
-        let folder = AccountFolder {
-            account: account.id,
-            folder: account.folder,
+        let folder = ProfileFolder {
+            profile: profile.id,
+            folder: profile.folder,
         };
         let closed_in = self.closed_choices.folders();
         let given_up = Arc::clone(&cancel);
@@ -129,7 +129,7 @@ impl Hub {
             let searching = blocking::run(deadline, Scope::Sessions, move || {
                 let search = Search {
                     id: params.search,
-                    account: &folder,
+                    profile: &folder,
                     query: &query,
                     scope: params.scope,
                     limits: SEARCH_LIMITS,
@@ -166,7 +166,7 @@ fn not_a_session_id() -> ErrorBody {
 /// Gives each session the folder its last agent closed in, when the daemon keeps one.
 fn place(closed_in: &ClosedFolders, sessions: &mut [PastSession]) {
     for session in sessions {
-        if let Some(folder) = closed_in.get(&session.id, session.account) {
+        if let Some(folder) = closed_in.get(&session.id, session.profile) {
             session.folder = folder.to_owned();
         }
     }
@@ -174,7 +174,7 @@ fn place(closed_in: &ClosedFolders, sessions: &mut [PastSession]) {
 
 fn place_matches(closed_in: &ClosedFolders, matches: &mut [SessionMatch]) {
     for found in matches {
-        if let Some(folder) = closed_in.get(&found.session.id, found.session.account) {
+        if let Some(folder) = closed_in.get(&found.session.id, found.session.profile) {
             found.session.folder = folder.to_owned();
         }
     }

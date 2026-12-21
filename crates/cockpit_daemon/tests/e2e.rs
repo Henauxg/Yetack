@@ -18,27 +18,26 @@ use std::time::{Duration, Instant};
 
 use cockpit_client::{Connection, RequestError, Transport};
 use cockpit_protocol::{
-    Account, AccountAddParams, AccountId, AccountParams, AccountPlanUsage, AccountState, AgentId,
-    AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState, Approval,
+    AgentId, AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState, Approval,
     ApprovalAnswer, ApprovalDecision, BackgroundTaskId, Base64, Catchup, ClaudeDefaults,
-    ClaudeDefaultsParams, ClaudeSessionId, ClientMessage, CommandChanges, CommandKind, CostUsd,
-    CredentialSource, DaemonId, DetailsChange, EditTexts, Effort, EffortSource,
-    EnvironmentCredentials, ErrorCode, Event, EventRecord, ExportEndParams, ExportOutcome,
-    ExportReadParams, ExportStartParams, FileEdit, FileLocation, FileNow, HistoryParams,
-    IgnoredSearch, IgnoredSearched, Image, ImageMediaType, ImportStartParams, ImportWriteParams,
-    ItemBody, LocateFilesParams, LoginKind, MAX_CHUNK_BYTES, MAX_LOCATED_FILES,
-    MachineTerminalOpenParams, McpCallbackParams, McpRemoveParams, McpScope, McpServerParams,
-    McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, MemoryCopy, MoveParams,
-    PROTOCOL_VERSION, PathOrigin, PendingId, PermissionMode, Plan, PlanAnswer, PlanDecision,
-    PlanUsage, ProcessId, Prompt, PromptDelivery, PromptParams, Question, QuestionAnswer,
-    QueuedPromptParams, ReadFileParams, RenameParams, Request, RequestId, ResponseBody,
-    ResponseResult, SearchOutcome, SearchScope, Seq, ServerMessage, SessionCount, SessionCursor,
-    SessionLookupParams, SessionResumeParams, SessionSearchId, SessionSearchParams,
-    SessionsOlderParams, SetEffortParams, SetModeParams, SetModelParams, Settings, SignIn,
-    SignInWait, StartParams, StopProcessParams, StopTaskParams, TerminalId, TerminalInputParams,
-    TerminalOpenParams, TerminalOwner, TerminalParams, TerminalResizeParams, TerminalSize,
-    Timestamp, TranscriptItem, TransferAction, TransferParams, TurnOutcome, UsageWindow,
-    WaitingPrompt, WaitingState,
+    ClaudeDefaultsParams, ClientMessage, CommandChanges, CommandKind, CostUsd, CredentialSource,
+    DaemonId, DetailsChange, EditTexts, Effort, EffortSource, EnvironmentCredentials, ErrorCode,
+    Event, EventRecord, ExportEndParams, ExportOutcome, ExportReadParams, ExportStartParams,
+    FileEdit, FileLocation, FileNow, HistoryParams, IgnoredSearch, IgnoredSearched, Image,
+    ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody, LocateFilesParams, LoginKind,
+    MAX_CHUNK_BYTES, MAX_LOCATED_FILES, MachineTerminalOpenParams, McpCallbackParams,
+    McpRemoveParams, McpScope, McpServerParams, McpServerStatus, McpSignIn, McpToggleAction,
+    McpToggleParams, MemoryCopy, MoveParams, PROTOCOL_VERSION, PathOrigin, PendingId,
+    PermissionMode, Plan, PlanAnswer, PlanDecision, PlanUsage, ProcessId, Profile,
+    ProfileAddParams, ProfileId, ProfileParams, ProfilePlanUsage, ProfileState, Prompt,
+    PromptDelivery, PromptParams, Question, QuestionAnswer, QueuedPromptParams, ReadFileParams,
+    RenameParams, Request, RequestId, ResponseBody, ResponseResult, SearchOutcome, SearchScope,
+    Seq, ServerMessage, SessionCount, SessionCursor, SessionId, SessionLookupParams,
+    SessionResumeParams, SessionSearchId, SessionSearchParams, SessionsOlderParams,
+    SetEffortParams, SetModeParams, SetModelParams, Settings, SignIn, SignInWait, StartParams,
+    StopProcessParams, StopTaskParams, TerminalId, TerminalInputParams, TerminalOpenParams,
+    TerminalOwner, TerminalParams, TerminalResizeParams, TerminalSize, Timestamp, TranscriptItem,
+    TransferAction, TransferParams, TurnOutcome, UsageWindow, WaitingPrompt, WaitingState,
 };
 use rustix::process::{Pid, Signal};
 use serde_json::{Value, json};
@@ -46,7 +45,7 @@ use tempfile::TempDir;
 
 const WAIT: Duration = Duration::from_secs(15);
 const SESSION_ID: &str = "11111111-2222-3333-4444-555555555555";
-/// The file in an account's folder whose presence says it is signed in.
+/// The file in a profile's folder whose presence says it is signed in.
 const CREDENTIALS_FILE: &str = ".credentials.json";
 /// A made-up login, as Claude Code writes in the credentials file.
 const LOGIN: &str = r#"{"claudeAiOauth": {"accessToken": "made-up-token"}}"#;
@@ -63,7 +62,7 @@ const LOGIN_VARIABLES: [&str; 4] = [
     "ANTHROPIC_AUTH_TOKEN",
 ];
 
-/// Where the daemon's default account keeps its Claude Code folder.
+/// Where the daemon's default profile keeps its Claude Code folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DefaultFolder {
     /// `claude` in the test's folder, which the daemon's `CLAUDE_CONFIG_DIR` names.
@@ -114,7 +113,7 @@ impl Setup {
         setup
     }
 
-    /// The default account's Claude Code folder.
+    /// The default profile's Claude Code folder.
     fn default_folder(&self) -> PathBuf {
         match self.default_folder {
             DefaultFolder::Variable => self.temp.path().join("claude"),
@@ -157,7 +156,7 @@ impl Setup {
     }
 
     /// The name `/rename` gave `session`, as the fake keeps it.
-    fn session_name(&self, session: Option<&ClaudeSessionId>) -> Option<String> {
+    fn session_name(&self, session: Option<&SessionId>) -> Option<String> {
         let session = session?;
         std::fs::read_to_string(
             self.temp
@@ -170,7 +169,7 @@ impl Setup {
     }
 
     /// Waits until `/rename` gave `session` the name `title`.
-    async fn wait_for_session_name(&self, session: Option<&ClaudeSessionId>, title: &str) {
+    async fn wait_for_session_name(&self, session: Option<&SessionId>, title: &str) {
         for _ in 0..200 {
             if self.session_name(session).as_deref() == Some(title) {
                 return;
@@ -366,10 +365,10 @@ impl Client {
     }
 
     async fn start(&mut self, folder: &Path, prompt: &str) -> AgentId {
-        self.start_with(folder, prompt, AccountId::DEFAULT).await
+        self.start_with(folder, prompt, ProfileId::DEFAULT).await
     }
 
-    async fn start_with(&mut self, folder: &Path, prompt: &str, account: AccountId) -> AgentId {
+    async fn start_with(&mut self, folder: &Path, prompt: &str, profile: ProfileId) -> AgentId {
         let params = StartParams {
             folder: folder.to_owned(),
             title: None,
@@ -377,7 +376,7 @@ impl Client {
             effort: None,
             mode: None,
             prompt: Some(text(prompt)),
-            account,
+            profile,
         };
         match self.ok(Request::AgentStart(params)).await {
             ResponseBody::AgentStarted { agent } => agent,
@@ -486,27 +485,27 @@ impl Client {
             .await
     }
 
-    async fn add_account(
+    async fn add_profile(
         &self,
         name: &str,
         folder: Option<&Path>,
         credentials: CredentialSource,
-    ) -> AccountState {
-        let params = AccountAddParams {
+    ) -> ProfileState {
+        let params = ProfileAddParams {
             name: name.to_owned(),
             folder: folder.map(Path::to_owned),
             credentials,
         };
-        match self.ok(Request::AccountsAdd(params)).await {
-            ResponseBody::Account(state) => state,
-            other => panic!("expected an account, got {other:?}"),
+        match self.ok(Request::ProfilesAdd(params)).await {
+            ResponseBody::Profile(state) => state,
+            other => panic!("expected a profile, got {other:?}"),
         }
     }
 
-    async fn accounts(&self) -> Vec<AccountState> {
-        match self.ok(Request::AccountsList).await {
-            ResponseBody::Accounts { accounts, .. } => accounts,
-            other => panic!("expected the accounts, got {other:?}"),
+    async fn profiles(&self) -> Vec<ProfileState> {
+        match self.ok(Request::ProfilesList).await {
+            ResponseBody::Profiles { profiles, .. } => profiles,
+            other => panic!("expected the profiles, got {other:?}"),
         }
     }
 
@@ -780,7 +779,7 @@ async fn an_agent_without_an_effort_shows_the_one_claude_code_applies() {
             effort,
             mode: None,
             prompt: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
         })
     };
 
@@ -818,11 +817,11 @@ async fn an_agent_without_an_effort_shows_the_one_claude_code_applies() {
 
     assert_eq!(
         (applied.effort, applied.effort_source),
-        (Some(Effort::Medium), EffortSource::ClaudeCodeDefault)
+        (Some(Effort::Medium), EffortSource::HarnessDefault)
     );
     assert_eq!(
         other_model.effort_source,
-        EffortSource::ClaudeCodeDefault,
+        EffortSource::HarnessDefault,
         "the new model's default"
     );
     assert_eq!(given.effort_source, EffortSource::Chosen);
@@ -849,28 +848,28 @@ async fn a_model_typed_in_the_composer_shows_its_own_default_effort() {
 
     assert_eq!(applied.effort, Some(Effort::Medium));
     assert_eq!(changed.model.as_deref(), Some("other-model"));
-    assert_eq!(changed.effort_source, EffortSource::ClaudeCodeDefault);
+    assert_eq!(changed.effort_source, EffortSource::HarnessDefault);
 }
 
 #[tokio::test]
 async fn claude_defaults_come_from_a_claude_without_mcp_servers_or_hooks() {
     let setup = Setup::new();
     let client = setup.connect().await;
-    let ask = |account, folder: PathBuf, model: Option<&str>| {
+    let ask = |profile, folder: PathBuf, model: Option<&str>| {
         Request::ClaudeDefaults(ClaudeDefaultsParams {
-            account,
+            profile,
             folder,
             model: model.map(str::to_owned),
         })
     };
 
-    let default = client.ok(ask(AccountId::DEFAULT, setup.work(), None)).await;
+    let default = client.ok(ask(ProfileId::DEFAULT, setup.work(), None)).await;
     let missing_folder = setup.temp.path().join("gone");
     let other = client
-        .ok(ask(AccountId::DEFAULT, missing_folder, Some("other-model")))
+        .ok(ask(ProfileId::DEFAULT, missing_folder, Some("other-model")))
         .await;
-    let unknown_account = client
-        .error_code(ask(AccountId::new(9), setup.work(), None))
+    let unknown_profile = client
+        .error_code(ask(ProfileId::new(9), setup.work(), None))
         .await;
     let launches = setup.wait_for_launches(2);
     let no_hooks = setup.state().join("no-hooks-settings.json");
@@ -890,12 +889,12 @@ async fn claude_defaults_come_from_a_claude_without_mcp_servers_or_hooks() {
             effort: Some(Effort::Low),
         })
     );
-    assert_eq!(unknown_account, ErrorCode::NotFound);
+    assert_eq!(unknown_profile, ErrorCode::NotFound);
     assert_eq!(
         std::fs::read_to_string(&no_hooks).unwrap(),
         r#"{"disableAllHooks":true}"#
     );
-    assert_eq!(launches.len(), 2, "no claude for an unknown account");
+    assert_eq!(launches.len(), 2, "no claude for an unknown profile");
     for launch in &launches {
         assert!(launch.contains(&"--strict-mcp-config".to_owned()));
         assert!(launch.contains(&settings));
@@ -944,7 +943,7 @@ async fn a_stopped_agent_given_another_model_shows_no_effort_until_it_starts() {
     );
     assert_eq!(
         (resumed.effort, resumed.effort_source),
-        (Some(Effort::Low), EffortSource::ClaudeCodeDefault)
+        (Some(Effort::Low), EffortSource::HarnessDefault)
     );
 }
 
@@ -981,7 +980,7 @@ async fn an_effort_typed_in_the_composer_is_kept_as_if_set_from_the_menu() {
     let agent = client.start(&setup.work(), "first").await;
     client
         .summary_with(agent, |summary| {
-            summary.effort_source == EffortSource::ClaudeCodeDefault
+            summary.effort_source == EffortSource::HarnessDefault
         })
         .await;
 
@@ -1035,7 +1034,7 @@ async fn a_model_typed_in_the_composer_is_kept_by_a_resume() {
         launches[1].contains(&"--model=other-model".to_owned()),
         "{launches:?}"
     );
-    assert_eq!(resumed.effort_source, EffortSource::ClaudeCodeDefault);
+    assert_eq!(resumed.effort_source, EffortSource::HarnessDefault);
 }
 
 #[tokio::test]
@@ -1050,7 +1049,7 @@ async fn a_start_reads_its_title_as_a_rename_does() {
             effort: None,
             mode: None,
             prompt: Some(text("Fix the cart\nand its test")),
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
         })
     };
 
@@ -1099,7 +1098,7 @@ async fn named_start_statuses(prompt: Option<&str>) -> Vec<AgentStatus> {
         effort: None,
         mode: None,
         prompt: prompt.map(text),
-        account: AccountId::DEFAULT,
+        profile: ProfileId::DEFAULT,
     };
     let ResponseBody::AgentStarted { agent } = client.ok(Request::AgentStart(params)).await else {
         panic!("expected AgentStarted");
@@ -1173,7 +1172,7 @@ async fn a_new_agent_shows_its_mcp_servers_and_context_before_any_prompt() {
         effort: None,
         mode: None,
         prompt: None,
-        account: AccountId::DEFAULT,
+        profile: ProfileId::DEFAULT,
     };
     let ResponseBody::AgentStarted { agent } = client.ok(Request::AgentStart(params)).await else {
         panic!("expected AgentStarted");
@@ -2369,8 +2368,8 @@ async fn files_settings_sessions_and_agent_settings() {
     assert_eq!(sessions[0].title, "Fix the old bug");
     let resumed = client
         .ok(Request::SessionsResume(SessionResumeParams {
-            session: ClaudeSessionId::new(SESSION_ID.to_owned()),
-            account: AccountId::DEFAULT,
+            session: SessionId::new(SESSION_ID.to_owned()),
+            profile: ProfileId::DEFAULT,
         }))
         .await;
     let ResponseBody::AgentStarted { agent: second } = resumed else {
@@ -2392,8 +2391,8 @@ async fn files_settings_sessions_and_agent_settings() {
     );
     let again = client
         .ok(Request::SessionsResume(SessionResumeParams {
-            session: ClaudeSessionId::new(SESSION_ID.to_owned()),
-            account: AccountId::DEFAULT,
+            session: SessionId::new(SESSION_ID.to_owned()),
+            profile: ProfileId::DEFAULT,
         }))
         .await;
     assert_eq!(again, ResponseBody::AgentStarted { agent: second });
@@ -2413,8 +2412,8 @@ async fn files_settings_sessions_and_agent_settings() {
     );
     let missing = client
         .error_code(Request::SessionsResume(SessionResumeParams {
-            session: ClaudeSessionId::new("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_owned()),
-            account: AccountId::DEFAULT,
+            session: SessionId::new("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_owned()),
+            profile: ProfileId::DEFAULT,
         }))
         .await;
     assert_eq!(missing, ErrorCode::NotFound);
@@ -2432,7 +2431,7 @@ fn write_session(claude_folder: &Path, work: &Path, id: &str, prompt: &str) {
 }
 
 #[tokio::test]
-async fn each_accounts_claude_gets_its_folder_and_only_the_login_it_may_use() {
+async fn each_profiles_claude_gets_its_folder_and_only_the_login_it_may_use() {
     let setup = Setup::new_with(
         None,
         DefaultFolder::Variable,
@@ -2446,16 +2445,16 @@ async fn each_accounts_claude_gets_its_folder_and_only_the_login_it_may_use() {
     let keyed_folder = setup.temp.path().join("claude-keyed");
     let plain_folder = setup.temp.path().join("claude-plain");
     let keyed = client
-        .add_account("Keyed", Some(&keyed_folder), CredentialSource::Environment)
+        .add_profile("Keyed", Some(&keyed_folder), CredentialSource::Environment)
         .await;
     let plain = client
-        .add_account("Plain", Some(&plain_folder), CredentialSource::SignIn)
+        .add_profile("Plain", Some(&plain_folder), CredentialSource::SignIn)
         .await;
 
-    for account in [AccountId::DEFAULT, keyed.account.id, plain.account.id] {
-        let agent = client.start_with(&setup.work(), "hello", account).await;
+    for profile in [ProfileId::DEFAULT, keyed.profile.id, plain.profile.id] {
+        let agent = client.start_with(&setup.work(), "hello", profile).await;
         let summary = client.summary_with(agent, |_| true).await;
-        assert_eq!(summary.account, account);
+        assert_eq!(summary.profile, profile);
     }
     let envs = setup.wait_for_envs(3);
 
@@ -2473,12 +2472,12 @@ async fn each_accounts_claude_gets_its_folder_and_only_the_login_it_may_use() {
                    "ANTHROPIC_AUTH_TOKEN": null}),
         ]
     );
-    let ResponseBody::Accounts {
+    let ResponseBody::Profiles {
         environment_credentials,
         ..
-    } = client.ok(Request::AccountsList).await
+    } = client.ok(Request::ProfilesList).await
     else {
-        panic!("expected the accounts");
+        panic!("expected the profiles");
     };
     assert_eq!(environment_credentials, EnvironmentCredentials::Set);
 }
@@ -2492,20 +2491,20 @@ async fn an_auth_token_alone_counts_as_credentials_in_the_environment() {
     );
     let client = setup.connect().await;
 
-    let ResponseBody::Accounts {
+    let ResponseBody::Profiles {
         environment_credentials,
         ..
-    } = client.ok(Request::AccountsList).await
+    } = client.ok(Request::ProfilesList).await
     else {
-        panic!("expected the accounts");
+        panic!("expected the profiles");
     };
 
     assert_eq!(environment_credentials, EnvironmentCredentials::Set);
 }
 
-/// `claude mcp remove` edits the user scope of the agent's account, without the daemon's logins.
+/// `claude mcp remove` edits the user scope of the agent's profile, without the daemon's logins.
 #[tokio::test]
-async fn removing_an_mcp_server_runs_claude_with_the_agents_account() {
+async fn removing_an_mcp_server_runs_claude_with_the_agents_profile() {
     let setup = Setup::new_with(
         None,
         DefaultFolder::Variable,
@@ -2518,10 +2517,10 @@ async fn removing_an_mcp_server_runs_claude_with_the_agents_account() {
     let mut client = setup.connect().await;
     let folder = setup.temp.path().join("claude-work");
     let work = client
-        .add_account("Work", Some(&folder), CredentialSource::SignIn)
+        .add_profile("Work", Some(&folder), CredentialSource::SignIn)
         .await;
     let agent = client
-        .start_with(&setup.work(), "hello", work.account.id)
+        .start_with(&setup.work(), "hello", work.profile.id)
         .await;
     client.says(agent, "Echo: hello").await;
 
@@ -2545,36 +2544,36 @@ async fn removing_an_mcp_server_runs_claude_with_the_agents_account() {
     );
 }
 
-/// Without `CLAUDE_CONFIG_DIR`, the default account is `.claude` in the home folder, and a new
-/// account's folder sits beside it.
+/// Without `CLAUDE_CONFIG_DIR`, the default profile is `.claude` in the home folder, and a new
+/// profile's folder sits beside it.
 #[tokio::test]
-async fn the_default_account_runs_without_the_variable_and_a_new_one_signs_in_beside_it() {
+async fn the_default_profile_runs_without_the_variable_and_a_new_one_signs_in_beside_it() {
     let setup = Setup::new_with(None, DefaultFolder::Home, Vec::new());
     let mut client = setup.connect().await;
     let home = setup.temp.path().join("home");
 
     let agent = client.start(&setup.work(), "hello").await;
     client.says(agent, "Echo: hello").await;
-    let before = client.accounts().await;
+    let before = client.profiles().await;
     std::fs::write(setup.default_folder().join(CREDENTIALS_FILE), LOGIN).unwrap();
-    let after = client.accounts().await;
+    let after = client.profiles().await;
     let added = client
-        .add_account("Client Work", None, CredentialSource::SignIn)
+        .add_profile("Client Work", None, CredentialSource::SignIn)
         .await;
 
     let envs = setup.wait_for_envs(1);
     assert_eq!(envs[0]["CLAUDE_CONFIG_DIR"], Value::Null);
     let [default] = before.as_slice() else {
-        panic!("expected the default account alone: {before:?}");
+        panic!("expected the default profile alone: {before:?}");
     };
-    assert_eq!(default.account.folder, setup.default_folder());
+    assert_eq!(default.profile.folder, setup.default_folder());
     assert_eq!(default.sign_in, SignIn::NotSignedIn);
     // The daemon runs the program its configuration names, so the command names it too.
     let claude = env!("CARGO_BIN_EXE_fake-claude");
     assert_eq!(default.sign_in_command, format!("'{claude}' auth login"));
     assert_eq!(after[0].sign_in, SignIn::SignedIn);
     let folder = home.join(".claude-client-work");
-    assert_eq!(added.account.folder, folder);
+    assert_eq!(added.profile.folder, folder);
     assert_eq!(added.sign_in, SignIn::NotSignedIn);
     assert_eq!(
         added.sign_in_command,
@@ -2586,14 +2585,14 @@ async fn the_default_account_runs_without_the_variable_and_a_new_one_signs_in_be
 }
 
 #[tokio::test]
-async fn an_agent_keeps_its_account_through_a_stop_a_resume_and_a_restart() {
+async fn an_agent_keeps_its_profile_through_a_stop_a_resume_and_a_restart() {
     let mut setup = Setup::new();
     let mut client = setup.connect().await;
     let folder = setup.temp.path().join("claude-work");
     let work = client
-        .add_account("Work", Some(&folder), CredentialSource::SignIn)
+        .add_profile("Work", Some(&folder), CredentialSource::SignIn)
         .await
-        .account;
+        .profile;
     let agent = client.start_with(&setup.work(), "hello", work.id).await;
     client.says(agent, "Echo: hello").await;
 
@@ -2613,24 +2612,24 @@ async fn an_agent_keeps_its_account_through_a_stop_a_resume_and_a_restart() {
     let Catchup::Snapshot(snapshot) = catchup else {
         panic!("expected a snapshot");
     };
-    assert_eq!(snapshot.agents[0].account, work.id);
+    assert_eq!(snapshot.agents[0].profile, work.id);
     let names: Vec<&str> = snapshot
-        .accounts
+        .profiles
         .iter()
-        .map(|account| account.name.as_str())
+        .map(|profile| profile.name.as_str())
         .collect();
     assert_eq!(names, ["Default", "Work"]);
 }
 
 #[tokio::test]
-async fn plan_usage_is_kept_per_account() {
+async fn plan_usage_is_kept_per_profile() {
     let setup = Setup::new();
     let mut client = setup.connect().await;
     let folder = setup.temp.path().join("claude-work");
     let work = client
-        .add_account("Work", Some(&folder), CredentialSource::SignIn)
+        .add_profile("Work", Some(&folder), CredentialSource::SignIn)
         .await
-        .account;
+        .profile;
     let five_hour = |usage: &PlanUsage| usage.windows.get(&UsageWindow::FiveHour)?.utilization;
 
     client.start(&setup.work(), "usage 0.4").await;
@@ -2643,32 +2642,32 @@ async fn plan_usage_is_kept_per_account() {
     client.start_with(&setup.work(), "usage 0.7", work.id).await;
     let work_usage = client
         .wait_for(|event| match event {
-            Event::AccountPlanUsageChanged(changed) if five_hour(&changed.usage) == Some(0.7) => {
+            Event::ProfilePlanUsageChanged(changed) if five_hour(&changed.usage) == Some(0.7) => {
                 Some(changed.clone())
             }
-            Event::PlanUsageChanged(usage) => panic!("the default account changed: {usage:?}"),
+            Event::PlanUsageChanged(usage) => panic!("the default profile changed: {usage:?}"),
             _ => None,
         })
         .await;
     let (_, catchup) = setup.connect_after(None).await;
 
-    assert_eq!(work_usage.account, work.id);
+    assert_eq!(work_usage.profile, work.id);
     let Catchup::Snapshot(snapshot) = catchup else {
         panic!("expected a snapshot");
     };
     assert_eq!(snapshot.plan_usage, default_usage);
     assert_eq!(
         snapshot.other_plan_usage,
-        [AccountPlanUsage {
-            account: work.id,
+        [ProfilePlanUsage {
+            profile: work.id,
             usage: work_usage.usage,
         }]
     );
 }
 
-/// A refresh asks a `claude` of the account for its plan usage, and the usage event goes out at
+/// A refresh asks a `claude` of the profile for its plan usage, and the usage event goes out at
 /// each refresh, the same numbers included. A login without plan usage is unsupported, and so is
-/// an account whose folder does not exist, without a `claude`, which would make the folder.
+/// a profile whose folder does not exist, without a `claude`, which would make the folder.
 #[tokio::test]
 async fn a_refresh_reads_the_plan_usage_from_claude_code() {
     let setup = Setup::new_with(None, DefaultFolder::Home, Vec::new());
@@ -2691,19 +2690,19 @@ async fn a_refresh_reads_the_plan_usage_from_claude_code() {
     let work_folder = setup.temp.path().join("claude-work");
     std::fs::create_dir_all(&work_folder).unwrap();
     let work = client
-        .add_account("Work", Some(&work_folder), CredentialSource::SignIn)
+        .add_profile("Work", Some(&work_folder), CredentialSource::SignIn)
         .await
-        .account;
+        .profile;
     let gone_folder = setup.temp.path().join("claude-gone");
     let gone = client
-        .add_account("Gone", Some(&gone_folder), CredentialSource::SignIn)
+        .add_profile("Gone", Some(&gone_folder), CredentialSource::SignIn)
         .await
-        .account;
-    let refresh = |account| Request::AccountsRefreshUsage(AccountParams { account });
+        .profile;
+    let refresh = |profile| Request::ProfilesRefreshUsage(ProfileParams { profile });
     let seven_day = |usage: &PlanUsage| usage.windows.get(&UsageWindow::SevenDay).copied();
     let refreshed = async |client: &mut Client| {
         assert_eq!(
-            client.ok(refresh(AccountId::DEFAULT)).await,
+            client.ok(refresh(ProfileId::DEFAULT)).await,
             ResponseBody::Done
         );
         client
@@ -2717,7 +2716,7 @@ async fn a_refresh_reads_the_plan_usage_from_claude_code() {
     let first = refreshed(&mut client).await;
     let second = refreshed(&mut client).await;
     let api_key = client.error_code(refresh(work.id)).await;
-    let unknown = client.error_code(refresh(AccountId::new(9))).await;
+    let unknown = client.error_code(refresh(ProfileId::new(9))).await;
     let missing = client.error_code(refresh(gone.id)).await;
     let launches = setup.wait_for_launches(3);
 
@@ -2736,30 +2735,30 @@ async fn a_refresh_reads_the_plan_usage_from_claude_code() {
     assert_eq!(
         launches.len(),
         3,
-        "no claude for an unknown account or a missing folder"
+        "no claude for an unknown profile or a missing folder"
     );
     for launch in &launches {
         assert!(launch.contains(&"--strict-mcp-config".to_owned()));
     }
 }
 
-/// Each turn adds its cost to its account's spend, which outlives the daemon until a reset.
+/// Each turn adds its cost to its profile's spend, which outlives the daemon until a reset.
 #[tokio::test]
-async fn an_accounts_spend_counts_its_turns_until_a_reset() {
+async fn a_profiles_spend_counts_its_turns_until_a_reset() {
     let mut setup = Setup::new();
     let mut client = setup.connect().await;
-    let default_spend = |accounts: Vec<AccountState>| {
-        accounts
+    let default_spend = |profiles: Vec<ProfileState>| {
+        profiles
             .into_iter()
-            .find(|state| state.account.id == AccountId::DEFAULT)
+            .find(|state| state.profile.id == ProfileId::DEFAULT)
             .and_then(|state| state.spend)
-            .expect("the default account's spend")
+            .expect("the default profile's spend")
     };
     let spent = async |client: &mut Client, dollars: f64| {
         client
             .wait_for(move |event| match event {
-                Event::AccountSpendChanged { account, spend }
-                    if *account == AccountId::DEFAULT && spend.spent == CostUsd::new(dollars) =>
+                Event::ProfileSpendChanged { profile, spend }
+                    if *profile == ProfileId::DEFAULT && spend.spent == CostUsd::new(dollars) =>
                 {
                     Some(*spend)
                 }
@@ -2768,23 +2767,23 @@ async fn an_accounts_spend_counts_its_turns_until_a_reset() {
             .await
     };
 
-    let listed_first = default_spend(client.accounts().await);
+    let listed_first = default_spend(client.profiles().await);
     let agent = client.start(&setup.work(), "hello").await;
     spent(&mut client, 0.01).await;
     client.prompt(agent, "again").await;
     let after_two = spent(&mut client, 0.02).await;
     setup.restart();
     let client = setup.connect().await;
-    let after_restart = default_spend(client.accounts().await);
+    let after_restart = default_spend(client.profiles().await);
     let reset = client
-        .ok(Request::AccountsResetSpend(AccountParams {
-            account: AccountId::DEFAULT,
+        .ok(Request::ProfilesResetSpend(ProfileParams {
+            profile: ProfileId::DEFAULT,
         }))
         .await;
-    let after_reset = default_spend(client.accounts().await);
+    let after_reset = default_spend(client.profiles().await);
     let unknown = client
-        .error_code(Request::AccountsResetSpend(AccountParams {
-            account: AccountId::new(9),
+        .error_code(Request::ProfilesResetSpend(ProfileParams {
+            profile: ProfileId::new(9),
         }))
         .await;
 
@@ -2798,15 +2797,15 @@ async fn an_accounts_spend_counts_its_turns_until_a_reset() {
 }
 
 #[tokio::test]
-async fn past_sessions_list_and_resume_with_their_account() {
+async fn past_sessions_list_and_resume_with_their_profile() {
     const WORK_SESSION: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     let setup = Setup::new();
     let mut client = setup.connect().await;
     let folder = setup.temp.path().join("claude-work");
     let work = client
-        .add_account("Work", Some(&folder), CredentialSource::SignIn)
+        .add_profile("Work", Some(&folder), CredentialSource::SignIn)
         .await
-        .account;
+        .profile;
     write_session(
         &setup.default_folder(),
         &setup.work(),
@@ -2818,32 +2817,32 @@ async fn past_sessions_list_and_resume_with_their_account() {
     let ResponseBody::Sessions { sessions, .. } = client.ok(Request::SessionsList).await else {
         panic!("expected sessions");
     };
-    let mut listed: Vec<(&str, AccountId)> = sessions
+    let mut listed: Vec<(&str, ProfileId)> = sessions
         .iter()
-        .map(|session| (session.title.as_str(), session.account))
+        .map(|session| (session.title.as_str(), session.profile))
         .collect();
     listed.sort();
     assert_eq!(
         listed,
         [
-            ("Personal task", AccountId::DEFAULT),
+            ("Personal task", ProfileId::DEFAULT),
             ("Work task", work.id)
         ]
     );
-    let resume = |account| {
+    let resume = |profile| {
         Request::SessionsResume(SessionResumeParams {
-            session: ClaudeSessionId::new(WORK_SESSION.to_owned()),
-            account,
+            session: SessionId::new(WORK_SESSION.to_owned()),
+            profile,
         })
     };
-    let elsewhere = client.error_code(resume(AccountId::DEFAULT)).await;
+    let elsewhere = client.error_code(resume(ProfileId::DEFAULT)).await;
     let ResponseBody::AgentStarted { agent } = client.ok(resume(work.id)).await else {
         panic!("expected AgentStarted");
     };
 
     assert_eq!(elsewhere, ErrorCode::NotFound);
     let summary = client.summary_with(agent, |_| true).await;
-    assert_eq!(summary.account, work.id);
+    assert_eq!(summary.profile, work.id);
     let envs = setup.wait_for_envs(1);
     assert_eq!(envs[0]["CLAUDE_CONFIG_DIR"], json!(folder));
     let launches = setup.wait_for_launches(1);
@@ -2851,44 +2850,44 @@ async fn past_sessions_list_and_resume_with_their_account() {
 }
 
 #[tokio::test]
-async fn an_account_an_agent_uses_cannot_be_removed() {
+async fn a_profile_an_agent_uses_cannot_be_removed() {
     let setup = Setup::new();
     let mut client = setup.connect().await;
     let folder = setup.temp.path().join("claude-work");
     let work = client
-        .add_account("Work", Some(&folder), CredentialSource::SignIn)
+        .add_profile("Work", Some(&folder), CredentialSource::SignIn)
         .await
-        .account;
+        .profile;
     let agent = client.start_with(&setup.work(), "hello", work.id).await;
-    let remove = |account| Request::AccountsRemove(AccountParams { account });
+    let remove = |profile| Request::ProfilesRemove(ProfileParams { profile });
 
     let used = client.error_code(remove(work.id)).await;
-    let default = client.error_code(remove(AccountId::DEFAULT)).await;
+    let default = client.error_code(remove(ProfileId::DEFAULT)).await;
     client.ok(Request::AgentClose(AgentParams { agent })).await;
     let removed = client.ok(remove(work.id)).await;
-    let accounts: Vec<Account> = client
+    let profiles: Vec<Profile> = client
         .wait_for(|event| match event {
-            Event::AccountsChanged { accounts } if accounts.len() == 1 => Some(accounts.clone()),
+            Event::ProfilesChanged { profiles } if profiles.len() == 1 => Some(profiles.clone()),
             _ => None,
         })
         .await;
 
-    assert_eq!(used, ErrorCode::AccountInUse);
+    assert_eq!(used, ErrorCode::ProfileInUse);
     assert_eq!(default, ErrorCode::InvalidRequest);
     assert_eq!(removed, ResponseBody::Done);
-    assert_eq!(accounts[0].id, AccountId::DEFAULT);
+    assert_eq!(profiles[0].id, ProfileId::DEFAULT);
 }
 
 #[tokio::test]
-async fn an_account_without_a_login_says_how_to_sign_in() {
+async fn a_profile_without_a_login_says_how_to_sign_in() {
     let setup = Setup::new();
     let mut client = setup.connect().await;
     let folder = setup.temp.path().join("claude-work");
     let work = client
-        .add_account("Work", Some(&folder), CredentialSource::SignIn)
+        .add_profile("Work", Some(&folder), CredentialSource::SignIn)
         .await;
     let agent = client
-        .start_with(&setup.work(), "nologin", work.account.id)
+        .start_with(&setup.work(), "nologin", work.profile.id)
         .await;
 
     let notice = client
@@ -2901,12 +2900,12 @@ async fn an_account_without_a_login_says_how_to_sign_in() {
     let ItemBody::Notice { text, .. } = notice.body else {
         panic!("expected a notice");
     };
-    assert!(text.contains("The account Work is not signed in"), "{text}");
+    assert!(text.contains("The profile Work is not signed in"), "{text}");
     assert!(text.ends_with(&work.sign_in_command), "{text}");
     let ItemBody::TurnEnd(end) = end.body else {
         panic!("expected a turn end");
     };
-    assert_eq!(end.error.as_deref(), Some("The account is not signed in"));
+    assert_eq!(end.error.as_deref(), Some("The profile is not signed in"));
     assert_eq!(end.outcome, TurnOutcome::NotSignedIn);
     let items = client.history(agent).await;
     assert!(
@@ -2919,15 +2918,15 @@ async fn an_account_without_a_login_says_how_to_sign_in() {
 }
 
 #[tokio::test]
-async fn an_agent_without_a_login_needs_you_until_its_account_signs_in() {
+async fn an_agent_without_a_login_needs_you_until_its_profile_signs_in() {
     let setup = Setup::new();
     let mut client = setup.connect().await;
     let folder = setup.temp.path().join("claude-work");
     let work = client
-        .add_account("Work", Some(&folder), CredentialSource::SignIn)
+        .add_profile("Work", Some(&folder), CredentialSource::SignIn)
         .await;
     let agent = client
-        .start_with(&setup.work(), "nologin", work.account.id)
+        .start_with(&setup.work(), "nologin", work.profile.id)
         .await;
     let waits = |event: &Event| match event {
         Event::AgentUpdated(summary) if summary.id == agent => Some(summary.clone()),
@@ -2940,12 +2939,12 @@ async fn an_agent_without_a_login_needs_you_until_its_account_signs_in() {
         })
         .await;
     // Still waiting: the folder holds no login yet.
-    client.ok(Request::AccountsList).await;
+    client.ok(Request::ProfilesList).await;
     // The login must be written after the failed turn, on a clock that counts milliseconds.
     tokio::time::sleep(Duration::from_millis(20)).await;
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join(CREDENTIALS_FILE), LOGIN).unwrap();
-    client.ok(Request::AccountsList).await;
+    client.ok(Request::ProfilesList).await;
     let (_listing, catchup) = setup.connect_after(None).await;
     let Catchup::Snapshot(listed) = catchup else {
         panic!("expected a snapshot");
@@ -2961,12 +2960,12 @@ async fn an_agent_without_a_login_needs_you_until_its_account_signs_in() {
     assert_eq!(
         listed.agents[0].sign_in_wait,
         SignInWait::NotWaiting,
-        "the wait ended before accounts.list answered"
+        "the wait ended before profiles.list answered"
     );
     assert_eq!(signed_in.status, AgentStatus::Idle);
 }
 
-/// Claude Code says which accounts hold a login: a Console account's key in `.claude.json` is
+/// Claude Code says which profiles hold a login: a Console account's key in `.claude.json` is
 /// one, and the `{}` that `claude auth logout` leaves in the credentials file is none.
 #[tokio::test]
 async fn claude_code_tells_a_console_login_and_a_logout_apart() {
@@ -2984,16 +2983,16 @@ async fn claude_code_tells_a_console_login_and_a_logout_apart() {
     std::fs::write(logged_out.join(CREDENTIALS_FILE), "{}").unwrap();
 
     let console = client
-        .add_account("Console", Some(&console), CredentialSource::SignIn)
+        .add_profile("Console", Some(&console), CredentialSource::SignIn)
         .await;
     let logged_out = client
-        .add_account("Logged out", Some(&logged_out), CredentialSource::SignIn)
+        .add_profile("Logged out", Some(&logged_out), CredentialSource::SignIn)
         .await;
-    let listed = client.accounts().await;
+    let listed = client.profiles().await;
     let sign_in = |id| {
         listed
             .iter()
-            .find(|state| state.account.id == id)
+            .find(|state| state.profile.id == id)
             .map(|state| state.sign_in)
     };
 
@@ -3001,8 +3000,8 @@ async fn claude_code_tells_a_console_login_and_a_logout_apart() {
     assert_eq!(logged_out.sign_in, SignIn::NotSignedIn);
     assert_eq!(console.login, Some(LoginKind::Console));
     assert_eq!(logged_out.login, None);
-    assert_eq!(sign_in(console.account.id), Some(SignIn::SignedIn));
-    assert_eq!(sign_in(logged_out.account.id), Some(SignIn::NotSignedIn));
+    assert_eq!(sign_in(console.profile.id), Some(SignIn::SignedIn));
+    assert_eq!(sign_in(logged_out.profile.id), Some(SignIn::NotSignedIn));
     assert!(
         console
             .console_sign_in_command
@@ -3022,12 +3021,12 @@ async fn a_login_a_turn_failed_on_after_it_was_written_is_no_sign_in() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join(CREDENTIALS_FILE), LOGIN).unwrap();
     let work = client
-        .add_account("Work", Some(&folder), CredentialSource::SignIn)
+        .add_profile("Work", Some(&folder), CredentialSource::SignIn)
         .await;
     // The turn must fail after the login was written, on a clock that counts milliseconds.
     tokio::time::sleep(Duration::from_millis(20)).await;
     let agent = client
-        .start_with(&setup.work(), "nologin", work.account.id)
+        .start_with(&setup.work(), "nologin", work.profile.id)
         .await;
     client
         .wait_for(|event| match event {
@@ -3040,27 +3039,27 @@ async fn a_login_a_turn_failed_on_after_it_was_written_is_no_sign_in() {
         })
         .await;
 
-    let listed = |accounts: ResponseBody| {
-        let ResponseBody::Accounts { accounts, .. } = accounts else {
-            panic!("expected the accounts");
+    let listed = |profiles: ResponseBody| {
+        let ResponseBody::Profiles { profiles, .. } = profiles else {
+            panic!("expected the profiles");
         };
-        accounts
+        profiles
             .iter()
-            .find(|state| state.account.id == work.account.id)
+            .find(|state| state.profile.id == work.profile.id)
             .map(|state| state.sign_in)
     };
 
-    let failed_on = listed(client.ok(Request::AccountsList).await);
+    let failed_on = listed(client.ok(Request::ProfilesList).await);
     // A new sign-in writes the file again.
     tokio::time::sleep(Duration::from_millis(20)).await;
     std::fs::write(folder.join(CREDENTIALS_FILE), LOGIN).unwrap();
-    let signed_in_again = listed(client.ok(Request::AccountsList).await);
+    let signed_in_again = listed(client.ok(Request::ProfilesList).await);
 
     assert_eq!(failed_on, Some(SignIn::NotSignedIn));
     assert_eq!(signed_in_again, Some(SignIn::SignedIn));
 }
 
-/// A turn of an account that uses the daemon's API key fails on the key, not on the folder's
+/// A turn of a profile that uses the daemon's API key fails on the key, not on the folder's
 /// login, which stays signed in.
 #[tokio::test]
 async fn a_refused_api_key_leaves_the_folders_login_signed_in() {
@@ -3074,11 +3073,11 @@ async fn a_refused_api_key_leaves_the_folders_login_signed_in() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join(CREDENTIALS_FILE), LOGIN).unwrap();
     let keyed = client
-        .add_account("Keyed", Some(&folder), CredentialSource::Environment)
+        .add_profile("Keyed", Some(&folder), CredentialSource::Environment)
         .await;
     tokio::time::sleep(Duration::from_millis(20)).await;
     let agent = client
-        .start_with(&setup.work(), "nologin", keyed.account.id)
+        .start_with(&setup.work(), "nologin", keyed.profile.id)
         .await;
     client
         .wait_for(|event| match event {
@@ -3091,18 +3090,18 @@ async fn a_refused_api_key_leaves_the_folders_login_signed_in() {
         })
         .await;
 
-    let ResponseBody::Accounts { accounts, .. } = client.ok(Request::AccountsList).await else {
-        panic!("expected the accounts");
+    let ResponseBody::Profiles { profiles, .. } = client.ok(Request::ProfilesList).await else {
+        panic!("expected the profiles");
     };
-    let sign_in = accounts
+    let sign_in = profiles
         .iter()
-        .find(|state| state.account.id == keyed.account.id)
+        .find(|state| state.profile.id == keyed.profile.id)
         .map(|state| state.sign_in);
 
     assert_eq!(sign_in, Some(SignIn::SignedIn));
 }
 
-/// The daemon checks the accounts' folders on its own: no client has to ask `accounts.list`.
+/// The daemon checks the profiles' folders on its own: no client has to ask `profiles.list`.
 #[tokio::test]
 async fn a_sign_in_ends_the_wait_and_tells_the_clients_without_a_check() {
     let mut setup = Setup::new();
@@ -3110,13 +3109,13 @@ async fn a_sign_in_ends_the_wait_and_tells_the_clients_without_a_check() {
     let work = setup
         .connect()
         .await
-        .add_account("Work", Some(&folder), CredentialSource::SignIn)
+        .add_profile("Work", Some(&folder), CredentialSource::SignIn)
         .await;
-    // The new daemon's first check sees the account, so only its sign-in tells the clients.
+    // The new daemon's first check sees the profile, so only its sign-in tells the clients.
     setup.restart();
     let mut client = setup.connect().await;
     let agent = client
-        .start_with(&setup.work(), "nologin", work.account.id)
+        .start_with(&setup.work(), "nologin", work.profile.id)
         .await;
     client
         .wait_for(|event| match event {
@@ -3133,11 +3132,11 @@ async fn a_sign_in_ends_the_wait_and_tells_the_clients_without_a_check() {
     tokio::time::sleep(Duration::from_millis(20)).await;
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join(CREDENTIALS_FILE), LOGIN).unwrap();
-    let mut accounts_changed = false;
+    let mut profiles_changed = false;
     let mut signed_in = None;
-    while !accounts_changed || signed_in.is_none() {
+    while !profiles_changed || signed_in.is_none() {
         match client.next_event().await.event {
-            Event::AccountsChanged { .. } => accounts_changed = true,
+            Event::ProfilesChanged { .. } => profiles_changed = true,
             Event::AgentUpdated(summary)
                 if summary.id == agent && summary.sign_in_wait == SignInWait::NotWaiting =>
             {
@@ -3153,7 +3152,7 @@ async fn a_sign_in_ends_the_wait_and_tells_the_clients_without_a_check() {
     );
 }
 
-/// A turn that fails on the login tells the clients that the account is no longer signed in,
+/// A turn that fails on the login tells the clients that the profile is no longer signed in,
 /// without a check from them.
 #[tokio::test]
 async fn a_turn_that_fails_on_the_login_tells_the_clients_without_a_check() {
@@ -3164,22 +3163,22 @@ async fn a_turn_that_fails_on_the_login_tells_the_clients_without_a_check() {
     let work = setup
         .connect()
         .await
-        .add_account("Work", Some(&folder), CredentialSource::SignIn)
+        .add_profile("Work", Some(&folder), CredentialSource::SignIn)
         .await;
-    // The new daemon's first check sees the account signed in, so only the failure tells.
+    // The new daemon's first check sees the profile signed in, so only the failure tells.
     setup.restart();
     let mut client = setup.connect().await;
     // The turn must fail after the login was written, on a clock that counts milliseconds.
     tokio::time::sleep(Duration::from_millis(20)).await;
     let agent = client
-        .start_with(&setup.work(), "nologin", work.account.id)
+        .start_with(&setup.work(), "nologin", work.profile.id)
         .await;
 
     let mut waits = false;
-    let mut accounts_changed = false;
-    while !waits || !accounts_changed {
+    let mut profiles_changed = false;
+    while !waits || !profiles_changed {
         match client.next_event().await.event {
-            Event::AccountsChanged { .. } => accounts_changed = true,
+            Event::ProfilesChanged { .. } => profiles_changed = true,
             Event::AgentUpdated(summary)
                 if summary.id == agent && summary.sign_in_wait == SignInWait::Waiting =>
             {
@@ -3188,12 +3187,12 @@ async fn a_turn_that_fails_on_the_login_tells_the_clients_without_a_check() {
             _ => {}
         }
     }
-    let ResponseBody::Accounts { accounts, .. } = client.ok(Request::AccountsList).await else {
-        panic!("expected the accounts");
+    let ResponseBody::Profiles { profiles, .. } = client.ok(Request::ProfilesList).await else {
+        panic!("expected the profiles");
     };
-    let sign_in = accounts
+    let sign_in = profiles
         .iter()
-        .find(|state| state.account.id == work.account.id)
+        .find(|state| state.profile.id == work.profile.id)
         .map(|state| state.sign_in);
 
     assert_eq!(sign_in, Some(SignIn::NotSignedIn));
@@ -3268,7 +3267,7 @@ async fn an_mcp_sign_in_reaches_claude_and_its_code_stays_out_of_the_raw_log() {
         client
             .error_code(callback("http://localhost:50123/callback?state=s1"))
             .await,
-        ErrorCode::ClaudeFailed
+        ErrorCode::HarnessFailed
     );
 
     let raw = std::fs::read_to_string(setup.state().join("raw/1.jsonl")).unwrap();
@@ -3495,7 +3494,7 @@ async fn a_conversation_moves_from_one_daemon_to_another_and_survives_its_restar
 
     let here = Setup::new();
     let mut there = Setup::new();
-    let session = || ClaudeSessionId::new(SESSION_ID.to_owned());
+    let session = || SessionId::new(SESSION_ID.to_owned());
     write_session(
         &here.default_folder(),
         &here.work(),
@@ -3519,7 +3518,7 @@ async fn a_conversation_moves_from_one_daemon_to_another_and_survives_its_restar
     let resumed = from
         .ok(Request::SessionsResume(SessionResumeParams {
             session: session(),
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
         }))
         .await;
     let ResponseBody::AgentStarted { agent } = resumed else {
@@ -3544,7 +3543,7 @@ async fn a_conversation_moves_from_one_daemon_to_another_and_survives_its_restar
         .ok(Request::SessionsImportStart(ImportStartParams {
             conversation: conversation.clone(),
             action: TransferAction::Move,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
             folder: there.work(),
             memory: MemoryCopy::Leave,
         }))
@@ -3644,7 +3643,7 @@ async fn past_sessions_count_page_and_look_up_by_id() {
     write_session(&other, &setup.work(), WORK_SESSION, "Work task");
     let lookup = |id: &str| {
         Request::SessionsLookup(SessionLookupParams {
-            session: ClaudeSessionId::new(id.to_owned()),
+            session: SessionId::new(id.to_owned()),
         })
     };
 
@@ -3656,7 +3655,7 @@ async fn past_sessions_count_page_and_look_up_by_id() {
         totals: older_totals,
     } = client
         .ok(Request::SessionsOlder(SessionsOlderParams {
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
             after: Some(SessionCursor {
                 last_activity: sessions[0].last_activity,
                 id: sessions[0].id.clone(),
@@ -3681,7 +3680,7 @@ async fn past_sessions_count_page_and_look_up_by_id() {
     let invalid = client.error_code(lookup("../../etc/passwd")).await;
 
     let count = SessionCount {
-        account: AccountId::DEFAULT,
+        profile: ProfileId::DEFAULT,
         sessions: 1,
     };
     assert_eq!(totals, Some(vec![count]));
@@ -3692,7 +3691,7 @@ async fn past_sessions_count_page_and_look_up_by_id() {
     assert_eq!(found[0].title, "Personal task");
     assert!(
         absent.is_empty(),
-        "the other folder is no account of the daemon"
+        "the other folder is no profile of the daemon"
     );
     assert_eq!(invalid, ErrorCode::InvalidRequest);
 }
@@ -3753,7 +3752,7 @@ async fn two_searches_in_a_row_each_send_their_progress_before_their_answer() {
         id: RequestId::new(id),
         request: Box::new(Request::SessionsSearch(SessionSearchParams {
             search: SessionSearchId::new(id),
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
             query: query.to_owned(),
             scope: SearchScope::Prompts,
         })),
@@ -3820,7 +3819,7 @@ async fn a_search_refuses_a_query_too_short_and_a_cancel_without_a_search_is_don
     let search = |query: &str| {
         Request::SessionsSearch(SessionSearchParams {
             search: SessionSearchId::new(1),
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
             query: query.to_owned(),
             scope: SearchScope::Prompts,
         })

@@ -1967,7 +1967,7 @@ async fn run_demo(
                     // A `claude` starts for it: the requests behind it do not wait.
                     if matches!(
                         outgoing.request,
-                        Request::ClaudeDefaults(_) | Request::AccountsRefreshUsage(_)
+                        Request::ClaudeDefaults(_) | Request::ProfilesRefreshUsage(_)
                     ) {
                         spawn(answer_aside(state, drafts, outgoing));
                         continue;

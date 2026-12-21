@@ -119,7 +119,7 @@ mod tests {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::process::{Command, Stdio};
 
-    use cockpit_protocol::{AccountId, AgentId, Mark, Position, ProcessId, Timestamp};
+    use cockpit_protocol::{AgentId, HarnessKind, Mark, Position, ProcessId, ProfileId, Timestamp};
     use rustix::process::Signal;
 
     use super::*;
@@ -162,7 +162,8 @@ mod tests {
                 past: None,
                 position: Position::default(),
                 process,
-                account: AccountId::DEFAULT,
+                profile: ProfileId::DEFAULT,
+                harness: HarnessKind::ClaudeCode,
                 mark: Mark::Unmarked,
                 resume_as: ResumeAs::Same,
                 task: None,

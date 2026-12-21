@@ -10,14 +10,14 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
-use crate::account::CredentialSource;
 use crate::agent::{Effort, Mark, PermissionMode};
 use crate::details::{McpScope, SendTrigger};
 use crate::git::{GitFileParams, GitShowParams};
 use crate::ids::{
-    AccountId, AgentId, BackgroundTaskId, ClaudeSessionId, ItemId, PendingId, ProcessId, PromptId,
-    ScheduledPromptId,
+    AgentId, BackgroundTaskId, ItemId, PendingId, ProcessId, ProfileId, PromptId,
+    ScheduledPromptId, SessionId,
 };
+use crate::profile::CredentialSource;
 use crate::session_search::{SessionLookupParams, SessionSearchParams, SessionsOlderParams};
 use crate::settings::Settings;
 use crate::speech_hints::SpeechHintsParams;
@@ -83,10 +83,10 @@ pub enum Request {
     /// Marks the agent as one you have to handle, or clears the mark. Sending the agent a prompt
     /// clears it too. Answered by `Done`, and an `AgentUpdated` event to every client.
     AgentMark(MarkParams),
-    /// Starts a new agent in another working folder or account, on the agent's conversation under
+    /// Starts a new agent in another working folder or profile, on the agent's conversation under
     /// a new Claude session. The daemon copies the session there. Answered by `AgentStarted`.
     AgentFork(PlaceParams),
-    /// Runs the agent in another working folder or account, on the same Claude session: the
+    /// Runs the agent in another working folder or profile, on the same Claude session: the
     /// daemon stops its process, copies the session there, and starts it again. It sets the
     /// original aside once Claude Code answers there, and else the agent goes back. Refused while
     /// the agent works. Answered by `Done` once it runs there.
@@ -208,17 +208,17 @@ pub enum Request {
     SessionsList,
     /// Starts an agent from a past Claude session. Answered by `AgentStarted`.
     SessionsResume(SessionResumeParams),
-    /// Searches the text of an account's sessions, newest first, and sends its progress to this
+    /// Searches the text of a profile's sessions, newest first, and sends its progress to this
     /// client alone. A new search, or the end of the connection, cancels the one that runs.
     /// Answered by `SessionSearchEnded` once it ends.
     SessionsSearch(SessionSearchParams),
     /// Cancels this client's running search, if any. Answered by `Done`.
     SessionsSearchCancel,
-    /// The session with this id, in each account that has one. Answered by `Sessions`, without
+    /// The session with this id, in each profile that has one. Answered by `Sessions`, without
     /// counts.
     SessionsLookup(SessionLookupParams),
-    /// The next sessions of an account after the ones listed. Answered by `Sessions`, with the
-    /// account's count.
+    /// The next sessions of a profile after the ones listed. Answered by `Sessions`, with the
+    /// profile's count.
     SessionsOlder(SessionsOlderParams),
     /// The folders inside a folder of the daemon's machine, for the new agent page. Answered by
     /// `Directory`, which holds folders alone. Any folder the daemon's user can read lists: an
@@ -237,25 +237,25 @@ pub enum Request {
     /// The machine's terminals, and the shells a terminal can run. Answered by
     /// `MachineTerminals`.
     MachineTerminals,
-    /// Every account, with whether it is signed in. Answered by `Accounts`.
-    AccountsList,
-    /// Adds an account, which the user then signs in to with its sign-in command. Answered by
-    /// `Account`, and an `AccountsChanged` event to every client.
-    AccountsAdd(AccountAddParams),
-    /// Renames an account, or changes whether it uses the daemon's API key. Its agents get a new
-    /// key setting at their next start. Answered by `Account`, and an `AccountsChanged` event.
-    AccountsChange(AccountChangeParams),
-    /// Removes an account that no agent uses, and leaves its folder as it is. Answered by
-    /// `Done`, and an `AccountsChanged` event, or by `AccountInUse`.
-    AccountsRemove(AccountParams),
-    /// Reads the account's plan usage from Claude Code now, as a `claude` started for that alone
+    /// Every profile, with whether it is signed in. Answered by `Profiles`.
+    ProfilesList,
+    /// Adds a profile, which the user then signs in to with its sign-in command. Answered by
+    /// `Profile`, and a `ProfilesChanged` event to every client.
+    ProfilesAdd(ProfileAddParams),
+    /// Renames a profile, or changes whether it uses the daemon's API key. Its agents get a new
+    /// key setting at their next start. Answered by `Profile`, and a `ProfilesChanged` event.
+    ProfilesChange(ProfileChangeParams),
+    /// Removes a profile that no agent uses, and leaves its folder as it is. Answered by
+    /// `Done`, and a `ProfilesChanged` event, or by `ProfileInUse`.
+    ProfilesRemove(ProfileParams),
+    /// Reads the profile's plan usage from Claude Code now, as a `claude` started for that alone
     /// says it, without spending tokens. Answered by `Done` once read, and by the usage event
-    /// of the account, or by `Unsupported` when Claude Code reports no plan usage for its login,
+    /// of the profile, or by `Unsupported` when Claude Code reports no plan usage for its login,
     /// as for an API key's.
-    AccountsRefreshUsage(AccountParams),
-    /// Starts the account's spend count again from zero, now. Answered by `Done`, and an
-    /// `AccountSpendChanged` event.
-    AccountsResetSpend(AccountParams),
+    ProfilesRefreshUsage(ProfileParams),
+    /// Starts the profile's spend count again from zero, now. Answered by `Done`, and a
+    /// `ProfileSpendChanged` event.
+    ProfilesResetSpend(ProfileParams),
     /// Every scheduled task. Answered by `Tasks`.
     TasksList,
     /// Adds a task, or replaces one, and computes its next run. Answered by `Task`, and a
@@ -431,18 +431,18 @@ pub enum Method {
     MachineTerminalOpen,
     #[strum(serialize = "machine.terminals")]
     MachineTerminals,
-    #[strum(serialize = "accounts.list")]
-    AccountsList,
-    #[strum(serialize = "accounts.add")]
-    AccountsAdd,
-    #[strum(serialize = "accounts.change")]
-    AccountsChange,
-    #[strum(serialize = "accounts.remove")]
-    AccountsRemove,
-    #[strum(serialize = "accounts.refresh_usage")]
-    AccountsRefreshUsage,
-    #[strum(serialize = "accounts.reset_spend")]
-    AccountsResetSpend,
+    #[strum(serialize = "profiles.list")]
+    ProfilesList,
+    #[strum(serialize = "profiles.add")]
+    ProfilesAdd,
+    #[strum(serialize = "profiles.change")]
+    ProfilesChange,
+    #[strum(serialize = "profiles.remove")]
+    ProfilesRemove,
+    #[strum(serialize = "profiles.refresh_usage")]
+    ProfilesRefreshUsage,
+    #[strum(serialize = "profiles.reset_spend")]
+    ProfilesResetSpend,
     #[strum(serialize = "tasks.list")]
     TasksList,
     #[strum(serialize = "tasks.save")]
@@ -498,9 +498,9 @@ pub struct StartParams {
     pub effort: Option<Effort>,
     pub mode: Option<PermissionMode>,
     pub prompt: Option<Prompt>,
-    /// The default account when missing.
+    /// The default profile when missing.
     #[serde(default)]
-    pub account: AccountId,
+    pub profile: ProfileId,
 }
 
 /// The first character of a slash command, such as `/effort high`. Such a prompt always waits
@@ -654,16 +654,16 @@ pub struct MarkParams {
     pub mark: Mark,
 }
 
-/// An agent, and the working folder and account its conversation goes to on the same machine.
+/// An agent, and the working folder and profile its conversation goes to on the same machine.
 /// `folder` is absolute: the daemon refuses a relative path, and one that starts with `~`, as
 /// `agent.start` does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaceParams {
     pub agent: AgentId,
     pub folder: PathBuf,
-    /// The agent's own account when missing.
+    /// The agent's own profile when missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<AccountId>,
+    pub profile: Option<ProfileId>,
     #[serde(default)]
     pub memory: MemoryCopy,
 }
@@ -818,11 +818,11 @@ pub struct McpRemoveParams {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionResumeParams {
-    pub session: ClaudeSessionId,
-    /// The account whose folder holds the session, which the agent runs with. The default
-    /// account when missing.
+    pub session: SessionId,
+    /// The profile whose folder holds the session, which the agent runs with. The default
+    /// profile when missing.
     #[serde(default)]
-    pub account: AccountId,
+    pub profile: ProfileId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -832,10 +832,10 @@ pub struct FoldersListParams {
     pub path: PathBuf,
 }
 
-/// What `claude.defaults` asks about: an agent of `account` started in `folder` on `model`.
+/// What `claude.defaults` asks about: an agent of `profile` started in `folder` on `model`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ClaudeDefaultsParams {
-    pub account: AccountId,
+    pub profile: ProfileId,
     /// The folder the agent would start in. A path that names no folder gives the defaults of
     /// the daemon's home folder.
     pub folder: PathBuf,
@@ -843,12 +843,12 @@ pub struct ClaudeDefaultsParams {
     pub model: Option<String>,
 }
 
-/// The daemon trims the name, and refuses it empty, over [`crate::MAX_ACCOUNT_NAME_CHARS`]
-/// characters, or another account's.
+/// The daemon trims the name, and refuses it empty, over [`crate::MAX_PROFILE_NAME_CHARS`]
+/// characters, or another profile's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountAddParams {
+pub struct ProfileAddParams {
     pub name: String,
-    /// Absolute, on the daemon's machine, and no other account's. `None` takes the one the daemon
+    /// Absolute, on the daemon's machine, and no other profile's. `None` takes the one the daemon
     /// proposes: `.claude-<name>` in the home folder, with the name made safe for a folder name.
     pub folder: Option<PathBuf>,
     /// `SignIn` when missing.
@@ -858,15 +858,15 @@ pub struct AccountAddParams {
 
 /// `None` leaves that setting as it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountChangeParams {
-    pub account: AccountId,
+pub struct ProfileChangeParams {
+    pub profile: ProfileId,
     pub name: Option<String>,
     pub credentials: Option<CredentialSource>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountParams {
-    pub account: AccountId,
+pub struct ProfileParams {
+    pub profile: ProfileId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -963,12 +963,12 @@ impl Request {
             Self::MachineLoad => Method::MachineLoad,
             Self::MachineTerminalOpen(_) => Method::MachineTerminalOpen,
             Self::MachineTerminals => Method::MachineTerminals,
-            Self::AccountsList => Method::AccountsList,
-            Self::AccountsAdd(_) => Method::AccountsAdd,
-            Self::AccountsChange(_) => Method::AccountsChange,
-            Self::AccountsRemove(_) => Method::AccountsRemove,
-            Self::AccountsRefreshUsage(_) => Method::AccountsRefreshUsage,
-            Self::AccountsResetSpend(_) => Method::AccountsResetSpend,
+            Self::ProfilesList => Method::ProfilesList,
+            Self::ProfilesAdd(_) => Method::ProfilesAdd,
+            Self::ProfilesChange(_) => Method::ProfilesChange,
+            Self::ProfilesRemove(_) => Method::ProfilesRemove,
+            Self::ProfilesRefreshUsage(_) => Method::ProfilesRefreshUsage,
+            Self::ProfilesResetSpend(_) => Method::ProfilesResetSpend,
             Self::TasksList => Method::TasksList,
             Self::TasksSave(_) => Method::TasksSave,
             Self::TasksRemove(_) => Method::TasksRemove,
@@ -1067,7 +1067,7 @@ impl Serialize for Request {
             | Self::SessionsSearchCancel
             | Self::MachineLoad
             | Self::MachineTerminals
-            | Self::AccountsList
+            | Self::ProfilesList
             | Self::TasksList => Tagged::<()> {
                 method,
                 params: None,
@@ -1080,10 +1080,10 @@ impl Serialize for Request {
             Self::FoldersList(params) => tagged(method, params, serializer),
             Self::ClaudeDefaults(params) => tagged(method, params, serializer),
             Self::MachineTerminalOpen(params) => tagged(method, params, serializer),
-            Self::AccountsAdd(params) => tagged(method, params, serializer),
-            Self::AccountsChange(params) => tagged(method, params, serializer),
-            Self::AccountsRemove(params) => tagged(method, params, serializer),
-            Self::AccountsRefreshUsage(params) | Self::AccountsResetSpend(params) => {
+            Self::ProfilesAdd(params) => tagged(method, params, serializer),
+            Self::ProfilesChange(params) => tagged(method, params, serializer),
+            Self::ProfilesRemove(params) => tagged(method, params, serializer),
+            Self::ProfilesRefreshUsage(params) | Self::ProfilesResetSpend(params) => {
                 tagged(method, params, serializer)
             }
             Self::TasksSave(params) => tagged(method, params, serializer),
@@ -1184,12 +1184,12 @@ impl<'de> Deserialize<'de> for Request {
             Method::MachineLoad => Self::MachineLoad,
             Method::MachineTerminalOpen => Self::MachineTerminalOpen(params(raw)?),
             Method::MachineTerminals => Self::MachineTerminals,
-            Method::AccountsList => Self::AccountsList,
-            Method::AccountsAdd => Self::AccountsAdd(params(raw)?),
-            Method::AccountsChange => Self::AccountsChange(params(raw)?),
-            Method::AccountsRemove => Self::AccountsRemove(params(raw)?),
-            Method::AccountsRefreshUsage => Self::AccountsRefreshUsage(params(raw)?),
-            Method::AccountsResetSpend => Self::AccountsResetSpend(params(raw)?),
+            Method::ProfilesList => Self::ProfilesList,
+            Method::ProfilesAdd => Self::ProfilesAdd(params(raw)?),
+            Method::ProfilesChange => Self::ProfilesChange(params(raw)?),
+            Method::ProfilesRemove => Self::ProfilesRemove(params(raw)?),
+            Method::ProfilesRefreshUsage => Self::ProfilesRefreshUsage(params(raw)?),
+            Method::ProfilesResetSpend => Self::ProfilesResetSpend(params(raw)?),
             Method::TasksList => Self::TasksList,
             Method::TasksSave => Self::TasksSave(params(raw)?),
             Method::TasksRemove => Self::TasksRemove(params(raw)?),

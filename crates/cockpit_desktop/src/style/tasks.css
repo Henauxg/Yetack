@@ -786,7 +786,7 @@
   transform: scale(var(--press-scale));
 }
 
-/* The status and the account shrink first, so that a step of these chips shows whole. */
+/* The status and the profile shrink first, so that a step of these chips shows whole. */
 .title-line .schedule-anchor {
   flex: 0 100 auto;
 }

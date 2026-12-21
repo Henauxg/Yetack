@@ -26,6 +26,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, Interval, MissedTickBehavior, Sleep};
 
+use crate::harness::HarnessKind;
 #[cfg(unix)]
 use crate::hub::AgentSession;
 use crate::hub::{HubInput, Joined, Registration};
@@ -130,6 +131,7 @@ where
         claude_command,
         home,
         daemon_id,
+        harnesses: HarnessKind::infos(),
     };
     send(writer, &welcome).await?;
     for frame in replay {
@@ -204,6 +206,7 @@ where
         claude_command: None,
         home: None,
         daemon_id,
+        harnesses: HarnessKind::infos(),
     };
     send(writer, &welcome).await?;
     // Open and never sent to: the connection gets no event.
@@ -909,7 +912,7 @@ mod tests {
             }),
             agent,
         );
-        // A search reads the text of every past session of an account.
+        // A search reads the text of every past session of a profile.
         let search = check_agent_request(&search_request(), agent);
         let search_cancel = check_agent_request(&Request::SessionsSearchCancel, agent);
         let speech_hints = check_agent_request(
@@ -1398,11 +1401,11 @@ mod tests {
     }
 
     fn search_request() -> Request {
-        use cockpit_protocol::{AccountId, SearchScope, SessionSearchId, SessionSearchParams};
+        use cockpit_protocol::{ProfileId, SearchScope, SessionSearchId, SessionSearchParams};
 
         Request::SessionsSearch(SessionSearchParams {
             search: SessionSearchId::new(1),
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
             query: "cart total".to_owned(),
             scope: SearchScope::Prompts,
         })

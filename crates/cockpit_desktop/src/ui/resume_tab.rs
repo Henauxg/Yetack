@@ -6,7 +6,7 @@ use cockpit_app::format;
 use cockpit_app::state::past_sessions::{
     self, Foot, FoundSection, IdSection, OlderSessions, ResumeView, SearchStatus,
 };
-use cockpit_app::state::{Loadable, accounts, actions};
+use cockpit_app::state::{Loadable, actions, profiles};
 use cockpit_protocol::{MatchedLine, PastSession, SessionMatch};
 use dioxus::prelude::*;
 
@@ -31,7 +31,7 @@ const FILTER_PLACEHOLDER: &str = "Find a session by its title or folder";
 pub fn ResumeTab(starting: bool) -> Element {
     let cockpit: Cockpit = use_context();
     let query_seed = use_hook(|| cockpit.drafts.peek().new_agent.sessions.query.clone());
-    let (loaded, machine, of_one_account, searches) = {
+    let (loaded, machine, of_one_profile, searches) = {
         let state = cockpit.state.read();
         let form_machine = match state.ui.pages.new_agent() {
             Some(form) => form.machine,
@@ -47,12 +47,12 @@ pub fn ResumeTab(starting: bool) -> Element {
             Loadable::Loading => Loadable::Loading,
             Loadable::Failed(error) => Loadable::Failed(error.clone()),
         };
-        let of_one_account = accounts::resume_account(&state).is_some();
+        let of_one_profile = profiles::resume_profile(&state).is_some();
         let searches = past_sessions::supports(known) == Some(true);
         (
             loaded,
             known.daemon.machine.clone(),
-            of_one_account,
+            of_one_profile,
             searches,
         )
     };
@@ -77,8 +77,8 @@ pub fn ResumeTab(starting: bool) -> Element {
                     on_enter: move |()| cockpit.change_with_drafts(|state, drafts| actions::session_pick(state, drafts, None)),
                 }
             }
-            if of_one_account {
-                span { class: "page-note", "This account's Claude sessions on {machine} that no agent runs now, newest first." }
+            if of_one_profile {
+                span { class: "page-note", "This profile's Claude sessions on {machine} that no agent runs now, newest first." }
             } else {
                 span { class: "page-note", "Claude sessions on {machine} that no agent runs now, newest first." }
             }
@@ -100,7 +100,7 @@ pub fn ResumeTab(starting: bool) -> Element {
                     span { class: "page-note", "The sessions did not load: {error}" }
                 },
                 Loadable::Loaded(()) => rsx! {
-                    ResumeBody { starting, of_one_account }
+                    ResumeBody { starting, of_one_profile }
                 },
             }
         }
@@ -109,7 +109,7 @@ pub fn ResumeTab(starting: bool) -> Element {
 
 /// What the tab lists once the sessions loaded.
 #[component]
-fn ResumeBody(starting: bool, of_one_account: bool) -> Element {
+fn ResumeBody(starting: bool, of_one_profile: bool) -> Element {
     let cockpit: Cockpit = use_context();
     let (view, foot, highlighted, searching) = {
         let drafts = cockpit.drafts.read();
@@ -130,8 +130,8 @@ fn ResumeBody(starting: bool, of_one_account: bool) -> Element {
     let foot = use_presence(foot);
     let empty_note = if searching {
         "No session matches."
-    } else if of_one_account {
-        "No past session of this account."
+    } else if of_one_profile {
+        "No past session of this profile."
     } else {
         "No past session."
     };
@@ -233,7 +233,7 @@ fn FoundRows(
         .into_iter()
         .map(|row| {
             (
-                format!("{}-{}", row.session.account.get(), row.session.id.as_str()),
+                format!("{}-{}", row.session.profile.get(), row.session.id.as_str()),
                 row,
             )
         })

@@ -227,6 +227,7 @@ mod tests {
             body: ItemBody::ToolCall(ToolCall {
                 tool: tool.to_owned(),
                 summary: summary.to_owned(),
+                kind: None,
                 input: json!({}),
                 status,
                 output: None,

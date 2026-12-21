@@ -11,7 +11,7 @@ use cockpit_app::state::actions::{
 use cockpit_app::state::composer::{DEFAULT_MODEL, EndButton};
 use cockpit_app::state::reload::Reload;
 use cockpit_app::state::resume::{self, Resume};
-use cockpit_app::state::{AppState, Draft, Drafts, accounts};
+use cockpit_app::state::{AppState, Draft, Drafts, profiles};
 use cockpit_protocol::{AgentId, AgentStatus, CommandKind, PermissionMode};
 
 /// The actions the slash button's menu lists before the commands. The others are the desktop's
@@ -59,7 +59,7 @@ pub fn view(
     let summary = &state.agents.get(&agent)?.summary;
     let empty = Draft::default();
     let draft = drafts.draft(agent).unwrap_or(&empty);
-    let status = accounts::turn_status(summary);
+    let status = profiles::turn_status(summary);
     let resting = holds.just_sent && draft.is_empty();
     let end = if resting {
         EndButton::Send

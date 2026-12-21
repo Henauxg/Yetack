@@ -1,31 +1,33 @@
-//! `account-spend.json`: what each account's agents spent, at API prices, since its count
+//! `account-spend.json`: what each profile's agents spent, at API prices, since its count
 //! started.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-use cockpit_protocol::{AccountId, AccountSpend, CostUsd, Timestamp};
+use cockpit_protocol::{CostUsd, ProfileId, ProfileSpend, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::store::atomic_file;
 use crate::store::store_error::StoreError;
 
-/// Each account's count, by account.
+/// Each profile's count, by profile.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct SpendFile {
-    pub(crate) counts: BTreeMap<AccountId, AccountSpend>,
+    pub(crate) counts: BTreeMap<ProfileId, ProfileSpend>,
 }
 
-/// The file as JSON, a list of the accounts' counts.
+/// The file as JSON, a list of the profiles' counts.
 #[derive(Default, Serialize, Deserialize)]
 struct Stored {
-    accounts: Vec<StoredCount>,
+    #[serde(rename = "accounts")]
+    profiles: Vec<StoredCount>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct StoredCount {
-    account: AccountId,
+    #[serde(rename = "account")]
+    profile: ProfileId,
     spent: CostUsd,
     since: Timestamp,
 }
@@ -35,14 +37,14 @@ impl SpendFile {
     pub(crate) fn load(path: &Path) -> Result<Self, StoreError> {
         let stored: Stored = atomic_file::read_json(path)?;
         let counts = stored
-            .accounts
+            .profiles
             .into_iter()
             .map(|count| {
-                let spend = AccountSpend {
+                let spend = ProfileSpend {
                     spent: count.spent,
                     since: count.since,
                 };
-                (count.account, spend)
+                (count.profile, spend)
             })
             .collect();
         Ok(Self { counts })
@@ -51,16 +53,16 @@ impl SpendFile {
     /// Writes the file without waiting for the disk, at each turn's end: a crash of the machine
     /// may lose the last turns' costs.
     pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
-        let accounts = self
+        let profiles = self
             .counts
             .iter()
-            .map(|(account, spend)| StoredCount {
-                account: *account,
+            .map(|(profile, spend)| StoredCount {
+                profile: *profile,
                 spent: spend.spent,
                 since: spend.since,
             })
             .collect();
-        let bytes = serde_json::to_vec_pretty(&Stored { accounts })?;
+        let bytes = serde_json::to_vec_pretty(&Stored { profiles })?;
         atomic_file::write_bytes_unsynced(path, &bytes)
     }
 }
@@ -86,14 +88,14 @@ mod tests {
 }"#;
 
     fn file() -> SpendFile {
-        let count = |spent, since| AccountSpend {
+        let count = |spent, since| ProfileSpend {
             spent: CostUsd::new(spent),
             since: Timestamp::from_unix_millis(since),
         };
         SpendFile {
             counts: BTreeMap::from([
-                (AccountId::DEFAULT, count(12.5, 1_700_000_000_000)),
-                (AccountId::new(3), count(0.0, 1_700_000_500_000)),
+                (ProfileId::DEFAULT, count(12.5, 1_700_000_000_000)),
+                (ProfileId::new(3), count(0.0, 1_700_000_500_000)),
             ]),
         }
     }

@@ -4,11 +4,11 @@
 //! the new agent page's.
 
 use cockpit_app::format;
-use cockpit_app::state::accounts;
 use cockpit_app::state::claude_defaults::{Lookup, PageDefaults};
 use cockpit_app::state::folder_field::FieldOwner;
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::pages::{self, PageKey};
+use cockpit_app::state::profiles;
 use cockpit_app::state::prompt_box::PromptField;
 use cockpit_app::state::task_runs::{self, HeadStatus, RunNowDialog, RunRowOutcome, TaskHead};
 use cockpit_app::state::tasks::{
@@ -24,12 +24,12 @@ use strum::VariantArray;
 
 use crate::bridge::{self, HIGHLIGHTED_CLASS};
 use crate::connection::{Clock, Cockpit};
-use crate::ui::accounts::AccountPicker;
 use crate::ui::dialogs::use_pointer_moves;
 use crate::ui::folder_field::{FolderRows, folder_key, show_resolved, type_folder};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::MachinePicker;
 use crate::ui::presence::Presence;
+use crate::ui::profiles::ProfilePicker;
 use crate::ui::prompt_box::{PromptBox, PromptTarget, SubmitKey, prompt_field_id};
 use crate::ui::prompt_menus::{ModePick, ModelPick};
 use crate::ui::search_field::{KeptRows, Marked, SearchField};
@@ -65,13 +65,13 @@ pub fn TaskPage(form: TaskForm) -> Element {
     } else {
         "New scheduled task"
     };
-    let (machines, account, machine_name, preview, choices, head) = {
+    let (machines, profile, machine_name, preview, choices, head) = {
         let state = cockpit.state.read();
-        let account = accounts::shows_labels(&state, form.machine)
-            .then(|| tasks::form_account(&state, &form));
+        let profile = profiles::shows_labels(&state, form.machine)
+            .then(|| tasks::form_profile(&state, &form));
         (
             tasks::machine_options(&state, &form),
-            account,
+            profile,
             MachineName::of(&state, form.machine),
             tasks::preview(&state, &form, now()),
             tasks::agent_choices(&state, form.machine),
@@ -87,7 +87,7 @@ pub fn TaskPage(form: TaskForm) -> Element {
         format!("If {} was off", machine_name.name)
     };
     let where_label = if machines.is_empty() {
-        "Account"
+        "Profile"
     } else {
         "Machine"
     };
@@ -215,7 +215,7 @@ pub fn TaskPage(form: TaskForm) -> Element {
                                 })),
                             }
                             if form.place == Place::NewAgent {
-                                if !machines.is_empty() || account.is_some() {
+                                if !machines.is_empty() || profile.is_some() {
                                     span { class: "task-label", "{where_label}" }
                                     div { class: "task-line",
                                         if !machines.is_empty() {
@@ -228,15 +228,15 @@ pub fn TaskPage(form: TaskForm) -> Element {
                                                 on_pick: move |machine| cockpit.update(|state| tasks::pick_machine(state, tab, machine)),
                                             }
                                         }
-                                        if let Some(account) = account {
-                                            AccountPicker {
+                                        if let Some(profile) = profile {
+                                            ProfilePicker {
                                                 machine: form.machine,
-                                                account,
-                                                open: form.menu == Some(TaskMenu::Account),
-                                                title: "Account each run's agent runs with".to_owned(),
+                                                profile,
+                                                open: form.menu == Some(TaskMenu::Profile),
+                                                title: "The profile each run's agent runs with".to_owned(),
                                                 manage: false,
-                                                on_toggle: move |()| cockpit.update(|state| tasks::toggle_menu(state, tab, TaskMenu::Account)),
-                                                on_pick: move |id| cockpit.update(|state| tasks::pick_account(state, tab, id)),
+                                                on_toggle: move |()| cockpit.update(|state| tasks::toggle_menu(state, tab, TaskMenu::Profile)),
+                                                on_pick: move |id| cockpit.update(|state| tasks::pick_profile(state, tab, id)),
                                             }
                                         }
                                     }

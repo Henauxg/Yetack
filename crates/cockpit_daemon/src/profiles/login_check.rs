@@ -1,4 +1,4 @@
-//! Whether an account is signed in. Claude Code says so (`claude auth status`), and the daemon
+//! Whether a profile is signed in. Claude Code says so (`claude auth status`), and the daemon
 //! asks it again only when a file that holds a login changed: it costs a process. When `claude`
 //! does not answer, the folder's credentials file tells, as far as its metadata can.
 
@@ -6,18 +6,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use cockpit_protocol::{Account, AccountId, CredentialSource, LoginKind, SignIn, Timestamp};
+use cockpit_protocol::{CredentialSource, LoginKind, Profile, ProfileId, SignIn, Timestamp};
 use tokio::task::JoinSet;
 
-use crate::accounts::ClaudeEnv;
-use crate::accounts::auth_status::{AuthStatus, auth_status};
 use crate::daemon_config::ClaudeConfigSource;
 use crate::process::program::{self, ClaudeLauncher, ClaudeProgram};
+use crate::profiles::ClaudeEnv;
+use crate::profiles::auth_status::{AuthStatus, auth_status};
 
 /// Where Claude Code keeps a subscription's login in its folder, outside the macOS Keychain.
 const CREDENTIALS_FILE: &str = ".credentials.json";
 /// Claude Code's own file, which holds an Anthropic Console account's key outside the macOS
-/// Keychain. The default account's is in the home folder, unless `CLAUDE_CONFIG_DIR` names it.
+/// Keychain. The default profile's is in the home folder, unless `CLAUDE_CONFIG_DIR` names it.
 const CONFIG_FILE: &str = ".claude.json";
 /// The size under which a credentials file holds no login: `claude auth logout` leaves `{}`.
 const MIN_LOGIN_BYTES: u64 = 16;
@@ -61,11 +61,11 @@ impl LoginStore {
     }
 }
 
-/// An account's login as the daemon found it.
+/// A profile's login as the daemon found it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Login {
     sign_in: SignIn,
-    /// What the sign-in reads as while one of the account's agents waits on a sign-in: its turn
+    /// What the sign-in reads as while one of the profile's agents waits on a sign-in: its turn
     /// failed on the login after the credentials file was last written.
     failed: SignIn,
 }
@@ -99,7 +99,7 @@ impl Login {
         }
     }
 
-    /// The account's sign-in, `waited_on` when one of its agents waits on a sign-in.
+    /// The profile's sign-in, `waited_on` when one of its agents waits on a sign-in.
     pub(crate) fn sign_in(self, waited_on: bool) -> SignIn {
         if waited_on { self.failed } else { self.sign_in }
     }
@@ -123,7 +123,7 @@ impl FileStamp {
     }
 }
 
-/// What the last check found of an account's login: the stamps of the files that hold one, and
+/// What the last check found of a profile's login: the stamps of the files that hold one, and
 /// what Claude Code said of them through `program`. A check asks Claude Code again once a stamp
 /// or the program changes.
 #[derive(Debug, Clone)]
@@ -161,10 +161,10 @@ impl KnownLogin {
     }
 }
 
-/// What a check found of an account's login.
+/// What a check found of a profile's login.
 #[derive(Debug)]
 pub(crate) struct CheckedLogin {
-    pub(crate) account: AccountId,
+    pub(crate) profile: ProfileId,
     pub(crate) login: Login,
     /// When the credentials file was last written, as by a sign-in.
     pub(crate) written: Option<Timestamp>,
@@ -172,11 +172,11 @@ pub(crate) struct CheckedLogin {
 }
 
 impl CheckedLogin {
-    /// The account's login as `sign_in` says, with no file and nothing Claude Code said.
+    /// The profile's login as `sign_in` says, with no file and nothing Claude Code said.
     #[cfg(test)]
-    pub(crate) fn for_tests(account: AccountId, sign_in: SignIn) -> Self {
+    pub(crate) fn for_tests(profile: ProfileId, sign_in: SignIn) -> Self {
         Self {
-            account,
+            profile,
             login: Login {
                 sign_in,
                 failed: LoginStore::CURRENT.failed_on(sign_in),
@@ -193,9 +193,9 @@ pub(crate) struct LoginsChecked {
     pub(crate) logins: Vec<CheckedLogin>,
 }
 
-/// What the daemon reads of an account's folder: the files' metadata alone.
+/// What the daemon reads of a profile's folder: the files' metadata alone.
 struct FolderFiles {
-    account: Account,
+    profile: Profile,
     credentials: Option<FileStamp>,
     config: Option<FileStamp>,
     /// Whether the folder exists: `claude` would make it.
@@ -203,14 +203,14 @@ struct FolderFiles {
 }
 
 impl FolderFiles {
-    /// Reads the metadata of the account's files: it blocks.
-    fn read(account: Account, source: ClaudeConfigSource, home: Option<&Path>) -> Self {
-        let config = config_file(&account, source, home).and_then(|path| FileStamp::of(&path));
+    /// Reads the metadata of the profile's files: it blocks.
+    fn read(profile: Profile, source: ClaudeConfigSource, home: Option<&Path>) -> Self {
+        let config = config_file(&profile, source, home).and_then(|path| FileStamp::of(&path));
         Self {
-            credentials: FileStamp::of(&account.folder.join(CREDENTIALS_FILE)),
+            credentials: FileStamp::of(&profile.folder.join(CREDENTIALS_FILE)),
             config,
-            exists: account.id.is_default() || account.folder.is_dir(),
-            account,
+            exists: profile.id.is_default() || profile.folder.is_dir(),
+            profile,
         }
     }
 
@@ -219,7 +219,7 @@ impl FolderFiles {
     }
 
     /// Whether `known` saw the files as they are, through `program`. `.claude.json` counts only
-    /// for an account not `at_work`.
+    /// for a profile not `at_work`.
     fn unchanged_since(&self, known: &KnownLogin, program: &ClaudeProgram, at_work: bool) -> bool {
         known.credentials == self.credentials
             && (at_work || known.config == self.config)
@@ -232,40 +232,40 @@ fn has_login(credentials: Option<FileStamp>) -> bool {
     credentials.is_some_and(|stamp| stamp.len >= MIN_LOGIN_BYTES)
 }
 
-/// The account's `.claude.json`: in its folder, else in the home folder for the default account
+/// The profile's `.claude.json`: in its folder, else in the home folder for the default profile
 /// when the daemon's environment names no `CLAUDE_CONFIG_DIR`.
 fn config_file(
-    account: &Account,
+    profile: &Profile,
     source: ClaudeConfigSource,
     home: Option<&Path>,
 ) -> Option<PathBuf> {
-    if account.id.is_default() && source == ClaudeConfigSource::Home {
+    if profile.id.is_default() && source == ClaudeConfigSource::Home {
         home.map(|home| home.join(CONFIG_FILE))
     } else {
-        Some(account.folder.join(CONFIG_FILE))
+        Some(profile.folder.join(CONFIG_FILE))
     }
 }
 
-/// Checks each account's login. Claude Code is asked again for an account whose files changed
+/// Checks each profile's login. Claude Code is asked again for a profile whose files changed
 /// since `known` saw them, or that `known` does not hold. Its `claude` runs in `home`.
 ///
-/// The agents of an account `at_work` rewrite its `.claude.json` all the time, and their turns
+/// The agents of a profile `at_work` rewrite its `.claude.json` all the time, and their turns
 /// tell whether its login works: a change of that file alone asks nothing then, and stays to
-/// ask about once the account rests.
+/// ask about once the profile rests.
 pub(crate) async fn check_logins(
-    accounts: Vec<Account>,
+    profiles: Vec<Profile>,
     launcher: ClaudeLauncher,
     source: ClaudeConfigSource,
     home: Option<PathBuf>,
-    known: BTreeMap<AccountId, KnownLogin>,
-    at_work: BTreeSet<AccountId>,
+    known: BTreeMap<ProfileId, KnownLogin>,
+    at_work: BTreeSet<ProfileId>,
 ) -> Result<LoginsChecked, String> {
     let read_home = home.clone();
     let (program, folders) = tokio::task::spawn_blocking(move || {
         let program = program::resolve(&launcher);
-        let folders: Vec<FolderFiles> = accounts
+        let folders: Vec<FolderFiles> = profiles
             .into_iter()
-            .map(|account| FolderFiles::read(account, source, read_home.as_deref()))
+            .map(|profile| FolderFiles::read(profile, source, read_home.as_deref()))
             .collect();
         (program, folders)
     })
@@ -273,7 +273,7 @@ pub(crate) async fn check_logins(
     .map_err(|error| error.to_string())?;
     let mut asked = JoinSet::new();
     for folder in &folders {
-        let id = folder.account.id;
+        let id = folder.profile.id;
         if !folder.exists
             || known
                 .get(&id)
@@ -283,7 +283,7 @@ pub(crate) async fn check_logins(
         }
         let program = program.clone();
         let home = home.clone();
-        let env = signed_in_env(&folder.account);
+        let env = signed_in_env(&folder.profile);
         asked.spawn(async move { (id, auth_status(&program, &env, home.as_deref()).await) });
     }
     let mut statuses = BTreeMap::new();
@@ -294,7 +294,7 @@ pub(crate) async fn check_logins(
     let logins = folders
         .into_iter()
         .map(|folder| {
-            let id = folder.account.id;
+            let id = folder.profile.id;
             let previous = known.get(&id);
             let (status, kept) = match statuses.remove(&id) {
                 Some(status) => (status, None),
@@ -305,7 +305,7 @@ pub(crate) async fn check_logins(
             };
             let mut checked = checked(&folder, status, &program);
             // The answer kept stays tied to the stamp it was given on, so that a change it did
-            // not ask about asks once the account rests.
+            // not ask about asks once the profile rests.
             if let Some(previous) = kept {
                 checked.known.config = previous.config;
             }
@@ -327,7 +327,7 @@ fn checked(
         .filter(|stamp| has_login(Some(*stamp)) && status != Some(AuthStatus::SignedOut))
         .and_then(|stamp| Timestamp::from_system_time(stamp.modified));
     CheckedLogin {
-        account: folder.account.id,
+        profile: folder.profile.id,
         login: Login::new(status, folder.has_credentials_file()),
         written,
         known: KnownLogin {
@@ -339,27 +339,30 @@ fn checked(
     }
 }
 
-/// The account's environment as for its folder's login: the status tells of the folder's login
-/// even for an account whose agents take the daemon's key.
-fn signed_in_env(account: &Account) -> ClaudeEnv {
-    ClaudeEnv::new(&Account {
+/// The profile's environment as for its folder's login: the status tells of the folder's login
+/// even for a profile whose agents take the daemon's key.
+fn signed_in_env(profile: &Profile) -> ClaudeEnv {
+    ClaudeEnv::new(&Profile {
         credentials: CredentialSource::SignIn,
-        ..account.clone()
+        ..profile.clone()
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use cockpit_protocol::HarnessKind;
+
     use super::*;
 
     const HOME: ClaudeConfigSource = ClaudeConfigSource::Home;
 
-    fn work(folder: PathBuf) -> Account {
-        Account {
-            id: AccountId::new(1),
+    fn work(folder: PathBuf) -> Profile {
+        Profile {
+            id: ProfileId::new(1),
             name: "Work".to_owned(),
             folder,
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
         }
     }
 
@@ -409,12 +412,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn without_claude_an_account_is_signed_in_once_its_folder_holds_a_login() {
+    async fn without_claude_a_profile_is_signed_in_once_its_folder_holds_a_login() {
         let temp = tempfile::tempdir().unwrap();
-        let account = work(temp.path().join(".claude-work"));
+        let profile = work(temp.path().join(".claude-work"));
         let check = || {
             check_logins(
-                vec![account.clone()],
+                vec![profile.clone()],
                 absent(temp.path()),
                 HOME,
                 None,
@@ -424,9 +427,9 @@ mod tests {
         };
 
         let before = check().await.unwrap().logins.remove(0);
-        std::fs::create_dir(&account.folder).unwrap();
+        std::fs::create_dir(&profile.folder).unwrap();
         std::fs::write(
-            account.folder.join(CREDENTIALS_FILE),
+            profile.folder.join(CREDENTIALS_FILE),
             r#"{"claudeAiOauth": {"accessToken": "made-up"}}"#,
         )
         .unwrap();
@@ -442,12 +445,12 @@ mod tests {
     #[tokio::test]
     async fn a_credentials_file_left_by_a_logout_holds_no_login() {
         let temp = tempfile::tempdir().unwrap();
-        let account = work(temp.path().join(".claude-work"));
-        std::fs::create_dir(&account.folder).unwrap();
-        std::fs::write(account.folder.join(CREDENTIALS_FILE), "{}").unwrap();
+        let profile = work(temp.path().join(".claude-work"));
+        std::fs::create_dir(&profile.folder).unwrap();
+        std::fs::write(profile.folder.join(CREDENTIALS_FILE), "{}").unwrap();
 
         let checked = check_logins(
-            vec![account],
+            vec![profile],
             absent(temp.path()),
             HOME,
             None,
@@ -471,14 +474,14 @@ mod tests {
     #[test]
     fn a_credentials_file_claude_code_finds_no_login_in_ends_no_wait() {
         let temp = tempfile::tempdir().unwrap();
-        let account = work(temp.path().join(".claude-work"));
-        std::fs::create_dir(&account.folder).unwrap();
+        let profile = work(temp.path().join(".claude-work"));
+        std::fs::create_dir(&profile.folder).unwrap();
         std::fs::write(
-            account.folder.join(CREDENTIALS_FILE),
+            profile.folder.join(CREDENTIALS_FILE),
             r#"{"mcpOAuth": {"notes": {"accessToken": "made-up"}}}"#,
         )
         .unwrap();
-        let folder = FolderFiles::read(account, HOME, None);
+        let folder = FolderFiles::read(profile, HOME, None);
         let program = program::resolve(&absent(temp.path()));
 
         let signed_out = checked(&folder, Some(AuthStatus::SignedOut), &program);
@@ -509,23 +512,23 @@ mod tests {
         std::fs::read_to_string(temp.join("runs")).map_or(0, |runs| runs.lines().count())
     }
 
-    /// While the account's agents work, a change of `.claude.json` alone asks nothing, and the
-    /// check keeps it to ask about once the account rests. A credentials file still asks at once.
+    /// While the profile's agents work, a change of `.claude.json` alone asks nothing, and the
+    /// check keeps it to ask about once the profile rests. A credentials file still asks at once.
     #[cfg(unix)]
     #[tokio::test]
-    async fn an_account_at_work_is_asked_about_its_config_file_once_it_rests() {
+    async fn a_profile_at_work_is_asked_about_its_config_file_once_it_rests() {
         let temp = tempfile::tempdir().unwrap();
-        let account = work(temp.path().join(".claude-work"));
-        std::fs::create_dir(&account.folder).unwrap();
+        let profile = work(temp.path().join(".claude-work"));
+        std::fs::create_dir(&profile.folder).unwrap();
         let launcher = counting_claude(temp.path());
-        let check = |known: BTreeMap<AccountId, KnownLogin>, at_work: bool| {
+        let check = |known: BTreeMap<ProfileId, KnownLogin>, at_work: bool| {
             let at_work = if at_work {
-                BTreeSet::from([account.id])
+                BTreeSet::from([profile.id])
             } else {
                 BTreeSet::new()
             };
             check_logins(
-                vec![account.clone()],
+                vec![profile.clone()],
                 launcher.clone(),
                 HOME,
                 None,
@@ -533,16 +536,16 @@ mod tests {
                 at_work,
             )
         };
-        let known = |checked: LoginsChecked| -> BTreeMap<AccountId, KnownLogin> {
+        let known = |checked: LoginsChecked| -> BTreeMap<ProfileId, KnownLogin> {
             checked
                 .logins
                 .into_iter()
-                .map(|login| (login.account, login.known))
+                .map(|login| (login.profile, login.known))
                 .collect()
         };
 
         let first = known(check(BTreeMap::new(), true).await.unwrap());
-        std::fs::write(account.folder.join(CONFIG_FILE), r#"{"numStartups": 2}"#).unwrap();
+        std::fs::write(profile.folder.join(CONFIG_FILE), r#"{"numStartups": 2}"#).unwrap();
         let at_work = known(check(first, true).await.unwrap());
         let still_at_work = known(check(at_work, true).await.unwrap());
         let after_work = runs(temp.path());
@@ -551,7 +554,7 @@ mod tests {
         check(rested.clone(), false).await.unwrap();
         let after_second_rest = runs(temp.path());
         std::fs::write(
-            account.folder.join(CREDENTIALS_FILE),
+            profile.folder.join(CREDENTIALS_FILE),
             r#"{"claudeAiOauth": {"accessToken": "made-up"}}"#,
         )
         .unwrap();
@@ -559,7 +562,7 @@ mod tests {
         let after_sign_in = runs(temp.path());
 
         assert_eq!(after_work, 1, "the config file asked nothing at work");
-        assert_eq!(after_rest, 2, "the change asked once the account rested");
+        assert_eq!(after_rest, 2, "the change asked once the profile rested");
         assert_eq!(after_second_rest, 2);
         assert_eq!(after_sign_in, 3, "the credentials file asked at work");
     }
@@ -570,16 +573,16 @@ mod tests {
     #[tokio::test]
     async fn claude_is_asked_again_only_when_a_login_file_changes() {
         let temp = tempfile::tempdir().unwrap();
-        let account = work(temp.path().join(".claude-work"));
-        let missing = Account {
-            id: AccountId::new(2),
+        let profile = work(temp.path().join(".claude-work"));
+        let missing = Profile {
+            id: ProfileId::new(2),
             ..work(temp.path().join(".claude-gone"))
         };
-        std::fs::create_dir(&account.folder).unwrap();
+        std::fs::create_dir(&profile.folder).unwrap();
         let launcher = counting_claude(temp.path());
-        let check = |known: BTreeMap<AccountId, KnownLogin>| {
+        let check = |known: BTreeMap<ProfileId, KnownLogin>| {
             check_logins(
-                vec![account.clone(), missing.clone()],
+                vec![profile.clone(), missing.clone()],
                 launcher.clone(),
                 HOME,
                 None,
@@ -587,11 +590,11 @@ mod tests {
                 BTreeSet::new(),
             )
         };
-        let known = |checked: &LoginsChecked| -> BTreeMap<AccountId, KnownLogin> {
+        let known = |checked: &LoginsChecked| -> BTreeMap<ProfileId, KnownLogin> {
             checked
                 .logins
                 .iter()
-                .map(|login| (login.account, login.known.clone()))
+                .map(|login| (login.profile, login.known.clone()))
                 .collect()
         };
 
@@ -600,7 +603,7 @@ mod tests {
         let second = check(known(&first)).await.unwrap();
         let after_second = runs(temp.path());
         std::fs::write(
-            account.folder.join(CONFIG_FILE),
+            profile.folder.join(CONFIG_FILE),
             r#"{"primaryApiKey": "made-up"}"#,
         )
         .unwrap();
@@ -624,18 +627,18 @@ mod tests {
     #[tokio::test]
     async fn a_folder_that_comes_back_is_asked_about_again() {
         let temp = tempfile::tempdir().unwrap();
-        let account = work(temp.path().join(".claude-work"));
+        let profile = work(temp.path().join(".claude-work"));
         let away = temp.path().join(".claude-away");
-        std::fs::create_dir(&account.folder).unwrap();
+        std::fs::create_dir(&profile.folder).unwrap();
         std::fs::write(
-            account.folder.join(CONFIG_FILE),
+            profile.folder.join(CONFIG_FILE),
             r#"{"primaryApiKey": "made-up"}"#,
         )
         .unwrap();
         let launcher = counting_claude(temp.path());
-        let check = |known: BTreeMap<AccountId, KnownLogin>| {
+        let check = |known: BTreeMap<ProfileId, KnownLogin>| {
             check_logins(
-                vec![account.clone()],
+                vec![profile.clone()],
                 launcher.clone(),
                 HOME,
                 None,
@@ -643,18 +646,18 @@ mod tests {
                 BTreeSet::new(),
             )
         };
-        let known = |checked: LoginsChecked| -> BTreeMap<AccountId, KnownLogin> {
+        let known = |checked: LoginsChecked| -> BTreeMap<ProfileId, KnownLogin> {
             checked
                 .logins
                 .into_iter()
-                .map(|login| (login.account, login.known))
+                .map(|login| (login.profile, login.known))
                 .collect()
         };
 
         let first = known(check(BTreeMap::new()).await.unwrap());
-        std::fs::rename(&account.folder, &away).unwrap();
+        std::fs::rename(&profile.folder, &away).unwrap();
         let gone = known(check(first).await.unwrap());
-        std::fs::rename(&away, &account.folder).unwrap();
+        std::fs::rename(&away, &profile.folder).unwrap();
         let back = check(gone).await.unwrap().logins.remove(0);
 
         assert_eq!(runs(temp.path()), 2);
@@ -668,8 +671,8 @@ mod tests {
     #[tokio::test]
     async fn claude_is_asked_again_through_another_claude_command() {
         let temp = tempfile::tempdir().unwrap();
-        let account = work(temp.path().join(".claude-work"));
-        std::fs::create_dir(&account.folder).unwrap();
+        let profile = work(temp.path().join(".claude-work"));
+        std::fs::create_dir(&profile.folder).unwrap();
         let first = counting_claude(temp.path());
         let other = temp.path().join("other");
         std::fs::create_dir(&other).unwrap();
@@ -679,7 +682,7 @@ mod tests {
         );
         let check = |launcher: ClaudeLauncher, known| {
             check_logins(
-                vec![account.clone()],
+                vec![profile.clone()],
                 launcher,
                 HOME,
                 None,
@@ -689,7 +692,7 @@ mod tests {
         };
 
         let checked = check(first, BTreeMap::new()).await.unwrap();
-        let known = BTreeMap::from([(account.id, checked.logins[0].known.clone())]);
+        let known = BTreeMap::from([(profile.id, checked.logins[0].known.clone())]);
         check(ClaudeLauncher::Program(other.join("claude")), known)
             .await
             .unwrap();
@@ -698,9 +701,9 @@ mod tests {
     }
 
     #[test]
-    fn the_default_accounts_config_file_is_in_the_home_folder_unless_the_environment_names_it() {
-        let default = Account {
-            id: AccountId::DEFAULT,
+    fn the_default_profiles_config_file_is_in_the_home_folder_unless_the_environment_names_it() {
+        let default = Profile {
+            id: ProfileId::DEFAULT,
             ..work(PathBuf::from("/home/sam/.claude"))
         };
         let home = Some(Path::new("/home/sam"));

@@ -4,14 +4,14 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use claude_protocol::PermissionMode;
-use cockpit_protocol::ClaudeSessionId;
+use cockpit_protocol::SessionId;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use crate::accounts::ClaudeEnv;
 use crate::harness::HarnessKind;
 use crate::process::program::{self, ClaudeLauncher, ClaudeProgram};
 use crate::process::{self, ProcessError, ProcessEvent, Spawned};
+use crate::profiles::ClaudeEnv;
 use crate::store::{RawLog, ResumeAs};
 
 const STREAM_JSON: &str = "stream-json";
@@ -78,11 +78,11 @@ pub(crate) struct ClaudeCommand {
     /// The level as `--effort` takes it.
     pub(crate) effort: Option<String>,
     /// The Claude session to resume.
-    pub(crate) resume: Option<ClaudeSessionId>,
+    pub(crate) resume: Option<SessionId>,
     /// With `Fork`, the resumed conversation goes on under a new session.
     pub(crate) resume_as: ResumeAs,
     pub(crate) interrupted_turn: InterruptedTurn,
-    /// What the agent's account sets in the environment.
+    /// What the agent's profile sets in the environment.
     pub(crate) env: ClaudeEnv,
     /// The arguments that give `claude` the daemon's MCP server, from `AgentTools::claude_args`.
     /// Empty when the daemon's caller gave no MCP server.
@@ -215,7 +215,7 @@ mod tests {
             model: Some("opus".to_owned()),
             mode: Some(PermissionMode::AcceptEdits),
             effort: Some("high".to_owned()),
-            resume: Some(ClaudeSessionId::new("session-1".to_owned())),
+            resume: Some(SessionId::new("session-1".to_owned())),
             ..command()
         };
 
@@ -263,7 +263,7 @@ mod tests {
     #[test]
     fn a_fork_resumes_under_a_new_session() {
         let command = ClaudeCommand {
-            resume: Some(ClaudeSessionId::new("session-1".to_owned())),
+            resume: Some(SessionId::new("session-1".to_owned())),
             resume_as: ResumeAs::Fork,
             ..command()
         };
@@ -280,9 +280,7 @@ mod tests {
     fn a_value_that_looks_like_an_option_stays_a_value() {
         let command = ClaudeCommand {
             model: Some("-p".to_owned()),
-            resume: Some(ClaudeSessionId::new(
-                "--dangerously-skip-permissions".to_owned(),
-            )),
+            resume: Some(SessionId::new("--dangerously-skip-permissions".to_owned())),
             ..command()
         };
 
@@ -297,8 +295,8 @@ mod tests {
 
     #[test]
     fn only_the_daemons_own_resume_carries_on_with_a_cut_turn() {
-        let session = Some(ClaudeSessionId::new("session-1".to_owned()));
-        let carries_on = |resume: Option<ClaudeSessionId>, interrupted_turn| {
+        let session = Some(SessionId::new("session-1".to_owned()));
+        let carries_on = |resume: Option<SessionId>, interrupted_turn| {
             let claude = ClaudeCommand {
                 resume,
                 interrupted_turn,

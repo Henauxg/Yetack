@@ -11,7 +11,7 @@ use cockpit_protocol::{
 use serde_json::Value;
 
 use super::work_runs::{self, Unit};
-use super::{AgentEntry, AppState, accounts, actions, awaiting_approval, file_edits};
+use super::{AgentEntry, AppState, actions, awaiting_approval, file_edits, profiles};
 use crate::render::SearchTool;
 
 /// Claude Code's tool that starts a skill, and its input fields.
@@ -309,7 +309,7 @@ pub fn chat_units<'item>(state: &AppState, entry: &'item AgentEntry) -> ChatUnit
     let items: Vec<&TranscriptItem> = entry.transcript.items().collect();
     let loaded: BTreeSet<ItemId> = items.iter().map(|item| item.id).collect();
     let awaiting = awaiting_approval(&items);
-    let sign_in_notice = accounts::sign_in_turn(entry).and_then(|turn| turn.notice);
+    let sign_in_notice = profiles::sign_in_turn(entry).and_then(|turn| turn.notice);
     let TopItems {
         items: top,
         allowed,
@@ -342,6 +342,7 @@ mod tests {
             body: ItemBody::ToolCall(ToolCall {
                 tool: tool.to_owned(),
                 summary: summary.to_owned(),
+                kind: None,
                 input: json!({}),
                 status,
                 output: None,
@@ -469,6 +470,7 @@ mod tests {
         ToolCall {
             tool: tool.to_owned(),
             summary: summary.to_owned(),
+            kind: None,
             input: Value::Null,
             status,
             output: None,

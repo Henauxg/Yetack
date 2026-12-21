@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use cockpit_app::keymap::{Command, Keymap};
-use cockpit_app::prefs::{AccountColor, NotificationLevel};
+use cockpit_app::prefs::{NotificationLevel, ProfileColor};
 use cockpit_app::state::actions::Direction;
 use cockpit_app::state::menu_keys::{self, MenuKey};
 use cockpit_app::state::{
@@ -202,7 +202,7 @@ fn project_choices(state: &AppState, entry: &AgentEntry) -> Vec<ProjectChoice> {
             let look = projects::look(state, &key);
             ProjectChoice {
                 name: look.name,
-                color: look.color.map(AccountColor::css),
+                color: look.color.map(ProfileColor::css),
                 temporary: look.temporary,
                 chosen: key == current,
             }
@@ -476,7 +476,7 @@ fn shortcut_title(item: Item, keys: &Keymap) -> String {
             return "A new agent carries on this conversation, here or elsewhere".to_owned();
         }
         Item::Move => {
-            return "This conversation goes to another machine, account or folder".to_owned();
+            return "This conversation goes to another machine, profile or folder".to_owned();
         }
         Item::Stop => {
             return "Its claude ends, with the commands it started. Resume brings it back"

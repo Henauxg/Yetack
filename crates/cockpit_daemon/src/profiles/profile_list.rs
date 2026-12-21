@@ -1,19 +1,21 @@
 use std::path::{Component, Path, PathBuf};
 
 use cockpit_protocol::{
-    Account, AccountAddParams, AccountChangeParams, AccountId, CredentialSource, ErrorBody,
-    ErrorCode, FOLDER_SEPARATOR, MAX_ACCOUNT_NAME_CHARS, account_folder_name, enum_or_stored_bool,
+    CredentialSource, ErrorBody, ErrorCode, FOLDER_SEPARATOR, HarnessKind, MAX_PROFILE_NAME_CHARS,
+    Profile, ProfileAddParams, ProfileChangeParams, ProfileId, enum_or_stored_bool,
+    profile_folder_name,
 };
 use serde::{Deserialize, Serialize};
 
-/// The default account's name until the user changes it.
+/// The default profile's name until the user changes it.
 const DEFAULT_NAME: &str = "Default";
 
-/// The accounts, as `settings.json` keeps them. The default account's folder is the daemon's own,
-/// so only its name and its credentials are kept.
+/// The profiles, as `settings.json` keeps them. The default profile's folder is the daemon's own,
+/// so only its name and its credentials are kept. The daemon's files call them accounts, so that an
+/// older daemon still reads them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub(crate) struct AccountList {
+pub(crate) struct ProfileList {
     default_name: String,
     /// Files of older daemons hold `default_uses_environment_api_key`, a `bool`, in its place.
     #[serde(
@@ -21,116 +23,118 @@ pub(crate) struct AccountList {
         deserialize_with = "enum_or_stored_bool"
     )]
     default_credentials: CredentialSource,
-    added: Vec<Account>,
-    /// Ids are never reused, so an agent never moves to a later account.
-    next_account: AccountId,
+    added: Vec<Profile>,
+    /// Ids are never reused, so an agent never moves to a later profile.
+    #[serde(rename = "next_account")]
+    next_profile: ProfileId,
 }
 
-impl Default for AccountList {
+impl Default for ProfileList {
     fn default() -> Self {
         Self {
             default_name: DEFAULT_NAME.to_owned(),
             default_credentials: CredentialSource::SignIn,
             added: Vec::new(),
-            next_account: AccountId::new(1),
+            next_profile: ProfileId::new(1),
         }
     }
 }
 
-impl AccountList {
-    /// Every account, the default one first, whose folder is `default_folder`.
-    pub(crate) fn accounts(&self, default_folder: &Path) -> Vec<Account> {
-        let mut accounts = Vec::with_capacity(self.added.len() + 1);
-        accounts.push(self.default_account(default_folder));
-        accounts.extend(self.added.iter().cloned());
-        accounts
+impl ProfileList {
+    /// Every profile, the default one first, whose folder is `default_folder`.
+    pub(crate) fn profiles(&self, default_folder: &Path) -> Vec<Profile> {
+        let mut profiles = Vec::with_capacity(self.added.len() + 1);
+        profiles.push(self.default_profile(default_folder));
+        profiles.extend(self.added.iter().cloned());
+        profiles
     }
 
-    pub(crate) fn get(&self, id: AccountId, default_folder: &Path) -> Option<Account> {
+    pub(crate) fn get(&self, id: ProfileId, default_folder: &Path) -> Option<Profile> {
         if id.is_default() {
-            return Some(self.default_account(default_folder));
+            return Some(self.default_profile(default_folder));
         }
-        self.added.iter().find(|account| account.id == id).cloned()
+        self.added.iter().find(|profile| profile.id == id).cloned()
     }
 
-    /// Adds an account. Without a folder, it takes one in `home`, when absolute, named after the
-    /// account.
+    /// Adds a profile. Without a folder, it takes one in `home`, when absolute, named after the
+    /// profile.
     pub(crate) fn add(
         &mut self,
-        params: AccountAddParams,
+        params: ProfileAddParams,
         home: Option<&Path>,
         default_folder: &Path,
-    ) -> Result<Account, ErrorBody> {
+    ) -> Result<Profile, ErrorBody> {
         let name = self.free_name(&params.name, None)?;
         let taken = self.folders(default_folder);
         let folder = match params.folder {
             Some(folder) => free_folder(&folder, &taken, FolderCase::CURRENT)?,
             None => {
                 let home = home.filter(|home| home.is_absolute()).ok_or_else(|| {
-                    invalid("the daemon has no home folder: give the account's folder".to_owned())
+                    invalid("the daemon has no home folder: give the profile's folder".to_owned())
                 })?;
                 proposed_folder(home, &name, &taken, FolderCase::CURRENT)
             }
         };
-        let id = self.next_account;
+        let id = self.next_profile;
         let next = id
             .next()
-            .ok_or_else(|| invalid("no account id is left".to_owned()))?;
-        let account = Account {
+            .ok_or_else(|| invalid("no profile id is left".to_owned()))?;
+        let profile = Profile {
             id,
             name,
             folder,
             credentials: params.credentials,
+            harness: HarnessKind::ClaudeCode,
         };
-        self.added.push(account.clone());
-        self.next_account = next;
-        Ok(account)
+        self.added.push(profile.clone());
+        self.next_profile = next;
+        Ok(profile)
     }
 
     pub(crate) fn change(
         &mut self,
-        params: AccountChangeParams,
+        params: ProfileChangeParams,
         default_folder: &Path,
-    ) -> Result<Account, ErrorBody> {
-        if self.get(params.account, default_folder).is_none() {
-            return Err(not_found(params.account));
+    ) -> Result<Profile, ErrorBody> {
+        if self.get(params.profile, default_folder).is_none() {
+            return Err(not_found(params.profile));
         }
         let name = params
             .name
-            .map(|name| self.free_name(&name, Some(params.account)))
+            .map(|name| self.free_name(&name, Some(params.profile)))
             .transpose()?;
-        if params.account.is_default() {
+        if params.profile.is_default() {
             if let Some(name) = name {
                 self.default_name = name;
             }
             if let Some(credentials) = params.credentials {
                 self.default_credentials = credentials;
             }
-            return Ok(self.default_account(default_folder));
+            return Ok(self.default_profile(default_folder));
         }
-        let account = self
+        let profile = self
             .added
             .iter_mut()
-            .find(|account| account.id == params.account)
-            .ok_or_else(|| not_found(params.account))?;
+            .find(|profile| profile.id == params.profile)
+            .ok_or_else(|| not_found(params.profile))?;
         if let Some(name) = name {
-            account.name = name;
+            profile.name = name;
         }
         if let Some(credentials) = params.credentials {
-            account.credentials = credentials;
+            profile.credentials = credentials;
         }
-        Ok(account.clone())
+        Ok(profile.clone())
     }
 
-    /// Removes an account other than the default one. Its folder stays as it is.
-    pub(crate) fn remove(&mut self, id: AccountId) -> Result<(), ErrorBody> {
+    /// Removes a profile other than the default one. Its folder stays as it is.
+    pub(crate) fn remove(&mut self, id: ProfileId) -> Result<(), ErrorBody> {
         if id.is_default() {
-            return Err(invalid("the default account cannot be removed".to_owned()));
+            return Err(invalid("the default profile cannot be removed".to_owned()));
         }
         let index = self
             .added
             .iter()
-            .position(|account| account.id == id)
+            .position(|profile| profile.id == id)
             .ok_or_else(|| not_found(id))?;
         self.added.remove(index);
         Ok(())
@@ -142,59 +146,61 @@ impl AccountList {
         Self {
             default_name: "Personal".to_owned(),
             default_credentials: CredentialSource::Environment,
-            added: vec![Account {
-                id: AccountId::new(2),
+            added: vec![Profile {
+                id: ProfileId::new(2),
                 name: "Work".to_owned(),
                 folder: PathBuf::from("/home/sam/.claude-work"),
                 credentials: CredentialSource::SignIn,
+                harness: HarnessKind::ClaudeCode,
             }],
-            next_account: AccountId::new(4),
+            next_profile: ProfileId::new(4),
         }
     }
 
-    fn default_account(&self, default_folder: &Path) -> Account {
-        Account {
-            id: AccountId::DEFAULT,
+    fn default_profile(&self, default_folder: &Path) -> Profile {
+        Profile {
+            id: ProfileId::DEFAULT,
             name: self.default_name.clone(),
             folder: default_folder.to_owned(),
             credentials: self.default_credentials,
+            harness: HarnessKind::ClaudeCode,
         }
     }
 
     fn folders<'list>(&'list self, default_folder: &'list Path) -> Vec<&'list Path> {
-        let added = self.added.iter().map(|account| account.folder.as_path());
+        let added = self.added.iter().map(|profile| profile.folder.as_path());
         std::iter::once(default_folder).chain(added).collect()
     }
 
-    /// A name from a client, its whitespace collapsed and trimmed, that no account but `renamed`
+    /// A name from a client, its whitespace collapsed and trimmed, that no profile but `renamed`
     /// has, whatever its case.
-    fn free_name(&self, text: &str, renamed: Option<AccountId>) -> Result<String, ErrorBody> {
+    fn free_name(&self, text: &str, renamed: Option<ProfileId>) -> Result<String, ErrorBody> {
         let name = text.split_whitespace().collect::<Vec<_>>().join(" ");
         if name.is_empty() {
-            return Err(invalid("the account's name is empty".to_owned()));
+            return Err(invalid("the profile's name is empty".to_owned()));
         }
         let chars = name.chars().count();
-        if chars > MAX_ACCOUNT_NAME_CHARS {
+        if chars > MAX_PROFILE_NAME_CHARS {
             return Err(invalid(format!(
-                "the account's name has {chars} characters, more than {MAX_ACCOUNT_NAME_CHARS}"
+                "the profile's name has {chars} characters, more than {MAX_PROFILE_NAME_CHARS}"
             )));
         }
         if name.chars().any(char::is_control) {
             return Err(invalid(
-                "the account's name holds a control character".to_owned(),
+                "the profile's name holds a control character".to_owned(),
             ));
         }
         let lower = name.to_lowercase();
-        let default = (AccountId::DEFAULT, self.default_name.as_str());
+        let default = (ProfileId::DEFAULT, self.default_name.as_str());
         let added = self
             .added
             .iter()
-            .map(|account| (account.id, account.name.as_str()));
+            .map(|profile| (profile.id, profile.name.as_str()));
         let taken = std::iter::once(default)
             .chain(added)
             .any(|(id, other)| Some(id) != renamed && other.to_lowercase() == lower);
         if taken {
-            return Err(invalid(format!("an account is already named {name}")));
+            return Err(invalid(format!("a profile is already named {name}")));
         }
         Ok(name)
     }
@@ -241,7 +247,7 @@ impl FolderCase {
     }
 }
 
-/// A folder from a client: absolute, one line of text, and no other account's.
+/// A folder from a client: absolute, one line of text, and no other profile's.
 fn free_folder(folder: &Path, taken: &[&Path], case: FolderCase) -> Result<PathBuf, ErrorBody> {
     if !folder.is_absolute() {
         return Err(invalid(format!(
@@ -265,7 +271,7 @@ fn free_folder(folder: &Path, taken: &[&Path], case: FolderCase) -> Result<PathB
     }
     if case.taken(folder, taken) {
         return Err(invalid(format!(
-            "another account uses the folder {}",
+            "another profile uses the folder {}",
             folder.display()
         )));
     }
@@ -273,9 +279,9 @@ fn free_folder(folder: &Path, taken: &[&Path], case: FolderCase) -> Result<PathB
 }
 
 /// `.claude-<name>` in `home`, the name made safe for a folder, and a number added when another
-/// account has that folder.
+/// profile has that folder.
 fn proposed_folder(home: &Path, name: &str, taken: &[&Path], case: FolderCase) -> PathBuf {
-    let folder_name = account_folder_name(name);
+    let folder_name = profile_folder_name(name);
     let mut folder = home.join(&folder_name);
     let mut number: u32 = 2;
     while case.taken(&folder, taken) {
@@ -289,8 +295,8 @@ fn invalid(message: String) -> ErrorBody {
     ErrorBody::new(ErrorCode::InvalidRequest, message)
 }
 
-fn not_found(id: AccountId) -> ErrorBody {
-    ErrorBody::new(ErrorCode::NotFound, format!("no account {}", id.get()))
+fn not_found(id: ProfileId) -> ErrorBody {
+    ErrorBody::new(ErrorCode::NotFound, format!("no profile {}", id.get()))
 }
 
 #[cfg(test)]
@@ -310,8 +316,8 @@ mod tests {
         home().join(".claude")
     }
 
-    fn add(list: &mut AccountList, name: &str, folder: Option<&str>) -> Result<Account, ErrorBody> {
-        let params = AccountAddParams {
+    fn add(list: &mut ProfileList, name: &str, folder: Option<&str>) -> Result<Profile, ErrorBody> {
+        let params = ProfileAddParams {
             name: name.to_owned(),
             folder: folder.map(PathBuf::from),
             credentials: CredentialSource::SignIn,
@@ -320,34 +326,34 @@ mod tests {
     }
 
     #[test]
-    fn a_new_account_gets_the_next_id_and_a_folder_named_after_it() {
-        let mut list = AccountList::default();
+    fn a_new_profile_gets_the_next_id_and_a_folder_named_after_it() {
+        let mut list = ProfileList::default();
 
         let work = add(&mut list, "  Client   Work ", None).unwrap();
         let again = add(&mut list, "client/work", None).unwrap();
 
-        assert_eq!(work.id, AccountId::new(1));
+        assert_eq!(work.id, ProfileId::new(1));
         assert_eq!(work.name, "Client Work");
         assert_eq!(work.folder, home().join(".claude-client-work"));
-        assert_eq!(again.id, AccountId::new(2));
+        assert_eq!(again.id, ProfileId::new(2));
         assert_eq!(again.folder, home().join(".claude-client-work-2"));
-        let ids: Vec<AccountId> = list
-            .accounts(&default_folder())
+        let ids: Vec<ProfileId> = list
+            .profiles(&default_folder())
             .iter()
-            .map(|account| account.id)
+            .map(|profile| profile.id)
             .collect();
-        assert_eq!(ids, [AccountId::DEFAULT, work.id, again.id]);
+        assert_eq!(ids, [ProfileId::DEFAULT, work.id, again.id]);
     }
 
     #[test]
     fn a_name_must_be_new_whatever_its_case_and_not_too_long() {
-        let mut list = AccountList::default();
+        let mut list = ProfileList::default();
         add(&mut list, "Work", None).unwrap();
 
         let same = add(&mut list, "WORK", None).unwrap_err();
         let default = add(&mut list, "default", None).unwrap_err();
         let empty = add(&mut list, " \t", None).unwrap_err();
-        let long = add(&mut list, &"w".repeat(MAX_ACCOUNT_NAME_CHARS + 1), None).unwrap_err();
+        let long = add(&mut list, &"w".repeat(MAX_PROFILE_NAME_CHARS + 1), None).unwrap_err();
 
         for error in [same, default, empty, long] {
             assert_eq!(error.code, ErrorCode::InvalidRequest, "{error:?}");
@@ -357,8 +363,8 @@ mod tests {
     /// The folders are Unix paths, which Windows does not take as absolute.
     #[cfg(unix)]
     #[test]
-    fn a_given_folder_must_be_absolute_plain_and_no_other_accounts() {
-        let mut list = AccountList::default();
+    fn a_given_folder_must_be_absolute_plain_and_no_other_profiles() {
+        let mut list = ProfileList::default();
         add(&mut list, "Work", Some("/srv/claude/work")).unwrap();
 
         let relative = add(&mut list, "A", Some("claude")).unwrap_err();
@@ -371,11 +377,11 @@ mod tests {
         for error in [relative, home, parent, default, other, line_break] {
             assert_eq!(error.code, ErrorCode::InvalidRequest, "{error:?}");
         }
-        assert_eq!(list.accounts(&default_folder()).len(), 2);
+        assert_eq!(list.profiles(&default_folder()).len(), 2);
     }
 
-    /// Where the file system ignores case, a folder that differs from another account's only in
-    /// case is that account's, and a proposal moves past it. The folders are Unix paths.
+    /// Where the file system ignores case, a folder that differs from another profile's only in
+    /// case is that profile's, and a proposal moves past it. The folders are Unix paths.
     #[cfg(unix)]
     #[test]
     fn folders_that_differ_only_in_case_clash_where_case_is_ignored() {
@@ -399,12 +405,12 @@ mod tests {
     /// Windows compares folder names whatever their case, and takes `/` for `\`.
     #[cfg(windows)]
     #[test]
-    fn a_windows_folder_is_no_other_accounts_whatever_its_case() {
-        let mut list = AccountList::default();
+    fn a_windows_folder_is_no_other_profiles_whatever_its_case() {
+        let mut list = ProfileList::default();
         let default_folder = Path::new(r"C:\Users\Sam\.claude");
         let home = Path::new(r"C:\Users\Sam");
         let mut add = |name: &str, folder: Option<&str>| {
-            let params = AccountAddParams {
+            let params = ProfileAddParams {
                 name: name.to_owned(),
                 folder: folder.map(PathBuf::from),
                 credentials: CredentialSource::SignIn,
@@ -422,11 +428,11 @@ mod tests {
         assert_eq!(proposed.folder, Path::new(r"C:\Users\Sam\.claude-work-2"));
     }
 
-    /// A folder `claude` would take as relative to each agent's folder is no account's folder.
+    /// A folder `claude` would take as relative to each agent's folder is no profile's folder.
     #[test]
     fn a_relative_home_folder_proposes_no_folder() {
-        let mut list = AccountList::default();
-        let params = AccountAddParams {
+        let mut list = ProfileList::default();
+        let params = ProfileAddParams {
             name: "Work".to_owned(),
             folder: None,
             credentials: CredentialSource::SignIn,
@@ -437,22 +443,22 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(error.code, ErrorCode::InvalidRequest);
-        assert_eq!(list.accounts(&default_folder()).len(), 1);
+        assert_eq!(list.profiles(&default_folder()).len(), 1);
     }
 
     #[test]
-    fn a_change_renames_or_sets_the_api_key_choice_of_any_account() {
-        let mut list = AccountList::default();
+    fn a_change_renames_or_sets_the_api_key_choice_of_any_profile() {
+        let mut list = ProfileList::default();
         let work = add(&mut list, "Work", None).unwrap();
-        let change = |account, name: Option<&str>, credentials| AccountChangeParams {
-            account,
+        let change = |profile, name: Option<&str>, credentials| ProfileChangeParams {
+            profile,
             name: name.map(str::to_owned),
             credentials,
         };
 
         let renamed = list
             .change(
-                change(AccountId::DEFAULT, Some("Personal"), None),
+                change(ProfileId::DEFAULT, Some("Personal"), None),
                 &default_folder(),
             )
             .unwrap();
@@ -469,11 +475,11 @@ mod tests {
             .change(change(work.id, Some("personal"), None), &default_folder())
             .unwrap_err();
         let missing = list
-            .change(change(AccountId::new(9), None, None), &default_folder())
+            .change(change(ProfileId::new(9), None, None), &default_folder())
             .unwrap_err();
         let missing_renamed = list
             .change(
-                change(AccountId::new(9), Some("Personal"), None),
+                change(ProfileId::new(9), Some("Personal"), None),
                 &default_folder(),
             )
             .unwrap_err();
@@ -489,18 +495,18 @@ mod tests {
     }
 
     #[test]
-    fn the_default_account_stays_and_a_removed_id_is_not_reused() {
-        let mut list = AccountList::default();
+    fn the_default_profile_stays_and_a_removed_id_is_not_reused() {
+        let mut list = ProfileList::default();
         let work = add(&mut list, "Work", None).unwrap();
 
-        let default = list.remove(AccountId::DEFAULT).unwrap_err();
+        let default = list.remove(ProfileId::DEFAULT).unwrap_err();
         list.remove(work.id).unwrap();
         let again = list.remove(work.id).unwrap_err();
         let next = add(&mut list, "Work", None).unwrap();
 
         assert_eq!(default.code, ErrorCode::InvalidRequest);
         assert_eq!(again.code, ErrorCode::NotFound);
-        assert_eq!(next.id, AccountId::new(2));
+        assert_eq!(next.id, ProfileId::new(2));
         assert_eq!(list.get(work.id, &default_folder()), None);
     }
 }

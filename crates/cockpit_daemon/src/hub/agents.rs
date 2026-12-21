@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use cockpit_protocol::{
-    AccountId, AgentId, AgentStatus, AgentSummary, AnswerParams, COMMAND_PREFIX, ClaudeSessionId,
-    CostUsd, EffortSource, ErrorBody, ErrorCode, Event, MAX_TITLE_CHARS, Mark, MarkParams,
-    MessageOrigin, PermissionMode, Position, Prompt, PromptDelivery, PromptId, QueuedPromptParams,
-    RenameParams, Repository, ResponseBody, ResponseResult, SessionUse, SetEffortParams,
-    SignInWait, StartParams, TaskId, Timestamp, TranscriptItem, WaitingState,
+    AgentId, AgentStatus, AgentSummary, AnswerParams, COMMAND_PREFIX, CostUsd, EffortSource,
+    ErrorBody, ErrorCode, Event, MAX_TITLE_CHARS, Mark, MarkParams, MessageOrigin, PermissionMode,
+    Position, ProfileId, Prompt, PromptDelivery, PromptId, QueuedPromptParams, RenameParams,
+    Repository, ResponseBody, ResponseResult, SessionId, SessionUse, SetEffortParams, SignInWait,
+    StartParams, TaskId, Timestamp, TranscriptItem, WaitingState,
 };
 use tokio::runtime::Handle;
 use tokio::time;
@@ -86,8 +86,8 @@ impl Hub {
         origin: Option<MessageOrigin>,
         reply: Reply,
     ) {
-        let account = match self.account(params.account) {
-            Ok(account) => account,
+        let profile = match self.profile(params.profile) {
+            Ok(profile) => profile,
             Err(error) => return respond(reply, Err(error)),
         };
         // A name the client gave goes into the Claude session too, as a rename does, so the
@@ -112,7 +112,8 @@ impl Hub {
             past: None,
             position: Position::default(),
             process: None,
-            account: account.id,
+            profile: profile.id,
+            harness: profile.harness,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task,
@@ -148,7 +149,10 @@ impl Hub {
             .find(|other| other.record.folder == record.folder)
             .and_then(|other| other.view.summary().repository.clone());
         let mut view = AgentView::new(summary);
-        let harness = Harness::new(HarnessKind::Claude, self.settings.prompt_cache_ttl());
+        let harness = Harness::new(
+            HarnessKind::from(record.harness),
+            self.settings.prompt_cache_ttl(),
+        );
         if let Some(past) = past {
             view.show_past(past);
         }
@@ -215,7 +219,7 @@ impl Hub {
                 if let Some(agent) = self.agents.get(&id)
                     && let Some(session) = &agent.record.session
                 {
-                    self.closed_choices.forget(session, agent.record.account);
+                    self.closed_choices.forget(session, agent.record.profile);
                 }
             }
             Opening::Fork(_) | Opening::Import(_) => {}
@@ -225,13 +229,13 @@ impl Hub {
 
     /// Reads the cost Claude Code restores from the session file, in a task, for the first turn's
     /// cost.
-    /// `folder` is the agent's account's, which holds the session file.
+    /// `folder` is the agent's profile's, which holds the session file.
     pub(super) fn read_restored_cost(
         &self,
         id: AgentId,
         generation: u32,
         folder: PathBuf,
-        session: ClaudeSessionId,
+        session: SessionId,
     ) {
         let inputs = self.inputs.clone();
         tokio::spawn(async move {
@@ -317,9 +321,9 @@ impl Hub {
         else {
             return;
         };
-        let account = agent.record.account;
+        let profile = agent.record.profile;
         if let Some(spent) = agent.harness.set_restored_cost(&mut agent.view, cost) {
-            self.spend_counted(account, spent);
+            self.spend_counted(profile, spent);
         }
         self.publish(id);
     }
@@ -368,7 +372,7 @@ impl Hub {
         let refresh_effort = model_before.is_some()
             && agent.view.summary().model != model_before
             && agent.record.effort.is_none();
-        let account = agent.record.account;
+        let profile = agent.record.profile;
         let session = agent.view.summary().session.clone();
         let session_changed = session.is_some() && session != agent.record.session;
         if session_changed {
@@ -392,10 +396,10 @@ impl Hub {
                     );
                     self.send_next_queued(id);
                 }
-                FollowUp::PlanUsage(report) => self.plan_usage_reported(account, &report),
-                FollowUp::Spent(cost) => self.spend_counted(account, cost),
+                FollowUp::PlanUsage(report) => self.plan_usage_reported(profile, &report),
+                FollowUp::Spent(cost) => self.spend_counted(profile, cost),
                 FollowUp::SignInNeeded => {
-                    let notice = self.sign_in_notice(account);
+                    let notice = self.sign_in_notice(profile);
                     if let Some(agent) = self.agents.get_mut(&id) {
                         agent.view.add_notice(notice);
                     }
@@ -819,17 +823,17 @@ impl Hub {
         reply: Reply,
     ) {
         let FoundSession { session, past } = found;
-        let account = match self.account(session.account) {
-            Ok(account) => account,
+        let profile = match self.profile(session.profile) {
+            Ok(profile) => profile,
             Err(error) => return respond(reply, Err(error)),
         };
-        if let Some(agent) = self.agent_with_session(&session.id, account.id) {
+        if let Some(agent) = self.agent_with_session(&session.id, profile.id) {
             return self.resume_for_session(agent, reply);
         }
         let starting = self
             .new_agents
             .values_mut()
-            .find(|starting| has_session(&starting.record, &session.id, account.id));
+            .find(|starting| has_session(&starting.record, &session.id, profile.id));
         if let Some(starting) = starting {
             starting.also_waiting.push(reply);
             return;
@@ -840,7 +844,7 @@ impl Hub {
         };
         let place = Place {
             folder,
-            account: account.id,
+            profile: profile.id,
         };
         if self.is_on_its_way(&session.id, &place) {
             return respond(
@@ -851,7 +855,7 @@ impl Hub {
             );
         }
         let folder = place.folder;
-        let kept = self.closed_choices.find(&session.id, account.id, asked_at);
+        let kept = self.closed_choices.find(&session.id, profile.id, asked_at);
         let choices = resumed_choices(kept, &past);
         let record = AgentRecord {
             id: self.next_agent,
@@ -866,7 +870,8 @@ impl Hub {
             past: Some(past.file),
             position: Position::default(),
             process: None,
-            account: account.id,
+            profile: profile.id,
+            harness: profile.harness,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task: None,
@@ -874,15 +879,15 @@ impl Hub {
         self.start_new_agent(record, Some(past.items), Opening::Session, reply);
     }
 
-    /// The listed agent that has the session of the account's folder.
+    /// The listed agent that has the session of the profile's folder.
     pub(super) fn agent_with_session(
         &self,
-        session: &ClaudeSessionId,
-        account: AccountId,
+        session: &SessionId,
+        profile: ProfileId,
     ) -> Option<AgentId> {
         self.agents
             .values()
-            .find(|agent| has_session(&agent.record, session, account))
+            .find(|agent| has_session(&agent.record, session, profile))
             .map(|agent| agent.record.id)
     }
 }
@@ -933,11 +938,11 @@ fn resumed_choices(kept: Option<Found>, past: &SessionPast) -> Choices {
     }
 }
 
-/// Whether the agent of `record` has the session of the account's folder. A fork names the
+/// Whether the agent of `record` has the session of the profile's folder. A fork names the
 /// session it forks until its `claude` reports its own, and does not have it.
-fn has_session(record: &AgentRecord, session: &ClaudeSessionId, account: AccountId) -> bool {
+fn has_session(record: &AgentRecord, session: &SessionId, profile: ProfileId) -> bool {
     record.session.as_ref() == Some(session)
-        && record.account == account
+        && record.profile == profile
         && record.resume_as == ResumeAs::Same
 }
 
@@ -1046,13 +1051,14 @@ pub(super) fn initial_summary(record: &AgentRecord) -> AgentSummary {
         session: record.session.clone(),
         session_use: SessionUse::from(record.resume_as),
         position: record.position,
-        account: record.account,
+        profile: record.profile,
+        harness: record.harness,
         sign_in_wait: SignInWait::NotWaiting,
         background_running: 0,
         mark: record.mark,
         // Read off the hub: `read_repository`.
         repository: None,
-        claude_code_version: None,
+        harness_version: None,
         next_scheduled_at: None,
         task: record.task,
     }
@@ -1109,7 +1115,7 @@ mod tests {
             effort: None,
             mode: None,
             prompt: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
         }
     }
 
@@ -1168,7 +1174,7 @@ mod tests {
                 id: agent,
                 title: "Fix the cart".to_owned(),
                 folder: folder.to_owned(),
-                session: Some(ClaudeSessionId::new(SESSION.to_owned())),
+                session: Some(SessionId::new(SESSION.to_owned())),
                 model: None,
                 effort: None,
                 mode: None,
@@ -1177,7 +1183,8 @@ mod tests {
                 past: None,
                 position: Position::default(),
                 process: None,
-                account: AccountId::DEFAULT,
+                profile: ProfileId::DEFAULT,
+                harness: cockpit_protocol::HarnessKind::ClaudeCode,
                 mark: Mark::Unmarked,
                 resume_as: ResumeAs::Same,
                 task: None,
@@ -1190,7 +1197,7 @@ mod tests {
 
     /// The past session [`SESSION`] in `folder`, found on disk.
     fn past_session(folder: &Path) -> FoundSession {
-        let id = ClaudeSessionId::new(SESSION.to_owned());
+        let id = SessionId::new(SESSION.to_owned());
         FoundSession {
             session: PastSession {
                 id: id.clone(),
@@ -1199,7 +1206,7 @@ mod tests {
                 last_activity: Timestamp::from_unix_millis(0),
                 turns: 1,
                 first_prompt: None,
-                account: AccountId::DEFAULT,
+                profile: ProfileId::DEFAULT,
             },
             past: SessionPast {
                 items: Vec::new(),
@@ -1279,7 +1286,7 @@ mod tests {
 
         assert_eq!(long_title.unwrap_err().code, ErrorCode::InvalidRequest);
         assert_eq!(long_model.unwrap_err().code, ErrorCode::InvalidRequest);
-        assert_eq!(longest.unwrap_err().code, ErrorCode::ClaudeFailed);
+        assert_eq!(longest.unwrap_err().code, ErrorCode::HarnessFailed);
         assert!(hub.agents.is_empty() && hub.new_agents.is_empty());
         let ResponseResult::Error(refused) = answer.try_recv().unwrap() else {
             panic!("expected the model name to be refused");
@@ -1626,41 +1633,41 @@ mod tests {
         );
     }
 
-    /// `accounts.remove` does not see an agent before it is listed: the new agent's start finds
-    /// its account gone, and nothing is listed.
+    /// `profiles.remove` does not see an agent before it is listed: the new agent's start finds
+    /// its profile gone, and nothing is listed.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_new_agent_whose_account_goes_while_claude_starts_is_not_listed() {
-        use cockpit_protocol::{AccountAddParams, CredentialSource};
+    async fn a_new_agent_whose_profile_goes_while_claude_starts_is_not_listed() {
+        use cockpit_protocol::{CredentialSource, ProfileAddParams};
 
         let temp = tempfile::tempdir().unwrap();
         let (mut hub, mut inputs) = quiet_hub(temp.path());
         let (reply, added) = oneshot::channel();
-        let work = AccountAddParams {
+        let work = ProfileAddParams {
             name: "Work".to_owned(),
             folder: Some(temp.path().join("work-claude")),
             credentials: CredentialSource::SignIn,
         };
-        hub.accounts_add(work, reply);
-        let Ok(ResponseResult::Ok(ResponseBody::Account(work))) = added.await else {
-            panic!("expected the account to be added");
+        hub.profiles_add(work, reply);
+        let Ok(ResponseResult::Ok(ResponseBody::Profile(work))) = added.await else {
+            panic!("expected the profile to be added");
         };
         let (reply, mut answered) = oneshot::channel();
         let params = StartParams {
-            account: work.account.id,
+            profile: work.profile.id,
             ..start_params(temp.path())
         };
 
         hub.request(Request::AgentStart(params), reply);
         let start = next_start(&mut hub, &mut inputs).await;
-        let removed = hub.accounts_remove(work.account.id);
+        let removed = hub.profiles_remove(work.profile.id);
         hub.handle(start);
 
         assert_eq!(removed, Ok(ResponseBody::Done));
         let ResponseResult::Error(refused) = answered.try_recv().unwrap() else {
             panic!("expected the start to fail");
         };
-        assert_eq!(refused.code, ErrorCode::ClaudeFailed);
+        assert_eq!(refused.code, ErrorCode::HarnessFailed);
         assert!(
             refused.message.contains("no longer exists"),
             "{}",
@@ -1726,7 +1733,7 @@ mod tests {
         let ResponseResult::Error(failed) = first.try_recv().unwrap() else {
             panic!("expected the first resume to fail");
         };
-        assert_eq!(failed.code, ErrorCode::ClaudeFailed);
+        assert_eq!(failed.code, ErrorCode::HarnessFailed);
     }
 
     /// The resume answers once its start comes back, and the agent is gone by then.
@@ -1786,7 +1793,7 @@ mod tests {
         let ResponseResult::Error(failed) = &first else {
             panic!("expected the first resume to fail");
         };
-        assert_eq!(failed.code, ErrorCode::ClaudeFailed);
+        assert_eq!(failed.code, ErrorCode::HarnessFailed);
         assert_eq!(second_answer.try_recv().unwrap(), first);
         assert!(hub.new_agents.is_empty());
     }
@@ -1836,7 +1843,7 @@ mod tests {
             id: AgentId::new(7),
             title: "Fix the cart (fork)".to_owned(),
             folder: folder.clone(),
-            session: Some(ClaudeSessionId::new(SESSION.to_owned())),
+            session: Some(SessionId::new(SESSION.to_owned())),
             model: None,
             effort: None,
             mode: None,
@@ -1845,7 +1852,8 @@ mod tests {
             past: None,
             position: Position::default(),
             process: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
+            harness: cockpit_protocol::HarnessKind::ClaudeCode,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Fork,
             task: None,
@@ -1870,7 +1878,7 @@ mod tests {
         let ResponseResult::Error(failed) = answered.try_recv().unwrap() else {
             panic!("expected the resume to fail");
         };
-        assert_eq!(failed.code, ErrorCode::ClaudeFailed);
+        assert_eq!(failed.code, ErrorCode::HarnessFailed);
     }
 
     /// A listed fork names the session it forks until its `claude` reports its own: a resume of
@@ -1895,7 +1903,7 @@ mod tests {
             reply,
         );
         let fork_starts = hub.agents[&fork].starting;
-        let starting: Vec<(Option<ClaudeSessionId>, ResumeAs)> = hub
+        let starting: Vec<(Option<SessionId>, ResumeAs)> = hub
             .new_agents
             .values()
             .map(|starting| (starting.record.session.clone(), starting.record.resume_as))
@@ -1904,13 +1912,13 @@ mod tests {
         hub.handle(start);
 
         assert!(!fork_starts, "the fork stays exited");
-        let session = ClaudeSessionId::new(SESSION.to_owned());
+        let session = SessionId::new(SESSION.to_owned());
         assert_eq!(starting, [(Some(session), ResumeAs::Same)]);
         // The test's `claude` cannot start: the resume got past the fork.
         let ResponseResult::Error(failed) = answered.try_recv().unwrap() else {
             panic!("expected the resume to fail");
         };
-        assert_eq!(failed.code, ErrorCode::ClaudeFailed);
+        assert_eq!(failed.code, ErrorCode::HarnessFailed);
         assert!(hub.agents[&fork].process.is_none());
     }
 
@@ -2318,7 +2326,8 @@ mod tests {
             past: None,
             position: Position::default(),
             process: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
+            harness: cockpit_protocol::HarnessKind::ClaudeCode,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task: None,
@@ -2389,7 +2398,8 @@ mod tests {
             past: None,
             position: Position::default(),
             process: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
+            harness: cockpit_protocol::HarnessKind::ClaudeCode,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task: None,

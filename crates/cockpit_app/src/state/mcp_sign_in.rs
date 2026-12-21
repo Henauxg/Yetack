@@ -10,7 +10,7 @@
 //! 3. Claude Code then connects to the server. The app asks for the servers' status every few
 //!    seconds until the server connects.
 //!
-//! The sign-in stays in the account's folder on the agent's machine. New agents of the account
+//! The sign-in stays in the profile's folder on the agent's machine. New agents of the profile
 //! use it, and running ones once they reconnect.
 
 use std::collections::BTreeMap;

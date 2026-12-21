@@ -233,6 +233,7 @@ mod tests {
             body: ItemBody::Subagent(ToolCall {
                 tool: "Agent".to_owned(),
                 summary: format!("Subagent {item}"),
+                kind: None,
                 input: json!({ "prompt": format!("Do task {item}") }),
                 status: ToolCallStatus::Done,
                 output: output.map(str::to_owned),

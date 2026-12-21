@@ -20,8 +20,8 @@ use cockpit_app::state::sending::{SendingPlace, SendingPrompt};
 use cockpit_app::state::tool_shape::ToolShape;
 use cockpit_app::state::work_runs::{self, Unit, WorkSummary};
 use cockpit_app::state::{
-    self, AgentEntry, AppState, CARD_EXIT, ChatReveal, HistoryState, Revision, TurnStart, accounts,
-    actions, chat_images, file_edits, message_origin, send_later,
+    self, AgentEntry, AppState, CARD_EXIT, ChatReveal, HistoryState, Revision, TurnStart, actions,
+    chat_images, file_edits, message_origin, profiles, send_later,
 };
 use cockpit_app::{format, path_style};
 use cockpit_protocol::{
@@ -35,7 +35,6 @@ use serde::Serialize;
 
 use crate::connection::{Clock, Cockpit, Today};
 use crate::perf_box::{self, ChatStage};
-use crate::ui::accounts::SignInCard;
 use crate::ui::cards::{ApprovalCard, PlanCard};
 use crate::ui::chat_scroll::{
     self, CHAT_SCROLL_ID, ENTRY_CLASS, FOLD_BUTTON_CLASS, InView, JumpToLatest, NewDivider,
@@ -48,6 +47,7 @@ use crate::ui::kept_folds::{KeptFold, use_kept_fold};
 use crate::ui::loading::{OlderSkeleton, TranscriptSkeleton};
 use crate::ui::markdown::{MARKDOWN_CLASS, MarkdownView};
 use crate::ui::presence::{Shown, use_presence};
+use crate::ui::profiles::SignInCard;
 use crate::ui::question_card::{CardPlace, QuestionCard};
 use crate::ui::send_later::LimitStopActions;
 use crate::ui::stop_button::{StopButton, StopPlace};
@@ -400,7 +400,7 @@ impl ChatView {
         let children = children_by_parent(&items);
         let awaiting = state::awaiting_approval(&items);
         // The card of a turn that found no login says what its notice says.
-        let sign_in = accounts::sign_in_turn(entry);
+        let sign_in = profiles::sign_in_turn(entry);
         let sign_in_notice = sign_in.as_ref().and_then(|turn| turn.notice);
         let sign_in_end = sign_in.as_ref().map(|turn| turn.turn_end);
         let waits_for_sign_in = entry.summary.sign_in_wait == SignInWait::Waiting;
@@ -3126,6 +3126,7 @@ mod tests {
         ToolCall {
             tool: tool.to_owned(),
             summary: summary.to_owned(),
+            kind: None,
             input: serde_json::Value::Null,
             status,
             output: None,

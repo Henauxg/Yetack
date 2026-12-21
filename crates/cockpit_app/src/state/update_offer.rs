@@ -8,8 +8,8 @@ use std::fmt;
 use cockpit_client::{ConnectError, SessionError};
 use cockpit_protocol::{AgentId, AgentStatus, BuildCommit, PROTOCOL_VERSION, ReleaseVersion};
 
-use super::accounts;
 use super::app_state::{AgentEntry, AppState, MachineState};
+use super::profiles;
 use super::update_plan::UpdatePlan;
 use crate::machine::MachineId;
 use crate::version_order;
@@ -237,7 +237,7 @@ pub fn running_agents(state: &AppState, machine: MachineId) -> Vec<AgentId> {
 }
 
 /// The agents of `machine` that run no turn, in the sidebar's order: the idle ones, and those
-/// that wait only for their account's sign-in. Their `claude` runs, so they may hold a scheduled
+/// that wait only for their profile's sign-in. Their `claude` runs, so they may hold a scheduled
 /// job.
 pub fn resting_agents(state: &AppState, machine: MachineId) -> Vec<AgentId> {
     agents_where(state, machine, rests)
@@ -257,16 +257,16 @@ fn agents_where(
 }
 
 fn runs_something(entry: &AgentEntry) -> bool {
-    match accounts::turn_status(&entry.summary) {
+    match profiles::turn_status(&entry.summary) {
         AgentStatus::Working | AgentStatus::NeedsYou => true,
         AgentStatus::Idle => entry.summary.background_running > 0,
         AgentStatus::Exited => false,
     }
 }
 
-/// An agent that waits only for its account's sign-in has the status `Idle` here.
+/// An agent that waits only for its profile's sign-in has the status `Idle` here.
 fn rests(entry: &AgentEntry) -> bool {
-    accounts::turn_status(&entry.summary) == AgentStatus::Idle
+    profiles::turn_status(&entry.summary) == AgentStatus::Idle
 }
 
 #[cfg(test)]

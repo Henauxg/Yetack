@@ -798,7 +798,7 @@
   font-size: 12.5px;
 }
 
-/* One line: the status dot, the account's letter, the title, what the agent does, its time. */
+/* One line: the status dot, the profile's letter, the title, what the agent does, its time. */
 .agent-row {
   flex: none;
   display: flex;

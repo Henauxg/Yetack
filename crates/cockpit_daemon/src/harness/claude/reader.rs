@@ -17,11 +17,10 @@ use claude_protocol::{
     UserMessage as ClaudeUserMessage,
 };
 use cockpit_protocol::{
-    Answer, AnswerState, Approval, BackgroundTaskId, BackgroundTaskStatus, Base64,
-    ClaudeCodeVersion, ClaudeSessionId, CommandChanges, ContextUsage, CostUsd, Image, ItemBody,
-    ItemId, McpServer, NoticeKind, PendingId, Plan, Question, SlashCommand, SubagentRun,
-    SubagentStatus, SubagentToolCall, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TurnEnd,
-    TurnOutcome,
+    Answer, AnswerState, Approval, BackgroundTaskId, BackgroundTaskStatus, Base64, CommandChanges,
+    ContextUsage, CostUsd, HarnessVersion, Image, ItemBody, ItemId, McpServer, NoticeKind,
+    PendingId, Plan, Question, SessionId, SlashCommand, SubagentRun, SubagentStatus,
+    SubagentToolCall, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TurnEnd, TurnOutcome,
 };
 use serde_json::{Map, Value};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -65,7 +64,7 @@ const SYNTHETIC_MODEL: &str = "<synthetic>";
 const AUTHENTICATION_FAILED: &str = "authentication_failed";
 /// The error of a turn that found no valid login, in place of Claude Code's advice to run
 /// `/login`, which a cockpit agent cannot.
-const NOT_SIGNED_IN_ERROR: &str = "The account is not signed in";
+const NOT_SIGNED_IN_ERROR: &str = "The profile is not signed in";
 /// What Claude Code writes in an `authentication_failed` message when the API, or Cloudflare in
 /// front of it, refused the request with a 403. No sign-in fixes that: the login is fine.
 const REFUSED_STATUS: &str = "API Error: 403";
@@ -396,7 +395,7 @@ impl Reader {
     /// Code's own `/cost`.
     ///
     /// Returns what the process spent up to its first result, when that result came first: the
-    /// account's spend counts it from the restored cost, not from 0.
+    /// profile's spend counts it from the restored cost, not from 0.
     pub(crate) fn set_restored_cost(
         &mut self,
         view: &mut AgentView,
@@ -413,7 +412,7 @@ impl Reader {
         None
     }
 
-    /// What the result adds to the account's spend: what Claude Code's total grew by since the
+    /// What the result adds to the profile's spend: what Claude Code's total grew by since the
     /// last result. A resumed process's first result before the restored cost is known waits for
     /// it, since its total holds the session's past cost.
     fn spent_by(&mut self, result: &ResultMessage) -> Option<CostUsd> {
@@ -575,7 +574,7 @@ impl Reader {
     /// `system/init` starts each turn and says what the session uses.
     fn apply_init(&mut self, view: &mut AgentView, init: SystemInit, now: Timestamp) {
         self.begin_work_unless_hidden(view, now);
-        view.set_session(ClaudeSessionId::new(init.session_id.as_str().to_owned()));
+        view.set_session(SessionId::new(init.session_id.as_str().to_owned()));
         if let Some(model) = init.model {
             view.set_model(model);
         }
@@ -583,7 +582,7 @@ impl Reader {
             view.set_mode(words::mode_to_cockpit(mode));
         }
         if let Some(version) = init.claude_code_version {
-            view.set_harness_version(ClaudeCodeVersion::new(version));
+            view.set_harness_version(HarnessVersion::new(version));
         }
         self.skills = init.skills.into_iter().collect();
         let commands = if view.commands().is_empty() {
@@ -685,13 +684,14 @@ impl Reader {
         let call = ToolCall {
             tool: name.clone(),
             summary: summary.clone(),
+            kind: Some(kind),
             input,
             status: ToolCallStatus::Running,
             output: None,
             exit_code: None,
             edit: tools::file_edit(&parsed).map(without_large_texts),
         };
-        let item = view.start_tool_call(parent, call, kind);
+        let item = view.start_tool_call(parent, call);
         self.tool_calls.insert(id, item);
         if let Some(owner) = parent {
             let call = SubagentToolCall {
@@ -1275,11 +1275,11 @@ mod tests {
 
     use claude_protocol::PermissionDecision;
     use cockpit_protocol::{
-        AccountId, AgentDetails, AgentId, AgentStatus, AgentSummary, ApprovalAnswer,
-        ApprovalDecision, BackgroundTaskKind, CommandKind, EditTexts, Effort, EffortSource, Event,
-        FileEdit, ImageMediaType, Mark, McpServerStatus, MessageOrigin, PermissionMode, PlanAnswer,
-        PlanDecision, Position, Prompt, PromptId, QuestionAnswer, SessionUse, SignInWait, Subagent,
-        TaskId, TaskProgress, TaskStatus, WaitingState,
+        AgentDetails, AgentId, AgentStatus, AgentSummary, ApprovalAnswer, ApprovalDecision,
+        BackgroundTaskKind, CommandKind, EditTexts, Effort, EffortSource, Event, FileEdit,
+        HarnessKind, ImageMediaType, Mark, McpServerStatus, MessageOrigin, PermissionMode,
+        PlanAnswer, PlanDecision, Position, ProfileId, Prompt, PromptId, QuestionAnswer,
+        SessionUse, SignInWait, Subagent, TaskId, TaskProgress, TaskStatus, WaitingState,
     };
     use serde_json::json;
 
@@ -1410,12 +1410,13 @@ mod tests {
             session: None,
             session_use: SessionUse::Own,
             position: Position::default(),
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
+            harness: HarnessKind::ClaudeCode,
             sign_in_wait: SignInWait::NotWaiting,
             mark: Mark::Unmarked,
             repository: None,
             background_running: 0,
-            claude_code_version: None,
+            harness_version: None,
             next_scheduled_at: None,
             task: None,
         };
@@ -1607,7 +1608,7 @@ mod tests {
         assert_eq!(summary.turns, 1);
         assert_eq!(summary.cost, CostUsd::new(0.25));
         assert_eq!(
-            summary.session.as_ref().map(ClaudeSessionId::as_str),
+            summary.session.as_ref().map(SessionId::as_str),
             Some("session-1")
         );
         assert_eq!(summary.model.as_deref(), Some("claude-test-model"));
@@ -1924,11 +1925,11 @@ mod tests {
     #[test]
     fn the_summary_carries_the_claude_code_version_of_the_latest_init() {
         let mut view = view();
-        let sent_versions = |view: &mut AgentView| -> Vec<Option<ClaudeCodeVersion>> {
+        let sent_versions = |view: &mut AgentView| -> Vec<Option<HarnessVersion>> {
             view.take_events()
                 .into_iter()
                 .filter_map(|event| match event {
-                    Event::AgentUpdated(summary) => Some(summary.claude_code_version),
+                    Event::AgentUpdated(summary) => Some(summary.harness_version),
                     _ => None,
                 })
                 .collect()
@@ -1938,15 +1939,15 @@ mod tests {
             line["claude_code_version"] = json!(version);
             line
         };
-        let version = |text: &str| Some(ClaudeCodeVersion::new(text.to_owned()));
+        let version = |text: &str| Some(HarnessVersion::new(text.to_owned()));
 
-        let before = view.summary().claude_code_version.clone();
+        let before = view.summary().harness_version.clone();
         apply(&mut view, init_of("9.9.9"));
         let first = sent_versions(&mut view);
         apply(&mut view, result(0.25));
         sent_versions(&mut view);
         apply(&mut view, init());
-        let without = view.summary().claude_code_version.clone();
+        let without = view.summary().harness_version.clone();
         apply(&mut view, init_of("9.10.0"));
         let later = sent_versions(&mut view);
 
@@ -2401,7 +2402,7 @@ mod tests {
 
         let first = apply(&mut view, failed_line.clone());
         let second = apply(&mut view, failed_line);
-        view.add_notice("The account Work is not signed in.".to_owned());
+        view.add_notice("The profile Work is not signed in.".to_owned());
         apply(
             &mut view,
             json!({
@@ -2420,7 +2421,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(texts, ["The account Work is not signed in."]);
+        assert_eq!(texts, ["The profile Work is not signed in."]);
         let Some(ItemBody::TurnEnd(end)) = view.items().last().map(|item| &item.body) else {
             panic!("expected a turn end");
         };
@@ -2468,8 +2469,8 @@ mod tests {
         assert_eq!(end.error.as_deref(), Some(refused));
     }
 
-    /// The agent's account needs you: it waits until a message goes to Claude, or until the
-    /// account's login is written after the failed turn.
+    /// The agent's profile needs you: it waits until a message goes to Claude, or until the
+    /// profile's login is written after the failed turn.
     #[test]
     fn a_failed_login_waits_for_you_until_a_message_or_a_later_login() {
         let failed_turn = |view: &mut TestAgent| {
@@ -2501,8 +2502,8 @@ mod tests {
         let failed_at = view.summary().last_activity_at.unwrap();
         let earlier = Timestamp::from_unix_millis(failed_at.unix_millis() - 1);
         let later = Timestamp::from_unix_millis(failed_at.unix_millis() + 1);
-        let stale_login = view.account_signed_in(earlier);
-        let new_login = view.account_signed_in(later);
+        let stale_login = view.profile_signed_in(earlier);
+        let new_login = view.profile_signed_in(later);
         view.take_events();
 
         assert_eq!(waiting.sign_in_wait, SignInWait::Waiting);
@@ -2542,7 +2543,7 @@ mod tests {
         view.resumed_by_user(at(30));
         view.process_started(ProcessSession::Resumed);
 
-        let ended = view.account_signed_in(at(20));
+        let ended = view.profile_signed_in(at(20));
         view.take_events();
 
         assert!(ended);
@@ -3591,7 +3592,7 @@ mod tests {
         assert_eq!(after_a_new_session, 0.375);
     }
 
-    /// A resumed session's total holds its past cost, which the account spent before.
+    /// A resumed session's total holds its past cost, which the profile spent before.
     #[test]
     fn a_resumed_session_spends_from_the_cost_claude_code_restores() {
         let mut view = view();
@@ -3865,7 +3866,7 @@ mod tests {
         assert_eq!(view.summary().cost, CostUsd::new(0.75));
         assert_eq!(view.summary().turns, 2);
         assert_eq!(
-            view.summary().session.as_ref().map(ClaudeSessionId::as_str),
+            view.summary().session.as_ref().map(SessionId::as_str),
             Some("session-2")
         );
     }
@@ -3943,7 +3944,7 @@ mod tests {
 
         assert_eq!(
             default,
-            (Some(Effort::Medium), EffortSource::ClaudeCodeDefault)
+            (Some(Effort::Medium), EffortSource::HarnessDefault)
         );
         assert_eq!(given, (Some(Effort::High), EffortSource::Chosen));
         assert_eq!(unknown, (None, EffortSource::Chosen));
@@ -4599,7 +4600,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_restored_agent_knows_the_files_its_logged_calls_read() {
+    fn calls_logged_before_kinds_get_theirs_when_read_back() {
         use crate::harness::Harness;
 
         let mut live = view();
@@ -4609,20 +4610,23 @@ mod tests {
             tool_use("t1", "Read", json!({ "file_path": path })),
         );
         apply(&mut live, tool_result("t1", "fn total() {}", false));
+        let mut logged = live.items().to_vec();
+        for item in &mut logged {
+            if let ItemBody::ToolCall(call) = &mut item.body {
+                call.kind = None;
+            }
+        }
         let mut restored = AgentView::restore(
             live.summary().clone(),
             live.details().clone(),
             live.commands().to_vec(),
-            live.items().to_vec(),
+            logged,
         );
-        assert!(
-            restored.touched_files().is_empty(),
-            "the log holds no kinds"
-        );
+        assert!(restored.touched_files().is_empty());
 
         Harness::Claude(Reader::new(Duration::ZERO)).classify_tool_calls(&mut restored);
 
         assert_eq!(restored.touched_files(), [PathBuf::from(path)]);
-        assert_eq!(live.touched_files(), restored.touched_files());
+        assert_eq!(restored.items(), live.items());
     }
 }

@@ -1,18 +1,18 @@
-//! What a harness reports of an account's plan usage and of the answers to the daemon's requests.
+//! What a harness reports of a profile's plan usage and of the answers to the daemon's requests.
 
 use claude_protocol::{RateLimitInfo, UsageLimits};
 use cockpit_protocol::{CommandChanges, Effort, PlanUsage, Timestamp};
 
 use crate::harness::claude;
 
-/// What a harness said of the plan usage of an agent's account.
+/// What a harness said of the plan usage of an agent's profile.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PlanUsageReport {
     Claude(RateLimitInfo),
 }
 
 impl PlanUsageReport {
-    /// Applies the report to the account's `usage`. True when the usage changed.
+    /// Applies the report to the profile's `usage`. True when the usage changed.
     pub(crate) fn apply(&self, usage: &mut PlanUsage, now: Timestamp) -> bool {
         match self {
             Self::Claude(info) => claude::plan_usage::apply(usage, info, now),
@@ -20,14 +20,14 @@ impl PlanUsageReport {
     }
 }
 
-/// What a harness read of an account's plan usage when asked for it.
+/// What a harness read of a profile's plan usage when asked for it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PlanUsageRead {
     Claude(UsageLimits),
 }
 
 impl PlanUsageRead {
-    /// Applies the read to the account's `usage`: each window it gives was updated at `now`.
+    /// Applies the read to the profile's `usage`: each window it gives was updated at `now`.
     pub(crate) fn apply(&self, usage: &mut PlanUsage, now: Timestamp) {
         match self {
             Self::Claude(limits) => claude::plan_usage::apply_read(usage, limits, now),

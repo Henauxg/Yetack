@@ -1,6 +1,6 @@
 //! The pages the user works in, which open as tabs of the docks, as files do.
 //!
-//! - App pages (Settings, Accounts, Machines, New agent, a scheduled task, an image opened from one
+//! - App pages (Settings, Profiles, Machines, New agent, a scheduled task, an image opened from one
 //!   of them) belong to no agent: their tabs stay as the window shows another agent.
 //! - Agent pages (an agent's map, an image of its chat, the form that moves or forks it) follow
 //!   their agent, as its files do: they show only while it is the shown agent.
@@ -18,11 +18,11 @@ use std::collections::BTreeMap;
 use cockpit_protocol::{AgentId, TaskId};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
-use super::accounts::AccountsPage;
 use super::actions::{self, TabDrop};
 use super::agent_map::MapView;
 use super::app_state::AppState;
 use super::docks::{self, Dock, PopoutId};
+use super::profiles::ProfilesPage;
 use super::tasks::{TaskForm, TaskKey};
 use super::ui_state::{ImageView, MachinesView, NewAgentForm, Popout, RelocateForm, SettingsView};
 use super::{tab_menu, terminals};
@@ -39,7 +39,7 @@ pub enum TaskTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PageKey {
     Settings,
-    Accounts,
+    Profiles,
     Machines,
     NewAgent,
     Task(TaskTab),
@@ -68,7 +68,7 @@ pub const KEY_SEPARATOR: char = ':';
 #[strum(serialize_all = "kebab-case")]
 enum KindWord {
     Settings,
-    Accounts,
+    Profiles,
     Machines,
     NewAgent,
     TaskNew,
@@ -84,7 +84,7 @@ impl PageKey {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Settings => "Settings",
-            Self::Accounts => "Accounts",
+            Self::Profiles => "Profiles",
             Self::Machines => "Machines",
             Self::NewAgent => "New agent",
             Self::Task(_) => "a task",
@@ -99,7 +99,7 @@ impl PageKey {
         match self {
             Self::Image { agent, .. } => *agent,
             Self::AgentMap(agent) | Self::Relocate(agent) => Some(*agent),
-            Self::Settings | Self::Accounts | Self::Machines | Self::NewAgent | Self::Task(_) => {
+            Self::Settings | Self::Profiles | Self::Machines | Self::NewAgent | Self::Task(_) => {
                 None
             }
         }
@@ -109,7 +109,7 @@ impl PageKey {
     pub fn to_page(&self) -> String {
         let word = match self {
             Self::Settings => KindWord::Settings.to_string(),
-            Self::Accounts => KindWord::Accounts.to_string(),
+            Self::Profiles => KindWord::Profiles.to_string(),
             Self::Machines => KindWord::Machines.to_string(),
             Self::NewAgent => KindWord::NewAgent.to_string(),
             Self::Task(TaskTab::New) => KindWord::TaskNew.to_string(),
@@ -144,7 +144,7 @@ impl PageKey {
         let mut number = || parts.next().and_then(|part| part.parse::<u32>().ok());
         let key = match kind {
             KindWord::Settings => Self::Settings,
-            KindWord::Accounts => Self::Accounts,
+            KindWord::Profiles => Self::Profiles,
             KindWord::Machines => Self::Machines,
             KindWord::NewAgent => Self::NewAgent,
             KindWord::TaskNew => Self::Task(TaskTab::New),
@@ -171,7 +171,7 @@ impl PageKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Page {
     Settings(SettingsView),
-    Accounts(AccountsPage),
+    Profiles(ProfilesPage),
     Machines(MachinesView),
     NewAgent(NewAgentForm),
     Task(Box<TaskForm>),
@@ -185,7 +185,7 @@ impl Page {
     fn key(&self, serial: u32) -> PageKey {
         match self {
             Self::Settings(_) => PageKey::Settings,
-            Self::Accounts(_) => PageKey::Accounts,
+            Self::Profiles(_) => PageKey::Profiles,
             Self::Machines(_) => PageKey::Machines,
             Self::NewAgent(_) => PageKey::NewAgent,
             Self::Task(form) => PageKey::Task(form.tab()),
@@ -210,7 +210,7 @@ impl Page {
                 let menu = view.menu.take().is_some();
                 view.source_menu.take().is_some() || menu
             }
-            Self::Accounts(page) => page.close_menu(),
+            Self::Profiles(page) => page.close_menu(),
             Self::Settings(_) | Self::Image(_) => false,
         }
     }
@@ -223,9 +223,9 @@ impl Page {
             Self::Relocate(form) => form.menu.is_some(),
             Self::AgentMap(view) => view.menu.is_some(),
             Self::Machines(view) => view.menu.is_some() || view.source_menu.is_some(),
-            Self::Accounts(AccountsPage::List(view)) => view.machine_menu,
-            Self::Accounts(AccountsPage::Copy(form)) => form.menu,
-            Self::Accounts(AccountsPage::Add(_)) | Self::Settings(_) | Self::Image(_) => false,
+            Self::Profiles(ProfilesPage::List(view)) => view.machine_menu,
+            Self::Profiles(ProfilesPage::Copy(form)) => form.menu,
+            Self::Profiles(ProfilesPage::Add(_)) | Self::Settings(_) | Self::Image(_) => false,
         }
     }
 }
@@ -304,16 +304,16 @@ impl Pages {
         }
     }
 
-    pub fn accounts(&self) -> Option<&AccountsPage> {
-        match self.get(&PageKey::Accounts) {
-            Some(Page::Accounts(page)) => Some(page),
+    pub fn profiles(&self) -> Option<&ProfilesPage> {
+        match self.get(&PageKey::Profiles) {
+            Some(Page::Profiles(page)) => Some(page),
             _ => None,
         }
     }
 
-    pub fn accounts_mut(&mut self) -> Option<&mut AccountsPage> {
-        match self.get_mut(&PageKey::Accounts) {
-            Some(Page::Accounts(page)) => Some(page),
+    pub fn profiles_mut(&mut self) -> Option<&mut ProfilesPage> {
+        match self.get_mut(&PageKey::Profiles) {
+            Some(Page::Profiles(page)) => Some(page),
             _ => None,
         }
     }
@@ -1310,7 +1310,7 @@ mod tests {
     /// page's own dropdown open.
     #[test]
     fn a_press_outside_a_page_closes_only_its_menus() {
-        use super::super::accounts::AccountsView;
+        use super::super::profiles::ProfilesView;
         use super::super::ui_state::{FolderList, FormMenu};
 
         let mut pages = Pages::default();
@@ -1319,22 +1319,22 @@ mod tests {
             folders: Some(FolderList::new("/work".into())),
             ..NewAgentForm::default()
         }));
-        pages.open(Page::Accounts(AccountsPage::List(AccountsView {
+        pages.open(Page::Profiles(ProfilesPage::List(ProfilesView {
             machine_menu: true,
-            ..AccountsView::default()
+            ..ProfilesView::default()
         })));
-        assert!(pages.menus_open(Some(PageKey::Accounts)));
+        assert!(pages.menus_open(Some(PageKey::Profiles)));
 
-        pages.close_menus(Some(PageKey::Accounts));
+        pages.close_menus(Some(PageKey::Profiles));
 
         let form = pages.new_agent();
         assert_eq!(form.map(|form| form.menu), Some(None));
         assert!(form.is_some_and(|form| form.folders.is_some()));
         assert!(matches!(
-            pages.accounts(),
-            Some(AccountsPage::List(view)) if view.machine_menu
+            pages.profiles(),
+            Some(ProfilesPage::List(view)) if view.machine_menu
         ));
-        assert!(!pages.menus_open(Some(PageKey::Accounts)));
+        assert!(!pages.menus_open(Some(PageKey::Profiles)));
 
         pages.close_menus(None);
         assert!(!pages.menus_open(None));
@@ -1448,7 +1448,7 @@ mod tests {
     fn the_page_names_each_page_by_a_key_it_reads_back() {
         let keys = [
             PageKey::Settings,
-            PageKey::Accounts,
+            PageKey::Profiles,
             PageKey::Machines,
             PageKey::NewAgent,
             PageKey::Task(TaskTab::New),
@@ -1481,7 +1481,7 @@ mod tests {
             words,
             [
                 "settings",
-                "accounts",
+                "profiles",
                 "machines",
                 "new-agent",
                 "task-new",

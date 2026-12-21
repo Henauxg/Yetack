@@ -1203,6 +1203,7 @@ mod tests {
             body: ItemBody::Subagent(ToolCall {
                 tool: "Agent".to_owned(),
                 summary: format!("Subagent {item}"),
+                kind: None,
                 input: Value::Null,
                 status: ToolCallStatus::Running,
                 output: None,

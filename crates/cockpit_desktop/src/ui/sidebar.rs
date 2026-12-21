@@ -7,11 +7,11 @@ use std::time::{Duration, SystemTime};
 use cockpit_app::format;
 use cockpit_app::keymap::{Command, Keymap};
 use cockpit_app::machine::MachineId;
-use cockpit_app::prefs::{AccountColor, NotificationLevel, SidebarPrefs};
-use cockpit_app::state::accounts::{self, AccountLabel, SignInLine};
+use cockpit_app::prefs::{NotificationLevel, ProfileColor, SidebarPrefs};
 use cockpit_app::state::grouping::GroupKey;
 use cockpit_app::state::machine_status::{StatusLine, StripAction, Tone};
 use cockpit_app::state::machines::MachineName;
+use cockpit_app::state::profiles::{self, ProfileLabel, SignInLine};
 use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::sidebar_keys::SidebarItem;
 use cockpit_app::state::{
@@ -27,7 +27,6 @@ use crate::bridge::{self, ROW_TITLE_FIELD_ID};
 use crate::connection::{Clock, Cockpit, use_local};
 use crate::local::LocalDaemon;
 use crate::machine_line::{self, LineAction};
-use crate::ui::accounts::{AccountLetter, AccountsButton};
 use crate::ui::app_update::ReleaseNotice;
 use crate::ui::branch_card::CardHover;
 use crate::ui::grouping::GroupButton;
@@ -35,6 +34,7 @@ use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machines::{machine_icon, run_strip_action};
 use crate::ui::notification_levels::{self as levels_ui, AppBell, LevelIcon};
 use crate::ui::presence::{Presence, use_presence};
+use crate::ui::profiles::{ProfileLetter, ProfilesButton};
 use crate::ui::project_menu::ProjectNameField;
 use crate::ui::projects_tab;
 use crate::ui::reorder::{
@@ -61,9 +61,9 @@ struct AgentRow {
     run_of: Option<String>,
     /// The title edit, while the agent is renamed in this row.
     edit: Option<TitleEdit>,
-    /// The account, with two accounts or more.
-    account: Option<AccountLabel>,
-    /// The activity says the account is not signed in.
+    /// The profile, with two profiles or more.
+    profile: Option<ProfileLabel>,
+    /// The activity says the profile is not signed in.
     warns: bool,
     /// "2 of 4", in place of the activity while a move goes on with its dialog hidden.
     moving: Option<String>,
@@ -80,7 +80,7 @@ struct AgentRow {
 impl AgentRow {
     fn new(state: &AppState, entry: &AgentEntry, edit: Option<TitleEdit>) -> Self {
         let summary = &entry.summary;
-        let sign_in = accounts::sign_in_line(state, entry);
+        let sign_in = profiles::sign_in_line(state, entry);
         Self {
             id: summary.id,
             title: summary.title.clone(),
@@ -91,7 +91,7 @@ impl AgentRow {
             pending: summary.pending_count,
             unread: state.is_unread(entry.id()),
             selected: state.ui.selected == Some(entry.id()),
-            account: accounts::label(state, MachineId::of(entry.id()), summary.account),
+            profile: profiles::label(state, MachineId::of(entry.id()), summary.profile),
             tasks: summary
                 .task_progress
                 .map(|progress| format!("{}/{}", progress.done, progress.total)),
@@ -850,7 +850,7 @@ impl ProjectGroup {
                 .and_then(|machine| RowMachine::new(state, machine)),
             project,
             name: look.name,
-            color: look.color.map(AccountColor::css),
+            color: look.color.map(ProfileColor::css),
             temporary: look.temporary,
             count,
             needs_you,
@@ -1170,8 +1170,8 @@ fn AgentRowView(row: AgentRow) -> Element {
             div { id: reorder::row_id(agent), class,
                 span { class: "row-line",
                     span { class: "status-dot", aria_hidden: true }
-                    if let Some(label) = row.account.clone() {
-                        AccountLetter { label }
+                    if let Some(label) = row.profile.clone() {
+                        ProfileLetter { label }
                     }
                     input {
                         id: ROW_TITLE_FIELD_ID,
@@ -1264,10 +1264,10 @@ fn AgentRowButton(row: AgentRow, class: String) -> Element {
                     }
                 }
                 if let Some(machine) = &row.machine {
-                    // The account and the machine share one chip.
+                    // The profile and the machine share one chip.
                     span { class: "row-chip",
-                        if let Some(label) = row.account.clone() {
-                            AccountLetter { label }
+                        if let Some(label) = row.profile.clone() {
+                            ProfileLetter { label }
                         }
                         span { class: "row-machine", title: "Runs on {machine.name}",
                             Icon { kind: IconKind::Server, size: 10 }
@@ -1275,8 +1275,8 @@ fn AgentRowButton(row: AgentRow, class: String) -> Element {
                             span { class: "visually-hidden", "on {machine.name}" }
                         }
                     }
-                } else if let Some(label) = row.account.clone() {
-                    AccountLetter { label }
+                } else if let Some(label) = row.profile.clone() {
+                    ProfileLetter { label }
                 }
                 span {
                     class: "row-title",
@@ -1407,7 +1407,7 @@ fn RowTimeView(time: RowTime, back: bool) -> Element {
     }
 }
 
-/// The note of a newer release, then Accounts, Machines and the Settings gear. Each machine's
+/// The note of a newer release, then Profiles, Machines and the Settings gear. Each machine's
 /// panel, or the strip above the list, says how its machine answers.
 #[component]
 fn SidebarFoot() -> Element {
@@ -1416,9 +1416,9 @@ fn SidebarFoot() -> Element {
         div { class: "sidebar-foot",
             ReleaseNotice {}
             div { class: "foot-buttons",
-                AccountsButton {}
+                ProfilesButton {}
                 button {
-                    class: "foot-accounts",
+                    class: "foot-profiles",
                     title: "The machines the app reaches",
                     onclick: move |_| cockpit.update(machines::open_machines),
                     Icon { kind: IconKind::Server, size: 14 }

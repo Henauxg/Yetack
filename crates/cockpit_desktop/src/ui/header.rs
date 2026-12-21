@@ -7,8 +7,8 @@ use std::time::SystemTime;
 
 use cockpit_app::keymap::Command;
 use cockpit_app::machine::MachineId;
-use cockpit_app::state::accounts::{self, Billing, PlanChip};
 use cockpit_app::state::file_tree::LineTotals;
+use cockpit_app::state::profiles::{self, Billing, PlanChip};
 use cockpit_app::state::{
     AgentEntry, Loadable, MachineState, Popover, TitlePlace, actions, claude_code_version,
     file_tree, git, terminals, title_emoji,
@@ -22,9 +22,6 @@ use strum::{EnumString, IntoStaticStr, VariantArray};
 
 use crate::bridge;
 use crate::connection::{Clock, Cockpit};
-use crate::ui::accounts::{
-    AccountDot, AccountTag, PlanAccounts, RefreshChip, RefreshFailure, SpendLines, plan_windows,
-};
 use crate::ui::agent_schedules::{RunOfChip, SchedulesChip};
 use crate::ui::branch_card::CardHover;
 use crate::ui::emoji_picker::EmojiPicker;
@@ -32,6 +29,9 @@ use crate::ui::icons::{Icon, IconKind};
 use crate::ui::load_card::{LoadCard, LoadChip};
 use crate::ui::notification_levels::AgentNotificationTag;
 use crate::ui::presence::{Presence, use_presence};
+use crate::ui::profiles::{
+    PlanProfiles, ProfileDot, ProfileTag, RefreshChip, RefreshFailure, SpendLines, plan_windows,
+};
 
 const AT_LIMIT_PERCENT: u8 = 100;
 
@@ -48,9 +48,9 @@ enum WindowLevel {
 
 impl WindowLevel {
     /// From 80 %, or when Claude Code warns, the window is close to its limit; at 100 %, or when
-    /// Claude Code refuses, it is at its limit. A window that [`accounts::has_reset`] is neither.
+    /// Claude Code refuses, it is at its limit. A window that [`profiles::has_reset`] is neither.
     fn new(usage: &WindowUsage, now: SystemTime) -> Self {
-        if accounts::has_reset(usage, now) {
+        if profiles::has_reset(usage, now) {
             return Self::Normal;
         }
         let percent = usage.utilization.map(format::percent).unwrap_or(0);
@@ -162,10 +162,10 @@ pub fn Header() -> Element {
     let summary = &entry.summary;
     let status_class = format::agent_status_class(summary);
     let status_label = format::agent_status_label(summary);
-    let account = summary.account;
+    let profile = summary.profile;
     let machine = MachineId::of(agent);
-    let account_label = accounts::label(&state, machine, account);
-    let chip = accounts::plan_chip(&state, machine, account, now);
+    let profile_label = profiles::label(&state, machine, profile);
+    let chip = profiles::plan_chip(&state, machine, profile, now);
     let plan = match chip {
         PlanChip::Percent(percent) => percent,
         PlanChip::Console(_)
@@ -195,11 +195,11 @@ pub fn Header() -> Element {
         PlanChip::NotSignedIn => "not signed in".to_owned(),
         PlanChip::Provider(route) => format::route_label(route).to_owned(),
     };
-    let account_words = account_label
+    let profile_words = profile_label
         .as_ref()
         .map(|label| format!(" of {}", label.name))
         .unwrap_or_default();
-    let usage_label = format!("Usage: {plan_words}{account_words}, context {context_text}");
+    let usage_label = format!("Usage: {plan_words}{profile_words}, context {context_text}");
     let changes_label = if files.changed.is_empty() {
         "Files".to_owned()
     } else {
@@ -287,8 +287,8 @@ pub fn Header() -> Element {
                         span { class: "status-dot", aria_hidden: true }
                         span { class: "pill-label", "{status_label}" }
                     }
-                    if let Some(label) = account_label.clone() {
-                        AccountTag { label }
+                    if let Some(label) = profile_label.clone() {
+                        ProfileTag { label }
                     }
                     SchedulesChip { agent }
                     RunOfChip { agent }
@@ -331,8 +331,8 @@ pub fn Header() -> Element {
                     aria_label: "{usage_label}",
                     onclick: move |_| cockpit.change(|state| actions::toggle_usage(state, agent)),
                     span { class: "chip-full",
-                        if let Some(label) = &account_label {
-                            AccountDot { color: label.color }
+                        if let Some(label) = &profile_label {
+                            ProfileDot { color: label.color }
                         }
                         match chip {
                             PlanChip::Percent(_) => rsx! {
@@ -447,15 +447,15 @@ fn UsageCard() -> Element {
     let Some(entry) = state.selected() else {
         return rsx! {};
     };
-    let agent_account = entry.summary.account;
+    let agent_profile = entry.summary.profile;
     let machine = MachineId::of(entry.id());
-    let several = accounts::shows_labels(&state, machine);
-    let usage = accounts::plan_usage(&state, machine, agent_account);
-    let windows = plan_windows(&state, machine, agent_account);
+    let several = profiles::shows_labels(&state, machine);
+    let usage = profiles::plan_usage(&state, machine, agent_profile);
+    let windows = plan_windows(&state, machine, agent_profile);
     let updated = usage
-        .and_then(accounts::updated_at)
+        .and_then(profiles::updated_at)
         .map(|moment| format::ago_in_sentence(moment, now));
-    let billing = accounts::billing(&state, machine, agent_account);
+    let billing = profiles::billing(&state, machine, agent_profile);
     // Before the connection, the plan's windows are unknown, not missing.
     let plan_loading = !state
         .selected_machine_state()
@@ -482,26 +482,26 @@ fn UsageCard() -> Element {
     let cost = format::cost(summary.cost);
     let turns = summary.turns;
     rsx! {
-        div { class: if several { "popover usage-card accounts-card" } else { "popover usage-card" },
+        div { class: if several { "popover usage-card profiles-card" } else { "popover usage-card" },
             if several {
-                PlanAccounts { machine, agent_account }
+                PlanProfiles { machine, agent_profile }
             } else if billing == Billing::Console {
                 div { class: "card-section",
                     span { class: "section-title", "API billing, all agents" }
-                    SpendLines { machine, account: agent_account }
+                    SpendLines { machine, profile: agent_profile }
                 }
             } else {
                 div { class: "card-section",
                     div { class: "card-row plan-head",
                         span { class: "section-title", "Plan, all agents" }
                         if billing == Billing::Plan {
-                            RefreshChip { machine, account: agent_account }
+                            RefreshChip { machine, profile: agent_profile }
                         } else if let Some(updated) = &updated {
                             span { class: "muted small", "Updated {updated}" }
                         }
                     }
                     if billing == Billing::Plan {
-                        RefreshFailure { machine, account: agent_account }
+                        RefreshFailure { machine, profile: agent_profile }
                     }
                     if windows.is_empty() && plan_loading {
                         for width in ["104px", "92px"] {
@@ -552,7 +552,7 @@ fn UsageCard() -> Element {
     }
 }
 
-/// What the agent's cost at API prices means for its account.
+/// What the agent's cost at API prices means for its profile.
 fn cost_note(billing: Billing) -> &'static str {
     match billing {
         Billing::Environment => "Billed to the API key at these prices.",
@@ -575,7 +575,7 @@ pub fn cache_left(expires_at: Option<Timestamp>, now: SystemTime) -> (String, bo
 
 #[component]
 fn WindowRow(window: UsageWindow, usage: WindowUsage, now: SystemTime) -> Element {
-    let percent = accounts::current_utilization(&usage, now).map(format::percent);
+    let percent = profiles::current_utilization(&usage, now).map(format::percent);
     let shown = percent.map_or_else(|| "?".to_owned(), |percent| format!("{percent}%"));
     let width = percent.unwrap_or(0);
     let bar_class = WindowLevel::new(&usage, now).bar_class();

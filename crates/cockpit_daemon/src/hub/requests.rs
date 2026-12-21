@@ -12,7 +12,6 @@ use cockpit_protocol::{
 };
 use tokio::time;
 
-use crate::accounts::ClaudeEnv;
 use crate::blocking::{self, Scope};
 use crate::daemon_config::HOME_ENV;
 use crate::git::GitError;
@@ -22,8 +21,9 @@ use crate::hub::input::{ControlPurpose, HubInput, Reply};
 use crate::hub::state::{Agent, Hub};
 use crate::hub::{agents, errors, history, start};
 use crate::machine_load::AgentRoot;
+use crate::profiles::ClaudeEnv;
 use crate::read_file::{Content, Found};
-use crate::sessions::AccountFolder;
+use crate::sessions::ProfileFolder;
 use crate::store::{DaemonSettings, LogName};
 use crate::transcript::finished_edits;
 use crate::{browse, git, machine_load, mcp_remove, read_file, sessions, speech_hints};
@@ -251,17 +251,17 @@ impl Hub {
             }
             Request::MachineTerminalOpen(params) => self.open_machine_terminal(params, reply),
             Request::MachineTerminals => self.list_machine_terminals(reply),
-            Request::AccountsList => self.accounts_list(reply),
-            Request::AccountsAdd(params) => self.accounts_add(params, reply),
-            Request::AccountsChange(params) => self.accounts_change(params, reply),
-            Request::AccountsRemove(params) => {
-                agents::respond(reply, self.accounts_remove(params.account));
+            Request::ProfilesList => self.profiles_list(reply),
+            Request::ProfilesAdd(params) => self.profiles_add(params, reply),
+            Request::ProfilesChange(params) => self.profiles_change(params, reply),
+            Request::ProfilesRemove(params) => {
+                agents::respond(reply, self.profiles_remove(params.profile));
             }
-            Request::AccountsRefreshUsage(params) => {
-                self.accounts_refresh_usage(params.account, reply);
+            Request::ProfilesRefreshUsage(params) => {
+                self.profiles_refresh_usage(params.profile, reply);
             }
-            Request::AccountsResetSpend(params) => {
-                agents::respond(reply, self.reset_spend(params.account));
+            Request::ProfilesResetSpend(params) => {
+                agents::respond(reply, self.reset_spend(params.profile));
             }
             Request::TasksList => agents::respond(reply, Ok(self.list_tasks())),
             Request::TasksSave(params) => self.save_task(params, reply),
@@ -504,8 +504,8 @@ impl Hub {
 
     fn mcp_remove(&self, params: McpRemoveParams, reply: Reply) {
         let found = self.agent(params.agent).and_then(|agent| {
-            let account = self.account(agent.record.account)?;
-            Ok((agent.record.folder.clone(), ClaudeEnv::new(&account)))
+            let profile = self.profile(agent.record.profile)?;
+            Ok((agent.record.folder.clone(), ClaudeEnv::new(&profile)))
         });
         let (folder, env) = match found {
             Ok(found) => found,
@@ -540,21 +540,21 @@ impl Hub {
     /// Finds the session on disk, reads its transcript and resolves its folder in a task, which
     /// hands them back to the hub before the agent exists.
     fn sessions_resume(&mut self, params: SessionResumeParams, reply: Reply) {
-        let account = match self.account(params.account) {
-            Ok(account) => account,
+        let profile = match self.profile(params.profile) {
+            Ok(profile) => profile,
             Err(error) => return agents::respond(reply, Err(error)),
         };
-        if let Some(agent) = self.agent_with_session(&params.session, account.id) {
+        if let Some(agent) = self.agent_with_session(&params.session, profile.id) {
             return self.resume_for_session(agent, reply);
         }
-        let folder = AccountFolder {
-            account: account.id,
-            folder: account.folder,
+        let folder = ProfileFolder {
+            profile: profile.id,
+            folder: profile.folder,
         };
         let asked_at = Instant::now();
         let closed_in = self
             .closed_choices
-            .folder(&params.session, account.id)
+            .folder(&params.session, profile.id)
             .map(Path::to_owned);
         let inputs = self.inputs.clone();
         tokio::spawn(async move {
@@ -623,6 +623,8 @@ fn list_folders(params: FoldersListParams, reply: Reply) {
 mod tests {
     use std::collections::BTreeSet;
 
+    use cockpit_protocol::HarnessKind;
+
     use super::*;
 
     #[test]
@@ -676,7 +678,7 @@ mod tests {
     #[tokio::test]
     async fn speech_hints_answer_the_agents_nearest_file_or_that_it_does_not_exist() {
         use cockpit_protocol::{
-            AccountId, Mark, Position, ResponseResult, SPEECH_HINTS_FILE, SPEECH_HINTS_FOLDER,
+            Mark, Position, ProfileId, ResponseResult, SPEECH_HINTS_FILE, SPEECH_HINTS_FOLDER,
             SpeechHintsFile, Timestamp,
         };
         use tokio::sync::oneshot;
@@ -705,7 +707,8 @@ mod tests {
             past: None,
             position: Position::default(),
             process: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
+            harness: HarnessKind::ClaudeCode,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task: None,

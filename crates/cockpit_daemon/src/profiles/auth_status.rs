@@ -1,4 +1,4 @@
-//! `claude auth status`: whether Claude Code finds a login for an account, wherever it keeps it:
+//! `claude auth status`: whether Claude Code finds a login for a profile, wherever it keeps it:
 //! a subscription's in the credentials file or the macOS Keychain, an Anthropic Console account's
 //! key in `.claude.json`. The daemon reads only what kind of login it is, never the login.
 
@@ -11,8 +11,8 @@ use cockpit_protocol::LoginKind;
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 
-use crate::accounts::ClaudeEnv;
 use crate::process::program::{self, ClaudeProgram};
+use crate::profiles::ClaudeEnv;
 
 const AUTH_SUBCOMMAND: &str = "auth";
 const STATUS_SUBCOMMAND: &str = "status";
@@ -22,7 +22,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// The `authMethod` of a Claude subscription's login.
 const SUBSCRIPTION_METHOD: &str = "claude.ai";
 
-/// The login Claude Code finds for an account.
+/// The login Claude Code finds for a profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AuthStatus {
     SignedOut,

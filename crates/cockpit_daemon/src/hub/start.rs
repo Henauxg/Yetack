@@ -11,13 +11,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cockpit_protocol::{
-    AccountId, AgentId, ErrorBody, ErrorCode, ImportStartParams, MessageOrigin, Prompt,
+    AgentId, ErrorBody, ErrorCode, ImportStartParams, MessageOrigin, ProfileId, Prompt,
     ResponseBody, ScheduledPromptId, StartParams, TranscriptItem,
 };
 use tokio::sync::mpsc;
 use tokio::time;
 
-use crate::accounts::ClaudeEnv;
 use crate::blocking::{self, BlockingError, Scope};
 use crate::harness::claude::{ClaudeCommand, InterruptedTurn, UserSetup, words};
 use crate::harness::{HarnessRequest, ProcessSession};
@@ -29,6 +28,7 @@ use crate::hub::tasks::{TaskSave, TaskStart};
 use crate::hub::transfers::{self, Arrival};
 use crate::hub::{errors, state};
 use crate::process::Spawned;
+use crate::profiles::ClaudeEnv;
 use crate::store::{AgentRecord, RawLog};
 use crate::{machine_load, read_file};
 
@@ -244,16 +244,16 @@ impl Hub {
         }
     }
 
-    /// How to start `claude` for the agent of `record`. Fails with `ClaudeFailed` when its
-    /// account is gone.
+    /// How to start `claude` for the agent of `record`. Fails with `HarnessFailed` when its
+    /// profile is gone.
     fn claude_command(
         &self,
         record: &AgentRecord,
         interrupted_turn: InterruptedTurn,
     ) -> Result<ClaudeCommand, ErrorBody> {
-        let account = self
-            .account(record.account)
-            .map_err(|_| account_gone(record.account))?;
+        let profile = self
+            .profile(record.profile)
+            .map_err(|_| profile_gone(record.profile))?;
         Ok(ClaudeCommand {
             launcher: self.claude_launcher(),
             folder: record.folder.clone(),
@@ -263,7 +263,7 @@ impl Hub {
             resume: record.session.clone(),
             resume_as: record.resume_as,
             interrupted_turn,
-            env: ClaudeEnv::new(&account),
+            env: ClaudeEnv::new(&profile),
             agent_tools: self
                 .agent_tools
                 .as_ref()
@@ -431,10 +431,10 @@ impl Hub {
 
     /// The agent runs the process that started for it, and gets the prompts that waited.
     pub(super) fn attach(&mut self, id: AgentId, spawned: Spawned<ControlPurpose>) {
-        let account_folder = self
+        let profile_folder = self
             .agent(id)
-            .and_then(|agent| self.account(agent.record.account))
-            .map(|account| account.folder);
+            .and_then(|agent| self.profile(agent.record.profile))
+            .map(|profile| profile.folder);
         let Some(agent) = self.agents.get_mut(&id) else {
             return;
         };
@@ -448,7 +448,7 @@ impl Hub {
         let generation = agent.generation;
         let session = process_session(&agent.record);
         agent.harness.process_started(&mut agent.view, session);
-        if let (Some(session), Ok(folder)) = (agent.record.session.clone(), account_folder) {
+        if let (Some(session), Ok(folder)) = (agent.record.session.clone(), profile_folder) {
             self.read_restored_cost(id, generation, folder, session);
         }
         self.send_next_queued(id);
@@ -478,13 +478,13 @@ impl Hub {
             Opening::Import(arrival) => !self.transfers.started(arrival.transfer),
             Opening::Start { .. } | Opening::Session | Opening::Fork(_) => false,
         };
-        // `accounts.remove` does not see an agent before it is listed.
+        // `profiles.remove` does not see an agent before it is listed.
         let started = started.and_then(|spawned| {
             if cancelled {
                 return Err(transfers::no_transfer());
             }
-            self.account(record.account)
-                .map_err(|_| account_gone(record.account))?;
+            self.profile(record.profile)
+                .map_err(|_| profile_gone(record.profile))?;
             Ok(spawned)
         });
         let spawned = match started {
@@ -599,7 +599,7 @@ fn spawn_in_folder(
         event,
     };
     crate::harness::claude::spawn(command, raw_log, inputs, wrap)
-        .map_err(|error| ErrorBody::new(ErrorCode::ClaudeFailed, errors::chain(&error)))
+        .map_err(|error| ErrorBody::new(ErrorCode::HarnessFailed, errors::chain(&error)))
 }
 
 /// Refuses a folder that is gone, as after a rename, with `NotFound`, so that a client can offer
@@ -616,7 +616,7 @@ fn check_folder(folder: &Path) -> Result<(), ErrorBody> {
             format!("the folder {} no longer exists", folder.display()),
         )),
         Err(error) => Err(ErrorBody::new(
-            ErrorCode::ClaudeFailed,
+            ErrorCode::HarnessFailed,
             format!("cannot open the folder {}: {error}", folder.display()),
         )),
     }
@@ -633,10 +633,10 @@ pub(super) fn not_answered(folder: &Path, error: &BlockingError) -> ErrorBody {
     }
 }
 
-fn account_gone(account: AccountId) -> ErrorBody {
+fn profile_gone(profile: ProfileId) -> ErrorBody {
     ErrorBody::new(
-        ErrorCode::ClaudeFailed,
-        format!("the agent's account {} no longer exists", account.get()),
+        ErrorCode::HarnessFailed,
+        format!("the agent's profile {} no longer exists", profile.get()),
     )
 }
 

@@ -30,13 +30,13 @@ pub(crate) const LOCAL_APP_DATA_ENV: &str = "LOCALAPPDATA";
 pub struct DaemonConfig {
     pub state_dir: PathBuf,
     pub claude_program: PathBuf,
-    /// The default account's Claude Code folder, which its `claude` gets from the daemon's own
+    /// The default profile's Claude Code folder, which its `claude` gets from the daemon's own
     /// environment: `CLAUDE_CONFIG_DIR`, or `.claude` in the home folder.
     pub claude_config_dir: PathBuf,
     pub claude_config_source: ClaudeConfigSource,
 }
 
-/// Where the default account's folder comes from. Its sign-in command names the folder only when
+/// Where the default profile's folder comes from. Its sign-in command names the folder only when
 /// the daemon's environment did, since a terminal's `claude` finds `.claude` by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClaudeConfigSource {

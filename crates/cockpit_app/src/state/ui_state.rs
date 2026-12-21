@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cockpit_protocol::{
-    AccountId, AgentId, AgentSummary, ClaudeSessionId, CommitHash, ConversationSize, DirListing,
-    Effort, Image, ItemId, PermissionMode, TerminalId,
+    AgentId, AgentSummary, CommitHash, ConversationSize, DirListing, Effort, Image, ItemId,
+    PermissionMode, ProfileId, SessionId, TerminalId,
 };
 use serde::{Deserialize, Serialize};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -277,7 +277,7 @@ pub enum RelocateAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelocateMenu {
     Machine,
-    Account,
+    Profile,
 }
 
 /// The dialog that forks or moves a conversation. Its folder field's text is the new agent
@@ -289,8 +289,8 @@ pub struct RelocateForm {
     pub action: RelocateAction,
     /// The machine it goes to, whose folders the field lists.
     pub machine: MachineId,
-    /// An account of that machine. `None` until one that is signed in is picked.
-    pub account: Option<AccountId>,
+    /// A profile of that machine. `None` until one that is signed in is picked.
+    pub profile: Option<ProfileId>,
     pub menu: Option<RelocateMenu>,
     /// Copies the project's memory too.
     pub memory: bool,
@@ -488,9 +488,9 @@ pub struct ClosedAgent {
     pub title: String,
     /// `None` for an agent with no session of its own yet, such as a fork that has not started
     /// one: nothing can bring it back.
-    pub session: Option<ClaudeSessionId>,
-    /// The account whose folder holds the session.
-    pub account: AccountId,
+    pub session: Option<SessionId>,
+    /// The profile whose folder holds the session.
+    pub profile: ProfileId,
     /// The agent that was just below it, which it goes back above.
     pub before: Option<AgentId>,
     /// The project it was moved to by hand. The rules give back any other.
@@ -498,13 +498,13 @@ pub struct ClosedAgent {
 }
 
 /// A closed agent's session on its way back. Once it is an agent again, on the same machine and
-/// with the same account, it goes back to its place, above `before`, and to the `project` it was
+/// with the same profile, it goes back to its place, above `before`, and to the `project` it was
 /// moved to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reopening {
-    pub session: ClaudeSessionId,
+    pub session: SessionId,
     pub machine: MachineId,
-    pub account: AccountId,
+    pub profile: ProfileId,
     pub before: Option<AgentId>,
     pub project: Option<ProjectKey>,
 }
@@ -522,8 +522,8 @@ pub enum NewAgentTab {
 pub enum FormMenu {
     /// The machine the agent starts on.
     Machine,
-    /// The Claude account the agent runs with.
-    Account,
+    /// The profile the agent runs with.
+    Profile,
     /// The model and the effort.
     Model,
     Mode,
@@ -540,11 +540,11 @@ pub struct NewAgentForm {
     pub effort: Option<Effort>,
     pub mode: Option<PermissionMode>,
     /// The agent selected when the dialog opened. On its machine, the dialog shows its folder and
-    /// its account until you change them, even after another agent is selected.
+    /// its profile until you change them, even after another agent is selected.
     pub selected: Option<AgentId>,
-    /// The account picked in the menu. `None` takes the `selected` agent's account when it runs
-    /// on `machine`, else the account of the last agent started there, else the default one.
-    pub account: Option<AccountId>,
+    /// The profile picked in the menu. `None` takes the `selected` agent's profile when it runs
+    /// on `machine`, else the profile of the last agent started there, else the default one.
+    pub profile: Option<ProfileId>,
     /// The project picked in the menu. `None` lets the folder's rules and repository choose.
     pub project: Option<ProjectKey>,
     pub menu: Option<FormMenu>,
@@ -556,7 +556,7 @@ pub struct NewAgentForm {
     /// typed in.
     pub folders: Option<FolderList>,
     /// The folder the dialog asks Claude Code's defaults for (`claude_defaults`): the field's when
-    /// the dialog opened, and at the last change of machine, account or model, pick of a folder or
+    /// the dialog opened, and at the last change of machine, profile or model, pick of a folder or
     /// a project, or opening of the model menu. Typing in the field leaves it.
     pub defaults_folder: PathBuf,
     /// The "Resume a session" tab's search inside the conversations and lookup by id.
@@ -1182,7 +1182,7 @@ impl UiState {
             title: summary.title.clone(),
             // A fork that has not started its own session would come back as its original.
             session: app_state::own_session(summary).cloned(),
-            account: summary.account,
+            profile: summary.profile,
             before,
             project,
         });
@@ -1374,7 +1374,7 @@ impl UiState {
                     || std::mem::take(&mut view.adding)
                     || view.update.take().is_some()
             }
-            Some(Page::Accounts(page)) => page.close_menu(),
+            Some(Page::Profiles(page)) => page.close_menu(),
             Some(Page::Relocate(form)) => {
                 form.menu.take().is_some() || form.folders.take().is_some()
             }
@@ -1472,8 +1472,8 @@ impl UiState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::account_copy::CopyAccountsForm;
-    use crate::state::accounts::{AccountsPage, AccountsView};
+    use crate::state::profile_copy::CopyProfilesForm;
+    use crate::state::profiles::{ProfilesPage, ProfilesView};
 
     #[test]
     fn markdown_files_are_known_by_their_extension() {
@@ -1576,12 +1576,12 @@ mod tests {
                 menu: Some(FormMenu::Machine),
                 ..NewAgentForm::default()
             }),
-            Page::Accounts(AccountsPage::List(AccountsView {
+            Page::Profiles(ProfilesPage::List(ProfilesView {
                 machine_menu: true,
-                ..AccountsView::default()
+                ..ProfilesView::default()
             })),
-            Page::Accounts(AccountsPage::Copy(CopyAccountsForm {
-                back: AccountsView::default(),
+            Page::Profiles(ProfilesPage::Copy(CopyProfilesForm {
+                back: ProfilesView::default(),
                 to: None,
                 ticked: std::collections::BTreeSet::new(),
                 menu: true,
@@ -1589,8 +1589,8 @@ mod tests {
         ];
         let open = |page: Option<&Page>| match page {
             Some(Page::NewAgent(form)) => form.menu.is_some(),
-            Some(Page::Accounts(AccountsPage::List(view))) => view.machine_menu,
-            Some(Page::Accounts(AccountsPage::Copy(form))) => form.menu,
+            Some(Page::Profiles(ProfilesPage::List(view))) => view.machine_menu,
+            Some(Page::Profiles(ProfilesPage::Copy(form))) => form.menu,
             _ => false,
         };
 

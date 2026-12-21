@@ -52,7 +52,7 @@ impl Hub {
 mod tests {
     use std::path::PathBuf;
 
-    use cockpit_protocol::{AccountId, ErrorCode, Frame, Request, ServerMessage, Settings};
+    use cockpit_protocol::{ErrorCode, Frame, ProfileId, Request, ServerMessage, Settings};
     use tokio::sync::mpsc;
 
     use super::*;
@@ -104,7 +104,7 @@ mod tests {
         hub.ask(&mut inputs, set(Some("direnv exec . claude")))
             .await
             .unwrap();
-        let notice = hub.sign_in_notice(AccountId::DEFAULT);
+        let notice = hub.sign_in_notice(ProfileId::DEFAULT);
 
         assert!(
             notice.ends_with(": direnv exec . claude auth login"),

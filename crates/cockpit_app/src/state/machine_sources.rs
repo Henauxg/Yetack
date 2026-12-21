@@ -1351,7 +1351,7 @@ mod tests {
     /// make another folder its last used one.
     #[test]
     fn the_sources_folder_leaves_with_its_machine_once_the_sessions_name_another() {
-        use cockpit_protocol::{AccountId, ClaudeSessionId, PastSession, Timestamp};
+        use cockpit_protocol::{PastSession, ProfileId, SessionId, Timestamp};
 
         use crate::state::actions;
         use crate::state::app_state::{ConnectionState, Loadable};
@@ -1371,13 +1371,13 @@ mod tests {
         actions::open_new_agent(&mut state, &mut drafts);
         actions::pick_new_agent_machine(&mut state, &mut drafts, machine);
         state.machines.get_mut(machine).unwrap().sessions = Loadable::Loaded(vec![PastSession {
-            id: ClaudeSessionId::new("old".to_owned()),
+            id: SessionId::new("old".to_owned()),
             title: "Old work".to_owned(),
             folder: "/srv/old".into(),
             last_activity: Timestamp::from_unix_millis(1_000),
             turns: 2,
             first_prompt: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
         }]);
 
         let back = actions::pick_new_agent_machine(&mut state, &mut drafts, here);

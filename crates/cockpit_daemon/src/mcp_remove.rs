@@ -10,8 +10,8 @@ use std::time::Duration;
 use claude_protocol::McpScope;
 use cockpit_protocol::{ErrorBody, ErrorCode};
 
-use crate::accounts::ClaudeEnv;
 use crate::process::program::{self, ClaudeLauncher};
+use crate::profiles::ClaudeEnv;
 
 const MCP_SUBCOMMAND: &str = "mcp";
 const REMOVE_SUBCOMMAND: &str = "remove";
@@ -22,7 +22,7 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// How much of `claude`'s output an error quotes.
 const OUTPUT_TAIL_BYTES: usize = 2 * 1024;
 
-/// `env` is the agent's account's, whose config holds the user scope.
+/// `env` is the agent's profile's, whose config holds the user scope.
 pub(crate) async fn remove(
     launcher: &ClaudeLauncher,
     folder: &Path,
@@ -33,7 +33,7 @@ pub(crate) async fn remove(
     let program = program::resolve(launcher);
     let cannot_run = |error: io::Error| {
         ErrorBody::new(
-            ErrorCode::ClaudeFailed,
+            ErrorCode::HarnessFailed,
             format!("cannot run {}: {error}", program.path.display()),
         )
     };
@@ -68,7 +68,7 @@ pub(crate) async fn remove(
         .find(|(index, _)| *index >= tail_start)
         .map_or("", |(index, _)| text.get(index..).unwrap_or_default());
     Err(ErrorBody::new(
-        ErrorCode::ClaudeFailed,
+        ErrorCode::HarnessFailed,
         format!(
             "claude {MCP_SUBCOMMAND} {REMOVE_SUBCOMMAND} failed: {}",
             tail.trim()
@@ -117,7 +117,7 @@ mod tests {
         let result = remove(&launcher, temp.path(), &env, "notes", McpScope::Local).await;
 
         let error = result.unwrap_err();
-        assert_eq!(error.code, ErrorCode::ClaudeFailed);
+        assert_eq!(error.code, ErrorCode::HarnessFailed);
         assert_eq!(
             error.message,
             "claude mcp remove failed: No MCP server named notes"

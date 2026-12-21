@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use std::path::PathBuf;
 
 use cockpit_protocol::{
-    AccountId, AgentId, ByteCount, MemoryCopy, MoveProgress, MoveStep, TransferAction,
+    AgentId, ByteCount, MemoryCopy, MoveProgress, MoveStep, ProfileId, TransferAction,
 };
 
 use super::app_state::AppState;
@@ -30,7 +30,7 @@ pub struct Destination {
     pub agent: AgentId,
     pub action: RelocateAction,
     pub machine: MachineId,
-    pub account: AccountId,
+    pub profile: ProfileId,
     pub folder: PathBuf,
     pub memory: MemoryCopy,
 }
@@ -573,9 +573,8 @@ pub(super) fn done_words(state: &AppState, to: &Destination) -> String {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        AgentStatus, Base64, Catchup, ClaudeSessionId, Conversation, Mark, Method, PlanUsage,
-        Request, ResponseBody, Settings, Snapshot, TransferAction, TransferFile, TransferId,
-        TransferPart,
+        AgentStatus, Base64, Catchup, Conversation, Mark, Method, PlanUsage, Request, ResponseBody,
+        SessionId, Settings, Snapshot, TransferAction, TransferFile, TransferId, TransferPart,
     };
 
     use super::*;
@@ -599,7 +598,7 @@ mod tests {
     fn state() -> AppState {
         let mut first = summary(1, AgentStatus::Idle);
         first.folder = PathBuf::from("/work/shop");
-        first.session = Some(ClaudeSessionId::new("session-1".to_owned()));
+        first.session = Some(SessionId::new("session-1".to_owned()));
         let mut state = state_with(vec![first]);
         the_machine_mut(&mut state).connection = ConnectionState::Connected;
         let mut server = MachineState::new(DaemonLabel::ssh("devbox".to_owned()));
@@ -626,9 +625,9 @@ mod tests {
         let mut drafts = Drafts::default();
         relocate::open(state, &mut drafts, agent(), RelocateAction::Move);
         relocate::pick_machine(state, &mut drafts, SERVER, agent());
-        // The server lists no accounts here: its default one takes the conversation.
+        // The server lists no profiles here: its default one takes the conversation.
         if let Some(form) = state.ui.pages.relocate_mut(agent()) {
-            form.account = Some(AccountId::DEFAULT);
+            form.profile = Some(ProfileId::DEFAULT);
         }
         drafts.folder_mut(field()).text = "/srv/shop".to_owned();
         relocate::folder_changed(state, &drafts, agent());
@@ -1037,7 +1036,7 @@ mod tests {
             plan_usage: PlanUsage::default(),
             settings: Settings::default(),
             last_seq: None,
-            accounts: Vec::new(),
+            profiles: Vec::new(),
             other_plan_usage: Vec::new(),
         };
         let machine = MachineId::of(agent());
@@ -1082,7 +1081,7 @@ mod tests {
 
     fn conversation() -> Conversation {
         Conversation {
-            session: ClaudeSessionId::new("session-1".to_owned()),
+            session: SessionId::new("session-1".to_owned()),
             title: "Agent 1".to_owned(),
             model: None,
             effort: None,

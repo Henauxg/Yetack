@@ -201,7 +201,7 @@ mod tests {
 
         use cockpit_app::keymap::Keymap;
         use cockpit_app::prefs::{
-            AccountPrefs, BlocksPrefs, ChatPrefs, NotificationPrefs, ProjectsPrefs, SavedFiles,
+            BlocksPrefs, ChatPrefs, NotificationPrefs, ProfilePrefs, ProjectsPrefs, SavedFiles,
             TerminalPrefs,
         };
         use cockpit_app::state::ViewMode;
@@ -259,7 +259,7 @@ mod tests {
                     cleared: BTreeMap::new(),
                 },
                 blocks: BlocksPrefs::default(),
-                accounts: AccountPrefs::default(),
+                profiles: ProfilePrefs::default(),
                 notifications: NotificationPrefs::default(),
                 chat: ChatPrefs::default(),
                 keys: Keymap::default(),

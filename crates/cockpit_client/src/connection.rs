@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use cockpit_protocol::{
     AgentId, BuildCommit, Catchup, ClientMessage, DaemonId, EventRecord, Frame, FrameError,
-    FrameReader, FrameWriter, MoveProgress, PROTOCOL_VERSION, ReleaseVersion, Request, RequestId,
-    ResponseBody, Seq, ServerMessage, SessionSearchProgress, Task, TerminalUpdate,
+    FrameReader, FrameWriter, HarnessInfo, MoveProgress, PROTOCOL_VERSION, ReleaseVersion, Request,
+    RequestId, ResponseBody, Seq, ServerMessage, SessionSearchProgress, Task, TerminalUpdate,
 };
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -79,6 +79,8 @@ pub struct Welcome {
     pub home: Option<PathBuf>,
     /// The daemon's id. The owner of a terminal on another machine names its daemon by it.
     pub daemon_id: DaemonId,
+    /// The harnesses the daemon runs agents in, with what the app may offer for each.
+    pub harnesses: Vec<HarnessInfo>,
 }
 
 type Reply = oneshot::Sender<Result<ResponseBody, RequestError>>;
@@ -234,6 +236,7 @@ where
             claude_command,
             home,
             daemon_id,
+            harnesses,
         }) => {
             if protocol_version == PROTOCOL_VERSION {
                 Ok(Welcome {
@@ -246,6 +249,7 @@ where
                     claude_command,
                     home,
                     daemon_id,
+                    harnesses,
                 })
             } else {
                 Err(ConnectError::VersionMismatch {
@@ -524,6 +528,7 @@ mod tests {
                 claude_command: None,
                 home: None,
                 daemon_id: test_daemon::daemon_id(),
+                harnesses: Vec::new(),
             }
         );
     }
@@ -546,6 +551,7 @@ mod tests {
                 claude_command: None,
                 home: None,
                 daemon_id: test_daemon::daemon_id(),
+                harnesses: Vec::new(),
             })
             .await;
             peer
@@ -613,6 +619,7 @@ mod tests {
                 claude_command: None,
                 home: None,
                 daemon_id: test_daemon::daemon_id(),
+                harnesses: Vec::new(),
             })
             .await;
             peer

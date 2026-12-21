@@ -173,7 +173,7 @@ impl StateDir {
         self.root.join(TASKS_FILE)
     }
 
-    /// What each account's agents spent, since its count started.
+    /// What each profile's agents spent, since its count started.
     pub(crate) fn spend_file(&self) -> PathBuf {
         self.root.join(SPEND_FILE)
     }

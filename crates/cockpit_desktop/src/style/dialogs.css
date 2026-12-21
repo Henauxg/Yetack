@@ -452,7 +452,7 @@
   overflow-y: auto;
 }
 
-/* A dialog's machine button: the picked machine's icon, its name and a chevron, as the Account
+/* A dialog's machine button: the picked machine's icon, its name and a chevron, as the Profile
    and Project buttons beside it. */
 .machine-picker {
   max-width: 100%;
@@ -469,7 +469,7 @@
   opacity: 0.6;
 }
 
-/* The machine list opens under its button, wider than the account list for the reasons on the
+/* The machine list opens under its button, wider than the profile list for the reasons on the
    right of its rows. */
 .picker-menu.machine-dropdown {
   --enter-y: -4px;

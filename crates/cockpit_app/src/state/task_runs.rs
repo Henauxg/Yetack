@@ -305,9 +305,9 @@ mod tests {
     use std::time::SystemTime;
 
     use cockpit_protocol::{
-        AccountId, AgentStatus, AgentWorks, HistoryPage, ItemId, KeepRuns, LastRunWorks, MissedRun,
-        OlderItems, Schedule, TaskId, TaskSpec, TaskTime, TaskZone, Timestamp, TranscriptItem,
-        UserMessage,
+        AgentStatus, AgentWorks, HistoryPage, ItemId, KeepRuns, LastRunWorks, MissedRun,
+        OlderItems, ProfileId, Schedule, TaskId, TaskSpec, TaskTime, TaskZone, Timestamp,
+        TranscriptItem, UserMessage,
     };
 
     use cockpit_protocol::{
@@ -372,7 +372,7 @@ mod tests {
 
     fn new_agent() -> RunsIn {
         RunsIn::NewAgent {
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
             folder: PathBuf::from("/work/shop"),
             if_last_run_works: LastRunWorks::Skip,
             keep: KeepRuns::All,
@@ -700,7 +700,7 @@ mod tests {
         let model = differs_after(&form_change(|form| form.model = Some("opus".to_owned())));
         let effort = differs_after(&form_change(|form| form.effort = Some(Effort::High)));
         let mode = differs_after(&form_change(|form| form.mode = Some(PermissionMode::Plan)));
-        let account = differs_after(&form_change(|form| form.account = AccountId::new(2)));
+        let profile = differs_after(&form_change(|form| form.profile = ProfileId::new(2)));
         let started = differs_after(&form_change(|form| {
             form.if_last_run_works = LastRunWorks::RunAnyway;
         }));
@@ -728,7 +728,7 @@ mod tests {
         let added_while_loading = differs(&state, &drafts);
 
         assert!(model && effort && mode, "{model} {effort} {mode}");
-        assert!(account && started && missed, "{account} {started} {missed}");
+        assert!(profile && started && missed, "{profile} {started} {missed}");
         assert!(agent && folder && images, "{agent} {folder} {images}");
         assert!(!folder_spaces, "the save trims the folder");
         assert!(!loading, "the task's own images stay with the daemon");

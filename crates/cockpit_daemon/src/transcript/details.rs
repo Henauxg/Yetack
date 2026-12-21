@@ -6,10 +6,10 @@ use std::path::Path;
 
 use cockpit_protocol::{
     BackgroundTask, BackgroundTaskStatus, ChangedFile, CommandChanges, CommandKind, McpServer,
-    SlashCommand, TaskListItem, TaskProgress, TaskStatus,
+    McpToolId, SlashCommand, TaskListItem, TaskProgress, TaskStatus,
 };
 
-use crate::transcript::tools::{ChangedLines, McpToolId};
+use crate::transcript::tools::ChangedLines;
 
 /// Finished background tasks kept in the block; older ones go.
 const KEPT_FINISHED_TASKS: usize = 20;

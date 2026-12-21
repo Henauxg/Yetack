@@ -9,13 +9,12 @@ use claude_protocol::{
 };
 use cockpit_protocol::{
     BackgroundTaskKind, ContextCategory, ContextUsage, McpServer, McpServerStatus, McpTool,
-    McpTransport, SlashCommand, TaskListItem,
+    McpToolId, McpTransport, SlashCommand, TaskListItem,
 };
 use strum::EnumString;
 
 use crate::harness::claude::words;
 use crate::transcript::details::{call_count, command_kind};
-use crate::transcript::tools::McpToolId;
 
 /// The task types of `task_started` that run a subagent. Any other runs a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString)]

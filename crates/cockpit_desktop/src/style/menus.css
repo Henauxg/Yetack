@@ -539,7 +539,7 @@
   opacity: 0.35;
 }
 
-/* An account card's lifted copy, over the Accounts page. */
+/* A profile card's lifted copy, over the Profiles page. */
 .acct-card.drag-ghost {
   position: fixed;
   z-index: 50;

@@ -61,7 +61,7 @@ pub(super) fn stopping() -> ErrorBody {
 
 pub(super) fn control_failed(agent: AgentId, failure: ControlFailure) -> ErrorBody {
     match failure {
-        ControlFailure::Refused(message) => ErrorBody::new(ErrorCode::ClaudeFailed, message),
+        ControlFailure::Refused(message) => ErrorBody::new(ErrorCode::HarnessFailed, message),
         ControlFailure::TimedOut => ErrorBody::new(
             ErrorCode::Timeout,
             format!("agent {}'s claude did not answer in time", agent.get()),

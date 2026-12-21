@@ -1023,6 +1023,7 @@ mod tests {
             body: ItemBody::ToolCall(ToolCall {
                 tool: "Bash".to_owned(),
                 summary: "git commit -m Start && cargo test".to_owned(),
+                kind: None,
                 input: serde_json::Value::Null,
                 status: ToolCallStatus::Failed,
                 output: None,

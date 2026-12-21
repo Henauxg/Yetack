@@ -156,7 +156,7 @@
   background: var(--hover);
 }
 
-/* The machine and the account, above the tabs, which both use them. */
+/* The machine and the profile, above the tabs, which both use them. */
 .new-agent-target {
   display: flex;
   flex-wrap: wrap;
@@ -164,7 +164,7 @@
   padding: 4px 20px 14px;
 }
 
-/* A long machine, account or project name is cut in its button. */
+/* A long machine, profile or project name is cut in its button. */
 .new-agent-target .field-group {
   min-width: 0;
 }
@@ -675,9 +675,9 @@
   margin: -0.5em 0 0 -0.5em;
 }
 
-/* Claude accounts. Each account has a color, which `--acct` carries: its tag, its dot, the
-   account picker, the "Accounts" and "Add an account" pages, the plan card's accounts, and the
-   card of an agent whose account is not signed in. */
+/* Profiles. Each profile has a color, which `--acct` carries: its tag, its dot, the
+   profile picker, the "Profiles" and "Add a profile" pages, the plan card's profiles, and the
+   card of an agent whose profile is not signed in. */
 .acct-tag {
   flex: none;
   max-width: 200px;
@@ -706,7 +706,7 @@
   color: var(--amber);
 }
 
-/* The account's first letter, where its name has no room. */
+/* The profile's first letter, where its name has no room. */
 .acct-letter {
   flex: none;
   display: inline-flex;
@@ -743,7 +743,7 @@
   white-space: nowrap;
 }
 
-/* The name in an account's tag or mini label. Its own line height keeps the "_", "g" and "y" that
+/* The name in a profile's tag or mini label. Its own line height keeps the "_", "g" and "y" that
    the tag's `line-height: 1` would cut. */
 .acct-name {
   min-width: 0;
@@ -767,7 +767,7 @@
   gap: 6px;
 }
 
-.form-menu.account-menu {
+.form-menu.profile-menu {
   left: 0;
   width: 320px;
 }
@@ -839,7 +839,7 @@
 }
 
 /* Focused as it opens, so that Tab starts inside it, without a ring around the page. */
-.page-form.accounts:focus {
+.page-form.profiles:focus {
   outline: none;
 }
 
@@ -1087,7 +1087,7 @@
 }
 
 .acct-card-head,
-.added-account {
+.added-profile {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1101,7 +1101,7 @@
   border-radius: 10px;
 }
 
-.added-account {
+.added-profile {
   border: 1px solid var(--line-strong);
   background: var(--well);
 }
@@ -1110,7 +1110,7 @@
   background: var(--hover);
 }
 
-/* A row of the "Copy accounts" page: a tick, the account, and what the copy does with it. */
+/* A row of the "Copy profiles" page: a tick, the profile, and what the copy does with it. */
 .copy-row {
   padding: 10px 12px;
   transition: background var(--motion-hover) var(--ease);
@@ -1195,7 +1195,7 @@
   --status-fill: var(--green);
 }
 
-.added-account .acct-card-state.ok {
+.added-profile .acct-card-state.ok {
   color: var(--green);
 }
 
@@ -1234,7 +1234,7 @@
   opacity: 0.5;
 }
 
-/* The Projects tab of the settings: cards as the accounts', with each project's rules. */
+/* The Projects tab of the settings: cards as the profiles', with each project's rules. */
 .acct-swatch.temporary {
   border: 1.5px dashed var(--acct);
   background: transparent;
@@ -1324,7 +1324,7 @@
   color: var(--muted);
 }
 
-.usage-card.accounts-card {
+.usage-card.profiles-card {
   width: 420px;
 }
 
@@ -1395,7 +1395,7 @@
   text-overflow: ellipsis;
 }
 
-/* "Plans", and at its top right a refresh of every plan and the Accounts page. */
+/* "Plans", and at its top right a refresh of every plan and the Profiles page. */
 .plans-head {
   display: flex;
   align-items: center;
@@ -1497,7 +1497,7 @@
   align-items: center;
 }
 
-/* An account card's head: its fullest plan window, or its spend on the machine. */
+/* A profile card's head: its fullest plan window, or its spend on the machine. */
 .acct-card-usage {
   flex: 0 1 auto;
   min-width: 0;
@@ -1592,7 +1592,7 @@
   min-width: 0;
 }
 
-.foot-accounts {
+.foot-profiles {
   align-self: flex-start;
   display: inline-flex;
   align-items: center;
@@ -1606,22 +1606,22 @@
   font-size: 12.5px;
 }
 
-.foot-accounts:hover,
+.foot-profiles:hover,
 .add-machine:hover {
   background: var(--hover);
   color: var(--text);
 }
 
-.foot-accounts .dots {
+.foot-profiles .dots {
   display: inline-flex;
 }
 
-.foot-accounts .dots .acct-dot {
+.foot-profiles .dots .acct-dot {
   width: 7px;
   height: 7px;
   box-shadow: 0 0 0 2px var(--sidebar);
 }
 
-.foot-accounts .dots .acct-dot + .acct-dot {
+.foot-profiles .dots .acct-dot + .acct-dot {
   margin-left: -2px;
 }

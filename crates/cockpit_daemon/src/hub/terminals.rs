@@ -1215,8 +1215,8 @@ mod tests {
     use std::time::Duration;
 
     use cockpit_protocol::{
-        AccountId, AgentParams, DaemonId, Frame, MAX_TITLE_CHARS, Mark, Position, Request,
-        Timestamp,
+        AgentParams, DaemonId, Frame, HarnessKind, MAX_TITLE_CHARS, Mark, Position, ProfileId,
+        Request, Timestamp,
     };
 
     use crate::store::{AgentRecord, AgentsFile, ResumeAs, StateDir};
@@ -1248,7 +1248,8 @@ mod tests {
                 past: None,
                 position: Position::default(),
                 process: None,
-                account: AccountId::DEFAULT,
+                profile: ProfileId::DEFAULT,
+                harness: HarnessKind::ClaudeCode,
                 mark: Mark::Unmarked,
                 resume_as: ResumeAs::Same,
                 task: None,

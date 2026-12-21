@@ -100,7 +100,7 @@ fn SignInBody(agent: AgentId, server: String, shown: Shown, machine: String) -> 
                 p { class: "mcp-sign-in-text", "{server} needs you to sign in." }
                 button {
                     class: "button primary small",
-                    title: "Opens the sign-in page in your browser. The sign-in is saved for this agent's account on {machine}. New agents of the account use it, and running ones once they reconnect.",
+                    title: "Opens the sign-in page in your browser. The sign-in is saved for this agent's profile on {machine}. New agents of the profile use it, and running ones once they reconnect.",
                     onclick: start,
                     "Sign in"
                 }
@@ -140,7 +140,7 @@ fn SignInBody(agent: AgentId, server: String, shown: Shown, machine: String) -> 
                 button { class: "button small", onclick: start, "Try again" }
             }
             p { class: "mcp-sign-in-note",
-                "You can also sign in with /mcp in a terminal on {machine}, with this agent's account."
+                "You can also sign in with /mcp in a terminal on {machine}, with this agent's profile."
             }
         },
     }

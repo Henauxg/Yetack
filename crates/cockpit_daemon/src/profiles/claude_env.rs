@@ -1,11 +1,11 @@
 use std::env;
 use std::path::PathBuf;
 
-use cockpit_protocol::{Account, CredentialSource, EnvironmentCredentials};
+use cockpit_protocol::{CredentialSource, EnvironmentCredentials, Profile};
 use tokio::process::Command;
 
-use crate::accounts::ROUTE_ENV;
 use crate::daemon_config::CLAUDE_CONFIG_DIR_ENV;
+use crate::profiles::ROUTE_ENV;
 
 /// A login token that would take the place of any folder's login.
 const OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
@@ -13,11 +13,11 @@ const OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 pub const API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
 /// A token sent as a bearer token, which Claude Code also prefers to the folder's login.
 pub const AUTH_TOKEN_ENV: &str = "ANTHROPIC_AUTH_TOKEN";
-/// The variables an account that takes its credentials from the environment passes on.
+/// The variables a profile that takes its credentials from the environment passes on.
 pub const ENVIRONMENT_CREDENTIALS_ENV: [&str; 2] = [API_KEY_ENV, AUTH_TOKEN_ENV];
 
 /// Whether the daemon's `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`, and the switches of
-/// [`ROUTE_ENV`], reach an account's `claude`.
+/// [`ROUTE_ENV`], reach a profile's `claude`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FromEnvironment {
     /// The variables pass as the daemon's environment has them, set or not.
@@ -25,27 +25,27 @@ pub(crate) enum FromEnvironment {
     Remove,
 }
 
-/// What an agent's `claude` gets from its account.
+/// What an agent's `claude` gets from its profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClaudeEnv {
-    /// `CLAUDE_CONFIG_DIR`, or `None` for the default account, whose `claude` gets the daemon's
+    /// `CLAUDE_CONFIG_DIR`, or `None` for the default profile, whose `claude` gets the daemon's
     /// own.
     pub(crate) config_dir: Option<PathBuf>,
     pub(crate) credentials: FromEnvironment,
 }
 
 impl ClaudeEnv {
-    pub(crate) fn new(account: &Account) -> Self {
+    pub(crate) fn new(profile: &Profile) -> Self {
         Self {
-            config_dir: (!account.id.is_default()).then(|| account.folder.clone()),
-            credentials: match account.credentials {
+            config_dir: (!profile.id.is_default()).then(|| profile.folder.clone()),
+            credentials: match profile.credentials {
                 CredentialSource::Environment => FromEnvironment::Keep,
                 CredentialSource::SignIn => FromEnvironment::Remove,
             },
         }
     }
 
-    /// The default account's, without the daemon's credentials.
+    /// The default profile's, without the daemon's credentials.
     #[cfg(test)]
     pub(crate) fn for_tests() -> Self {
         Self {
@@ -86,16 +86,17 @@ pub(crate) fn environment_credentials() -> EnvironmentCredentials {
 mod tests {
     use std::path::Path;
 
-    use cockpit_protocol::AccountId;
+    use cockpit_protocol::{HarnessKind, ProfileId};
 
     use super::*;
 
-    fn account(id: u32, credentials: CredentialSource) -> Account {
-        Account {
-            id: AccountId::new(id),
+    fn profile(id: u32, credentials: CredentialSource) -> Profile {
+        Profile {
+            id: ProfileId::new(id),
             name: "Work".to_owned(),
             folder: PathBuf::from("/home/sam/.claude-work"),
             credentials,
+            harness: HarnessKind::ClaudeCode,
         }
     }
 
@@ -115,7 +116,7 @@ mod tests {
         changes
     }
 
-    /// What a signed-in account's `claude` loses: the daemon's logins and route switches.
+    /// What a signed-in profile's `claude` loses: the daemon's logins and route switches.
     fn removed() -> Vec<(String, Option<String>)> {
         let mut removed: Vec<(String, Option<String>)> = ENVIRONMENT_CREDENTIALS_ENV
             .into_iter()
@@ -128,8 +129,8 @@ mod tests {
     }
 
     #[test]
-    fn an_added_account_names_its_folder_and_leaves_out_the_daemons_logins_and_routes() {
-        let env = ClaudeEnv::new(&account(2, CredentialSource::SignIn));
+    fn an_added_profile_names_its_folder_and_leaves_out_the_daemons_logins_and_routes() {
+        let env = ClaudeEnv::new(&profile(2, CredentialSource::SignIn));
         let mut expected = removed();
         expected.push((
             CLAUDE_CONFIG_DIR_ENV.to_owned(),
@@ -141,17 +142,17 @@ mod tests {
     }
 
     #[test]
-    fn the_default_account_keeps_the_daemons_folder() {
-        let env = ClaudeEnv::new(&account(0, CredentialSource::SignIn));
+    fn the_default_profile_keeps_the_daemons_folder() {
+        let env = ClaudeEnv::new(&profile(0, CredentialSource::SignIn));
 
         assert_eq!(env.config_dir, None);
         assert_eq!(changes(&env), removed());
     }
 
     #[test]
-    fn an_account_that_uses_the_environment_keeps_its_key_token_and_routes_and_loses_the_oauth_one()
+    fn a_profile_that_uses_the_environment_keeps_its_key_token_and_routes_and_loses_the_oauth_one()
     {
-        let env = ClaudeEnv::new(&account(2, CredentialSource::Environment));
+        let env = ClaudeEnv::new(&profile(2, CredentialSource::Environment));
 
         let changes = changes(&env);
 

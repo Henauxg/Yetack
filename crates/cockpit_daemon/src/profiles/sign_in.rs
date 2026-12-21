@@ -1,10 +1,10 @@
 use std::path::Path;
 
-use cockpit_protocol::{Account, AccountState, CONSOLE_LOGIN_FLAG, LoginKind, SignIn};
+use cockpit_protocol::{CONSOLE_LOGIN_FLAG, LoginKind, Profile, ProfileState, SignIn};
 
-use crate::accounts::route;
 use crate::daemon_config::{CLAUDE_CONFIG_DIR_ENV, ClaudeConfigSource, DEFAULT_CLAUDE_PROGRAM};
 use crate::process::program::TerminalName;
+use crate::profiles::route;
 
 /// The quote a PowerShell word is written in.
 const SINGLE_QUOTE: char = '\'';
@@ -123,43 +123,43 @@ impl SignInShell {
     }
 }
 
-/// The command that signs in to the account with `program`, the `claude` the daemon runs, to a
-/// login of `kind`. The default account's `claude` gets the daemon's own `CLAUDE_CONFIG_DIR`, so
+/// The command that signs in to the profile with `program`, the `claude` the daemon runs, to a
+/// login of `kind`. The default profile's `claude` gets the daemon's own `CLAUDE_CONFIG_DIR`, so
 /// its command sets the variable only when the daemon's environment does (`source`).
 pub(crate) fn sign_in_command(
-    account: &Account,
+    profile: &Profile,
     shell: SignInShell,
     program: &TerminalName,
     source: ClaudeConfigSource,
     kind: LoginKind,
 ) -> String {
-    let variable = if account.id.is_default() && source == ClaudeConfigSource::Home {
+    let variable = if profile.id.is_default() && source == ClaudeConfigSource::Home {
         None
     } else {
-        Some(account.folder.as_path())
+        Some(profile.folder.as_path())
     };
     shell.command(variable, program, kind)
 }
 
-/// The account, its sign-in and the kind of its login, how to sign in to it with `program`, and
-/// its route, without its spend. Reads the switches of the account's `settings.json`: it blocks.
-pub(crate) fn account_state(
-    account: Account,
+/// The profile, its sign-in and the kind of its login, how to sign in to it with `program`, and
+/// its route, without its spend. Reads the switches of the profile's `settings.json`: it blocks.
+pub(crate) fn profile_state(
+    profile: Profile,
     sign_in: SignIn,
     login: Option<LoginKind>,
     shell: SignInShell,
     program: &TerminalName,
     source: ClaudeConfigSource,
-) -> AccountState {
-    let command = |kind| sign_in_command(&account, shell, program, source, kind);
-    AccountState {
+) -> ProfileState {
+    let command = |kind| sign_in_command(&profile, shell, program, source, kind);
+    ProfileState {
         sign_in,
         sign_in_command: command(LoginKind::Subscription),
         console_sign_in_command: Some(command(LoginKind::Console)),
         login,
         spend: None,
-        route: route(&account),
-        account,
+        route: route(&profile),
+        profile,
     }
 }
 
@@ -167,7 +167,7 @@ pub(crate) fn account_state(
 mod tests {
     use std::path::PathBuf;
 
-    use cockpit_protocol::{AccountId, CredentialSource};
+    use cockpit_protocol::{CredentialSource, HarnessKind, ProfileId};
 
     use super::*;
 
@@ -277,20 +277,21 @@ mod tests {
         );
     }
 
-    /// The default account's `claude` finds `.claude` by itself, so its command names the folder
-    /// only when the daemon's `CLAUDE_CONFIG_DIR` did. Another account's command always does.
+    /// The default profile's `claude` finds `.claude` by itself, so its command names the folder
+    /// only when the daemon's `CLAUDE_CONFIG_DIR` did. Another profile's command always does.
     #[test]
-    fn the_default_accounts_command_names_its_folder_only_after_the_environment() {
-        let account = |id, folder: &str| Account {
+    fn the_default_profiles_command_names_its_folder_only_after_the_environment() {
+        let profile = |id, folder: &str| Profile {
             id,
             name: "Personal".to_owned(),
             folder: PathBuf::from(folder),
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
         };
-        let default = account(AccountId::DEFAULT, "/home/sam/.claude");
-        let work = account(AccountId::new(1), "/home/sam/.claude-work");
-        let command = |account: &Account, source| {
-            sign_in_command(account, SignInShell::Posix, &PLAIN, source, SUBSCRIPTION)
+        let default = profile(ProfileId::DEFAULT, "/home/sam/.claude");
+        let work = profile(ProfileId::new(1), "/home/sam/.claude-work");
+        let command = |profile: &Profile, source| {
+            sign_in_command(profile, SignInShell::Posix, &PLAIN, source, SUBSCRIPTION)
         };
 
         assert_eq!(command(&default, HOME), "claude auth login");
@@ -324,16 +325,17 @@ mod tests {
     }
 
     #[test]
-    fn an_accounts_state_gives_both_commands() {
-        let account = Account {
-            id: AccountId::new(1),
+    fn a_profiles_state_gives_both_commands() {
+        let profile = Profile {
+            id: ProfileId::new(1),
             name: "Work".to_owned(),
             folder: PathBuf::from("/home/sam/.claude-work"),
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
         };
 
-        let state = account_state(
-            account.clone(),
+        let state = profile_state(
+            profile.clone(),
             SignIn::SignedIn,
             Some(LoginKind::Console),
             SignInShell::Posix,
@@ -351,7 +353,7 @@ mod tests {
             state.console_sign_in_command.as_deref(),
             Some("CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude auth login --console")
         );
-        assert_eq!(state.account, account);
+        assert_eq!(state.profile, profile);
     }
 
     fn words(words: &[&str]) -> TerminalName {

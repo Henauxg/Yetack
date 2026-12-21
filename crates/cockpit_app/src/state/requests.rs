@@ -5,10 +5,10 @@ use std::time::{Instant, SystemTime};
 
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    AccountId, AgentDetails, AgentId, AgentParams, ClaudeSessionId, ErrorCode, FileEdit, FileNow,
-    FindFilesParams, FoldersListParams, HistoryParams, IgnoredSearch, ItemId, ListDirParams,
-    LocateFilesParams, MAX_LOCATED_FILES, Method, PathOrigin, PendingId, Position, ReadFileParams,
-    Request, ResponseBody, ScheduledPromptId, Seq, SessionSearchId, TerminalId, Timestamp,
+    AgentDetails, AgentId, AgentParams, ErrorCode, FileEdit, FileNow, FindFilesParams,
+    FoldersListParams, HistoryParams, IgnoredSearch, ItemId, ListDirParams, LocateFilesParams,
+    MAX_LOCATED_FILES, Method, PathOrigin, PendingId, Position, ProfileId, ReadFileParams, Request,
+    ResponseBody, ScheduledPromptId, Seq, SessionId, SessionSearchId, TerminalId, Timestamp,
 };
 
 use super::app_state::{
@@ -31,14 +31,14 @@ use super::transcript::HistoryState;
 use super::transfer::RunId;
 use super::ui_state::{Dialog, OpenFileView, RelocateAction};
 use super::{
-    account_copy, account_usage, accounts, actions, chat_images, chat_reveal, claude_command,
-    claude_defaults, details_updates, file_edits, file_tree, git, machine_terminals,
-    mcp_auth_check, mcp_reconnect, mcp_sign_in, page_copy, past_sessions, saved_files, send_later,
+    actions, chat_images, chat_reveal, claude_command, claude_defaults, details_updates,
+    file_edits, file_tree, git, machine_terminals, mcp_auth_check, mcp_reconnect, mcp_sign_in,
+    page_copy, past_sessions, profile_copy, profile_usage, profiles, saved_files, send_later,
     speech_hints, tasks, terminals, transfer,
 };
 use crate::machine::MachineId;
 use crate::path_style;
-use crate::prefs::{AccountColor, ClearedFolders};
+use crate::prefs::{ClearedFolders, ProfileColor};
 
 /// The most transcript items one history request asks for.
 pub const HISTORY_PAGE: u16 = 100;
@@ -176,11 +176,11 @@ pub enum Purpose {
     SessionSearchCancel,
     /// `sessions.lookup` for the id the "Resume a session" tab's field holds.
     SessionLookup {
-        session: ClaudeSessionId,
+        session: SessionId,
     },
-    /// `sessions.older`: the next sessions of the account.
+    /// `sessions.older`: the next sessions of the profile.
     OlderSessions {
-        account: AccountId,
+        profile: ProfileId,
     },
     /// A folder for the "Open file" dialog.
     ListDir {
@@ -229,8 +229,8 @@ pub enum Purpose {
     /// to move it.
     ResumeSession {
         project: Option<ProjectKey>,
-        session: ClaudeSessionId,
-        account: AccountId,
+        session: SessionId,
+        profile: ProfileId,
     },
     /// `agent.fork` or `agent.change_folder` from the page `form`.
     Relocate {
@@ -271,24 +271,24 @@ pub enum Purpose {
     },
     /// `sessions.resume` from the undo note: the agent opens, then goes back to its place.
     Reopen,
-    /// `accounts.list`: whether each account is signed in.
-    Accounts,
-    /// `accounts.add` from the "Add an account" page, with the color picked there.
-    AccountAdded {
-        color: AccountColor,
+    /// `profiles.list`: whether each profile is signed in.
+    Profiles,
+    /// `profiles.add` from the "Add a profile" page, with the color picked there.
+    ProfileAdded {
+        color: ProfileColor,
     },
-    /// `accounts.change`: a rename or the environment choice.
-    AccountChanged,
-    /// `accounts.refresh_usage` of `account`: its answer ends the refresh, or says why it failed.
+    /// `profiles.change`: a rename or the environment choice.
+    ProfileChanged,
+    /// `profiles.refresh_usage` of `profile`: its answer ends the refresh, or says why it failed.
     UsageRefresh {
-        account: AccountId,
+        profile: ProfileId,
     },
-    /// `accounts.add` or `accounts.change` from the "Copy accounts" page: the account `name`
+    /// `profiles.add` or `profiles.change` from the "Copy profiles" page: the profile `name`
     /// of the machine `from`, with its color there.
-    AccountCopied {
+    ProfileCopied {
         from: MachineId,
         name: String,
-        color: AccountColor,
+        color: ProfileColor,
     },
     /// `daemon.set_claude_command` from the Machines page. A request that did not reach the
     /// daemon goes again at its next connection.
@@ -413,7 +413,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
             .values()
             .find(|entry| {
                 MachineId::of(entry.id()) == reopening.machine
-                    && entry.summary.account == reopening.account
+                    && entry.summary.profile == reopening.profile
                     && app_state::own_session(&entry.summary) == Some(&reopening.session)
             })
             .map(AgentEntry::id);
@@ -434,7 +434,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
         .map(|(machine, _)| machine)
         .collect();
     for machine in answering {
-        requests.extend(accounts::list_request(state, machine));
+        requests.extend(profiles::list_request(state, machine));
     }
     let form_machine = state.ui.pages.new_agent().map(|form| form.machine);
     if let Some(machine) = form_machine
@@ -1136,26 +1136,26 @@ pub fn apply_response(
                 entry.file_freshness.entry(path).or_default().reread = Reread::Idle;
             }
         }
-        Purpose::Accounts => match result {
+        Purpose::Profiles => match result {
             Err(failure) if failure.transient => {
                 if let Some(known) = state.machines.get_mut(machine) {
                     known.sign_ins.checking = false;
                 }
             }
-            other => accounts::listed(state, machine, other.map_err(|failure| failure.message)),
+            other => profiles::listed(state, machine, other.map_err(|failure| failure.message)),
         },
-        Purpose::AccountAdded { color } => {
-            accounts::added(
+        Purpose::ProfileAdded { color } => {
+            profiles::added(
                 state,
                 machine,
                 color,
                 result.map_err(|failure| failure.message),
             );
         }
-        Purpose::AccountChanged => {
-            accounts::changed(state, machine, result.map_err(|failure| failure.message));
+        Purpose::ProfileChanged => {
+            profiles::changed(state, machine, result.map_err(|failure| failure.message));
         }
-        Purpose::UsageRefresh { account } => {
+        Purpose::UsageRefresh { profile } => {
             let outcome = match result {
                 Ok(_) => Ok(()),
                 Err(failure) if failure.unknown_method => {
@@ -1163,11 +1163,11 @@ pub fn apply_response(
                 }
                 Err(failure) => Err(failure.message),
             };
-            account_usage::refreshed(state, machine, account, outcome);
+            profile_usage::refreshed(state, machine, profile, outcome);
         }
-        Purpose::AccountCopied { from, name, color } => {
+        Purpose::ProfileCopied { from, name, color } => {
             let result = result.map_err(|failure| failure.message);
-            account_copy::copied(state, machine, from, &name, color, result);
+            profile_copy::copied(state, machine, from, &name, color, result);
         }
         Purpose::ClaudeCommand { command, change } => {
             let answer = match result {
@@ -1180,7 +1180,7 @@ pub fn apply_response(
         }
         Purpose::SendAgain { agent, turn_end } => {
             if let Err(failure) = result {
-                accounts::send_again_failed(state, agent, turn_end, &failure.message);
+                profiles::send_again_failed(state, agent, turn_end, &failure.message);
             }
         }
         Purpose::Schedule { agent, draft } => {
@@ -1301,7 +1301,7 @@ pub fn apply_response(
             };
             past_sessions::lookup_answered(state, machine, &session, answer);
         }
-        Purpose::OlderSessions { account } => {
+        Purpose::OlderSessions { profile } => {
             let answer = match result {
                 Ok(ResponseBody::Sessions { sessions, totals }) => {
                     past_sessions::OlderAnswer::Sessions { sessions, totals }
@@ -1309,7 +1309,7 @@ pub fn apply_response(
                 Err(failure) if failure.unknown_method => past_sessions::OlderAnswer::OlderDaemon,
                 other => past_sessions::OlderAnswer::Failed(Failure::from_result(other).message),
             };
-            past_sessions::older_answered(state, machine, account, answer);
+            past_sessions::older_answered(state, machine, profile, answer);
         }
         Purpose::SpeechHints { agent } => {
             let answer = match result {
@@ -1469,11 +1469,11 @@ pub fn apply_response(
         Purpose::ResumeSession {
             project,
             session,
-            account,
+            profile,
         } => {
             let opened = match &result {
                 Err(failure) if failure.not_found => {
-                    resume::session_refused(state, machine, &session, account, &failure.message)
+                    resume::session_refused(state, machine, &session, profile, &failure.message)
                 }
                 _ => false,
             };
@@ -2502,7 +2502,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: None,
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -2887,7 +2887,7 @@ mod tests {
         );
         let failed = reply(
             &mut state,
-            refused(ErrorCode::ClaudeFailed, "cannot start claude"),
+            refused(ErrorCode::HarnessFailed, "cannot start claude"),
         );
         let done = reply(&mut state, Ok(ResponseBody::Done));
 
@@ -2935,12 +2935,12 @@ mod tests {
     fn a_session_whose_agent_lost_its_folder_opens_that_agent() {
         use crate::state::resume::{self, FolderState};
 
-        let session = ClaudeSessionId::new("session-1".to_owned());
+        let session = SessionId::new("session-1".to_owned());
         let mut exited = summary(1, AgentStatus::Exited);
         exited.session = Some(session.clone());
         let mut state = state_with(vec![summary(2, AgentStatus::Idle), exited]);
         state.ui.selected = Some(AgentId::new(2));
-        let resume_session = |state: &mut AppState, session: ClaudeSessionId| {
+        let resume_session = |state: &mut AppState, session: SessionId| {
             let gone = ErrorBody::new(
                 ErrorCode::NotFound,
                 "the folder /work/project-1 no longer exists".to_owned(),
@@ -2952,14 +2952,14 @@ mod tests {
                 Purpose::ResumeSession {
                     project: None,
                     session,
-                    account: AccountId::DEFAULT,
+                    profile: ProfileId::DEFAULT,
                 },
                 Err(RequestError::Failed(gone)),
                 MACHINE,
             );
         };
 
-        resume_session(&mut state, ClaudeSessionId::new("session-9".to_owned()));
+        resume_session(&mut state, SessionId::new("session-9".to_owned()));
         let notes_for_another_session = state.ui.errors.len();
         resume_session(&mut state, session);
 

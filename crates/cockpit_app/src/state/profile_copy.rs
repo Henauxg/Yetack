@@ -1,53 +1,53 @@
-//! The "Copy accounts" page, from the Accounts page's footer. It copies the accounts of the
+//! The "Copy profiles" page, from the Profiles page's footer. It copies the profiles of the
 //! machine that page shows to another machine: their names, colors, order and how they sign in.
-//! Logins stay on each machine: a new account signs in on its own machine.
+//! Logins stay on each machine: a new profile signs in on its own machine.
 
 use std::collections::BTreeSet;
 
 use cockpit_protocol::{
-    AccountAddParams, AccountChangeParams, AccountId, ClaudeRoute, CredentialSource,
-    EnvironmentCredentials, Request, ResponseBody,
+    ClaudeRoute, CredentialSource, EnvironmentCredentials, ProfileAddParams, ProfileChangeParams,
+    ProfileId, Request, ResponseBody,
 };
 
-use super::accounts::{self, AccountLabel, AccountsPage, AccountsView, Billing};
 use super::app_state::AppState;
 use super::machines::MachineName;
 use super::pages::Page;
+use super::profiles::{self, Billing, ProfileLabel, ProfilesPage, ProfilesView};
 use super::requests::{Outgoing, Purpose};
 use crate::format;
 use crate::machine::MachineId;
-use crate::prefs::AccountColor;
+use crate::prefs::ProfileColor;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CopyAccountsForm {
-    /// The Accounts page it came from: the copy takes its machine's accounts, and Back goes
+pub struct CopyProfilesForm {
+    /// The Profiles page it came from: the copy takes its machine's profiles, and Back goes
     /// back to it.
-    pub back: AccountsView,
-    /// The machine whose daemon gets the accounts.
+    pub back: ProfilesView,
+    /// The machine whose daemon gets the profiles.
     pub to: Option<MachineId>,
-    /// The accounts to copy, by their id on the machine they come from.
-    pub ticked: BTreeSet<AccountId>,
+    /// The profiles to copy, by their id on the machine they come from.
+    pub ticked: BTreeSet<ProfileId>,
     /// The dropdown of the target is open.
     pub menu: bool,
 }
 
-/// What the copy does with one account.
+/// What the copy does with one profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CopyWhat {
-    /// Gives the target's default account, named `now`, this name, color and way to sign in. Its
+    /// Gives the target's default profile, named `now`, this name, color and way to sign in. Its
     /// login stays the one it has. `environment` is the environment choice it takes, when that
-    /// changes the target's. `provider` is as for a new account.
+    /// changes the target's. `provider` is as for a new profile.
     NameDefault {
         now: String,
         environment: Option<bool>,
         provider: Option<ClaudeRoute>,
     },
-    /// The target has an account by this name: the copy leaves it as it is.
+    /// The target has a profile by this name: the copy leaves it as it is.
     AlreadyThere,
-    /// The target's default account, named `now`, has the name of another account here: the copy
+    /// The target's default profile, named `now`, has the name of another profile here: the copy
     /// leaves it as it is.
     DefaultKept { now: String },
-    /// A new account on the target, in the folder its daemon proposes, when it proposes one.
+    /// A new profile on the target, in the folder its daemon proposes, when it proposes one.
     /// `no_key`: it takes the environment's key, which the target's daemon lacks. `provider` is the
     /// one its `settings.json` picks here, which the copy leaves behind.
     New {
@@ -59,7 +59,7 @@ pub enum CopyWhat {
 }
 
 impl CopyWhat {
-    /// Whether the copy can take the account: not one the target keeps as it is.
+    /// Whether the copy can take the profile: not one the target keeps as it is.
     pub fn can_copy(&self) -> bool {
         !matches!(self, Self::AlreadyThere | Self::DefaultKept { .. })
     }
@@ -67,26 +67,26 @@ impl CopyWhat {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyRow {
-    pub label: AccountLabel,
+    pub label: ProfileLabel,
     pub what: CopyWhat,
     pub ticked: bool,
 }
 
-/// Whether the machine can take accounts: its daemon answers, and knows of accounts.
-pub fn takes_accounts(state: &AppState, machine: MachineId) -> bool {
+/// Whether the machine can take profiles: its daemon answers, and knows of profiles.
+pub fn takes_profiles(state: &AppState, machine: MachineId) -> bool {
     state
         .machines
         .get(machine)
-        .is_some_and(|known| known.is_connected() && !known.accounts.is_empty())
+        .is_some_and(|known| known.is_connected() && !known.profiles.is_empty())
 }
 
-/// Opens the page from the Accounts page, toward the first other machine that takes
-/// accounts, with each new account ticked.
+/// Opens the page from the Profiles page, toward the first other machine that takes
+/// profiles, with each new profile ticked.
 pub fn open(state: &mut AppState) {
-    let Some(AccountsPage::List(view)) = state.ui.pages.accounts() else {
+    let Some(ProfilesPage::List(view)) = state.ui.pages.profiles() else {
         return;
     };
-    let back = AccountsView {
+    let back = ProfilesView {
         machine_menu: false,
         ..view.clone()
     };
@@ -94,31 +94,31 @@ pub fn open(state: &mut AppState) {
         .machines
         .all()
         .map(|(machine, _)| machine)
-        .find(|&machine| machine != back.machine && takes_accounts(state, machine));
-    let mut form = CopyAccountsForm {
+        .find(|&machine| machine != back.machine && takes_profiles(state, machine));
+    let mut form = CopyProfilesForm {
         back,
         to,
         ticked: BTreeSet::new(),
         menu: false,
     };
-    form.ticked = new_accounts(state, &form);
+    form.ticked = new_profiles(state, &form);
     state
         .ui
         .pages
-        .replace(Page::Accounts(AccountsPage::Copy(form)));
-    // Whether the target's daemon has a key comes with its accounts' sign-ins.
+        .replace(Page::Profiles(ProfilesPage::Copy(form)));
+    // Whether the target's daemon has a key comes with its profiles' sign-ins.
     if let Some(to) = to {
-        accounts::check_again(state, to);
+        profiles::check_again(state, to);
     }
 }
 
-/// Copies to `machine` instead, with each of its new accounts ticked.
+/// Copies to `machine` instead, with each of its new profiles ticked.
 pub fn pick_target(state: &mut AppState, machine: MachineId) {
-    if !takes_accounts(state, machine) {
+    if !takes_profiles(state, machine) {
         return;
     }
     close_menu(state);
-    let Some(AccountsPage::Copy(form)) = state.ui.pages.accounts() else {
+    let Some(ProfilesPage::Copy(form)) = state.ui.pages.profiles() else {
         return;
     };
     let mut form = form.clone();
@@ -126,66 +126,66 @@ pub fn pick_target(state: &mut AppState, machine: MachineId) {
         return;
     }
     form.to = Some(machine);
-    form.ticked = new_accounts(state, &form);
+    form.ticked = new_profiles(state, &form);
     state
         .ui
         .pages
-        .replace(Page::Accounts(AccountsPage::Copy(form)));
-    accounts::check_again(state, machine);
+        .replace(Page::Profiles(ProfilesPage::Copy(form)));
+    profiles::check_again(state, machine);
 }
 
 /// Opens or closes the dropdown of the target.
 pub fn toggle_menu(state: &mut AppState) {
-    if let Some(AccountsPage::Copy(form)) = state.ui.pages.accounts_mut() {
+    if let Some(ProfilesPage::Copy(form)) = state.ui.pages.profiles_mut() {
         form.menu = !form.menu;
     }
 }
 
 /// A click elsewhere in the page closes the dropdown of the target.
 pub fn close_menu(state: &mut AppState) {
-    if let Some(AccountsPage::Copy(form)) = state.ui.pages.accounts_mut() {
+    if let Some(ProfilesPage::Copy(form)) = state.ui.pages.profiles_mut() {
         form.menu = false;
     }
 }
 
-/// Ticks or unticks an account the copy can take.
-pub fn toggle(state: &mut AppState, account: AccountId) {
-    let Some(AccountsPage::Copy(form)) = state.ui.pages.accounts() else {
+/// Ticks or unticks a profile the copy can take.
+pub fn toggle(state: &mut AppState, profile: ProfileId) {
+    let Some(ProfilesPage::Copy(form)) = state.ui.pages.profiles() else {
         return;
     };
     let can_tick = rows(state, form)
         .iter()
-        .any(|row| row.label.id == account && row.what.can_copy());
-    if let Some(AccountsPage::Copy(form)) = state.ui.pages.accounts_mut()
+        .any(|row| row.label.id == profile && row.what.can_copy());
+    if let Some(ProfilesPage::Copy(form)) = state.ui.pages.profiles_mut()
         && can_tick
-        && !form.ticked.remove(&account)
+        && !form.ticked.remove(&profile)
     {
-        form.ticked.insert(account);
+        form.ticked.insert(profile);
     }
 }
 
-/// Goes back to the Accounts page it came from.
+/// Goes back to the Profiles page it came from.
 pub fn back(state: &mut AppState) {
-    if let Some(AccountsPage::Copy(form)) = state.ui.pages.accounts() {
+    if let Some(ProfilesPage::Copy(form)) = state.ui.pages.profiles() {
         let back = form.back.clone();
         state
             .ui
             .pages
-            .replace(Page::Accounts(AccountsPage::List(back)));
+            .replace(Page::Profiles(ProfilesPage::List(back)));
     }
 }
 
-/// Each account of the machine the accounts come from, in its order, and what the copy does with
+/// Each profile of the machine the profiles come from, in its order, and what the copy does with
 /// it. None without a target.
-pub fn rows(state: &AppState, form: &CopyAccountsForm) -> Vec<CopyRow> {
+pub fn rows(state: &AppState, form: &CopyProfilesForm) -> Vec<CopyRow> {
     let Some(to) = form.to else {
         return Vec::new();
     };
     let from = form.back.machine;
-    // The daemon adds the ticked accounts in this order, each in a folder the ones before left
+    // The daemon adds the ticked profiles in this order, each in a folder the ones before left
     // free.
     let mut added = Vec::new();
-    accounts::labels(state, from)
+    profiles::labels(state, from)
         .into_iter()
         .map(|label| {
             let what = what_for(state, from, to, &label, &added);
@@ -207,13 +207,13 @@ pub fn rows(state: &AppState, form: &CopyAccountsForm) -> Vec<CopyRow> {
         .collect()
 }
 
-/// What the row says the copy does with its account on `to_name`.
+/// What the row says the copy does with its profile on `to_name`.
 pub fn note(row: &CopyRow, to_name: &str) -> String {
     let (what, provider) = match &row.what {
         CopyWhat::AlreadyThere => return format!("Already on {to_name}."),
         CopyWhat::DefaultKept { now } => {
             return format!(
-                "{to_name}'s default account is named {now}, as another account here, and stays as it is."
+                "{to_name}'s default profile is named {now}, as another profile here, and stays as it is."
             );
         }
         CopyWhat::NameDefault {
@@ -232,7 +232,7 @@ pub fn note(row: &CopyRow, to_name: &str) -> String {
             };
             (
                 format!(
-                    "Names {to_name}'s default account ({now} today) {}, in this color. Its login stays the one it has.{change}",
+                    "Names {to_name}'s default profile ({now} today) {}, in this color. Its login stays the one it has.{change}",
                     row.label.name
                 ),
                 provider,
@@ -260,7 +260,7 @@ pub fn note(row: &CopyRow, to_name: &str) -> String {
                 format!(" Sign it in on {to_name} afterwards.")
             };
             (
-                format!("New account on {to_name}, {place}.{sign_in}"),
+                format!("New profile on {to_name}, {place}.{sign_in}"),
                 provider,
             )
         }
@@ -274,37 +274,37 @@ pub fn note(row: &CopyRow, to_name: &str) -> String {
     }
 }
 
-/// `added` holds the folders of the ticked new accounts above this one.
+/// `added` holds the folders of the ticked new profiles above this one.
 fn what_for(
     state: &AppState,
     from: MachineId,
     to: MachineId,
-    label: &AccountLabel,
+    label: &ProfileLabel,
     added: &[String],
 ) -> CopyWhat {
-    let target = accounts::labels(state, to);
+    let target = profiles::labels(state, to);
     if target
         .iter()
         .any(|other| same_name(&other.name, &label.name))
     {
         return CopyWhat::AlreadyThere;
     }
-    let provider = match accounts::billing(state, from, label.id) {
+    let provider = match profiles::billing(state, from, label.id) {
         Billing::Provider(route) => Some(route),
         Billing::Plan | Billing::Console | Billing::Environment | Billing::NotSignedIn => None,
     };
     let environment = uses_environment(state, from, label.id);
     if label.id.is_default() {
-        let now = accounts::account(state, to, AccountId::DEFAULT)
-            .map(|account| account.name.clone())
+        let now = profiles::profile(state, to, ProfileId::DEFAULT)
+            .map(|profile| profile.name.clone())
             .unwrap_or_default();
-        let named_like_another = accounts::labels(state, from)
+        let named_like_another = profiles::labels(state, from)
             .iter()
             .any(|other| !other.id.is_default() && same_name(&other.name, &now));
         if named_like_another {
             return CopyWhat::DefaultKept { now };
         }
-        let changes = environment != uses_environment(state, to, AccountId::DEFAULT);
+        let changes = environment != uses_environment(state, to, ProfileId::DEFAULT);
         return CopyWhat::NameDefault {
             now,
             environment: changes.then_some(environment),
@@ -312,7 +312,7 @@ fn what_for(
         };
     }
     CopyWhat::New {
-        folder: accounts::proposed_folder_after(state, to, &label.name, added),
+        folder: profiles::proposed_folder_after(state, to, &label.name, added),
         environment,
         no_key: environment && lacks_key(state, to),
         provider,
@@ -322,15 +322,15 @@ fn what_for(
 /// Whether the machine's daemon answered that it has neither `ANTHROPIC_API_KEY` nor
 /// `ANTHROPIC_AUTH_TOKEN`. Before its answer, nobody knows.
 fn lacks_key(state: &AppState, machine: MachineId) -> bool {
-    accounts::known(state, machine).is_some_and(|known| {
+    profiles::known(state, machine).is_some_and(|known| {
         known.sign_ins.checked_at.is_some()
             && known.sign_ins.environment_credentials == EnvironmentCredentials::Unset
     })
 }
 
-/// The accounts the target does not have: the page ticks them as it opens. It leaves the
-/// default account, whose copy renames the target's own.
-fn new_accounts(state: &AppState, form: &CopyAccountsForm) -> BTreeSet<AccountId> {
+/// The profiles the target does not have: the page ticks them as it opens. It leaves the
+/// default profile, whose copy renames the target's own.
+fn new_profiles(state: &AppState, form: &CopyProfilesForm) -> BTreeSet<ProfileId> {
     rows(state, form)
         .into_iter()
         .filter(|row| matches!(row.what, CopyWhat::New { .. }))
@@ -338,9 +338,9 @@ fn new_accounts(state: &AppState, form: &CopyAccountsForm) -> BTreeSet<AccountId
         .collect()
 }
 
-fn uses_environment(state: &AppState, machine: MachineId, account: AccountId) -> bool {
-    accounts::account(state, machine, account)
-        .is_some_and(|account| account.credentials == CredentialSource::Environment)
+fn uses_environment(state: &AppState, machine: MachineId, profile: ProfileId) -> bool {
+    profiles::profile(state, machine, profile)
+        .is_some_and(|profile| profile.credentials == CredentialSource::Environment)
 }
 
 /// Names compare as a person reads them: "work" is "Work".
@@ -348,14 +348,14 @@ fn same_name(one: &str, other: &str) -> bool {
     one.trim().to_lowercase() == other.trim().to_lowercase()
 }
 
-/// Asks the target's daemon, while it answers, to add the ticked new accounts, in a folder it
-/// picks, and to rename its default account when that one is ticked. The page then shows the
-/// target's accounts, where each new one says how to sign in.
+/// Asks the target's daemon, while it answers, to add the ticked new profiles, in a folder it
+/// picks, and to rename its default profile when that one is ticked. The page then shows the
+/// target's profiles, where each new one says how to sign in.
 pub fn copy(state: &mut AppState) -> Vec<Outgoing> {
-    let Some(AccountsPage::Copy(form)) = state.ui.pages.accounts() else {
+    let Some(ProfilesPage::Copy(form)) = state.ui.pages.profiles() else {
         return Vec::new();
     };
-    let Some(to) = form.to.filter(|&to| takes_accounts(state, to)) else {
+    let Some(to) = form.to.filter(|&to| takes_profiles(state, to)) else {
         return Vec::new();
     };
     let from = form.back.machine;
@@ -368,19 +368,19 @@ pub fn copy(state: &mut AppState) -> Vec<Outgoing> {
             CredentialSource::SignIn
         };
         let request = match row.what {
-            CopyWhat::New { .. } => Request::AccountsAdd(AccountAddParams {
+            CopyWhat::New { .. } => Request::ProfilesAdd(ProfileAddParams {
                 name: name.clone(),
                 folder: None,
                 credentials,
             }),
-            CopyWhat::NameDefault { .. } => Request::AccountsChange(AccountChangeParams {
-                account: AccountId::DEFAULT,
+            CopyWhat::NameDefault { .. } => Request::ProfilesChange(ProfileChangeParams {
+                profile: ProfileId::DEFAULT,
                 name: Some(name.clone()),
                 credentials: Some(credentials),
             }),
             CopyWhat::AlreadyThere | CopyWhat::DefaultKept { .. } => continue,
         };
-        let purpose = Purpose::AccountCopied {
+        let purpose = Purpose::ProfileCopied {
             from,
             name,
             color: row.label.color,
@@ -397,32 +397,32 @@ pub fn copy(state: &mut AppState) -> Vec<Outgoing> {
     state
         .ui
         .pages
-        .replace(Page::Accounts(AccountsPage::List(AccountsView {
+        .replace(Page::Profiles(ProfilesPage::List(ProfilesView {
             machine: to,
             expanded: None,
             machine_menu: false,
             login: None,
         })));
-    accounts::check_again(state, to);
+    profiles::check_again(state, to);
     outgoing
 }
 
-/// An answer to a copy's `accounts.add` or `accounts.change` on `machine`: the account takes the
-/// color it had on `from`, and `machine`'s accounts take `from`'s order.
+/// An answer to a copy's `profiles.add` or `profiles.change` on `machine`: the profile takes the
+/// color it had on `from`, and `machine`'s profiles take `from`'s order.
 pub fn copied(
     state: &mut AppState,
     machine: MachineId,
     from: MachineId,
     name: &str,
-    color: AccountColor,
+    color: ProfileColor,
     result: Result<ResponseBody, String>,
 ) {
     let target = MachineName::of(state, machine).name;
     match result {
-        Ok(ResponseBody::Account(account_state)) => {
-            let id = account_state.account.id;
-            accounts::set_color(state, machine, id, color);
-            accounts::keep_state(state, machine, account_state);
+        Ok(ResponseBody::Profile(profile_state)) => {
+            let id = profile_state.profile.id;
+            profiles::set_color(state, machine, id, color);
+            profiles::keep_state(state, machine, profile_state);
             // A machine removed since the copy would read as the first machine.
             if state.machines.get(from).is_some() {
                 copy_order(state, from, machine);
@@ -437,12 +437,12 @@ pub fn copied(
     }
 }
 
-/// Puts `to`'s accounts in `from`'s order, matched by name. Those `from` lacks come after, in
+/// Puts `to`'s profiles in `from`'s order, matched by name. Those `from` lacks come after, in
 /// their order.
 fn copy_order(state: &mut AppState, from: MachineId, to: MachineId) {
-    let target = accounts::labels(state, to);
-    let mut order: Vec<AccountId> = Vec::with_capacity(target.len());
-    for source in accounts::labels(state, from) {
+    let target = profiles::labels(state, to);
+    let mut order: Vec<ProfileId> = Vec::with_capacity(target.len());
+    for source in profiles::labels(state, from) {
         let found = target
             .iter()
             .find(|label| same_name(&label.name, &source.name) && !order.contains(&label.id));
@@ -455,14 +455,14 @@ fn copy_order(state: &mut AppState, from: MachineId, to: MachineId) {
             order.push(label.id);
         }
     }
-    accounts::save_order(state, to, order);
+    profiles::save_order(state, to, order);
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
-    use cockpit_protocol::{Account, AccountState, SignIn};
+    use cockpit_protocol::{HarnessKind, Profile, ProfileState, SignIn};
 
     use super::*;
     use crate::daemon_label::DaemonLabel;
@@ -470,43 +470,44 @@ mod tests {
     use crate::state::fixtures::{MACHINE, the_machine_mut};
     use crate::state::{ConnectionState, state_with};
 
-    fn account(id: u32, name: &str, folder: &str, credentials: CredentialSource) -> Account {
-        Account {
-            id: AccountId::new(id),
+    fn profile(id: u32, name: &str, folder: &str, credentials: CredentialSource) -> Profile {
+        Profile {
+            id: ProfileId::new(id),
             name: name.to_owned(),
             folder: PathBuf::from(folder),
             credentials,
+            harness: HarnessKind::ClaudeCode,
         }
     }
 
-    /// The first machine with four accounts, its Accounts page open, and devbox, connected, with
-    /// a default account named Main and a "work" account.
+    /// The first machine with four profiles, its Profiles page open, and devbox, connected, with
+    /// a default profile named Main and a "work" profile.
     fn two_machines() -> (AppState, MachineId) {
         let mut state = state_with(Vec::new());
         let sign_in = CredentialSource::SignIn;
-        the_machine_mut(&mut state).accounts = vec![
-            account(0, "Personal", "/home/sam/.claude", sign_in),
-            account(1, "Work", "/home/sam/.claude-work", sign_in),
-            account(
+        the_machine_mut(&mut state).profiles = vec![
+            profile(0, "Personal", "/home/sam/.claude", sign_in),
+            profile(1, "Work", "/home/sam/.claude-work", sign_in),
+            profile(
                 2,
                 "Lab",
                 "/home/sam/.claude-lab",
                 CredentialSource::Environment,
             ),
-            account(3, "Client", "/home/sam/.claude-client", sign_in),
+            profile(3, "Client", "/home/sam/.claude-client", sign_in),
         ];
         let devbox = MachineId::new(1);
         let mut known = MachineState::new(DaemonLabel::ssh("devbox".to_owned()));
         known.connection = ConnectionState::Connected;
-        known.accounts = vec![
-            account(0, "Main", "/home/dev/.claude", sign_in),
-            account(1, "work", "/home/dev/.claude-work", sign_in),
+        known.profiles = vec![
+            profile(0, "Main", "/home/dev/.claude", sign_in),
+            profile(1, "work", "/home/dev/.claude-work", sign_in),
         ];
         state.machines.insert(devbox, known);
         state
             .ui
             .pages
-            .replace(Page::Accounts(AccountsPage::List(AccountsView {
+            .replace(Page::Profiles(ProfilesPage::List(ProfilesView {
                 machine: MACHINE,
                 expanded: None,
                 machine_menu: false,
@@ -515,9 +516,9 @@ mod tests {
         (state, devbox)
     }
 
-    fn form(state: &AppState) -> CopyAccountsForm {
-        match state.ui.pages.accounts() {
-            Some(AccountsPage::Copy(form)) => form.clone(),
+    fn form(state: &AppState) -> CopyProfilesForm {
+        match state.ui.pages.profiles() {
+            Some(ProfilesPage::Copy(form)) => form.clone(),
             other => panic!("not the copy page: {other:?}"),
         }
     }
@@ -536,11 +537,11 @@ mod tests {
     }
 
     #[test]
-    fn the_rows_say_what_the_copy_does_with_each_account() {
+    fn the_rows_say_what_the_copy_does_with_each_profile() {
         let (mut state, devbox) = two_machines();
         // Client's settings.json picks Amazon Bedrock on the first machine.
-        let client = AccountState {
-            account: account(
+        let client = ProfileState {
+            profile: profile(
                 3,
                 "Client",
                 "/home/sam/.claude-client",
@@ -556,7 +557,7 @@ mod tests {
         the_machine_mut(&mut state)
             .sign_ins
             .states
-            .insert(AccountId::new(3), client);
+            .insert(ProfileId::new(3), client);
 
         open(&mut state);
         let form = form(&state);
@@ -608,11 +609,11 @@ mod tests {
         let (mut state, _) = two_machines();
         let picks = [
             (
-                account(0, "Personal", "/home/sam/.claude", CredentialSource::SignIn),
+                profile(0, "Personal", "/home/sam/.claude", CredentialSource::SignIn),
                 ClaudeRoute::Bedrock,
             ),
             (
-                account(
+                profile(
                     2,
                     "Lab",
                     "/home/sam/.claude-lab",
@@ -621,7 +622,7 @@ mod tests {
                 ClaudeRoute::CustomServer,
             ),
             (
-                account(
+                profile(
                     3,
                     "Client",
                     "/home/sam/.claude-client",
@@ -630,10 +631,10 @@ mod tests {
                 ClaudeRoute::Vertex,
             ),
         ];
-        for (account, route) in picks {
-            let id = account.id;
-            let picked = AccountState {
-                account,
+        for (profile, route) in picks {
+            let id = profile.id;
+            let picked = ProfileState {
+                profile,
                 sign_in: SignIn::NotSignedIn,
                 sign_in_command: "claude auth login".to_owned(),
                 console_sign_in_command: None,
@@ -656,28 +657,28 @@ mod tests {
         assert_eq!(
             notes,
             [
-                "Names devbox's default account (Main today) Personal, in this color. Its login \
+                "Names devbox's default profile (Main today) Personal, in this color. Its login \
                  stays the one it has. Amazon Bedrock, which its settings.json picks here, stays \
                  behind.",
                 "Already on devbox.",
-                "New account on devbox, in /home/dev/.claude-lab. Uses the API key or token of \
+                "New profile on devbox, in /home/dev/.claude-lab. Uses the API key or token of \
                  devbox's environment. A custom server, which its settings.json picks here, stays \
                  behind.",
-                "New account on devbox, in /home/dev/.claude-client. Google Vertex AI, which its \
+                "New profile on devbox, in /home/dev/.claude-client. Google Vertex AI, which its \
                  settings.json picks here, stays behind.",
             ]
         );
     }
 
     #[test]
-    fn new_accounts_of_one_folder_name_show_the_folders_the_daemon_gives_in_turn() {
+    fn new_profiles_of_one_folder_name_show_the_folders_the_daemon_gives_in_turn() {
         let (mut state, _) = two_machines();
         let sign_in = CredentialSource::SignIn;
         // Both names give `.claude-lab-1`.
-        the_machine_mut(&mut state).accounts = vec![
-            account(0, "Personal", "/home/sam/.claude", sign_in),
-            account(1, "Lab 1", "/home/sam/.claude-lab-1", sign_in),
-            account(2, "Lab-1", "/home/sam/.claude-lab-1-2", sign_in),
+        the_machine_mut(&mut state).profiles = vec![
+            profile(0, "Personal", "/home/sam/.claude", sign_in),
+            profile(1, "Lab 1", "/home/sam/.claude-lab-1", sign_in),
+            profile(2, "Lab-1", "/home/sam/.claude-lab-1-2", sign_in),
         ];
         let folders = |state: &AppState| -> Vec<Option<String>> {
             rows(state, &form(state))
@@ -693,7 +694,7 @@ mod tests {
 
         open(&mut state);
         let both = folders(&state);
-        toggle(&mut state, AccountId::new(1));
+        toggle(&mut state, ProfileId::new(1));
         let second_alone = folders(&state);
 
         let lab = Some("/home/dev/.claude-lab-1".to_owned());
@@ -716,8 +717,8 @@ mod tests {
 
         assert!(sent.is_empty());
         assert!(matches!(
-            state.ui.pages.accounts(),
-            Some(AccountsPage::Copy(_))
+            state.ui.pages.profiles(),
+            Some(ProfilesPage::Copy(_))
         ));
     }
 
@@ -725,8 +726,8 @@ mod tests {
     fn an_answer_after_the_source_left_keeps_the_target_order() {
         let (mut state, devbox) = two_machines();
         let removed = MachineId::new(2);
-        let added = AccountState {
-            account: account(
+        let added = ProfileState {
+            profile: profile(
                 2,
                 "Client",
                 "/home/dev/.claude-client",
@@ -745,25 +746,25 @@ mod tests {
             devbox,
             removed,
             "Client",
-            AccountColor::Sand,
-            Ok(ResponseBody::Account(added)),
+            ProfileColor::Sand,
+            Ok(ResponseBody::Profile(added)),
         );
 
         assert_eq!(
-            state.prefs.accounts.color("devbox", AccountId::new(2)),
-            AccountColor::Sand
+            state.prefs.profiles.color("devbox", ProfileId::new(2)),
+            ProfileColor::Sand
         );
-        let daemon_order: Vec<AccountId> = [0, 1, 2].map(AccountId::new).into();
-        assert_eq!(accounts::ordered_ids(&state, devbox), daemon_order);
+        let daemon_order: Vec<ProfileId> = [0, 1, 2].map(ProfileId::new).into();
+        assert_eq!(profiles::ordered_ids(&state, devbox), daemon_order);
     }
 
     #[test]
-    fn the_copy_adds_the_new_accounts_and_names_the_default_one_when_ticked() {
+    fn the_copy_adds_the_new_profiles_and_names_the_default_one_when_ticked() {
         let (mut state, devbox) = two_machines();
         open(&mut state);
-        toggle(&mut state, AccountId::DEFAULT);
+        toggle(&mut state, ProfileId::DEFAULT);
         // Work is on devbox already: it cannot be ticked.
-        toggle(&mut state, AccountId::new(1));
+        toggle(&mut state, ProfileId::new(1));
 
         let sent = copy(&mut state);
         let requests: Vec<(Request, MachineId)> = sent
@@ -775,15 +776,15 @@ mod tests {
             requests,
             [
                 (
-                    Request::AccountsChange(AccountChangeParams {
-                        account: AccountId::DEFAULT,
+                    Request::ProfilesChange(ProfileChangeParams {
+                        profile: ProfileId::DEFAULT,
                         name: Some("Personal".to_owned()),
                         credentials: Some(CredentialSource::SignIn),
                     }),
                     devbox
                 ),
                 (
-                    Request::AccountsAdd(AccountAddParams {
+                    Request::ProfilesAdd(ProfileAddParams {
                         name: "Lab".to_owned(),
                         folder: None,
                         credentials: CredentialSource::Environment,
@@ -791,7 +792,7 @@ mod tests {
                     devbox
                 ),
                 (
-                    Request::AccountsAdd(AccountAddParams {
+                    Request::ProfilesAdd(ProfileAddParams {
                         name: "Client".to_owned(),
                         folder: None,
                         credentials: CredentialSource::SignIn,
@@ -802,25 +803,25 @@ mod tests {
         );
         assert!(matches!(
             sent.first().map(|outgoing| &outgoing.purpose),
-            Some(Purpose::AccountCopied { from, name, .. })
+            Some(Purpose::ProfileCopied { from, name, .. })
                 if *from == MACHINE && name == "Personal"
         ));
         assert!(matches!(
-            state.ui.pages.accounts(),
-            Some(AccountsPage::List(view)) if view.machine == devbox
+            state.ui.pages.profiles(),
+            Some(ProfilesPage::List(view)) if view.machine == devbox
         ));
     }
 
     #[test]
     fn an_answer_takes_the_color_and_the_order_of_the_machine_it_came_from() {
         let (mut state, devbox) = two_machines();
-        let ids = |raw: &[u32]| raw.iter().map(|id| AccountId::new(*id)).collect::<Vec<_>>();
+        let ids = |raw: &[u32]| raw.iter().map(|id| ProfileId::new(*id)).collect::<Vec<_>>();
         state
             .prefs
-            .accounts
+            .profiles
             .set_order("build-box", ids(&[3, 0, 2, 1]));
-        let added = AccountState {
-            account: account(
+        let added = ProfileState {
+            profile: profile(
                 2,
                 "Client",
                 "/home/dev/.claude-client",
@@ -839,24 +840,24 @@ mod tests {
             devbox,
             MACHINE,
             "Client",
-            AccountColor::Sand,
-            Ok(ResponseBody::Account(added)),
+            ProfileColor::Sand,
+            Ok(ResponseBody::Profile(added)),
         );
         copied(
             &mut state,
             devbox,
             MACHINE,
             "Lab",
-            AccountColor::Pink,
+            ProfileColor::Pink,
             Err("the folder is taken".to_owned()),
         );
 
         assert_eq!(
-            state.prefs.accounts.color("devbox", AccountId::new(2)),
-            AccountColor::Sand
+            state.prefs.profiles.color("devbox", ProfileId::new(2)),
+            ProfileColor::Sand
         );
         // Client and Work in the first machine's order, then Main, which it lacks.
-        assert_eq!(accounts::ordered_ids(&state, devbox), ids(&[2, 1, 0]));
+        assert_eq!(profiles::ordered_ids(&state, devbox), ids(&[2, 1, 0]));
         assert!(
             state
                 .ui
@@ -867,13 +868,13 @@ mod tests {
     }
 
     #[test]
-    fn a_servers_accounts_copy_to_the_first_machine() {
+    fn a_servers_profiles_copy_to_the_first_machine() {
         let (mut state, devbox) = two_machines();
         the_machine_mut(&mut state).connection = ConnectionState::Connected;
         state
             .ui
             .pages
-            .replace(Page::Accounts(AccountsPage::List(AccountsView {
+            .replace(Page::Profiles(ProfilesPage::List(ProfilesView {
                 machine: devbox,
                 expanded: None,
                 machine_menu: false,
@@ -881,7 +882,7 @@ mod tests {
             })));
 
         open(&mut state);
-        toggle(&mut state, AccountId::DEFAULT);
+        toggle(&mut state, ProfileId::DEFAULT);
         let form = form(&state);
         let rows: Vec<(String, CopyWhat)> = rows(&state, &form)
             .into_iter()
@@ -910,8 +911,8 @@ mod tests {
         assert_eq!(
             sent,
             [(
-                Request::AccountsChange(AccountChangeParams {
-                    account: AccountId::DEFAULT,
+                Request::ProfilesChange(ProfileChangeParams {
+                    profile: ProfileId::DEFAULT,
                     name: Some("Main".to_owned()),
                     credentials: Some(CredentialSource::SignIn),
                 }),
@@ -919,16 +920,16 @@ mod tests {
             )]
         );
         assert!(matches!(
-            state.ui.pages.accounts(),
-            Some(AccountsPage::List(view)) if view.machine == MACHINE
+            state.ui.pages.profiles(),
+            Some(ProfilesPage::List(view)) if view.machine == MACHINE
         ));
     }
 
     #[test]
-    fn a_default_named_like_another_account_here_stays_as_it_is() {
+    fn a_default_named_like_another_profile_here_stays_as_it_is() {
         let (mut state, devbox) = two_machines();
         if let Some(known) = state.machines.get_mut(devbox) {
-            known.accounts = vec![account(
+            known.profiles = vec![profile(
                 0,
                 "Work",
                 "/home/dev/.claude",
@@ -937,7 +938,7 @@ mod tests {
         }
 
         open(&mut state);
-        toggle(&mut state, AccountId::DEFAULT);
+        toggle(&mut state, ProfileId::DEFAULT);
         let personal = rows(&state, &form(&state))
             .into_iter()
             .find(|row| row.label.id.is_default());
@@ -954,7 +955,7 @@ mod tests {
         );
         assert!(
             sent.iter()
-                .all(|outgoing| !matches!(outgoing.request, Request::AccountsChange(_)))
+                .all(|outgoing| !matches!(outgoing.request, Request::ProfilesChange(_)))
         );
     }
 
@@ -962,7 +963,7 @@ mod tests {
     fn the_notes_say_when_the_default_changes_its_key_and_when_the_target_lacks_one() {
         let (mut state, devbox) = two_machines();
         if let Some(known) = state.machines.get_mut(devbox) {
-            known.accounts[0].credentials = CredentialSource::Environment;
+            known.profiles[0].credentials = CredentialSource::Environment;
         }
         open(&mut state);
         let mut answered = |credentials| {

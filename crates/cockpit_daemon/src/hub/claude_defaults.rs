@@ -15,7 +15,7 @@ impl Hub {
             .model
             .as_deref()
             .map_or(Ok(()), agents::check_model)
-            .and_then(|()| self.probe(params.account, params.folder, params.model));
+            .and_then(|()| self.probe(params.profile, params.folder, params.model));
         let probe = match probe {
             Ok(probe) => probe,
             Err(error) => return respond(reply, Err(error)),
@@ -33,7 +33,7 @@ impl Hub {
 fn defaults(body: Value) -> Result<ResponseBody, ErrorBody> {
     let applied = HarnessKind::Claude
         .read_applied_settings(&body)
-        .map_err(|error| ErrorBody::new(ErrorCode::ClaudeFailed, error))?;
+        .map_err(|error| ErrorBody::new(ErrorCode::HarnessFailed, error))?;
     Ok(ResponseBody::ClaudeDefaults(ClaudeDefaults {
         model: applied.model,
         effort: applied.effort,
@@ -76,6 +76,6 @@ mod tests {
     fn an_answer_that_does_not_read_is_claudes_failure() {
         let answer = defaults(serde_json::json!({"applied": "none"}));
 
-        assert_eq!(answer.unwrap_err().code, ErrorCode::ClaudeFailed);
+        assert_eq!(answer.unwrap_err().code, ErrorCode::HarnessFailed);
     }
 }

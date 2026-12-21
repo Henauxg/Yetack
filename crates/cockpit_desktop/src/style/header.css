@@ -40,7 +40,7 @@
 }
 
 /* A click on the title renames the agent. The title gives way first down to 12em, then the status
-   and the account tag do. */
+   and the profile tag do. */
 .header-title h1 {
   flex: 1 1 12em;
   margin: 0;
@@ -192,7 +192,7 @@
   height: 7px;
 }
 
-/* Below the title's 12em, the status and the account tag shrink before the title does: the pill
+/* Below the title's 12em, the status and the profile tag shrink before the title does: the pill
    down to its dot, the tag down to a letter. */
 .title-line > .status-pill,
 .title-line > .acct-tag {

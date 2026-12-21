@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use cockpit_protocol::{AccountId, ClaudeSessionId, Effort, PermissionMode, Timestamp};
+use cockpit_protocol::{Effort, PermissionMode, ProfileId, SessionId, Timestamp};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -34,8 +34,9 @@ pub(super) struct Choices {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Kept {
-    session: ClaudeSessionId,
-    account: AccountId,
+    session: SessionId,
+    #[serde(rename = "account")]
+    profile: ProfileId,
     /// The folder it ran in: a conversation that moved may hold no line of it. An older daemon's
     /// file has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -81,17 +82,17 @@ fn readable_sessions<'de, D: Deserializer<'de>>(
 /// The folders the agents closed last ran in.
 #[derive(Debug, Default)]
 pub(super) struct ClosedFolders {
-    by_account: BTreeMap<AccountId, BTreeMap<ClaudeSessionId, PathBuf>>,
+    by_profile: BTreeMap<ProfileId, BTreeMap<SessionId, PathBuf>>,
 }
 
 impl ClosedFolders {
-    pub(super) fn get(&self, session: &ClaudeSessionId, account: AccountId) -> Option<&Path> {
-        let folder = self.by_account.get(&account)?.get(session)?;
+    pub(super) fn get(&self, session: &SessionId, profile: ProfileId) -> Option<&Path> {
+        let folder = self.by_profile.get(&profile)?.get(session)?;
         Some(folder)
     }
 }
 
-/// The choices of the agents closed last, by their session and account.
+/// The choices of the agents closed last, by their session and profile.
 #[derive(Debug, Default)]
 pub(crate) struct ClosedChoices {
     kept: ClosedFile,
@@ -126,14 +127,14 @@ impl ClosedChoices {
             return;
         }
         let sessions = &mut self.kept.sessions;
-        sessions.retain(|kept| (&kept.session, kept.account) != (session, record.account));
+        sessions.retain(|kept| (&kept.session, kept.profile) != (session, record.profile));
         // A file another version wrote may hold more.
         while sessions.len() >= MAX_KEPT {
             sessions.pop_front();
         }
         sessions.push_back(Kept {
             session: session.clone(),
-            account: record.account,
+            profile: record.profile,
             folder: Some(record.folder.clone()),
             choices: Choices {
                 model: record.model.clone(),
@@ -149,15 +150,15 @@ impl ClosedChoices {
     /// The choices of the session's last closed agent, for a resume asked at `asked_at`.
     pub(super) fn find(
         &self,
-        session: &ClaudeSessionId,
-        account: AccountId,
+        session: &SessionId,
+        profile: ProfileId,
         asked_at: Instant,
     ) -> Option<Found> {
         let kept = self
             .kept
             .sessions
             .iter()
-            .find(|kept| &kept.session == session && kept.account == account)?;
+            .find(|kept| &kept.session == session && kept.profile == profile)?;
         let undo = kept
             .closed_instant
             .is_some_and(|closed| asked_at.saturating_duration_since(closed) <= UNDO_FOR);
@@ -169,11 +170,11 @@ impl ClosedChoices {
     }
 
     /// The folder the session's last closed agent ran in.
-    pub(super) fn folder(&self, session: &ClaudeSessionId, account: AccountId) -> Option<&Path> {
+    pub(super) fn folder(&self, session: &SessionId, profile: ProfileId) -> Option<&Path> {
         self.kept
             .sessions
             .iter()
-            .find(|kept| &kept.session == session && kept.account == account)?
+            .find(|kept| &kept.session == session && kept.profile == profile)?
             .folder
             .as_deref()
     }
@@ -183,18 +184,18 @@ impl ClosedChoices {
         let mut folders = ClosedFolders::default();
         for kept in &self.kept.sessions {
             if let Some(folder) = &kept.folder {
-                let of_account = folders.by_account.entry(kept.account).or_default();
-                of_account.insert(kept.session.clone(), folder.clone());
+                let of_profile = folders.by_profile.entry(kept.profile).or_default();
+                of_profile.insert(kept.session.clone(), folder.clone());
             }
         }
         folders
     }
 
     /// Drops the session's choices, once a new agent took them.
-    pub(super) fn forget(&mut self, session: &ClaudeSessionId, account: AccountId) {
+    pub(super) fn forget(&mut self, session: &SessionId, profile: ProfileId) {
         let sessions = &mut self.kept.sessions;
         let before = sessions.len();
-        sessions.retain(|kept| (&kept.session, kept.account) != (session, account));
+        sessions.retain(|kept| (&kept.session, kept.profile) != (session, profile));
         if sessions.len() != before {
             self.save();
         }
@@ -219,16 +220,16 @@ impl ClosedChoices {
 mod tests {
     use std::path::PathBuf;
 
-    use cockpit_protocol::{AgentId, Mark, Position};
+    use cockpit_protocol::{AgentId, HarnessKind, Mark, Position};
 
     use super::*;
 
-    fn record(session: &str, account: AccountId, mode: PermissionMode) -> AgentRecord {
+    fn record(session: &str, profile: ProfileId, mode: PermissionMode) -> AgentRecord {
         AgentRecord {
             id: AgentId::new(1),
             title: "Fix the cart".to_owned(),
             folder: PathBuf::from("/srv/projects/shop"),
-            session: Some(ClaudeSessionId::new(session.to_owned())),
+            session: Some(SessionId::new(session.to_owned())),
             model: Some("opus[1m]".to_owned()),
             effort: Some(Effort::High),
             mode: Some(mode),
@@ -237,15 +238,16 @@ mod tests {
             past: None,
             position: Position::default(),
             process: None,
-            account,
+            profile,
+            harness: HarnessKind::ClaudeCode,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task: None,
         }
     }
 
-    fn session(name: &str) -> ClaudeSessionId {
-        ClaudeSessionId::new(name.to_owned())
+    fn session(name: &str) -> SessionId {
+        SessionId::new(name.to_owned())
     }
 
     fn closed_at() -> Timestamp {
@@ -261,14 +263,14 @@ mod tests {
         let mut closed = ClosedChoices::default();
         let now = Instant::now();
         closed.keep(
-            &record("session-1", AccountId::DEFAULT, PermissionMode::Auto),
+            &record("session-1", ProfileId::DEFAULT, PermissionMode::Auto),
             now,
             closed_at(),
         );
 
-        let found = closed.find(&session("session-1"), AccountId::DEFAULT, now);
-        closed.forget(&session("session-1"), AccountId::DEFAULT);
-        let again = closed.find(&session("session-1"), AccountId::DEFAULT, now);
+        let found = closed.find(&session("session-1"), ProfileId::DEFAULT, now);
+        closed.forget(&session("session-1"), ProfileId::DEFAULT);
+        let again = closed.find(&session("session-1"), ProfileId::DEFAULT, now);
 
         assert_eq!(
             found,
@@ -290,15 +292,15 @@ mod tests {
         let mut closed = ClosedChoices::default();
         let now = Instant::now();
         closed.keep(
-            &record("session-1", AccountId::DEFAULT, PermissionMode::Auto),
+            &record("session-1", ProfileId::DEFAULT, PermissionMode::Auto),
             now,
             closed_at(),
         );
         let soon = now.checked_add(UNDO_FOR).unwrap_or(now);
         let late = soon.checked_add(Duration::from_secs(1)).unwrap_or(soon);
 
-        let in_time = closed.find(&session("session-1"), AccountId::DEFAULT, soon);
-        let later = closed.find(&session("session-1"), AccountId::DEFAULT, late);
+        let in_time = closed.find(&session("session-1"), ProfileId::DEFAULT, soon);
+        let later = closed.find(&session("session-1"), ProfileId::DEFAULT, late);
 
         assert_eq!(in_time.map(|found| found.undo), Some(true));
         assert_eq!(
@@ -314,13 +316,13 @@ mod tests {
         let now = Instant::now();
         let mut closed = ClosedChoices::load(file.clone());
         closed.keep(
-            &record("session-1", AccountId::DEFAULT, PermissionMode::Auto),
+            &record("session-1", ProfileId::DEFAULT, PermissionMode::Auto),
             now,
             closed_at(),
         );
 
         let next_daemon = ClosedChoices::load(file);
-        let found = next_daemon.find(&session("session-1"), AccountId::DEFAULT, now);
+        let found = next_daemon.find(&session("session-1"), ProfileId::DEFAULT, now);
 
         assert_eq!(
             found.map(|found| (found.undo, found.closed_at, found.choices.mode)),
@@ -352,11 +354,11 @@ mod tests {
         let closed = ClosedChoices::load(file);
 
         assert_eq!(
-            closed.folder(&session("session-1"), AccountId::new(2)),
+            closed.folder(&session("session-1"), ProfileId::new(2)),
             Some(Path::new("/srv/work/shop"))
         );
         assert_eq!(
-            closed.find(&session("session-1"), AccountId::new(2), Instant::now()),
+            closed.find(&session("session-1"), ProfileId::new(2), Instant::now()),
             Some(Found {
                 choices: Choices {
                     model: Some("opus[1m]".to_owned()),
@@ -384,18 +386,18 @@ mod tests {
 
         let mut closed = ClosedChoices::load(file.clone());
         closed.keep(
-            &record("session-3", AccountId::DEFAULT, PermissionMode::Plan),
+            &record("session-3", ProfileId::DEFAULT, PermissionMode::Plan),
             now,
             closed_at(),
         );
         let next_daemon = ClosedChoices::load(file);
 
         assert_eq!(
-            mode(next_daemon.find(&session("session-2"), AccountId::DEFAULT, now)),
+            mode(next_daemon.find(&session("session-2"), ProfileId::DEFAULT, now)),
             Some(PermissionMode::Auto)
         );
         assert_eq!(
-            mode(next_daemon.find(&session("session-3"), AccountId::DEFAULT, now)),
+            mode(next_daemon.find(&session("session-3"), ProfileId::DEFAULT, now)),
             Some(PermissionMode::Plan)
         );
     }
@@ -409,18 +411,18 @@ mod tests {
         let closed = ClosedChoices::load(file);
 
         assert_eq!(
-            closed.find(&session("session-1"), AccountId::DEFAULT, Instant::now()),
+            closed.find(&session("session-1"), ProfileId::DEFAULT, Instant::now()),
             None
         );
     }
 
     #[test]
-    fn each_account_and_the_latest_close_of_a_session_count() {
+    fn each_profile_and_the_latest_close_of_a_session_count() {
         let mut closed = ClosedChoices::default();
         let now = Instant::now();
-        let other = AccountId::new(2);
+        let other = ProfileId::new(2);
         closed.keep(
-            &record("session-1", AccountId::DEFAULT, PermissionMode::Auto),
+            &record("session-1", ProfileId::DEFAULT, PermissionMode::Auto),
             now,
             closed_at(),
         );
@@ -430,29 +432,29 @@ mod tests {
             closed_at(),
         );
         closed.keep(
-            &record("session-1", AccountId::DEFAULT, PermissionMode::AcceptEdits),
+            &record("session-1", ProfileId::DEFAULT, PermissionMode::AcceptEdits),
             now,
             closed_at(),
         );
 
-        let default_account = closed.find(&session("session-1"), AccountId::DEFAULT, now);
-        let other_account = closed.find(&session("session-1"), other, now);
+        let default_profile = closed.find(&session("session-1"), ProfileId::DEFAULT, now);
+        let other_profile = closed.find(&session("session-1"), other, now);
 
-        assert_eq!(mode(default_account), Some(PermissionMode::AcceptEdits));
-        assert_eq!(mode(other_account), Some(PermissionMode::Plan));
+        assert_eq!(mode(default_profile), Some(PermissionMode::AcceptEdits));
+        assert_eq!(mode(other_profile), Some(PermissionMode::Plan));
     }
 
     #[test]
     fn a_fork_without_its_own_session_keeps_no_choices() {
         let mut closed = ClosedChoices::default();
         let now = Instant::now();
-        let mut fork = record("session-1", AccountId::DEFAULT, PermissionMode::Plan);
+        let mut fork = record("session-1", ProfileId::DEFAULT, PermissionMode::Plan);
         fork.resume_as = ResumeAs::Fork;
 
         closed.keep(&fork, now, closed_at());
 
         assert_eq!(
-            closed.find(&session("session-1"), AccountId::DEFAULT, now),
+            closed.find(&session("session-1"), ProfileId::DEFAULT, now),
             None,
             "the session is its original's"
         );
@@ -465,16 +467,16 @@ mod tests {
         for index in 0..=MAX_KEPT {
             let name = format!("session-{index}");
             closed.keep(
-                &record(&name, AccountId::DEFAULT, PermissionMode::Auto),
+                &record(&name, ProfileId::DEFAULT, PermissionMode::Auto),
                 now,
                 closed_at(),
             );
         }
 
-        let oldest = closed.find(&session("session-0"), AccountId::DEFAULT, now);
+        let oldest = closed.find(&session("session-0"), ProfileId::DEFAULT, now);
         let newest = closed.find(
             &session(&format!("session-{MAX_KEPT}")),
-            AccountId::DEFAULT,
+            ProfileId::DEFAULT,
             now,
         );
 

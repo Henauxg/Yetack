@@ -1,7 +1,6 @@
 //! The hub: one task that owns every agent, numbers the events, logs them, and sends them to every
 //! connected client.
 
-mod accounts;
 mod agents;
 mod claude_command;
 mod claude_defaults;
@@ -14,6 +13,7 @@ mod history;
 mod input;
 mod order;
 mod past_sessions;
+mod profiles;
 mod requests;
 mod restore;
 mod scheduled;

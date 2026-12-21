@@ -7,17 +7,17 @@ use std::time::{Duration, SystemTime};
 
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    AccountId, AgentDetails, AgentId, AgentStatus, AgentSummary, AnswerState, Approval,
-    ApprovalAnswer, ApprovalDecision, AskedQuestion, BackgroundTask, BackgroundTaskId,
-    BackgroundTaskKind, BackgroundTaskStatus, Base64, ChangedFile, ClaudeCodeVersion,
-    ClaudeSessionId, CommandKind, ContextCategory, ContextUsage, CostUsd, EditTexts, Effort,
-    EffortSource, ErrorBody, ErrorCode, FileEdit, HistoryPage, Image, ImageMediaType, ItemBody,
-    ItemId, Mark, McpScope, McpServer, McpServerStatus, McpTool, McpTransport, NoticeKind,
-    OlderItems, PendingId, PermissionMode, Plan, Position, PromptId, Question, QuestionAnswer,
-    QuestionOption, RELEASE_VERSION, Repository, Request, ResponseBody, Selection, SessionUse,
-    SignInWait, SlashCommand, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
-    TaskListItem, TaskProgress, TaskStatus, Timestamp, TokenUsage, ToolCall, ToolCallStatus,
-    TranscriptItem, TurnEnd, TurnOutcome, UserMessage, WaitingPrompt, WaitingState,
+    AgentDetails, AgentId, AgentStatus, AgentSummary, AnswerState, Approval, ApprovalAnswer,
+    ApprovalDecision, AskedQuestion, BackgroundTask, BackgroundTaskId, BackgroundTaskKind,
+    BackgroundTaskStatus, Base64, ChangedFile, CommandKind, ContextCategory, ContextUsage, CostUsd,
+    EditTexts, Effort, EffortSource, ErrorBody, ErrorCode, FileEdit, HarnessKind, HarnessVersion,
+    HistoryPage, Image, ImageMediaType, ItemBody, ItemId, Mark, McpScope, McpServer,
+    McpServerStatus, McpTool, McpTransport, NoticeKind, OlderItems, PendingId, PermissionMode,
+    Plan, Position, ProfileId, PromptId, Question, QuestionAnswer, QuestionOption, RELEASE_VERSION,
+    Repository, Request, ResponseBody, Selection, SessionId, SessionUse, SignInWait, SlashCommand,
+    Subagent, SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem, TaskProgress,
+    TaskStatus, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd,
+    TurnOutcome, UserMessage, WaitingPrompt, WaitingState,
 };
 use serde_json::Value;
 
@@ -54,7 +54,7 @@ pub const GONE_FOLDER: &str = "/home/dev/projects/legacy-db";
 /// conversation is long, and it loads when the agent first opens, as a daemon's would.
 pub const LIVE_AGENT: u32 = 7;
 
-/// The agent whose account waits for a sign-in, and its folder.
+/// The agent whose profile waits for a sign-in, and its folder.
 pub const SIGN_IN_AGENT: u32 = 9;
 const SIGN_IN_FOLDER: &str = "/home/dev/projects/billing";
 
@@ -314,15 +314,16 @@ pub fn summary(parts: SummaryParts<'_>, now: SystemTime) -> AgentSummary {
         last_activity_at: Some(at(now, last_activity)),
         quiet_since: turn_started.map(|_| at(now, DEMO_QUIET_SECONDS)),
         turn_started_at: turn_started.map(|seconds| at(now, seconds)),
-        session: Some(ClaudeSessionId::new(format!("demo-session-{}", parts.id))),
+        session: Some(SessionId::new(format!("demo-session-{}", parts.id))),
         session_use: SessionUse::Own,
         position: Position::default(),
-        account: AccountId::DEFAULT,
+        profile: ProfileId::DEFAULT,
+        harness: HarnessKind::ClaudeCode,
         sign_in_wait: SignInWait::NotWaiting,
         background_running: 0,
         mark: Mark::Unmarked,
         repository: demo_repository(parts.folder),
-        claude_code_version: Some(ClaudeCodeVersion::new(
+        harness_version: Some(HarnessVersion::new(
             claude_code_version::TESTED_VERSION.to_owned(),
         )),
         next_scheduled_at: None,
@@ -415,6 +416,7 @@ fn call(tool: &str, summary: &str, status: ToolCallStatus, output: Option<&str>)
     ToolCall {
         tool: tool.to_owned(),
         summary: summary.to_owned(),
+        kind: None,
         input: Value::Null,
         status,
         output: output.map(str::to_owned),
@@ -1358,7 +1360,7 @@ fn benchmark_agent(now: SystemTime) -> SampleAgent {
     summary.task_progress = Some(TaskProgress { done: 4, total: 4 });
     summary.model = Some("claude-sonnet-5-5".to_owned());
     summary.mode = PermissionMode::AcceptEdits;
-    summary.claude_code_version = Some(ClaudeCodeVersion::new("2.3.1".to_owned()));
+    summary.harness_version = Some(HarnessVersion::new("2.3.1".to_owned()));
     let items = vec![
         item(
             1,
@@ -1480,7 +1482,7 @@ fn exited_agent(now: SystemTime) -> SampleAgent {
     }
 }
 
-/// An agent of the client account, whose first message found no login.
+/// An agent of the client profile, whose first message found no login.
 fn sign_in_agent(now: SystemTime) -> SampleAgent {
     let mut summary = summary(
         SummaryParts {
@@ -1508,7 +1510,7 @@ fn sign_in_agent(now: SystemTime) -> SampleAgent {
             2,
             None,
             ItemBody::Notice {
-                text: "The account Client is not signed in, or its login expired. Run this command in a terminal on the daemon's machine to sign in, then send your message again: CLAUDE_CONFIG_DIR='/home/dev/.claude-client' claude auth login".to_owned(),
+                text: "The profile Client is not signed in, or its login expired. Run this command in a terminal on the daemon's machine to sign in, then send your message again: CLAUDE_CONFIG_DIR='/home/dev/.claude-client' claude auth login".to_owned(),
                 detail: None,
                 kind: NoticeKind::Plain,
             },
@@ -1521,7 +1523,7 @@ fn sign_in_agent(now: SystemTime) -> SampleAgent {
                 cost: CostUsd::new(0.0),
                 usage: TokenUsage::default(),
                 outcome: TurnOutcome::NotSignedIn,
-                error: Some("The account is not signed in".to_owned()),
+                error: Some("The profile is not signed in".to_owned()),
                 ended_at: None,
             }),
         ),

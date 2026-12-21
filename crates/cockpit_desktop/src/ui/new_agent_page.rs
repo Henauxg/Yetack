@@ -1,4 +1,4 @@
-//! The new agent page (Ctrl+N), a tab of the docks (`ui/pages.rs`): the machine, account and
+//! The new agent page (Ctrl+N), a tab of the docks (`ui/pages.rs`): the machine, profile and
 //! project, then a folder to start in or a session to resume.
 
 use std::path::{Path, PathBuf};
@@ -7,11 +7,11 @@ use cockpit_app::daemon_label::DaemonPlace;
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::path_style::{self, PathStyle};
-use cockpit_app::prefs::AccountColor;
-use cockpit_app::state::accounts::{self, AccountLabel};
+use cockpit_app::prefs::ProfileColor;
 use cockpit_app::state::actions::{self, StartField};
 use cockpit_app::state::folder_field::{self, FieldOwner};
 use cockpit_app::state::pages::{self, PageKey};
+use cockpit_app::state::profiles::{self, ProfileLabel};
 use cockpit_app::state::projects::{self, ProjectKey};
 use cockpit_app::state::prompt_box::PromptField;
 use cockpit_app::state::{
@@ -24,11 +24,11 @@ use rfd::AsyncFileDialog;
 use crate::bridge::{self, FOLDER_FIELD_ID, HIGHLIGHTED_CLASS};
 use crate::connection::{Clock, Cockpit};
 use crate::local;
-use crate::ui::accounts::{AccountMini, AccountPicker};
 use crate::ui::folder_field::{FolderRows, folder_key, show_resolved, type_folder};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::MachinePicker;
 use crate::ui::presence::Presence;
+use crate::ui::profiles::{ProfileMini, ProfilePicker};
 use crate::ui::projects_tab;
 use crate::ui::prompt_box::{PromptBox, PromptTarget};
 use crate::ui::prompt_menus::{ModePick, ModelPick};
@@ -50,7 +50,7 @@ const AUTOMATIC: &str = "Automatic";
 const NAME_FIELD_ID: &str = "new-agent-name";
 const NEW_AGENT_MACHINE_ID: &str = "new-agent-machine";
 
-/// The new agent page: the machine, account and project, then a folder to start in or a session
+/// The new agent page: the machine, profile and project, then a folder to start in or a session
 /// to resume.
 #[component]
 pub(super) fn NewAgentPage(form: NewAgentForm) -> Element {
@@ -94,7 +94,7 @@ pub(super) fn NewAgentPage(form: NewAgentForm) -> Element {
     }
 }
 
-/// The machine, the account and the project, which both tabs use. Each shows once there is a
+/// The machine, the profile and the project, which both tabs use. Each shows once there is a
 /// choice.
 #[component]
 fn NewAgentTarget(form: NewAgentForm) -> Element {
@@ -109,24 +109,24 @@ fn NewAgentTarget(form: NewAgentForm) -> Element {
     } else {
         String::new()
     };
-    let (machines, account, account_title, projects) = {
+    let (machines, profile, profile_title, projects) = {
         let state = cockpit.state.read();
-        let account = accounts::shows_labels(&state, form.machine)
-            .then(|| accounts::new_agent_account(&state, &form));
+        let profile = profiles::shows_labels(&state, form.machine)
+            .then(|| profiles::new_agent_profile(&state, &form));
         let projects = FormProjects::new(&state, &form, typed_folder.trim());
         (
             machine_picker::all_options(&state),
-            account,
-            accounts::picker_title(&state, &form),
+            profile,
+            profiles::picker_title(&state, &form),
             projects,
         )
     };
     let has_projects = !projects.targets.is_empty();
-    if machines.is_empty() && account.is_none() && !has_projects {
+    if machines.is_empty() && profile.is_none() && !has_projects {
         return rsx! {};
     }
     let machine_open = form.menu == Some(FormMenu::Machine);
-    let account_open = form.menu == Some(FormMenu::Account);
+    let profile_open = form.menu == Some(FormMenu::Profile);
     let project_open = form.menu == Some(FormMenu::Project);
     let project_button = projects.button();
     let project_shown = match (&projects.picked, &projects.automatic) {
@@ -159,20 +159,20 @@ fn NewAgentTarget(form: NewAgentForm) -> Element {
                     }
                 }
             }
-            if let Some(account) = account {
+            if let Some(profile) = profile {
                 div { class: "field-group",
-                    span { class: "field-label", "Account" }
-                    AccountPicker {
+                    span { class: "field-label", "Profile" }
+                    ProfilePicker {
                         machine: form.machine,
-                        account,
-                        open: account_open,
-                        title: account_title.clone(),
+                        profile,
+                        open: profile_open,
+                        title: profile_title.clone(),
                         manage: true,
                         on_toggle: move |()| change_form(cockpit, |form| {
-                            form.menu = (form.menu != Some(FormMenu::Account)).then_some(FormMenu::Account);
+                            form.menu = (form.menu != Some(FormMenu::Profile)).then_some(FormMenu::Profile);
                         }),
                         on_pick: move |id| cockpit.update_with_drafts(|state, drafts| {
-                            accounts::pick_new_agent_account(state, drafts, id);
+                            profiles::pick_new_agent_profile(state, drafts, id);
                         }),
                     }
                 }
@@ -290,7 +290,7 @@ fn StartForm(form: NewAgentForm) -> Element {
         let mut folders: Vec<RecentRow> = projects::recent_folders(&state, form.machine, picked)
             .into_iter()
             .map(|folder| RecentRow {
-                account: accounts::label(&state, form.machine, folder.recent.account),
+                profile: profiles::label(&state, form.machine, folder.recent.profile),
                 // Once a project is picked, every row is its own.
                 project: (picked.is_none() && folder.project != ProjectKey::None)
                     .then(|| FormProject::new(&state, folder.project)),
@@ -450,7 +450,7 @@ fn StartForm(form: NewAgentForm) -> Element {
                         role: "radiogroup",
                         aria_label: "Recent folders",
                         onmouseleave: move |_| pointed.set(None),
-                        for RecentRow { folder, used, account, project } in folders {
+                        for RecentRow { folder, used, profile, project } in folders {
                             {
                                 let shown = path_style::shown(&folder);
                                 let checked = typed_folder == shown;
@@ -493,8 +493,8 @@ fn StartForm(form: NewAgentForm) -> Element {
                                                 span { class: "folder-project-name", "{project.name}" }
                                             }
                                         }
-                                        if let Some(label) = account {
-                                            AccountMini { label }
+                                        if let Some(label) = profile {
+                                            ProfileMini { label }
                                         }
                                         span { class: "folder-used", "{used}" }
                                     }
@@ -598,7 +598,7 @@ fn pick_machine(cockpit: Cockpit, machine: MachineId) {
 struct RecentRow {
     folder: PathBuf,
     used: Timestamp,
-    account: Option<AccountLabel>,
+    profile: Option<ProfileLabel>,
     project: Option<FormProject>,
 }
 
@@ -618,7 +618,7 @@ impl FormProject {
         Self {
             key,
             name: look.name,
-            color: look.color.map(AccountColor::css),
+            color: look.color.map(ProfileColor::css),
             temporary: look.temporary,
         }
     }

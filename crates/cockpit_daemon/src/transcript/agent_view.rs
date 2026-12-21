@@ -7,18 +7,19 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cockpit_protocol::{
-    AccountId, AgentDetails, AgentId, AgentStatus, AgentSummary, Answer, AnswerState, Approval,
-    BackgroundTask, BackgroundTaskId, BackgroundTaskKind, BackgroundTaskStatus, ClaudeCodeVersion,
-    ClaudeSessionId, ContextUsage, CostUsd, Effort, EffortSource, Event, Image, ItemBody, ItemId,
-    Mark, McpServer, MessageOrigin, NoticeKind, PendingId, PermissionMode, Plan, Position, Prompt,
-    PromptId, Question, Repository, ScheduledPrompt, SessionUse, SignInWait, SlashCommand,
-    SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem, Timestamp, ToolCall,
-    ToolCallStatus, TranscriptItem, TurnEnd, UserMessage, WaitingPrompt, WaitingState,
+    AgentDetails, AgentId, AgentStatus, AgentSummary, Answer, AnswerState, Approval,
+    BackgroundTask, BackgroundTaskId, BackgroundTaskKind, BackgroundTaskStatus, ContextUsage,
+    CostUsd, Effort, EffortSource, Event, HarnessKind, HarnessVersion, Image, ItemBody, ItemId,
+    Mark, McpServer, McpToolId, MessageOrigin, NoticeKind, PendingId, PermissionMode, Plan,
+    Position, ProfileId, Prompt, PromptId, Question, Repository, ScheduledPrompt, SessionId,
+    SessionUse, SignInWait, SlashCommand, SubagentRun, SubagentStatus, SubagentToolCall,
+    TaskListItem, Timestamp, ToolCall, ToolCallStatus, ToolKind, TranscriptItem, TurnEnd,
+    UserMessage, WaitingPrompt, WaitingState,
 };
 
 use crate::harness::PlanUsageReport;
 use crate::transcript::subagents::{Ended, Started, TaskCounts};
-use crate::transcript::tools::{ChangedLines, McpToolId, ToolKind};
+use crate::transcript::tools::ChangedLines;
 use crate::transcript::{details, subagents, tools};
 
 /// What the hub does after a line, beyond publishing the view's events.
@@ -26,12 +27,12 @@ use crate::transcript::{details, subagents, tools};
 pub(crate) enum FollowUp {
     /// The turn ended: ask for the context usage, and send the next queued prompt.
     TurnEnded,
-    /// The account's plan usage may have changed.
+    /// The profile's plan usage may have changed.
     PlanUsage(PlanUsageReport),
-    /// The agent spent this, at API prices, since the last such follow-up: the account's spend
+    /// The agent spent this, at API prices, since the last such follow-up: the profile's spend
     /// counts it.
     Spent(CostUsd),
-    /// The harness could not sign in to the agent's account: the transcript needs to say how to
+    /// The harness could not sign in to the agent's profile: the transcript needs to say how to
     /// sign in. Once per turn.
     SignInNeeded,
 }
@@ -140,8 +141,6 @@ pub(crate) struct AgentView {
     /// What sent each waiting prompt in the user's place, for its item once the agent reads it.
     origins: HashMap<PromptId, MessageOrigin>,
     next_prompt: PromptId,
-    /// What each tool call does, by its item.
-    tool_kinds: HashMap<ItemId, ToolKind>,
     /// Calls per MCP tool, for the MCP servers' tool counts.
     mcp_calls: HashMap<McpToolId, u32>,
 }
@@ -166,7 +165,6 @@ impl AgentView {
             sign_in_failed_at: None,
             origins: HashMap::new(),
             next_prompt: PromptId::new(1),
-            tool_kinds: HashMap::new(),
             mcp_calls: HashMap::new(),
         }
     }
@@ -240,12 +238,13 @@ impl AgentView {
             session: None,
             session_use: SessionUse::Own,
             position: Position::default(),
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
+            harness: HarnessKind::default(),
             sign_in_wait: SignInWait::NotWaiting,
             background_running: 0,
             mark: Mark::Unmarked,
             repository: None,
-            claude_code_version: None,
+            harness_version: None,
             next_scheduled_at: None,
             task: None,
         };
@@ -256,9 +255,6 @@ impl AgentView {
     pub(crate) fn keep_newest(&mut self, keep: usize) {
         let older = self.items.len().saturating_sub(keep);
         self.items.drain(..older);
-        let items = &self.items;
-        self.tool_kinds
-            .retain(|id, _| find_item(items, *id).is_some());
         self.changes.clear();
     }
 
@@ -597,9 +593,9 @@ impl AgentView {
         self.pending.clear();
     }
 
-    /// The account's credentials file was written at `modified`. An agent whose turn found no
+    /// The profile's credentials file was written at `modified`. An agent whose turn found no
     /// login before that stops waiting for you. Returns whether it did.
-    pub(crate) fn account_signed_in(&mut self, modified: Timestamp) -> bool {
+    pub(crate) fn profile_signed_in(&mut self, modified: Timestamp) -> bool {
         let failed_before = self
             .sign_in_failed_at
             .or(self.summary.last_activity_at)
@@ -714,7 +710,7 @@ impl AgentView {
 
     /// The files the agent read or changed, most recent first, each once.
     pub(crate) fn touched_files(&self) -> Vec<PathBuf> {
-        tools::touched_files(&self.items, &self.tool_kinds, &self.details.changed_files)
+        tools::touched_files(&self.items, &self.details.changed_files)
     }
 
     /// Gives each tool call that has no kind yet, such as one read back from the log or from a
@@ -723,12 +719,11 @@ impl AgentView {
         &mut self,
         kind_of: impl Fn(&ToolCall, &[McpServer]) -> ToolKind,
     ) {
-        for item in &self.items {
-            if let ItemBody::ToolCall(call) | ItemBody::Subagent(call) = &item.body
-                && !self.tool_kinds.contains_key(&item.id)
+        for item in &mut self.items {
+            if let ItemBody::ToolCall(call) | ItemBody::Subagent(call) = &mut item.body
+                && call.kind.is_none()
             {
-                let kind = kind_of(call, &self.details.mcp_servers);
-                self.tool_kinds.insert(item.id, kind);
+                call.kind = Some(kind_of(call, &self.details.mcp_servers));
             }
         }
     }
@@ -751,7 +746,7 @@ impl AgentView {
     pub(crate) fn set_default_effort(&mut self, effort: Option<Effort>) {
         self.summary.effort = effort;
         self.summary.effort_source = if effort.is_some() {
-            EffortSource::ClaudeCodeDefault
+            EffortSource::HarnessDefault
         } else {
             EffortSource::Chosen
         };
@@ -766,8 +761,8 @@ impl AgentView {
         self.summary.folder = folder;
     }
 
-    pub(crate) fn set_account(&mut self, account: AccountId) {
-        self.summary.account = account;
+    pub(crate) fn set_profile(&mut self, profile: ProfileId) {
+        self.summary.profile = profile;
     }
 
     pub(crate) fn set_repository(&mut self, repository: Option<Repository>) {
@@ -786,12 +781,12 @@ impl AgentView {
         self.summary.mark = mark;
     }
 
-    pub(crate) fn set_session(&mut self, session: ClaudeSessionId) {
+    pub(crate) fn set_session(&mut self, session: SessionId) {
         self.summary.session = Some(session);
     }
 
-    pub(crate) fn set_harness_version(&mut self, version: ClaudeCodeVersion) {
-        self.summary.claude_code_version = Some(version);
+    pub(crate) fn set_harness_version(&mut self, version: HarnessVersion) {
+        self.summary.harness_version = Some(version);
     }
 
     pub(crate) fn set_activity(&mut self, activity: Option<String>) {
@@ -860,25 +855,20 @@ impl AgentView {
 
     /// A tool call starts, as a subagent's item when it starts a subagent. A call of an MCP tool
     /// counts for its server.
-    pub(crate) fn start_tool_call(
-        &mut self,
-        parent: Option<ItemId>,
-        call: ToolCall,
-        kind: ToolKind,
-    ) -> ItemId {
-        let body = if kind == ToolKind::Subagent {
+    pub(crate) fn start_tool_call(&mut self, parent: Option<ItemId>, call: ToolCall) -> ItemId {
+        let kind = call.kind.clone();
+        let body = if kind == Some(ToolKind::Subagent) {
             ItemBody::Subagent(call)
         } else {
             ItemBody::ToolCall(call)
         };
         let item = self.push_item(parent, body);
-        if let ToolKind::Mcp(tool) = &kind {
-            let count = self.mcp_calls.entry(tool.clone()).or_default();
+        if let Some(ToolKind::Mcp(tool)) = kind {
+            let count = self.mcp_calls.entry(tool).or_default();
             *count = count.saturating_add(1);
             details::count_mcp_calls(&mut self.details.mcp_servers, &self.mcp_calls);
             self.details_changed = true;
         }
-        self.tool_kinds.insert(item, kind);
         item
     }
 

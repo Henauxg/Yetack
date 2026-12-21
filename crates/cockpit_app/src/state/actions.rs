@@ -8,15 +8,15 @@ use std::time::{Instant, SystemTime};
 
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    AccountId, AgentId, AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState,
-    ApprovalAnswer, ApprovalDecision, BackgroundTaskId, COMMAND_PREFIX, ClaudeSessionId,
-    CommandKind, Effort, EffortSource, IgnoredSearch, Image, ItemBody, ItemId,
-    MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES_BYTES, McpRemoveParams, McpScope, McpToggleAction,
-    McpToggleParams, MoveParams, PastSession, PathOrigin, PendingId, PermissionMode, Placed,
-    PlanAnswer, PlanDecision, Prompt, PromptDelivery, PromptId, PromptParams, Question,
+    AgentId, AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState,
+    ApprovalAnswer, ApprovalDecision, BackgroundTaskId, COMMAND_PREFIX, CommandKind, Effort,
+    EffortSource, IgnoredSearch, Image, ItemBody, ItemId, MAX_PROMPT_IMAGE_BYTES,
+    MAX_PROMPT_IMAGES_BYTES, McpRemoveParams, McpScope, McpToggleAction, McpToggleParams,
+    MoveParams, PastSession, PathOrigin, PendingId, PermissionMode, Placed, PlanAnswer,
+    PlanDecision, ProfileId, Prompt, PromptDelivery, PromptId, PromptParams, Question,
     QuestionAnswer, QueuedPromptParams, ReadFileParams, RenameParams, Request, Selection,
-    SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams, SlashCommand, StartParams,
-    StopTaskParams, Timestamp, TranscriptItem,
+    SessionId, SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams, SlashCommand,
+    StartParams, StopTaskParams, Timestamp, TranscriptItem,
 };
 use strum::VariantArray;
 
@@ -41,9 +41,9 @@ use super::ui_state::{
 };
 use super::utf16_offset::Utf16Offset;
 use super::{
-    accounts, blocks_view, claude_defaults, docks, export, file_edits, file_reread, file_tree,
-    folder_field, grouping, list_search, machine_sources, open_file, past_sessions, projects,
-    quotes, send_later, sending, stop_session, terminals, title_emoji,
+    blocks_view, claude_defaults, docks, export, file_edits, file_reread, file_tree, folder_field,
+    grouping, list_search, machine_sources, open_file, past_sessions, profiles, projects, quotes,
+    send_later, sending, stop_session, terminals, title_emoji,
 };
 use crate::format::{self, MODE_CHOICES, MODEL_CHOICES};
 use crate::machine::MachineId;
@@ -1440,7 +1440,7 @@ pub fn follow_stop_dialog(state: &mut AppState) {
 pub fn has_turn(state: &AppState, agent: AgentId) -> bool {
     state.agents.get(&agent).is_some_and(|entry| {
         matches!(
-            accounts::turn_status(&entry.summary),
+            profiles::turn_status(&entry.summary),
             AgentStatus::Working | AgentStatus::NeedsYou
         )
     })
@@ -3066,7 +3066,7 @@ pub fn show_all_agents(state: &mut AppState) {
 /// be lost and the agent closes at once.
 pub fn close_warning(entry: &AgentEntry, drafts: &Drafts) -> Option<String> {
     let mut losses = Vec::new();
-    match accounts::turn_status(&entry.summary) {
+    match profiles::turn_status(&entry.summary) {
         AgentStatus::Working => losses.push("is working"),
         AgentStatus::NeedsYou => losses.push("waits for your answer"),
         AgentStatus::Idle | AgentStatus::Exited => {}
@@ -3148,13 +3148,13 @@ pub fn undo_close(state: &mut AppState) -> Vec<Outgoing> {
     let shared = state.agents.values().any(|entry| {
         MachineId::of(entry.id()) == machine
             && app_state::own_session(&entry.summary) == Some(&session)
-            && entry.summary.account == closed.account
+            && entry.summary.profile == closed.profile
     });
     if !shared {
         state.ui.reopening = Some(Reopening {
             session: session.clone(),
             machine,
-            account: closed.account,
+            profile: closed.profile,
             before: closed.before,
             project: closed.project,
         });
@@ -3162,7 +3162,7 @@ pub fn undo_close(state: &mut AppState) -> Vec<Outgoing> {
     vec![Outgoing {
         request: Request::SessionsResume(SessionResumeParams {
             session,
-            account: closed.account,
+            profile: closed.profile,
         }),
         purpose: Purpose::Reopen,
         to: machine,
@@ -3236,8 +3236,8 @@ const NEW_AGENT_MODE: PermissionMode = PermissionMode::Auto;
 
 /// Opens the new agent page as a copy of the selected agent, else of the last agent started
 /// (`AppState::copied_agent`): on its machine, its project when it was picked by hand, its
-/// model, effort and permission mode. The selected agent's folder and account follow too
-/// (`opening_folder`, `accounts::new_agent_account`). A machine that does not answer gives way
+/// model, effort and permission mode. The selected agent's folder and profile follow too
+/// (`opening_folder`, `profiles::new_agent_profile`). A machine that does not answer gives way
 /// to this computer and its last used folder. Without an agent, the model and mode are Opus and
 /// Auto. A mode the mode menu does not offer, or Plan, which is usually for a while, is not
 /// carried over. The past sessions are listed again, since sessions end and start while the app
@@ -3349,7 +3349,7 @@ pub fn start_agent(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
     let Some(form) = state.ui.pages.new_agent() else {
         return Vec::new();
     };
-    let account = accounts::new_agent_account(state, form);
+    let profile = profiles::new_agent_profile(state, form);
     let machine = form.machine;
     let project = form.project.clone();
     let prompt = &drafts.new_agent.prompt;
@@ -3369,7 +3369,7 @@ pub fn start_agent(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
             text: text.to_owned(),
             images: prompt.images.clone(),
         }),
-        account,
+        profile,
     };
     with_new_agent_form(state, |form| {
         form.starting = true;
@@ -3453,7 +3453,7 @@ pub fn pick_new_agent_machine(
     with_new_agent_form(state, |form| {
         form.machine = machine;
         form.folders = None;
-        form.account = None;
+        form.profile = None;
         form.menu = None;
         form.defaults_folder = claude_defaults::field_folder(drafts);
     });
@@ -3517,13 +3517,13 @@ pub fn toggle_new_agent_menu(state: &mut AppState, drafts: &Drafts, menu: FormMe
     }
 }
 
-/// The past sessions the "Resume a session" tab lists: those no agent runs, of `account` when
+/// The past sessions the "Resume a session" tab lists: those no agent runs, of `profile` when
 /// it is one the daemon has, whose title or folder holds the query, newest first. A session's
 /// title is its first prompt unless it was named.
 pub fn resumable_sessions<'state>(
     state: &'state AppState,
     query: &str,
-    account: Option<AccountId>,
+    profile: Option<ProfileId>,
 ) -> Vec<&'state PastSession> {
     let machine = state
         .ui
@@ -3534,8 +3534,8 @@ pub fn resumable_sessions<'state>(
     let Some(machine) = machine else {
         return Vec::new();
     };
-    let account = account.filter(|&id| accounts::account(state, machine, id).is_some());
-    let running: BTreeSet<&ClaudeSessionId> = state
+    let profile = profile.filter(|&id| profiles::profile(state, machine, id).is_some());
+    let running: BTreeSet<&SessionId> = state
         .agents
         .values()
         .filter_map(|entry| app_state::own_session(&entry.summary))
@@ -3547,7 +3547,7 @@ pub fn resumable_sessions<'state>(
         .flat_map(|known| known.sessions.loaded())
         .flatten()
         .filter(|session| !running.contains(&session.id))
-        .filter(|session| account.is_none_or(|id| session.account == id))
+        .filter(|session| profile.is_none_or(|id| session.profile == id))
         .filter(|session| {
             list_search::matches(query, &[&session.title, &session.folder.to_string_lossy()])
         })
@@ -3563,14 +3563,14 @@ pub fn session_query(drafts: &mut Drafts, query: String, now: Instant) {
     drafts.new_agent.session_typed_at = Some(now);
 }
 
-/// The sessions the "Resume a session" tab lists: those of the page's account that its search
+/// The sessions the "Resume a session" tab lists: those of the page's profile that its search
 /// finds.
 pub fn listed_sessions<'state>(
     state: &'state AppState,
     drafts: &Drafts,
 ) -> Vec<&'state PastSession> {
-    let account = accounts::resume_account(state);
-    resumable_sessions(state, &drafts.new_agent.sessions.query, account)
+    let profile = profiles::resume_profile(state);
+    resumable_sessions(state, &drafts.new_agent.sessions.query, profile)
 }
 
 pub fn session_move(state: &AppState, drafts: &mut Drafts, direction: Direction) {
@@ -3593,21 +3593,21 @@ pub fn session_pick(state: &mut AppState, drafts: &Drafts, index: Option<usize>)
     }
     let index = index.unwrap_or(drafts.new_agent.sessions.highlighted);
     let view = past_sessions::view(state, drafts);
-    let Some((session, account)) = view
+    let Some((session, profile)) = view
         .rows()
         .get(index)
-        .map(|session| (session.id.clone(), session.account))
+        .map(|session| (session.id.clone(), session.profile))
     else {
         return Vec::new();
     };
-    resume_session(state, session, account)
+    resume_session(state, session, profile)
 }
 
-/// Resumes a session of the account's folder.
+/// Resumes a session of the profile's folder.
 pub fn resume_session(
     state: &mut AppState,
-    session: ClaudeSessionId,
-    account: AccountId,
+    session: SessionId,
+    profile: ProfileId,
 ) -> Vec<Outgoing> {
     let mut machine = state.machines.first();
     let mut project = None;
@@ -3625,12 +3625,12 @@ pub fn resume_session(
     vec![Outgoing {
         request: Request::SessionsResume(SessionResumeParams {
             session: session.clone(),
-            account,
+            profile,
         }),
         purpose: Purpose::ResumeSession {
             project,
             session,
-            account,
+            profile,
         },
         to: machine,
     }]
@@ -3643,10 +3643,11 @@ mod tests {
 
     use cockpit_client::RequestError;
     use cockpit_protocol::{
-        Account, AgentDetails, AskedQuestion, Base64, ChangedFile, CommandKind, CommitHash,
-        CredentialSource, EditTexts, ErrorBody, ErrorCode, FileEdit, HistoryPage, ImageMediaType,
-        Method, NoticeKind, OlderItems, Position, QuestionOption, Repository, ResponseBody,
-        SessionUse, Timestamp, ToolCall, ToolCallStatus, TranscriptItem, UserMessage,
+        AgentDetails, AskedQuestion, Base64, ChangedFile, CommandKind, CommitHash,
+        CredentialSource, EditTexts, ErrorBody, ErrorCode, FileEdit, HarnessKind, HistoryPage,
+        ImageMediaType, Method, NoticeKind, OlderItems, Position, Profile, QuestionOption,
+        Repository, ResponseBody, SessionUse, Timestamp, ToolCall, ToolCallStatus, TranscriptItem,
+        UserMessage,
     };
 
     use super::*;
@@ -4444,10 +4445,7 @@ mod tests {
         let mut state = ordered();
         for entry in state.agents.values_mut() {
             entry.summary.status = AgentStatus::Idle;
-            entry.summary.session = Some(ClaudeSessionId::new(format!(
-                "session-{}",
-                entry.id().get()
-            )));
+            entry.summary.session = Some(SessionId::new(format!("session-{}", entry.id().get())));
         }
         state
     }
@@ -4727,14 +4725,14 @@ mod tests {
     }
 
     #[test]
-    fn undo_leaves_another_accounts_agent_with_the_session_alone() {
+    fn undo_leaves_another_profiles_agent_with_the_session_alone() {
         let mut state = idle_ordered();
         let mut drafts = Drafts::default();
         let closed = AgentId::new(3);
-        let work_account = AccountId::new(2);
+        let work_profile = ProfileId::new(2);
         if let Some(entry) = state.agents.get_mut(&closed) {
-            entry.summary.session = Some(ClaudeSessionId::new("session-1".to_owned()));
-            entry.summary.account = work_account;
+            entry.summary.session = Some(SessionId::new("session-1".to_owned()));
+            entry.summary.profile = work_profile;
         }
         let work = ProjectKey::Kept(projects::create(&mut state, "Work"));
         projects::move_agent(&mut state, closed, &work);
@@ -4771,7 +4769,7 @@ mod tests {
         let mut drafts = Drafts::default();
         let fork = AgentId::new(3);
         if let Some(entry) = state.agents.get_mut(&fork) {
-            entry.summary.session = Some(ClaudeSessionId::new("session-1".to_owned()));
+            entry.summary.session = Some(SessionId::new("session-1".to_owned()));
             entry.summary.session_use = SessionUse::Fork;
         }
         let source =
@@ -6741,6 +6739,7 @@ mod tests {
             body: ItemBody::ToolCall(ToolCall {
                 tool: "Edit".to_owned(),
                 summary: "src/cart.rs".to_owned(),
+                kind: None,
                 input: serde_json::Value::Null,
                 status: ToolCallStatus::Done,
                 output: None,
@@ -7286,7 +7285,7 @@ mod tests {
     fn undo_on_a_server_leaves_this_computers_agent_with_the_session_alone() {
         let (mut state, devbox) = two_machines();
         let mut drafts = Drafts::default();
-        let session = ClaudeSessionId::new("shared".to_owned());
+        let session = SessionId::new("shared".to_owned());
         let local = AgentId::new(1);
         let closed = devbox.app_agent(AgentId::new(2));
         for agent in [local, closed] {
@@ -7616,7 +7615,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_agent_starts_on_the_machine_picked_with_its_default_account() {
+    fn a_new_agent_starts_on_the_machine_picked_with_its_default_profile() {
         let (mut state, devbox) = two_machines();
         let mut drafts = Drafts::default();
         open_new_agent(&mut state, &mut drafts);
@@ -7643,7 +7642,7 @@ mod tests {
             panic!("expected a start, got {started:?}");
         };
         assert_eq!(*to, devbox);
-        assert_eq!(params.account, AccountId::DEFAULT);
+        assert_eq!(params.profile, ProfileId::DEFAULT);
     }
 
     #[test]
@@ -7651,11 +7650,12 @@ mod tests {
         let (mut state, devbox) = two_machines();
         let mut drafts = Drafts::default();
         if let Some(known) = state.machines.get_mut(devbox) {
-            known.accounts = vec![Account {
-                id: AccountId::DEFAULT,
+            known.profiles = vec![Profile {
+                id: ProfileId::DEFAULT,
                 name: "Default".to_owned(),
                 folder: PathBuf::from("/home/dev/.claude"),
                 credentials: CredentialSource::SignIn,
+                harness: HarnessKind::ClaudeCode,
             }];
             known.sign_ins.checked_at = Some(SystemTime::UNIX_EPOCH);
         }
@@ -7667,7 +7667,7 @@ mod tests {
         assert!(
             asked
                 .iter()
-                .any(|outgoing| outgoing.request == Request::AccountsList && outgoing.to == devbox),
+                .any(|outgoing| outgoing.request == Request::ProfilesList && outgoing.to == devbox),
             "{asked:?}"
         );
     }
@@ -7724,8 +7724,8 @@ mod tests {
             serial: 1,
             agent: remote,
             title: "Release notes".to_owned(),
-            session: Some(ClaudeSessionId::new("session-9".to_owned())),
-            account: AccountId::DEFAULT,
+            session: Some(SessionId::new("session-9".to_owned())),
+            profile: ProfileId::DEFAULT,
             before: None,
             project: None,
         });
@@ -8171,19 +8171,19 @@ mod tests {
     }
 
     #[test]
-    fn the_start_tab_beside_accounts_focuses_the_field_its_folder_calls_for() {
+    fn the_start_tab_beside_profiles_focuses_the_field_its_folder_calls_for() {
         let mut state = state_with(Vec::new());
         let mut drafts = Drafts::default();
         open_new_agent(&mut state, &mut drafts);
         let before = start_focus(&drafts);
         drafts.folder_mut(FieldOwner::NewAgent).text = "/work/calc".to_owned();
 
-        accounts::open_accounts(&mut state, None);
-        let both_open = state.ui.pages.new_agent().is_some() && state.ui.pages.accounts().is_some();
-        pages::close(&mut state, PageKey::Accounts);
+        profiles::open_profiles(&mut state, None);
+        let both_open = state.ui.pages.new_agent().is_some() && state.ui.pages.profiles().is_some();
+        pages::close(&mut state, PageKey::Profiles);
 
         assert_eq!(before, StartField::Folder);
-        assert!(both_open, "the new agent page stays open beside Accounts");
+        assert!(both_open, "the new agent page stays open beside Profiles");
         assert!(state.ui.pages.new_agent().is_some());
         assert_eq!(start_focus(&drafts), StartField::Message);
     }
@@ -8242,20 +8242,20 @@ mod tests {
 
     fn past_session(id: &str, title: &str, folder: &str, minutes_ago: u64) -> PastSession {
         PastSession {
-            id: ClaudeSessionId::new(id.to_owned()),
+            id: SessionId::new(id.to_owned()),
             title: title.to_owned(),
             folder: PathBuf::from(folder),
             last_activity: Timestamp::from_unix_millis(10_000_000 - minutes_ago * 60_000),
             turns: 4,
             first_prompt: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
         }
     }
 
     #[test]
     fn a_session_only_a_fork_names_is_one_to_resume() {
         let mut fork = summary(1, AgentStatus::Idle);
-        fork.session = Some(ClaudeSessionId::new("lexer".to_owned()));
+        fork.session = Some(SessionId::new("lexer".to_owned()));
         fork.session_use = SessionUse::Fork;
         let mut state = state_with(vec![fork]);
         the_machine_mut(&mut state).sessions = Loadable::Loaded(vec![past_session(
@@ -8276,7 +8276,7 @@ mod tests {
     #[test]
     fn the_session_search_filters_by_title_and_folder_and_resumes_the_highlighted_one() {
         let mut running = summary(1, AgentStatus::Idle);
-        running.session = Some(ClaudeSessionId::new("running".to_owned()));
+        running.session = Some(SessionId::new("running".to_owned()));
         let mut state = state_with(vec![running]);
         let mut drafts = Drafts::default();
         open_new_agent(&mut state, &mut drafts);
@@ -8306,8 +8306,8 @@ mod tests {
         assert_eq!(
             requests.first().map(|outgoing| &outgoing.request),
             Some(&Request::SessionsResume(SessionResumeParams {
-                session: ClaudeSessionId::new("lexer".to_owned()),
-                account: AccountId::DEFAULT,
+                session: SessionId::new("lexer".to_owned()),
+                profile: ProfileId::DEFAULT,
             }))
         );
         session_query(&mut drafts, "nothing like it".to_owned(), Instant::now());
@@ -8340,8 +8340,8 @@ mod tests {
         assert_eq!(
             requests.first().map(|outgoing| &outgoing.request),
             Some(&Request::SessionsResume(SessionResumeParams {
-                session: ClaudeSessionId::new("lexer".to_owned()),
-                account: AccountId::DEFAULT,
+                session: SessionId::new("lexer".to_owned()),
+                profile: ProfileId::DEFAULT,
             }))
         );
     }

@@ -12,7 +12,6 @@ use dioxus::prelude::*;
 
 use crate::bridge;
 use crate::connection::Cockpit;
-use crate::ui::accounts as accounts_view;
 use crate::ui::agent_map::AgentMapPage;
 use crate::ui::daemon_update::{DaemonUpdateScreens, ScreensPlace};
 use crate::ui::file_view::{CLOSE_TAB_KEY, shown_tab_id};
@@ -22,6 +21,7 @@ use crate::ui::machines::MachinesPage;
 use crate::ui::menu::{FlatMenu, FlatRow};
 use crate::ui::new_agent_page::NewAgentPage;
 use crate::ui::presence::use_presence;
+use crate::ui::profiles as profiles_view;
 use crate::ui::relocate_page::RelocatePage;
 use crate::ui::settings::SettingsPage;
 use crate::ui::task_page::TaskPage;
@@ -46,7 +46,7 @@ fn look(state: &AppState, drafts: &Drafts, open: &OpenPage) -> TabLook {
     };
     match &open.page {
         Page::Settings(_) => plain(open.key.name(), IconKind::Gear),
-        Page::Accounts(_) => plain(open.key.name(), IconKind::Person),
+        Page::Profiles(_) => plain(open.key.name(), IconKind::Person),
         Page::Machines(_) => plain(open.key.name(), IconKind::Server),
         Page::NewAgent(_) => plain(open.key.name(), IconKind::Plus),
         Page::Task(form) => {
@@ -275,7 +275,7 @@ pub fn PageShown(page: PageKey) -> Element {
         Page::Settings(view) => rsx! {
             SettingsPage { view }
         },
-        Page::Accounts(page) => accounts_view::page(page),
+        Page::Profiles(page) => profiles_view::page(page),
         Page::Machines(view) => match view.update {
             Some(machine) => rsx! {
                 DaemonUpdateScreens { machine, place: ScreensPlace::Page }
@@ -335,7 +335,7 @@ pub fn PageShown(page: PageKey) -> Element {
 fn page_kind(page: PageKey) -> &'static str {
     match page {
         PageKey::Settings => "settings-page",
-        PageKey::Accounts => "accounts-page",
+        PageKey::Profiles => "profiles-page",
         PageKey::Machines => "machines-page",
         PageKey::NewAgent => "new-agent-page",
         PageKey::Task(_) => "task-page",

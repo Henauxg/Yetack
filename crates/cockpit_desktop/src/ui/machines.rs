@@ -30,12 +30,12 @@ use crate::bridge;
 use crate::connection::{Clock, Cockpit};
 use crate::desktop_state::DesktopDialog;
 use crate::machine_line::{self, LineAction};
-use crate::ui::accounts::CommandBox;
 use crate::ui::field_help::FieldHelp;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_sources::{AddSource, SourceCardView, SourceMenuView};
 use crate::ui::menu::{FlatMenu, FlatRow};
 use crate::ui::presence::use_presence;
+use crate::ui::profiles::CommandBox;
 
 /// Between the parts of a machine row's detail line.
 const DETAIL_SEPARATOR: &str = " · ";
@@ -142,7 +142,7 @@ pub fn MachinesPage(view: MachinesView) -> Element {
     });
     rsx! {
         div {
-            class: "page-form accounts machines",
+            class: "page-form profiles machines",
             role: "region",
             aria_label: "Machines",
             onclick: move |_| {

@@ -1,14 +1,14 @@
 //! The card in the chat of an agent whose turn found no login: its words, and whether the
-//! account is signed in now, as both apps draw them.
+//! profile is signed in now, as both apps draw them.
 
 use std::time::{Duration, SystemTime};
 
 use cockpit_protocol::{
-    AccountId, AgentId, CONSOLE_LOGIN_FLAG, ClaudeRoute, LoginKind, SignIn, SignInWait,
+    AgentId, CONSOLE_LOGIN_FLAG, ClaudeRoute, LoginKind, ProfileId, SignIn, SignInWait,
 };
 
-use super::accounts;
 use super::app_state::AppState;
+use super::profiles;
 use crate::machine::MachineId;
 use crate::{format, path_style};
 
@@ -22,13 +22,13 @@ pub const CANNOT_TELL: &str = "Cannot tell";
 pub const CHECKING: &str = "Checking";
 /// What to do when Claude Code refused the key or token of the daemon's environment. The
 /// desktop's tests check the names against the daemon's.
-pub const REFUSED_HELP: &str = "Check the daemon's ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN, or turn them off for this account in Accounts and sign in.";
+pub const REFUSED_HELP: &str = "Check the daemon's ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN, or turn them off for this profile in Profiles and sign in.";
 
 /// How a part of a sentence shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Emphasis {
     Plain,
-    /// A name to find at a glance: the account, the machine.
+    /// A name to find at a glance: the profile, the machine.
     Strong,
     /// A path.
     Code,
@@ -47,12 +47,12 @@ fn part(text: impl Into<String>, emphasis: Emphasis) -> TextPart {
     }
 }
 
-/// What the card shows of the agent's account.
+/// What the card shows of the agent's profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignInCard {
     pub machine: MachineId,
-    pub account: AccountId,
-    /// The account's name, or "its account" before the app knows it.
+    pub profile: ProfileId,
+    /// The profile's name, or "its profile" before the app knows it.
     pub name: String,
     pub folder: Option<String>,
     /// The daemon's machine, where the command runs.
@@ -76,18 +76,18 @@ pub struct SignInCard {
 /// The card of `agent`, whose last turn found no login, else `None`.
 pub fn card(state: &AppState, agent: AgentId) -> Option<SignInCard> {
     let entry = state.agents.get(&agent)?;
-    accounts::sign_in_turn(entry)?;
-    let id = entry.summary.account;
+    profiles::sign_in_turn(entry)?;
+    let id = entry.summary.profile;
     let machine = MachineId::of(agent);
     let known = state.machines.get(machine);
-    // `accounts::account` falls back to the first machine, whose account of this id is another.
-    let account = known.and_then(|_| accounts::account(state, machine, id));
+    // `profiles::profile` falls back to the first machine, whose profile of this id is another.
+    let profile = known.and_then(|_| profiles::profile(state, machine, id));
     let sign_ins = known.map(|known| &known.sign_ins);
     Some(SignInCard {
         machine,
-        account: id,
-        name: account.map_or_else(|| "its account".to_owned(), |account| account.name.clone()),
-        folder: account.map(|account| path_style::shown(&account.folder)),
+        profile: id,
+        name: profile.map_or_else(|| "its profile".to_owned(), |profile| profile.name.clone()),
+        folder: profile.map(|profile| path_style::shown(&profile.folder)),
         machine_name: known.map_or_else(
             || "the daemon's machine".to_owned(),
             |known| known.daemon.machine.clone(),
@@ -99,10 +99,10 @@ pub fn card(state: &AppState, agent: AgentId) -> Option<SignInCard> {
         console_hint: sign_ins.is_some_and(|sign_ins| {
             sign_ins.login(id).is_none() && sign_ins.command(id, LoginKind::Console).is_some()
         }),
-        refused: accounts::credentials_refused(state, machine, id),
+        refused: profiles::credentials_refused(state, machine, id),
         waits: entry.summary.sign_in_wait == SignInWait::Waiting,
-        sends: accounts::sends_again(state, agent),
-        others: accounts::others_waiting(state, agent, id),
+        sends: profiles::sends_again(state, agent),
+        others: profiles::others_waiting(state, agent, id),
     })
 }
 
@@ -111,7 +111,7 @@ impl SignInCard {
         if self.refused {
             format!("Claude Code refused the API key or token of {}", self.name)
         } else {
-            format!("The account {} is not signed in", self.name)
+            format!("The profile {} is not signed in", self.name)
         }
     }
 
@@ -188,7 +188,7 @@ pub enum StatusTone {
     Missing,
 }
 
-/// Whether an account is signed in, as the daemon last saw it.
+/// Whether a profile is signed in, as the daemon last saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignInStatus {
     pub tone: StatusTone,
@@ -200,19 +200,19 @@ pub struct SignInStatus {
     pub checking: bool,
 }
 
-/// The sign-in of `account` on `machine` at `now`. An account on another provider needs no
+/// The sign-in of `profile` on `machine` at `now`. A profile on another provider needs no
 /// Claude login: the status names the provider instead.
 pub fn status(
     state: &AppState,
     machine: MachineId,
-    account: AccountId,
+    profile: ProfileId,
     now: SystemTime,
 ) -> Option<SignInStatus> {
     let sign_ins = &state.machines.get(machine)?.sign_ins;
     let provider = sign_ins
-        .route(account)
+        .route(profile)
         .filter(|route| *route != ClaudeRoute::Anthropic);
-    let (tone, word, detail) = match (provider, sign_ins.sign_in(account)) {
+    let (tone, word, detail) = match (provider, sign_ins.sign_in(profile)) {
         (Some(route), _) => (
             StatusTone::Signed,
             format::route_short_label(route),
@@ -253,15 +253,16 @@ mod tests {
     use std::path::PathBuf;
 
     use cockpit_protocol::{
-        Account, AccountState, AgentStatus, CostUsd, CredentialSource, EnvironmentCredentials,
-        ItemBody, ItemId, TokenUsage, TranscriptItem, TurnEnd, TurnOutcome, UserMessage,
+        AgentStatus, CostUsd, CredentialSource, EnvironmentCredentials, HarnessKind, ItemBody,
+        ItemId, Profile, ProfileState, TokenUsage, TranscriptItem, TurnEnd, TurnOutcome,
+        UserMessage,
     };
 
     use super::*;
     use crate::state::fixtures::{MACHINE, state_with, summary, the_machine_mut};
 
-    fn work() -> AccountId {
-        AccountId::new(1)
+    fn work() -> ProfileId {
+        ProfileId::new(1)
     }
 
     fn item(id: u32, body: ItemBody) -> TranscriptItem {
@@ -272,20 +273,21 @@ mod tests {
         }
     }
 
-    /// Agents 1 and 2 of the Work account wait for its sign-in, and agent 1's turn found no login.
+    /// Agents 1 and 2 of the Work profile wait for its sign-in, and agent 1's turn found no login.
     fn waiting() -> AppState {
         let waits = |id| {
             let mut waits = summary(id, AgentStatus::NeedsYou);
-            waits.account = work();
+            waits.profile = work();
             waits.sign_in_wait = SignInWait::Waiting;
             waits
         };
         let mut state = state_with(vec![waits(1), waits(2)]);
-        the_machine_mut(&mut state).accounts = vec![Account {
+        the_machine_mut(&mut state).profiles = vec![Profile {
             id: work(),
             name: "Work".to_owned(),
             folder: PathBuf::from("/home/sam/.claude-work"),
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
         }];
         let entry = state.agents.get_mut(&AgentId::new(1)).unwrap();
         entry.transcript.append(item(
@@ -312,11 +314,11 @@ mod tests {
     }
 
     fn signed(state: &mut AppState, sign_in: SignIn) {
-        let account = accounts::account(state, MACHINE, work()).cloned().unwrap();
+        let profile = profiles::profile(state, MACHINE, work()).cloned().unwrap();
         the_machine_mut(state).sign_ins.states.insert(
             work(),
-            AccountState {
-                account,
+            ProfileState {
+                profile,
                 sign_in,
                 sign_in_command: "claude auth login".to_owned(),
                 console_sign_in_command: None,
@@ -332,13 +334,13 @@ mod tests {
     }
 
     #[test]
-    fn the_card_names_the_account_its_folder_and_where_to_sign_in() {
+    fn the_card_names_the_profile_its_folder_and_where_to_sign_in() {
         let mut state = waiting();
         signed(&mut state, SignIn::NotSignedIn);
 
         let card = card(&state, AgentId::new(1)).unwrap();
 
-        assert_eq!(card.heading(), "The account Work is not signed in");
+        assert_eq!(card.heading(), "The profile Work is not signed in");
         assert_eq!(
             words(&card.intro()),
             "This agent runs with Work (/home/sam/.claude-work). Claude Code did not send your message."
@@ -349,7 +351,7 @@ mod tests {
         );
         assert_eq!(card.command.as_deref(), Some("claude auth login"));
         assert!(card.waits);
-        assert!(!card.sends, "the account is not signed in yet");
+        assert!(!card.sends, "the profile is not signed in yet");
         assert_eq!(
             card.others_note().as_deref(),
             Some("One other agent of Work waits for the same sign-in.")
@@ -359,7 +361,7 @@ mod tests {
     /// The card gives the command for the kind of login the daemon found, and without one, the
     /// subscription's with a word on the Console's.
     #[test]
-    fn the_card_gives_the_command_of_the_accounts_login() {
+    fn the_card_gives_the_command_of_the_profiles_login() {
         let card_with = |login| {
             let mut state = waiting();
             signed(&mut state, SignIn::Unknown);
@@ -409,7 +411,7 @@ mod tests {
     #[test]
     fn a_refused_key_says_to_check_the_environment_instead() {
         let mut state = waiting();
-        the_machine_mut(&mut state).accounts[0].credentials = CredentialSource::Environment;
+        the_machine_mut(&mut state).profiles[0].credentials = CredentialSource::Environment;
         the_machine_mut(&mut state).sign_ins.environment_credentials = EnvironmentCredentials::Set;
 
         let card = card(&state, AgentId::new(1)).unwrap();
@@ -422,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_of_a_machine_the_app_does_not_know_names_no_account() {
+    fn an_agent_of_a_machine_the_app_does_not_know_names_no_profile() {
         let mut state = waiting();
         let mut entry = state.agents.remove(&AgentId::new(1)).unwrap();
         let elsewhere = MachineId::new(5).app_agent(AgentId::new(1));
@@ -431,7 +433,7 @@ mod tests {
 
         let card = card(&state, elsewhere).unwrap();
 
-        assert_eq!(card.name, "its account");
+        assert_eq!(card.name, "its profile");
         assert_eq!(card.folder, None);
         assert_eq!(card.machine_name, "the daemon's machine");
     }

@@ -40,7 +40,7 @@ An exit still lasts the 120 ms that `ui/presence.rs` sets, whatever the tokens s
 
 ## Text the app does not write
 
-A name from outside the app can be any length: an agent's title, a device, a machine, an account, a branch, a path, a model, a tool.
+A name from outside the app can be any length: an agent's title, a device, a machine, a profile, a branch, a path, a model, a tool.
 
 - It never sets the width of its control: the control has a width or a maximum, and the flex child that holds the text gets `min-width: 0`.
 - It is cut on one line with "…" (`overflow: hidden; text-overflow: ellipsis; white-space: nowrap` on a block element, never on an `inline-flex` one), or it wraps with `overflow-wrap: anywhere`.

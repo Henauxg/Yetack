@@ -9,9 +9,9 @@ use anyhow::bail;
 use cockpit_client::BRIDGE_SUBCOMMAND;
 use cockpit_client::{Backoff, Connection, Session, SessionUpdate, Transport, Welcome};
 use cockpit_protocol::{
-    AccountAddParams, AccountChangeParams, AccountParams, AccountState, AgentId, AgentParams,
-    Answer, AnswerParams, ApprovalAnswer, ApprovalDecision, Catchup, CredentialSource, Effort,
-    Event, MoveParams, PermissionMode, PlanAnswer, PlanDecision, Prompt, PromptDelivery,
+    AgentId, AgentParams, Answer, AnswerParams, ApprovalAnswer, ApprovalDecision, Catchup,
+    CredentialSource, Effort, Event, MoveParams, PermissionMode, PlanAnswer, PlanDecision,
+    ProfileAddParams, ProfileChangeParams, ProfileParams, ProfileState, Prompt, PromptDelivery,
     PromptParams, QuestionAnswer, RenameParams, Request, ResponseBody, StartParams,
 };
 use serde::Serialize;
@@ -19,7 +19,7 @@ use serde_json::Value;
 
 #[cfg(unix)]
 use crate::cli::SERVE_SUBCOMMAND;
-use crate::cli::{AccountCommand, AnswerCommand, Command, PROGRAM, SSH_FLAG, Target};
+use crate::cli::{AnswerCommand, Command, PROGRAM, ProfileCommand, SSH_FLAG, Target};
 use cockpit_daemon::MCP_SUBCOMMAND;
 
 /// The argument that makes a command read its text from stdin.
@@ -42,7 +42,7 @@ pub(crate) async fn run(target: &Target, command: Command) -> anyhow::Result<()>
     let request = match command {
         Command::List => return list(&transport).await,
         Command::Tail { agent } => return tail(transport, agent).await,
-        Command::Account { command } => return account(&transport, command).await,
+        Command::Profile { command } => return profile(&transport, command).await,
         #[cfg(unix)]
         Command::Serve | Command::Bridge | Command::Mcp => {
             bail!("{SERVE_SUBCOMMAND}, {BRIDGE_SUBCOMMAND} and {MCP_SUBCOMMAND} run on their own")
@@ -54,7 +54,7 @@ pub(crate) async fn run(target: &Target, command: Command) -> anyhow::Result<()>
             model,
             mode,
             effort,
-            account,
+            profile,
         } => Request::AgentStart(StartParams {
             folder: agent_folder(target, folder)?,
             title,
@@ -64,7 +64,7 @@ pub(crate) async fn run(target: &Target, command: Command) -> anyhow::Result<()>
             prompt: prompt
                 .map(|text| read_text(text).map(text_prompt))
                 .transpose()?,
-            account: account.unwrap_or_default(),
+            profile: profile.unwrap_or_default(),
         }),
         Command::Prompt { agent, text, queue } => Request::AgentPrompt(PromptParams {
             agent,
@@ -158,34 +158,34 @@ async fn list(transport: &Transport) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Lists the accounts, or changes them and prints the account as it is now.
-async fn account(transport: &Transport, command: AccountCommand) -> anyhow::Result<()> {
+/// Lists the profiles, or changes them and prints the profile as it is now.
+async fn profile(transport: &Transport, command: ProfileCommand) -> anyhow::Result<()> {
     let request = match command {
-        AccountCommand::List => Request::AccountsList,
-        AccountCommand::Add {
+        ProfileCommand::List => Request::ProfilesList,
+        ProfileCommand::Add {
             name,
             folder,
             use_environment_credentials,
-        } => Request::AccountsAdd(AccountAddParams {
+        } => Request::ProfilesAdd(ProfileAddParams {
             name,
             folder,
             credentials: credentials(use_environment_credentials),
         }),
-        AccountCommand::Change {
-            account,
+        ProfileCommand::Change {
+            profile,
             name,
             use_environment_credentials,
-        } => Request::AccountsChange(AccountChangeParams {
-            account,
+        } => Request::ProfilesChange(ProfileChangeParams {
+            profile,
             name,
             credentials: use_environment_credentials.map(credentials),
         }),
-        AccountCommand::Remove { account } => Request::AccountsRemove(AccountParams { account }),
+        ProfileCommand::Remove { profile } => Request::ProfilesRemove(ProfileParams { profile }),
     };
     let (connection, _) = connect(transport).await?;
-    let accounts = match connection.request(request).await? {
-        ResponseBody::Accounts { accounts, .. } => accounts,
-        ResponseBody::Account(state) => vec![state],
+    let profiles = match connection.request(request).await? {
+        ResponseBody::Profiles { profiles, .. } => profiles,
+        ResponseBody::Profile(state) => vec![state],
         ResponseBody::Done => return Ok(()),
         other => bail!("unexpected answer: {}", serde_json::to_string(&other)?),
     };
@@ -196,15 +196,15 @@ async fn account(transport: &Transport, command: AccountCommand) -> anyhow::Resu
     if print_line(&header)? == Stdout::Closed {
         return Ok(());
     }
-    for state in &accounts {
-        if print_line(&account_row(state)?)? == Stdout::Closed {
+    for state in &profiles {
+        if print_line(&profile_row(state)?)? == Stdout::Closed {
             return Ok(());
         }
     }
-    for state in &accounts {
+    for state in &profiles {
         let line = format!(
             "Sign in to {}: {}",
-            printable(&state.account.name),
+            printable(&state.profile.name),
             printable(&state.sign_in_command)
         );
         if print_line(&line)? == Stdout::Closed {
@@ -222,19 +222,19 @@ fn credentials(use_environment_credentials: bool) -> CredentialSource {
     }
 }
 
-fn account_row(state: &AccountState) -> anyhow::Result<String> {
-    let account = &state.account;
-    let from_environment = match account.credentials {
+fn profile_row(state: &ProfileState) -> anyhow::Result<String> {
+    let profile = &state.profile;
+    let from_environment = match profile.credentials {
         CredentialSource::Environment => "daemon",
         CredentialSource::SignIn => "-",
     };
     Ok(format!(
         "{:<4} {:<13} {:<7} {:<20} {}",
-        account.id.get(),
+        profile.id.get(),
         word(state.sign_in)?,
         from_environment,
-        shorten(&printable(&account.name), 20),
-        printable(&account.folder.display().to_string())
+        shorten(&printable(&profile.name), 20),
+        printable(&profile.folder.display().to_string())
     ))
 }
 
@@ -277,9 +277,9 @@ fn event_agent(event: &Event) -> Option<AgentId> {
         | Event::CommandsChanged { agent, .. } => Some(*agent),
         Event::PlanUsageChanged(_)
         | Event::SettingsChanged(_)
-        | Event::AccountPlanUsageChanged(_)
-        | Event::AccountSpendChanged { .. }
-        | Event::AccountsChanged { .. }
+        | Event::ProfilePlanUsageChanged(_)
+        | Event::ProfileSpendChanged { .. }
+        | Event::ProfilesChanged { .. }
         | Event::ClaudeCommandChanged { .. } => None,
     }
 }

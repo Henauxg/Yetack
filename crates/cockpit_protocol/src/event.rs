@@ -2,14 +2,14 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::account::{Account, AccountSpend};
 use crate::agent::AgentSummary;
 use crate::details::{AgentDetails, SlashCommand};
 use crate::details_change::DetailsChange;
-use crate::ids::{AccountId, AgentId, Seq};
+use crate::ids::{AgentId, ProfileId, Seq};
+use crate::profile::{Profile, ProfileSpend};
 use crate::settings::Settings;
 use crate::transcript::TranscriptItem;
-use crate::usage::{AccountPlanUsage, PlanUsage};
+use crate::usage::{PlanUsage, ProfilePlanUsage};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -46,21 +46,26 @@ pub enum Event {
         agent: AgentId,
         commands: Vec<SlashCommand>,
     },
-    /// The default account's plan usage changed. An app that predates accounts reads this one
+    /// The default profile's plan usage changed. An app that predates profiles reads this one
     /// alone.
     PlanUsageChanged(PlanUsage),
     SettingsChanged(Settings),
-    /// The plan usage of an account other than the default one changed.
-    AccountPlanUsageChanged(AccountPlanUsage),
-    /// What an account's agents spent changed, at a turn's end or a reset.
-    AccountSpendChanged {
-        account: AccountId,
-        spend: AccountSpend,
+    /// The plan usage of a profile other than the default one changed.
+    #[serde(alias = "account_plan_usage_changed")]
+    ProfilePlanUsageChanged(ProfilePlanUsage),
+    /// What a profile's agents spent changed, at a turn's end or a reset.
+    #[serde(alias = "account_spend_changed")]
+    ProfileSpendChanged {
+        #[serde(alias = "account")]
+        profile: ProfileId,
+        spend: ProfileSpend,
     },
-    /// Replaces the accounts. The daemon also sends it when an account signs in or out, so that
-    /// clients ask `accounts.list` again.
-    AccountsChanged {
-        accounts: Vec<Account>,
+    /// Replaces the profiles. The daemon also sends it when a profile signs in or out, so that
+    /// clients ask `profiles.list` again.
+    #[serde(alias = "accounts_changed")]
+    ProfilesChanged {
+        #[serde(alias = "accounts")]
+        profiles: Vec<Profile>,
     },
     /// The Claude command the daemon runs `claude` with, `None` once unset. An app of this
     /// protocol that predates it skips it, as any message that does not decode.

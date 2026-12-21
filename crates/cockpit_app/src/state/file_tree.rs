@@ -2493,6 +2493,7 @@ mod tests {
             body: ItemBody::ToolCall(ToolCall {
                 tool: READ_TOOL.to_owned(),
                 summary: path.to_owned(),
+                kind: None,
                 input: json!({ "file_path": path }),
                 status,
                 output: None,
@@ -3325,6 +3326,7 @@ mod tests {
             body: ItemBody::ToolCall(ToolCall {
                 tool: READ_TOOL.to_owned(),
                 summary: path.to_owned(),
+                kind: None,
                 input: json!({ "file_path": path }),
                 status: ToolCallStatus::Done,
                 output: None,
@@ -3342,6 +3344,7 @@ mod tests {
             body: ItemBody::ToolCall(ToolCall {
                 tool: BASH_TOOL.to_owned(),
                 summary: "cargo fmt".to_owned(),
+                kind: None,
                 input: json!({ "command": "cargo fmt" }),
                 status: ToolCallStatus::Done,
                 output: None,
@@ -3584,6 +3587,7 @@ mod tests {
             body: ItemBody::ToolCall(ToolCall {
                 tool: "Write".to_owned(),
                 summary: "/work/other/notes/b.md".to_owned(),
+                kind: None,
                 input: json!({ "file_path": "/work/other/notes/b.md", "content": "b" }),
                 status,
                 output: None,
@@ -3698,6 +3702,7 @@ mod tests {
             body: ItemBody::ToolCall(ToolCall {
                 tool: "Write".to_owned(),
                 summary: "b.md".to_owned(),
+                kind: None,
                 input: json!({ "file_path": "c:/work/OTHER/b.md", "content": "b" }),
                 status: ToolCallStatus::Done,
                 output: None,

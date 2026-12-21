@@ -329,7 +329,7 @@ mod tests {
                     plan_usage: PlanUsage::default(),
                     settings: Settings::default(),
                     last_seq: None,
-                    accounts: Vec::new(),
+                    profiles: Vec::new(),
                     other_plan_usage: Vec::new(),
                 }),
                 replayed_through: None,
@@ -338,6 +338,7 @@ mod tests {
                 claude_command: None,
                 home: None,
                 daemon_id: DaemonId::new("a-daemon".to_owned()),
+                harnesses: Vec::new(),
             };
             let frame = Frame::encode(&welcome).unwrap();
             self.writer.write_all(frame.as_bytes()).await.unwrap();

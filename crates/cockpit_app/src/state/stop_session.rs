@@ -13,7 +13,7 @@ use super::app_state::AppState;
 use super::machine_load::IDLE_CORES;
 use super::requests::Outgoing;
 use super::ui_state::Dialog;
-use super::{accounts, actions};
+use super::{actions, profiles};
 use crate::format;
 use crate::machine::MachineId;
 
@@ -29,7 +29,7 @@ pub const BUSY_IDLE_CORES: f64 = 0.5;
 /// agent's whole CPU counts. An agent that went idle a moment ago is not busy yet: one that works
 /// in bursts would show in amber between them.
 pub(crate) fn busy_while_idle(measured: &AgentLoad, idle_for: Option<Duration>) -> bool {
-    let cpu = measured.claude.map_or(measured.cpu, |claude| claude.cpu);
+    let cpu = measured.harness.map_or(measured.cpu, |claude| claude.cpu);
     idle_for.is_some_and(|idle| idle >= LONG_IDLE) && cpu.get() >= BUSY_IDLE_CORES
 }
 
@@ -71,7 +71,7 @@ fn stop_request(agent: AgentId) -> Outgoing {
 /// How long the agent has waited since its turn ended. `None` for an agent with a turn, or when
 /// the daemon does not say.
 pub fn idle_for(summary: &AgentSummary, now: SystemTime) -> Option<Duration> {
-    if accounts::turn_status(summary) != AgentStatus::Idle {
+    if profiles::turn_status(summary) != AgentStatus::Idle {
         return None;
     }
     summary
@@ -114,7 +114,7 @@ pub fn idle_sessions(load: &MachineLoad, state: &AppState, now: SystemTime) -> V
         .iter()
         .filter_map(|measured| {
             let summary = &state.agents.get(&measured.agent)?.summary;
-            if accounts::turn_status(summary) != AgentStatus::Idle {
+            if profiles::turn_status(summary) != AgentStatus::Idle {
                 return None;
             }
             let idle_for = idle_for(summary, now);
@@ -231,7 +231,7 @@ pub fn stop_ticked(state: &mut AppState, load: &MachineLoad, now: SystemTime) ->
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{AgentLoad, ClaudeLoad, Timestamp};
+    use cockpit_protocol::{AgentLoad, HarnessLoad, Timestamp};
 
     use super::*;
     use crate::state::fixtures::MACHINE;
@@ -334,7 +334,7 @@ mod tests {
     fn a_session_is_busy_by_its_claude_alone_as_in_the_card() {
         let state = state_with(vec![idle_since(1, 90), idle_since(2, 90)]);
         let with_claude = |id: u32, claude_cpu: f64| AgentLoad {
-            claude: Some(ClaudeLoad {
+            harness: Some(HarnessLoad {
                 cpu: Cores::new(claude_cpu),
                 memory_bytes: 1,
                 running_seconds: 3600,
@@ -362,7 +362,7 @@ mod tests {
             summary(3, AgentStatus::Idle),
         ]);
         let busy_claude = |id: u32| AgentLoad {
-            claude: Some(ClaudeLoad {
+            harness: Some(HarnessLoad {
                 cpu: Cores::new(2.0),
                 memory_bytes: 1,
                 running_seconds: 7200,

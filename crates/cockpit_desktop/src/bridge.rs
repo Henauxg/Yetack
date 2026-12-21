@@ -11,7 +11,7 @@ use cockpit_app::state::prompt_box::PromptField;
 use cockpit_app::state::sidebar_keys::{self, SidebarItem};
 use cockpit_app::state::{
     ANSWER_KEYS, AppState, KeyPress, PAGE_RELOAD_KEY, PaletteOrigin, Popover, Travel, Utf16Offset,
-    WaitingKind, accounts, actions, agent_map, escape_under_cover, find, handle_key,
+    WaitingKind, actions, agent_map, escape_under_cover, find, handle_key, profiles,
 };
 use cockpit_protocol::{AgentId, Base64, Image, ItemBody};
 use dioxus::dioxus_core::{queue_effect, spawn_forever};
@@ -391,7 +391,7 @@ impl KeyMode {
             send_again: state
                 .ui
                 .selected
-                .is_some_and(|agent| accounts::sends_again(state, agent)),
+                .is_some_and(|agent| profiles::sends_again(state, agent)),
             bindings: bindings(state),
             talk: talks.then(|| binding(state, Command::Talk)),
             dictating,

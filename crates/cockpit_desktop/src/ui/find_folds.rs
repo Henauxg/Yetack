@@ -20,7 +20,7 @@ use cockpit_app::state::chat_rows::{self, Row, top_items, waits_for_answer};
 use cockpit_app::state::find::{FindPane, Needle};
 use cockpit_app::state::tool_shape::ToolShape;
 use cockpit_app::state::work_runs::{self, Unit};
-use cockpit_app::state::{AgentEntry, Revision, accounts, actions, awaiting_approval};
+use cockpit_app::state::{AgentEntry, Revision, actions, awaiting_approval, profiles};
 use cockpit_protocol::{
     AgentId, EditTexts, ItemBody, ItemId, ToolCall, ToolCallStatus, TranscriptItem,
 };
@@ -121,7 +121,7 @@ pub(super) fn use_chat_folds(cockpit: Cockpit) {
             agent,
             revision: entry.transcript.revision(),
             divider: actions::new_divider(&state, agent),
-            sign_in_notice: accounts::sign_in_turn(entry).and_then(|turn| turn.notice),
+            sign_in_notice: profiles::sign_in_turn(entry).and_then(|turn| turn.notice),
         };
         let mut kept = kept.write();
         if let Some(counted) = &kept.matches
@@ -515,6 +515,7 @@ mod tests {
         ToolCall {
             tool: tool.to_owned(),
             summary: summary.to_owned(),
+            kind: None,
             input,
             status: ToolCallStatus::Done,
             output: Some(output.to_owned()),

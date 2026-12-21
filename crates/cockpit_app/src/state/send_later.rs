@@ -18,7 +18,7 @@ use super::drafts::{Draft, Drafts};
 use super::requests::{Outgoing, Purpose};
 use super::tasks::TaskKey;
 use super::ui_state::Popover;
-use super::{accounts, actions, quotes, sending};
+use super::{actions, profiles, quotes, sending};
 use crate::format;
 use crate::machine::MachineId;
 
@@ -59,7 +59,7 @@ pub struct LaterChoice {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChoiceKind {
-    /// When `window` resets. `plan` names the account's plan and its state, for a second line.
+    /// When `window` resets. `plan` names the profile's plan and its state, for a second line.
     LimitReset {
         window: UsageWindow,
         plan: String,
@@ -187,14 +187,14 @@ fn plan_line(
     now: SystemTime,
 ) -> String {
     let machine = MachineId::of(entry.id());
-    let plan = accounts::label(state, machine, entry.summary.account).map_or_else(
+    let plan = profiles::label(state, machine, entry.summary.profile).map_or_else(
         || "Your plan".to_owned(),
         |label| format!("{}'s plan", label.name),
     );
     if window.status == RateLimitStatus::Rejected {
         return format!("{plan}, at its limit");
     }
-    match accounts::current_utilization(window, now) {
+    match profiles::current_utilization(window, now) {
         Some(utilization) => format!("{plan}, {}% used now", format::percent(utilization)),
         None => plan,
     }
@@ -206,12 +206,12 @@ fn after_reset(reset: Timestamp) -> Timestamp {
 }
 
 /// The menu's ready-made choices for `agent`, soonest first. The reset's choice shows only for
-/// an account whose plan has a window with a reset to come.
+/// a profile whose plan has a window with a reset to come.
 pub fn choices(state: &AppState, agent: AgentId, now: SystemTime) -> Vec<LaterChoice> {
     let mut choices = Vec::new();
     if let Some(entry) = state.agents.get(&agent) {
         let machine = MachineId::of(agent);
-        let usage = accounts::plan_usage(state, machine, entry.summary.account);
+        let usage = profiles::plan_usage(state, machine, entry.summary.profile);
         let offered = usage.and_then(|usage| offered_window(usage, now));
         if let Some((window, usage, reset)) = offered
             && let Some(time) = format::scheduled_time(reset, now)
@@ -574,7 +574,7 @@ pub fn message_meta(prompt: &ScheduledPrompt, now: SystemTime) -> String {
     format!("You · at {time}")
 }
 
-/// An idle agent whose last turn failed while its account's plan is at its limit, with a reset to
+/// An idle agent whose last turn failed while its profile's plan is at its limit, with a reset to
 /// come. An agent that already has a message to send later asks for nothing more.
 pub fn limit_stop(state: &AppState, entry: &AgentEntry, now: SystemTime) -> Option<LimitStop> {
     let summary = &entry.summary;
@@ -582,7 +582,7 @@ pub fn limit_stop(state: &AppState, entry: &AgentEntry, now: SystemTime) -> Opti
     if summary.status != AgentStatus::Idle || scheduled {
         return None;
     }
-    let usage = accounts::plan_usage(state, MachineId::of(entry.id()), summary.account)?;
+    let usage = profiles::plan_usage(state, MachineId::of(entry.id()), summary.profile)?;
     let (window, _, resets_at) = window_at_limit(usage, now)?;
     let last = entry.transcript.items().rev().find(|item| {
         item.parent.is_none()

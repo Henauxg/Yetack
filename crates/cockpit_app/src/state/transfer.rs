@@ -8,8 +8,8 @@ use std::mem;
 use std::path::PathBuf;
 
 use cockpit_protocol::{
-    AccountId, AgentId, AgentParams, Base64, Conversation, ExportEndParams, ExportOutcome,
-    ExportReadParams, ExportStartParams, ImportStartParams, ImportWriteParams, MemoryCopy, Prompt,
+    AgentId, AgentParams, Base64, Conversation, ExportEndParams, ExportOutcome, ExportReadParams,
+    ExportStartParams, ImportStartParams, ImportWriteParams, MemoryCopy, ProfileId, Prompt,
     Request, ResponseBody, ScheduleParams, ScheduledPrompt, ScheduledPromptId,
     ScheduledPromptParams, SendTrigger, Timestamp, TransferAction, TransferId, TransferParams,
 };
@@ -38,7 +38,7 @@ pub struct TransferRun {
     pub agent: AgentId,
     pub action: RelocateAction,
     pub(super) to: MachineId,
-    pub(super) account: AccountId,
+    pub(super) profile: ProfileId,
     pub(super) folder: PathBuf,
     pub(super) memory: MemoryCopy,
     step: Step,
@@ -178,7 +178,7 @@ impl TransferRun {
         agent: AgentId,
         action: RelocateAction,
         to: MachineId,
-        account: AccountId,
+        profile: ProfileId,
         folder: PathBuf,
         memory: MemoryCopy,
     ) -> Self {
@@ -188,7 +188,7 @@ impl TransferRun {
             agent,
             action,
             to,
-            account,
+            profile,
             folder,
             memory,
             step: Step::Export,
@@ -214,7 +214,7 @@ impl TransferRun {
             agent: self.agent,
             action: self.action,
             machine: self.to,
-            account: self.account,
+            profile: self.profile,
             folder: self.folder.clone(),
             memory: self.memory,
         }
@@ -350,7 +350,7 @@ impl TransferRun {
             Step::Import => Request::SessionsImportStart(ImportStartParams {
                 conversation: self.conversation.clone()?,
                 action: self.transfer_action(),
-                account: self.account,
+                profile: self.profile,
                 folder: self.folder.clone(),
                 memory: self.memory,
             }),
@@ -736,8 +736,8 @@ fn arrived(state: &mut AppState, ended: Result<(), String>) {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        AgentDetails, AgentStatus, ClaudeSessionId, Event, EventRecord, Image, ImageMediaType,
-        Mark, Method, Seq, TransferFile, TransferPart,
+        AgentDetails, AgentStatus, Event, EventRecord, Image, ImageMediaType, Mark, Method, Seq,
+        SessionId, TransferFile, TransferPart,
     };
 
     use super::*;
@@ -764,7 +764,7 @@ mod tests {
             bytes,
         };
         Conversation {
-            session: ClaudeSessionId::new("session-1".to_owned()),
+            session: SessionId::new("session-1".to_owned()),
             title: "Agent 1".to_owned(),
             model: None,
             effort: None,
@@ -792,7 +792,7 @@ mod tests {
             agent(),
             action,
             SERVER,
-            AccountId::DEFAULT,
+            ProfileId::DEFAULT,
             PathBuf::from("/srv/work"),
             MemoryCopy::Leave,
         ));
@@ -1390,7 +1390,7 @@ mod tests {
         for fails in [false, true] {
             let mut state = state(RelocateAction::Move);
             let mut other = summary(3, AgentStatus::Idle);
-            other.session = Some(ClaudeSessionId::new("session-3".to_owned()));
+            other.session = Some(SessionId::new("session-3".to_owned()));
             let other_id = other.id;
             state.agents.insert(other_id, AgentEntry::new(other));
             let mut drafts = Drafts::default();

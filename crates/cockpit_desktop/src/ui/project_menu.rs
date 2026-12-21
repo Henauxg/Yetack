@@ -4,7 +4,7 @@
 //! The pointer and the arrows move one highlight through the rows. A letter picks the row that
 //! shows it, and a digit from 1 to 6 picks a color.
 
-use cockpit_app::prefs::{AccountColor, ProjectId};
+use cockpit_app::prefs::{ProfileColor, ProjectId};
 use cockpit_app::state::grouping::{self, GroupKey};
 use cockpit_app::state::menu_keys::{self, KeyedRow, MenuKey};
 use cockpit_app::state::projects::{self, ProjectKey};
@@ -16,7 +16,7 @@ use crate::bridge::{self, HIGHLIGHTED_CLASS};
 use crate::connection::Cockpit;
 use crate::ui::menu::KeyedMenu;
 use crate::ui::presence::use_presence;
-use crate::ui::{accounts, projects_tab};
+use crate::ui::{profiles, projects_tab};
 
 /// The field that holds a project's name in its header.
 pub const PROJECT_NAME_FIELD_ID: &str = "project-name-field";
@@ -51,7 +51,7 @@ struct ProjectMenuShown {
     x: i32,
     y: i32,
     name: String,
-    color: Option<AccountColor>,
+    color: Option<ProfileColor>,
     temporary: bool,
     folded: bool,
     rules: usize,
@@ -96,9 +96,9 @@ impl ProjectMenuShown {
 }
 
 /// The color a digit picks, 1 for the first.
-fn digit_color(letter: char) -> Option<AccountColor> {
+fn digit_color(letter: char) -> Option<ProfileColor> {
     let index = letter.to_digit(10)?.checked_sub(1)?;
-    AccountColor::VARIANTS
+    ProfileColor::VARIANTS
         .get(usize::try_from(index).ok()?)
         .copied()
 }
@@ -155,7 +155,7 @@ fn MenuBody(shown: ProjectMenuShown) -> Element {
     };
     let pick_color = {
         let project = shown.project.clone();
-        move |color: AccountColor| {
+        move |color: ProfileColor| {
             let project = project.clone();
             cockpit.update(|state| project_menu::set_color(state, &project, color));
         }
@@ -170,7 +170,7 @@ fn MenuBody(shown: ProjectMenuShown) -> Element {
         (Some(_), true) => "menu-swatch temporary",
         (Some(_), false) => "menu-swatch",
     };
-    let swatch_style = projects_tab::swatch_style(shown.color.map(AccountColor::css));
+    let swatch_style = projects_tab::swatch_style(shown.color.map(ProfileColor::css));
     let now = highlighted();
     let colors = shown.has_colors();
     rsx! {
@@ -250,7 +250,7 @@ fn MenuBody(shown: ProjectMenuShown) -> Element {
                         }
                         if item == Item::Rename && colors {
                             div { class: "swatches menu-swatches", role: "radiogroup", aria_label: "Color",
-                                for (number, color) in (1..).zip(AccountColor::VARIANTS.iter().copied()) {
+                                for (number, color) in (1..).zip(ProfileColor::VARIANTS.iter().copied()) {
                                     {
                                         let pick_color = pick_color.clone();
                                         let chosen = shown.color == Some(color) && !shown.temporary;
@@ -258,7 +258,7 @@ fn MenuBody(shown: ProjectMenuShown) -> Element {
                                             button {
                                                 key: "{color.name()}",
                                                 class: if chosen { "swatch chosen" } else { "swatch" },
-                                                style: accounts::color_style(color),
+                                                style: profiles::color_style(color),
                                                 role: "radio",
                                                 tabindex: -1,
                                                 aria_checked: chosen,
@@ -347,8 +347,8 @@ mod tests {
 
     #[test]
     fn the_digits_pick_the_colors_in_their_order() {
-        assert_eq!(digit_color('1'), AccountColor::VARIANTS.first().copied());
-        assert_eq!(digit_color('6'), AccountColor::VARIANTS.get(5).copied());
+        assert_eq!(digit_color('1'), ProfileColor::VARIANTS.first().copied());
+        assert_eq!(digit_color('6'), ProfileColor::VARIANTS.get(5).copied());
         assert_eq!(digit_color('0'), None);
         assert_eq!(digit_color('7'), None);
         assert_eq!(digit_color('k'), None);

@@ -85,7 +85,7 @@ pub struct ScheduledPrompt {
 pub enum SendTrigger {
     /// The user picked the time.
     Time,
-    /// The time is when a window of the account's plan resets.
+    /// The time is when a window of the profile's plan resets.
     LimitReset,
 }
 

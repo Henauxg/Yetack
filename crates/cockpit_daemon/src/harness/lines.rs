@@ -24,7 +24,7 @@ pub(crate) enum HarnessRequest {
     ContextUsage,
     /// The model and the effort the harness applies.
     AppliedSettings,
-    /// The plan usage of the process's account, read without spending tokens.
+    /// The plan usage of the process's profile, read without spending tokens.
     PlanUsage,
     McpStatus,
     McpReconnect {

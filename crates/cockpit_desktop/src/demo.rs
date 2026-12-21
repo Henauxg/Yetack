@@ -21,7 +21,6 @@ use cockpit_app::sample::{
     PARSER_FOLDER, PLAN_AGENT, POSITION_FILE, QUESTION_AGENT, SIGN_IN_AGENT, SummaryParts,
     TEST_FILE, TEST_TEXT,
 };
-use cockpit_app::state::accounts::{self, Billing};
 use cockpit_app::state::daemon_probe::{
     DaemonOwner, DaemonProbe, InstalledDaemon, LinuxCpu, PackageFormat, ServerInstall,
 };
@@ -32,6 +31,7 @@ use cockpit_app::state::daemon_update::{
 use cockpit_app::state::file_tree::{self, TreeFilter};
 use cockpit_app::state::machine_sources::{ListedState, SourceMachine, SourceState};
 use cockpit_app::state::machines::NewServer;
+use cockpit_app::state::profiles::{self, Billing};
 use cockpit_app::state::projects::{self, ProjectKey};
 use cockpit_app::state::reload::Reload;
 use cockpit_app::state::server_setup::{
@@ -49,23 +49,22 @@ use cockpit_app::state::{
 };
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    Account, AccountId, AccountSpend, AccountState, AgentDetails, AgentHistory, AgentId, AgentLoad,
-    AgentStatus, Answer, AnswerState, Approval, BackgroundTaskStatus, Base64, BlameRun,
-    BranchState, BuildCommit, CheckoutKind, CheckoutState, ClaudeDefaults, ClaudeLoad, ClaudeRoute,
-    ClaudeSessionId, CommandChanges, CommandKind, CommandLoad, Commit, CommitHash, CommitTexts,
-    Completeness, ConversationSize, Cores, CostUsd, CredentialSource, DaemonId, DirEntry,
-    DirListing, Effort, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode,
-    FileChange, FileStatus, GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus, HistoryPage,
-    IgnoredSearch, IgnoredSearched, Image, ImageMediaType, ItemBody, ItemId,
-    LineCounts as GitLineCounts, LoadAverage, LoadHistory, LogEntry, LoginKind, MachineLoad,
-    MachineTerminalInfo, McpServerStatus, NOT_SERVING_HINT, Notes, OlderItems, OnRemote,
-    PROTOCOL_VERSION, PastSession, PlanUsage, Position, ProcessId, Prompt, PromptId,
-    RateLimitStatus, ReleaseVersion, Remote, Repository, Request, ResourceUse, ResponseBody,
-    ScheduledPrompt, ScheduledPromptId, SendTrigger, ServerLoad, ServerPoint, ShellChoice, SignIn,
-    SignInWait, SlashCommand, SpeechHintsFile, SubagentRun, SubagentStatus, TaskId, TaskProgress,
-    TaskStatus, TerminalChange, TerminalId, TerminalInfo, TerminalOwner, TerminalUpdate, Timestamp,
-    TranscriptItem, Upstream, UsageWindow, UserMessage, WaitingPrompt, WaitingState, WindowUsage,
-    is_pdf_name,
+    AgentDetails, AgentHistory, AgentId, AgentLoad, AgentStatus, Answer, AnswerState, Approval,
+    BackgroundTaskStatus, Base64, BlameRun, BranchState, BuildCommit, CheckoutKind, CheckoutState,
+    ClaudeDefaults, ClaudeRoute, CommandChanges, CommandKind, CommandLoad, Commit, CommitHash,
+    CommitTexts, Completeness, ConversationSize, Cores, CostUsd, CredentialSource, DaemonId,
+    DirEntry, DirListing, Effort, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody,
+    ErrorCode, FileChange, FileStatus, GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus,
+    HarnessKind, HarnessLoad, HistoryPage, IgnoredSearch, IgnoredSearched, Image, ImageMediaType,
+    ItemBody, ItemId, LineCounts as GitLineCounts, LoadAverage, LoadHistory, LogEntry, LoginKind,
+    MachineLoad, MachineTerminalInfo, McpServerStatus, NOT_SERVING_HINT, Notes, OlderItems,
+    OnRemote, PROTOCOL_VERSION, PastSession, PlanUsage, Position, ProcessId, Profile, ProfileId,
+    ProfileSpend, ProfileState, Prompt, PromptId, RateLimitStatus, ReleaseVersion, Remote,
+    Repository, Request, ResourceUse, ResponseBody, ScheduledPrompt, ScheduledPromptId,
+    SendTrigger, ServerLoad, ServerPoint, SessionId, ShellChoice, SignIn, SignInWait, SlashCommand,
+    SpeechHintsFile, SubagentRun, SubagentStatus, TaskId, TaskProgress, TaskStatus, TerminalChange,
+    TerminalId, TerminalInfo, TerminalOwner, TerminalUpdate, Timestamp, TranscriptItem, Upstream,
+    UsageWindow, UserMessage, WaitingPrompt, WaitingState, WindowUsage, is_pdf_name,
 };
 use dioxus::prelude::{Signal, WritableExt};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -103,7 +102,7 @@ pub enum Scene {
     Main,
     /// The agents by machine, a question waiting, the files pane, the file view and the load.
     Machines,
-    /// The Machines page: every machine, its version, its accounts and its agents.
+    /// The Machines page: every machine, its version, its profiles and its agents.
     MachineList,
     /// The chat of an agent a scheduled task sends its prompt to, with the scheduled list open.
     Tasks,
@@ -256,17 +255,17 @@ const PLATFORM_FOLDER: &str = "/home/dev/projects/acme-platform";
 
 /// How long the demo's running tool calls have run when the window opens.
 const RUNNING_CALLS_FOR: Duration = Duration::from_secs(48);
-/// A second Claude account, which the service's agents and the platform's past sessions use.
-const WORK_ACCOUNT: u32 = 1;
-/// The agents of the work account.
+/// A second profile, which the service's agents and the platform's past sessions use.
+const WORK_PROFILE: u32 = 1;
+/// The agents of the work profile.
 const WORK_AGENTS: [u32; 2] = [PLAN_AGENT, BENCHMARK_AGENT];
-/// An account that bills the daemon's API key, which the map's agent uses.
-const LAB_ACCOUNT: u32 = 2;
-/// An account no one signed in to yet, whose agent waits for the sign-in.
-const CLIENT_ACCOUNT: u32 = 3;
-/// An account signed in to an Anthropic Console login, which bills per token: the question's agent
+/// A profile that bills the daemon's API key, which the map's agent uses.
+const LAB_PROFILE: u32 = 2;
+/// A profile no one signed in to yet, whose agent waits for the sign-in.
+const CLIENT_PROFILE: u32 = 3;
+/// A profile signed in to an Anthropic Console login, which bills per token: the question's agent
 /// uses it.
-const CONSOLE_ACCOUNT: u32 = 4;
+const CONSOLE_PROFILE: u32 = 4;
 /// What the Console account's agents spent on this computer, and since how long ago.
 const CONSOLE_SPENT: f64 = 5.47;
 const CONSOLE_COUNT_AGE: Duration = Duration::from_secs(2 * 24 * 3600 + 3 * 3600);
@@ -1842,23 +1841,23 @@ pub fn state(daemon: &ReachLabel) -> AppState {
             entry.summary.position = Position::new(step * POSITION_STEP);
         }
     }
-    let agent_accounts = WORK_AGENTS
-        .map(|agent| (agent, WORK_ACCOUNT))
+    let agent_profiles = WORK_AGENTS
+        .map(|agent| (agent, WORK_PROFILE))
         .into_iter()
         .chain([
-            (MAP_AGENT, LAB_ACCOUNT),
-            (SIGN_IN_AGENT, CLIENT_ACCOUNT),
-            (QUESTION_AGENT, CONSOLE_ACCOUNT),
+            (MAP_AGENT, LAB_PROFILE),
+            (SIGN_IN_AGENT, CLIENT_PROFILE),
+            (QUESTION_AGENT, CONSOLE_PROFILE),
         ]);
-    for (agent, account) in agent_accounts {
+    for (agent, profile) in agent_profiles {
         if let Some(entry) = state.agents.get_mut(&AgentId::new(agent)) {
-            entry.summary.account = AccountId::new(account);
+            entry.summary.profile = ProfileId::new(profile);
         }
     }
     local::this_mut(&mut state).plan_usage = plan_usage(now);
-    local::this_mut(&mut state).accounts = accounts();
+    local::this_mut(&mut state).profiles = profiles();
     local::this_mut(&mut state).other_plan_usage =
-        BTreeMap::from([(AccountId::new(WORK_ACCOUNT), work_plan_usage(now))]);
+        BTreeMap::from([(ProfileId::new(WORK_PROFILE), work_plan_usage(now))]);
     if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
         let prompt = scheduled_prompt(
             now,
@@ -1966,7 +1965,7 @@ fn insert_server<const N: usize>(
     server.daemon_id = Some(demo_daemon(host));
     server.home = Some(PathBuf::from("/home/dev"));
     server.plan_usage = plan_usage(now);
-    server.accounts = accounts().into_iter().take(1).collect();
+    server.profiles = profiles().into_iter().take(1).collect();
     server.server = Some(MachineConfig {
         name: host.to_owned(),
         host: format!("dev@{host}"),
@@ -2000,8 +1999,8 @@ fn insert_server<const N: usize>(
 }
 
 /// The Claude session of a server's agent, which no other machine's agent has.
-fn server_session(machine: MachineId, agent: AgentId) -> ClaudeSessionId {
-    ClaudeSessionId::new(format!("demo-session-{}-{}", machine.get(), agent.get()))
+fn server_session(machine: MachineId, agent: AgentId) -> SessionId {
+    SessionId::new(format!("demo-session-{}-{}", machine.get(), agent.get()))
 }
 
 /// The scene the arguments ask for: `--demo --demo-showcase`, then the scene's name, or
@@ -2019,16 +2018,16 @@ pub fn showcase_scene(arguments: &[String]) -> Option<Scene> {
     }
 }
 
-/// Trims the demo for one of the README's pictures: two accounts, one agent waiting on this
+/// Trims the demo for one of the README's pictures: two profiles, one agent waiting on this
 /// computer, no emoji in titles, an approval on the server, and a third machine. `scene` then
 /// arranges the window.
 pub fn showcase(state: &mut AppState, drafts: &mut Drafts, scene: Scene) {
     for agent in SHOWCASE_LEFT_OUT {
         state.agents.remove(&AgentId::new(agent));
     }
-    let shown_account =
-        |account: &Account| account.id.is_default() || account.id == AccountId::new(WORK_ACCOUNT);
-    local::this_mut(state).accounts.retain(shown_account);
+    let shown_profile =
+        |profile: &Profile| profile.id.is_default() || profile.id == ProfileId::new(WORK_PROFILE);
+    local::this_mut(state).profiles.retain(shown_profile);
     for entry in state.agents.values_mut() {
         let title = entry
             .summary
@@ -2044,12 +2043,12 @@ pub fn showcase(state: &mut AppState, drafts: &mut Drafts, scene: Scene) {
         approval.summary.position = Position::new(4 * POSITION_STEP);
         state.agents.insert(approval.id(), approval);
     }
-    let accounts = local::this(state).accounts.clone();
+    let profiles = local::this(state).profiles.clone();
     if let Some(server) = state.machines.get_mut(SERVER) {
-        server.accounts = accounts;
+        server.profiles = profiles;
     }
     if let Some(entry) = state.agents.get_mut(&SERVER.app_agent(AgentId::new(1))) {
-        entry.summary.account = AccountId::new(WORK_ACCOUNT);
+        entry.summary.profile = ProfileId::new(WORK_PROFILE);
     }
     let parts = |id, title, status, activity, since| SummaryParts {
         id,
@@ -2386,7 +2385,7 @@ pub fn latency(request: &Request) -> Duration {
         // The daemon starts a `claude` to ask it.
         Request::ClaudeDefaults(_) => Duration::from_millis(1200),
         // The daemon starts a `claude` to read the plan.
-        Request::AccountsRefreshUsage(_) => Duration::from_millis(1500),
+        Request::ProfilesRefreshUsage(_) => Duration::from_millis(1500),
         // The screen must come after the pane fits the terminal to its box, past its opening. A
         // screen drawn narrower wraps its prompt, and the widening leaves the cursor in the middle
         // of it: the demo has no shell to draw the prompt again.
@@ -2398,12 +2397,12 @@ pub fn latency(request: &Request) -> Duration {
 /// What the daemon's events would change after a request it accepts: a rename shows in the
 /// title, a terminal's share and name on its tab, a mark on the row, which a prompt clears
 /// unless it is kept, an answered approval and a stopped task show in the agent map, a
-/// reconnected MCP server connects, and the accounts change.
+/// reconnected MCP server connects, and the profiles change.
 pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
     relocation::apply(state, machine, request);
     tasks::apply(state, machine, request);
     apply_map_request(state, request);
-    apply_account_request(state, machine, request);
+    apply_profile_request(state, machine, request);
     match request {
         Request::TerminalShare(params) => terminals::apply_update(
             state,
@@ -2445,8 +2444,8 @@ pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
         Request::AgentChangeFolder(params) => {
             if let Some(entry) = state.agents.get_mut(&params.agent) {
                 entry.summary.folder.clone_from(&params.folder);
-                if let Some(account) = params.account {
-                    entry.summary.account = account;
+                if let Some(profile) = params.profile {
+                    entry.summary.profile = profile;
                 }
             }
         }
@@ -2678,12 +2677,12 @@ pub fn answer_from(
             load.agents.clear();
             Ok(ResponseBody::MachineLoad(load))
         }
-        Request::AccountsList => Ok(accounts_list(state, machine)),
-        Request::AccountsAdd(_)
-        | Request::AccountsChange(_)
-        | Request::AccountsRemove(_)
-        | Request::AccountsRefreshUsage(_)
-        | Request::AccountsResetSpend(_) => account_answer(state, machine, request),
+        Request::ProfilesList => Ok(profiles_list(state, machine)),
+        Request::ProfilesAdd(_)
+        | Request::ProfilesChange(_)
+        | Request::ProfilesRemove(_)
+        | Request::ProfilesRefreshUsage(_)
+        | Request::ProfilesResetSpend(_) => profile_answer(state, machine, request),
         Request::AgentListDir(_) | Request::AgentReadFile(_) | Request::AgentFindFiles(_) => Err(
             refused(ErrorCode::NotFound, "The demo has no files on its server."),
         ),
@@ -2878,11 +2877,11 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
             ErrorCode::InvalidRequest,
             "The demo does not start agents.",
         )),
-        Request::AccountsList => Ok(accounts_list(state, local::THIS)),
-        Request::AccountsAdd(_)
-        | Request::AccountsChange(_)
-        | Request::AccountsRefreshUsage(_)
-        | Request::AccountsResetSpend(_) => account_answer(state, local::THIS, request),
+        Request::ProfilesList => Ok(profiles_list(state, local::THIS)),
+        Request::ProfilesAdd(_)
+        | Request::ProfilesChange(_)
+        | Request::ProfilesRefreshUsage(_)
+        | Request::ProfilesResetSpend(_) => profile_answer(state, local::THIS, request),
         Request::AgentGitStatus(params) => Ok(ResponseBody::GitStatus(demo_git_status(
             state,
             params.agent,
@@ -3275,11 +3274,11 @@ fn demo_heaviest(agent: u32, cores: f64) -> Vec<CommandLoad> {
 }
 
 /// The agent's `claude`: what its commands leave of the agent's figures.
-fn demo_claude(agent: u32, cores: f64, heaviest: &[CommandLoad]) -> ClaudeLoad {
+fn demo_claude(agent: u32, cores: f64, heaviest: &[CommandLoad]) -> HarnessLoad {
     let commands_cores: f64 = heaviest.iter().map(|command| command.cpu.get()).sum();
     let commands_memory: u64 = heaviest.iter().map(|command| command.memory_bytes).sum();
     let running_seconds = 3600 + u64::from(agent) * 1700;
-    ClaudeLoad {
+    HarnessLoad {
         cpu: rounded_cores((cores - commands_cores).max(0.0)),
         memory_bytes: demo_memory(agent).saturating_sub(commands_memory),
         running_seconds,
@@ -3311,7 +3310,7 @@ fn machine_load(now: SystemTime) -> MachineLoad {
                 cpu: rounded_cores(cores),
                 memory_bytes: demo_memory(agent),
                 processes: u32::try_from(heaviest.len()).unwrap_or(0) + 1,
-                claude: Some(demo_claude(agent, cores, &heaviest)),
+                harness: Some(demo_claude(agent, cores, &heaviest)),
                 heaviest,
             }
         })
@@ -3934,60 +3933,65 @@ fn plan_usage(now: SystemTime) -> PlanUsage {
 /// The demo user's home folder on the server.
 const DEMO_HOME: &str = "/home/dev";
 
-fn accounts() -> Vec<Account> {
+fn profiles() -> Vec<Profile> {
     vec![
-        Account {
-            id: AccountId::DEFAULT,
+        Profile {
+            id: ProfileId::DEFAULT,
             name: "Personal".to_owned(),
             folder: PathBuf::from("/home/dev/.claude"),
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
         },
-        Account {
-            id: AccountId::new(WORK_ACCOUNT),
+        Profile {
+            id: ProfileId::new(WORK_PROFILE),
             name: "Work".to_owned(),
             folder: PathBuf::from("/home/dev/.claude-work"),
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
         },
-        Account {
-            id: AccountId::new(LAB_ACCOUNT),
+        Profile {
+            id: ProfileId::new(LAB_PROFILE),
             name: "Lab".to_owned(),
             folder: PathBuf::from("/home/dev/.claude-lab"),
             credentials: CredentialSource::Environment,
+            harness: HarnessKind::ClaudeCode,
         },
-        Account {
-            id: AccountId::new(CLIENT_ACCOUNT),
+        Profile {
+            id: ProfileId::new(CLIENT_PROFILE),
             name: "Client".to_owned(),
             folder: PathBuf::from("/home/dev/.claude-client"),
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
         },
-        Account {
-            id: AccountId::new(CONSOLE_ACCOUNT),
+        Profile {
+            id: ProfileId::new(CONSOLE_PROFILE),
             name: "Team API".to_owned(),
             folder: PathBuf::from("/home/dev/.claude-team-api"),
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
         },
     ]
 }
 
-/// Whether `machine`'s demo daemon finds a login. On this computer, the client account signs in
-/// once its card asks again, and an added account once it is asked a second time: the demo's
-/// stand-in for the user running the command in a terminal. On a server, an account signs in
+/// Whether `machine`'s demo daemon finds a login. On this computer, the client profile signs in
+/// once its card asks again, and an added profile once it is asked a second time: the demo's
+/// stand-in for the user running the command in a terminal. On a server, a profile signs in
 /// once the server lists it: an added one at the next listing.
-fn account_state(state: &AppState, machine: MachineId, account: Account) -> AccountState {
+fn profile_state(state: &AppState, machine: MachineId, profile: Profile) -> ProfileState {
     let this = machine == local::THIS;
-    let known = local::this(state).sign_ins.sign_in(account.id);
+    let known = local::this(state).sign_ins.sign_in(profile.id);
     let card_asks = state.ui.selected == Some(AgentId::new(SIGN_IN_AGENT))
         && state.ui.dialog.is_none()
         && !local::this(state).sign_ins.states.is_empty();
     let listed = state
         .machines
         .get(machine)
-        .is_some_and(|known| known.accounts.iter().any(|kept| kept.id == account.id));
-    let signed_in = match account.id.get() {
+        .is_some_and(|known| known.profiles.iter().any(|kept| kept.id == profile.id));
+    let signed_in = match profile.id.get() {
         _ if !this => listed,
-        CONSOLE_ACCOUNT => true,
-        CLIENT_ACCOUNT => known == Some(SignIn::SignedIn) || card_asks,
-        id if id > CLIENT_ACCOUNT => known.is_some(),
+        CONSOLE_PROFILE => true,
+        CLIENT_PROFILE => known == Some(SignIn::SignedIn) || card_asks,
+        id if id > CLIENT_PROFILE => known.is_some(),
         _ => true,
     };
     let sign_in = if signed_in {
@@ -3995,14 +3999,14 @@ fn account_state(state: &AppState, machine: MachineId, account: Account) -> Acco
     } else {
         SignIn::NotSignedIn
     };
-    let folder = account.folder.to_string_lossy().replace('\'', r"'\''");
-    let sign_in_command = if account.id.is_default() {
+    let folder = profile.folder.to_string_lossy().replace('\'', r"'\''");
+    let sign_in_command = if profile.id.is_default() {
         "claude auth login".to_owned()
     } else {
         format!("CLAUDE_CONFIG_DIR='{folder}' claude auth login")
     };
     let console_sign_in_command = Some(format!("{sign_in_command} --console"));
-    let console = this && account.id.get() == CONSOLE_ACCOUNT;
+    let console = this && profile.id.get() == CONSOLE_PROFILE;
     let login = signed_in.then_some(if console {
         LoginKind::Console
     } else {
@@ -4012,20 +4016,20 @@ fn account_state(state: &AppState, machine: MachineId, account: Account) -> Acco
     let spend = console.then(|| {
         local::this(state)
             .sign_ins
-            .spend(account.id)
-            .unwrap_or_else(|| AccountSpend {
+            .spend(profile.id)
+            .unwrap_or_else(|| ProfileSpend {
                 spent: CostUsd::new(CONSOLE_SPENT),
                 since: sample::at(SystemTime::now(), CONSOLE_COUNT_AGE.as_secs()),
             })
     });
-    // This computer's work account runs through Amazon Bedrock, which its settings choose.
-    let route = if this && account.id.get() == WORK_ACCOUNT {
+    // This computer's work profile runs through Amazon Bedrock, which its settings choose.
+    let route = if this && profile.id.get() == WORK_PROFILE {
         ClaudeRoute::Bedrock
     } else {
         ClaudeRoute::Anthropic
     };
-    AccountState {
-        account,
+    ProfileState {
+        profile,
         sign_in,
         sign_in_command,
         console_sign_in_command,
@@ -4036,90 +4040,91 @@ fn account_state(state: &AppState, machine: MachineId, account: Account) -> Acco
 }
 
 /// The list `machine`'s demo daemon answers.
-fn accounts_list(state: &AppState, machine: MachineId) -> ResponseBody {
-    let accounts = state
+fn profiles_list(state: &AppState, machine: MachineId) -> ResponseBody {
+    let profiles = state
         .machines
         .get(machine)
-        .map(|known| known.accounts.clone())
+        .map(|known| known.profiles.clone())
         .unwrap_or_default();
-    ResponseBody::Accounts {
-        accounts: accounts
+    ResponseBody::Profiles {
+        profiles: profiles
             .into_iter()
-            .map(|account| account_state(state, machine, account))
+            .map(|profile| profile_state(state, machine, profile))
             .collect(),
         environment_credentials: EnvironmentCredentials::Set,
     }
 }
 
-/// What `machine`'s demo daemon answers to an account's addition or change: the account, made
-/// from that machine's accounts. A plan's refresh fails where a daemon's would, and a removal and a
+/// What `machine`'s demo daemon answers to a profile's addition or change: the profile, made
+/// from that machine's profiles. A plan's refresh fails where a daemon's would, and a removal and a
 /// spend's reset need only an answer.
-fn account_answer(
+fn profile_answer(
     state: &AppState,
     machine: MachineId,
     request: &Request,
 ) -> Result<ResponseBody, RequestError> {
-    let accounts = state
+    let profiles = state
         .machines
         .get(machine)
-        .map(|known| known.accounts.as_slice())
+        .map(|known| known.profiles.as_slice())
         .unwrap_or_default();
     match request {
-        Request::AccountsAdd(params) => {
-            let id = accounts
+        Request::ProfilesAdd(params) => {
+            let id = profiles
                 .iter()
-                .map(|account| account.id)
+                .map(|profile| profile.id)
                 .max()
-                .and_then(AccountId::next)
-                .unwrap_or(AccountId::DEFAULT);
+                .and_then(ProfileId::next)
+                .unwrap_or(ProfileId::DEFAULT);
             let folder = params.folder.clone().unwrap_or_else(|| {
                 sample::in_folder(
                     DEMO_HOME,
-                    cockpit_protocol::account_folder_name(&params.name),
+                    cockpit_protocol::profile_folder_name(&params.name),
                 )
             });
-            let account = Account {
+            let profile = Profile {
                 id,
                 name: params.name.trim().to_owned(),
                 folder,
                 credentials: params.credentials,
+                harness: HarnessKind::ClaudeCode,
             };
-            Ok(ResponseBody::Account(account_state(
-                state, machine, account,
+            Ok(ResponseBody::Profile(profile_state(
+                state, machine, profile,
             )))
         }
-        Request::AccountsChange(params) => {
-            let Some(mut account) = accounts
+        Request::ProfilesChange(params) => {
+            let Some(mut profile) = profiles
                 .iter()
-                .find(|account| account.id == params.account)
+                .find(|profile| profile.id == params.profile)
                 .cloned()
             else {
                 return Err(refused(
                     ErrorCode::NotFound,
-                    "The demo has no such account.",
+                    "The demo has no such profile.",
                 ));
             };
             if let Some(name) = &params.name {
-                account.name.clone_from(name);
+                profile.name.clone_from(name);
             }
             if let Some(credentials) = params.credentials {
-                account.credentials = credentials;
+                profile.credentials = credentials;
             }
-            Ok(ResponseBody::Account(account_state(
-                state, machine, account,
+            Ok(ResponseBody::Profile(profile_state(
+                state, machine, profile,
             )))
         }
-        // The client account's `claude` hangs once it signed in, so that its refresh fails.
-        Request::AccountsRefreshUsage(params)
-            if machine == local::THIS && params.account.get() == CLIENT_ACCOUNT =>
+        // The client profile's `claude` hangs once it signed in, so that its refresh fails.
+        Request::ProfilesRefreshUsage(params)
+            if machine == local::THIS && params.profile.get() == CLIENT_PROFILE =>
         {
             Err(refused(
                 ErrorCode::Timeout,
                 "claude did not answer within 15 seconds",
             ))
         }
-        Request::AccountsRefreshUsage(params)
-            if accounts::billing(state, machine, params.account) != Billing::Plan =>
+        Request::ProfilesRefreshUsage(params)
+            if profiles::billing(state, machine, params.profile) != Billing::Plan =>
         {
             Err(refused(
                 ErrorCode::Unsupported,
@@ -4130,58 +4135,58 @@ fn account_answer(
     }
 }
 
-/// What `machine`'s daemon would change after an account request: its accounts, and on this
-/// computer the agents whose account signed in.
-fn apply_account_request(state: &mut AppState, machine: MachineId, request: &Request) {
+/// What `machine`'s daemon would change after a profile request: its profiles, and on this
+/// computer the agents whose profile signed in.
+fn apply_profile_request(state: &mut AppState, machine: MachineId, request: &Request) {
     match request {
-        Request::AccountsList if machine == local::THIS => {
-            let signed_in: Vec<AccountId> = local::this(state)
-                .accounts
+        Request::ProfilesList if machine == local::THIS => {
+            let signed_in: Vec<ProfileId> = local::this(state)
+                .profiles
                 .iter()
-                .filter(|account| {
-                    account_state(state, machine, (*account).clone()).sign_in == SignIn::SignedIn
+                .filter(|profile| {
+                    profile_state(state, machine, (*profile).clone()).sign_in == SignIn::SignedIn
                 })
-                .map(|account| account.id)
+                .map(|profile| profile.id)
                 .collect();
             for entry in state.agents.values_mut() {
                 let summary = &mut entry.summary;
                 if summary.sign_in_wait == SignInWait::Waiting
-                    && signed_in.contains(&summary.account)
+                    && signed_in.contains(&summary.profile)
                 {
                     summary.sign_in_wait = SignInWait::NotWaiting;
                     summary.status = AgentStatus::Idle;
                 }
             }
         }
-        Request::AccountsAdd(_) | Request::AccountsChange(_) => {
-            let Ok(ResponseBody::Account(added)) = account_answer(state, machine, request) else {
+        Request::ProfilesAdd(_) | Request::ProfilesChange(_) => {
+            let Ok(ResponseBody::Profile(added)) = profile_answer(state, machine, request) else {
                 return;
             };
-            let account = added.account;
+            let profile = added.profile;
             let Some(known) = state.machines.get_mut(machine) else {
                 return;
             };
-            match known.accounts.iter_mut().find(|kept| kept.id == account.id) {
-                Some(kept) => *kept = account,
-                None => known.accounts.push(account),
+            match known.profiles.iter_mut().find(|kept| kept.id == profile.id) {
+                Some(kept) => *kept = profile,
+                None => known.profiles.push(profile),
             }
         }
-        Request::AccountsRemove(params) => {
+        Request::ProfilesRemove(params) => {
             if let Some(known) = state.machines.get_mut(machine) {
                 known
-                    .accounts
-                    .retain(|account| account.id != params.account);
+                    .profiles
+                    .retain(|profile| profile.id != params.profile);
             }
         }
         // Claude Code reads the plan again: its numbers stay, as just updated.
-        Request::AccountsRefreshUsage(params) => {
+        Request::ProfilesRefreshUsage(params) => {
             let Some(known) = state.machines.get_mut(machine) else {
                 return;
             };
-            let usage = if params.account.is_default() {
+            let usage = if params.profile.is_default() {
                 Some(&mut known.plan_usage)
             } else {
-                known.other_plan_usage.get_mut(&params.account)
+                known.other_plan_usage.get_mut(&params.profile)
             };
             let Some(usage) = usage else {
                 return;
@@ -4191,13 +4196,13 @@ fn apply_account_request(state: &mut AppState, machine: MachineId, request: &Req
                 window.updated_at = now;
             }
         }
-        Request::AccountsResetSpend(params) => {
+        Request::ProfilesResetSpend(params) => {
             let kept = state
                 .machines
                 .get_mut(machine)
-                .and_then(|known| known.sign_ins.states.get_mut(&params.account));
+                .and_then(|known| known.sign_ins.states.get_mut(&params.profile));
             if let Some(kept) = kept {
-                kept.spend = Some(AccountSpend {
+                kept.spend = Some(ProfileSpend {
                     spent: CostUsd::new(0.0),
                     since: sample::at(SystemTime::now(), 0),
                 });
@@ -4259,7 +4264,7 @@ fn recent_sessions(now: SystemTime) -> Vec<PastSession> {
     let mut sessions: Vec<PastSession> = Vec::new();
     for (index, (folder, title)) in (1_u64..).zip(long_folders) {
         sessions.push(PastSession {
-            id: ClaudeSessionId::new(format!("demo-past-long-{index}")),
+            id: SessionId::new(format!("demo-past-long-{index}")),
             title: title.to_owned(),
             folder: sample::in_folder(PLATFORM_FOLDER, folder),
             last_activity: sample::at(now, index * 7 * 60),
@@ -4269,16 +4274,16 @@ fn recent_sessions(now: SystemTime) -> Vec<PastSession> {
                 title.to_lowercase()
             )),
             // Every third one ran with the lab's API key.
-            account: AccountId::new(if index % 3 == 0 {
-                LAB_ACCOUNT
+            profile: ProfileId::new(if index % 3 == 0 {
+                LAB_PROFILE
             } else {
-                WORK_ACCOUNT
+                WORK_PROFILE
             }),
         });
     }
     sessions.extend([
         PastSession {
-            id: ClaudeSessionId::new("demo-past-1".to_owned()),
+            id: SessionId::new("demo-past-1".to_owned()),
             title: "Tokenizer speedup".to_owned(),
             folder: PathBuf::from(PARSER_FOLDER),
             last_activity: sample::at(now, 3 * 3600),
@@ -4287,16 +4292,16 @@ fn recent_sessions(now: SystemTime) -> Vec<PastSession> {
                 "Make the tokenizer faster on long expressions, without a new dependency."
                     .to_owned(),
             ),
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
         },
         PastSession {
-            id: ClaudeSessionId::new("demo-past-2".to_owned()),
+            id: SessionId::new("demo-past-2".to_owned()),
             title: "Error page redesign".to_owned(),
             folder: PathBuf::from("/home/dev/projects/docs-site"),
             last_activity: sample::at(now, 3 * 24 * 3600),
             turns: 22,
             first_prompt: Some("Redesign the error page so it says what to do next.".to_owned()),
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
         },
     ]);
     sessions
@@ -4311,9 +4316,9 @@ mod tests {
     use cockpit_app::state::daemon_update::{DaemonUpdate, FailedUpdate};
     use cockpit_app::state::{Dialog, HistoryState, WaitingKind};
     use cockpit_protocol::{
-        AccountParams, AgentParams, AnswerParams, ClaudeDefaultsParams, FileEdit,
-        FoldersListParams, HistoryParams, Mark, MarkParams, PathOrigin, PendingId, PlanAnswer,
-        PlanDecision, PromptDelivery, PromptParams, ReadFileParams, RenameParams,
+        AgentParams, AnswerParams, ClaudeDefaultsParams, FileEdit, FoldersListParams,
+        HistoryParams, Mark, MarkParams, PathOrigin, PendingId, PlanAnswer, PlanDecision,
+        ProfileParams, PromptDelivery, PromptParams, ReadFileParams, RenameParams,
         TerminalOpenParams, TerminalParams, TerminalSize, ToolCallStatus,
     };
 
@@ -4325,7 +4330,7 @@ mod tests {
         let state = state(&label());
         let ask = |model: Option<&str>| {
             let request = Request::ClaudeDefaults(ClaudeDefaultsParams {
-                account: AccountId::DEFAULT,
+                profile: ProfileId::DEFAULT,
                 folder: PathBuf::from("/home/dev/projects/shop"),
                 model: model.map(str::to_owned),
             });
@@ -4512,26 +4517,26 @@ mod tests {
     }
 
     #[test]
-    fn this_computers_accounts_copy_to_the_demo_server() {
-        use cockpit_app::state::accounts::{self, AccountsPage, AccountsView};
+    fn this_computers_profiles_copy_to_the_demo_server() {
         use cockpit_app::state::pages::Page;
-        use cockpit_app::state::{Drafts, account_copy, apply_response};
+        use cockpit_app::state::profiles::{self, ProfilesPage, ProfilesView};
+        use cockpit_app::state::{Drafts, apply_response, profile_copy};
 
         let mut state = state(&label());
         let mut drafts = Drafts::default();
         state
             .ui
             .pages
-            .open(Page::Accounts(AccountsPage::List(AccountsView {
+            .open(Page::Profiles(ProfilesPage::List(ProfilesView {
                 machine: local::THIS,
                 expanded: None,
                 machine_menu: false,
                 login: None,
             })));
-        account_copy::open(&mut state);
+        profile_copy::open(&mut state);
 
         // As the demo's connection runs each request.
-        for outgoing in account_copy::copy(&mut state) {
+        for outgoing in profile_copy::copy(&mut state) {
             let machine = outgoing.to;
             let result = answer_from(&state, machine, &outgoing.request);
             if result.is_ok() {
@@ -4547,7 +4552,7 @@ mod tests {
                 machine,
             );
         }
-        let names: Vec<String> = accounts::labels(&state, SERVER)
+        let names: Vec<String> = profiles::labels(&state, SERVER)
             .into_iter()
             .map(|label| label.name)
             .collect();
@@ -4564,7 +4569,7 @@ mod tests {
 
     #[test]
     fn the_demos_plans_refresh_and_its_console_count_resets() {
-        use cockpit_app::state::account_usage::{self, UsageRefresh};
+        use cockpit_app::state::profile_usage::{self, UsageRefresh};
         use cockpit_app::state::{Outgoing, apply_response};
 
         let mut state = state(&label());
@@ -4588,47 +4593,47 @@ mod tests {
                 );
             }
         };
-        let console = AccountId::new(CONSOLE_ACCOUNT);
-        let client = AccountId::new(CLIENT_ACCOUNT);
-        let list = accounts::list_request(&mut state, local::THIS);
+        let console = ProfileId::new(CONSOLE_PROFILE);
+        let client = ProfileId::new(CLIENT_PROFILE);
+        let list = profiles::list_request(&mut state, local::THIS);
         run(&mut state, list.into_iter().collect());
         let updated = |state: &AppState| {
-            accounts::plan_usage(state, local::THIS, AccountId::DEFAULT)
-                .and_then(accounts::updated_at)
+            profiles::plan_usage(state, local::THIS, ProfileId::DEFAULT)
+                .and_then(profiles::updated_at)
         };
         let before = updated(&state);
-        let spent_before = accounts::spend(&state, local::THIS, console).map(|spend| spend.spent);
+        let spent_before = profiles::spend(&state, local::THIS, console).map(|spend| spend.spent);
 
-        let every_plan = account_usage::refresh_every_plan(&mut state, local::THIS);
+        let every_plan = profile_usage::refresh_every_plan(&mut state, local::THIS);
         let refreshed: Vec<Request> = every_plan
             .iter()
             .map(|outgoing| outgoing.request.clone())
             .collect();
         run(&mut state, every_plan);
-        let client_refresh = account_usage::refresh(&mut state, local::THIS, client);
+        let client_refresh = profile_usage::refresh(&mut state, local::THIS, client);
         run(&mut state, client_refresh);
-        run(&mut state, account_usage::reset_spend(local::THIS, console));
+        run(&mut state, profile_usage::reset_spend(local::THIS, console));
 
         assert_eq!(
             refreshed,
-            [Request::AccountsRefreshUsage(AccountParams {
-                account: AccountId::DEFAULT
+            [Request::ProfilesRefreshUsage(ProfileParams {
+                profile: ProfileId::DEFAULT
             })]
         );
         assert!(updated(&state) > before);
         assert_eq!(
-            account_usage::refresh_state(&state, local::THIS, AccountId::DEFAULT),
+            profile_usage::refresh_state(&state, local::THIS, ProfileId::DEFAULT),
             None
         );
         assert_eq!(
-            account_usage::refresh_state(&state, local::THIS, client),
+            profile_usage::refresh_state(&state, local::THIS, client),
             Some(&UsageRefresh::Failed(
                 "claude did not answer within 15 seconds".to_owned()
             ))
         );
         assert_eq!(spent_before, Some(CostUsd::new(CONSOLE_SPENT)));
         assert_eq!(
-            accounts::spend(&state, local::THIS, console).map(|spend| spend.spent),
+            profiles::spend(&state, local::THIS, console).map(|spend| spend.spent),
             Some(CostUsd::new(0.0))
         );
     }
@@ -4851,7 +4856,7 @@ pub struct ParseError {
                 None,
                 None,
                 Some(WaitingKind::Approval),
-                // Its account waits for a sign-in: no answer is asked.
+                // Its profile waits for a sign-in: no answer is asked.
                 None,
                 // The server's agents ask nothing.
                 None,
@@ -4864,7 +4869,7 @@ pub struct ParseError {
         );
         let sign_in = state.agents.get(&AgentId::new(SIGN_IN_AGENT)).unwrap();
         assert_eq!(sign_in.summary.sign_in_wait, SignInWait::Waiting);
-        assert!(cockpit_app::state::accounts::sign_in_turn(sign_in).is_some());
+        assert!(cockpit_app::state::profiles::sign_in_turn(sign_in).is_some());
     }
 
     #[test]
@@ -5104,7 +5109,7 @@ pub struct ParseError {
     }
 
     #[test]
-    fn the_server_answers_with_its_own_sessions_folders_accounts_and_no_files() {
+    fn the_server_answers_with_its_own_sessions_folders_profiles_and_no_files() {
         let state = state(&label());
         let ask = |request: Request| answer_from(&state, SERVER, &request);
         let agent = SERVER.app_agent(AgentId::new(1));
@@ -5113,7 +5118,7 @@ pub struct ParseError {
         let folders = ask(Request::FoldersList(FoldersListParams {
             path: PathBuf::from("/home/dev/"),
         }));
-        let accounts = ask(Request::AccountsList);
+        let profiles = ask(Request::ProfilesList);
         let file = ask(Request::AgentReadFile(ReadFileParams {
             agent,
             path: PathBuf::from(SERVER_FOLDER).join("README.md"),
@@ -5133,10 +5138,10 @@ pub struct ParseError {
             .map(|entry| entry.name)
             .collect();
         assert_eq!(names, ["services"]);
-        let Ok(ResponseBody::Accounts { accounts, .. }) = accounts else {
-            panic!("the accounts, not {accounts:?}");
+        let Ok(ResponseBody::Profiles { profiles, .. }) = profiles else {
+            panic!("the profiles, not {profiles:?}");
         };
-        assert_eq!(accounts.len(), 1);
+        assert_eq!(profiles.len(), 1);
         assert!(file.is_err());
     }
 
@@ -5182,7 +5187,7 @@ pub struct ParseError {
     fn no_two_agents_share_a_session() {
         let state = state(&label());
 
-        let sessions: BTreeSet<&ClaudeSessionId> = state
+        let sessions: BTreeSet<&SessionId> = state
             .agents
             .values()
             .filter_map(|entry| entry.summary.session.as_ref())
@@ -5533,7 +5538,7 @@ pub struct ParseError {
     }
 
     #[test]
-    fn the_showcase_waits_on_one_agent_per_machine_with_two_accounts() {
+    fn the_showcase_waits_on_one_agent_per_machine_with_two_profiles() {
         let mut state = state(&label());
 
         showcase(&mut state, &mut Drafts::default(), Scene::Machines);
@@ -5552,7 +5557,7 @@ pub struct ParseError {
                 .title
                 .starts_with(|character: char| character.is_alphanumeric())
         });
-        let no_two_sessions: BTreeSet<&ClaudeSessionId> = state
+        let no_two_sessions: BTreeSet<&SessionId> = state
             .agents
             .values()
             .filter_map(|entry| entry.summary.session.as_ref())
@@ -5560,7 +5565,7 @@ pub struct ParseError {
         assert_eq!(waiting_on(local::THIS), 1);
         assert_eq!(waiting_on(SERVER), 1);
         assert_eq!(state.machines.len(), 3);
-        assert_eq!(local::this(&state).accounts.len(), 2);
+        assert_eq!(local::this(&state).profiles.len(), 2);
         assert!(titles_start_with_a_letter);
         assert_eq!(no_two_sessions.len(), state.agents.len());
         assert!(

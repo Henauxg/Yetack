@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::machine::MachineId;
-use cockpit_app::prefs::{AccountColor, Project, ProjectId, ProjectRule};
+use cockpit_app::prefs::{ProfileColor, Project, ProjectId, ProjectRule};
 use cockpit_app::sample::{self, SampleAgent};
-use cockpit_app::state::accounts::SignIns;
 use cockpit_app::state::machine_load::LoadView;
+use cockpit_app::state::profiles::SignIns;
 use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::update_offer::{GapKind, ProgramBuild, VersionGap};
 use cockpit_app::state::{AgentEntry, AppState, ConnectionState, MachineState};
@@ -15,10 +15,10 @@ use cockpit_client::ssh_key::public::{EcdsaPublicKey, Ed25519PublicKey, KeyData}
 use cockpit_client::ssh_key::{HashAlg, PublicKey, Signature};
 use cockpit_client::{SignError, SignFuture, SshSigner};
 use cockpit_protocol::{
-    Account, AccountId, AccountSpend, AccountState, AgentId, AgentStatus, AgentSummary,
-    ClaudeRoute, Cores, CostUsd, CredentialSource, EffortSource, LoadHistory, LoginKind,
-    MachineLoad, Mark, PROTOCOL_VERSION, PermissionMode, Position, ReleaseVersion, Repository,
-    ResourceUse, ServerLoad, SessionUse, SignIn, SignInWait, TaskProgress, Timestamp,
+    AgentId, AgentStatus, AgentSummary, ClaudeRoute, Cores, CostUsd, CredentialSource,
+    EffortSource, HarnessKind, LoadHistory, LoginKind, MachineLoad, Mark, PROTOCOL_VERSION,
+    PermissionMode, Position, Profile, ProfileId, ProfileSpend, ProfileState, ReleaseVersion,
+    Repository, ResourceUse, ServerLoad, SessionUse, SignIn, SignInWait, TaskProgress, Timestamp,
 };
 use p256::ecdsa::VerifyingKey;
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -37,8 +37,8 @@ const HERON: MachineId = MachineId::new(4);
 
 const HOUR: u64 = 60 * 60;
 const DAY: u64 = 24 * HOUR;
-/// The account signed in to an Anthropic Console login.
-const CONSOLE_ACCOUNT: u32 = 2;
+/// The profile signed in to an Anthropic Console login.
+const CONSOLE_PROFILE: u32 = 2;
 
 /// What the demo opens on: `--demo machines`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, EnumString, IntoStaticStr, VariantArray)]
@@ -290,25 +290,25 @@ fn server(name: &str, user: &str, host: &str) -> Server {
 /// Personal is signed in, Work is not, and Team API is signed in to a Console login, whose agents
 /// spent $5.47 here.
 fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, load: MachineLoad) {
-    let accounts = vec![
-        account(0, "Personal"),
-        account(1, "Work"),
-        account(CONSOLE_ACCOUNT, "Team API"),
+    let profiles = vec![
+        profile(0, "Personal"),
+        profile(1, "Work"),
+        profile(CONSOLE_PROFILE, "Team API"),
     ];
-    let states = accounts.iter().map(|account| {
-        let console = account.id == AccountId::new(CONSOLE_ACCOUNT);
-        let signed_in = account.id == AccountId::DEFAULT || console;
+    let states = profiles.iter().map(|profile| {
+        let console = profile.id == ProfileId::new(CONSOLE_PROFILE);
+        let signed_in = profile.id == ProfileId::DEFAULT || console;
         let sign_in_command = format!(
             "CLAUDE_CONFIG_DIR='{}' claude auth login",
-            account.folder.display()
+            profile.folder.display()
         );
         let login = if console {
             LoginKind::Console
         } else {
             LoginKind::Subscription
         };
-        let state = AccountState {
-            account: account.clone(),
+        let state = ProfileState {
+            profile: profile.clone(),
             sign_in: if signed_in {
                 SignIn::SignedIn
             } else {
@@ -317,13 +317,13 @@ fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, loa
             console_sign_in_command: Some(format!("{sign_in_command} --console")),
             sign_in_command,
             login: signed_in.then_some(login),
-            spend: console.then(|| AccountSpend {
+            spend: console.then(|| ProfileSpend {
                 spent: CostUsd::new(5.47),
                 since: ago(2 * DAY),
             }),
             route: ClaudeRoute::Anthropic,
         };
-        (account.id, state)
+        (profile.id, state)
     });
     let sign_ins = SignIns {
         states: states.collect(),
@@ -334,7 +334,7 @@ fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, loa
         *known = MachineState {
             connection: ConnectionState::Connected,
             daemon_version: Some(ReleaseVersion::new("0.5.0".to_owned())),
-            accounts,
+            profiles,
             sign_ins,
             ..known.clone()
         };
@@ -342,12 +342,13 @@ fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, loa
     phone.loads.insert(machine, LoadView::Known(Box::new(load)));
 }
 
-fn account(id: u32, name: &str) -> Account {
-    Account {
-        id: AccountId::new(id),
+fn profile(id: u32, name: &str) -> Profile {
+    Profile {
+        id: ProfileId::new(id),
         name: name.to_owned(),
         folder: format!("/home/dev/.claude-{id}").into(),
         credentials: CredentialSource::SignIn,
+        harness: HarnessKind::ClaudeCode,
     }
 }
 
@@ -378,7 +379,7 @@ struct DemoProject {
     id: u32,
     name: &'static str,
     repository: &'static str,
-    color: AccountColor,
+    color: ProfileColor,
 }
 
 const LEDGER: u32 = 2;
@@ -388,19 +389,19 @@ const PROJECTS: [DemoProject; 3] = [
         id: 1,
         name: "Tide charts",
         repository: TIDES,
-        color: AccountColor::Violet,
+        color: ProfileColor::Violet,
     },
     DemoProject {
         id: LEDGER,
         name: "Ledger",
         repository: LEDGERS,
-        color: AccountColor::Blue,
+        color: ProfileColor::Blue,
     },
     DemoProject {
         id: 3,
         name: "Orchard ML",
         repository: ORCHARD,
-        color: AccountColor::Green,
+        color: ProfileColor::Green,
     },
 ];
 
@@ -455,12 +456,13 @@ fn sample() -> Vec<AgentSummary> {
             session: None,
             session_use: SessionUse::Own,
             position: Position::new(1_000 - id),
-            account: AccountId::new(u32::from(repository == LEDGERS)),
+            profile: ProfileId::new(u32::from(repository == LEDGERS)),
+            harness: HarnessKind::ClaudeCode,
             sign_in_wait: SignInWait::NotWaiting,
             background_running: 0,
             mark: Mark::Unmarked,
             repository: Some(Repository::from_remote(repository)),
-            claude_code_version: None,
+            harness_version: None,
             next_scheduled_at: None,
             task: None,
         }
@@ -604,7 +606,7 @@ mod tests {
 
     #[test]
     fn the_agent_that_waits_for_its_sign_in_has_the_turn_that_found_no_login() {
-        use cockpit_app::state::accounts;
+        use cockpit_app::state::profiles;
 
         let (state, _) = agents();
         let agent = ATLAS.app_agent(AgentId::new(6));
@@ -614,7 +616,7 @@ mod tests {
             entry.transcript.append(item);
         }
 
-        assert!(accounts::sign_in_turn(&entry).is_some());
+        assert!(profiles::sign_in_turn(&entry).is_some());
         assert_eq!(entry.summary.sign_in_wait, SignInWait::Waiting);
     }
 

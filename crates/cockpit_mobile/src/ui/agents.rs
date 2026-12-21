@@ -332,8 +332,8 @@ fn AgentRowView(row: AgentRow) -> Element {
                     }
                 }
                 span { class: "row-line",
-                    if let Some(account) = &row.account {
-                        AccountLetter { name: account.name.clone(), color: account.color.css() }
+                    if let Some(profile) = &row.profile {
+                        ProfileLetter { name: profile.name.clone(), color: profile.color.css() }
                     }
                     if let Some(machine) = &row.machine {
                         span { class: "head-machine",
@@ -358,9 +358,9 @@ fn AgentRowView(row: AgentRow) -> Element {
     }
 }
 
-/// The first letter of the account's name, in its color.
+/// The first letter of the profile's name, in its color.
 #[component]
-fn AccountLetter(name: String, color: String) -> Element {
+fn ProfileLetter(name: String, color: String) -> Element {
     let letter: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
     rsx! {
         span { class: "acct-letter", style: "--acct: {color}", role: "img", aria_label: "{name}", "{letter}" }

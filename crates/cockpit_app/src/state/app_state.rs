@@ -6,15 +6,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_protocol::{
-    Account, AccountId, AgentDetails, AgentId, AgentStatus, AgentSummary, AnswerState,
-    BackgroundTask, BackgroundTaskStatus, BuildCommit, ClaudeSessionId, DaemonId, FileEdit,
-    FoundFile, IgnoredSearch, IgnoredSearched, Image, ItemBody, ItemId, PastSession, PathOrigin,
-    PendingId, PlanUsage, ReleaseVersion, ScheduledPrompt, Seq, SessionSearchId, SessionUse,
-    Settings, SlashCommand, Timestamp, ToolCallStatus, TranscriptItem, WaitingPrompt, list_order,
+    AgentDetails, AgentId, AgentStatus, AgentSummary, AnswerState, BackgroundTask,
+    BackgroundTaskStatus, BuildCommit, DaemonId, FileEdit, FoundFile, HarnessInfo, IgnoredSearch,
+    IgnoredSearched, Image, ItemBody, ItemId, PastSession, PathOrigin, PendingId, PlanUsage,
+    Profile, ProfileId, ReleaseVersion, ScheduledPrompt, Seq, SessionId, SessionSearchId,
+    SessionUse, Settings, SlashCommand, Timestamp, ToolCallStatus, TranscriptItem, WaitingPrompt,
+    list_order,
 };
 
-use super::account_usage::UsageRefresh;
-use super::accounts::SignIns;
 use super::chat_images::KeptImage;
 use super::claude_command::ClaudeCommandToSend;
 use super::claude_defaults::KnownDefaults;
@@ -30,6 +29,8 @@ use super::machine_terminals::MachineTerminals;
 use super::move_progress::{FailedRun, LocalRun};
 use super::page_copy::PageCopies;
 use super::past_sessions::{ConversationSearch, OlderSessions, SessionCounts};
+use super::profile_usage::UsageRefresh;
+use super::profiles::SignIns;
 use super::relocate::FormId;
 use super::resume::Resume;
 use super::sending::Sending;
@@ -212,8 +213,8 @@ pub enum ConnectionState {
 pub struct RecentFolder {
     pub folder: PathBuf,
     pub used: Timestamp,
-    /// The account of the last agent or past session there.
-    pub account: AccountId,
+    /// The profile of the last agent or past session there.
+    pub profile: ProfileId,
 }
 
 /// When the file view read its shown file, and what reading it again changed. Reading it again
@@ -372,7 +373,7 @@ pub struct BlockingCall {
 
 /// The agent's own session. `None` for a fork that has not started its own yet: its summary names
 /// the session it copies, which another agent may hold.
-pub fn own_session(summary: &AgentSummary) -> Option<&ClaudeSessionId> {
+pub fn own_session(summary: &AgentSummary) -> Option<&SessionId> {
     match summary.session_use {
         SessionUse::Own => summary.session.as_ref(),
         SessionUse::Fork => None,
@@ -565,6 +566,9 @@ pub struct MachineState {
     pub agent_tools: bool,
     /// The daemon's id, which its welcome gives. `None` until the first connection.
     pub daemon_id: Option<DaemonId>,
+    /// The harnesses the daemon runs agents in, with what the app may offer for each, as its
+    /// last welcome said. Empty until the first connection.
+    pub harnesses: Vec<HarnessInfo>,
     /// How the daemon runs `claude`, from its welcome and its changes. `None` when unset, and
     /// from a daemon older than the Claude command.
     pub claude_command: Option<String>,
@@ -578,26 +582,26 @@ pub struct MachineState {
     pub home: Option<PathBuf>,
     /// The terminals of this machine that belong to none of its agents, and its shells.
     pub terminals: MachineTerminals,
-    /// The default account's plan usage.
+    /// The default profile's plan usage.
     pub plan_usage: PlanUsage,
     pub settings: Settings,
-    /// The daemon's Claude accounts, the default one first. Empty from a daemon that predates
-    /// accounts.
-    pub accounts: Vec<Account>,
-    /// The plan usage of each account other than the default one.
-    pub other_plan_usage: BTreeMap<AccountId, PlanUsage>,
-    /// What `accounts.list` last answered: whether each account is signed in, and how.
+    /// The daemon's profiles, the default one first. Empty from a daemon that predates
+    /// profiles.
+    pub profiles: Vec<Profile>,
+    /// The plan usage of each profile other than the default one.
+    pub other_plan_usage: BTreeMap<ProfileId, PlanUsage>,
+    /// What `profiles.list` last answered: whether each profile is signed in, and how.
     pub sign_ins: SignIns,
-    /// The refreshes of a plan's usage the user asked for, on their way or failed, by account.
-    pub usage_refreshes: BTreeMap<AccountId, UsageRefresh>,
-    /// Past Claude sessions, for the new agent page: the newest of every account, then the
+    /// The refreshes of a plan's usage the user asked for, on their way or failed, by profile.
+    pub usage_refreshes: BTreeMap<ProfileId, UsageRefresh>,
+    /// Past Claude sessions, for the new agent page: the newest of every profile, then the
     /// older ones "Show older sessions" brought.
     pub sessions: Loadable<Vec<PastSession>>,
-    /// Each account's count of sessions, which `sessions.list` gives. `None` from a daemon older
+    /// Each profile's count of sessions, which `sessions.list` gives. `None` from a daemon older
     /// than the search inside the conversations, the lookup by id and `sessions.older`.
     pub session_counts: Option<SessionCounts>,
-    /// `sessions.older` of each account that is loading a page or failed to: absent is idle.
-    pub older_sessions: BTreeMap<AccountId, OlderSessions>,
+    /// `sessions.older` of each profile that is loading a page or failed to: absent is idle.
+    pub older_sessions: BTreeMap<ProfileId, OlderSessions>,
     /// The last search inside the conversations: one at a time per machine, as the daemon runs one
     /// per connection.
     pub session_search: Option<ConversationSearch>,
@@ -664,6 +668,7 @@ impl MachineState {
             caught_up: false,
             agent_tools: false,
             daemon_id: None,
+            harnesses: Vec::new(),
             claude_command: None,
             claude_command_to_send: None,
             claude_command_change: 0,
@@ -671,7 +676,7 @@ impl MachineState {
             terminals: MachineTerminals::default(),
             plan_usage: PlanUsage::default(),
             settings: Settings::default(),
-            accounts: Vec::new(),
+            profiles: Vec::new(),
             other_plan_usage: BTreeMap::new(),
             sign_ins: SignIns::default(),
             usage_refreshes: BTreeMap::new(),
@@ -1079,7 +1084,7 @@ impl AppState {
             .map(|entry| &entry.summary)
     }
 
-    /// Folders where agents ran on `machine`, with their last use and the account of that use,
+    /// Folders where agents ran on `machine`, with their last use and the profile of that use,
     /// most recent first, for the new agent page. One folder written two ways, as `C:\Work` and
     /// `c:/work`, shows once.
     pub fn recent_folders(&self, machine: MachineId) -> Vec<RecentFolder> {
@@ -1090,7 +1095,7 @@ impl AppState {
             .filter(|entry| MachineId::of(entry.id()) == machine)
             .map(|entry| {
                 let summary = &entry.summary;
-                (&summary.folder, summary.started_at, summary.account)
+                (&summary.folder, summary.started_at, summary.profile)
             });
         let session_uses = self
             .machines
@@ -1098,8 +1103,8 @@ impl AppState {
             .into_iter()
             .flat_map(|known| known.sessions.loaded())
             .flatten()
-            .map(|session: &PastSession| (&session.folder, session.last_activity, session.account));
-        for (folder, moment, account) in agent_uses.chain(session_uses) {
+            .map(|session: &PastSession| (&session.folder, session.last_activity, session.profile));
+        for (folder, moment, profile) in agent_uses.chain(session_uses) {
             let raw = folder.to_string_lossy();
             let style = PathStyle::of_text(&raw);
             let text = style.shown(&raw);
@@ -1109,13 +1114,13 @@ impl AppState {
             match seen {
                 Some(seen) if moment > seen.used => {
                     seen.used = moment;
-                    seen.account = account;
+                    seen.profile = profile;
                 }
                 Some(_) => {}
                 None => uses.push(RecentFolder {
                     folder: PathBuf::from(text.as_ref()),
                     used: moment,
-                    account,
+                    profile,
                 }),
             }
         }
@@ -1148,6 +1153,7 @@ mod tests {
             body: ItemBody::ToolCall(cockpit_protocol::ToolCall {
                 tool: "Bash".to_owned(),
                 summary: "cargo build".to_owned(),
+                kind: None,
                 input: serde_json::Value::Null,
                 status,
                 output: None,
@@ -1177,7 +1183,7 @@ mod tests {
     #[test]
     fn an_app_without_a_machine_makes_none_up() {
         use crate::state::pages::PageKey;
-        use crate::state::{Drafts, accounts, actions};
+        use crate::state::{Drafts, actions, profiles};
 
         let mut state = AppState::new();
         actions::open_new_agent(&mut state, &mut Drafts::default());
@@ -1185,8 +1191,8 @@ mod tests {
         assert_eq!(state.machines.first(), None);
         assert_eq!(state.selected_machine(), None);
         assert!(state.selected_machine_state().is_none());
-        assert!(!accounts::shows_labels(&state, MachineId::new(0)));
-        assert!(accounts::ordered_ids(&state, MachineId::new(0)).is_empty());
+        assert!(!profiles::shows_labels(&state, MachineId::new(0)));
+        assert!(profiles::ordered_ids(&state, MachineId::new(0)).is_empty());
         assert!(
             state.ui.pages.dock_of(&PageKey::NewAgent).is_none(),
             "no machine can start an agent"

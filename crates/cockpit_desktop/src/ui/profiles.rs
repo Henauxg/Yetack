@@ -1,93 +1,93 @@
-//! The Claude accounts' views: the tag that names an agent's account, the new agent page's
-//! account picker, the "Accounts" and "Add an account" pages, the plan card's accounts, and the
-//! card of an agent whose account is not signed in.
+//! The profiles' views: the tag that names an agent's profile, the new agent page's
+//! profile picker, the "Profiles" and "Add a profile" pages, the plan card's profiles, and the
+//! card of an agent whose profile is not signed in.
 
 use std::time::SystemTime;
 
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::path_style::{self, PathStyle};
-use cockpit_app::prefs::AccountColor;
-use cockpit_app::state::account_usage::{self, UsageRefresh};
-use cockpit_app::state::accounts::{
-    self, AccountChoice, AccountLabel, AccountsPage, AccountsView, AddAccountForm, Billing,
-    CardUsage, ChoiceDetail, RemoveBlock, SignIns,
-};
+use cockpit_app::prefs::ProfileColor;
 use cockpit_app::state::pages::{self, PageKey};
+use cockpit_app::state::profile_usage::{self, UsageRefresh};
+use cockpit_app::state::profiles::{
+    self, AddProfileForm, Billing, CardUsage, ChoiceDetail, ProfileChoice, ProfileLabel,
+    ProfilesPage, ProfilesView, RemoveBlock, SignIns,
+};
 use cockpit_app::state::sign_in_card::{self, Emphasis, StatusTone, TextPart};
-use cockpit_app::state::{AppState, account_copy, actions, machine_picker};
+use cockpit_app::state::{AppState, actions, machine_picker, profile_copy};
 use cockpit_daemon::{API_KEY_ENV, AUTH_TOKEN_ENV, CLAUDE_CONFIG_DIR_ENV};
 use cockpit_protocol::{
-    AccountId, AgentId, CONSOLE_LOGIN_FLAG, CredentialSource, EnvironmentCredentials, LoginKind,
+    AgentId, CONSOLE_LOGIN_FLAG, CredentialSource, EnvironmentCredentials, LoginKind, ProfileId,
     SignIn, UsageWindow, WindowUsage,
 };
 use dioxus::prelude::*;
 use strum::VariantArray;
 
 use crate::connection::{Clock, Cockpit};
-use crate::ui::account_copy::CopyAccountsPage;
 use crate::ui::code::{CopyButton, CopyLook};
 use crate::ui::field_help::HelpMark;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::MachinePicker;
 use crate::ui::presence::{Presence, use_presence};
+use crate::ui::profile_copy::CopyProfilesPage;
 use crate::{bridge, local};
 
 /// The add page's fields, which the page's script fills.
-const ADD_NAME_FIELD_ID: &str = "add-account-name";
-const ADD_FOLDER_FIELD_ID: &str = "add-account-folder";
+const ADD_NAME_FIELD_ID: &str = "add-profile-name";
+const ADD_FOLDER_FIELD_ID: &str = "add-profile-folder";
 
-/// The Accounts page's list, which the drag script finds the cards in.
-pub const ACCOUNTS_LIST_ID: &str = "account-list";
+/// The Profiles page's list, which the drag script finds the cards in.
+pub const PROFILES_LIST_ID: &str = "profile-list";
 
-const ACCOUNTS_MACHINE_ID: &str = "accounts-machine";
+const PROFILES_MACHINE_ID: &str = "profiles-machine";
 
-/// The class every account card carries, which the drag script finds the cards by.
-pub const ACCOUNT_CARD_CLASS: &str = "acct-card";
+/// The class every profile card carries, which the drag script finds the cards by.
+pub const PROFILE_CARD_CLASS: &str = "acct-card";
 
-/// An account card's id is this prefix and the account's id.
-pub const ACCOUNT_CARD_ID_PREFIX: &str = "acct-card-";
+/// A profile card's id is this prefix and the profile's id.
+pub const PROFILE_CARD_ID_PREFIX: &str = "acct-card-";
 
 /// A card's head: a click opens the card, a drag moves it.
-pub const ACCOUNT_HEAD_CLASS: &str = "acct-card-head";
+pub const PROFILE_HEAD_CLASS: &str = "acct-card-head";
 
-fn account_card_id(account: AccountId) -> String {
-    format!("{ACCOUNT_CARD_ID_PREFIX}{}", account.get())
+fn profile_card_id(profile: ProfileId) -> String {
+    format!("{PROFILE_CARD_ID_PREFIX}{}", profile.get())
 }
 
-/// The id of the account card's head, which keeps the focus as Alt+Up and Alt+Down move it.
-fn account_head_id(account: AccountId) -> String {
-    format!("{}-head", account_card_id(account))
+/// The id of the profile card's head, which keeps the focus as Alt+Up and Alt+Down move it.
+fn profile_head_id(profile: ProfileId) -> String {
+    format!("{}-head", profile_card_id(profile))
 }
 
-pub fn color_style(color: AccountColor) -> String {
+pub fn color_style(color: ProfileColor) -> String {
     format!("--acct: {}", color.css())
 }
 
-/// The account's name in its color: after the header's status, on a past session.
+/// The profile's name in its color: after the header's status, on a past session.
 #[component]
-pub fn AccountTag(label: AccountLabel) -> Element {
+pub fn ProfileTag(label: ProfileLabel) -> Element {
     rsx! {
         span {
             class: "acct-tag",
             style: color_style(label.color),
-            title: "Account: {label.name}",
+            title: "Profile: {label.name}",
             span { class: "acct-name", "{label.name}" }
         }
     }
 }
 
-/// The account's first letter in its color, where a line has no room for its name: on a sidebar
+/// The profile's first letter in its color, where a line has no room for its name: on a sidebar
 /// row. The name shows on hover.
 #[component]
-pub fn AccountLetter(label: AccountLabel) -> Element {
+pub fn ProfileLetter(label: ProfileLabel) -> Element {
     rsx! {
         span {
             class: "acct-letter",
             style: color_style(label.color),
-            title: "Account: {label.name}",
+            title: "Profile: {label.name}",
             span { aria_hidden: true, "{first_letter(&label.name)}" }
-            span { class: "visually-hidden", "Account: {label.name}" }
+            span { class: "visually-hidden", "Profile: {label.name}" }
         }
     }
 }
@@ -98,18 +98,18 @@ fn first_letter(name: &str) -> String {
 }
 
 #[component]
-pub fn AccountDot(color: AccountColor) -> Element {
+pub fn ProfileDot(color: ProfileColor) -> Element {
     rsx! {
         span { class: "acct-dot", style: color_style(color), aria_hidden: true }
     }
 }
 
-/// The account's dot and name, as a recent folder shows it.
+/// The profile's dot and name, as a recent folder shows it.
 #[component]
-pub fn AccountMini(label: AccountLabel) -> Element {
+pub fn ProfileMini(label: ProfileLabel) -> Element {
     rsx! {
-        span { class: "acct-mini", title: "Account: {label.name}",
-            AccountDot { color: label.color }
+        span { class: "acct-mini", title: "Profile: {label.name}",
+            ProfileDot { color: label.color }
             span { class: "acct-name", "{label.name}" }
         }
     }
@@ -126,13 +126,13 @@ pub fn CommandBox(command: String) -> Element {
     }
 }
 
-/// Whether the account is signed in, as the daemon last saw it, with "Check again". An account
+/// Whether the profile is signed in, as the daemon last saw it, with "Check again". A profile
 /// on another provider needs no Claude login: the row names the provider instead.
 #[component]
-pub fn SignInStatus(machine: MachineId, account: AccountId) -> Element {
+pub fn SignInStatus(machine: MachineId, profile: ProfileId) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
-    let Some(status) = sign_in_card::status(&cockpit.state.read(), machine, account, now()) else {
+    let Some(status) = sign_in_card::status(&cockpit.state.read(), machine, profile, now()) else {
         return rsx! {};
     };
     let class = match status.tone {
@@ -158,7 +158,7 @@ fn CheckAgain(machine: MachineId, checking: bool) -> Element {
         button {
             class: "button small",
             disabled: checking,
-            onclick: move |_| cockpit.update(|state| accounts::check_again(state, machine)),
+            onclick: move |_| cockpit.update(|state| profiles::check_again(state, machine)),
             if checking {
                 span { class: "spinner", aria_hidden: true }
             } else {
@@ -169,15 +169,15 @@ fn CheckAgain(machine: MachineId, checking: bool) -> Element {
     }
 }
 
-/// The sidebar foot's button: every account's dot, and the "Accounts" page.
+/// The sidebar foot's button: every profile's dot, and the "Profiles" page.
 #[component]
-pub fn AccountsButton() -> Element {
+pub fn ProfilesButton() -> Element {
     let cockpit: Cockpit = use_context();
-    let dots: Vec<AccountColor> = {
+    let dots: Vec<ProfileColor> = {
         let state = cockpit.state.read();
         let machine = state.selected_machine();
-        if let Some(machine) = machine.filter(|&machine| accounts::shows_labels(&state, machine)) {
-            let labels = accounts::labels(&state, machine).into_iter();
+        if let Some(machine) = machine.filter(|&machine| profiles::shows_labels(&state, machine)) {
+            let labels = profiles::labels(&state, machine).into_iter();
             labels.map(|label| label.color).collect()
         } else {
             Vec::new()
@@ -185,9 +185,9 @@ pub fn AccountsButton() -> Element {
     };
     rsx! {
         button {
-            class: "foot-accounts",
-            title: "Claude accounts",
-            onclick: move |_| cockpit.update(|state| accounts::open_accounts(state, None)),
+            class: "foot-profiles",
+            title: "Profiles",
+            onclick: move |_| cockpit.update(|state| profiles::open_profiles(state, None)),
             if dots.is_empty() {
                 Icon { kind: IconKind::Person, size: 14 }
             } else {
@@ -197,25 +197,25 @@ pub fn AccountsButton() -> Element {
                     }
                 }
             }
-            "Accounts"
+            "Profiles"
         }
     }
 }
 
-/// An account button, next to the machine, and its menu: the new agent page's and the task
-/// page's. `title` heads the menu, and `manage` adds "Manage accounts" at its foot.
+/// A profile button, next to the machine, and its menu: the new agent page's and the task
+/// page's. `title` heads the menu, and `manage` adds "Manage profiles" at its foot.
 #[component]
-pub fn AccountPicker(
+pub fn ProfilePicker(
     machine: MachineId,
-    account: AccountId,
+    profile: ProfileId,
     open: bool,
     title: String,
     manage: bool,
     on_toggle: EventHandler<()>,
-    on_pick: EventHandler<AccountId>,
+    on_pick: EventHandler<ProfileId>,
 ) -> Element {
     let cockpit: Cockpit = use_context();
-    let label = accounts::label_of(&cockpit.state.read(), machine, account);
+    let label = profiles::label_of(&cockpit.state.read(), machine, profile);
     let Some(label) = label else {
         return rsx! {};
     };
@@ -225,50 +225,50 @@ pub fn AccountPicker(
                 class: if open { "menu-button acct-button open" } else { "menu-button acct-button" },
                 aria_haspopup: "menu",
                 aria_expanded: open,
-                title: "Account: {label.name}",
+                title: "Profile: {label.name}",
                 onclick: move |event| {
                     event.stop_propagation();
                     on_toggle.call(());
                 },
-                AccountDot { color: label.color }
+                ProfileDot { color: label.color }
                 span { class: "menu-button-label", "{label.name}" }
                 Icon { kind: IconKind::ChevronDown, size: 12 }
             }
             Presence { open,
-                AccountMenu { machine, account, title, manage, on_pick }
+                ProfileMenu { machine, profile, title, manage, on_pick }
             }
         }
     }
 }
 
 #[component]
-fn AccountMenu(
+fn ProfileMenu(
     machine: MachineId,
-    account: AccountId,
+    profile: ProfileId,
     title: String,
     manage: bool,
-    on_pick: EventHandler<AccountId>,
+    on_pick: EventHandler<ProfileId>,
 ) -> Element {
     let cockpit: Cockpit = use_context();
     // The menu is open for a moment: the time as it opens is enough.
     let Clock(clock) = use_context::<Clock>();
     let now = *clock.peek();
-    let choices = accounts::choices(&cockpit.state.read(), machine, now);
+    let choices = profiles::choices(&cockpit.state.read(), machine, now);
     rsx! {
         div {
-            class: "popover menu form-menu account-menu",
+            class: "popover menu form-menu profile-menu",
             onclick: move |event| event.stop_propagation(),
             span { class: "menu-title", "{title}" }
             for choice in choices {
-                AccountItem { key: "{choice.label.id.get()}", chosen: choice.label.id == account, choice, on_pick }
+                ProfileItem { key: "{choice.label.id.get()}", chosen: choice.label.id == profile, choice, on_pick }
             }
             if manage {
                 div { class: "menu-divider" }
                 button {
                     class: "menu-item quiet",
-                    onclick: move |_| cockpit.update(|state| accounts::open_accounts(state, None)),
+                    onclick: move |_| cockpit.update(|state| profiles::open_profiles(state, None)),
                     Icon { kind: IconKind::Person, size: 14 }
-                    "Manage accounts"
+                    "Manage profiles"
                 }
             }
         }
@@ -276,14 +276,14 @@ fn AccountMenu(
 }
 
 #[component]
-fn AccountItem(choice: AccountChoice, chosen: bool, on_pick: EventHandler<AccountId>) -> Element {
+fn ProfileItem(choice: ProfileChoice, chosen: bool, on_pick: EventHandler<ProfileId>) -> Element {
     let id = choice.label.id;
     rsx! {
         button {
             class: if chosen { "acct-item chosen" } else { "acct-item" },
             aria_pressed: chosen,
             onclick: move |_| on_pick.call(id),
-            AccountDot { color: choice.label.color }
+            ProfileDot { color: choice.label.color }
             span { class: "acct-item-text",
                 span { class: "acct-item-name",
                     "{choice.label.name}"
@@ -332,17 +332,17 @@ fn choice_detail(detail: ChoiceDetail) -> Element {
     }
 }
 
-/// The plan card's accounts, the selected agent's first, under "Plans" and two tools: a refresh
-/// of every plan of the machine, when it has one, and the Accounts page.
+/// The plan card's profiles, the selected agent's first, under "Plans" and two tools: a refresh
+/// of every plan of the machine, when it has one, and the Profiles page.
 #[component]
-pub fn PlanAccounts(machine: MachineId, agent_account: AccountId) -> Element {
+pub fn PlanProfiles(machine: MachineId, agent_profile: ProfileId) -> Element {
     let cockpit: Cockpit = use_context();
     let (ids, refreshing, has_plan) = {
         let state = cockpit.state.read();
         (
-            accounts::plan_card_accounts(&state, machine, agent_account),
-            account_usage::any_running(&state, machine),
-            account_usage::has_plan(&state, machine),
+            profiles::plan_card_profiles(&state, machine, agent_profile),
+            profile_usage::any_running(&state, machine),
+            profile_usage::has_plan(&state, machine),
         )
     };
     rsx! {
@@ -355,7 +355,7 @@ pub fn PlanAccounts(machine: MachineId, agent_account: AccountId) -> Element {
                             class: "icon-button plans-tool",
                             title: "Refresh every plan",
                             aria_label: "Refresh every plan",
-                            onclick: move |_| cockpit.change(|state| account_usage::refresh_every_plan(state, machine)),
+                            onclick: move |_| cockpit.change(|state| profile_usage::refresh_every_plan(state, machine)),
                             if refreshing {
                                 span { class: "spinner", role: "status", aria_label: "Refreshing the plans" }
                             } else {
@@ -365,27 +365,27 @@ pub fn PlanAccounts(machine: MachineId, agent_account: AccountId) -> Element {
                     }
                     button {
                         class: "icon-button plans-tool",
-                        title: "Manage accounts",
-                        aria_label: "Manage accounts",
-                        onclick: move |_| cockpit.update(|state| accounts::open_accounts(state, None)),
+                        title: "Manage profiles",
+                        aria_label: "Manage profiles",
+                        onclick: move |_| cockpit.update(|state| profiles::open_profiles(state, None)),
                         Icon { kind: IconKind::Person, size: 15 }
                     }
                 }
             }
             for id in ids {
-                PlanAccount { key: "{id.get()}", machine, account: id, current: id == agent_account }
+                PlanProfile { key: "{id.get()}", machine, profile: id, current: id == agent_profile }
             }
         }
     }
 }
 
-/// The account's plan windows, as Claude Code last reported them.
+/// The profile's plan windows, as Claude Code last reported them.
 pub fn plan_windows(
     state: &AppState,
     machine: MachineId,
-    account: AccountId,
+    profile: ProfileId,
 ) -> Vec<(UsageWindow, WindowUsage)> {
-    accounts::plan_usage(state, machine, account)
+    profiles::plan_usage(state, machine, profile)
         .map(|usage| {
             usage
                 .windows
@@ -397,30 +397,30 @@ pub fn plan_windows(
 }
 
 #[component]
-fn PlanAccount(machine: MachineId, account: AccountId, current: bool) -> Element {
+fn PlanProfile(machine: MachineId, profile: ProfileId, current: bool) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
     let (label, billing, windows) = {
         let state = cockpit.state.read();
-        let Some(label) = accounts::label_of(&state, machine, account) else {
+        let Some(label) = profiles::label_of(&state, machine, profile) else {
             return rsx! {};
         };
-        let billing = accounts::billing(&state, machine, account);
-        (label, billing, plan_windows(&state, machine, account))
+        let billing = profiles::billing(&state, machine, profile);
+        (label, billing, plan_windows(&state, machine, profile))
     };
     let now = now();
     rsx! {
         div {
             class: if current { "plan-acct current" } else { "plan-acct" },
             div { class: "plan-acct-head",
-                AccountDot { color: label.color }
+                ProfileDot { color: label.color }
                 span { class: "name", title: "{label.name}", "{label.name}" }
                 if current {
                     span { class: "this-agent", "This agent" }
                 }
                 match billing {
                     // The windows below say it is a subscription.
-                    Billing::Plan => rsx! { RefreshChip { machine, account } },
+                    Billing::Plan => rsx! { RefreshChip { machine, profile } },
                     Billing::Console => rsx! { span { class: "kind", "API billing" } },
                     Billing::Environment => rsx! { span { class: "kind", "API key or token from the environment" } },
                     Billing::NotSignedIn => rsx! {
@@ -430,25 +430,25 @@ fn PlanAccount(machine: MachineId, account: AccountId, current: bool) -> Element
                 }
             }
             match billing {
-                Billing::Console => rsx! { SpendLines { machine, account } },
+                Billing::Console => rsx! { SpendLines { machine, profile } },
                 Billing::Environment => rsx! {
                     span { class: "muted small", "No plan limits: Claude bills the API key or token per token." }
                 },
                 Billing::Provider(_) => rsx! {
-                    span { class: "muted small", "No plan limits: the provider bills its use. The account's settings.json chooses it." }
+                    span { class: "muted small", "No plan limits: the provider bills its use. The profile's settings.json chooses it." }
                 },
                 Billing::NotSignedIn => rsx! {
                     span { class: "muted small",
                         "Its agents cannot run until you sign in. "
                         button {
                             class: "link-button",
-                            onclick: move |_| cockpit.update(|state| accounts::open_accounts(state, Some(account))),
+                            onclick: move |_| cockpit.update(|state| profiles::open_profiles(state, Some(profile))),
                             "How to sign in"
                         }
                     }
                 },
                 Billing::Plan => rsx! {
-                    RefreshFailure { machine, account }
+                    RefreshFailure { machine, profile }
                     if windows.is_empty() {
                         span { class: "muted small", "{UNREPORTED_PLAN}" }
                     } else {
@@ -470,15 +470,15 @@ const UNREPORTED_PLAN: &str = "Claude Code has not reported this plan's usage ye
 /// A plan's refresh, which says when Claude Code last reported its usage: "Updated 34 min ago".
 /// While the refresh runs, it shows a spinner and "Refreshing".
 #[component]
-pub fn RefreshChip(machine: MachineId, account: AccountId) -> Element {
+pub fn RefreshChip(machine: MachineId, profile: ProfileId) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
     let (running, updated_at) = {
         let state = cockpit.state.read();
         let running =
-            account_usage::refresh_state(&state, machine, account) == Some(&UsageRefresh::Running);
+            profile_usage::refresh_state(&state, machine, profile) == Some(&UsageRefresh::Running);
         let updated_at =
-            accounts::plan_usage(&state, machine, account).and_then(accounts::updated_at);
+            profiles::plan_usage(&state, machine, profile).and_then(profiles::updated_at);
         (running, updated_at)
     };
     let updated = updated_at.map_or_else(
@@ -492,7 +492,7 @@ pub fn RefreshChip(machine: MachineId, account: AccountId) -> Element {
             title: if running { "Reading this plan's usage from Claude Code" } else { "Refresh this plan's usage" },
             onclick: move |_| {
                 if !running {
-                    cockpit.change(|state| account_usage::refresh(state, machine, account));
+                    cockpit.change(|state| profile_usage::refresh(state, machine, profile));
                 }
             },
             if running {
@@ -509,10 +509,10 @@ pub fn RefreshChip(machine: MachineId, account: AccountId) -> Element {
 /// Why a plan's last refresh failed, under its head. The plan keeps its last numbers. The line
 /// folds open and shut, so what is under it moves with it.
 #[component]
-pub fn RefreshFailure(machine: MachineId, account: AccountId) -> Element {
+pub fn RefreshFailure(machine: MachineId, profile: ProfileId) -> Element {
     let cockpit: Cockpit = use_context();
-    let failure = match account_usage::refresh_state(&cockpit.state.read(), machine, account) {
-        Some(UsageRefresh::Failed(message)) => Some(account_usage::failure_line(message)),
+    let failure = match profile_usage::refresh_state(&cockpit.state.read(), machine, profile) {
+        Some(UsageRefresh::Failed(message)) => Some(profile_usage::failure_line(message)),
         Some(UsageRefresh::Running) | None => None,
     };
     let Some(shown) = use_presence(failure) else {
@@ -532,7 +532,7 @@ pub fn RefreshFailure(machine: MachineId, account: AccountId) -> Element {
 /// What a Console login's agents spent on the machine since the count started, and its reset.
 /// An older daemon does not count it.
 #[component]
-pub fn SpendLines(machine: MachineId, account: AccountId) -> Element {
+pub fn SpendLines(machine: MachineId, profile: ProfileId) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
     let (spend, machine_name) = {
@@ -542,7 +542,7 @@ pub fn SpendLines(machine: MachineId, account: AccountId) -> Element {
             .get(machine)
             .map(|known| known.daemon.machine.clone())
             .unwrap_or_default();
-        (accounts::spend(&state, machine, account), machine_name)
+        (profiles::spend(&state, machine, profile), machine_name)
     };
     let Some(spend) = spend else {
         return rsx! {
@@ -563,7 +563,7 @@ pub fn SpendLines(machine: MachineId, account: AccountId) -> Element {
             }
             div { class: "card-row spend-note",
                 span { class: "muted small", "{note}" }
-                ResetChip { machine, account }
+                ResetChip { machine, profile }
             }
         }
     }
@@ -571,13 +571,13 @@ pub fn SpendLines(machine: MachineId, account: AccountId) -> Element {
 
 /// Starts a Console login's spend count on the machine again from $0.
 #[component]
-fn ResetChip(machine: MachineId, account: AccountId) -> Element {
+fn ResetChip(machine: MachineId, profile: ProfileId) -> Element {
     let cockpit: Cockpit = use_context();
     rsx! {
         button {
             class: "outline-chip",
             title: "Start the count again from $0",
-            onclick: move |_| cockpit.change(|_| account_usage::reset_spend(machine, account)),
+            onclick: move |_| cockpit.change(|_| profile_usage::reset_spend(machine, profile)),
             Icon { kind: IconKind::Reset, size: 11 }
             "Reset"
         }
@@ -586,7 +586,7 @@ fn ResetChip(machine: MachineId, account: AccountId) -> Element {
 
 #[component]
 fn PlanWindow(window: UsageWindow, usage: WindowUsage, now: SystemTime) -> Element {
-    let percent = accounts::current_utilization(&usage, now).map(format::percent);
+    let percent = profiles::current_utilization(&usage, now).map(format::percent);
     let width = percent.unwrap_or(0);
     let near = percent.is_some_and(|percent| percent >= format::CLOSE_TO_LIMIT_PERCENT);
     let reset = usage
@@ -609,12 +609,12 @@ fn PlanWindow(window: UsageWindow, usage: WindowUsage, now: SystemTime) -> Eleme
 
 /// Six swatches; a click picks one.
 #[component]
-pub fn Swatches(chosen: AccountColor, onpick: EventHandler<AccountColor>) -> Element {
+pub fn Swatches(chosen: ProfileColor, onpick: EventHandler<ProfileColor>) -> Element {
     use strum::VariantArray;
 
     rsx! {
         div { class: "swatches", role: "radiogroup", aria_label: "Color",
-            for color in AccountColor::VARIANTS.iter().copied() {
+            for color in ProfileColor::VARIANTS.iter().copied() {
                 button {
                     key: "{color.name()}",
                     class: if color == chosen { "swatch chosen" } else { "swatch" },
@@ -629,7 +629,7 @@ pub fn Swatches(chosen: AccountColor, onpick: EventHandler<AccountColor>) -> Ele
     }
 }
 
-/// What an account's sign-in step shows of its commands, as the daemon last told them.
+/// What a profile's sign-in step shows of its commands, as the daemon last told them.
 #[derive(Debug, PartialEq, Eq)]
 enum SignInCommands {
     /// The daemon has not told them yet.
@@ -640,29 +640,29 @@ enum SignInCommands {
     Each(Vec<(LoginKind, String)>),
 }
 
-fn sign_in_commands(sign_ins: Option<&SignIns>, account: AccountId) -> SignInCommands {
+fn sign_in_commands(sign_ins: Option<&SignIns>, profile: ProfileId) -> SignInCommands {
     let Some(sign_ins) = sign_ins else {
         return SignInCommands::Unknown;
     };
     let each: Option<Vec<(LoginKind, String)>> = LoginKind::VARIANTS
         .iter()
-        .map(|&kind| Some((kind, sign_ins.command(account, kind)?.to_owned())))
+        .map(|&kind| Some((kind, sign_ins.command(profile, kind)?.to_owned())))
         .collect();
-    match (each, sign_ins.command(account, LoginKind::Subscription)) {
+    match (each, sign_ins.command(profile, LoginKind::Subscription)) {
         (Some(each), _) => SignInCommands::Each(each),
         (None, Some(command)) => SignInCommands::Subscription(command.to_owned()),
         (None, None) => SignInCommands::Unknown,
     }
 }
 
-/// The command that signs in to an account, under the choice of the login it makes when the
+/// The command that signs in to a profile, under the choice of the login it makes when the
 /// daemon gives a command for each: the one `picked`, else the one the daemon found. Each login's
 /// command and note share one place, so that a pick moves nothing below them, and each box keeps
 /// its own "Copied".
 #[component]
 fn SignInCommand(
     machine: MachineId,
-    account: AccountId,
+    profile: ProfileId,
     picked: Option<LoginKind>,
     onpick: EventHandler<LoginKind>,
 ) -> Element {
@@ -671,11 +671,11 @@ fn SignInCommand(
         let state = cockpit.state.read();
         let commands = sign_in_commands(
             state.machines.get(machine).map(|known| &known.sign_ins),
-            account,
+            profile,
         );
         (
             commands,
-            accounts::shown_login(&state, machine, account, picked),
+            profiles::shown_login(&state, machine, profile, picked),
         )
     };
     match commands {
@@ -692,21 +692,21 @@ fn SignInCommand(
             div { class: "segmented login-kind", role: "group", aria_label: "Kind of login",
                 for &kind in LoginKind::VARIANTS {
                     button {
-                        key: "{accounts::login_label(kind)}",
+                        key: "{profiles::login_label(kind)}",
                         class: if kind == login { "segment chosen" } else { "segment" },
                         aria_pressed: kind == login,
                         onclick: move |_| onpick.call(kind),
-                        "{accounts::login_label(kind)}"
+                        "{profiles::login_label(kind)}"
                     }
                 }
             }
             div { class: "login-commands",
                 for (kind, command) in each {
                     div {
-                        key: "{accounts::login_label(kind)}",
+                        key: "{profiles::login_label(kind)}",
                         class: if kind == login { "login-command chosen" } else { "login-command" },
                         CommandBox { command }
-                        span { class: "hint", "{accounts::login_note(kind)}" }
+                        span { class: "hint", "{profiles::login_note(kind)}" }
                     }
                 }
             }
@@ -714,7 +714,7 @@ fn SignInCommand(
     }
 }
 
-/// Whether the account takes its credentials from the daemon's environment, and what it means:
+/// Whether the profile takes its credentials from the daemon's environment, and what it means:
 /// under the box, or in the line's tooltip behind a "?" when `note_in_tooltip`.
 #[component]
 fn EnvironmentChoice(
@@ -749,40 +749,40 @@ fn EnvironmentChoice(
     }
 }
 
-/// Every account, each a card that opens to rename it, change its color or its environment choice,
+/// Every profile, each a card that opens to rename it, change its color or its environment choice,
 /// sign in to it again, or remove it.
 #[component]
-pub fn AccountsListPage(view: AccountsView) -> Element {
+pub fn ProfilesListPage(view: ProfilesView) -> Element {
     let cockpit: Cockpit = use_context();
     let machine = view.machine;
     let (ids, machines) = {
         let state = cockpit.state.read();
         let ids = if state.machines.get(machine).is_some() {
-            accounts::ordered_ids(&state, machine)
+            profiles::ordered_ids(&state, machine)
         } else {
             Vec::new()
         };
         (ids, machine_picker::all_options(&state))
     };
     let intro = if ids.len() < 2 {
-        "Each account has its own sign-in, Claude Code settings and plan limits. An agent keeps the account it started with. Add a second account to pick one for each agent."
+        "Each profile has its own sign-in, Claude Code settings and plan limits. An agent keeps the profile it started with. Add a second profile to pick one for each agent."
     } else {
-        "Each account has its own sign-in, Claude Code settings and plan limits. An agent keeps the account it started with. Drag an account, or press Alt+Up or Alt+Down on it, to change its place: the plan card and the account menus follow this order."
+        "Each profile has its own sign-in, Claude Code settings and plan limits. An agent keeps the profile it started with. Drag a profile, or press Alt+Up or Alt+Down on it, to change its place: the plan card and the profile menus follow this order."
     };
     let older_daemon = ids.is_empty();
     let other_machines = !machines.is_empty();
     let menu_open = view.machine_menu;
-    let close = move |_| cockpit.update(|state| pages::close(state, PageKey::Accounts));
+    let close = move |_| cockpit.update(|state| pages::close(state, PageKey::Profiles));
     let close_menu = move || {
         if menu_open {
-            cockpit.update(accounts::close_machine_menu);
+            cockpit.update(profiles::close_machine_menu);
         }
     };
     rsx! {
         div {
-            class: "page-form accounts",
+            class: "page-form profiles",
             role: "region",
-            aria_label: "Accounts",
+            aria_label: "Profiles",
             tabindex: "-1",
             onmounted: move |event| async move {
                 // The page may have closed already: nothing to focus then.
@@ -790,7 +790,7 @@ pub fn AccountsListPage(view: AccountsView) -> Element {
             },
             onclick: move |_| close_menu(),
             div { class: "page-head",
-                h2 { title: "{intro}", "Accounts" HelpMark {} }
+                h2 { title: "{intro}", "Profiles" HelpMark {} }
             }
             div {
                 class: "page-body",
@@ -800,23 +800,23 @@ pub fn AccountsListPage(view: AccountsView) -> Element {
                     div { class: "field-group",
                         span { class: "field-label", "Machine" }
                         MachinePicker {
-                            id: ACCOUNTS_MACHINE_ID,
+                            id: PROFILES_MACHINE_ID,
                             options: machines,
                             picked: Some(machine),
                             open: menu_open,
-                            on_toggle: move |()| cockpit.update(accounts::toggle_machine_menu),
+                            on_toggle: move |()| cockpit.update(profiles::toggle_machine_menu),
                             on_pick: move |picked| {
-                                cockpit.update(|state| accounts::pick_accounts_machine(state, picked));
+                                cockpit.update(|state| profiles::pick_profiles_machine(state, picked));
                             },
                         }
                     }
                 }
                 if older_daemon {
-                    span { class: "page-note", "This daemon is older than accounts: it runs every agent with its own login." }
+                    span { class: "page-note", "This daemon is older than profiles: it runs every agent with its own login." }
                 }
-                div { id: ACCOUNTS_LIST_ID, class: "acct-list",
+                div { id: PROFILES_LIST_ID, class: "acct-list",
                     for id in ids {
-                        AccountCard { key: "{id.get()}", machine, account: id, open: view.expanded == Some(id), picked: view.login }
+                        ProfileCard { key: "{id.get()}", machine, profile: id, open: view.expanded == Some(id), picked: view.login }
                     }
                 }
             }
@@ -824,15 +824,15 @@ pub fn AccountsListPage(view: AccountsView) -> Element {
                 if !older_daemon {
                     button {
                         class: "button",
-                        onclick: move |_| cockpit.update_with_drafts(accounts::open_add_account),
+                        onclick: move |_| cockpit.update_with_drafts(profiles::open_add_profile),
                         Icon { kind: IconKind::Plus, size: 14 }
-                        "Add an account"
+                        "Add a profile"
                     }
                 }
                 if !older_daemon && other_machines {
                     button {
                         class: "button",
-                        onclick: move |_| cockpit.update(account_copy::open),
+                        onclick: move |_| cockpit.update(profile_copy::open),
                         "Copy to another machine"
                     }
                 }
@@ -846,7 +846,7 @@ pub fn AccountsListPage(view: AccountsView) -> Element {
 /// What a card needs from the state.
 #[derive(Debug, Clone, PartialEq)]
 struct CardData {
-    label: AccountLabel,
+    label: ProfileLabel,
     folder: String,
     uses_environment: bool,
     billing: Billing,
@@ -861,34 +861,34 @@ struct CardData {
 fn card_data(
     state: &AppState,
     machine: MachineId,
-    id: AccountId,
+    id: ProfileId,
     now: SystemTime,
 ) -> Option<CardData> {
     let known = state.machines.get(machine)?;
-    let account = accounts::account(state, machine, id)?;
+    let profile = profiles::profile(state, machine, id)?;
     Some(CardData {
-        label: accounts::label_of(state, machine, id)?,
-        folder: path_style::shown(&account.folder),
-        uses_environment: account.credentials == CredentialSource::Environment,
-        billing: accounts::billing(state, machine, id),
+        label: profiles::label_of(state, machine, id)?,
+        folder: path_style::shown(&profile.folder),
+        uses_environment: profile.credentials == CredentialSource::Environment,
+        billing: profiles::billing(state, machine, id),
         sign_in: known.sign_ins.sign_in(id),
-        agents: accounts::agent_count(state, machine, id),
-        blocked: accounts::remove_block(state, machine, id),
+        agents: profiles::agent_count(state, machine, id),
+        blocked: profiles::remove_block(state, machine, id),
         machine: known.daemon.machine.clone(),
-        usage: accounts::card_usage(state, machine, id, now),
+        usage: profiles::card_usage(state, machine, id, now),
     })
 }
 
 #[component]
-fn AccountCard(
+fn ProfileCard(
     machine: MachineId,
-    account: AccountId,
+    profile: ProfileId,
     open: bool,
     picked: Option<LoginKind>,
 ) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
-    let Some(data) = card_data(&cockpit.state.read(), machine, account, now()) else {
+    let Some(data) = card_data(&cockpit.state.read(), machine, profile, now()) else {
         return rsx! {};
     };
     let agents = format::count(data.agents, "agent", "agents");
@@ -903,17 +903,17 @@ fn AccountCard(
     let name = data.label.name.clone();
     rsx! {
         div {
-            id: account_card_id(account),
+            id: profile_card_id(profile),
             class: if open { "acct-card open" } else { "acct-card" },
             style: color_style(data.label.color),
             button {
-                id: account_head_id(account),
-                class: ACCOUNT_HEAD_CLASS,
+                id: profile_head_id(profile),
+                class: PROFILE_HEAD_CLASS,
                 aria_expanded: open,
-                title: "Drag, or Alt+Up and Alt+Down, to move the account",
-                // Alt+Up and Alt+Down move the account here, not the selected agent.
+                title: "Drag, or Alt+Up and Alt+Down, to move the profile",
+                // Alt+Up and Alt+Down move the profile here, not the selected agent.
                 "data-own-moves": true,
-                onclick: move |_| cockpit.update(|state| accounts::toggle_account(state, account)),
+                onclick: move |_| cockpit.update(|state| profiles::toggle_profile(state, profile)),
                 onkeydown: move |event| {
                     let modifiers = event.modifiers();
                     if !modifiers.alt() || modifiers.ctrl() || modifiers.shift() || modifiers.meta() {
@@ -925,14 +925,14 @@ fn AccountCard(
                         _ => return,
                     };
                     event.prevent_default();
-                    cockpit.update(|state| accounts::step_account(state, machine, account, direction));
-                    bridge::keep_focus(account_head_id(account));
+                    cockpit.update(|state| profiles::step_profile(state, machine, profile, direction));
+                    bridge::keep_focus(profile_head_id(profile));
                 },
                 span { class: "acct-swatch", aria_hidden: true }
                 span { class: "acct-card-name",
                     b {
                         "{data.label.name}"
-                        if account.is_default() {
+                        if profile.is_default() {
                             span { class: "default-tag", "Default" }
                         }
                     }
@@ -965,11 +965,11 @@ fn AccountCard(
                                 class: "text-input",
                                 r#type: "text",
                                 spellcheck: false,
-                                aria_label: "Account name",
+                                aria_label: "Profile name",
                                 initial_value: "{name}",
                                 onchange: move |event: FormEvent| {
                                     let typed = event.value();
-                                    cockpit.change(|state| accounts::rename_account(state, machine, account, &typed));
+                                    cockpit.change(|state| profiles::rename_profile(state, machine, profile, &typed));
                                 },
                             }
                         }
@@ -977,7 +977,7 @@ fn AccountCard(
                             span { class: "field-label", "Color" }
                             Swatches {
                                 chosen: data.label.color,
-                                onpick: move |color| cockpit.update(|state| accounts::set_color(state, machine, account, color)),
+                                onpick: move |color| cockpit.update(|state| profiles::set_color(state, machine, profile, color)),
                             }
                         }
                     }
@@ -989,11 +989,11 @@ fn AccountCard(
                         } else {
                             format!("Off: its agents use its sign-in, without {API_KEY_ENV} or {AUTH_TOKEN_ENV}. A change applies to the agents it starts from now on.")
                         },
-                        onchange: move |uses| cockpit.change(|_| accounts::set_environment_credentials(machine, account, uses)),
+                        onchange: move |uses| cockpit.change(|_| profiles::set_environment_credentials(machine, profile, uses)),
                     }
                     match data.billing {
-                        Billing::Console => rsx! { CardSpend { machine, account } },
-                        Billing::Plan => rsx! { CardPlan { machine, account } },
+                        Billing::Console => rsx! { CardSpend { machine, profile } },
+                        Billing::Plan => rsx! { CardPlan { machine, profile } },
                         Billing::Environment | Billing::NotSignedIn | Billing::Provider(_) => rsx! {},
                     }
                     if !data.uses_environment {
@@ -1001,11 +1001,11 @@ fn AccountCard(
                             span { class: "field-label", "Sign in again, or to another login, in a terminal on {data.machine}" }
                             SignInCommand {
                                 machine,
-                                account,
+                                profile,
                                 picked,
-                                onpick: move |kind| cockpit.update(|state| accounts::pick_card_login(state, kind)),
+                                onpick: move |kind| cockpit.update(|state| profiles::pick_card_login(state, kind)),
                             }
-                            SignInStatus { machine, account }
+                            SignInStatus { machine, profile }
                         }
                     }
                     div { class: "acct-card-actions",
@@ -1013,7 +1013,7 @@ fn AccountCard(
                             class: "button danger small",
                             disabled: data.blocked.is_some(),
                             title: match data.blocked {
-                                Some(RemoveBlock::Default) => "The default account is your existing login: it stays.".to_owned(),
+                                Some(RemoveBlock::Default) => "The default profile is your existing login: it stays.".to_owned(),
                                 Some(RemoveBlock::InUse(count)) => format!(
                                     "{} {} {}: close {} first. Removing leaves {} on {}.",
                                     count,
@@ -1025,7 +1025,7 @@ fn AccountCard(
                                 ),
                                 None => format!("Removing leaves {} on {}.", data.folder, data.machine),
                             },
-                            onclick: move |_| cockpit.change(|state| accounts::remove_account(state, machine, account)),
+                            onclick: move |_| cockpit.change(|state| profiles::remove_profile(state, machine, profile)),
                             "Remove"
                         }
                     }
@@ -1041,7 +1041,7 @@ const SPEND_HELP: &str = "At API prices, from each turn's cost. Use outside Yeta
 /// An open Console card's usage: what its agents spent on the machine since the count started,
 /// and its reset. An older daemon does not count it.
 #[component]
-fn CardSpend(machine: MachineId, account: AccountId) -> Element {
+fn CardSpend(machine: MachineId, profile: ProfileId) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
     let (spend, machine_name) = {
@@ -1051,7 +1051,7 @@ fn CardSpend(machine: MachineId, account: AccountId) -> Element {
             .get(machine)
             .map(|known| known.daemon.machine.clone())
             .unwrap_or_default();
-        (accounts::spend(&state, machine, account), machine_name)
+        (profiles::spend(&state, machine, profile), machine_name)
     };
     let Some(spend) = spend else {
         return rsx! {};
@@ -1066,7 +1066,7 @@ fn CardSpend(machine: MachineId, account: AccountId) -> Element {
             div { class: "usage-line",
                 span { class: "usage-place", title: "{place}", "{place}" }
                 span { class: "usage-sum", "{format::cost(spend.spent)}" }
-                ResetChip { machine, account }
+                ResetChip { machine, profile }
             }
         }
     }
@@ -1074,18 +1074,18 @@ fn CardSpend(machine: MachineId, account: AccountId) -> Element {
 
 /// An open plan card's usage: its windows, and its refresh by the title.
 #[component]
-fn CardPlan(machine: MachineId, account: AccountId) -> Element {
+fn CardPlan(machine: MachineId, profile: ProfileId) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
-    let windows = plan_windows(&cockpit.state.read(), machine, account);
+    let windows = plan_windows(&cockpit.state.read(), machine, profile);
     let now = now();
     rsx! {
         div { class: "field-group",
             div { class: "usage-head",
                 span { class: "field-label", "Usage" }
-                RefreshChip { machine, account }
+                RefreshChip { machine, profile }
             }
-            RefreshFailure { machine, account }
+            RefreshFailure { machine, profile }
             div { class: "usage-box",
                 if windows.is_empty() {
                     span { class: "hint", "{UNREPORTED_PLAN}" }
@@ -1101,14 +1101,14 @@ fn CardPlan(machine: MachineId, account: AccountId) -> Element {
     }
 }
 
-/// The two steps of a new account: its name, color, folder and environment choice, then, once the
+/// The two steps of a new profile: its name, color, folder and environment choice, then, once the
 /// daemon added it, how to sign in to it.
 #[component]
-pub fn AddAccountPage(form: AddAccountForm) -> Element {
+pub fn AddProfilePage(form: AddProfileForm) -> Element {
     let cockpit: Cockpit = use_context();
     let (name, folder) = {
         let drafts = cockpit.drafts.read();
-        let draft = &drafts.add_account;
+        let draft = &drafts.add_profile;
         (draft.name.clone(), draft.folder.clone())
     };
     // The fields start from the drafts, then follow the keyboard alone.
@@ -1128,47 +1128,47 @@ pub fn AddAccountPage(form: AddAccountForm) -> Element {
             known.sign_ins.environment_credentials == EnvironmentCredentials::Set,
             added,
             known.daemon.path_style() == PathStyle::Windows,
-            accounts::proposed_folder(&state, form.machine, "").is_some(),
+            profiles::proposed_folder(&state, form.machine, "").is_some(),
         )
     };
     let folder_placeholder = if proposes {
-        "The account's folder"
+        "The profile's folder"
     } else {
         "Leave empty for .claude-<name> in the home folder"
     };
     let can_add = !name.trim().is_empty() && !form.adding && form.added.is_none();
     let add =
-        move || cockpit.change_with_drafts(|state, drafts| accounts::add_account(state, drafts));
+        move || cockpit.change_with_drafts(|state, drafts| profiles::add_profile(state, drafts));
     let add_on_command_enter = move |event: KeyboardEvent| {
         let command = event.modifiers().ctrl() || event.modifiers().meta();
         if command && event.key() == Key::Enter {
             add();
         }
     };
-    let close = move |_| cockpit.update(accounts::close_add_account);
+    let close = move |_| cockpit.update(profiles::close_add_profile);
     let uses_environment = form.use_environment;
     let key_note = if uses_environment {
         format!(
-            "On: this account's agents get {API_KEY_ENV} and {AUTH_TOKEN_ENV} from the daemon's environment, and Claude bills the key or token per token. No sign-in is needed."
+            "On: this profile's agents get {API_KEY_ENV} and {AUTH_TOKEN_ENV} from the daemon's environment, and Claude bills the key or token per token. No sign-in is needed."
         )
     } else {
         format!(
-            "Off: this account's agents use its sign-in. The app removes {API_KEY_ENV} and {AUTH_TOKEN_ENV} from their environment, so a subscription is never billed to an API key or token by accident."
+            "Off: this profile's agents use its sign-in. The app removes {API_KEY_ENV} and {AUTH_TOKEN_ENV} from their environment, so a subscription is never billed to an API key or token by accident."
         )
     };
     let shell = if windows { "PowerShell" } else { "a terminal" };
     rsx! {
         div {
-            class: "page-form add-account",
+            class: "page-form add-profile",
             role: "region",
-            aria_label: "Add an account",
+            aria_label: "Add a profile",
             div { class: "page-head",
-                h2 { "Add an account" }
+                h2 { "Add a profile" }
             }
             div { class: "page-body",
-                div { class: "step-title", span { class: "step-number", "1" } "The account" }
+                div { class: "step-title", span { class: "step-number", "1" } "The profile" }
                 if let Some((_, data)) = &added {
-                    div { class: "added-account", style: color_style(data.label.color),
+                    div { class: "added-profile", style: color_style(data.label.color),
                         span { class: "acct-swatch", aria_hidden: true }
                         span { class: "acct-card-name",
                             b { "{data.label.name}" }
@@ -1195,7 +1195,7 @@ pub fn AddAccountPage(form: AddAccountForm) -> Element {
                                     let _ = event.data().set_focus(true).await;
                                 },
                                 oninput: move |event: FormEvent| {
-                                    let folder = cockpit.with_drafts(|state, drafts| accounts::type_account_name(state, drafts, event.value()));
+                                    let folder = cockpit.with_drafts(|state, drafts| profiles::type_profile_name(state, drafts, event.value()));
                                     if let Some(folder) = folder {
                                         bridge::set_field_text(ADD_FOLDER_FIELD_ID, folder);
                                     }
@@ -1207,7 +1207,7 @@ pub fn AddAccountPage(form: AddAccountForm) -> Element {
                             span { class: "field-label", "Color" }
                             Swatches {
                                 chosen: form.color,
-                                onpick: move |color| cockpit.update(|state| accounts::with_add_form(state, |form| form.color = color)),
+                                onpick: move |color| cockpit.update(|state| profiles::with_add_form(state, |form| form.color = color)),
                             }
                         }
                     }
@@ -1222,12 +1222,12 @@ pub fn AddAccountPage(form: AddAccountForm) -> Element {
                                 spellcheck: false,
                                 placeholder: folder_placeholder,
                                 initial_value: "{folder_seed}",
-                                oninput: move |event: FormEvent| cockpit.with_drafts(|_, drafts| accounts::type_account_folder(drafts, event.value())),
+                                oninput: move |event: FormEvent| cockpit.with_drafts(|_, drafts| profiles::type_profile_folder(drafts, event.value())),
                                 onkeydown: add_on_command_enter,
                             }
                         }
                         span { class: "hint",
-                            "Claude Code keeps this account's sign-in, settings and sessions here ("
+                            "Claude Code keeps this profile's sign-in, settings and sessions here ("
                             span { class: "mono", "{CLAUDE_CONFIG_DIR_ENV}" }
                             "). A folder you already use keeps its sign-in."
                         }
@@ -1235,7 +1235,7 @@ pub fn AddAccountPage(form: AddAccountForm) -> Element {
                     EnvironmentChoice {
                         uses: uses_environment,
                         note: key_note,
-                        onchange: move |uses| cockpit.update(|state| accounts::with_add_form(state, |form| form.use_environment = uses)),
+                        onchange: move |uses| cockpit.update(|state| profiles::with_add_form(state, |form| form.use_environment = uses)),
                     }
                     if let Some(error) = &form.error {
                         span { class: "form-error", role: "alert", "{error}" }
@@ -1272,21 +1272,21 @@ pub fn AddAccountPage(form: AddAccountForm) -> Element {
                         }
                         SignInCommand {
                             machine: form.machine,
-                            account: id,
+                            profile: id,
                             picked: form.login,
-                            onpick: move |kind| cockpit.update(|state| accounts::with_add_form(state, |form| form.login = Some(kind))),
+                            onpick: move |kind| cockpit.update(|state| profiles::with_add_form(state, |form| form.login = Some(kind))),
                         }
-                        span { class: "hint", "The sign-in stays in the account's folder: the app never sees or stores a key." }
-                        SignInStatus { machine: form.machine, account: id }
+                        span { class: "hint", "The sign-in stays in the profile's folder: the app never sees or stores a key." }
+                        SignInStatus { machine: form.machine, profile: id }
                     } else {
-                        span { class: "hint", "The command that signs in shows here once the account is added." }
+                        span { class: "hint", "The command that signs in shows here once the profile is added." }
                     }
                 }
             }
             div { class: "page-footer row",
                 span { class: "hint",
                     if form.added.is_none() && !uses_environment {
-                        "You can add it now and sign in later, from Accounts."
+                        "You can add it now and sign in later, from Profiles."
                     }
                 }
                 div { class: "page-actions",
@@ -1302,7 +1302,7 @@ pub fn AddAccountPage(form: AddAccountForm) -> Element {
                                 span { class: "spinner", aria_hidden: true }
                                 "Adding"
                             } else {
-                                "Add the account"
+                                "Add the profile"
                             }
                             span { class: "key-hint", "Ctrl Enter" }
                         }
@@ -1313,7 +1313,7 @@ pub fn AddAccountPage(form: AddAccountForm) -> Element {
     }
 }
 
-/// The card in the chat of an agent whose account found no login: how to sign in, whether it is
+/// The card in the chat of an agent whose profile found no login: how to sign in, whether it is
 /// signed in now, and the message to send again.
 #[component]
 pub fn SignInCard(agent: AgentId) -> Element {
@@ -1334,7 +1334,7 @@ pub fn SignInCard(agent: AgentId) -> Element {
                 CommandBox { command }
             }
             if card.waits {
-                SignInStatus { machine: card.machine, account: card.account }
+                SignInStatus { machine: card.machine, profile: card.profile }
             } else {
                 div { class: "signin-status signed ok",
                     span { class: "status-dot", aria_hidden: true }
@@ -1346,7 +1346,7 @@ pub fn SignInCard(agent: AgentId) -> Element {
                 button {
                     class: if sends { "button primary" } else { "button disabled" },
                     disabled: !sends,
-                    onclick: move |_| cockpit.change(|state| accounts::send_again(state, agent)),
+                    onclick: move |_| cockpit.change(|state| profiles::send_again(state, agent)),
                     if sends {
                         span { class: "key-hint", "Enter" }
                     }
@@ -1374,17 +1374,17 @@ fn TextParts(parts: Vec<TextPart>) -> Element {
     }
 }
 
-/// The Accounts page, on its list or one of its steps.
-pub fn page(page: AccountsPage) -> Element {
+/// The Profiles page, on its list or one of its steps.
+pub fn page(page: ProfilesPage) -> Element {
     match page {
-        AccountsPage::List(view) => rsx! {
-            AccountsListPage { view }
+        ProfilesPage::List(view) => rsx! {
+            ProfilesListPage { view }
         },
-        AccountsPage::Add(form) => rsx! {
-            AddAccountPage { form }
+        ProfilesPage::Add(form) => rsx! {
+            AddProfilePage { form }
         },
-        AccountsPage::Copy(form) => rsx! {
-            CopyAccountsPage { form }
+        ProfilesPage::Copy(form) => rsx! {
+            CopyProfilesPage { form }
         },
     }
 }
@@ -1394,13 +1394,13 @@ mod tests {
     use std::path::PathBuf;
 
     use cockpit_app::state::fixtures::{MACHINE, the_machine_mut};
-    use cockpit_protocol::{Account, AccountState, ClaudeRoute};
+    use cockpit_protocol::{ClaudeRoute, HarnessKind, Profile, ProfileState};
     use dioxus::dioxus_core::Mutation;
 
     use super::*;
 
     #[test]
-    fn an_accounts_letter_is_its_first_one_in_capitals() {
+    fn a_profiles_letter_is_its_first_one_in_capitals() {
         let letters: Vec<String> = ["work", "Élan", "ßeta", ""]
             .into_iter()
             .map(first_letter)
@@ -1420,19 +1420,20 @@ mod tests {
     const CONSOLE_COMMAND: &str =
         "CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude auth login --console";
 
-    fn work() -> AccountId {
-        AccountId::new(1)
+    fn work() -> ProfileId {
+        ProfileId::new(1)
     }
 
-    /// What a daemon says of the Work account: `console` is `None` from one that predates the
+    /// What a daemon says of the Work profile: `console` is `None` from one that predates the
     /// Console command.
-    fn work_state(console: Option<&str>) -> AccountState {
-        AccountState {
-            account: Account {
+    fn work_state(console: Option<&str>) -> ProfileState {
+        ProfileState {
+            profile: Profile {
                 id: work(),
                 name: "Work".to_owned(),
                 folder: PathBuf::from("/home/sam/.claude-work"),
                 credentials: CredentialSource::SignIn,
+                harness: HarnessKind::ClaudeCode,
             },
             sign_in: SignIn::NotSignedIn,
             sign_in_command: SUBSCRIPTION_COMMAND.to_owned(),
@@ -1443,7 +1444,7 @@ mod tests {
         }
     }
 
-    /// The Work account's sign-in step, with the subscription picked, on a daemon that gives
+    /// The Work profile's sign-in step, with the subscription picked, on a daemon that gives
     /// both commands.
     #[component]
     fn WorkSignIn() -> Element {
@@ -1458,7 +1459,7 @@ mod tests {
         rsx! {
             SignInCommand {
                 machine: MACHINE,
-                account: work(),
+                profile: work(),
                 picked: Some(LoginKind::Subscription),
                 onpick: |_| {},
             }
@@ -1484,7 +1485,7 @@ mod tests {
         assert!(texts.iter().any(|text| text == CONSOLE_COMMAND));
     }
 
-    /// Before the daemon tells an account's commands, as after a connection, the step shows no
+    /// Before the daemon tells a profile's commands, as after a connection, the step shows no
     /// hint about adding `--console` to a command it does not show. An older daemon's command
     /// comes alone, with that hint.
     #[test]

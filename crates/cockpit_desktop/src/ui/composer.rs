@@ -11,7 +11,7 @@ use cockpit_app::keymap::Command;
 use cockpit_app::state::composer::{EndButton, STOP_AFTER_SEND};
 use cockpit_app::state::send_later::{self, SEND_LATER};
 use cockpit_app::state::sending::{SendingPlace, SendingPrompt};
-use cockpit_app::state::{PaletteOrigin, Popover, accounts, actions, agent_map};
+use cockpit_app::state::{PaletteOrigin, Popover, actions, agent_map, profiles};
 use cockpit_protocol::{AgentId, AgentStatus, Image, PromptDelivery, PromptId, SubagentStatus};
 use dioxus::prelude::*;
 
@@ -87,7 +87,7 @@ pub fn Composer() -> Element {
     };
     let agent = entry.id();
     let summary = &entry.summary;
-    let status = accounts::turn_status(summary);
+    let status = profiles::turn_status(summary);
     let draft = drafts.draft(agent).cloned().unwrap_or_default();
     let popover = state.ui.popover;
     let exited = status == AgentStatus::Exited;
