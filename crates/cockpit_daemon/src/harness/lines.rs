@@ -104,7 +104,8 @@ pub(crate) enum Received {
 
 #[cfg(test)]
 impl Message {
-    /// A line of Claude Code's.
+    /// A line of Claude Code's. Only the hub's tests, which run on Unix, build one.
+    #[cfg(unix)]
     pub(crate) fn claude(line: &str) -> Self {
         Self::Claude(Box::new(line.parse().expect("a line of Claude Code's")))
     }

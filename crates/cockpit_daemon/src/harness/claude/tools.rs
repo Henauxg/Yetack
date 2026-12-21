@@ -243,17 +243,14 @@ pub(crate) fn exit_code(output: &str) -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::path::PathBuf;
 
     use claude_protocol::TextBlock;
-    use cockpit_protocol::{
-        ChangedFile, ItemBody, ItemId, McpServerStatus, ToolCall, ToolCallStatus, TranscriptItem,
-    };
+    use cockpit_protocol::McpServerStatus;
     use serde_json::json;
 
     use super::*;
-    use crate::transcript::tools::{ELLIPSIS, SUMMARY_MAX_CHARS, TRUNCATED_MARK, touched_files};
+    use crate::transcript::tools::{ELLIPSIS, SUMMARY_MAX_CHARS, TRUNCATED_MARK};
 
     fn input(value: Value) -> Map<String, Value> {
         let Value::Object(map) = value else {
@@ -338,6 +335,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn touched_files_come_most_recent_first_from_finished_file_tools() {
+        use std::collections::HashMap;
+
+        use cockpit_protocol::{
+            ChangedFile, ItemBody, ItemId, ToolCall, ToolCallStatus, TranscriptItem,
+        };
+
+        use crate::transcript::tools::touched_files;
+
         let call = |id: u32, tool: &str, status: ToolCallStatus, input: Value| TranscriptItem {
             id: ItemId::new(id),
             parent: None,

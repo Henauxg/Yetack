@@ -1284,7 +1284,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::harness::Harness;
     use crate::transcript::UNREAD_PROMPT_NOTICE;
 
     /// An agent's view and the reader of its lines, which the tests drive as the hub does.
@@ -4598,8 +4597,11 @@ mod tests {
         map
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_restored_agent_knows_the_files_its_logged_calls_read() {
+        use crate::harness::Harness;
+
         let mut live = view();
         let path = format!("{FOLDER}/src/cart.rs");
         apply(
