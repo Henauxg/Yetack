@@ -64,6 +64,8 @@ pub enum IconKind {
     Image,
     /// A server, in the sidebar's machine headers.
     Server,
+    /// A newer version is out: an arrow up, in a circle.
+    Newer,
     /// This computer, in the sidebar's machine headers.
     Laptop,
     /// More actions, in a menu.
@@ -209,6 +211,9 @@ impl IconKind {
             }
             Self::Map => {
                 r#"<rect x="9" y="3" width="6" height="5" rx="1"></rect><rect x="3" y="16" width="6" height="5" rx="1"></rect><rect x="15" y="16" width="6" height="5" rx="1"></rect><path d="M12 8v4"></path><path d="M6 16v-2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v2"></path>"#
+            }
+            Self::Newer => {
+                r#"<circle cx="12" cy="12" r="9"></circle><path d="M12 16V8"></path><path d="M8.5 11.5 12 8l3.5 3.5"></path>"#
             }
             Self::Server => {
                 r#"<rect x="3" y="4" width="18" height="7" rx="2"></rect><rect x="3" y="13" width="18" height="7" rx="2"></rect><path d="M7 7.5h.01M7 16.5h.01"></path>"#

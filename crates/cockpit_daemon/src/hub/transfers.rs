@@ -286,7 +286,7 @@ impl Hub {
                 "send the fork a message before sending it to another machine".to_owned(),
             ));
         }
-        if agent.moving.is_some() {
+        if agent.moving.is_some() || agent.restarting.is_some() {
             return Err(errors::agent_working(id));
         }
         if action == TransferAction::Fork {

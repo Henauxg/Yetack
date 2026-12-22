@@ -69,6 +69,7 @@ impl Hub {
             ),
             Request::AgentStop(params) => agents::respond(reply, self.stop(params.agent)),
             Request::AgentResume(params) => self.resume(params.agent, ResponseBody::Done, reply),
+            Request::AgentRestart(params) => self.restart(params.agent, reply),
             Request::AgentRemove(params) => agents::respond(reply, self.remove(params.agent)),
             Request::AgentClose(params) => agents::respond(reply, self.close(params.agent)),
             Request::AgentHistory(params) => agents::respond(reply, self.history(params)),
@@ -249,6 +250,8 @@ impl Hub {
                 let roots = self.agent_roots();
                 self.load.query(roots, reply);
             }
+            Request::MachineHarnesses => self.list_harnesses(reply),
+            Request::MachineUpdateHarness(params) => self.update_harness(params, reply),
             Request::MachineTerminalOpen(params) => self.open_machine_terminal(params, reply),
             Request::MachineTerminals => self.list_machine_terminals(reply),
             Request::ProfilesList => self.profiles_list(reply),

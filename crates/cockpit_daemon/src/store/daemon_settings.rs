@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use cockpit_protocol::{ClaudeCommandLine, Settings};
+use cockpit_protocol::{ClaudeCommandLine, HarnessVersion, Settings};
 use serde::{Deserialize, Serialize};
 
 use crate::profiles::ProfileList;
@@ -25,6 +25,10 @@ pub(crate) struct DaemonSettings {
     /// that `settings.set` from an app that predates it keeps it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) claude_command: Option<ClaudeCommandLine>,
+    /// The version of Claude Code that `claude update` last left as it was, as on a channel with
+    /// nothing newer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) claude_code_kept: Option<HarnessVersion>,
 }
 
 const DEFAULT_PROMPT_CACHE_TTL_MINUTES: u32 = 60;
@@ -37,6 +41,7 @@ impl Default for DaemonSettings {
             prompt_cache_ttl_minutes: DEFAULT_PROMPT_CACHE_TTL_MINUTES,
             profiles: ProfileList::default(),
             claude_command: None,
+            claude_code_kept: None,
         }
     }
 }
@@ -85,7 +90,8 @@ mod tests {
     ],
     "next_account": 4
   },
-  "claude_command": "direnv exec . claude"
+  "claude_command": "direnv exec . claude",
+  "claude_code_kept": "9.9.9"
 }
 "#;
 
@@ -109,7 +115,8 @@ mod tests {
     ],
     "next_account": 4
   },
-  "claude_command": "direnv exec . claude"
+  "claude_command": "direnv exec . claude",
+  "claude_code_kept": "9.9.9"
 }
 "#;
 
@@ -121,6 +128,7 @@ mod tests {
             prompt_cache_ttl_minutes: 5,
             profiles: ProfileList::sample(),
             claude_command: ClaudeCommandLine::parse("direnv exec . claude").unwrap(),
+            claude_code_kept: Some(HarnessVersion::new("9.9.9".to_owned())),
         }
     }
 

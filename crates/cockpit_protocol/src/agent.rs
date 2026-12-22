@@ -167,6 +167,16 @@ pub struct AgentSummary {
     pub task: Option<TaskId>,
 }
 
+impl AgentSummary {
+    /// Whether a restart of the agent's process would cut nothing short: it is idle, with no
+    /// background task. The daemon also refuses an agent that starts or moves, or that may hold a
+    /// scheduled job.
+    #[must_use]
+    pub fn can_restart(&self) -> bool {
+        self.status == AgentStatus::Idle && self.background_running == 0
+    }
+}
+
 /// A harness's version as its program reports it, such as "2.1.319" for Claude Code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]

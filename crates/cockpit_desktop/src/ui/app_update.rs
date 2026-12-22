@@ -23,7 +23,7 @@ use crate::ui::presence::{Presence, use_presence};
 use crate::ui::profiles::CommandBox;
 use crate::ui::settings::APP_ICON;
 use crate::voice_desk::{VoiceCommand, VoiceDesk};
-use crate::{APP_NAME, self_update};
+use crate::{APP_NAME, harness_release, self_update};
 
 const TITLE_ID: &str = "app-update-title";
 const CHECK_LABEL_ID: &str = "setting-release-check";
@@ -37,8 +37,11 @@ pub struct ReleaseChecks(Coroutine<CheckAsk>);
 
 /// Starts the release check, and provides what asks it to look now.
 pub fn use_release_checks(cockpit: Cockpit) -> ReleaseChecks {
+    use_hook(move || {
+        cockpit.update(|state| harness_release::publish(&cockpit.desktop.peek(), state));
+    });
     let checks = use_coroutine(move |asked: UnboundedReceiver<CheckAsk>| {
-        self_update::check_releases(cockpit.desktop, asked)
+        self_update::check_releases(cockpit.desktop, cockpit.state, asked)
     });
     use_context_provider(|| ReleaseChecks(checks))
 }
@@ -200,6 +203,7 @@ pub fn AboutRelease() -> Element {
     let shown = use_presence(offered);
     let set_check = move |on: bool| {
         cockpit.change_desktop(|desktop| app_update::set_check(desktop, on));
+        cockpit.update(|state| harness_release::publish(&cockpit.desktop.peek(), state));
         if on && !check {
             checks.0.send(CheckAsk::SettingOn);
         }
@@ -258,7 +262,7 @@ pub fn AboutRelease() -> Element {
             div { class: "setting-text",
                 span { id: CHECK_LABEL_ID, class: "setting-label", "Look for new releases" }
                 span { class: "setting-help",
-                    "Once a day, the app asks GitHub for its latest release. GitHub sees your IP address, as it does for any visit."
+                    "Once a day, the app asks GitHub for its latest release, and Anthropic for the newest Claude Code. Each sees your IP address, as it does for any visit."
                 }
             }
             div { class: "segmented", role: "group", aria_labelledby: CHECK_LABEL_ID,

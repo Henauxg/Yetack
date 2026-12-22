@@ -41,6 +41,14 @@ pub(super) fn agent_moving(agent: AgentId) -> ErrorBody {
     )
 }
 
+/// The agent's `claude` ends, and starts again in a moment.
+pub(super) fn agent_restarting(agent: AgentId) -> ErrorBody {
+    ErrorBody::new(
+        ErrorCode::AgentRunning,
+        format!("agent {} restarts: try again in a moment", agent.get()),
+    )
+}
+
 /// The agent has no Claude session yet, before its process reported one.
 pub(super) fn no_session(agent: AgentId) -> ErrorBody {
     invalid(format!("agent {} has no Claude session yet", agent.get()))

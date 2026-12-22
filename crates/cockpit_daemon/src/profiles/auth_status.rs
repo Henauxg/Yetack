@@ -4,14 +4,13 @@
 
 use std::ffi::OsString;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use cockpit_protocol::LoginKind;
 use serde::Deserialize;
-use tokio::io::AsyncReadExt;
 
-use crate::process::program::{self, ClaudeProgram};
+use crate::process::one_off;
+use crate::process::program::ClaudeProgram;
 use crate::profiles::ClaudeEnv;
 
 const AUTH_SUBCOMMAND: &str = "auth";
@@ -73,74 +72,12 @@ async fn auth_status_within(
     timeout: Duration,
 ) -> Option<AuthStatus> {
     let args = [AUTH_SUBCOMMAND, STATUS_SUBCOMMAND, JSON_FLAG].map(OsString::from);
-    let mut command = match program::resolved_command(program, &args) {
-        Ok(command) => command,
-        Err(error) => {
-            tracing::debug!(%error, "cannot run claude auth status");
-            return None;
-        }
-    };
-    if let Some(folder) = folder {
-        command.current_dir(folder);
-    }
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    // A Claude command such as a shell script or an npm `claude.cmd` may run `claude` as its
-    // child, which a kill of the command alone would leave running.
-    #[cfg(unix)]
-    command.process_group(0);
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
-
-        // Replaces the flags `program::resolved_command` set. `contain` resumes the process.
-        command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
-    }
-    env.apply(&mut command);
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            tracing::debug!(%error, "cannot run claude auth status");
-            return None;
-        }
-    };
-    // The job ends every process of the command once it drops, on time or not.
-    #[cfg(windows)]
-    let _job = match crate::process::contain(&mut child) {
-        Ok(job) => job,
-        Err(error) => {
-            tracing::debug!(%error, "cannot run claude auth status");
-            return None;
-        }
-    };
-    let mut stdout = child.stdout.take();
-    let mut answer = Vec::new();
-    let ran = tokio::time::timeout(timeout, async {
-        if let Some(stdout) = &mut stdout {
-            stdout.read_to_end(&mut answer).await?;
-        }
-        child.wait().await
-    })
-    .await;
-    match ran {
-        Ok(Ok(_)) => {}
-        Ok(Err(error)) => {
-            tracing::debug!(%error, "cannot run claude auth status");
-            return None;
-        }
-        Err(_) => {
-            // On Windows, the job ends the processes as it drops.
-            #[cfg(unix)]
-            crate::process::kill_group(&mut child);
-            tracing::debug!("claude auth status did not answer in time");
-            return None;
-        }
-    }
+    let ran = one_off::run(program, env, folder, &args, timeout)
+        .await
+        .inspect_err(|error| tracing::debug!(%error, "claude auth status gave no answer"))
+        .ok()?;
     // It exits with 1 when signed out, and still answers.
-    status_of(&answer)
+    status_of(&ran.stdout)
 }
 
 /// Reads Claude Code's answer in `output`: the last object that starts a line. The Claude command
@@ -183,6 +120,8 @@ fn answer_at(from: &[u8]) -> Option<StatusAnswer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::process::program;
 
     #[test]
     fn the_answer_tells_the_kind_of_login() {

@@ -206,7 +206,7 @@ mod tests {
         };
         use cockpit_app::state::ViewMode;
         use cockpit_app::state::docks::{AgentLayout, Dock, DockTabs, TabKey};
-        use cockpit_protocol::{AgentId, ReleaseVersion, TerminalId};
+        use cockpit_protocol::{AgentId, HarnessVersion, ReleaseVersion, TerminalId};
 
         use crate::app_update::UpdatePrefs;
 
@@ -272,6 +272,7 @@ mod tests {
                     check: false,
                     skipped: Some(ReleaseVersion::new("0.4.0".to_owned())),
                     last_check: Some(1_794_477_600),
+                    claude_code: Some(HarnessVersion::new("2.1.354".to_owned())),
                 },
                 ..DesktopPrefs::default()
             },
@@ -378,7 +379,7 @@ mod tests {
     #[test]
     fn the_desktops_choices_read_and_write_beside_the_shared_ones() {
         use cockpit_app::prefs::EscStop;
-        use cockpit_protocol::ReleaseVersion;
+        use cockpit_protocol::{HarnessVersion, ReleaseVersion};
 
         use crate::app_update::UpdatePrefs;
         use crate::voice_prefs::{
@@ -401,7 +402,8 @@ mod tests {
   "updates": {
     "check": false,
     "skipped": "0.4.0",
-    "last_check": 1794477600
+    "last_check": 1794477600,
+    "claude_code": "2.1.354"
   }
 }"#;
 
@@ -428,12 +430,13 @@ mod tests {
                 check: false,
                 skipped: Some(ReleaseVersion::new("0.4.0".to_owned())),
                 last_check: Some(1_794_477_600),
+                claude_code: Some(HarnessVersion::new("2.1.354".to_owned())),
             }
         );
         assert_eq!(written["chat"]["esc_stop"], "at_once");
         assert_eq!(
             written["updates"],
-            serde_json::json!({"check": false, "skipped": "0.4.0", "last_check": 1794477600})
+            serde_json::json!({"check": false, "skipped": "0.4.0", "last_check": 1794477600, "claude_code": "2.1.354"})
         );
         assert_eq!(
             written["voice"],

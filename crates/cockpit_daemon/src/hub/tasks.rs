@@ -538,6 +538,7 @@ impl Hub {
                             || summary.mark.is_to_handle()
                             || agent.starting
                             || agent.moving.is_some()
+                            || agent.restarting.is_some()
                             || !agent.scheduled.prompts.is_empty();
                     !spared
                 })

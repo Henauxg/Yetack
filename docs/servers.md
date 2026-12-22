@@ -21,7 +21,7 @@ The daemon must already be installed there. The app reads the file when it start
 
 ## How the daemon runs Claude Code
 
-By default, the daemon runs `claude` from its `PATH`, in the agent's folder. When `claude` must run inside the project's environment, give the server a **Claude command**: in the Machines page, in the form of **Add a server**, or with **Edit** in the server's **⋯** menu.
+By default, the daemon runs `claude` from its `PATH`, in the agent's folder. When `claude` must run inside the project's environment, give the server a **Claude command**: in the Machines page, in the form of **Add a server**, or with **Edit the server** in the **⋯** menu of the server's own page, which its row opens.
 
 For example, `direnv exec . claude` runs `claude` with the agent's folder's direnv environment, such as a Nix dev shell and a token from a secrets file. The daemon runs the command's first word, here `direnv`, with the other words and then `claude`'s own arguments: `direnv exec . claude --output-format stream-json …`. It runs it in the agent's folder, so `.` is that folder.
 
@@ -93,6 +93,8 @@ For the background service on this computer, the Machines page offers **Update**
 Before an update, the app names the agents a restart would interrupt, and can wait until they are idle.
 
 A machine source with `update = "auto"` (**Update yetack: Automatically** in its form) updates the daemons of its machines by itself. On a machine the app reaches, it waits until the agents are idle, then updates. On a machine whose daemon refuses the app for an older protocol, the app sees no agent: the update starts, and the script refuses it while an agent is busy. The app replaces a given daemon version at most once while it runs. After a failure, you start the next update from the machine's line.
+
+Claude Code updates apart from Yetack. The page of a machine, which its row in the Machines page opens, shows the version of Claude Code there. **Update** runs `claude update` on the machine. Agents that already run keep the old version: **Restart … idle** starts the idle ones again on the new version, on the same conversation. When something else installs Claude Code there, such as Homebrew or Nix, update it that way: the page then shows what `claude update` answered.
 
 ## Install by hand
 

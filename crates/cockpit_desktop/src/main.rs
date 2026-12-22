@@ -14,6 +14,7 @@ mod demo;
 mod desktop_state;
 mod file_manager;
 mod fonts;
+mod harness_release;
 mod in_app_host;
 mod local;
 mod local_start;

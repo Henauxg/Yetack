@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::AgentSummary;
 use crate::event::EventRecord;
-use crate::harness::HarnessInfo;
+use crate::harness::{HarnessInfo, MachineHarness};
 use crate::ids::{AgentId, RequestId, Seq};
 use crate::move_progress::MoveProgress;
 use crate::profile::Profile;
@@ -171,6 +171,12 @@ pub enum ServerMessage {
     /// numbered, not logged, since a client asks `tasks.list` at each connection.
     TasksChanged {
         tasks: Vec<Task>,
+    },
+    /// The harnesses on the machine, as an update of one starts or ends: not numbered, not
+    /// logged, since a client asks `machine.harnesses` at each connection. An app of this protocol
+    /// that predates it skips it, as any message that does not decode.
+    HarnessesChanged {
+        harnesses: Vec<MachineHarness>,
     },
     /// How far this client's search of the sessions is: not numbered, not logged, sent to that
     /// client alone. See [`SessionSearchProgress`].

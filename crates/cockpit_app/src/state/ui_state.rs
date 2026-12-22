@@ -342,7 +342,7 @@ pub struct MachinesView {
     /// Empty for `claude` alone.
     pub claude_command: String,
     pub error: Option<String>,
-    /// The server whose row shows its form, from its menu's Edit.
+    /// The server whose page shows its form, from its menu's Edit.
     pub editing: Option<MachineEdit>,
     /// The server whose ⋯ menu is open.
     pub menu: Option<MachineMenu>,
@@ -353,6 +353,8 @@ pub struct MachinesView {
     pub source_form: Option<Box<SourceForm>>,
     /// The machine source whose ⋯ menu is open.
     pub source_menu: Option<SourceMenu>,
+    /// The machine whose own page shows, in place of the list.
+    pub opened: Option<MachineId>,
     /// The machine whose daemon's update the page shows, in place of its list.
     pub update: Option<MachineId>,
 }
@@ -913,6 +915,8 @@ pub struct Shown {
     pub terminals: bool,
     /// The app dictates: it asks the agents for the words they use, for the speech model.
     pub dictation: bool,
+    /// The programs each machine runs agents in, with their versions.
+    pub harnesses: bool,
 }
 
 impl Shown {
@@ -920,6 +924,7 @@ impl Shown {
         git: true,
         terminals: true,
         dictation: true,
+        harnesses: true,
     };
 }
 

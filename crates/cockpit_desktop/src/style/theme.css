@@ -32,6 +32,8 @@
   --red: #f47067;
   /* Agents marked to handle. */
   --violet: #b392f0;
+  /* The tile of each program agents run in: no status has its color, and nor does its maker. */
+  --harness-claude-code: #33619e;
   /* The UI font of VS Code and Cursor on Linux. */
   --sans: system-ui, "Ubuntu", "Droid Sans", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, monospace;

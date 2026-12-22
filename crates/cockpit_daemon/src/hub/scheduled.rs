@@ -235,12 +235,15 @@ impl Hub {
     }
 }
 
-/// Why the agent's scheduled prompts wait for a later check: it moves, or its `claude` starts or
-/// stops.
+/// Why the agent's scheduled prompts wait for a later check: it moves or restarts, or its
+/// `claude` starts or stops.
 fn must_wait(agent: &Agent) -> Option<ErrorBody> {
     let id = agent.record.id;
     if agent.moving.is_some() {
         return Some(errors::agent_moving(id));
+    }
+    if agent.restarting.is_some() {
+        return Some(errors::agent_restarting(id));
     }
     if agent.starting {
         return Some(ErrorBody::new(

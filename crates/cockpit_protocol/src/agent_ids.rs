@@ -24,6 +24,7 @@ impl Request {
             Self::AgentInterrupt(params)
             | Self::AgentStop(params)
             | Self::AgentResume(params)
+            | Self::AgentRestart(params)
             | Self::AgentRemove(params)
             | Self::AgentClose(params)
             | Self::AgentDetails(params)
@@ -90,6 +91,8 @@ impl Request {
             // The owner is an agent of another daemon, by that daemon's id.
             | Self::MachineTerminalOpen(_)
             | Self::MachineLoad
+            | Self::MachineHarnesses
+            | Self::MachineUpdateHarness(_)
             | Self::MachineTerminals
             | Self::ProfilesList
             | Self::ProfilesAdd(_)
@@ -170,6 +173,7 @@ impl ResponseBody {
             | Self::GitStatus(_)
             | Self::Sessions { .. }
             | Self::SessionSearchEnded(_)
+            | Self::Harnesses { .. }
             | Self::ClaudeDefaults(_)
             | Self::Profiles { .. }
             | Self::Profile(_)

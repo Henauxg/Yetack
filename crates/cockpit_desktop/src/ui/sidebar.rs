@@ -1420,7 +1420,7 @@ fn SidebarFoot() -> Element {
                 button {
                     class: "foot-profiles",
                     title: "The machines the app reaches",
-                    onclick: move |_| cockpit.update(machines::open_machines),
+                    onclick: move |_| cockpit.update(machines::open_list),
                     Icon { kind: IconKind::Server, size: 14 }
                     "Machines"
                 }

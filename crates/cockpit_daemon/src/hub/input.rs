@@ -6,16 +6,19 @@ use std::time::Instant;
 #[cfg(unix)]
 use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
-    AgentId, CostUsd, DaemonId, ErrorBody, Frame, MoveProgress, PermissionMode, ProfileId,
-    ProfileState, Repository, Request, ResponseBody, ResponseResult, Seq, SessionSearchParams,
-    ShellChoice, SlashCommand, Snapshot, TaskId, TerminalId, Timestamp, TransferAction, TransferId,
+    AgentId, CostUsd, DaemonId, ErrorBody, Frame, HarnessVersion, MoveProgress, PermissionMode,
+    ProfileId, ProfileState, Repository, Request, ResponseBody, ResponseResult, Seq,
+    SessionSearchParams, ShellChoice, SlashCommand, Snapshot, TaskId, TerminalId, Timestamp,
+    TransferAction, TransferId,
 };
 use tokio::sync::{mpsc, oneshot};
 
 use crate::blocking::BlockingError;
 use crate::harness::PlanUsageRead;
 use crate::hub::folders::{BeforeMove, Clearing, ForkCopied, ForkOf};
+use crate::hub::harnesses::AfterVersion;
 use crate::hub::past_sessions::SearchProgress;
+use crate::hub::restart::RestartChecked;
 use crate::hub::start::{FolderRequest, Start};
 use crate::hub::terminals::{SpawnedShell, TerminalKind};
 use crate::hub::transfers::Landed;
@@ -154,6 +157,21 @@ pub(crate) enum HubInput {
     UsageRead {
         profile: ProfileId,
         read: Result<PlanUsageRead, ErrorBody>,
+        reply: Reply,
+    },
+    /// A task asked `claude` for its version.
+    VersionRead {
+        version: Result<HarnessVersion, String>,
+        then: AfterVersion,
+    },
+    /// `claude update` ended: what it wrote, or why it failed, and the version after it.
+    HarnessUpdated {
+        ran: Result<String, String>,
+        version: Result<HarnessVersion, String>,
+    },
+    /// A task looked at an agent that `agent.restart` names.
+    RestartChecked {
+        checked: RestartChecked,
         reply: Reply,
     },
     /// The periodic check found the profiles' logins. `None` when it could not run.

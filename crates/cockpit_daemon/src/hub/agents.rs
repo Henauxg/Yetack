@@ -164,10 +164,12 @@ impl Hub {
                 harness,
                 view,
                 process: None,
+                process_since: None,
                 generation: start::FIRST_GENERATION,
                 starting: spawned.is_some(),
                 queue: VecDeque::new(),
                 moving: None,
+                restarting: None,
                 details_out: DetailsOut::default(),
                 scheduled: ScheduledFile::default(),
             },
@@ -426,6 +428,9 @@ impl Hub {
         agent.process = None;
         let recorded = agent.record.process.take().is_some();
         agent.queue.clear();
+        if let Some(reply) = agent.restarting.take() {
+            return self.restart_exited(id, reply, notice);
+        }
         agent.view.process_exited(notice, state::now());
         self.publish(id);
         if recorded {
@@ -463,6 +468,9 @@ impl Hub {
         }
         if agent.moving.as_ref().is_some_and(PendingMove::is_stopping) {
             return Err(errors::agent_moving(id));
+        }
+        if agent.restarting.is_some() {
+            return Err(errors::agent_restarting(id));
         }
         let harness = agent.harness.kind();
         let line = harness
@@ -724,10 +732,13 @@ impl Hub {
     /// for its process gets `NotFound`.
     pub(super) fn discard(&mut self, id: AgentId) {
         self.drop_exports_of(id);
-        if let Some(agent) = self.agents.remove(&id)
-            && let Some(moving) = agent.moving
-        {
-            self.moving_agent_gone(id, agent.record.session, moving);
+        if let Some(agent) = self.agents.remove(&id) {
+            if let Some(reply) = agent.restarting {
+                respond(reply, Err(errors::agent_not_found(id)));
+            }
+            if let Some(moving) = agent.moving {
+                self.moving_agent_gone(id, agent.record.session, moving);
+            }
         }
         self.close_agent_terminals(id);
         if let Err(error) = self.logs.remove(LogName::Agent(id)) {

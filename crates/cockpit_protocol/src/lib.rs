@@ -71,7 +71,10 @@ pub use git::{
     GitStatus, LineCounts, LogEntry, MAX_COMMIT_BODY_BYTES, MAX_LOG_COMMITS, MAX_STATUS_FILES,
     MAX_UNPUSHED_COMMITS, OnRemote, Remote, Upstream,
 };
-pub use harness::{Capability, HarnessInfo, HarnessKind};
+pub use harness::{
+    Capability, HarnessInfo, HarnessInstall, HarnessKind, HarnessParams, HarnessUpdate,
+    MachineHarness,
+};
 pub use ids::{
     AgentId, BackgroundTaskId, ItemId, PendingId, ProcessId, ProfileId, PromptId, RequestId,
     ScheduledPromptId, Seq, SessionId, TaskId,

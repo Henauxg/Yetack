@@ -34,6 +34,7 @@ pub mod fixtures;
 pub mod folder_field;
 pub mod git;
 pub mod grouping;
+pub mod harnesses;
 pub mod list_search;
 pub mod machine_load;
 pub mod machine_picker;

@@ -20,9 +20,9 @@ use super::sending::Sending;
 use super::transcript::Transcript;
 use super::{
     actions, claude_command, daemon_start, daemon_update, details_updates, file_reread, file_tree,
-    git, grouping, machine_sources, move_progress, notification_levels, pages, past_sessions,
-    profile_usage, project_menu, projects, resume, saved_files, sending, speech_hints, tasks,
-    terminal_menu, terminals,
+    git, grouping, harnesses, machine_sources, move_progress, notification_levels, pages,
+    past_sessions, profile_usage, project_menu, projects, resume, saved_files, sending,
+    speech_hints, tasks, terminal_menu, terminals,
 };
 use crate::machine::MachineId;
 
@@ -117,6 +117,7 @@ fn apply_session_update(
             speech_hints::connected(state, machine);
             file_tree::connected(state, machine);
             tasks::connected(state, machine);
+            harnesses::connected(state, machine);
             machine_sources::connected(state, machine);
             Vec::new()
         }
@@ -162,6 +163,10 @@ fn apply_session_update(
         }
         SessionUpdate::TasksChanged(listed) => {
             tasks::changed(state, machine, listed);
+            Vec::new()
+        }
+        SessionUpdate::HarnessesChanged(listed) => {
+            harnesses::changed(state, machine, listed);
             Vec::new()
         }
         SessionUpdate::SessionSearch(progress) => {

@@ -1,7 +1,10 @@
-//! The programs the daemon runs agents in, and what the app may offer for each.
+//! The programs the daemon runs agents in: what the app may offer for each, their versions on its
+//! machine, and their updates.
 
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
+
+use crate::agent::HarnessVersion;
 
 /// The program an agent runs in, which the daemon drives: one process per running agent. A
 /// profile belongs to one harness, and its agents run in it.
@@ -80,4 +83,62 @@ impl HarnessInfo {
     pub fn offers(&self, capability: Capability) -> bool {
         self.capabilities.contains(&capability)
     }
+}
+
+/// A harness on the daemon's machine, for `machine.harnesses`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineHarness {
+    pub kind: HarnessKind,
+    pub install: HarnessInstall,
+    pub update: HarnessUpdate,
+}
+
+/// What the harness's program says of its version, run as the daemon runs it for an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum HarnessInstall {
+    Installed {
+        version: HarnessVersion,
+    },
+    /// It is missing, or gives no version.
+    Unknown {
+        error: String,
+    },
+}
+
+impl HarnessInstall {
+    #[must_use]
+    pub fn version(&self) -> Option<&HarnessVersion> {
+        match self {
+            Self::Installed { version } => Some(version),
+            Self::Unknown { .. } => None,
+        }
+    }
+}
+
+/// Where the update of a harness stands.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum HarnessUpdate {
+    /// None ran since the program took its version.
+    #[default]
+    NotRun,
+    Running,
+    /// The last one installed the version the program has.
+    Updated,
+    /// The last one ended well and left the version as it was: the program follows a channel
+    /// that has nothing newer, or something else installs it.
+    Unchanged {
+        /// What the update wrote. Empty once the daemon restarted.
+        output: String,
+    },
+    Failed {
+        error: String,
+    },
+}
+
+/// For `machine.update_harness`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessParams {
+    pub harness: HarnessKind,
 }

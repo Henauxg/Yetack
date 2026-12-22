@@ -13,6 +13,7 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use crate::agent::{Effort, Mark, PermissionMode};
 use crate::details::{McpScope, SendTrigger};
 use crate::git::{GitFileParams, GitShowParams};
+use crate::harness::HarnessParams;
 use crate::ids::{
     AgentId, BackgroundTaskId, ItemId, PendingId, ProcessId, ProfileId, PromptId,
     ScheduledPromptId, SessionId,
@@ -60,6 +61,12 @@ pub enum Request {
     AgentStop(AgentParams),
     /// Restarts an exited agent with `--resume`. Answered by `Done`.
     AgentResume(AgentParams),
+    /// Ends the `claude` of an idle agent and starts it again on the same session, as after an
+    /// update of Claude Code. Refused with `AgentRunning` for an agent that
+    /// [`AgentSummary::can_restart`](crate::AgentSummary::can_restart) says no of, that starts or
+    /// moves, or that may hold a scheduled job, which the restart would lose. Answered by `Done`
+    /// once the new `claude` runs.
+    AgentRestart(AgentParams),
     /// Removes an exited agent from the list. Its Claude session stays on disk, for
     /// `sessions.resume`. Answered by `Done`.
     AgentRemove(AgentParams),
@@ -231,6 +238,13 @@ pub enum Request {
     /// The machine's load now and over the last five minutes. Answered by `MachineLoad`, or by
     /// `Unsupported` on a machine without `/proc`. The daemon samples only while clients ask.
     MachineLoad,
+    /// The harnesses on the machine, each with its version, which the daemon asks the program for,
+    /// and its last update. Answered by `Harnesses`.
+    MachineHarnesses,
+    /// Has a harness update itself, as `claude update` does. Running agents keep the version they
+    /// started with. Answered by `Done` as the update starts, or when one runs already. A
+    /// `HarnessesChanged` message tells every client that it started, and how it ended.
+    MachineUpdateHarness(HarnessParams),
     /// Starts a shell on a PTY in a folder of the machine, for an agent of another daemon.
     /// Answered by `TerminalOpened`.
     MachineTerminalOpen(MachineTerminalOpenParams),
@@ -301,6 +315,8 @@ pub enum Method {
     AgentStop,
     #[strum(serialize = "agent.resume")]
     AgentResume,
+    #[strum(serialize = "agent.restart")]
+    AgentRestart,
     #[strum(serialize = "agent.remove")]
     AgentRemove,
     #[strum(serialize = "agent.close")]
@@ -427,6 +443,10 @@ pub enum Method {
     ClaudeDefaults,
     #[strum(serialize = "machine.load")]
     MachineLoad,
+    #[strum(serialize = "machine.harnesses")]
+    MachineHarnesses,
+    #[strum(serialize = "machine.update_harness")]
+    MachineUpdateHarness,
     #[strum(serialize = "machine.terminal_open")]
     MachineTerminalOpen,
     #[strum(serialize = "machine.terminals")]
@@ -898,6 +918,7 @@ impl Request {
             Self::AgentInterrupt(_) => Method::AgentInterrupt,
             Self::AgentStop(_) => Method::AgentStop,
             Self::AgentResume(_) => Method::AgentResume,
+            Self::AgentRestart(_) => Method::AgentRestart,
             Self::AgentRemove(_) => Method::AgentRemove,
             Self::AgentClose(_) => Method::AgentClose,
             Self::AgentHistory(_) => Method::AgentHistory,
@@ -961,6 +982,8 @@ impl Request {
             Self::FoldersList(_) => Method::FoldersList,
             Self::ClaudeDefaults(_) => Method::ClaudeDefaults,
             Self::MachineLoad => Method::MachineLoad,
+            Self::MachineHarnesses => Method::MachineHarnesses,
+            Self::MachineUpdateHarness(_) => Method::MachineUpdateHarness,
             Self::MachineTerminalOpen(_) => Method::MachineTerminalOpen,
             Self::MachineTerminals => Method::MachineTerminals,
             Self::ProfilesList => Method::ProfilesList,
@@ -1007,6 +1030,7 @@ impl Serialize for Request {
             Self::AgentInterrupt(params) => tagged(method, params, serializer),
             Self::AgentStop(params) => tagged(method, params, serializer),
             Self::AgentResume(params) => tagged(method, params, serializer),
+            Self::AgentRestart(params) => tagged(method, params, serializer),
             Self::AgentRemove(params) => tagged(method, params, serializer),
             Self::AgentClose(params) => tagged(method, params, serializer),
             Self::AgentHistory(params) => tagged(method, params, serializer),
@@ -1063,9 +1087,11 @@ impl Serialize for Request {
             Self::McpRemove(params) => tagged(method, params, serializer),
             Self::SettingsSet(params) => tagged(method, params, serializer),
             Self::DaemonSetClaudeCommand(params) => tagged(method, params, serializer),
+            Self::MachineUpdateHarness(params) => tagged(method, params, serializer),
             Self::SessionsList
             | Self::SessionsSearchCancel
             | Self::MachineLoad
+            | Self::MachineHarnesses
             | Self::MachineTerminals
             | Self::ProfilesList
             | Self::TasksList => Tagged::<()> {
@@ -1119,6 +1145,7 @@ impl<'de> Deserialize<'de> for Request {
             Method::AgentInterrupt => Self::AgentInterrupt(params(raw)?),
             Method::AgentStop => Self::AgentStop(params(raw)?),
             Method::AgentResume => Self::AgentResume(params(raw)?),
+            Method::AgentRestart => Self::AgentRestart(params(raw)?),
             Method::AgentRemove => Self::AgentRemove(params(raw)?),
             Method::AgentClose => Self::AgentClose(params(raw)?),
             Method::AgentHistory => Self::AgentHistory(params(raw)?),
@@ -1182,6 +1209,8 @@ impl<'de> Deserialize<'de> for Request {
             Method::FoldersList => Self::FoldersList(params(raw)?),
             Method::ClaudeDefaults => Self::ClaudeDefaults(params(raw)?),
             Method::MachineLoad => Self::MachineLoad,
+            Method::MachineHarnesses => Self::MachineHarnesses,
+            Method::MachineUpdateHarness => Self::MachineUpdateHarness(params(raw)?),
             Method::MachineTerminalOpen => Self::MachineTerminalOpen(params(raw)?),
             Method::MachineTerminals => Self::MachineTerminals,
             Method::ProfilesList => Self::ProfilesList,

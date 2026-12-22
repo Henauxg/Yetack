@@ -24,6 +24,7 @@ use super::details_updates::EarlyUpdate;
 use super::file_tree::FileTree;
 use super::git::AgentGit;
 use super::grouping::GroupKey;
+use super::harnesses::{InstalledHarnesses, PublishedVersions};
 use super::machine_sources::{SourceMachine, SourceState};
 use super::machine_terminals::MachineTerminals;
 use super::move_progress::{FailedRun, LocalRun};
@@ -653,6 +654,8 @@ pub struct MachineState {
     pub boot_offer: Option<InstallReport>,
     /// The daemon's scheduled tasks, from `tasks.list` and `TasksChanged` messages.
     pub tasks: TaskListing,
+    /// The programs the machine runs agents in, from `machine.harnesses`.
+    pub installed_harnesses: InstalledHarnesses,
 }
 
 impl MachineState {
@@ -700,6 +703,7 @@ impl MachineState {
             start: DaemonStart::default(),
             boot_offer: None,
             tasks: TaskListing::NotAsked,
+            installed_harnesses: InstalledHarnesses::default(),
         }
     }
 
@@ -814,6 +818,8 @@ pub struct AppState {
     pub config_notifications: NotificationLevel,
     /// This app's release and commit, which the daemons' builds compare with.
     pub app_build: ProgramBuild,
+    /// The newest version of each program agents run in, which the app looks for once a day.
+    pub published: PublishedVersions,
     /// The copies of server pages whose files the daemons are reading, for "Open in browser".
     pub page_copies: PageCopies,
     /// The conversation on its way to another machine.
@@ -858,6 +864,7 @@ impl AppState {
             prefs: Prefs::default(),
             config_notifications: NotificationLevel::All,
             app_build: ProgramBuild::this_program(),
+            published: PublishedVersions::default(),
             page_copies: PageCopies::default(),
             transfer: None,
             local_moves: Vec::new(),

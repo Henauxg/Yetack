@@ -677,7 +677,7 @@ impl Hub {
             ));
         }
         let working = agent.process.is_some() && agent.view.is_busy();
-        if agent.moving.is_some() || agent.starting || working {
+        if agent.moving.is_some() || agent.restarting.is_some() || agent.starting || working {
             return Err(errors::agent_working(id));
         }
         let from = Place::of(&agent.record);

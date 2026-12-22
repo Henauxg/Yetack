@@ -24,9 +24,10 @@ use crate::daemon_config::DaemonConfig;
 use crate::harness::{Harness, Line};
 use crate::hub::closed_choices::ClosedChoices;
 use crate::hub::folders::{Clearing, ForkCopy, PendingMove};
+use crate::hub::harnesses::ClaudeCodeStatus;
 #[cfg(unix)]
 use crate::hub::input::AgentSession;
-use crate::hub::input::{ControlPurpose, HubInput, Joined, Registration};
+use crate::hub::input::{ControlPurpose, HubInput, Joined, Registration, Reply};
 use crate::hub::restore::{Restored, RestoredAgent};
 use crate::hub::start::StartingAgent;
 use crate::hub::terminals::{self, Terminals};
@@ -106,6 +107,8 @@ pub(crate) struct Hub {
     pub(super) transfers: Transfers,
     /// The `claude` processes of `claude.defaults` that may run at once.
     pub(super) claude_probes: Arc<Semaphore>,
+    /// The version of Claude Code on the machine, and its update.
+    pub(super) claude_code: ClaudeCodeStatus,
     /// The scheduled tasks, as `tasks.json` keeps them.
     pub(super) tasks: TasksFile,
     /// The tasks whose run starts a new agent now.
@@ -119,6 +122,8 @@ pub(super) struct Agent {
     /// `None` while the agent is exited. A stopped agent keeps it, with its stdin closed and
     /// `record.running` false, until the process ends.
     pub(super) process: Option<ProcessHandle<ControlPurpose>>,
+    /// When `process` started, once one did.
+    pub(super) process_since: Option<SystemTime>,
     /// Counts the agent's processes, so that a late event of an old one is ignored.
     pub(super) generation: u32,
     /// A task starts `claude` for the agent, as process `generation`. Prompts wait in `queue`
@@ -128,6 +133,8 @@ pub(super) struct Agent {
     pub(super) queue: VecDeque<QueuedPrompt>,
     /// The move `agent.change_folder` asked for, until the agent runs in its new place.
     pub(super) moving: Option<PendingMove>,
+    /// The `agent.restart` that waits for the agent's process to end.
+    pub(super) restarting: Option<Reply>,
     pub(super) details_out: DetailsOut,
     /// The prompts the daemon sends at a set time, which outlive `claude`, as its file keeps them.
     pub(super) scheduled: ScheduledFile,
@@ -276,10 +283,12 @@ impl Hub {
                     view,
                     scheduled,
                     process: None,
+                    process_since: None,
                     generation: 0,
                     starting: false,
                     queue: VecDeque::new(),
                     moving: None,
+                    restarting: None,
                     details_out: DetailsOut {
                         latest,
                         ..DetailsOut::default()
@@ -321,6 +330,7 @@ impl Hub {
             clearing: Vec::new(),
             transfers: Transfers::default(),
             claude_probes: Arc::new(Semaphore::new(claude_probe::MAX_PROBES)),
+            claude_code: ClaudeCodeStatus::default(),
             tasks,
             task_runs_starting: BTreeSet::new(),
         }
@@ -476,6 +486,9 @@ impl Hub {
                 read,
                 reply,
             } => self.usage_read(profile, read, reply),
+            HubInput::VersionRead { version, then } => self.version_read(version, then),
+            HubInput::HarnessUpdated { ran, version } => self.harness_updated(ran, version),
+            HubInput::RestartChecked { checked, reply } => self.restart_checked(checked, reply),
             HubInput::TaskRunStarted {
                 task,
                 at,

@@ -78,6 +78,7 @@ use crate::reach_label::ReachLabel;
 use crate::self_update::CheckFileError;
 use crate::{command_line, local, ui, voice_hints};
 
+pub mod harnesses;
 mod past_sessions;
 mod relocation;
 mod tasks;
@@ -2381,7 +2382,7 @@ pub fn latency(request: &Request) -> Duration {
             Duration::from_millis(400)
         }
         // `claude` starts.
-        Request::AgentResume(_) => Duration::from_millis(500),
+        Request::AgentResume(_) | Request::AgentRestart(_) => Duration::from_millis(500),
         // The daemon starts a `claude` to ask it.
         Request::ClaudeDefaults(_) => Duration::from_millis(1200),
         // The daemon starts a `claude` to read the plan.
@@ -2401,6 +2402,7 @@ pub fn latency(request: &Request) -> Duration {
 pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
     relocation::apply(state, machine, request);
     tasks::apply(state, machine, request);
+    harnesses::apply(state, machine, request);
     apply_map_request(state, request);
     apply_profile_request(state, machine, request);
     match request {
@@ -2652,6 +2654,9 @@ pub fn answer_from(
         return answer;
     }
     if let Some(answer) = tasks::answer(state, machine, request) {
+        return answer;
+    }
+    if let Some(answer) = harnesses::answer(state, machine, request) {
         return answer;
     }
     if machine == local::THIS {

@@ -156,14 +156,15 @@ impl PhoneState {
 
     /// The phone that reaches `servers`, and their machines in the shared state. Numbers start at
     /// 1, as the desktop's servers do.
-    /// The phone selects an agent only when the user opens it. It shows no git or terminals, and
-    /// does not dictate.
+    /// The phone selects an agent only when the user opens it. It shows no git, no terminals
+    /// and no versions of Claude Code, and does not dictate.
     pub fn with_servers(state: &mut AppState, servers: Vec<Server>) -> Self {
         state.ui.selection = SelectionRule::Explicit;
         state.ui.shown = Shown {
             git: false,
             terminals: false,
             dictation: false,
+            harnesses: false,
         };
         let mut phone = Self::default();
         for server in servers {

@@ -96,7 +96,7 @@ impl MachineId {
                     task.map_agents(map);
                 }
             }
-            SessionUpdate::SessionSearch(_) => {}
+            SessionUpdate::HarnessesChanged(_) | SessionUpdate::SessionSearch(_) => {}
             SessionUpdate::Connected(Welcome {
                 catchup: Catchup::Replay,
                 ..

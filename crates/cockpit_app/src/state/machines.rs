@@ -12,6 +12,7 @@ use super::apply::forget_agent;
 use super::daemon_update::{self, DaemonUpdate};
 use super::drafts::Drafts;
 use super::folder_field::FieldOwner;
+use super::harnesses::HarnessNote;
 use super::machine_sources::{MachineStop, SourceMachine};
 use super::machine_status::{LineLink, MachineStatus, StatusAction, Tone};
 use super::pages::{self, Page, PageKey, TaskTab};
@@ -21,7 +22,7 @@ use super::ui_state::{Dialog, FormMenu, MachineEdit, MachineMenu, MachinesView};
 
 use super::update_offer::ProgramBuild;
 use super::{
-    claude_command, daemon_start, file_tree, machine_terminals, saved_files, terminals,
+    claude_command, daemon_start, file_tree, harnesses, machine_terminals, saved_files, terminals,
     update_offer,
 };
 use crate::daemon_label::{DaemonLabel, DaemonPlace};
@@ -74,7 +75,7 @@ impl MachineName {
 pub struct MachineRow<A = StatusAction> {
     pub machine: MachineId,
     pub name: MachineName,
-    /// Where its daemon runs: "Background service", "SSH dev@devbox".
+    /// Where its daemon runs: "Background service", or the SSH host "dev@devbox".
     pub place: String,
     pub agents: usize,
     /// A line under the place: when the app tries again, a line of the app's own, or that the
@@ -96,6 +97,10 @@ pub struct MachineRow<A = StatusAction> {
     pub source: Option<String>,
     /// A Stop beside its chip runs its source's stop command.
     pub offers_stop: bool,
+    /// What its programs, such as Claude Code, do now or failed to do.
+    pub harness_note: Option<HarnessNote>,
+    /// "Claude Code 2.1.354 is available", for the row's mark.
+    pub harness_update: Option<String>,
     /// After a start without systemd, the start at boot the row offers under it.
     pub boot_offer: Option<InstallReport>,
 }
@@ -254,6 +259,8 @@ pub fn rows<A: LineLink>(
                         host: config.host.clone(),
                         editable: can_edit(known),
                     }),
+                harness_note: harnesses::list_note(known),
+                harness_update: harnesses::available(state, known),
                 boot_offer: known.boot_offer.clone(),
             }
         })
@@ -268,7 +275,7 @@ fn place(known: &MachineState) -> String {
                 .server
                 .as_ref()
                 .map_or(&known.daemon.machine, |config| &config.host);
-            format!("SSH {host}")
+            host.clone()
         }
     }
 }
@@ -361,7 +368,14 @@ pub fn added(state: &mut AppState, machine: MachineId, server: &NewServer) {
 
 /// Shows the Machines page, as it was when its tab is open.
 pub fn open_machines(state: &mut AppState) {
+    harnesses::ask_again(state);
     pages::open(state, Page::Machines(MachinesView::default()));
+}
+
+/// Shows the Machines page on its list, from a "Machines" button. An update's screens stay.
+pub fn open_list(state: &mut AppState) {
+    open_machines(state);
+    with_view(state, |view| view.opened = None);
 }
 
 /// Shows the Machines page on `machine`'s list, whose row shows its whole error.
@@ -369,8 +383,28 @@ pub fn open_machines_on(state: &mut AppState, machine: MachineId) {
     open_machines(state);
     if let Some(view) = state.ui.pages.machines_mut() {
         view.focus = Some(machine);
+        view.opened = None;
         view.update = None;
     }
+}
+
+/// Shows `machine`'s own page in place of the list.
+pub fn open_machine(state: &mut AppState, machine: MachineId) {
+    harnesses::ask_again(state);
+    with_view(state, |view| {
+        view.menu = None;
+        view.source_menu = None;
+        view.opened = Some(machine);
+    });
+}
+
+/// "Machines", on a machine's page or an update's screens: the list shows again.
+pub fn back_to_list(state: &mut AppState) {
+    with_view(state, |view| {
+        view.menu = None;
+        view.opened = None;
+        view.update = None;
+    });
 }
 
 /// The page scrolled to the machine it opened on: a row that mounts again, as when its form
@@ -487,7 +521,7 @@ pub fn can_edit(known: &MachineState) -> bool {
     known.server.is_some() && !updating
 }
 
-/// Opens the server's form in its row, filled from its config.
+/// Opens the server's form in its page, filled from its config.
 pub fn start_edit(state: &mut AppState, machine: MachineId) {
     let Some(config) = state
         .machines
@@ -668,6 +702,7 @@ pub fn forget(state: &mut AppState, drafts: &mut Drafts, machine: MachineId) {
     with_view(state, |view| {
         view.menu.take_if(|menu| menu.machine == machine);
         view.editing.take_if(|edit| edit.machine == machine);
+        view.opened.take_if(|opened| *opened == machine);
     });
     // The pages hide their machine picker while one machine is left.
     if !state.machines.several() {
@@ -753,6 +788,37 @@ mod tests {
             Some(Some(MachineId::new(1))),
             "the open page shows as it was"
         );
+    }
+
+    #[test]
+    fn a_machines_page_gives_way_to_the_list_and_goes_with_its_machine() {
+        let mut state = state_with(Vec::new());
+        let devbox = MachineId::new(1);
+        state.machines.insert(
+            devbox,
+            MachineState::new(DaemonLabel::ssh("devbox".to_owned())),
+        );
+        let opened = |state: &AppState| state.ui.pages.machines().and_then(|view| view.opened);
+
+        open_machines(&mut state);
+        open_machine(&mut state, devbox);
+        let shown = opened(&state);
+        open_list(&mut state);
+        let from_the_sidebar = opened(&state);
+        open_machine(&mut state, devbox);
+        daemon_update::open(&mut state, devbox);
+        daemon_update::leave_update(&mut state, devbox);
+        let after_its_update = opened(&state);
+        back_to_list(&mut state);
+        let back = opened(&state);
+        open_machine(&mut state, devbox);
+        forget(&mut state, &mut Drafts::default(), devbox);
+
+        assert_eq!(shown, Some(devbox));
+        assert_eq!(from_the_sidebar, None);
+        assert_eq!(after_its_update, Some(devbox));
+        assert_eq!(back, None);
+        assert_eq!(opened(&state), None);
     }
 
     /// The page scrolls to the machine it opened on once: its row mounts again as its form
@@ -1416,8 +1482,8 @@ mod tests {
             shown,
             [
                 ("Local".to_owned(), true, "In this app".to_owned(), 1),
-                ("devbox".to_owned(), false, "SSH dev@devbox".to_owned(), 1),
-                ("gpu-box".to_owned(), false, "SSH dev@gpu-box".to_owned(), 0),
+                ("devbox".to_owned(), false, "dev@devbox".to_owned(), 1),
+                ("gpu-box".to_owned(), false, "dev@gpu-box".to_owned(), 0),
             ]
         );
     }

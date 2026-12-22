@@ -26,11 +26,12 @@ use cockpit_protocol::{
     EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, Event, EventRecord, ExportEndParams,
     ExportOutcome, ExportReadParams, ExportStartParams, FileChange, FileEdit, FileLocation,
     FileNow, FileStatus, FindFilesParams, FoldersListParams, FoundFile, GitBlame, GitCommitFile,
-    GitFile, GitFileParams, GitIgnore, GitShowParams, GitStatus, HarnessInfo, HarnessKind,
-    HarnessLoad, HarnessVersion, HistoryPage, HistoryParams, IgnoredSearch, IgnoredSearched, Image,
-    ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody, ItemId, KeepRuns, LastRunWorks,
-    LineCounts, ListDirParams, LoadAverage, LoadHistory, LocateFilesParams, LogEntry, LoginKind,
-    MachineLoad, MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams, MatchedLine,
+    GitFile, GitFileParams, GitIgnore, GitShowParams, GitStatus, HarnessInfo, HarnessInstall,
+    HarnessKind, HarnessLoad, HarnessParams, HarnessUpdate, HarnessVersion, HistoryPage,
+    HistoryParams, IgnoredSearch, IgnoredSearched, Image, ImageMediaType, ImportStartParams,
+    ImportWriteParams, ItemBody, ItemId, KeepRuns, LastRunWorks, LineCounts, ListDirParams,
+    LoadAverage, LoadHistory, LocateFilesParams, LogEntry, LoginKind, MachineHarness, MachineLoad,
+    MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams, MatchedLine,
     McpCallbackParams, McpRemoveParams, McpScope, McpServer, McpServerParams, McpServerStatus,
     McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpToolId, McpTransport, MemoryCopy,
     MessageOrigin, Method, MissedRun, MoveParams, MoveProgress, MoveStep, Notes, NoticeKind,
@@ -768,6 +769,7 @@ fn requests() -> Vec<Request> {
         Request::AgentInterrupt(AgentParams { agent }),
         Request::AgentStop(AgentParams { agent }),
         Request::AgentResume(AgentParams { agent }),
+        Request::AgentRestart(AgentParams { agent }),
         Request::AgentRemove(AgentParams { agent }),
         Request::AgentClose(AgentParams { agent }),
         Request::AgentHistory(HistoryParams {
@@ -1008,6 +1010,10 @@ fn requests() -> Vec<Request> {
             model: Some("opus".to_owned()),
         }),
         Request::MachineLoad,
+        Request::MachineHarnesses,
+        Request::MachineUpdateHarness(HarnessParams {
+            harness: HarnessKind::ClaudeCode,
+        }),
         Request::MachineTerminalOpen(machine_terminal_open()),
         Request::MachineTerminals,
         Request::ProfilesList,
@@ -1223,6 +1229,42 @@ fn answers() -> Vec<Answer> {
 }
 
 /// A server of 64 cores where one agent builds and another waits, over two samples.
+/// The one harness, in each state its install and its update can be in.
+fn harnesses() -> Vec<MachineHarness> {
+    let installed = HarnessInstall::Installed {
+        version: HarnessVersion::new("9.9.9".to_owned()),
+    };
+    [
+        (installed.clone(), HarnessUpdate::NotRun),
+        (installed.clone(), HarnessUpdate::Running),
+        (installed.clone(), HarnessUpdate::Updated),
+        (
+            installed.clone(),
+            HarnessUpdate::Unchanged {
+                output: "Claude Code is up to date (9.9.9)".to_owned(),
+            },
+        ),
+        (
+            installed,
+            HarnessUpdate::Failed {
+                error: "claude update failed: no network".to_owned(),
+            },
+        ),
+        (
+            HarnessInstall::Unknown {
+                error: "cannot run claude: program not found".to_owned(),
+            },
+            HarnessUpdate::NotRun,
+        ),
+    ]
+    .map(|(install, update)| MachineHarness {
+        kind: HarnessKind::ClaudeCode,
+        install,
+        update,
+    })
+    .to_vec()
+}
+
 fn machine_load() -> MachineLoad {
     MachineLoad {
         taken_at: at(1_700_000_003_000),
@@ -1606,6 +1648,9 @@ fn response_bodies() -> Vec<ResponseBody> {
             outcome: SearchOutcome::TimeLimit { seconds: 20 },
         }),
         ResponseBody::MachineLoad(machine_load()),
+        ResponseBody::Harnesses {
+            harnesses: harnesses(),
+        },
         ResponseBody::ClaudeDefaults(ClaudeDefaults {
             model: Some("claude-opus-5-5".to_owned()),
             effort: Some(Effort::High),
@@ -1813,6 +1858,9 @@ fn server_messages() -> Vec<ServerMessage> {
         }));
     }
     messages.push(ServerMessage::TasksChanged { tasks: tasks() });
+    messages.push(ServerMessage::HarnessesChanged {
+        harnesses: harnesses(),
+    });
     messages.push(ServerMessage::SessionSearch(SessionSearchProgress {
         search: SessionSearchId::new(4),
         searched: 212,
@@ -1927,6 +1975,7 @@ fn method_names_are_pinned() {
             "agent.interrupt",
             "agent.stop",
             "agent.resume",
+            "agent.restart",
             "agent.remove",
             "agent.close",
             "agent.history",
@@ -1990,6 +2039,8 @@ fn method_names_are_pinned() {
             "folders.list",
             "claude.defaults",
             "machine.load",
+            "machine.harnesses",
+            "machine.update_harness",
             "machine.terminal_open",
             "machine.terminals",
             "profiles.list",
@@ -2032,6 +2083,7 @@ fn message_and_body_tags_are_pinned() {
             "terminal",
             "move_progress",
             "tasks_changed",
+            "harnesses_changed",
             "session_search",
             "ping"
         ]
@@ -2094,6 +2146,7 @@ fn message_and_body_tags_are_pinned() {
             "sessions",
             "session_search_ended",
             "machine_load",
+            "harnesses",
             "claude_defaults",
             "profiles",
             "profile",
@@ -3859,6 +3912,64 @@ fn machine_load_requests_on_the_wire() {
             "request": {"method": "agent.stop_process", "params": {"agent": 3, "pid": 4242}},
         }),
     );
+}
+
+#[test]
+fn harnesses_on_the_wire() {
+    let update = Request::MachineUpdateHarness(HarnessParams {
+        harness: HarnessKind::ClaudeCode,
+    });
+    let answer = ResponseBody::Harnesses {
+        harnesses: harnesses(),
+    };
+
+    assert_wire(
+        &update,
+        json!({"method": "machine.update_harness", "params": {"harness": "claude_code"}}),
+    );
+    let installed = json!({"state": "installed", "version": "9.9.9"});
+    assert_wire(
+        &answer,
+        json!({
+            "type": "harnesses",
+            "harnesses": [
+                {"kind": "claude_code", "install": installed, "update": {"state": "not_run"}},
+                {"kind": "claude_code", "install": installed, "update": {"state": "running"}},
+                {"kind": "claude_code", "install": installed, "update": {"state": "updated"}},
+                {
+                    "kind": "claude_code",
+                    "install": installed,
+                    "update": {"state": "unchanged", "output": "Claude Code is up to date (9.9.9)"},
+                },
+                {
+                    "kind": "claude_code",
+                    "install": installed,
+                    "update": {"state": "failed", "error": "claude update failed: no network"},
+                },
+                {
+                    "kind": "claude_code",
+                    "install": {"state": "unknown", "error": "cannot run claude: program not found"},
+                    "update": {"state": "not_run"},
+                },
+            ],
+        }),
+    );
+}
+
+#[test]
+fn only_an_idle_agent_without_background_tasks_can_restart() {
+    let mut agent = idle_summary();
+    agent.background_running = 0;
+    assert!(agent.can_restart());
+
+    agent.background_running = 1;
+    assert!(!agent.can_restart());
+
+    agent.background_running = 0;
+    for status in AgentStatus::VARIANTS {
+        agent.status = *status;
+        assert_eq!(agent.can_restart(), *status == AgentStatus::Idle);
+    }
 }
 
 #[test]

@@ -102,6 +102,8 @@ pub(crate) const LAST_PAST_ID: u32 = 2_001;
 const QUIET_AFTER: Duration = Duration::from_secs(5);
 /// A prompt the agent never read, because its process ended. The notice unfolds to its text.
 pub(crate) const UNREAD_PROMPT_NOTICE: &str = "Message not sent";
+/// In the transcript, where an idle agent's process ended and started again.
+const RESTARTED_NOTICE: &str = "Claude Code restarted";
 /// Why an answer of one kind cannot answer an item that waits for another.
 pub(crate) const ANSWER_KIND_MISMATCH: &str = "the answer's kind does not match what waits";
 
@@ -133,6 +135,8 @@ pub(crate) struct AgentView {
     /// From a prompt, or the start of a turn, until the turn ends.
     working: bool,
     exited: bool,
+    /// The summary's harness version is the running process's, not an earlier one's.
+    version_known: bool,
     /// When the process last wrote a line in the running turn, or the turn started, or an answer
     /// went to it: `quiet_since` takes it once the agent stays quiet.
     last_line_at: Option<Timestamp>,
@@ -161,6 +165,7 @@ impl AgentView {
             pending: HashMap::new(),
             working: false,
             exited: false,
+            version_known: false,
             last_line_at: None,
             sign_in_failed_at: None,
             origins: HashMap::new(),
@@ -589,6 +594,7 @@ impl AgentView {
     /// A new process runs for the agent: no turn runs, and nothing waits for an answer.
     pub(crate) fn process_started(&mut self) {
         self.exited = false;
+        self.version_known = false;
         self.end_work();
         self.pending.clear();
     }
@@ -631,6 +637,13 @@ impl AgentView {
             },
         );
         self.drop_waiting_prompts();
+    }
+
+    /// The process of an idle agent ended to start again. That is no activity of the agent.
+    pub(crate) fn process_restarts(&mut self, now: Timestamp) {
+        let last_activity_at = self.summary.last_activity_at;
+        self.process_exited(RESTARTED_NOTICE.to_owned(), now);
+        self.summary.last_activity_at = last_activity_at;
     }
 
     /// The prompts Claude will not read, since no process runs: each becomes a notice that keeps
@@ -787,6 +800,15 @@ impl AgentView {
 
     pub(crate) fn set_harness_version(&mut self, version: HarnessVersion) {
         self.summary.harness_version = Some(version);
+        self.version_known = true;
+    }
+
+    /// The harness on the machine has `version`. A process says its own only as its first turn
+    /// starts: until then, it counts as running this one.
+    pub(crate) fn assume_harness_version(&mut self, version: &HarnessVersion) {
+        if !self.version_known {
+            self.set_harness_version(version.clone());
+        }
     }
 
     pub(crate) fn set_activity(&mut self, activity: Option<String>) {

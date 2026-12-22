@@ -4,6 +4,7 @@
 #[cfg(windows)]
 pub(crate) mod job;
 mod line_reader;
+pub(crate) mod one_off;
 mod process_error;
 pub(crate) mod program;
 mod task;

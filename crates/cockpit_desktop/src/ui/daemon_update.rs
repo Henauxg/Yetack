@@ -17,7 +17,7 @@ use cockpit_app::state::daemon_probe::{
 use cockpit_app::state::daemon_update::{
     self, Confirmation, DaemonUpdate, FailedUpdate, UpdateProgress, WaitingText,
 };
-use cockpit_app::state::machines::MachineName;
+use cockpit_app::state::machines::{self, MachineName};
 use cockpit_app::state::update_offer::{self, GapKind, ProgramBuild, UpdateOffer};
 use cockpit_app::state::update_plan::{SendProgress, UpdatePlan, UpdateStep};
 use cockpit_app::state::{AppState, profiles};
@@ -42,13 +42,6 @@ const RELEASES_URL: &str = "https://github.com/Henauxg/yetack/releases";
 /// What happens to the agents on a restart, as the cards and the confirmation say it.
 const AGENTS_RESUME: &str =
     "A working agent stops its current turn, and every agent resumes its conversation after.";
-
-/// The Machines page shows its list again, in place of a machine's update screens.
-fn back_to_machines(state: &mut AppState) {
-    if let Some(view) = state.ui.pages.machines_mut() {
-        view.update = None;
-    }
-}
 
 /// Where the update screens show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +87,7 @@ pub fn DaemonUpdateScreens(machine: MachineId, place: ScreensPlace) -> Element {
                     nav { class: "update-crumbs", aria_label: "Breadcrumb",
                         button {
                             class: "crumb-link",
-                            onclick: move |_| cockpit.update(back_to_machines),
+                            onclick: move |_| cockpit.update(machines::back_to_list),
                             "Machines"
                         }
                         if let Some(name) = name {
@@ -540,7 +533,7 @@ fn AvailableCard(machine: MachineId, name: String, local: bool, offer: UpdateOff
         CardActions { details: Some(offer.details.clone()),
             button {
                 class: "button",
-                onclick: move |_| cockpit.update(back_to_machines),
+                onclick: move |_| cockpit.update(machines::back_to_list),
                 "Not now"
             }
             if package {
@@ -573,7 +566,7 @@ fn NewerReleaseCard(name: String, local: bool, offer: UpdateOffer) -> Element {
         CardActions { details: Some(offer.details.clone()),
             button {
                 class: "button",
-                onclick: move |_| cockpit.update(back_to_machines),
+                onclick: move |_| cockpit.update(machines::back_to_list),
                 "Close"
             }
         }
@@ -898,7 +891,7 @@ fn ProgressCard(
                 if hides {
                     button {
                         class: "button primary",
-                        onclick: move |_| cockpit.update(back_to_machines),
+                        onclick: move |_| cockpit.update(machines::back_to_list),
                         "Hide"
                     }
                 }

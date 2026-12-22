@@ -157,7 +157,7 @@ impl ProfileList {
         }
     }
 
-    fn default_profile(&self, default_folder: &Path) -> Profile {
+    pub(crate) fn default_profile(&self, default_folder: &Path) -> Profile {
         Profile {
             id: ProfileId::DEFAULT,
             name: self.default_name.clone(),

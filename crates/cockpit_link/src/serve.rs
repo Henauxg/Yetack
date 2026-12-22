@@ -115,6 +115,7 @@ pub async fn serve<S: Shell, M: LinkMessage>(
                     | SessionUpdate::Terminal(_)
                     | SessionUpdate::MoveProgress(_)
                     | SessionUpdate::TasksChanged(_)
+                    | SessionUpdate::HarnessesChanged(_)
                     | SessionUpdate::SessionSearch(_) => {}
                 }
                 let applying = Instant::now();

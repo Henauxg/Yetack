@@ -9,6 +9,7 @@ use crate::agent::Effort;
 use crate::base64_bytes::Base64;
 use crate::details::{AgentDetails, ContextUsage, McpServer, SlashCommand};
 use crate::git::{GitBlame, GitCommitFile, GitFile, GitStatus, LogEntry};
+use crate::harness::MachineHarness;
 use crate::ids::{AgentId, ProfileId, Seq, SessionId};
 use crate::machine_load::MachineLoad;
 use crate::profile::{EnvironmentCredentials, ProfileState};
@@ -238,6 +239,10 @@ pub enum ResponseBody {
     },
     SessionSearchEnded(SessionSearchEnd),
     MachineLoad(MachineLoad),
+    /// For `machine.harnesses`.
+    Harnesses {
+        harnesses: Vec<MachineHarness>,
+    },
     ClaudeDefaults(ClaudeDefaults),
     /// Every profile, the default one first.
     Profiles {

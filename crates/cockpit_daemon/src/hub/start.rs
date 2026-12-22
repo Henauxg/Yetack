@@ -8,7 +8,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use cockpit_protocol::{
     AgentId, ErrorBody, ErrorCode, ImportStartParams, MessageOrigin, ProfileId, Prompt,
@@ -69,6 +69,8 @@ pub(crate) enum AfterStart {
     /// The daemon resumes an agent that ran when it stopped. A failed start shows in the
     /// transcript.
     Restored,
+    /// `agent.restart`: the agent's process ended for it.
+    Restarted { reply: Reply },
     /// `agent.resume`, or `sessions.resume` of an agent that has the session: `answer` once
     /// `claude` runs.
     Resume { answer: ResponseBody, reply: Reply },
@@ -121,7 +123,7 @@ impl AfterStart {
     fn stopping(self) {
         match self {
             Self::New(new) => respond(new.reply, Err(errors::stopping())),
-            Self::Resume { reply, .. } | Self::Back { reply, .. } => {
+            Self::Restarted { reply } | Self::Resume { reply, .. } | Self::Back { reply, .. } => {
                 respond(reply, Err(errors::stopping()));
             }
             Self::Restored | Self::Arrive | Self::Scheduled { .. } => {}
@@ -333,6 +335,17 @@ impl Hub {
                     self.publish(id);
                 }
             }
+            AfterStart::Restarted { reply } => {
+                let result = self.finish_start(id, current, started);
+                if current {
+                    if let Err(error) = &result {
+                        self.exited_at_start(id, &error.message);
+                    }
+                    self.publish(id);
+                }
+                let answer = result.map(|()| ResponseBody::Done);
+                respond(reply, self.unless_gone(id, answer));
+            }
             AfterStart::Resume { answer, reply } => {
                 let result = self.finish_start(id, current, started);
                 if current && let Some(agent) = self.agents.get_mut(&id) {
@@ -445,9 +458,13 @@ impl Hub {
         agent.starting = false;
         agent.record.process = process.pid().and_then(machine_load::record_process);
         agent.process = Some(process);
+        agent.process_since = Some(SystemTime::now());
         let generation = agent.generation;
         let session = process_session(&agent.record);
         agent.harness.process_started(&mut agent.view, session);
+        if let Some(version) = self.claude_code.version() {
+            agent.view.assume_harness_version(version);
+        }
         if let (Some(session), Ok(folder)) = (agent.record.session.clone(), profile_folder) {
             self.read_restored_cost(id, generation, folder, session);
         }

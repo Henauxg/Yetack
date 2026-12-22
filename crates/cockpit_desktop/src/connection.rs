@@ -1974,6 +1974,9 @@ async fn run_demo(
                     }
                     let machine = outgoing.machine();
                     let Outgoing { request, purpose, .. } = outgoing;
+                    if matches!(request, Request::MachineUpdateHarness(_)) {
+                        spawn(demo::harnesses::play_update(state, machine));
+                    }
                     tokio::time::sleep(demo::latency(&request)).await;
                     if let Purpose::Close { entry } = &purpose {
                         closed.push(entry.as_ref().clone());

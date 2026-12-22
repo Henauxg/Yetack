@@ -4,6 +4,7 @@
 pub(crate) mod answers;
 mod control;
 pub(crate) mod details;
+pub(crate) mod install;
 mod launch;
 pub(crate) mod notices;
 mod past_transcript;

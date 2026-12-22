@@ -32,9 +32,9 @@ use super::transfer::RunId;
 use super::ui_state::{Dialog, OpenFileView, RelocateAction};
 use super::{
     actions, chat_images, chat_reveal, claude_command, claude_defaults, details_updates,
-    file_edits, file_tree, git, machine_terminals, mcp_auth_check, mcp_reconnect, mcp_sign_in,
-    page_copy, past_sessions, profile_copy, profile_usage, profiles, saved_files, send_later,
-    speech_hints, tasks, terminals, transfer,
+    file_edits, file_tree, git, harnesses, machine_terminals, mcp_auth_check, mcp_reconnect,
+    mcp_sign_in, page_copy, past_sessions, profile_copy, profile_usage, profiles, saved_files,
+    send_later, speech_hints, tasks, terminals, transfer,
 };
 use crate::machine::MachineId;
 use crate::path_style;
@@ -315,6 +315,14 @@ pub enum Purpose {
     },
     /// `tasks.list`.
     Tasks,
+    /// `machine.harnesses`.
+    Harnesses,
+    /// `machine.update_harness`: only a failure shows, since a message tells how the update goes.
+    HarnessUpdate,
+    /// `agent.restart` from the machine's page.
+    Restart {
+        agent: AgentId,
+    },
     /// `tasks.save` from the task page, which closes once the daemon kept the task.
     TaskSaved {
         then: tasks::AfterSave,
@@ -406,6 +414,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     requests.extend(claude_command::needed_requests(state));
     requests.extend(claude_defaults::needed_requests(state));
     requests.extend(tasks::needed_requests(state));
+    requests.extend(harnesses::needed_requests(state));
     requests.extend(past_sessions::needed_requests(state));
     if let Some(reopening) = &state.ui.reopening {
         let back = state
@@ -1228,6 +1237,32 @@ pub fn apply_response(
             };
             tasks::listed(state, machine, answer);
         }
+        Purpose::Harnesses => {
+            let answer = match result {
+                Ok(ResponseBody::Harnesses { harnesses }) => {
+                    harnesses::ListAnswer::Listed(harnesses)
+                }
+                Err(failure) if failure.unknown_method => harnesses::ListAnswer::OlderDaemon,
+                Err(failure) if failure.transient => harnesses::ListAnswer::Lost,
+                other => harnesses::ListAnswer::Failed(Failure::from_result(other).message),
+            };
+            harnesses::listed(state, machine, answer);
+        }
+        Purpose::HarnessUpdate => {
+            if let Err(failure) = result {
+                let reason = (!failure.transient).then_some(failure.message);
+                harnesses::update_refused(state, machine, reason);
+            }
+        }
+        Purpose::Restart { agent } => {
+            // The daemon goes on with a restart whose answer the connection lost, and an agent
+            // closed meanwhile needs none.
+            let refusal = result
+                .err()
+                .filter(|failure| !failure.transient && !failure.not_found)
+                .map(|failure| failure.message);
+            harnesses::restarted(state, machine, agent, refusal);
+        }
         Purpose::TaskSaved { then, tab } => {
             let answer = match result {
                 Ok(ResponseBody::Task(task)) => tasks::SaveAnswer::Saved(task.id),
@@ -1745,6 +1780,7 @@ mod tests {
             [
                 // Once per connection, for the machine.
                 Method::TasksList,
+                Method::MachineHarnesses,
                 Method::AgentSpeechHints,
                 Method::AgentHistory,
                 Method::AgentDetails,
@@ -1772,12 +1808,14 @@ mod tests {
             git: false,
             terminals: false,
             dictation: false,
+            harnesses: false,
         });
 
         let shown_parts = [
             Method::MachineTerminals,
             Method::AgentGitStatus,
             Method::AgentSpeechHints,
+            Method::MachineHarnesses,
         ];
         for method in shown_parts {
             assert!(everything.contains(&method), "{method:?} in {everything:?}");
@@ -2014,6 +2052,7 @@ mod tests {
             [
                 Method::ClaudeDefaults,
                 Method::TasksList,
+                Method::MachineHarnesses,
                 Method::FoldersList
             ]
         );
