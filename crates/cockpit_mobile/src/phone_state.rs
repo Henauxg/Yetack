@@ -218,6 +218,7 @@ impl PhoneState {
             dictation: false,
             harnesses: false,
             files: false,
+            changed_tabs: false,
             mcp: ShownServers::None,
         };
         // A phone is narrower than most code.
@@ -1079,6 +1080,7 @@ mod tests {
     fn closing_the_shown_files_tab_reads_no_other_file() {
         let (mut state, mut phone, agent) = on_a_page();
         crate::demo::settle(&mut state);
+        phone.open_file(&mut state, agent, "src/error.rs".into(), None);
         phone.open_file(&mut state, agent, "src/lexer.rs".into(), None);
         crate::demo::settle(&mut state);
         phone.open_tabs(&mut state, agent);

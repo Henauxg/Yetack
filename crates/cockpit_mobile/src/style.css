@@ -1798,6 +1798,8 @@ b {
 }
 .step.agent-says {
   padding-top: 2px;
+  /* The room of a quote's number, with the chat's own margin. */
+  padding-right: 6px;
   padding-bottom: 2px;
 }
 .step.agent-says > .step-dot {
@@ -2416,6 +2418,14 @@ button.path-link:active {
 }
 .card-step > .step-dot {
   top: 20px;
+  transition: top var(--motion-in) var(--ease-out);
+}
+/* Folded into its line. */
+.card-step.answered {
+  --dot-top: 16px;
+}
+.card-step.answered > .step-dot {
+  top: 14.5px;
 }
 
 .card {
@@ -2797,8 +2807,10 @@ button.option-row:enabled:active {
   color: var(--dim);
 }
 
+/* Its fold clips it: no margin for the pressed color. */
 .question-ended .tool-head {
   margin: 0;
+  padding: 0;
   width: 100%;
 }
 .question-answers {
@@ -3394,7 +3406,7 @@ button.option-row:enabled:active {
 /* In the margin beside the passage's last line. */
 .quote-number.pin {
   position: absolute;
-  right: 1px;
+  right: 3px;
   width: 17px;
   height: 17px;
   margin-top: -8.5px;

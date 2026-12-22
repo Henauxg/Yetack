@@ -438,7 +438,9 @@ mod tests {
                 lines_removed: 0,
             });
             details.changed_files = files.collect();
-            own.open_file(&mut state, agent, "gen/file_0.rs".into(), None);
+            for at in 0..count {
+                own.open_file(&mut state, agent, format!("gen/file_{at}.rs").into(), None);
+            }
             own.open_tabs(&mut state, agent);
             testing::dom(state, own, FirstAgentsTabs)
                 .rebuild_to_vec()

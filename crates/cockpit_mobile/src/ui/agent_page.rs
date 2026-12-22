@@ -302,7 +302,11 @@ fn StepView(agent: AgentId, step: Step, folds: Folds) -> Element {
             }
         }
         StepShape::Question { question, sent } => {
-            let class = card_step_class(question.answer == AnswerState::Waiting);
+            let class = if question.answer == AnswerState::Waiting {
+                card_step_class(true)
+            } else {
+                "step step-plain card-step answered"
+            };
             rsx! {
                 div { class: "{class}{linked}",
                     span { class: "step-dot", aria_hidden: true }

@@ -927,6 +927,8 @@ pub struct Shown {
     /// The files of the main window's docks. Without them, only the files of the pop-out windows are
     /// read: an app that shows one screen at a time turns this on while a file is on it.
     pub files: bool,
+    /// The side dock has a tab for each file the agent changed, opened or not.
+    pub changed_tabs: bool,
     /// The agents whose MCP servers it shows: the app reconnects those that need a sign-in, before
     /// it offers one.
     pub mcp: ShownServers,
@@ -959,6 +961,7 @@ impl Shown {
         dictation: true,
         harnesses: true,
         files: true,
+        changed_tabs: true,
         mcp: ShownServers::EveryAgent,
     };
 }

@@ -23,7 +23,8 @@ const PREVIEW_CHARS: usize = 80;
 /// The most characters of the chat's last words, about what its card shows.
 const WORDS_CHARS: usize = 240;
 
-/// What an agent's open files come from: those opened, and those the agent changed.
+/// What the cards of an agent's open files come from: those opened, and the counts of those the
+/// agent changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OpenFiles {
     side: Option<FileView>,
@@ -423,10 +424,14 @@ mod tests {
     #[test]
     fn the_open_files_come_with_their_counts_and_what_the_agent_changed() {
         let (mut state, mut phone, agent) = demo::opened();
+        phone.open_file(&mut state, agent, "src/error.rs".into(), None);
+        demo::settle(&mut state);
         phone.open_file(&mut state, agent, "AGENTS.md".into(), None);
         demo::settle(&mut state);
 
         let view = view(&state, agent).unwrap();
+        let names: Vec<&str> = view.files.iter().map(|card| card.name.as_str()).collect();
+        assert_eq!(names, ["error.rs", "AGENTS.md"], "no tab for the others");
         let card = |name: &str| view.files.iter().find(|card| card.name == name).unwrap();
         let lines = |card: &FileCard| -> Vec<(LineKind, String)> {
             preview(&state, agent, card)

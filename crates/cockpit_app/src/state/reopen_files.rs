@@ -286,6 +286,7 @@ fn start_of(path: &Path) -> FilePlace {
 /// Gives `path` its tab in `dock`, which shows another file.
 fn add_tab(state: &mut AppState, agent: AgentId, path: &Path, dock: Dock) {
     let listed = dock == Dock::Side
+        && state.ui.shown.changed_tabs
         && state
             .agents
             .get(&agent)

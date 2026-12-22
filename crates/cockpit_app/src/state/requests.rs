@@ -1851,6 +1851,7 @@ mod tests {
             dictation: false,
             harnesses: false,
             files: false,
+            changed_tabs: false,
             mcp: ShownServers::None,
         });
 

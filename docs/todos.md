@@ -92,7 +92,7 @@ Ideas and fixes noted for later. None of them is planned yet.
 - **Two apps that show one terminal both answer its queries.** A program asks the terminal where its cursor is, or which one it is, and each app that shows the terminal sends an answer: the shell reads the second one as typed text. It happens between two desktops, and between a desktop and a phone. One client per terminal would have to answer, which the daemon knows best.
 - **The phone's size stays on a shared terminal.** A terminal opened on the phone takes the size of its screen, and keeps it once that screen closes. A desktop that shows it too draws output laid out for the phone until its pane changes size. The desktop could give the terminal its own size again as its window gets the focus, or the daemon could keep a size per client.
 - **What the phone's file page lacks.** Its lines cannot be quoted in a message, as mockup 25 has it, the whole file cannot be copied, and the lines a new read changed are not marked. The desktop's file view has the last two.
-- **What the phone's agent menu lacks.** Mockup 12 has "Find in the chat" and "More", and mockup 37 the agent map. The phone has none of the three yet.
+- **What the phone's agent menu lacks.** Mockup 12 has "Find in the chat" and "More", which holds the rest of the row's menu, and mockup 37 the agent map. The phone has none of the three yet. The find can wait.
 - **The host of an MCP sign-in page.** The app opens the link Claude Code gives without a word on where it goes, on the desktop and on the phone. The box could show the page's host before it opens.
 
 ## Not checked yet

@@ -1936,8 +1936,7 @@ fn open_place(
     open_place_in(state, agent, path, line, arrival, dock);
 }
 
-/// Opens `path` in `dock`'s file view, and creates the view when the dock has none. The side
-/// dock's file tabs include the changed files. The bottom dock's hold only the files opened there.
+/// Opens `path` in `dock`'s file view, and creates the view when the dock has none.
 fn open_place_in(
     state: &mut AppState,
     agent: AgentId,
@@ -1950,10 +1949,10 @@ fn open_place_in(
     let Some(entry) = state.agents.get_mut(&agent) else {
         return;
     };
-    // The side dock lists the changed files. The other docks list only the files opened there.
+    // The side dock may list the changed files. The other docks list only the files opened there.
     let changed_paths = match dock {
-        Dock::Side => entry.changed_paths(),
-        Dock::Bottom | Dock::Window(_) => Vec::new(),
+        Dock::Side if state.ui.shown.changed_tabs => entry.changed_paths(),
+        Dock::Side | Dock::Bottom | Dock::Window(_) => Vec::new(),
     };
     // The changed files cover the whole session, and the loaded messages an edit that just
     // finished.
