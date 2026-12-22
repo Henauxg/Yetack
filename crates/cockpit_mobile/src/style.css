@@ -1726,6 +1726,8 @@ b {
 }
 
 .chat-fold.leaving {
+  /* The unfolding would start again after `instant`, and hide the transition. */
+  animation: none;
   grid-template-rows: 0fr;
   transition: grid-template-rows var(--motion-out) var(--ease-in);
 }

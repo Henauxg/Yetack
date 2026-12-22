@@ -311,3 +311,23 @@ pub fn Fold(open: bool, #[props(default)] instant: bool, children: Element) -> E
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::app::STYLESHEET;
+
+    /// A fold that showed at once starts an animation when it loses `instant`, and the animation
+    /// hides the transition it leaves by.
+    #[test]
+    fn a_leaving_fold_does_not_unfold_again() {
+        let rule = STYLESHEET
+            .split_once(".chat-fold.leaving {")
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .map(|(rule, _)| rule);
+
+        assert!(
+            rule.is_some_and(|rule| rule.lines().any(|line| line.trim() == "animation: none;")),
+            "`.chat-fold.leaving` keeps the animation of `.chat-fold`: {rule:?}"
+        );
+    }
+}
