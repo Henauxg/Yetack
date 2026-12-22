@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::machine_load::{self, AgentLine, IdleAgent, LoadLevel, LoadView, TurnPill};
-use cockpit_app::state::{AppState, Popover, stop_session};
+use cockpit_app::state::{AppState, Popover, stop_session, usage_words};
 use cockpit_protocol::{AgentId, AgentLoad, MachineLoad};
 use dioxus::prelude::*;
 
@@ -24,26 +24,16 @@ const UNKNOWN_CLASS: &str = "load-unknown";
 pub fn LoadChip(open: bool, machine: MachineId) -> Element {
     let cockpit: Cockpit = use_context();
     let shown = cockpit.load.read();
-    let (value, short, class, label) = match shown.of(machine) {
+    let value = usage_words::load_text(shown.of(machine));
+    let (short, class, label) = match shown.of(machine) {
         LoadView::Known(load) => {
             let percent = machine_load::cpu_percent(&load.server);
-            let text = format!("{percent}%");
             let class = LoadLevel::from_percent(percent).class();
             let label = format!("Load: the server's CPU is {percent}% busy");
-            (text.clone(), text, class, label)
+            (value.clone(), class, label)
         }
-        LoadView::Waiting => (
-            "…".to_owned(),
-            "…".to_owned(),
-            UNKNOWN_CLASS,
-            "Load: measuring".to_owned(),
-        ),
-        LoadView::Unknown(_) => (
-            "unknown".to_owned(),
-            "?".to_owned(),
-            UNKNOWN_CLASS,
-            "Load unknown".to_owned(),
-        ),
+        LoadView::Waiting => (value.clone(), UNKNOWN_CLASS, "Load: measuring".to_owned()),
+        LoadView::Unknown(_) => ("?".to_owned(), UNKNOWN_CLASS, "Load unknown".to_owned()),
     };
     rsx! {
         button {

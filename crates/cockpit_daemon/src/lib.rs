@@ -41,7 +41,7 @@ mod windows_files;
 mod windows_path;
 
 pub use agent_tools::{
-    AGENT_ENV, LIST_TERMINALS_TOOL, MCP_SERVER_NAME, MCP_SUBCOMMAND, McpCommand, READ_TERMINAL_TOOL,
+    AGENT_ENV, LIST_TERMINALS_TOOL, MCP_SUBCOMMAND, McpCommand, READ_TERMINAL_TOOL,
 };
 pub use daemon_config::{
     CLAUDE_CONFIG_DIR_ENV, CLAUDE_PROGRAM_ENV, ClaudeConfigSource, DaemonConfig, HOME_ENV,

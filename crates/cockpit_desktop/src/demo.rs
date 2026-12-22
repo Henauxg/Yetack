@@ -18,7 +18,7 @@ use cockpit_app::sample::{
     self, APPROVAL_AGENT, BENCHMARK_AGENT, CHANGELOG_FILE, COUNT_ANSWER, COUNT_ITEM, ERROR_FILE,
     FUZZ_TASK, GONE_FOLDER, LEXER_FILE, LEXER_LINE_AFTER, LEXER_LINE_BEFORE, LIVE_AGENT,
     LOOKUP_ANSWER, LOOKUP_ITEM, MAP_AGENT, PARSER_FOLDER, PLAN_AGENT, QUESTION_AGENT,
-    SIGN_IN_AGENT, SummaryParts, TEST_FILE, files,
+    SIGN_IN_AGENT, SummaryParts, TEST_FILE, agent_changes, files,
 };
 use cockpit_app::state::daemon_probe::{
     DaemonOwner, DaemonProbe, InstalledDaemon, LinuxCpu, PackageFormat, ServerInstall,
@@ -48,21 +48,20 @@ use cockpit_app::state::{
 use cockpit_client::RequestError;
 use cockpit_protocol::{
     AgentDetails, AgentHistory, AgentId, AgentLoad, AgentStatus, Answer, AnswerState, Approval,
-    BackgroundTaskStatus, BlameRun, BranchState, BuildCommit, CheckoutKind, CheckoutState,
-    ClaudeDefaults, ClaudeRoute, CommandChanges, CommandKind, CommandLoad, Commit, CommitHash,
-    CommitTexts, Completeness, ConversationSize, Cores, CostUsd, CredentialSource, DaemonId,
-    DirEntry, DirListing, Effort, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody,
-    ErrorCode, FileChange, FileStatus, GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus,
-    HarnessKind, HarnessLoad, HistoryPage, ItemBody, ItemId, LineCounts as GitLineCounts,
-    LoadAverage, LoadHistory, LogEntry, LoginKind, MachineLoad, MachineTerminalInfo,
-    McpServerStatus, NOT_SERVING_HINT, Notes, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession,
-    PlanUsage, Position, ProcessId, Profile, ProfileId, ProfileSpend, ProfileState, Prompt,
-    PromptId, RateLimitStatus, ReleaseVersion, Remote, Repository, Request, ResourceUse,
-    ResponseBody, ScheduledPrompt, ScheduledPromptId, SendTrigger, ServerLoad, ServerPoint,
-    SessionId, ShellChoice, SignIn, SignInWait, SlashCommand, SpeechHintsFile, SubagentRun,
-    SubagentStatus, TaskId, TaskProgress, TaskStatus, TerminalChange, TerminalId, TerminalInfo,
-    TerminalOwner, TerminalUpdate, Timestamp, TranscriptItem, Upstream, UsageWindow, UserMessage,
-    WaitingPrompt, WaitingState, WindowUsage,
+    BlameRun, BranchState, BuildCommit, CheckoutKind, CheckoutState, ClaudeDefaults, ClaudeRoute,
+    CommandChanges, CommandKind, CommandLoad, Commit, CommitHash, CommitTexts, Completeness,
+    ConversationSize, Cores, CostUsd, CredentialSource, DaemonId, DirEntry, DirListing, Effort,
+    EntryKind, EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, FileChange, FileStatus,
+    GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus, HarnessKind, HarnessLoad, HistoryPage,
+    ItemBody, ItemId, LineCounts as GitLineCounts, LoadAverage, LoadHistory, LogEntry, LoginKind,
+    MachineLoad, MachineTerminalInfo, NOT_SERVING_HINT, Notes, OlderItems, OnRemote,
+    PROTOCOL_VERSION, PastSession, PlanUsage, Position, ProcessId, Profile, ProfileId,
+    ProfileSpend, ProfileState, Prompt, PromptId, RateLimitStatus, ReleaseVersion, Remote,
+    Repository, Request, ResourceUse, ResponseBody, ScheduledPrompt, ScheduledPromptId,
+    SendTrigger, ServerLoad, ServerPoint, SessionId, ShellChoice, SignIn, SignInWait, SlashCommand,
+    SpeechHintsFile, SubagentStatus, TaskId, TaskProgress, TaskStatus, TerminalChange, TerminalId,
+    TerminalInfo, TerminalOwner, TerminalUpdate, Timestamp, TranscriptItem, Upstream, UsageWindow,
+    UserMessage, WaitingPrompt, WaitingState, WindowUsage,
 };
 use dioxus::prelude::{Signal, WritableExt};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -1557,7 +1556,7 @@ pub fn state(daemon: &ReachLabel) -> AppState {
             entry.summary.profile = ProfileId::new(profile);
         }
     }
-    local::this_mut(&mut state).plan_usage = plan_usage(now);
+    local::this_mut(&mut state).plan_usage = sample::plan_usage(now);
     local::this_mut(&mut state).profiles = profiles();
     local::this_mut(&mut state).other_plan_usage =
         BTreeMap::from([(ProfileId::new(WORK_PROFILE), work_plan_usage(now))]);
@@ -1667,7 +1666,7 @@ fn insert_server<const N: usize>(
     server.agent_tools = true;
     server.daemon_id = Some(demo_daemon(host));
     server.home = Some(PathBuf::from("/home/dev"));
-    server.plan_usage = plan_usage(now);
+    server.plan_usage = sample::plan_usage(now);
     server.profiles = profiles().into_iter().take(1).collect();
     server.server = Some(MachineConfig {
         name: host.to_owned(),
@@ -2078,7 +2077,7 @@ pub fn latency(request: &Request) -> Duration {
         // A daemon on a server: the message shows on its way until this echo.
         Request::AgentPrompt(_) => Duration::from_millis(400),
         // Claude Code tries the server for a moment.
-        Request::AgentMcpReconnect(_) => Duration::from_millis(600),
+        Request::AgentMcpReconnect(_) => agent_changes::RECONNECT_TIME,
         // Claude Code reads its folders again.
         Request::AgentReloadSkills(_) | Request::AgentReloadPlugins(_) => {
             Duration::from_millis(400)
@@ -2106,6 +2105,7 @@ pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
     tasks::apply(state, machine, request);
     harnesses::apply(state, machine, request);
     apply_map_request(state, request);
+    agent_changes::apply(state, request);
     apply_profile_request(state, machine, request);
     match request {
         Request::TerminalShare(params) => terminals::apply_update(
@@ -2134,16 +2134,6 @@ pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
                     change: TerminalChange::Renamed { name },
                 },
             );
-        }
-        Request::AgentRename(params) => {
-            if let Some(entry) = state.agents.get_mut(&params.agent) {
-                entry.summary.title.clone_from(&params.title);
-            }
-        }
-        Request::AgentMark(params) => {
-            if let Some(entry) = state.agents.get_mut(&params.agent) {
-                entry.summary.mark = params.mark;
-            }
         }
         Request::AgentChangeFolder(params) => {
             if let Some(entry) = state.agents.get_mut(&params.agent) {
@@ -2189,24 +2179,6 @@ pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
                 _ => return,
             }
             entry.transcript.change(item);
-        }
-        // The demo's server comes back.
-        Request::AgentMcpReconnect(params) => {
-            let details = state
-                .agents
-                .get_mut(&params.agent)
-                .and_then(|entry| entry.details.loaded_mut());
-            if let Some(server) = details.and_then(|details| {
-                details
-                    .mcp_servers
-                    .iter_mut()
-                    .find(|server| server.name == params.server)
-            }) && server.status != McpServerStatus::NeedsAuth
-            {
-                // As Claude Code does, a reconnect leaves a server that needs a sign-in as it is.
-                server.status = McpServerStatus::Connected;
-                server.error = None;
-            }
         }
         Request::AgentReloadSkills(params) => {
             add_found_command(state, params.agent, Reload::Skills)
@@ -3275,119 +3247,54 @@ pub fn reopen(
     Some(Ok(ResponseBody::AgentStarted { agent }))
 }
 
-/// What the daemon would change after an answer or a stop in the map's sample: the approval is
-/// answered and its subagent runs again, a stopped task's subagent stops.
+/// What the daemon would change after an answer in the map's sample: the approval is answered and
+/// its subagent runs again.
 fn apply_map_request(state: &mut AppState, request: &Request) {
-    let now = SystemTime::now();
-    match request {
-        Request::AgentAnswer(params) => {
-            let Some(entry) = state.agents.get_mut(&params.agent) else {
-                return;
-            };
-            let waiting = entry.transcript.items().find(|item| {
-                matches!(
-                    &item.body,
-                    ItemBody::Approval(approval) if approval.pending == params.pending
-                )
-            });
-            let (Some(waiting), Answer::Approval(answer)) = (waiting.cloned(), &params.answer)
-            else {
-                return;
-            };
-            let TranscriptItem {
-                id,
-                parent,
-                body: ItemBody::Approval(approval),
-            } = waiting
-            else {
-                return;
-            };
-            let answered = ItemBody::Approval(Approval {
-                answer: AnswerState::Answered(answer.clone()),
-                ..approval
-            });
-            entry.transcript.change(TranscriptItem {
-                id,
-                parent,
-                body: answered,
-            });
-            if let (Some(parent), Some(details)) = (parent, entry.details.loaded_mut())
-                && let Some(subagent) = details
-                    .subagents
-                    .iter_mut()
-                    .find(|subagent| subagent.item == parent)
-            {
-                subagent.status = SubagentStatus::Running;
-            }
-            if entry.transcript.waiting().is_none() {
-                entry.summary.status = AgentStatus::Working;
-                entry.summary.pending_count = 0;
-                entry.summary.activity = None;
-            }
-        }
-        Request::AgentStopTask(params) => {
-            let Some(details) = state
-                .agents
-                .get_mut(&params.agent)
-                .and_then(|entry| entry.details.loaded_mut())
-            else {
-                return;
-            };
-            let ended = Timestamp::from_system_time(now);
-            for task in &mut details.background_tasks {
-                if task.id == params.task && task.status == BackgroundTaskStatus::Running {
-                    task.status = BackgroundTaskStatus::Stopped;
-                    task.ended_at = ended;
-                }
-            }
-            let mut stopped: Vec<ItemId> = Vec::new();
-            for subagent in &mut details.subagents {
-                if subagent.task.as_ref() == Some(&params.task) && subagent.status.is_running() {
-                    subagent.status = SubagentStatus::Stopped;
-                    subagent.ended_at = ended;
-                    stopped.push(subagent.item);
-                }
-            }
-            // A foreground subagent cannot outlive the subagent that started it.
-            while let Some(parent) = stopped.pop() {
-                for subagent in &mut details.subagents {
-                    let under = subagent.parent == Some(parent);
-                    if under
-                        && subagent.run == SubagentRun::Foreground
-                        && subagent.status.is_running()
-                    {
-                        subagent.status = SubagentStatus::Stopped;
-                        subagent.ended_at = ended;
-                        stopped.push(subagent.item);
-                    }
-                }
-            }
-        }
-        _ => {}
+    let Request::AgentAnswer(params) = request else {
+        return;
+    };
+    let Some(entry) = state.agents.get_mut(&params.agent) else {
+        return;
+    };
+    let waiting = entry.transcript.items().find(|item| {
+        matches!(
+            &item.body,
+            ItemBody::Approval(approval) if approval.pending == params.pending
+        )
+    });
+    let (Some(waiting), Answer::Approval(answer)) = (waiting.cloned(), &params.answer) else {
+        return;
+    };
+    let TranscriptItem {
+        id,
+        parent,
+        body: ItemBody::Approval(approval),
+    } = waiting
+    else {
+        return;
+    };
+    let answered = ItemBody::Approval(Approval {
+        answer: AnswerState::Answered(answer.clone()),
+        ..approval
+    });
+    entry.transcript.change(TranscriptItem {
+        id,
+        parent,
+        body: answered,
+    });
+    if let (Some(parent), Some(details)) = (parent, entry.details.loaded_mut())
+        && let Some(subagent) = details
+            .subagents
+            .iter_mut()
+            .find(|subagent| subagent.item == parent)
+    {
+        subagent.status = SubagentStatus::Running;
     }
-}
-
-fn plan_usage(now: SystemTime) -> PlanUsage {
-    let mut usage = PlanUsage::default();
-    usage.windows.insert(
-        UsageWindow::FiveHour,
-        WindowUsage {
-            utilization: Some(0.42),
-            resets_at: Some(sample::in_future(now, 3 * 3600 + 12 * 60)),
-            status: RateLimitStatus::Allowed,
-            updated_at: Some(sample::at(now, 3 * 60)),
-        },
-    );
-    usage.windows.insert(
-        UsageWindow::SevenDay,
-        WindowUsage {
-            utilization: Some(0.86),
-            resets_at: Some(sample::in_future(now, 4 * 24 * 3600)),
-            status: RateLimitStatus::Allowed,
-            updated_at: Some(sample::at(now, 3 * 60)),
-        },
-    );
-    usage
+    if entry.transcript.waiting().is_none() {
+        entry.summary.status = AgentStatus::Working;
+        entry.summary.pending_count = 0;
+        entry.summary.activity = None;
+    }
 }
 
 /// The demo user's home folder on the server.

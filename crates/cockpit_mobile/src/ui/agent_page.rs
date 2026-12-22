@@ -1,7 +1,6 @@
 //! An agent's page: its chat, and the composer under it, with the bar of an agent that exited.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use cockpit_app::format;
 use cockpit_app::state::actions;
@@ -10,6 +9,7 @@ use cockpit_app::state::cards::RequestAnswer;
 use cockpit_protocol::{AgentId, AnswerState, ItemId, NoticeKind};
 use dioxus::prelude::*;
 
+use super::agent_menu::MenuButton;
 use super::cards::{ApprovalStepView, PlanCard, QuestionCard, SignInCard};
 use super::chat_scroll::{self, ChatScroll};
 use super::composer::Composer;
@@ -17,10 +17,11 @@ use super::exited_bar::ExitedBarView;
 use super::icons::{Icon, IconKind};
 use super::images::Thumbnails;
 use super::markdown::Markdown;
-use super::parts::{AgentGone, AppBar, FileNameLink, Fold, Lead};
+use super::parts::{AgentGone, AppBar, Chevron, FileNameLink, Fold, Lead};
 use super::presence::use_presence;
 use super::quotes::{QuoteField, QuoteLayer};
 use super::tabs::TabsButton;
+use super::task_stop::use_task_stop;
 use super::waiting::{MessagesOnTheirWay, WaitingMessages};
 use crate::chat_view::{
     self, CallLine, ChatView, CountedEdits, FoldKey, HistoryLine, Step, StepShape,
@@ -99,6 +100,7 @@ pub fn AgentPage(agent: AgentId) -> Element {
                 span { class: "place", "{place}" }
             },
             TabsButton { agent }
+            MenuButton { agent }
         }
         ChatScroll { agent, new,
             div { class: "chat",
@@ -187,7 +189,7 @@ fn StepView(agent: AgentId, step: Step, folds: Folds) -> Element {
             images,
             time,
         } => rsx! {
-            div { class: "user-message",
+            div { id: chat_scroll::message_id(agent, id), class: "user-message",
                 if images > 0 {
                     MessageImages { agent, item: id }
                 }
@@ -447,15 +449,12 @@ fn CallView(
     }
 }
 
-/// How long a call's Stop takes no other tap.
-const STOP_REST: Duration = Duration::from_secs(3);
-
 /// Stops a running call alone: Claude gets it as stopped, and goes on. Nothing for a call Claude
 /// Code runs as no task, which cannot stop alone.
 #[component]
 fn StopCall(agent: AgentId, item: ItemId, leaving: bool) -> Element {
     let phone: Phone = use_context();
-    let mut asked = use_signal(|| false);
+    let (asked, stop) = use_task_stop(agent);
     // A call that ended is no task any more, and its button leaves with the task it had.
     let mut last = use_hook(|| CopyValue::new(None));
     let task = use_memo(move || {
@@ -469,35 +468,17 @@ fn StopCall(agent: AgentId, item: ItemId, leaving: bool) -> Element {
     let Some(task) = last.cloned() else {
         return rsx! {};
     };
-    let stop = move |_| {
-        asked.set(true);
-        phone.change(|_, _| actions::stop_task(agent, task.clone()));
-        // The call may go on, as when the daemon refuses: the button then works again.
-        spawn(async move {
-            tokio::time::sleep(STOP_REST).await;
-            asked.set(false);
-        });
-    };
     rsx! {
         button {
             class: if leaving { "call-stop leaving" } else { "call-stop appear" },
             r#type: "button",
             aria_label: "Stop this call",
-            disabled: asked(),
+            disabled: asked,
             inert: leaving.then_some(true),
-            onclick: stop,
+            onclick: move |_| stop.call(task.clone()),
             span { class: "stop-square", aria_hidden: true }
             "Stop"
         }
-    }
-}
-
-/// A chevron that turns down as its part opens.
-#[component]
-fn Chevron(open: bool) -> Element {
-    let class = if open { "chev open" } else { "chev" };
-    rsx! {
-        span { class, Icon { kind: IconKind::ChevronRight, size: 16 } }
     }
 }
 

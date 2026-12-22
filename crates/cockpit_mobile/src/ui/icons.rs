@@ -16,6 +16,8 @@ pub enum IconKind {
     Close,
     Collapse,
     Copy,
+    Eye,
+    EyeOff,
     File,
     Flag,
     Folder,
@@ -24,15 +26,21 @@ pub enum IconKind {
     List,
     Lock,
     Message,
+    More,
     Pencil,
     Person,
+    Plug,
     Plus,
+    Power,
     Reconnect,
     Reply,
+    Running,
     Search,
     Server,
     Shield,
     Slash,
+    Tasks,
+    Terminal,
     Undo,
     Warning,
     Wrap,
@@ -55,6 +63,12 @@ impl IconKind {
             Self::Collapse => r#"<path d="M7 4l5 5 5-5"></path><path d="M7 20l5-5 5 5"></path>"#,
             Self::Copy => {
                 r#"<rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15V6a2 2 0 0 1 2-2h9"></path>"#
+            }
+            Self::Eye => {
+                r#"<path d="M3 12s4-6 9-6 9 6 9 6-4 6-9 6-9-6-9-6z"></path><circle cx="12" cy="12" r="3"></circle>"#
+            }
+            Self::EyeOff => {
+                r#"<path d="M3 3l18 18"></path><path d="M10.6 6.1A9.8 9.8 0 0 1 12 6c5 0 9 6 9 6a17 17 0 0 1-3 3.6"></path><path d="M6.6 7.6C4.4 9.1 3 12 3 12s4 6 9 6a8.6 8.6 0 0 0 4.4-1.2"></path><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"></path>"#
             }
             Self::File => {
                 r#"<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"></path><path d="M14 3v5h5"></path>"#
@@ -80,19 +94,29 @@ impl IconKind {
             Self::Message => {
                 r#"<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"></path>"#
             }
+            Self::More => {
+                r#"<circle cx="12" cy="5" r="1.2"></circle><circle cx="12" cy="12" r="1.2"></circle><circle cx="12" cy="19" r="1.2"></circle>"#
+            }
             Self::Pencil => {
                 r#"<path d="M4 20h4L19 9l-4-4L4 16z"></path><path d="M13 7l4 4"></path>"#
             }
             Self::Person => {
                 r#"<circle cx="12" cy="8" r="4"></circle><path d="M5 21a7 7 0 0 1 14 0"></path>"#
             }
+            Self::Plug => {
+                r#"<path d="M9 3v5"></path><path d="M15 3v5"></path><path d="M6 8h12v3a6 6 0 0 1-12 0z"></path><path d="M12 17v4"></path>"#
+            }
             Self::Plus => r#"<path d="M12 5v14"></path><path d="M5 12h14"></path>"#,
+            Self::Power => {
+                r#"<path d="M12 3v8"></path><path d="M6.3 7.3a8 8 0 1 0 11.4 0"></path>"#
+            }
             Self::Reconnect => {
                 r#"<path d="M20 11a8 8 0 1 0-2.3 5.7"></path><path d="M20 4v7h-7"></path>"#
             }
             Self::Reply => {
                 r#"<path d="M10 7l-5 5 5 5"></path><path d="M5 12h10a4 4 0 0 1 4 4v2"></path>"#
             }
+            Self::Running => r#"<path d="M21 12a9 9 0 1 1-6.2-8.6"></path>"#,
             Self::Search => {
                 r#"<circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path>"#
             }
@@ -103,6 +127,10 @@ impl IconKind {
             Self::Slash => {
                 r#"<rect x="4" y="4" width="16" height="16" rx="3"></rect><path d="M14 8l-4 8"></path>"#
             }
+            Self::Tasks => {
+                r#"<path d="M4 7l2 2 4-4"></path><path d="M13 7h7"></path><path d="M4 16l2 2 4-4"></path><path d="M13 16h7"></path>"#
+            }
+            Self::Terminal => r#"<path d="M5 7l5 5-5 5"></path><path d="M12 18h7"></path>"#,
             Self::Undo => {
                 r#"<path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path>"#
             }

@@ -9,9 +9,10 @@ use cockpit_app::keymap::Command;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::file_tree::LineTotals;
 use cockpit_app::state::profiles::{self, Billing, PlanChip};
+use cockpit_app::state::usage_words::{self, PlanWords};
 use cockpit_app::state::{
-    AgentEntry, Loadable, MachineState, Popover, TitlePlace, actions, claude_code_version,
-    file_tree, git, terminals, title_emoji,
+    Loadable, MachineState, Popover, TitlePlace, actions, claude_code_version, file_tree, git,
+    terminals, title_emoji,
 };
 use cockpit_app::{format, path_style};
 use cockpit_protocol::{
@@ -173,7 +174,7 @@ pub fn Header() -> Element {
         | PlanChip::NotSignedIn
         | PlanChip::Provider(_) => None,
     };
-    let context = context_percent(entry);
+    let context = usage_words::context_percent(entry);
     let files = file_tree::changes(entry);
     let LineTotals { added, removed } = files.totals();
     let usage_open = state.ui.popover == Some(Popover::Usage);
@@ -185,8 +186,13 @@ pub fn Header() -> Element {
     };
     let files_open = file_tree::pane_open(&state, agent);
     let terminal_open = terminals::on_screen(&state);
-    let plan_text = plan.map_or_else(|| "?".to_owned(), |percent| format!("{percent}%"));
-    let context_text = context.map_or_else(|| "?".to_owned(), |percent| format!("{percent}%"));
+    let plan_text = usage_words::percent_text(plan);
+    let context_text = usage_words::percent_text(context);
+    let PlanWords {
+        key: plan_key,
+        value: plan_value,
+    } = PlanWords::of(chip);
+    let plan_value_class = (chip == PlanChip::NotSignedIn).then_some("warning");
     let plan_words = match chip {
         PlanChip::Percent(_) => format!("plan {plan_text}"),
         PlanChip::Console(Some(spent)) => format!("API {}", format::cost(spent)),
@@ -334,25 +340,12 @@ pub fn Header() -> Element {
                         if let Some(label) = &profile_label {
                             ProfileDot { color: label.color }
                         }
-                        match chip {
-                            PlanChip::Percent(_) => rsx! {
-                                span { span { class: "chip-key", "Plan" } " {plan_text}" }
-                            },
-                            PlanChip::Console(Some(spent)) => rsx! {
-                                span { span { class: "chip-key", "API" } " {format::cost(spent)}" }
-                            },
-                            PlanChip::Console(None) => rsx! {
-                                span { class: "chip-key", "API" }
-                            },
-                            PlanChip::Environment => rsx! {
-                                span { class: "chip-key", "API key" }
-                            },
-                            PlanChip::NotSignedIn => rsx! {
-                                span { span { class: "chip-key", "Plan" } " " span { class: "warning", "?" } }
-                            },
-                            PlanChip::Provider(route) => rsx! {
-                                span { class: "chip-key", "{format::route_short_label(route)}" }
-                            },
+                        span {
+                            span { class: "chip-key", "{plan_key}" }
+                            if let Some(value) = plan_value {
+                                " "
+                                span { class: plan_value_class, "{value}" }
+                            }
                         }
                         span { class: "chip-separator", aria_hidden: true }
                         span { span { class: "chip-key", "Context" } " {context_text}" }
@@ -418,15 +411,6 @@ fn UntestedNote(agent: AgentId, note: Option<String>) -> Element {
             "{text}"
         }
     }
-}
-
-fn context_percent(entry: &AgentEntry) -> Option<u8> {
-    let reported = entry
-        .details
-        .loaded()
-        .and_then(|details| details.context.as_ref())
-        .map(|context| context.percent);
-    reported.or(entry.summary.context_percent)
 }
 
 /// The narrow chip: the plan on the outer ring, the agent's context on the inner one.

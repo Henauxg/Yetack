@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use cockpit_app::state::actions;
-use cockpit_protocol::AgentId;
+use cockpit_protocol::{AgentId, ItemId};
 use dioxus::prelude::*;
 use serde::Serialize;
 
@@ -12,7 +12,7 @@ use super::icons::{Icon, IconKind};
 use crate::phone::Phone;
 
 /// Keeps the chat it names at its end, says when the reader leaves the end or comes back there,
-/// and goes to the end at each `true` it receives. `false` ends it.
+/// and moves the chat at each `Move` it receives. `null` ends it.
 const SCROLL_SCRIPT: &str = include_str!("chat_scroll.js");
 
 /// How close to its end, in pixels, the chat still shows the latest messages.
@@ -25,6 +25,18 @@ const MOST_COUNTED: usize = 99;
 struct Settings {
     id: String,
     near: u16,
+}
+
+/// Where the page's script takes the chat. Field names are serde's names for the script.
+#[derive(Serialize)]
+struct Move {
+    /// The id of the message it goes to. `None` for the chat's end.
+    message: Option<String>,
+}
+
+/// The id of a sent message's element, which the chat can go to.
+pub fn message_id(agent: AgentId, item: ItemId) -> String {
+    format!("message-{}-{}", agent.get(), item.get())
 }
 
 /// The id of the element that scrolls `agent`'s chat.
@@ -45,7 +57,7 @@ pub fn ChatScroll(agent: AgentId, new: Option<usize>, children: Element) -> Elem
     use_drop(move || {
         // A script that waits for a message keeps its page's elements until the app ends.
         if let Some(eval) = closing.take()
-            && let Err(error) = eval.send(false)
+            && let Err(error) = eval.send(None::<Move>)
         {
             tracing::warn!("cannot end the script of the chat's scroll: {error}");
         }
@@ -69,11 +81,11 @@ pub fn ChatScroll(agent: AgentId, new: Option<usize>, children: Element) -> Elem
             }
         });
     });
-    let jump = use_callback(move |()| {
+    let go = use_callback(move |message: Option<String>| {
         if let Some(eval) = script.get()
-            && let Err(error) = eval.send(true)
+            && let Err(error) = eval.send(Some(Move { message }))
         {
-            tracing::warn!("cannot take the chat to its end: {error}");
+            tracing::warn!("cannot scroll the chat: {error}");
         }
     });
     // The app asks for the end itself, as after a send.
@@ -83,7 +95,22 @@ pub fn ChatScroll(agent: AgentId, new: Option<usize>, children: Element) -> Elem
         let asked = jumps();
         if *last_jump.peek() != asked {
             last_jump.set(asked);
-            jump.call(());
+            go.call(None);
+        }
+    });
+    // A message tapped among the blocks.
+    let reveals = use_memo(move || {
+        let reveal = phone.state.read().ui.chat_reveal;
+        reveal.filter(|reveal| reveal.agent == agent)
+    });
+    let mut last_reveal = use_hook(|| CopyValue::new(*reveals.peek()));
+    use_effect(move || {
+        let asked = reveals();
+        if *last_reveal.peek() != asked {
+            last_reveal.set(asked);
+            if let Some(reveal) = asked {
+                go.call(Some(message_id(agent, reveal.item)));
+            }
         }
     });
     let new = new.filter(|_| placed());
@@ -109,7 +136,7 @@ pub fn ChatScroll(agent: AgentId, new: Option<usize>, children: Element) -> Elem
                 r#type: "button",
                 aria_label: "{label}",
                 inert: new.is_none().then_some(true),
-                onclick: move |_| jump.call(()),
+                onclick: move |_| go.call(None),
                 Icon { kind: IconKind::ArrowDown, size: 18 }
                 span { class: if count > 0 { "jump-badge shown" } else { "jump-badge" }, aria_hidden: true,
                     "{badge}"

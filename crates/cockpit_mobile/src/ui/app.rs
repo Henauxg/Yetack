@@ -3,10 +3,12 @@ use dioxus::prelude::*;
 use super::add_server::AddServer;
 use super::agent_page::AgentPage;
 use super::agents::Agents;
+use super::blocks::BlocksPage;
 use super::file::FilePage;
 use super::files::FilesPage;
 use super::images::ImageViewer;
 use super::machines::Machines;
+use super::mcp::{McpServerPage, McpServersPage};
 use super::notes::Notes;
 use super::pickers::PickerSheet;
 use super::presence::use_presence;
@@ -106,6 +108,9 @@ fn LayerScreen(screen: Screen, leaving: bool, top: bool) -> Element {
                 Screen::Tabs(agent) => rsx! { TabsPage { agent } },
                 Screen::Files(agent) => rsx! { FilesPage { agent } },
                 Screen::File(agent) => rsx! { FilePage { agent } },
+                Screen::Blocks(agent) => rsx! { BlocksPage { agent } },
+                Screen::McpServers(agent) => rsx! { McpServersPage { agent } },
+                Screen::McpServer(agent) => rsx! { McpServerPage { agent } },
             }
         }
     }

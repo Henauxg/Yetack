@@ -7,7 +7,9 @@ use cockpit_app::state::actions::{self, MenuAction, MenuPick, WindowAction};
 use cockpit_protocol::{AgentId, CommandKind, Effort};
 use dioxus::prelude::*;
 
+use super::agent_menu::{AgentMenu, RenameForm};
 use super::icons::{Icon, IconKind};
+use super::mcp::McpServerMenu;
 use super::presence::use_presence;
 use super::{attachments, composer};
 use crate::agents_view;
@@ -29,6 +31,9 @@ pub fn PickerSheet() -> Element {
         Picker::Model(_) => "Model",
         Picker::Mode(_) => "Permission mode",
         Picker::Commands(_) => actions::MENU_NAME,
+        Picker::Agent(_) => "Agent",
+        Picker::Rename(_) => "Rename",
+        Picker::McpServer(_) => "Server",
     };
     rsx! {
         div {
@@ -41,10 +46,15 @@ pub fn PickerSheet() -> Element {
                 aria_label: "Close the menu",
                 onclick: move |_| phone.back(),
             }
-            div { class: "sheet", role: "dialog", aria_label: title,
+            // Renaming takes the place of the agent's menu: it comes in afresh.
+            for sheet in [shown.value] {
+            div { key: "{sheet:?}", class: "sheet", role: "dialog", aria_label: title,
                 div { class: "sheet-grip", aria_hidden: true }
-                match shown.value {
+                match sheet {
                     Picker::Commands(agent) => rsx! { CommandMenu { agent } },
+                    Picker::Agent(agent) => rsx! { AgentMenu { agent } },
+                    Picker::Rename(agent) => rsx! { RenameForm { agent } },
+                    Picker::McpServer(agent) => rsx! { McpServerMenu { agent } },
                     picker => rsx! {
                         h2 { class: "sheet-title", "{title}" }
                         div { class: "sheet-items",
@@ -54,11 +64,15 @@ pub fn PickerSheet() -> Element {
                                 Picker::Grouping => rsx! { GroupingChoices {} },
                                 Picker::Model(agent) => rsx! { ModelChoices { agent } },
                                 Picker::Mode(agent) => rsx! { ModeChoices { agent } },
-                                Picker::Commands(_) => rsx! {},
+                                Picker::Commands(_)
+                                | Picker::Agent(_)
+                                | Picker::Rename(_)
+                                | Picker::McpServer(_) => rsx! {},
                             }
                         }
                     },
                 }
+            }
             }
         }
     }

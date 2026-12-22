@@ -783,7 +783,7 @@ fn MenuBody(shown: RowMenuShown) -> Element {
                     act(pick);
                 }
             },
-            {action_row(Item::Mark, mark_action_label(mark, next_mark), "")}
+            {action_row(Item::Mark, to_handle::action_label(mark, next_mark), "")}
             {action_row(Item::Unread, if unread { "Mark as read" } else { "Mark as unread" }, "")}
             {action_row(Item::Rename, "Rename", "")}
             div { class: "menu-divider" }
@@ -852,17 +852,6 @@ fn MenuBody(shown: RowMenuShown) -> Element {
             {action_row(Item::Stop, "Stop the session", "")}
             {action_row(Item::Close, "Close", " danger")}
         }
-    }
-}
-
-/// The mark row's label, from the agent's mark and the one the row gives.
-fn mark_action_label(mark: Mark, next: Mark) -> &'static str {
-    match (mark, next) {
-        (_, Mark::Unmarked) => "Done handling",
-        (Mark::Unmarked, Mark::ToHandleKept) => "Mark to handle",
-        (Mark::Unmarked, Mark::ToHandle) => "Mark to handle until a message",
-        (_, Mark::ToHandleKept) => "Keep the mark after a message",
-        (_, Mark::ToHandle) => "Clear the mark at the next message",
     }
 }
 
@@ -944,31 +933,6 @@ fn row_git(entry: &AgentEntry) -> RowGit {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_mark_row_says_what_its_pick_does() {
-        let labels: Vec<&str> = [
-            (Mark::Unmarked, Mark::ToHandleKept),
-            (Mark::Unmarked, Mark::ToHandle),
-            (Mark::ToHandle, Mark::ToHandleKept),
-            (Mark::ToHandleKept, Mark::ToHandle),
-            (Mark::ToHandleKept, Mark::Unmarked),
-        ]
-        .into_iter()
-        .map(|(mark, next)| mark_action_label(mark, next))
-        .collect();
-
-        assert_eq!(
-            labels,
-            [
-                "Mark to handle",
-                "Mark to handle until a message",
-                "Keep the mark after a message",
-                "Clear the mark at the next message",
-                "Done handling",
-            ]
-        );
-    }
 
     fn shown() -> RowMenuShown {
         RowMenuShown {

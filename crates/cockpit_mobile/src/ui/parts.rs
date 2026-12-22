@@ -275,6 +275,15 @@ pub fn FileNameLink(agent: AgentId, file: NamedFile) -> Element {
     }
 }
 
+/// A chevron that turns down as its part opens.
+#[component]
+pub fn Chevron(open: bool) -> Element {
+    let class = if open { "chev open" } else { "chev" };
+    rsx! {
+        span { class, Icon { kind: IconKind::ChevronRight, size: 16 } }
+    }
+}
+
 /// The class of a part that unfolds, and folds away before it leaves. `instant`: open as the page
 /// draws it, it shows at once the first time.
 pub fn fold_class<T>(shown: &Shown<T>, instant: bool) -> &'static str {

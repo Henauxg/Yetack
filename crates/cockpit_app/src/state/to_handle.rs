@@ -34,6 +34,17 @@ pub fn next(mark: Mark, first_mark: FirstMark) -> Mark {
     }
 }
 
+/// The name of what gives an agent marked `mark` the mark `next`.
+pub fn action_label(mark: Mark, next: Mark) -> &'static str {
+    match (mark, next) {
+        (_, Mark::Unmarked) => "Done handling",
+        (Mark::Unmarked, Mark::ToHandleKept) => "Mark to handle",
+        (Mark::Unmarked, Mark::ToHandle) => "Mark to handle until a message",
+        (_, Mark::ToHandleKept) => "Keep the mark after a message",
+        (_, Mark::ToHandle) => "Clear the mark at the next message",
+    }
+}
+
 /// The mark's shortcut: gives the selected agent its next mark.
 pub fn cycle_selected(state: &mut AppState) -> Vec<Outgoing> {
     let Some(entry) = state.selected() else {
@@ -90,6 +101,31 @@ mod tests {
             asked.push(mark);
         }
         asked
+    }
+
+    #[test]
+    fn a_marks_label_says_what_its_pick_does() {
+        let labels: Vec<&str> = [
+            (Mark::Unmarked, Mark::ToHandleKept),
+            (Mark::Unmarked, Mark::ToHandle),
+            (Mark::ToHandle, Mark::ToHandleKept),
+            (Mark::ToHandleKept, Mark::ToHandle),
+            (Mark::ToHandleKept, Mark::Unmarked),
+        ]
+        .into_iter()
+        .map(|(mark, next)| action_label(mark, next))
+        .collect();
+
+        assert_eq!(
+            labels,
+            [
+                "Mark to handle",
+                "Mark to handle until a message",
+                "Keep the mark after a message",
+                "Clear the mark at the next message",
+                "Done handling",
+            ]
+        );
     }
 
     #[test]

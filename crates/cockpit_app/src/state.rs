@@ -6,6 +6,7 @@ pub mod agent_map;
 pub mod agent_schedules;
 mod app_state;
 mod apply;
+pub mod background_tasks;
 pub mod blocks_view;
 pub mod call_stage;
 pub mod cards;
@@ -47,7 +48,9 @@ pub mod machine_terminals;
 pub mod machines;
 pub mod mcp_auth_check;
 pub mod mcp_reconnect;
+pub mod mcp_servers;
 pub mod mcp_sign_in;
+pub mod mcp_sign_in_box;
 pub mod menu_keys;
 pub mod message_origin;
 pub mod move_progress;
@@ -74,6 +77,7 @@ pub mod saved_drafts;
 pub mod saved_files;
 pub mod send_later;
 pub mod sending;
+pub mod sent_messages;
 pub mod server_setup;
 pub mod settings;
 mod shortcuts;
@@ -84,6 +88,7 @@ pub mod speech_hints;
 pub mod stop_session;
 pub mod subagent_menu;
 pub mod tab_menu;
+pub mod task_list;
 pub mod task_runs;
 pub mod tasks;
 pub mod terminal_folder;
@@ -99,6 +104,7 @@ mod ui_state;
 pub mod unread;
 pub mod update_offer;
 pub mod update_plan;
+pub mod usage_words;
 mod utf16_offset;
 pub mod waiting_messages;
 pub mod work_runs;
@@ -123,9 +129,9 @@ pub use ui_state::{
     Block, BranchCard, ChatReveal, Dialog, FileSearch, FileView, FolderList, FormMenu, ImageView,
     MachineEdit, MachineMenu, MachinesView, McpTab, McpView, MenuSide, NewAgentForm, NewAgentTab,
     NoteKind, OpenFileView, PaletteOrigin, Popover, RefusedChord, RelocateAction, RelocateForm,
-    RelocateMenu, RevealPlace, SelectionRule, SettingsTab, SettingsView, Shown, SourceMenu,
-    TabMenuOrigin, TerminalFolderForm, TitleEdit, TitlePlace, ToolFilter, Travel, ViewMode,
-    WindowSpot, is_markdown,
+    RelocateMenu, RevealPlace, SelectionRule, SettingsTab, SettingsView, Shown, ShownServers,
+    SourceMenu, TabMenuOrigin, TerminalFolderForm, TitleEdit, TitlePlace, ToolFilter, Travel,
+    ViewMode, WindowSpot, is_markdown,
 };
 pub use utf16_offset::Utf16Offset;
 

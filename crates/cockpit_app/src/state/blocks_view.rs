@@ -5,9 +5,10 @@
 
 use cockpit_protocol::AgentId;
 
-use super::app_state::AppState;
+use super::app_state::{AgentEntry, AppState};
 use super::docks::Dock;
 use super::terminals;
+use super::ui_state::Block;
 use crate::prefs::BlocksForm;
 
 /// The narrowest chat, in pixels, that shows the blocks as cards: their 296 px column, and about
@@ -75,6 +76,21 @@ pub fn toggle(state: &mut AppState) {
     };
     // A badge's card goes with its badge, rather than open again with the next badges.
     state.ui.badge = None;
+}
+
+/// Whether `block` has something to show of the agent.
+pub fn has_content(entry: &AgentEntry, block: Block) -> bool {
+    let details = entry.details.loaded();
+    match block {
+        Block::Tasks => details.is_some_and(|details| !details.tasks.is_empty()),
+        Block::Messages => {
+            entry.transcript.sent_messages().next().is_some()
+                || !entry.waiting_prompts().is_empty()
+                || !entry.scheduled_prompts().is_empty()
+        }
+        Block::Running => details.is_some_and(|details| !details.background_tasks.is_empty()),
+        Block::Mcp => true,
+    }
 }
 
 /// The page measured the chat's width again.
@@ -194,6 +210,45 @@ mod tests {
             state.ui.open_blocks, open_before,
             "the column's cards stay as they were"
         );
+    }
+
+    #[test]
+    fn a_block_shows_once_it_has_something_to_show() {
+        use cockpit_protocol::{
+            AgentDetails, ItemBody, ItemId, TaskListItem, TaskStatus, TranscriptItem, UserMessage,
+        };
+
+        use crate::state::Loadable;
+
+        let shown = |entry: &AgentEntry| -> Vec<Block> {
+            let all = [Block::Tasks, Block::Running, Block::Mcp, Block::Messages];
+            let shown = all.into_iter().filter(|block| has_content(entry, *block));
+            shown.collect()
+        };
+        let mut entry = AgentEntry::new(summary(1, AgentStatus::Idle));
+
+        let empty = shown(&entry);
+        entry.details = Loadable::Loaded(AgentDetails {
+            tasks: vec![TaskListItem {
+                content: "Run the tests".to_owned(),
+                status: TaskStatus::Pending,
+                active_form: String::new(),
+            }],
+            ..AgentDetails::default()
+        });
+        entry.transcript.append(TranscriptItem {
+            id: ItemId::new(1),
+            parent: None,
+            body: ItemBody::UserMessage(UserMessage {
+                text: "Fix the parser".to_owned(),
+                images: Vec::new(),
+                sent_at: None,
+                origin: None,
+            }),
+        });
+
+        assert_eq!(empty, [Block::Mcp]);
+        assert_eq!(shown(&entry), [Block::Tasks, Block::Mcp, Block::Messages]);
     }
 
     /// A badge's card would open again by itself the next time the blocks fold.

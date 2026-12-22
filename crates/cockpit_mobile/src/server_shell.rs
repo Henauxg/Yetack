@@ -1,5 +1,5 @@
 //! What the phone does around a server's session: it stops where the user must act, keeps when it
-//! last saw the server, and shows the server's load on the Machines screen.
+//! last saw the server, and shows the server's load on the Machines screen and in an agent's usage.
 
 use std::time::SystemTime;
 
@@ -11,7 +11,7 @@ use cockpit_link::Shell;
 use dioxus::prelude::*;
 
 use crate::needs_user::{self, Stop};
-use crate::phone_state::{PhoneState, Screen};
+use crate::phone_state::PhoneState;
 use crate::server_feed::{self, FailedAttempt};
 
 pub struct ServerShell {
@@ -77,9 +77,9 @@ impl Shell for ServerShell {
         }
     }
 
-    /// The Machines screen shows each server's load.
+    /// The Machines screen shows each server's load, and an agent's usage its own server's.
     fn wants_load(&self, _state: &AppState) -> bool {
-        self.phone.peek().screens.last() == Some(&Screen::Machines)
+        self.phone.peek().loads_shown().includes(self.machine)
     }
 
     /// A load the screen already shows renders nothing again.
@@ -92,11 +92,12 @@ impl Shell for ServerShell {
 
 #[cfg(test)]
 mod tests {
+    use cockpit_app::state::Block;
     use cockpit_link::Shell;
     use dioxus::dioxus_core::NoOpMutations;
 
     use super::*;
-    use crate::phone_state::Picker;
+    use crate::phone_state::{Picker, Screen};
 
     #[test]
     fn an_update_closes_a_menu_about_an_agent_that_left() {
@@ -122,5 +123,41 @@ mod tests {
         dom.render_immediate(&mut NoOpMutations);
 
         assert_eq!(picker, (Some(Picker::Mode(agent)), None));
+    }
+
+    #[test]
+    fn the_load_is_wanted_on_the_machines_screen_and_in_the_usage_of_a_servers_agent() {
+        fn root() -> Element {
+            rsx! {}
+        }
+        let mut dom = VirtualDom::new(root);
+        dom.rebuild_in_place();
+        let (mut state, own, agent) = crate::demo::opened();
+        let (its_machine, other) = (MachineId::of(agent), MachineId::new(2));
+        assert_ne!(its_machine, other);
+
+        let wants = |own: PhoneState| {
+            dom.in_scope(ScopeId::ROOT, || {
+                let phone = Signal::new_in_scope(own, ScopeId::ROOT);
+                let signal = Signal::new_in_scope(AppState::new(), ScopeId::ROOT);
+                [its_machine, other].map(|machine| {
+                    ServerShell::new(machine, signal, phone).wants_load(&AppState::new())
+                })
+            })
+        };
+        let mut menu = own.clone();
+        menu.picker = Some(Picker::Agent(agent));
+        let mut blocks = own.clone();
+        blocks.open_block(&mut state, agent, Block::Tasks);
+        let mut servers = own.clone();
+        servers.open_mcp_servers(&mut state, agent);
+        let mut machines = PhoneState::default();
+        machines.open(Screen::Machines);
+
+        assert_eq!(wants(own), [false, false], "the chat shows no load");
+        assert_eq!(wants(menu), [true, false]);
+        assert_eq!(wants(blocks), [true, false]);
+        assert_eq!(wants(servers), [false, false]);
+        assert_eq!(wants(machines), [true, true]);
     }
 }

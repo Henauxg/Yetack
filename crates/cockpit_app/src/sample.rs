@@ -13,17 +13,19 @@ use cockpit_protocol::{
     EditTexts, Effort, EffortSource, ErrorBody, ErrorCode, FileEdit, HarnessKind, HarnessVersion,
     HistoryPage, Image, ImageMediaType, ItemBody, ItemId, Mark, McpScope, McpServer,
     McpServerStatus, McpTool, McpTransport, NoticeKind, OlderItems, PendingId, PermissionMode,
-    Plan, Position, ProfileId, PromptId, Question, QuestionAnswer, QuestionOption, RELEASE_VERSION,
-    Repository, Request, ResponseBody, Selection, SessionId, SessionUse, SignInWait, SlashCommand,
-    Subagent, SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem, TaskProgress,
-    TaskStatus, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd,
-    TurnOutcome, UserMessage, WaitingPrompt, WaitingState,
+    Plan, PlanUsage, Position, ProfileId, PromptId, Question, QuestionAnswer, QuestionOption,
+    RELEASE_VERSION, RateLimitStatus, Repository, Request, ResponseBody, Selection, SessionId,
+    SessionUse, SignInWait, SlashCommand, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
+    TaskListItem, TaskProgress, TaskStatus, Timestamp, TokenUsage, ToolCall, ToolCallStatus,
+    TranscriptItem, TurnEnd, TurnOutcome, UsageWindow, UserMessage, WaitingPrompt, WaitingState,
+    WindowUsage,
 };
 use serde_json::Value;
 
 use crate::path_style::PathStyle;
 use crate::state::{AppState, claude_code_version};
 
+pub mod agent_changes;
 pub mod files;
 
 /// The image of a message the approval agent got: the app's icon.
@@ -530,6 +532,35 @@ fn mcp_servers() -> Vec<McpServer> {
             scope: Some(McpScope::Project),
             tools: vec![
                 tool("list_tickets", "Lists the open tickets", true, false, 1),
+                tool(
+                    "read_ticket",
+                    "Reads one ticket and its comments",
+                    true,
+                    false,
+                    0,
+                ),
+                tool(
+                    "search_tickets",
+                    "Finds tickets by their text",
+                    true,
+                    false,
+                    0,
+                ),
+                tool("comment", "Adds a comment to a ticket", false, false, 0),
+                tool(
+                    "assign_ticket",
+                    "Gives a ticket to someone",
+                    false,
+                    false,
+                    0,
+                ),
+                tool(
+                    "label_ticket",
+                    "Sets the labels of a ticket",
+                    false,
+                    false,
+                    0,
+                ),
                 tool("close_ticket", "Closes a ticket", false, true, 0),
             ],
         },
@@ -693,6 +724,24 @@ fn parser_background_tasks(now: SystemTime) -> Vec<BackgroundTask> {
             },
         )
         .collect()
+}
+
+/// The default profile's plan: "42%" of its 5 hours, and a week close to its limit.
+pub fn plan_usage(now: SystemTime) -> PlanUsage {
+    let window = |utilization: f64, resets_in: u64| WindowUsage {
+        utilization: Some(utilization),
+        resets_at: Some(in_future(now, resets_in)),
+        status: RateLimitStatus::Allowed,
+        updated_at: Some(at(now, 3 * 60)),
+    };
+    let mut usage = PlanUsage::default();
+    usage
+        .windows
+        .insert(UsageWindow::FiveHour, window(0.42, 3 * 3600 + 12 * 60));
+    usage
+        .windows
+        .insert(UsageWindow::SevenDay, window(0.86, 4 * 24 * 3600));
+    usage
 }
 
 /// A sample agent: what its daemon would list, its conversation, and its details.

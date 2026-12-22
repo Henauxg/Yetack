@@ -7,10 +7,11 @@ use cockpit_app::machine::MachineId;
 use cockpit_app::prefs::{ProfileColor, Project, ProjectId, ProjectRule};
 use cockpit_app::sample::{self, LEXER_FILE, PARSER_FOLDER, SampleAgent};
 use cockpit_app::state::machine_load::LoadView;
+use cockpit_app::state::mcp_sign_in::{Finish, Poll, SignIn as McpSignIn, Waiting};
 use cockpit_app::state::profiles::SignIns;
 use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::update_offer::{GapKind, ProgramBuild, VersionGap};
-use cockpit_app::state::{AgentEntry, AppState, ConnectionState, MachineState};
+use cockpit_app::state::{AgentEntry, AppState, Block, ConnectionState, MachineState};
 use cockpit_client::ssh_key::public::{EcdsaPublicKey, Ed25519PublicKey, KeyData};
 use cockpit_client::ssh_key::{HashAlg, PublicKey, Signature};
 use cockpit_client::{SignError, SignFuture, SshSigner};
@@ -72,6 +73,11 @@ pub enum Scene {
     Tabs,
     Files,
     File,
+    Menu,
+    Blocks,
+    McpServers,
+    McpServer,
+    McpSignIn,
     Problem,
 }
 
@@ -220,11 +226,49 @@ pub fn scene(scene: Scene) -> (AppState, PhoneState) {
             let agent = open_first(&mut state, &mut phone);
             phone.open_file(&mut state, agent, LEXER_FILE.into(), Some(17));
         }
+        Scene::Menu => {
+            let agent = open_first(&mut state, &mut phone);
+            phone.picker = Some(Picker::Agent(agent));
+        }
+        Scene::Blocks => {
+            let agent = open_first(&mut state, &mut phone);
+            phone.open_block(&mut state, agent, Block::Tasks);
+        }
+        Scene::McpServers | Scene::McpServer | Scene::McpSignIn => {
+            let agent = open_first(&mut state, &mut phone);
+            // The demo's details give the servers' status.
+            phone.open_mcp_servers(&mut state, agent);
+            if scene == Scene::McpServer {
+                phone.open_mcp_server(&mut state, agent, "tickets".to_owned());
+            }
+            if scene == Scene::McpSignIn {
+                let server = "calendar".to_owned();
+                let waiting = McpSignIn::InBrowser(waiting_sign_in());
+                state
+                    .ui
+                    .mcp_sign_ins
+                    .insert((agent, server.clone()), waiting);
+                phone.open_mcp_server(&mut state, agent, server);
+            }
+        }
         Scene::Problem => {
             phone.problem = Some("cannot understand servers.json: expected value".to_owned());
         }
     }
     (state, phone)
+}
+
+/// A sign-in whose page the demo leaves closed, and whose address the user has to paste.
+fn waiting_sign_in() -> Waiting {
+    Waiting {
+        url: "https://calendar.example.com/authorize?state=demo".to_owned(),
+        finish: Finish::Paste {
+            reason: "The app cannot listen on port 8765 of this phone: it is taken.".to_owned(),
+        },
+        since: Instant::now(),
+        opened: true,
+        poll: Poll::default(),
+    }
 }
 
 /// The agent whose sample has files.
@@ -400,6 +444,7 @@ fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, loa
             daemon_version: Some(ReleaseVersion::new("0.5.0".to_owned())),
             profiles,
             sign_ins,
+            plan_usage: sample::plan_usage(SystemTime::now()),
             ..known.clone()
         };
     }
@@ -659,6 +704,13 @@ pub fn opened() -> (AppState, PhoneState, AgentId) {
     (state, phone, agent)
 }
 
+/// `state` once the samples answered what it asks for.
+#[cfg(test)]
+pub fn settled(mut state: AppState) -> AppState {
+    settle(&mut state);
+    state
+}
+
 /// Answers what `state` asks for from the samples, until it asks for nothing more they answer.
 #[cfg(test)]
 pub fn settle(state: &mut AppState) {
@@ -778,6 +830,11 @@ mod tests {
                 "tabs",
                 "files",
                 "file",
+                "menu",
+                "blocks",
+                "mcp-servers",
+                "mcp-server",
+                "mcp-sign-in",
                 "problem",
             ]
         );

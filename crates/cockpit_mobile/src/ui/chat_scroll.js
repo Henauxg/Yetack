@@ -55,8 +55,27 @@ if (scroll && chat) {
     else scroll.scrollTo({ top: 0, behavior: "instant" });
   });
   growth.observe(chat);
-  // Each message asks for the end, until the one that says the page closed.
-  while (await dioxus.recv()) {
+  // Puts a message at the top of the view, or as high as the chat can scroll it, and lights it up.
+  const toMessage = (/** @type {string} */ name) => {
+    const message = document.getElementById(name);
+    if (!message) return;
+    jumping = false;
+    const room = 12;
+    const top = message.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+    scroll.scrollBy({ top: top - room, behavior: "instant" });
+    following = fromEnd() <= near;
+    tell();
+    message.classList.remove("revealed");
+    // Starts the animation again for a message shown twice.
+    void message.offsetWidth;
+    message.classList.add("revealed");
+  };
+  // Each message moves the chat, until the one that says the page closed.
+  for (let next = await dioxus.recv(); next; next = await dioxus.recv()) {
+    if (next.message) {
+      toMessage(next.message);
+      continue;
+    }
     following = true;
     tell();
     toEnd();

@@ -20,6 +20,7 @@ use super::claude_defaults::{AskId, DefaultsKey};
 use super::drafts::{Draft, Drafts};
 use super::file_tree::{Gone, TreeFilter};
 use super::git::GitPurpose;
+use super::mcp_sign_in::CallbackAnswer;
 use super::page_copy::CopyId;
 use super::pages::{self, PageKey};
 use super::projects::{self, ProjectKey};
@@ -944,8 +945,15 @@ pub fn apply_response(
             mcp_sign_in::started(state, agent, &server, answer, Instant::now());
         }
         Purpose::McpSignInCallback { agent, server } => {
-            let refusal = result.err().map(|failure| failure.message);
-            mcp_sign_in::callback_answered(state, agent, &server, refusal, Instant::now());
+            let answer = match result {
+                Ok(_) => CallbackAnswer::Taken,
+                Err(failure) if failure.transient && failure.unanswered => {
+                    CallbackAnswer::Unanswered
+                }
+                Err(failure) if failure.transient => CallbackAnswer::NotSent,
+                Err(failure) => CallbackAnswer::Refused(failure.message),
+            };
+            mcp_sign_in::callback_answered(state, agent, &server, answer, Instant::now());
         }
         Purpose::McpSignInStatus {
             agent,
@@ -1797,7 +1805,7 @@ mod tests {
 
     #[test]
     fn an_app_asks_only_for_what_it_shows() {
-        use crate::state::Shown;
+        use crate::state::{Shown, ShownServers};
 
         let asked = |shown: Shown| {
             let mut state = connected_with_selection();
@@ -1815,6 +1823,7 @@ mod tests {
             dictation: false,
             harnesses: false,
             files: false,
+            mcp: ShownServers::None,
         });
 
         let shown_parts = [

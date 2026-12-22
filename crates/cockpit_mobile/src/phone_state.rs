@@ -12,18 +12,22 @@ use cockpit_app::state::docks::Dock;
 use cockpit_app::state::file_tree::{self, RowKind, TreeFilter, TreeRow};
 use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::projects::ProjectKey;
-use cockpit_app::state::{AppState, SelectionRule, Shown, ViewMode, actions, grouping};
+use cockpit_app::state::{
+    AppState, SelectionRule, Shown, ShownServers, ViewMode, actions, grouping,
+};
 use cockpit_protocol::{AgentId, Image, is_pdf_name};
 use strum::VariantArray;
 
 use crate::add_server_form::{AddServerForm, FormError};
 use crate::agents_view::FilterChoice;
+use crate::blocks_places::AskedBlock;
 use crate::key::PhoneKey;
 use crate::needs_user::NeedsUser;
 use crate::server::{ConfirmedKey, Server};
 
-/// The most screens over the agents list: an agent's page, with its tabs, its files and a file, each
-/// once. The other screens' own links stack fewer.
+/// The most screens over the agents list: an agent's page, with its tabs, its files and a file, or
+/// with its blocks, its MCP servers and one of them, each once. The other screens' own links stack
+/// fewer.
 pub const MAX_SCREENS: usize = 4;
 
 /// A screen over the agents list, which is always at the bottom.
@@ -41,6 +45,11 @@ pub enum Screen {
     Files(AgentId),
     /// The file the agent's file view shows.
     File(AgentId),
+    /// The agent's tasks, running work and messages, as cards.
+    Blocks(AgentId),
+    McpServers(AgentId),
+    /// The page of the MCP server that the shared state shows.
+    McpServer(AgentId),
 }
 
 /// A menu that slides up from the bottom.
@@ -55,6 +64,12 @@ pub enum Picker {
     Mode(AgentId),
     /// The slash button's menu: actions on the conversation, then the agent's commands.
     Commands(AgentId),
+    /// The menu of the agent's page: what it shows beside the chat, and actions on the agent.
+    Agent(AgentId),
+    /// The field of the agent's title.
+    Rename(AgentId),
+    /// The actions on the MCP server whose page shows.
+    McpServer(AgentId),
 }
 
 /// How the agents list groups its rows.
@@ -142,6 +157,11 @@ pub struct PhoneState {
     pub confirming: Option<MachineId>,
     /// Why the last host key was not recorded, or the host keys not forgotten.
     pub confirm_error: Option<String>,
+    /// The MCP server the user removes, of this agent: its page closes once Claude Code no longer
+    /// lists it.
+    pub removing: Option<(AgentId, String)>,
+    /// The card the blocks' screen brings into view.
+    pub asked_block: Option<AskedBlock>,
     /// Why the app cannot use its folder or read its servers file. It then saves nothing over them.
     pub problem: Option<String>,
 }
@@ -178,6 +198,7 @@ impl PhoneState {
             dictation: false,
             harnesses: false,
             files: false,
+            mcp: ShownServers::None,
         };
         // A phone is narrower than most code.
         state.prefs.file_view.wrap = true;
@@ -330,6 +351,9 @@ impl PhoneState {
             Screen::Tabs(agent),
             Screen::Files(agent),
             Screen::File(agent),
+            Screen::Blocks(agent),
+            Screen::McpServers(agent),
+            Screen::McpServer(agent),
         ];
         self.screens.retain(|screen| !places.contains(screen));
         self.file_closed = false;
@@ -338,7 +362,7 @@ impl PhoneState {
 
     /// Shows a place of `agent`'s over its page. Each place shows once: one already there comes to
     /// the top, so that ten files do not take ten presses of back.
-    fn place(&mut self, agent: AgentId, place: Screen) {
+    pub(crate) fn place(&mut self, agent: AgentId, place: Screen) {
         if !self.screens.contains(&Screen::Agent(agent)) {
             return;
         }
@@ -353,8 +377,9 @@ impl PhoneState {
 
     /// Has the daemons asked only for what a screen shows: the folders while the files are on top, and
     /// the text of the file while its place is among the screens. A PDF is not read: the phone does
-    /// not show it.
-    fn follow_screens(&self, state: &mut AppState, agent: AgentId) {
+    /// not show it. The MCP servers that need a sign-in are tried while their list or one's page
+    /// shows.
+    pub(crate) fn follow_screens(&self, state: &mut AppState, agent: AgentId) {
         let pane = if self.screens.last() == Some(&Screen::Files(agent)) {
             PaneState::Open
         } else {
@@ -367,14 +392,18 @@ impl PhoneState {
             .is_some_and(|view| !is_pdf_name(&view.path.to_string_lossy()));
         state.ui.shown.files =
             reads && self.screens.contains(&Screen::File(agent)) && !self.file_closed;
+        self.follow_mcp(state, agent);
     }
 
     /// The menu, unless it is about an agent the state no longer holds.
     pub fn shown_picker(&self, state: &AppState) -> Option<Picker> {
         self.picker.filter(|picker| match picker {
-            Picker::Model(agent) | Picker::Mode(agent) | Picker::Commands(agent) => {
-                state.agents.contains_key(agent)
-            }
+            Picker::Model(agent)
+            | Picker::Mode(agent)
+            | Picker::Commands(agent)
+            | Picker::Agent(agent)
+            | Picker::Rename(agent)
+            | Picker::McpServer(agent) => state.agents.contains_key(agent),
             Picker::Project | Picker::Machine | Picker::Grouping => true,
         })
     }
@@ -392,14 +421,17 @@ impl PhoneState {
                 Screen::Agent(agent)
                 | Screen::Tabs(agent)
                 | Screen::Files(agent)
-                | Screen::File(agent),
+                | Screen::File(agent)
+                | Screen::Blocks(agent)
+                | Screen::McpServers(agent)
+                | Screen::McpServer(agent),
             ) if !self.is_covered() => Some(*agent),
             _ => None,
         }
     }
 
     /// Closes the image or the menu, else the top screen. The files and a file close with the tabs
-    /// they were opened from: back goes to the chat.
+    /// they were opened from, and the MCP servers with the blocks: back goes to the chat.
     pub fn back(&mut self) {
         if self.viewed_image.take().is_some() || self.picker.take().is_some() {
             return;
@@ -414,7 +446,17 @@ impl PhoneState {
                 self.file_closed = false;
                 self.screens.pop_if(|below| *below == Screen::File(agent));
             }
-            Some(Screen::AddServer | Screen::SshKey | Screen::Agent(_) | Screen::Tabs(_))
+            Some(Screen::McpServers(agent)) => {
+                self.screens.pop_if(|below| *below == Screen::Blocks(agent));
+            }
+            Some(
+                Screen::AddServer
+                | Screen::SshKey
+                | Screen::Agent(_)
+                | Screen::Tabs(_)
+                | Screen::Blocks(_)
+                | Screen::McpServer(_),
+            )
             | None => {}
         }
     }

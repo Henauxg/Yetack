@@ -90,7 +90,7 @@ pub use profile::{
     FOLDER_SEPARATOR, LoginKind, MAX_PROFILE_NAME_CHARS, Profile, ProfileSpend, ProfileState,
     SignIn, profile_folder_name,
 };
-pub use program::{NOT_SERVING_HINT, PROGRAM, SERVE_SUBCOMMAND};
+pub use program::{MCP_SERVER_NAME, NOT_SERVING_HINT, PROGRAM, SERVE_SUBCOMMAND};
 pub use repository::Repository;
 pub use request::{
     AgentParams, Answer, AnswerParams, COMMAND_PREFIX, ClaudeCommandParams, ClaudeDefaultsParams,

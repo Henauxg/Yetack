@@ -918,6 +918,29 @@ pub struct Shown {
     /// The files of the main window's docks. Without them, only the files of the pop-out windows are
     /// read: an app that shows one screen at a time turns this on while a file is on it.
     pub files: bool,
+    /// The agents whose MCP servers it shows: the app reconnects those that need a sign-in, before
+    /// it offers one.
+    pub mcp: ShownServers,
+}
+
+/// The agents whose MCP servers an app shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShownServers {
+    /// Every agent's servers are a click away.
+    EveryAgent,
+    /// One agent's servers are on the screen.
+    Agent(AgentId),
+    None,
+}
+
+impl ShownServers {
+    pub fn includes(self, agent: AgentId) -> bool {
+        match self {
+            Self::EveryAgent => true,
+            Self::Agent(shown) => shown == agent,
+            Self::None => false,
+        }
+    }
 }
 
 impl Shown {
@@ -927,6 +950,7 @@ impl Shown {
         dictation: true,
         harnesses: true,
         files: true,
+        mcp: ShownServers::EveryAgent,
     };
 }
 
@@ -1296,6 +1320,13 @@ impl UiState {
             .filter(|(_, popout)| popout.agents.contains(&agent))
             .map(|(&id, _)| Dock::Window(id));
         MAIN_DOCKS.into_iter().chain(windows).collect()
+    }
+
+    /// Folds a block's card, or unfolds it.
+    pub fn fold_block(&mut self, block: Block) {
+        if !self.open_blocks.remove(&block) {
+            self.open_blocks.insert(block);
+        }
     }
 
     pub fn toggle_finished_tasks(&mut self, agent: AgentId) {

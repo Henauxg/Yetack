@@ -5,12 +5,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::machine::MachineId;
-use cockpit_app::sample::{self, SampleAgent};
+use cockpit_app::sample::{self, SampleAgent, agent_changes};
+use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::{self, AppState, ConnectionState, Drafts, Outgoing};
 use cockpit_client::ssh_key::{HashAlg, PublicKey};
 use cockpit_client::{Backoff, Transport};
 use cockpit_link::{Link, Router};
-use cockpit_protocol::{AgentId, Image, Timestamp};
+use cockpit_protocol::{AgentId, Image, Request, Timestamp};
 use dioxus::prelude::*;
 use tokio::sync::mpsc;
 
@@ -24,6 +25,9 @@ use crate::server_shell::ServerShell;
 use crate::startup::{Run, Startup};
 use crate::storage::Storage;
 use crate::unsent::{self, Unsent};
+
+/// What the reason of a sign-in that cannot come back calls the device the app runs on.
+const THIS_DEVICE: &str = "this phone";
 
 /// What the screens ask of the connections' task.
 enum ToLinks {
@@ -57,7 +61,13 @@ impl Phone {
     /// now need.
     pub fn change(&self, change: impl FnOnce(&mut AppState, &mut PhoneState) -> Vec<Outgoing>) {
         let mut phone = self.phone;
-        let changed = |state: &mut AppState| change(state, &mut phone.write());
+        let changed = |state: &mut AppState| {
+            let mut phone = phone.write();
+            let before = phone.loads_shown();
+            let requests = change(state, &mut phone);
+            phone.forget_old_loads(before);
+            requests
+        };
         cockpit_link::change(self.state, changed, |outgoing| {
             self.link.send(ToLinks::Send(Box::new(outgoing)));
         });
@@ -86,7 +96,10 @@ impl Phone {
     /// Changes the phone's own state alone: the views that read the shared one do not render.
     pub fn change_phone(&self, change: impl FnOnce(&mut PhoneState)) {
         let mut phone = self.phone;
-        change(&mut phone.write());
+        let mut phone = phone.write();
+        let before = phone.loads_shown();
+        change(&mut phone);
+        phone.forget_old_loads(before);
     }
 
     pub fn open(&self, screen: Screen) {
@@ -142,6 +155,13 @@ impl Phone {
             phone.confirm_error = None;
         });
         self.link.send(ToLinks::ForgetAllHostKeys(machine));
+    }
+
+    /// Moves the MCP sign-ins on until none runs. `open_url` opens a sign-in page in the browser.
+    pub fn drive_sign_ins(&self, open_url: impl Fn(String) + 'static) {
+        let link = self.link;
+        let send = move |outgoing| link.send(ToLinks::Send(Box::new(outgoing)));
+        cockpit_link::drive_sign_ins(self.state, send, THIS_DEVICE, open_url);
     }
 
     pub fn in_front(&self) {
@@ -215,7 +235,10 @@ pub fn use_phone(startup: Startup) -> Phone {
                     let links = Links::new(state, phone, drafts, storage, platform);
                     links.run(requests).await;
                 }
-                Run::Demo(samples) => answer_still(state, drafts, Some(&samples), requests).await,
+                Run::Demo(samples) => {
+                    let answering = answer_still(state, drafts, Some(&samples), requests);
+                    tokio::join!(answering, measure_still(phone));
+                }
                 Run::Still => answer_still(state, drafts, None, requests).await,
             }
         }
@@ -271,9 +294,14 @@ async fn answer_still(
         let mut queue = VecDeque::from([*outgoing]);
         while let Some(mut outgoing) = queue.pop_front() {
             let machine = outgoing.machine();
-            let Some(answer) =
-                samples.and_then(|samples| sample::answer(samples, &outgoing.request))
-            else {
+            if samples.is_some() && matches!(outgoing.request, Request::AgentMcpReconnect(_)) {
+                tokio::time::sleep(agent_changes::RECONNECT_TIME).await;
+            }
+            let answer = samples.and_then(|samples| {
+                sample::answer(samples, &outgoing.request)
+                    .or_else(|| agent_changes::act(&mut state.write(), &outgoing.request))
+            });
+            let Some(answer) = answer else {
                 cockpit_link::refuse(state, drafts, machine, outgoing);
                 continue;
             };
@@ -288,6 +316,28 @@ async fn answer_still(
                 machine,
             );
             queue.extend(state::follow_up(&mut state, Vec::new()));
+        }
+    }
+}
+
+/// Gives the loads the screens show of the demo's machines, which nobody measures.
+async fn measure_still(mut phone: Signal<PhoneState>) {
+    let samples = phone.peek().loads.clone();
+    let mut ticks = tokio::time::interval(Duration::from_millis(500));
+    loop {
+        ticks.tick().await;
+        let missing: Vec<(MachineId, LoadView)> = {
+            let phone = phone.peek();
+            let shown = phone.loads_shown();
+            let missing = samples.iter().filter(|(machine, _)| {
+                shown.includes(**machine) && !phone.loads.contains_key(machine)
+            });
+            missing
+                .map(|(machine, load)| (*machine, load.clone()))
+                .collect()
+        };
+        if !missing.is_empty() {
+            phone.write().loads.extend(missing);
         }
     }
 }

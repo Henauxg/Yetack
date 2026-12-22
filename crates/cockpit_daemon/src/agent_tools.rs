@@ -9,13 +9,11 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use cockpit_protocol::AgentId;
+use cockpit_protocol::{AgentId, MCP_SERVER_NAME};
 use serde_json::json;
 
 /// The `yetack` subcommand that runs the MCP server.
 pub const MCP_SUBCOMMAND: &str = "mcp";
-/// The server's name in `claude`, which prefixes its tools: `mcp__yetack__read_terminal`.
-pub const MCP_SERVER_NAME: &str = "yetack";
 /// Names the agent whose terminals the MCP server reads.
 pub const AGENT_ENV: &str = "YETACK_AGENT";
 /// The tool that lists the terminals the agent may read.

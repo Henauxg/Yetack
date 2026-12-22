@@ -1093,18 +1093,23 @@ pub fn finish_rename(state: &mut AppState, drafts: &mut Drafts) -> Vec<Outgoing>
         return Vec::new();
     };
     let typed = std::mem::take(&mut drafts.title);
+    rename(state, edit.agent, &typed)
+}
+
+/// Gives the agent the title typed, unless it is empty or the one it has.
+pub fn rename(state: &AppState, agent: AgentId, typed: &str) -> Vec<Outgoing> {
     let title = typed.trim();
     let unchanged = state
         .agents
-        .get(&edit.agent)
+        .get(&agent)
         .is_none_or(|entry| entry.summary.title == title);
     if title.is_empty() || unchanged {
         return Vec::new();
     }
     vec![Outgoing::action(
-        edit.agent,
+        agent,
         Request::AgentRename(RenameParams {
-            agent: edit.agent,
+            agent,
             title: title.to_owned(),
         }),
     )]
@@ -2739,12 +2744,20 @@ pub fn toggle_block(state: &mut AppState, agent: AgentId, block: Block) -> Vec<O
         let opening = state.ui.badge != Some(block);
         state.ui.badge = opening.then_some(block);
         opening
-    } else if state.ui.open_blocks.remove(&block) {
-        false
     } else {
-        state.ui.open_blocks.insert(block);
-        true
+        state.ui.fold_block(block);
+        state.ui.open_blocks.contains(&block)
     };
+    if opening && block == Block::Mcp {
+        ask_mcp_status(state, agent)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Asks Claude Code for the status of the agent's MCP servers, as they come on screen. An agent
+/// that exited has none.
+pub fn ask_mcp_status(state: &AppState, agent: AgentId) -> Vec<Outgoing> {
     let Some(entry) = state
         .agents
         .get(&agent)
@@ -2752,9 +2765,6 @@ pub fn toggle_block(state: &mut AppState, agent: AgentId, block: Block) -> Vec<O
     else {
         return Vec::new();
     };
-    if !(opening && block == Block::Mcp) {
-        return Vec::new();
-    }
     vec![Outgoing {
         request: Request::AgentMcpStatus(AgentParams { agent }),
         purpose: Purpose::McpStatus {

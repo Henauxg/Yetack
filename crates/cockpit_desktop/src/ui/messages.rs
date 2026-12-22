@@ -3,33 +3,17 @@
 //! bottom the latest one on screen, scrolled up the one whose answer shows at the top. A click on a
 //! sent message scrolls the chat to it.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use cockpit_app::format;
-use cockpit_app::render::{blocks_plain_text, parse_markdown};
-use cockpit_app::state::{RevealPlace, message_origin, send_later};
-use cockpit_protocol::{AgentId, ItemId, ScheduledPrompt, Timestamp, WaitingPrompt};
+use cockpit_app::state::sent_messages::{self, SentRow};
+use cockpit_app::state::{RevealPlace, send_later};
+use cockpit_protocol::{AgentId, ItemId, ScheduledPrompt, WaitingPrompt};
 use dioxus::prelude::*;
 
 use crate::connection::{Clock, Cockpit};
 use crate::ui::blocks::KEPT_ROWS;
 use crate::ui::chat_scroll::InView;
-
-/// The characters of a message that its row holds. The row shows one line of them.
-const SHOWN_CHARS: usize = 400;
-
-/// How many characters of a message's Markdown its row parses: a pasted log can be megabytes long.
-const READ_CHARS: usize = 4 * SHOWN_CHARS;
-
-/// A sent message's row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SentRow {
-    item: ItemId,
-    text: String,
-    sent_at: Option<Timestamp>,
-    /// What sent it in the user's place: "From Deps update", "Sent later". `None` for the user.
-    origin: Option<String>,
-}
 
 /// The rows of an agent's sent messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,17 +35,7 @@ fn use_sent_rows(cockpit: Cockpit) -> Memo<Option<SentRows>> {
         let (agent, _) = sent()?;
         let state = cockpit.state.peek();
         let entry = state.selected().filter(|entry| entry.id() == agent)?;
-        let folder = &entry.summary.folder;
-        let rows = entry
-            .transcript
-            .sent_messages()
-            .map(|(item, message)| SentRow {
-                item,
-                text: shown_text(&message.text, message.images.len(), folder).unwrap_or_default(),
-                sent_at: message.sent_at,
-                origin: message.origin.as_ref().map(message_origin::meta),
-            })
-            .collect();
+        let rows = sent_messages::rows(entry);
         Some(SentRows { agent, rows })
     })
 }
@@ -97,8 +71,7 @@ pub fn MessagesBody(
         div { class: "message-list scroll", role: "list", "data-kept-rows": KEPT_ROWS,
             for prompt in scheduled.into_iter().rev() {
                 {
-                    let image_count = usize::try_from(prompt.image_count).unwrap_or(usize::MAX);
-                    let text = shown_text(&prompt.text, image_count, &folder).unwrap_or_default();
+                    let text = sent_messages::counted_text(&prompt.text, prompt.image_count, &folder);
                     let meta = send_later::message_meta(&prompt, now);
                     let failed = prompt.failed.is_some();
                     let until = if failed { String::new() } else { format::time_until(prompt.at, now) };
@@ -118,15 +91,14 @@ pub fn MessagesBody(
             }
             for prompt in waiting.into_iter().rev() {
                 {
-                    let image_count = usize::try_from(prompt.image_count).unwrap_or(usize::MAX);
-                    let text = shown_text(&prompt.text, image_count, &folder).unwrap_or_default();
+                    let text = sent_messages::counted_text(&prompt.text, prompt.image_count, &folder);
                     let ago = prompt.sent_at.map(|sent_at| format::ago(sent_at, now));
                     rsx! {
                         div { key: "waiting-{prompt.id.get()}", class: "message-row waiting", role: "listitem",
                             title: "{text}",
                             div { class: "message-entry",
                                 span { class: "message-meta",
-                                    span { "You · not read yet" }
+                                    span { "{sent_messages::NOT_READ_YET}" }
                                     if let Some(ago) = ago {
                                         span { "{ago}" }
                                     }
@@ -141,7 +113,7 @@ pub fn MessagesBody(
                 {
                     let here = marked == Some(row.item);
                     let item = row.item;
-                    let sender = row.origin.clone().unwrap_or_else(|| "You".to_owned());
+                    let sender = row.origin.clone().unwrap_or_else(|| sent_messages::YOU.to_owned());
                     let who = if here { format!("{sender} · in view") } else { sender };
                     let ago = row.sent_at.map(|sent_at| format::ago(sent_at, now));
                     rsx! {
@@ -169,27 +141,6 @@ pub fn MessagesBody(
     }
 }
 
-/// A message's text without its Markdown, on one line and cut to what a line can show, or its
-/// images' count when it has no text. Markdown that shows no text, such as `---`, shows as
-/// written. `folder` is the agent's folder, which the chat's bubble also parses with.
-fn shown_text(text: &str, image_count: usize, folder: &Path) -> Option<String> {
-    let markdown: String = text.chars().take(READ_CHARS).collect();
-    let plain = blocks_plain_text(&parse_markdown(&markdown, folder));
-    let line: Option<String> = [plain.as_str(), markdown.as_str()]
-        .into_iter()
-        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
-        .find(|line| !line.is_empty());
-    if let Some(line) = line {
-        if line.chars().count() <= SHOWN_CHARS {
-            return Some(line);
-        }
-        let mut cut: String = line.chars().take(SHOWN_CHARS - 1).collect();
-        cut.push('\u{2026}');
-        return Some(cut);
-    }
-    (image_count > 0).then(|| format::count(image_count, "image", "images"))
-}
-
 /// A sent message's tooltip: what sent it in the user's place, the text its row holds, then what a
 /// click does.
 fn message_title(origin: Option<&str>, text: &str) -> String {
@@ -212,34 +163,6 @@ mod tests {
         assert_eq!(
             message_title(Some("From Deps update"), "Update the dependencies"),
             "From Deps update\nUpdate the dependencies\nClick to show it in the chat."
-        );
-    }
-
-    #[test]
-    fn a_row_shows_the_text_without_markdown_cut_or_the_images_count() {
-        let shown = |text: &str, images| shown_text(text, images, Path::new("/work"));
-        let long = "é".repeat(READ_CHARS);
-
-        assert_eq!(
-            shown("Fix it:\n\n- count from **1**\n- test `parse`\n", 1),
-            Some("Fix it: count from 1 test parse".to_owned())
-        );
-        assert_eq!(
-            shown(&long, 0),
-            Some(format!("{}\u{2026}", "é".repeat(SHOWN_CHARS - 1))),
-            "a cut text ends with an ellipsis, for the tooltip"
-        );
-        assert_eq!(
-            shown(&"é".repeat(SHOWN_CHARS), 0),
-            Some("é".repeat(SHOWN_CHARS)),
-            "a text that fits is not cut"
-        );
-        assert_eq!(shown(" ", 2), Some("2 images".to_owned()));
-        assert_eq!(shown("", 0), None);
-        assert_eq!(shown("---", 0), Some("---".to_owned()));
-        assert_eq!(
-            shown("[1]: https://example.org", 1),
-            Some("[1]: https://example.org".to_owned())
         );
     }
 }

@@ -3,15 +3,15 @@
 //! become badges on the chat's right edge, and a click opens one as a popover. A drag of a block's
 //! head, or Alt+Up and Alt+Down on it, moves it: every agent's blocks and badges follow the order.
 
-use std::cmp::Reverse;
-use std::time::{Duration, SystemTime};
-
 use cockpit_app::format;
 use cockpit_app::keymap::{Command, SPACE};
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::actions::{self, Direction};
+use cockpit_app::state::background_tasks::{self, BackgroundHead, BackgroundRows};
 use cockpit_app::state::blocks_view::{self, BlocksView, ChatRoom};
-use cockpit_app::state::{Block, agent_map, subagent_menu};
+use cockpit_app::state::mcp_servers::ServersSummary;
+use cockpit_app::state::task_list::{self, TaskCount};
+use cockpit_app::state::{Block, agent_map, sent_messages, subagent_menu};
 use cockpit_protocol::{
     AgentId, AgentStatus, BackgroundTask, BackgroundTaskId, BackgroundTaskKind,
     BackgroundTaskStatus, ItemId, TaskListItem, TaskStatus,
@@ -23,7 +23,7 @@ use crate::connection::{Clock, Cockpit};
 use crate::ui::app::SWITCHING_CLASS;
 use crate::ui::chat_scroll::InView;
 use crate::ui::icons::{Icon, IconKind};
-use crate::ui::mcp::{McpPanel, mcp_summary};
+use crate::ui::mcp::McpPanel;
 use crate::ui::messages::MessagesBody;
 use crate::ui::presence::use_agent_presence;
 use crate::ui::reorder::block_id;
@@ -176,11 +176,7 @@ pub fn FloatingBlocks(in_view: Signal<Option<InView>>) -> Element {
     let badge_mode = view.shows_badges();
     let badge = state.ui.badge;
     let open_blocks = state.ui.open_blocks.clone();
-    let finished_rows = if state.ui.finished_tasks_unfolded.contains(&agent) {
-        FinishedRows::All
-    } else {
-        FinishedRows::Hidden
-    };
+    let finished_shown = state.ui.finished_tasks_unfolded.contains(&agent);
     let alive = entry.summary.status != AgentStatus::Exited;
     let known = state
         .machines
@@ -206,7 +202,7 @@ pub fn FloatingBlocks(in_view: Signal<Option<InView>>) -> Element {
     let scheduled = details.scheduled_prompts;
     let folder = entry.summary.folder.clone();
     let sent = entry.transcript.sent_messages().count();
-    let messages_summary = format!("{sent} sent");
+    let messages_summary = sent_messages::summary(sent);
     let mut messages_label = match waiting.len() {
         0 => messages_summary.clone(),
         count => format!("{messages_summary}, {count} not read yet"),
@@ -214,21 +210,14 @@ pub fn FloatingBlocks(in_view: Signal<Option<InView>>) -> Element {
     if !scheduled.is_empty() {
         messages_label = format!("{messages_label}, {} to send later", scheduled.len());
     }
-    let done = tasks
-        .iter()
-        .filter(|task| task.status == TaskStatus::Completed)
-        .count();
-    let tasks_summary = format!("{done} of {}", tasks.len());
-    let tasks_badge = format!("{done}/{}", tasks.len());
+    let task_count = TaskCount::of(&tasks);
+    let tasks_summary = task_count.summary();
+    let tasks_badge = format!("{}/{}", task_count.done, task_count.total);
     let background_head = BackgroundHead::new(&background);
-    let (mcp_alert, mcp_text) = mcp_summary(alive, &servers, &hidden);
-    let has_messages = sent > 0 || !waiting.is_empty() || !scheduled.is_empty();
-    let has_content = |block: &Block| match block {
-        Block::Tasks => !tasks.is_empty(),
-        Block::Messages => has_messages,
-        Block::Running => !background.is_empty(),
-        Block::Mcp => true,
-    };
+    let ServersSummary {
+        failed: mcp_alert,
+        text: mcp_text,
+    } = ServersSummary::of(alive, &servers, &hidden);
     // A card shows unfolded in the column, or alone as its badge's popover.
     let is_open = |block: Block, from_badge: bool| {
         if from_badge {
@@ -244,7 +233,7 @@ pub fn FloatingBlocks(in_view: Signal<Option<InView>>) -> Element {
         .blocks
         .order()
         .into_iter()
-        .filter(has_content)
+        .filter(|block| blocks_view::has_content(entry, *block))
         .collect();
     let mut boxes = Vec::new();
     if let Some(column) = column {
@@ -325,7 +314,7 @@ pub fn FloatingBlocks(in_view: Signal<Option<InView>>) -> Element {
                         agent,
                         block: Block::Running,
                         title: background_head.title,
-                        icon: background_head.icon(),
+                        icon: background_icon(&background_head),
                         running: background_head.running,
                         summary: background_head.summary.clone(),
                         alert: false,
@@ -333,7 +322,7 @@ pub fn FloatingBlocks(in_view: Signal<Option<InView>>) -> Element {
                         badge_mode: card_box.from_badge,
                         wide: false,
                         shown: card_box.cards.clone(),
-                        RunningBody { agent, tasks: background.clone(), finished_rows, subagent_tasks: subagent_tasks.clone() }
+                        RunningBody { agent, tasks: background.clone(), finished_shown, subagent_tasks: subagent_tasks.clone() }
                     }
                 }
                 if block == Block::Mcp {
@@ -374,7 +363,7 @@ pub fn FloatingBlocks(in_view: Signal<Option<InView>>) -> Element {
                     Badge { agent, block: Block::Messages, pressed: badge == Some(Block::Messages), icon: IconKind::Message, running: false, text: sent.to_string(), label: "Messages, {messages_label}", alert: false }
                 }
                 if block == Block::Running {
-                    Badge { agent, block: Block::Running, pressed: badge == Some(Block::Running), icon: background_head.icon(), running: background_head.running, text: background_head.badge.clone(), label: "{background_head.label}, {background_head.summary}", alert: false }
+                    Badge { agent, block: Block::Running, pressed: badge == Some(Block::Running), icon: background_icon(&background_head), running: background_head.running, text: background_head.badge.clone(), label: "{background_head.label}, {background_head.summary}", alert: false }
                 }
                 if block == Block::Mcp {
                     Badge { agent, block: Block::Mcp, pressed: badge == Some(Block::Mcp), icon: IconKind::Plug, running: false, text: "MCP", label: "MCP servers, {mcp_text}", alert: mcp_alert }
@@ -462,59 +451,12 @@ fn FoldButton(
     }
 }
 
-/// The head of the background block and its badge: the spinner and "Running" only while a task
-/// runs.
-#[derive(Debug)]
-struct BackgroundHead {
-    running: bool,
-    title: &'static str,
-    /// The badge's tooltip, before the summary.
-    label: &'static str,
-    summary: String,
-    badge: String,
-}
-
-impl BackgroundHead {
-    fn new(tasks: &[BackgroundTask]) -> Self {
-        let count = |status: BackgroundTaskStatus| {
-            tasks.iter().filter(|task| task.status == status).count()
-        };
-        let running = count(BackgroundTaskStatus::Running);
-        if running > 0 {
-            return Self {
-                running: true,
-                title: "Running",
-                label: "Running in the background",
-                summary: format!("{running} running"),
-                badge: running.to_string(),
-            };
-        }
-        let ended = [
-            (BackgroundTaskStatus::Done, "done"),
-            (BackgroundTaskStatus::Failed, "failed"),
-            (BackgroundTaskStatus::Stopped, "stopped"),
-        ];
-        let counts: Vec<String> = ended
-            .into_iter()
-            .map(|(status, word)| (count(status), word))
-            .filter(|(number, _)| *number > 0)
-            .map(|(number, word)| format!("{number} {word}"))
-            .collect();
-        Self {
-            running: false,
-            title: "Background",
-            label: "Background tasks",
-            summary: counts.join(", "),
-            badge: tasks.len().to_string(),
-        }
-    }
-
-    fn icon(&self) -> IconKind {
-        if self.running {
-            IconKind::Running
-        } else {
-            IconKind::Circle
-        }
+/// The spinner turns only while a task runs.
+fn background_icon(head: &BackgroundHead) -> IconKind {
+    if head.running {
+        IconKind::Running
+    } else {
+        IconKind::Circle
     }
 }
 
@@ -617,26 +559,14 @@ fn Badge(
 
 #[component]
 fn TasksBody(tasks: Vec<TaskListItem>) -> Element {
-    let done = tasks
-        .iter()
-        .filter(|task| task.status == TaskStatus::Completed)
-        .count();
-    let percent = done * 100 / tasks.len().max(1);
+    let percent = TaskCount::of(&tasks).percent();
     rsx! {
         div { class: "bar small", div { class: "bar-fill done", style: "width: {percent}%" } }
         div { class: "task-list", role: "list", "data-kept-rows": KEPT_ROWS,
             for (index, task) in tasks.into_iter().enumerate() {
                 {
-                    let (class, words) = match task.status {
-                        TaskStatus::Completed => ("task done", "done"),
-                        TaskStatus::InProgress => ("task doing", "in progress"),
-                        TaskStatus::Pending => ("task todo", "not started"),
-                    };
-                    let text = if task.status == TaskStatus::InProgress && !task.active_form.is_empty() {
-                        task.active_form.clone()
-                    } else {
-                        task.content.clone()
-                    };
+                    let (class, words) = task_list::class_and_word(task.status);
+                    let text = task_list::text(&task);
                     rsx! {
                         div { key: "{index}", class, role: "listitem",
                             if task.status == TaskStatus::Completed {
@@ -653,77 +583,6 @@ fn TasksBody(tasks: Vec<TaskListItem>) -> Element {
                 }
             }
         }
-    }
-}
-
-/// Which finished background tasks the block lists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FinishedRows {
-    /// None: the block lists the running tasks alone, until "Show finished".
-    Hidden,
-    All,
-}
-
-/// The background block's rows: every running task in the order they started, then the finished
-/// ones, the latest to end first.
-#[derive(Debug)]
-struct BackgroundRows {
-    tasks: Vec<BackgroundTask>,
-    /// The finished tasks left out.
-    hidden: usize,
-    /// Finished tasks exist: the block offers to fold or unfold them.
-    foldable: bool,
-}
-
-impl BackgroundRows {
-    fn new(tasks: Vec<BackgroundTask>, finished_rows: FinishedRows) -> Self {
-        let (mut running, mut finished): (Vec<BackgroundTask>, Vec<BackgroundTask>) = tasks
-            .into_iter()
-            .partition(|task| task.status == BackgroundTaskStatus::Running);
-        running.sort_by_key(|task| task.started_at);
-        finished.sort_by_key(|task| Reverse(task.ended_at.unwrap_or(task.started_at)));
-        let foldable = !finished.is_empty();
-        let hidden = match finished_rows {
-            FinishedRows::Hidden => finished.len(),
-            FinishedRows::All => {
-                running.extend(finished);
-                0
-            }
-        };
-        Self {
-            tasks: running,
-            hidden,
-            foldable,
-        }
-    }
-}
-
-fn elapsed(task: &BackgroundTask, now: SystemTime) -> Option<Duration> {
-    let end = match task.ended_at {
-        Some(ended) => ended.to_system_time()?,
-        None => now,
-    };
-    let start = task.started_at.to_system_time()?;
-    // The daemon's clock may run ahead of the laptop's: a task that starts later than now has
-    // just started.
-    Some(end.duration_since(start).unwrap_or(Duration::ZERO))
-}
-
-fn task_meta(task: &BackgroundTask, now: SystemTime) -> String {
-    let time = elapsed(task, now)
-        .map(|duration| format::duration(Duration::from_secs(duration.as_secs())))
-        .unwrap_or_default();
-    let calls = format::count(
-        usize::try_from(task.tool_calls).unwrap_or(usize::MAX),
-        "tool call",
-        "tool calls",
-    );
-    match (task.status, task.kind) {
-        (BackgroundTaskStatus::Running, BackgroundTaskKind::Agent) => format!("{calls}, {time}"),
-        (BackgroundTaskStatus::Running, BackgroundTaskKind::Command) => format!("running, {time}"),
-        (BackgroundTaskStatus::Stopped, _) => "Stopped".to_owned(),
-        (BackgroundTaskStatus::Done, _) => format!("Done in {time}"),
-        (BackgroundTaskStatus::Failed, _) => format!("Failed after {time}"),
     }
 }
 
@@ -750,41 +609,33 @@ struct SubagentTask {
 fn RunningBody(
     agent: AgentId,
     tasks: Vec<BackgroundTask>,
-    finished_rows: FinishedRows,
+    finished_shown: bool,
     /// The subagents' tasks, which the map opens on.
     subagent_tasks: Vec<SubagentTask>,
 ) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
     let now = now();
-    let BackgroundRows {
-        tasks,
-        hidden,
-        foldable,
-    } = BackgroundRows::new(tasks, finished_rows);
-    let fold_text = if hidden > 0 {
-        format!("Show {hidden} finished")
-    } else {
-        "Show less".to_owned()
-    };
+    let rows = BackgroundRows::new(tasks);
+    let fold_label = rows.fold_label(finished_shown);
+    let finished = rows.finished.into_iter().filter(|_| finished_shown);
+    let tasks: Vec<BackgroundTask> = rows.running.into_iter().chain(finished).collect();
     let map_keys = cockpit.state.read().prefs.keys.shown(Command::AgentMap);
     rsx! {
         div { class: "running-list scroll", "data-kept-rows": KEPT_ROWS,
             for task in tasks {
                 {
-                    let meta = task_meta(&task, now);
+                    let meta = background_tasks::task_meta(&task, now);
                     let running = task.status == BackgroundTaskStatus::Running;
-                    let state_class = match task.status {
-                        BackgroundTaskStatus::Running => "background-task running",
-                        BackgroundTaskStatus::Stopped => "background-task stopped",
-                        BackgroundTaskStatus::Done => "background-task done",
-                        BackgroundTaskStatus::Failed => "background-task failed",
-                    };
+                    let state_class = format!(
+                        "background-task {}",
+                        background_tasks::status_class(task.status),
+                    );
                     let icon = match task.kind {
                         BackgroundTaskKind::Agent => IconKind::Person,
                         BackgroundTaskKind::Command => IconKind::Terminal,
                     };
-                    let stop_label = format!("Stop: {}", task.description);
+                    let stop_label = background_tasks::stop_label(&task);
                     let id = task.id.clone();
                     let subagent = subagent_tasks
                         .iter()
@@ -793,7 +644,7 @@ fn RunningBody(
                     rsx! {
                         div {
                             key: "{task.id.as_str()}",
-                            class: if subagent.is_some() { format!("{state_class} opens") } else { state_class.to_owned() },
+                            class: if subagent.is_some() { format!("{state_class} opens") } else { state_class.clone() },
                             title: task_title(&task.description, &meta, subagent.is_some()),
                             onclick: move |_| {
                                 if let Some(item) = subagent {
@@ -848,12 +699,12 @@ fn RunningBody(
             }
         }
         div { class: "running-foot",
-            if foldable {
+            if let Some(label) = fold_label {
                 button {
                     class: "running-fold",
-                    aria_expanded: hidden == 0,
+                    aria_expanded: finished_shown,
                     onclick: move |_| cockpit.update(|state| state.ui.toggle_finished_tasks(agent)),
-                    "{fold_text}"
+                    "{label}"
                 }
             }
             span { class: "spacer" }
@@ -870,7 +721,6 @@ fn RunningBody(
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{BackgroundTaskId, Timestamp};
     use serde_json::json;
 
     use super::*;
@@ -889,151 +739,6 @@ mod tests {
             "Run the network loss simulation against the staging relay\n5 tool calls, 2 min 41 s. Click to show it in the agent map."
         );
         assert_eq!(command, "cargo test -p calc-stream\nRunning, 48 s.");
-    }
-
-    fn task(status: BackgroundTaskStatus, kind: BackgroundTaskKind) -> BackgroundTask {
-        BackgroundTask {
-            id: BackgroundTaskId::new("task-1".to_owned()),
-            kind,
-            description: "Review the parser".to_owned(),
-            status,
-            started_at: Timestamp::from_unix_millis(1_000_000),
-            ended_at: None,
-            tool_calls: 5,
-            call: None,
-        }
-    }
-
-    #[test]
-    fn running_tasks_count_their_time_and_ended_ones_stop_counting() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_041);
-        let agent = task(BackgroundTaskStatus::Running, BackgroundTaskKind::Agent);
-        let command = task(BackgroundTaskStatus::Running, BackgroundTaskKind::Command);
-        let mut done = task(BackgroundTaskStatus::Done, BackgroundTaskKind::Command);
-        done.ended_at = Some(Timestamp::from_unix_millis(1_012_000));
-
-        assert_eq!(task_meta(&agent, now), "5 tool calls, 41 s");
-        assert_eq!(task_meta(&command, now), "running, 41 s");
-        assert_eq!(task_meta(&done, now), "Done in 12 s");
-    }
-
-    #[test]
-    fn a_task_started_by_a_clock_ahead_of_the_laptops_reads_zero_seconds() {
-        let behind = SystemTime::UNIX_EPOCH + Duration::from_secs(997);
-        let command = task(BackgroundTaskStatus::Running, BackgroundTaskKind::Command);
-
-        assert_eq!(task_meta(&command, behind), "running, 0 s");
-    }
-
-    /// A task started and ended that many seconds after the epoch; `ended` is `None` while it runs.
-    fn timed(
-        id: &str,
-        status: BackgroundTaskStatus,
-        started: u64,
-        ended: Option<u64>,
-    ) -> BackgroundTask {
-        BackgroundTask {
-            id: BackgroundTaskId::new(id.to_owned()),
-            started_at: Timestamp::from_unix_millis(started * 1_000),
-            ended_at: ended.map(|ended| Timestamp::from_unix_millis(ended * 1_000)),
-            ..task(status, BackgroundTaskKind::Agent)
-        }
-    }
-
-    fn ids(rows: &BackgroundRows) -> Vec<&str> {
-        rows.tasks.iter().map(|task| task.id.as_str()).collect()
-    }
-
-    #[test]
-    fn running_tasks_come_first_as_they_started_then_the_latest_finished() {
-        use BackgroundTaskStatus::{Done, Running, Stopped};
-        // In the daemon's order: the order the tasks started.
-        let tasks = vec![
-            timed("early-done", Done, 10, Some(90)),
-            timed("first-running", Running, 20, None),
-            timed("late-done", Done, 30, Some(40)),
-            timed("stopped", Stopped, 50, Some(60)),
-            timed("second-running", Running, 70, None),
-        ];
-
-        let rows = BackgroundRows::new(tasks, FinishedRows::All);
-
-        assert_eq!(
-            ids(&rows),
-            [
-                "first-running",
-                "second-running",
-                "early-done",
-                "stopped",
-                "late-done"
-            ]
-        );
-        assert_eq!((rows.hidden, rows.foldable), (0, true));
-
-        let running_only =
-            BackgroundRows::new(vec![timed("only", Running, 0, None)], FinishedRows::All);
-        assert_eq!((running_only.hidden, running_only.foldable), (0, false));
-    }
-
-    #[test]
-    fn the_fold_lists_the_running_tasks_alone() {
-        use BackgroundTaskStatus::{Done, Failed, Running};
-        let tasks = vec![
-            timed("running", Running, 0, None),
-            timed("failed", Failed, 1, Some(10)),
-            timed("done-11", Done, 2, Some(11)),
-            timed("done-12", Done, 3, Some(12)),
-            timed("done-13", Done, 4, Some(13)),
-            timed("done-14", Done, 5, Some(14)),
-        ];
-
-        let folded = BackgroundRows::new(tasks.clone(), FinishedRows::Hidden);
-        assert_eq!(ids(&folded), ["running"]);
-        assert_eq!((folded.hidden, folded.foldable), (5, true));
-
-        let unfolded = BackgroundRows::new(tasks.clone(), FinishedRows::All);
-        assert_eq!(unfolded.tasks.len(), 6);
-        assert_eq!((unfolded.hidden, unfolded.foldable), (0, true));
-
-        // The head counts every task, the folded ones too.
-        let head = BackgroundHead::new(&tasks);
-        assert_eq!(
-            (head.summary.as_str(), head.badge.as_str()),
-            ("1 running", "1")
-        );
-        let ended: Vec<BackgroundTask> = tasks.into_iter().skip(1).collect();
-        let head = BackgroundHead::new(&ended);
-        assert_eq!(
-            (head.title, head.summary.as_str()),
-            ("Background", "4 done, 1 failed")
-        );
-        assert_eq!(head.badge, "5");
-    }
-
-    #[test]
-    fn the_background_head_says_running_only_while_a_task_runs() {
-        let running = task(BackgroundTaskStatus::Running, BackgroundTaskKind::Agent);
-        let stopped = task(BackgroundTaskStatus::Stopped, BackgroundTaskKind::Command);
-        let done = task(BackgroundTaskStatus::Done, BackgroundTaskKind::Command);
-
-        let head = BackgroundHead::new(&[running, stopped.clone()]);
-        assert_eq!((head.title, head.icon()), ("Running", IconKind::Running));
-        assert_eq!(
-            (head.summary.as_str(), head.badge.as_str()),
-            ("1 running", "1")
-        );
-
-        let head = BackgroundHead::new(std::slice::from_ref(&stopped));
-        assert_eq!((head.title, head.icon()), ("Background", IconKind::Circle));
-        assert!(!head.running);
-        assert_eq!(
-            (head.summary.as_str(), head.badge.as_str()),
-            ("1 stopped", "1")
-        );
-
-        let head = BackgroundHead::new(&[stopped, done.clone(), done]);
-        assert_eq!(head.summary, "2 done, 1 stopped");
-        assert_eq!(head.badge, "3");
     }
 
     #[test]

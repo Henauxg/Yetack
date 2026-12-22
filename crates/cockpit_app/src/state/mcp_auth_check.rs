@@ -8,7 +8,8 @@
 //! - a credential the server still refuses leaves the server `failed`, with Claude Code's error;
 //! - a server that needs a sign-in stays `needs-auth`, and only then does the page offer one.
 //!
-//! The app tries once for each time a server becomes `needs-auth`, for each agent.
+//! The app tries once for each time a server becomes `needs-auth`, for each agent whose servers it
+//! shows: every agent on the desktop, and on the phone the one whose servers are on the screen.
 
 use std::collections::BTreeMap;
 
@@ -36,7 +37,8 @@ pub enum AuthCheck {
 pub type AuthChecks = BTreeMap<(AgentId, String), AuthCheck>;
 
 /// The requests of the checks: a reconnect for each server newly `needs-auth`, then a status
-/// request once Claude Code tried. A check starts only while the agent's machine is connected.
+/// request once Claude Code tried. A check starts only while the agent's machine is connected and
+/// the app shows the agent's servers.
 /// Forgets the checks of the servers that left `needs-auth`, so that the next time one needs it,
 /// the app tries again.
 pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
@@ -59,9 +61,12 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
                 .get(key)
                 .is_none_or(|status| *status == McpServerStatus::NeedsAuth)
     });
+    let shown = state.ui.shown.mcp;
     let needs_auth = listed
         .into_iter()
-        .filter(|(_, status)| *status == McpServerStatus::NeedsAuth)
+        .filter(|((agent, _), status)| {
+            shown.includes(*agent) && *status == McpServerStatus::NeedsAuth
+        })
         .map(|(key, _)| key);
     for (agent, server) in needs_auth {
         let key = (agent, server.clone());
@@ -155,7 +160,10 @@ mod tests {
     use crate::state::app_state::ConnectionState;
     use crate::state::drafts::Drafts;
     use crate::state::fixtures::{MACHINE, the_machine_mut};
-    use crate::state::{Loadable, apply_response, mcp_reconnect, mcp_sign_in, state_with, summary};
+    use crate::state::{
+        AgentEntry, Loadable, ShownServers, apply_response, mcp_reconnect, mcp_sign_in, state_with,
+        summary,
+    };
 
     const SERVER: &str = "builds";
 
@@ -209,6 +217,42 @@ mod tests {
             ErrorCode::Internal,
             "Server status: needs-auth".to_owned(),
         )))
+    }
+
+    #[test]
+    fn an_app_that_shows_no_server_checks_none_until_it_does() {
+        let mut state = listing(McpServerStatus::NeedsAuth);
+        state.ui.shown.mcp = ShownServers::None;
+
+        let hidden = needed_requests(&mut state).len();
+        state.ui.shown.mcp = ShownServers::Agent(agent());
+
+        assert_eq!((hidden, needed_requests(&mut state).len()), (0, 1));
+    }
+
+    #[test]
+    fn one_agents_servers_on_the_screen_leave_the_other_agents_ones_alone() {
+        let mut state = listing(McpServerStatus::NeedsAuth);
+        let other = AgentId::new(2);
+        let mut entry = AgentEntry::new(summary(2, AgentStatus::Idle));
+        entry.details = state.agents[&agent()].details.clone();
+        state.agents.insert(other, entry);
+        let reconnected = |state: &mut AppState| -> Vec<AgentId> {
+            let asked = needed_requests(state).into_iter();
+            asked
+                .filter_map(|outgoing| match outgoing.request {
+                    Request::AgentMcpReconnect(params) => Some(params.agent),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        state.ui.shown.mcp = ShownServers::Agent(other);
+        let one = reconnected(&mut state);
+        state.ui.shown.mcp = ShownServers::EveryAgent;
+
+        assert_eq!(one, [other]);
+        assert_eq!(reconnected(&mut state), [agent()]);
     }
 
     /// Runs one check to its end: the reconnect, Claude Code's answer, then the status it gives.

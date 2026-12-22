@@ -3,10 +3,10 @@
 
 use std::time::Instant;
 
-use cockpit_app::format;
+use cockpit_app::state::mcp_reconnect;
 use cockpit_app::state::mcp_sign_in::{self, Finish, SignIn};
-use cockpit_app::state::{mcp_auth_check, mcp_reconnect};
-use cockpit_protocol::{AgentId, McpServerStatus};
+use cockpit_app::state::mcp_sign_in_box::{self, BoxTone, SignInStage};
+use cockpit_protocol::{AgentId, McpServer};
 use dioxus::dioxus_core::spawn_forever;
 use dioxus::prelude::*;
 
@@ -14,57 +14,31 @@ use crate::browser;
 use crate::connection::{Clock, Cockpit};
 use crate::ui::presence::use_presence;
 
-/// What the box shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Shown {
-    /// The server says it needs a sign-in, and the app reconnects it first to see whether it does
-    /// (see `mcp_auth_check`).
-    Checking,
-    /// The server needs a sign-in, and none runs.
-    Offer,
-    Step(SignIn),
-}
+/// What a listener's failure calls the device the app runs on.
+const THIS_DEVICE: &str = "this computer";
 
-impl Shown {
-    fn class(&self) -> &'static str {
-        match self {
-            Self::Step(SignIn::SignedIn { .. }) => "mcp-sign-in-box done-box",
-            Self::Step(SignIn::Failed(_)) => "mcp-sign-in-box error-box",
-            Self::Checking | Self::Offer | Self::Step(_) => "mcp-sign-in-box warning-box",
-        }
+fn box_class(tone: BoxTone) -> &'static str {
+    match tone {
+        BoxTone::Done => "mcp-sign-in-box done-box",
+        BoxTone::Failed => "mcp-sign-in-box error-box",
+        BoxTone::Waiting => "mcp-sign-in-box warning-box",
     }
 }
 
 #[component]
-pub fn SignInBox(
-    agent: AgentId,
-    server: String,
-    status: McpServerStatus,
-    machine: String,
-) -> Element {
+pub fn SignInBox(agent: AgentId, server: McpServer, machine: String) -> Element {
     let cockpit: Cockpit = use_context();
     let clock: Clock = use_context();
-    let sign_in = mcp_sign_in::shown(&cockpit.state.read(), agent, &server, Instant::now());
+    let current = SignInStage::of(&cockpit.state.read(), agent, &server, Instant::now());
     // "Signed in" leaves after a few seconds: the clock's tick renders the box again.
-    if matches!(sign_in, Some(SignIn::SignedIn { .. })) {
+    if matches!(current, Some(SignInStage::Step(SignIn::SignedIn { .. }))) {
         let _ = (clock.0)();
     }
-    let current = match sign_in {
-        Some(sign_in) => Some(Shown::Step(sign_in)),
-        None if status == McpServerStatus::NeedsAuth => {
-            if mcp_auth_check::checked_already(&cockpit.state.read(), agent, &server) {
-                Some(Shown::Offer)
-            } else {
-                Some(Shown::Checking)
-            }
-        }
-        None => None,
-    };
     // The box folds shut as it leaves, once the server connected.
     let Some(shown) = use_presence(current) else {
         return rsx! {};
     };
-    let class = shown.value.class();
+    let class = box_class(shown.value.tone());
     rsx! {
         div {
             key: "{shown.opening}",
@@ -73,7 +47,7 @@ pub fn SignInBox(
             inert: shown.leaving.then_some(true),
             div { class: "mcp-sign-in-body",
                 div { class: "{class}",
-                    SignInBody { agent, server, shown: shown.value, machine }
+                    SignInBody { agent, server: server.name, stage: shown.value, machine }
                 }
             }
         }
@@ -81,86 +55,66 @@ pub fn SignInBox(
 }
 
 #[component]
-fn SignInBody(agent: AgentId, server: String, shown: Shown, machine: String) -> Element {
+fn SignInBody(agent: AgentId, server: String, stage: SignInStage, machine: String) -> Element {
     let cockpit: Cockpit = use_context();
     let start_server = server.clone();
     let start = move |_| {
         let server = start_server.clone();
         cockpit.change(|state| mcp_sign_in::start(state, agent, &server));
-        cockpit_link::drive_sign_ins(cockpit.state, cockpit.sender(), move |url| {
+        cockpit_link::drive_sign_ins(cockpit.state, cockpit.sender(), THIS_DEVICE, move |url| {
             open_page(cockpit, url);
         });
     };
-    match shown {
-        Shown::Checking => rsx! {
-            Busy { text: "Reconnecting to see whether it needs a sign-in…" }
-        },
-        Shown::Offer => rsx! {
+    if let Some(text) = stage.busy_words() {
+        return rsx! {
+            p { class: "mcp-sign-in-text busy", aria_busy: true,
+                span { class: "spinner", aria_hidden: true }
+                "{text}"
+            }
+        };
+    }
+    match stage {
+        SignInStage::Offer => rsx! {
             div { class: "mcp-sign-in-offer",
-                p { class: "mcp-sign-in-text", "{server} needs you to sign in." }
+                p { class: "mcp-sign-in-text", "{mcp_sign_in_box::offer_text(&server)}" }
                 button {
                     class: "button primary small",
-                    title: "Opens the sign-in page in your browser. The sign-in is saved for this agent's profile on {machine}. New agents of the profile use it, and running ones once they reconnect.",
+                    title: mcp_sign_in_box::sign_in_title(&machine),
                     onclick: start,
-                    "Sign in"
+                    "{mcp_sign_in_box::SIGN_IN}"
                 }
             }
         },
-        Shown::Step(SignIn::Starting) => rsx! {
-            Busy { text: "Opening the sign-in page…" }
-        },
-        Shown::Step(SignIn::InBrowser(waiting)) => rsx! {
+        SignInStage::Step(SignIn::InBrowser(waiting)) => rsx! {
             Waiting { agent, server, url: waiting.url, finish: waiting.finish }
         },
-        Shown::Step(SignIn::Finishing) => rsx! {
-            Busy { text: "Finishing the sign-in…" }
+        SignInStage::Step(SignIn::SignedIn { .. }) => rsx! {
+            p { class: "mcp-sign-in-text", "{mcp_sign_in_box::SIGNED_IN}" }
         },
-        Shown::Step(SignIn::Connecting { .. }) => rsx! {
-            Busy { text: "Signed in. Waiting for the server to connect…" }
-        },
-        Shown::Step(SignIn::SignedIn { .. }) => rsx! {
-            p { class: "mcp-sign-in-text", "Signed in." }
-        },
-        Shown::Step(SignIn::NotConnected { status, error }) => {
-            let text = not_connected_text(status, error.as_deref());
+        SignInStage::Step(SignIn::NotConnected { status, error }) => {
+            let text = mcp_sign_in_box::not_connected_text(status, error.as_deref());
             rsx! {
                 p { class: "mcp-sign-in-text", "{text}" }
                 div { class: "card-actions",
                     button {
                         class: "button small",
                         onclick: move |_| cockpit.change(|state| mcp_reconnect::start(state, agent, &server)),
-                        "Reconnect"
+                        "{mcp_sign_in_box::RECONNECT}"
                     }
                 }
             }
         }
-        Shown::Step(SignIn::Failed(reason)) => rsx! {
-            p { class: "mcp-sign-in-text", "Sign-in failed: {reason}" }
+        SignInStage::Step(SignIn::Failed(reason)) => rsx! {
+            p { class: "mcp-sign-in-text", "{mcp_sign_in_box::failed_text(&reason)}" }
             div { class: "card-actions",
-                button { class: "button small", onclick: start, "Try again" }
+                button { class: "button small", onclick: start, "{mcp_sign_in_box::TRY_AGAIN}" }
             }
-            p { class: "mcp-sign-in-note",
-                "You can also sign in with /mcp in a terminal on {machine}, with this agent's profile."
-            }
+            p { class: "mcp-sign-in-note", "{mcp_sign_in_box::terminal_note(&machine)}" }
         },
-    }
-}
-
-fn not_connected_text(status: Option<McpServerStatus>, error: Option<&str>) -> String {
-    let start = "Signed in, but the server did not connect";
-    match (status.map(format::mcp_status_label), error) {
-        (None, _) => format!("{start}."),
-        (Some(status), None) => format!("{start}: {status}."),
-        (Some(status), Some(error)) => format!("{start}: {status}. {error}"),
-    }
-}
-
-#[component]
-fn Busy(text: &'static str) -> Element {
-    rsx! {
-        p { class: "mcp-sign-in-text busy", aria_busy: true,
-            span { class: "spinner", aria_hidden: true }
-            "{text}"
+        // They have busy words.
+        SignInStage::Checking
+        | SignInStage::Step(SignIn::Starting | SignIn::Finishing(_) | SignIn::Connecting { .. }) => {
+            rsx! {}
         }
     }
 }
@@ -170,20 +124,8 @@ fn Waiting(agent: AgentId, server: String, url: String, finish: Finish) -> Eleme
     let cockpit: Cockpit = use_context();
     let mut pasted = use_signal(String::new);
     let mut paste_error = use_signal(|| None::<&'static str>);
-    let note = match &finish {
-        Finish::Connector => Some("The server connects once the sign-in ends there.".to_owned()),
-        Finish::ClaudeListens | Finish::AppListens { .. } => None,
-        Finish::Paste { reason } => Some(format!(
-            "{reason} After you approve, the browser opens a page that does not load. Copy that page's address and paste it here."
-        )),
-    };
-    let paste_label = match &finish {
-        Finish::Paste { .. } => Some("Address of the page"),
-        Finish::ClaudeListens | Finish::AppListens { .. } => {
-            Some("Page did not load? Paste its address")
-        }
-        Finish::Connector => None,
-    };
+    let note = mcp_sign_in_box::finish_note(&finish);
+    let paste_label = mcp_sign_in_box::paste_label(&finish);
     let paste_server = server.clone();
     let mut finish_with_paste = move || match mcp_sign_in::check_pasted(&pasted.read()) {
         Ok(callback_url) => {
@@ -199,7 +141,7 @@ fn Waiting(agent: AgentId, server: String, url: String, finish: Finish) -> Eleme
     rsx! {
         p { class: "mcp-sign-in-text busy", aria_busy: true,
             span { class: "spinner", aria_hidden: true }
-            "Sign in to {server} in your browser."
+            "{mcp_sign_in_box::in_browser_text(&server)}"
         }
         if let Some(note) = note {
             p { class: "mcp-sign-in-note", "{note}" }
@@ -210,7 +152,7 @@ fn Waiting(agent: AgentId, server: String, url: String, finish: Finish) -> Eleme
                 input {
                     class: "text-field",
                     r#type: "url",
-                    placeholder: "http://localhost:…/callback?code=…",
+                    placeholder: mcp_sign_in_box::PASTE_PLACEHOLDER,
                     aria_label: "{label}",
                     aria_invalid: paste_error().is_some(),
                     value: "{pasted}",
@@ -235,7 +177,7 @@ fn Waiting(agent: AgentId, server: String, url: String, finish: Finish) -> Eleme
             }
         }
         div { class: "card-actions",
-            button { class: "link-button", onclick: open_again, "Open the page again" }
+            button { class: "link-button", onclick: open_again, "{mcp_sign_in_box::OPEN_AGAIN}" }
             button {
                 class: "link-button",
                 onclick: move |_| cockpit.update(|state| mcp_sign_in::cancel(state, agent, &cancel_server)),

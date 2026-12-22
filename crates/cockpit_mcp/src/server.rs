@@ -4,10 +4,10 @@ use std::collections::VecDeque;
 use std::io;
 
 use cockpit_client::Transport;
-use cockpit_daemon::{LIST_TERMINALS_TOOL, MCP_SERVER_NAME, READ_TERMINAL_TOOL};
+use cockpit_daemon::{LIST_TERMINALS_TOOL, READ_TERMINAL_TOOL};
 use cockpit_protocol::{
-    AgentId, MAX_TEXT_LINES, MAX_WAIT_MS, SHARE_LABEL, TERMINAL_WORD, TerminalCursor, TerminalExit,
-    TerminalId, TerminalInfo, TextRead,
+    AgentId, MAX_TEXT_LINES, MAX_WAIT_MS, MCP_SERVER_NAME, SHARE_LABEL, TERMINAL_WORD,
+    TerminalCursor, TerminalExit, TerminalId, TerminalInfo, TextRead,
 };
 use serde_json::{Value, json};
 use strum::{EnumString, IntoStaticStr, VariantArray};
