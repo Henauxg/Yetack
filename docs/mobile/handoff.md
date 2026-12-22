@@ -23,6 +23,7 @@ The phone app is the crate `crates/cockpit_mobile`. It shares the state with the
   7. Images in the chat, the full-screen viewer, and the composer's + (`ui/images.rs`, `ui/attachments.rs`, `ui/pick_images.js`).
   8. Files, diffs and tabs (`files_view.rs`, `file_view.rs`, `tabs_view.rs`, `ui/files.rs`, `ui/file.rs`, `ui/tabs.rs`).
   9. The list of a typed "/" word (`ui/slash_list.rs`).
+  10. The chat's ⋮ menu, the tasks, running work and messages, and the MCP servers (`blocks_view.rs`, `mcp_view.rs`, `ui/agent_menu.rs`, `ui/blocks.rs`, `ui/mcp.rs`, `ui/mcp_sign_in.rs`).
 - The messages not sent yet outlive the app (`unsent.rs`), and the app starts afresh when Android opens it twice in one process (`android/MainActivity.kt`).
 
 The words and rules both apps show live in `cockpit_app` (`state::composer`, `state::cards`, `state::resume`, `state::sign_in_card`, `render`'s diff words), and the desktop uses them. Keep it so: a sentence the phone needs that the desktop already writes moves there, with its test.
@@ -31,7 +32,7 @@ The words and rules both apps show live in `cockpit_app` (`state::composer`, `st
 
 - Navigation: no bottom bar. A tap on an agent opens its chat. The chat's top bar has back, the title, a tabs icon and a menu.
 - The phone selects an agent only while its page is open (`SelectionRule::Explicit`).
-- The phone shows no git, terminals or dictation yet (`ui.shown`).
+- The phone shows no git and does not dictate (`ui.shown`). It asks a server only for what a screen shows.
 - `cockpit_link` depends on Dioxus. `MIN_DAEMON_PROTOCOL` is the first release that ships the phone app.
 - Machine 0's "no daemon answers" is `Disconnected { retry_at: None }`. "Retry now" stays on an older daemon's card.
 - The window build opens links with the `webbrowser` crate, which Dioxus desktop already brings.
@@ -44,22 +45,21 @@ The words and rules both apps show live in `cockpit_app` (`state::composer`, `st
 
 ## What is left, in order
 
-1. Two slices are being built, each on its branch. If a branch below is gone, its slice is on `main`: see `git log origin/main`.
-   - `feat/phone-terminals`: an agent's terminals, the key row over the keyboard and their menu (nav-4-focus 10, common-screens 48 to 50).
-   - `feat/phone-blocks`: the chat's ⋮ menu, the tasks, running work and messages, and the MCP servers (nav-4-focus 12, common-screens 37 and 38).
-
-   Each then needs `main` merged into it, a review by another agent, a look on Android, and a squash merge. Both change `phone_state.rs`, `ui/pickers.rs` and `style.css`.
+1. Two branches are open. If a branch below is gone, its work is on `main`: see `git log origin/main`.
+   - `feat/phone-terminals`: an agent's terminals, the key row over the keyboard and their menu (nav-4-focus 10, common-screens 48 to 50). Built, reviewed by another agent, and `main` is merged in. The review found two faults that must be fixed before the merge: a caret moved in the hidden field sends line ends to the shell, which can run a command, and a gap in the output takes the focus and loses keys. The author's commits after 297aa5b0 fix them and the smaller findings. Then: a second look at those fixes, a check on Android, and a squash merge.
+   - `feat/terminal-output-on-demand`, from the same commit: the daemon sends a client only the output of the terminals it asks for, when the client says so in its hello. The maintainer allowed protocol changes that are needed. It goes in after the terminals.
 2. Dictation (mockup 43). The maintainer said "no dictation yet". It needs a proposal first: the desktop recognises speech on the computer itself, and a phone may need another way.
 3. A test against a real server. Nothing here has been tried on one: the demo reaches no server and refuses every send. On a server you own, send a message, send another during a turn, stop a turn, answer an approval, a question and a plan, resume an agent, attach a photo, quote a sentence, and open a file. The daemon has to be of the same day as the app: the protocol is 23 since 4e5f075d. Keep screenshots of a real server out of the repository.
 4. Smaller gaps:
    - A refused Resume offers "Try again" only, not "Move to another folder…".
    - An answered approval's card can vanish mid-fold when its call has its own line and an event comes 120 to 160 ms after the answer: the phone has no timer that prunes `cards_leaving`, as the desktop has.
-   - "Find in the chat" and "More" of the ⋮ menu's mockup, and the agent map.
    - The entries on the mobile app in `docs/todos.md` on `main`.
 
 ## Questions for the maintainer
 
 - Should the tabs list only the files the user opened? Today opening one file also lists every file the agent changed, as the desktop's side panel does.
+- Should the MCP sign-in show the host of its page before it opens it, in both apps? A server chooses that page.
+- Two apps that show one terminal both answer the queries of its shell, and the shell gets two answers. The review proposes that the daemon takes those of the app that typed or resized last.
 - Choices taken from reviews, reported, and open to a veto: a quote's number stands in the right margin, not in the sentence. Back saves a comment being typed, and only the X drops it. A photo of more than 5 megapixels is sent as a JPEG of 2000 pixels at most. Send waits while a photo is read.
 
 ## How each slice was done
