@@ -6,18 +6,19 @@ use cockpit_protocol::{
 use serde_json::Value;
 
 use crate::harness::{
-    Answered, HarnessKind, Message, PluginsReloaded, SkillsReloaded, claude, codex,
+    Answered, HarnessKind, Message, PluginsReloaded, SkillsReloaded, acp, claude, codex,
 };
 use crate::transcript::{AgentView, AnswerError, FollowUp};
 
-/// The daemon refuses these requests for Codex before they leave.
-const NO_SUCH_ANSWER: &str = "Codex answers no such request";
+/// The daemon refuses these requests for Codex and ACP agents before they leave.
+const NO_SUCH_ANSWER: &str = "the agent answers no such request";
 
 /// An agent's harness, with what it needs to read its process's lines into the agent's view.
 #[derive(Debug)]
 pub(crate) enum Harness {
     Claude(Box<claude::Reader>),
     Codex(Box<codex::Reader>),
+    Acp(Box<acp::Reader>),
 }
 
 /// Whether a process starts a new session or resumes one.
@@ -35,6 +36,7 @@ impl Harness {
         match kind {
             HarnessKind::Claude => Self::Claude(Box::new(claude::Reader::new(prompt_cache_ttl))),
             HarnessKind::Codex => Self::Codex(Box::default()),
+            HarnessKind::Acp => Self::Acp(Box::default()),
         }
     }
 
@@ -45,6 +47,7 @@ impl Harness {
                 Self::Claude(Box::new(claude::Reader::restored(prompt_cache_ttl, cost)))
             }
             HarnessKind::Codex => Self::Codex(Box::default()),
+            HarnessKind::Acp => Self::Acp(Box::default()),
         }
     }
 
@@ -56,7 +59,7 @@ impl Harness {
                 claude::tools::tool_kind(&call.tool, &call.input, servers)
             }),
             // Every call it logged has its kind.
-            Self::Codex(_) => {}
+            Self::Codex(_) | Self::Acp(_) => {}
         }
     }
 
@@ -64,6 +67,7 @@ impl Harness {
         match self {
             Self::Claude(_) => HarnessKind::Claude,
             Self::Codex(_) => HarnessKind::Codex,
+            Self::Acp(_) => HarnessKind::Acp,
         }
     }
 
@@ -77,9 +81,8 @@ impl Harness {
         match (self, message) {
             (Self::Claude(reader), Message::Claude(line)) => reader.apply(view, *line, now),
             (Self::Codex(reader), Message::Codex(message)) => reader.apply(view, *message, now),
-            (Self::Claude(_), Message::Codex(_)) | (Self::Codex(_), Message::Claude(_)) => {
-                Vec::new()
-            }
+            (Self::Acp(reader), Message::Acp(message)) => reader.apply(view, *message, now),
+            (Self::Claude(_) | Self::Codex(_) | Self::Acp(_), _) => Vec::new(),
         }
     }
 
@@ -88,6 +91,16 @@ impl Harness {
         match self {
             Self::Claude(reader) => reader.process_started(view, session),
             Self::Codex(reader) => reader.process_started(view),
+            Self::Acp(reader) => reader.process_started(view, session),
+        }
+    }
+
+    /// The process ended, before the view tells it.
+    pub(crate) fn process_ended(&mut self, view: &mut AgentView, now: Timestamp) {
+        match self {
+            // They tell a message as a whole.
+            Self::Claude(_) | Self::Codex(_) => {}
+            Self::Acp(reader) => reader.process_ended(view, now),
         }
     }
 
@@ -97,7 +110,7 @@ impl Harness {
     pub(crate) fn opened(&mut self, view: &AgentView) -> bool {
         match self {
             Self::Claude(reader) => reader.initialized(view),
-            Self::Codex(_) => false,
+            Self::Codex(_) | Self::Acp(_) => false,
         }
     }
 
@@ -105,7 +118,15 @@ impl Harness {
     pub(crate) fn must_open(&self) -> bool {
         match self {
             Self::Claude(_) => false,
-            Self::Codex(_) => true,
+            Self::Codex(_) | Self::Acp(_) => true,
+        }
+    }
+
+    /// Why the agent cannot take `prompt`, such as one with images.
+    pub(crate) fn refusal_of(&self, prompt: &Prompt) -> Option<&'static str> {
+        match self {
+            Self::Claude(_) | Self::Codex(_) => None,
+            Self::Acp(reader) => reader.refusal_of(prompt),
         }
     }
 
@@ -118,7 +139,7 @@ impl Harness {
     ) -> Option<CostUsd> {
         match self {
             Self::Claude(reader) => reader.set_restored_cost(view, cost),
-            Self::Codex(_) => None,
+            Self::Codex(_) | Self::Acp(_) => None,
         }
     }
 
@@ -127,6 +148,8 @@ impl Harness {
         match self {
             Self::Claude(reader) => reader.prompt_sent(prompt.text.clone()),
             Self::Codex(reader) => reader.prompt_sent(prompt),
+            // An ACP agent repeats no prompt.
+            Self::Acp(_) => {}
         }
     }
 
@@ -134,7 +157,7 @@ impl Harness {
     pub(crate) fn hidden_prompt_sent(&mut self, text: String) {
         match self {
             Self::Claude(reader) => reader.hidden_prompt_sent(text),
-            Self::Codex(_) => {}
+            Self::Codex(_) | Self::Acp(_) => {}
         }
     }
 
@@ -142,7 +165,7 @@ impl Harness {
     pub(crate) fn quiet_prompt_sent(&mut self, text: String) {
         match self {
             Self::Claude(reader) => reader.quiet_prompt_sent(text),
-            Self::Codex(_) => {}
+            Self::Codex(_) | Self::Acp(_) => {}
         }
     }
 
@@ -152,10 +175,12 @@ impl Harness {
         view: &mut AgentView,
         pending: &PendingId,
         answer: Answer,
+        now: Timestamp,
     ) -> Result<Answered, AnswerError> {
         match self {
             Self::Claude(reader) => reader.answer(view, pending, answer),
             Self::Codex(reader) => reader.answer(view, pending, answer),
+            Self::Acp(reader) => reader.answer(view, pending, answer, now),
         }
     }
 
@@ -164,6 +189,16 @@ impl Harness {
         match self {
             Self::Claude(reader) => claude::read_opened(reader, view, body),
             Self::Codex(reader) => reader.read_opened(view, body),
+            Self::Acp(reader) => reader.read_opened(view, body),
+        }
+    }
+
+    /// Reads the answer to [`HarnessRequest::SetModel`] and [`HarnessRequest::SetOption`] into the
+    /// view: one setting can change another.
+    pub(crate) fn read_options(&self, view: &mut AgentView, body: Value) {
+        match self {
+            Self::Acp(reader) => reader.read_options(view, body),
+            Self::Claude(_) | Self::Codex(_) => {}
         }
     }
 
@@ -171,8 +206,8 @@ impl Harness {
     pub(crate) fn read_holds_no_prompt(&self, body: &Value) -> bool {
         match self {
             Self::Claude(_) => claude::read_holds_no_prompt(body),
-            // The daemon keeps the prompts Codex cannot take yet.
-            Self::Codex(_) => true,
+            // The daemon keeps the prompts the agent cannot take yet.
+            Self::Codex(_) | Self::Acp(_) => true,
         }
     }
 
@@ -184,7 +219,7 @@ impl Harness {
     ) -> Result<ContextUsage, String> {
         match self {
             Self::Claude(_) => claude::read_context(view, body),
-            Self::Codex(_) => Err(NO_SUCH_ANSWER.to_owned()),
+            Self::Codex(_) | Self::Acp(_) => Err(NO_SUCH_ANSWER.to_owned()),
         }
     }
 
@@ -196,14 +231,14 @@ impl Harness {
     ) -> Result<Vec<McpServer>, String> {
         match self {
             Self::Claude(_) => claude::read_mcp_status(view, body),
-            Self::Codex(_) => Err(NO_SUCH_ANSWER.to_owned()),
+            Self::Codex(_) | Self::Acp(_) => Err(NO_SUCH_ANSWER.to_owned()),
         }
     }
 
     pub(crate) fn read_mcp_sign_in(&self, body: &Value) -> Result<McpSignIn, String> {
         match self {
             Self::Claude(_) => claude::read_mcp_sign_in(body),
-            Self::Codex(_) => Err(NO_SUCH_ANSWER.to_owned()),
+            Self::Codex(_) | Self::Acp(_) => Err(NO_SUCH_ANSWER.to_owned()),
         }
     }
 
@@ -217,7 +252,7 @@ impl Harness {
     ) -> Result<SkillsReloaded, String> {
         match self {
             Self::Claude(reader) => claude::read_skills_reload(reader, view, body, before),
-            Self::Codex(_) => Err(NO_SUCH_ANSWER.to_owned()),
+            Self::Codex(_) | Self::Acp(_) => Err(NO_SUCH_ANSWER.to_owned()),
         }
     }
 
@@ -231,7 +266,7 @@ impl Harness {
     ) -> Result<PluginsReloaded, String> {
         match self {
             Self::Claude(reader) => claude::read_plugins_reload(reader, view, body, before),
-            Self::Codex(_) => Err(NO_SUCH_ANSWER.to_owned()),
+            Self::Codex(_) | Self::Acp(_) => Err(NO_SUCH_ANSWER.to_owned()),
         }
     }
 }

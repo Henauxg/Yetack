@@ -1,7 +1,6 @@
 //! The mockups' icons, as SVG markup: 24 by 24 strokes drawn in the text color.
 
-use cockpit_app::state::harnesses;
-use cockpit_protocol::HarnessKind;
+use cockpit_app::state::product::Product;
 use dioxus::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +166,10 @@ pub fn Icon(kind: IconKind, size: u16) -> Element {
 
 /// The logo of a program agents run in, whose name goes beside it or in its place's label.
 #[component]
-pub fn HarnessLogo(harness: HarnessKind) -> Element {
+pub fn HarnessLogo(program: Product) -> Element {
+    let Some(path) = program.logo_path() else {
+        return rsx! {};
+    };
     rsx! {
         svg {
             class: "harness-logo",
@@ -176,7 +178,7 @@ pub fn HarnessLogo(harness: HarnessKind) -> Element {
             fill_rule: "evenodd",
             clip_rule: "evenodd",
             "aria-hidden": "true",
-            path { d: harnesses::logo_path(harness) }
+            path { d: path }
         }
     }
 }

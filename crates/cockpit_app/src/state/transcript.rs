@@ -395,6 +395,7 @@ mod tests {
             reason: None,
             answer,
             tool_call: None,
+            always: Vec::new(),
         })
     }
 
@@ -667,6 +668,7 @@ mod tests {
         let allowed = AnswerState::Answered(ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         });
         let items = [
             item(1, None, running()),
@@ -684,6 +686,7 @@ mod tests {
         let allowed = AnswerState::Answered(ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         });
         let items = [
             item(

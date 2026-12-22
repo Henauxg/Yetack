@@ -43,6 +43,7 @@ impl PlanWords {
             PlanChip::Environment => ("API key", None),
             PlanChip::NotSignedIn => ("Plan", Some(UNKNOWN.to_owned())),
             PlanChip::Provider(route) => (format::route_short_label(route), None),
+            PlanChip::OwnModels => ("Usage", None),
         };
         Self { key, value }
     }

@@ -6,8 +6,8 @@ use std::time::SystemTime;
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::machine_load::{LoadView, TurnPill};
+use cockpit_app::state::profiles;
 use cockpit_app::state::stop_session::{self, IdleSession, StopIdleView};
-use cockpit_app::state::{harnesses, profiles};
 use cockpit_protocol::{AgentId, AgentStatus, Cores};
 use dioxus::prelude::*;
 
@@ -32,7 +32,7 @@ pub fn StopSessionDialog(agent: AgentId) -> Element {
         };
         (entry.summary.title.clone(), doing)
     };
-    let process = harnesses::process(cockpit.harness(agent));
+    let process = cockpit.product(agent).process();
     rsx! {
         div {
             class: "dialog stop-session",

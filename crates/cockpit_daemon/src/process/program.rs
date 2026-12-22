@@ -44,6 +44,9 @@ const NPM_NAME: &str = "claude.cmd";
 /// The files Codex runs from, the first one found: its own program, then npm's.
 #[cfg(windows)]
 const CODEX_NAMES: [&str; 2] = ["codex.exe", "codex.cmd"];
+/// The files a bare name of an ACP profile's command can be, the first one found.
+#[cfg(any(windows, test))]
+const BARE_NAME_EXTENSIONS: [&str; 3] = [".exe", ".cmd", ".bat"];
 /// Set by a Claude Code session for the commands it runs, as when the daemon started in one: a
 /// `claude` that sees it thinks it runs inside another session.
 pub(crate) const NESTED_SESSION_ENV: &str = "CLAUDECODE";
@@ -157,6 +160,36 @@ pub(crate) fn resolve_codex(configured: &Path) -> HarnessProgram {
         path,
         leading: Vec::new(),
     }
+}
+
+/// The program of an ACP profile's command, with the words that go after it. On Windows, a bare
+/// name is a program on `PATH`, else the batch file of an npm install, which `Command` would not
+/// find. Looks for files there: it blocks.
+pub(crate) fn resolve_named(command: &ClaudeCommandLine) -> HarnessProgram {
+    #[cfg(unix)]
+    let path = PathBuf::from(command.program());
+    #[cfg(windows)]
+    let path = {
+        let folders = std::env::var_os(PATH_ENV).unwrap_or_default();
+        let folders: Vec<PathBuf> = std::env::split_paths(&folders).collect();
+        find_bare_name(command.program(), &folders, Path::is_file)
+    };
+    HarnessProgram {
+        path,
+        name: TerminalName::Words(command.words().to_vec()),
+        leading: command.leading_args().iter().map(OsString::from).collect(),
+    }
+}
+
+/// The file `program` names, found in `folders` when it is a bare name without an extension.
+#[cfg(any(windows, test))]
+fn find_bare_name(program: &str, folders: &[PathBuf], is_file: impl Fn(&Path) -> bool) -> PathBuf {
+    let bare = !program.contains(['/', '\\', '.']);
+    BARE_NAME_EXTENSIONS
+        .iter()
+        .filter(|_| bare)
+        .find_map(|extension| find_in(folders, &format!("{program}{extension}"), &is_file))
+        .unwrap_or_else(|| PathBuf::from(program))
 }
 
 /// The program `configured` names. A program other than the default one is named by its path.
@@ -414,6 +447,28 @@ mod tests {
         find_claude(path, installer, |candidate| {
             files.iter().any(|file| file == candidate)
         })
+    }
+
+    /// npm puts a `.cmd` on `PATH`, which Windows' own lookup of a bare name does not find.
+    #[test]
+    fn a_bare_name_is_a_program_or_a_batch_file_on_path() {
+        let (npm, bin) = (folder("npm"), folder("bin"));
+        let files = [
+            npm.join("qwen.cmd"),
+            npm.join("both.cmd"),
+            bin.join("both.exe"),
+        ];
+        let find = |program: &str| {
+            find_bare_name(program, &[npm.clone(), bin.clone()], |candidate| {
+                files.iter().any(|file| file == candidate)
+            })
+        };
+
+        assert_eq!(find("qwen"), npm.join("qwen.cmd"));
+        assert_eq!(find("both"), bin.join("both.exe"));
+        for program in ["missing", "qwen.cmd", "./qwen", r"C:\tools\qwen"] {
+            assert_eq!(find(program), PathBuf::from(program));
+        }
     }
 
     #[test]

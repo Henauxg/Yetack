@@ -14,7 +14,7 @@ use cockpit_protocol::{
 use tokio::sync::{mpsc, oneshot};
 
 use crate::blocking::BlockingError;
-use crate::harness::PlanUsageRead;
+use crate::harness::{ChosenOption, PlanUsageRead};
 use crate::hub::clients::ClientId;
 use crate::hub::folders::{BeforeMove, Clearing, ForkCopied, ForkOf};
 use crate::hub::harnesses::AfterVersion;
@@ -291,6 +291,10 @@ pub(crate) enum ControlPurpose {
     Interrupt(Reply),
     SetModel {
         model: String,
+        reply: Reply,
+    },
+    SetOption {
+        choice: ChosenOption,
         reply: Reply,
     },
     /// `reply` is `None` for the mode change after an approved plan.

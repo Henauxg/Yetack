@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent_option::AgentOption;
 use crate::details::{
     AgentDetails, BackgroundTask, ChangedFile, ContextUsage, McpServer, ScheduledPrompt, Subagent,
     TaskListItem, WaitingPrompt,
@@ -36,6 +37,9 @@ pub enum DetailsChange {
     ScheduledPrompts {
         scheduled_prompts: Vec<ScheduledPrompt>,
     },
+    Options {
+        options: Vec<AgentOption>,
+    },
     /// Takes out the subagents that `removed` names, then puts each of `changed` in place of the
     /// entry with its item, or at the end of the list when none has it.
     Subagents {
@@ -58,6 +62,7 @@ impl AgentDetails {
             subagents,
             waiting_prompts,
             scheduled_prompts,
+            options,
         } = self;
         let mut changes = Vec::new();
         if *tasks != older.tasks {
@@ -95,6 +100,11 @@ impl AgentDetails {
                 scheduled_prompts: scheduled_prompts.clone(),
             });
         }
+        if *options != older.options {
+            changes.push(DetailsChange::Options {
+                options: options.clone(),
+            });
+        }
         changes.extend(subagent_changes(&older.subagents, subagents));
         changes
     }
@@ -115,6 +125,7 @@ impl AgentDetails {
             DetailsChange::ScheduledPrompts { scheduled_prompts } => {
                 self.scheduled_prompts = scheduled_prompts;
             }
+            DetailsChange::Options { options } => self.options = options,
             DetailsChange::Subagents { changed, removed } => {
                 let removed: HashSet<ItemId> = removed.into_iter().collect();
                 self.subagents

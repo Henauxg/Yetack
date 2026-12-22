@@ -11,11 +11,12 @@ use cockpit_app::keymap::{Command, Keymap};
 use cockpit_app::prefs::{NotificationLevel, ProfileColor};
 use cockpit_app::state::actions::Direction;
 use cockpit_app::state::menu_keys::{self, MenuKey};
+use cockpit_app::state::product::Product;
 use cockpit_app::state::{
-    AgentEntry, AppState, Loadable, Popover, RelocateAction, actions, file_tree, git, harnesses,
+    AgentEntry, AppState, Loadable, Popover, RelocateAction, actions, file_tree, git,
     notification_levels, projects, relocate, settings, stop_session, to_handle, unread,
 };
-use cockpit_protocol::{AgentId, HarnessKind, Mark};
+use cockpit_protocol::{AgentId, Mark};
 use dioxus::prelude::*;
 
 use crate::bridge::{self, HIGHLIGHTED_CLASS};
@@ -220,7 +221,7 @@ struct RowMenuShown {
     /// The mark the menu's mark row gives, as the shortcut would.
     next_mark: Mark,
     unread: bool,
-    harness: HarnessKind,
+    program: Product,
     /// The agent's project, and the ones it can move to.
     project: String,
     projects: Vec<ProjectChoice>,
@@ -237,6 +238,33 @@ struct RowMenuShown {
     /// Why the session cannot stop: it ended.
     stop_blocked: Option<&'static str>,
     git: RowGit,
+}
+
+impl RowMenuShown {
+    /// The menu of `agent`'s row, at a place in the window.
+    fn of(state: &AppState, agent: AgentId, x: i32, y: i32) -> Option<Self> {
+        let entry = state.agents.get(&agent)?;
+        Some(Self {
+            agent,
+            x,
+            y,
+            mark: entry.summary.mark,
+            next_mark: to_handle::next(entry.summary.mark, state.prefs.sidebar.first_mark),
+            unread: state.is_unread(agent),
+            program: Product::of_summary(state, &entry.summary),
+            project: projects::look(state, &projects::project_of(state, entry)).name,
+            projects: project_choices(state, entry),
+            notifications: notification_levels::agent_override(state, agent),
+            app_notifications: notification_levels::app_level(state),
+            forks: relocate::offered(state, agent, RelocateAction::Fork),
+            moves: relocate::offered(state, agent, RelocateAction::Move),
+            fork_blocked: relocate::blocked(state, agent, RelocateAction::Fork),
+            move_blocked: relocate::blocked(state, agent, RelocateAction::Move),
+            stop_blocked: (!stop_session::can_stop(&entry.summary))
+                .then_some("Its session has ended: Resume starts it again"),
+            git: row_git(entry),
+        })
+    }
 }
 
 /// The agent's branch, as the menu's Git row shows it.
@@ -485,7 +513,7 @@ fn enabled(rows: &[SubRow]) -> Vec<bool> {
 }
 
 /// The tooltip of a row whose action also has a shortcut outside the menu.
-fn shortcut_title(item: Item, harness: HarnessKind, keys: &Keymap) -> String {
+fn shortcut_title(item: Item, program: Product, keys: &Keymap) -> String {
     let command = match item {
         Item::Mark => Command::MarkToHandle,
         Item::Rename => Command::Rename,
@@ -499,7 +527,7 @@ fn shortcut_title(item: Item, harness: HarnessKind, keys: &Keymap) -> String {
         Item::Stop => {
             return format!(
                 "Its {} ends, with the commands it started. Resume brings it back",
-                harnesses::process(harness)
+                program.process()
             );
         }
         Item::Unread | Item::Project | Item::Notifications | Item::Git => {
@@ -517,28 +545,7 @@ pub fn RowMenu() -> Element {
     let open = {
         let state = cockpit.state.read();
         match state.ui.popover {
-            Some(Popover::RowMenu { agent, x, y }) => {
-                state.agents.get(&agent).map(|entry| RowMenuShown {
-                    agent,
-                    x,
-                    y,
-                    mark: entry.summary.mark,
-                    next_mark: to_handle::next(entry.summary.mark, state.prefs.sidebar.first_mark),
-                    unread: state.is_unread(agent),
-                    harness: entry.summary.harness,
-                    project: projects::look(&state, &projects::project_of(&state, entry)).name,
-                    projects: project_choices(&state, entry),
-                    notifications: notification_levels::agent_override(&state, agent),
-                    app_notifications: notification_levels::app_level(&state),
-                    forks: relocate::offered(&state, agent, RelocateAction::Fork),
-                    moves: relocate::offered(&state, agent, RelocateAction::Move),
-                    fork_blocked: relocate::blocked(&state, agent, RelocateAction::Fork),
-                    move_blocked: relocate::blocked(&state, agent, RelocateAction::Move),
-                    stop_blocked: (!stop_session::can_stop(&entry.summary))
-                        .then_some("Its session has ended: Resume starts it again"),
-                    git: row_git(entry),
-                })
-            }
+            Some(Popover::RowMenu { agent, x, y }) => RowMenuShown::of(&state, agent, x, y),
             _ => None,
         }
     };
@@ -578,7 +585,7 @@ fn MenuBody(shown: RowMenuShown) -> Element {
         mark,
         next_mark,
         unread,
-        harness,
+        program,
         ref project,
         ref projects,
         notifications,
@@ -646,7 +653,7 @@ fn MenuBody(shown: RowMenuShown) -> Element {
         let blocked = shown_for_rows.blocked(item);
         let title = match blocked {
             Some(reason) => reason.to_owned(),
-            None => shortcut_title(item, harness, &keys),
+            None => shortcut_title(item, program, &keys),
         };
         rsx! {
             button {
@@ -963,6 +970,9 @@ fn row_git(entry: &AgentEntry) -> RowGit {
 
 #[cfg(test)]
 mod tests {
+    use cockpit_app::state::fixtures::{acp_state, summary};
+    use cockpit_protocol::AgentStatus;
+
     use super::*;
 
     fn shown() -> RowMenuShown {
@@ -973,7 +983,7 @@ mod tests {
             mark: Mark::Unmarked,
             next_mark: Mark::ToHandleKept,
             unread: false,
-            harness: HarnessKind::ClaudeCode,
+            program: Product::ClaudeCode,
             project: "billing".to_owned(),
             projects: Vec::new(),
             notifications: None,
@@ -1299,5 +1309,17 @@ mod tests {
         assert_eq!(on_move.sub, Some(1));
         assert_eq!(on_blocked_fork.sub, None);
         assert_eq!(crossing.followed().open, None);
+    }
+
+    #[test]
+    fn the_stop_of_an_acp_agent_names_its_program() {
+        let title = |command: &str| {
+            let state = acp_state(command, vec![summary(1, AgentStatus::Idle)]);
+            let shown = RowMenuShown::of(&state, AgentId::new(1), 0, 0).unwrap();
+            shortcut_title(Item::Stop, shown.program, &Keymap::default())
+        };
+
+        assert!(title("opencode acp").starts_with("Its opencode ends,"));
+        assert!(title("my-agent acp").starts_with("Its program ends,"));
     }
 }

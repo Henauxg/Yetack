@@ -207,6 +207,7 @@ mod tests {
                 folder: PathBuf::from(format!("/home/sam/.claude-{id}")),
                 credentials,
                 harness: HarnessKind::ClaudeCode,
+                program: None,
             };
             known.profiles.push(profile.clone());
             let (sign_in, login) = match id {

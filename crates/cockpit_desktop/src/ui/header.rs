@@ -8,6 +8,7 @@ use std::time::SystemTime;
 use cockpit_app::keymap::Command;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::file_tree::LineTotals;
+use cockpit_app::state::product::Product;
 use cockpit_app::state::profiles::{self, Billing, PlanChip};
 use cockpit_app::state::usage_words::{self, PlanWords};
 use cockpit_app::state::{
@@ -167,14 +168,15 @@ pub fn Header() -> Element {
     let profile = summary.profile;
     let machine = MachineId::of(agent);
     let profile_label = profiles::label(&state, machine, profile);
-    let logo = agent_badge::shows_logos(&state).then_some(summary.harness);
+    let logo = agent_badge::shows_logos(&state).then(|| Product::of_summary(&state, summary));
     let chip = profiles::plan_chip(&state, machine, profile, now);
     let plan = match chip {
         PlanChip::Percent(percent) => percent,
         PlanChip::Console(_)
         | PlanChip::Environment
         | PlanChip::NotSignedIn
-        | PlanChip::Provider(_) => None,
+        | PlanChip::Provider(_)
+        | PlanChip::OwnModels => None,
     };
     let context = usage_words::context_percent(entry);
     let files = file_tree::changes(entry);
@@ -202,6 +204,7 @@ pub fn Header() -> Element {
         PlanChip::Environment => "API key".to_owned(),
         PlanChip::NotSignedIn => "not signed in".to_owned(),
         PlanChip::Provider(route) => format::route_label(route).to_owned(),
+        PlanChip::OwnModels => "its own models".to_owned(),
     };
     let profile_words = profile_label
         .as_ref()
@@ -295,10 +298,10 @@ pub fn Header() -> Element {
                         span { class: "status-dot", aria_hidden: true }
                         span { class: "pill-label", "{status_label}" }
                     }
-                    if let Some(harness) = logo {
-                        span { class: "header-program", title: "{harnesses::name(harness)}",
-                            HarnessTile { harness }
-                            span { class: "visually-hidden", "{harnesses::name(harness)}" }
+                    if let Some(program) = logo {
+                        span { class: "header-program", title: "{program.name()}",
+                            HarnessTile { program }
+                            span { class: "visually-hidden", "{program.name()}" }
                         }
                     }
                     if let Some(label) = profile_label.clone() {
@@ -473,7 +476,7 @@ fn UsageCard() -> Element {
     let (cache_text, cache_low) = cache_left(summary.cache_expires_at, now);
     let cost = format::cost(summary.cost);
     let turns = summary.turns;
-    let program = harnesses::name(summary.harness);
+    let program = Product::of_summary(&state, summary).name();
     let cache_timer = harnesses::has_cache_timer(summary.harness);
     let shows_cost = turn_end::shows_cost(&state, entry.id());
     rsx! {
@@ -484,6 +487,11 @@ fn UsageCard() -> Element {
                 div { class: "card-section",
                     span { class: "section-title", "API billing, all agents" }
                     SpendLines { machine, profile: agent_profile }
+                }
+            } else if billing == Billing::OwnModels {
+                div { class: "card-section",
+                    span { class: "section-title", "{program}" }
+                    span { class: "muted small", "{profiles::OWN_MODELS_NOTE}" }
                 }
             } else {
                 div { class: "card-section",
@@ -556,6 +564,7 @@ fn cost_note(billing: Billing) -> &'static str {
     match billing {
         Billing::Environment => "Billed to the API key at these prices.",
         Billing::Console => "Billed per token, at these prices.",
+        Billing::OwnModels => "As the program counts it.",
         Billing::Plan | Billing::NotSignedIn | Billing::Provider(_) => {
             "An estimate. The plan does not charge per token."
         }

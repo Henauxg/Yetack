@@ -36,7 +36,7 @@ pub fn WaitingPrompts(
         return rsx! {};
     }
     rsx! {
-        div { class: "waiting-prompts", role: "list", aria_label: waiting_messages::list_name(cockpit.harness(agent)),
+        div { class: "waiting-prompts", role: "list", aria_label: waiting_messages::list_name(cockpit.product(agent)),
             for prompt in prompts {
                 WaitingRow { key: "{prompt.id.get()}", agent, images: images.get(&prompt.id).cloned(), prompt, hold: hold.clone() }
             }
@@ -110,8 +110,8 @@ fn WaitingRow(
         &cockpit.state.read(),
         send_later::Pending::Queued { agent, prompt: id },
     );
-    let harness = cockpit.harness(agent);
-    let WaitingWords { label, title } = WaitingWords::of(harness, prompt.state, hold.as_ref());
+    let program = cockpit.product(agent);
+    let WaitingWords { label, title } = WaitingWords::of(program, prompt.state, hold.as_ref());
     let held_by = HeldBy::of(prompt.state, hold.as_ref());
     let class = match (prompt.state, &held_by) {
         (WaitingState::Sent, Some(_)) => "waiting-row sent blocked",
@@ -160,11 +160,11 @@ fn WaitingRow(
                 },
                 _ => rsx! {},
             }
-            if waiting_messages::can_send_now(&prompt) {
+            if waiting_messages::can_send_now(program.harness(), &prompt) {
                 button {
                     class: "icon-button tiny",
                     aria_label: waiting_messages::SEND_NOW,
-                    title: waiting_messages::send_now_title(harness),
+                    title: waiting_messages::send_now_title(program),
                     aria_busy: busy,
                     aria_disabled: busy,
                     onclick: move |_| cockpit.change(|state| actions::send_queued(state, agent, id)),

@@ -6,11 +6,13 @@ use std::rc::Rc;
 
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
+use cockpit_app::state::agent_options::{self, AgentOptions, ModelLabel};
 use cockpit_app::state::claude_defaults::{Lookup, PageDefaults};
 use cockpit_app::state::composer::DEFAULT_MODEL;
 use cockpit_app::state::model_menu::{self, Listing, ModelMenu};
-use cockpit_app::state::{Popover, actions, harnesses};
-use cockpit_protocol::{AgentId, Effort, HarnessKind, PermissionMode};
+use cockpit_app::state::product::Product;
+use cockpit_app::state::{Popover, actions};
+use cockpit_protocol::{AgentId, AgentOption, Effort, HarnessKind, PermissionMode};
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
@@ -52,6 +54,9 @@ pub enum ModelPick {
         model: Option<String>,
         effort: Option<Effort>,
     },
+    /// The settings a running agent's own program lists, the model first. The composer draws the
+    /// menu above itself (`Popover::Model`).
+    Options { options: Rc<AgentOptions> },
     /// A page's choice, with "Default". `defaults` names what "Default" gives, once the daemon
     /// said it.
     Form {
@@ -74,6 +79,8 @@ pub enum ModePick {
         harness: HarnessKind,
         mode: PermissionMode,
     },
+    /// The mode of a running agent's own program (`Popover::Mode`). No button for one without.
+    Options { options: Rc<AgentOptions> },
     /// A page's choice, with "Default" where the program has one.
     Form {
         harness: HarnessKind,
@@ -90,7 +97,7 @@ pub fn ModelButton(pick: ModelPick) -> Element {
     let cockpit: Cockpit = use_context();
     // Left to Claude Code, a page's effort shows as a chosen one does once the daemon said it.
     let shown_effort = match &pick {
-        ModelPick::Agent { .. } => None,
+        ModelPick::Agent { .. } | ModelPick::Options { .. } => None,
         ModelPick::Form {
             effort, defaults, ..
         } => effort
@@ -126,6 +133,23 @@ pub fn ModelButton(pick: ModelPick) -> Element {
                         "{model_label}"
                         if !effort_label.is_empty() {
                             span { class: "muted", " {effort_label}" }
+                        }
+                    }
+                    Icon { kind: IconKind::ChevronDown, size: 12 }
+                }
+            }
+        }
+        ModelPick::Options { options } => {
+            let ModelLabel { model, others } = options.model_label();
+            rsx! {
+                button {
+                    class: "menu-button raised model-button",
+                    title: format!("Model and options: {model} {others}").trim_end().to_owned(),
+                    onclick: move |_| cockpit.update(|state| state.ui.toggle_popover(Popover::Model)),
+                    span { class: "menu-button-label",
+                        "{model}"
+                        if !others.is_empty() {
+                            span { class: "muted", " {others}" }
                         }
                     }
                     Icon { kind: IconKind::ChevronDown, size: 12 }
@@ -192,6 +216,22 @@ pub fn ModeButton(pick: ModePick) -> Element {
                 Icon { kind: IconKind::ChevronDown, size: 12 }
             }
         },
+        ModePick::Options { options } => {
+            let Some(mode) = &options.mode else {
+                return rsx! {};
+            };
+            let label = agent_options::current_name(mode);
+            rsx! {
+                button {
+                    class: "menu-button mode-button",
+                    title: "{mode.name}: {label}",
+                    onclick: move |_| cockpit.update(|state| state.ui.toggle_popover(Popover::Mode)),
+                    Icon { kind: IconKind::Bolt, size: 14 }
+                    span { class: "menu-button-label", "{label}" }
+                    Icon { kind: IconKind::ChevronDown, size: 12 }
+                }
+            }
+        }
         ModePick::Form {
             harness,
             mode,
@@ -318,6 +358,86 @@ pub fn AgentModelMenu(agent: AgentId, model: Option<String>, effort: Option<Effo
     }
 }
 
+/// The values of one of the program's own options. A pick changes it at once.
+#[component]
+fn OptionChoices(agent: AgentId, option: AgentOption, closes: bool) -> Element {
+    let cockpit: Cockpit = use_context();
+    rsx! {
+        for choice in agent_options::choices(&option) {
+            {
+                let id = option.id.clone();
+                let value = choice.value.clone();
+                let two_lines = choice.description.is_some();
+                let mut class = String::from("menu-item");
+                if two_lines {
+                    class.push_str(" two-lines");
+                }
+                if choice.chosen {
+                    class.push_str(" chosen");
+                }
+                rsx! {
+                    if let Some(heading) = &choice.heading {
+                        span { class: "menu-title option-group", "{heading}" }
+                    }
+                    button {
+                        class: "{class}",
+                        aria_pressed: choice.chosen,
+                        onclick: move |_| {
+                            let (id, value) = (id.clone(), value.clone());
+                            cockpit.change(|state| {
+                                if closes {
+                                    state.ui.popover = None;
+                                }
+                                agent_options::choose(agent, id, value)
+                            });
+                        },
+                        span { class: "menu-label", title: "{choice.name}", "{choice.name}" }
+                        if let Some(description) = &choice.description {
+                            span { class: "menu-sub", "{description}" }
+                        } else if choice.chosen {
+                            Icon { kind: IconKind::Check, size: 14 }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The composer's menu of what the agent's own program lets the user choose, but its mode.
+#[component]
+pub fn AgentOptionsMenu(agent: AgentId, program: Product, options: Rc<AgentOptions>) -> Element {
+    rsx! {
+        div { class: "popover menu compact-menu model-menu options-menu",
+            if options.model.is_empty() {
+                span { class: "menu-note", role: "status", "{agent_options::nothing_to_choose(program)}" }
+            }
+            for (at, option) in options.model.iter().enumerate() {
+                if at > 0 {
+                    div { class: "menu-divider" }
+                }
+                span { class: "menu-title", title: option.description.clone(), "{option.name}" }
+                OptionChoices { agent, option: option.clone(), closes: option.chooses_model() }
+            }
+        }
+    }
+}
+
+/// The composer's menu of the modes of the agent's own program.
+#[component]
+pub fn AgentOwnModeMenu(agent: AgentId, program: Product, options: Rc<AgentOptions>) -> Element {
+    let Some(mode) = options.mode.clone() else {
+        return rsx! {};
+    };
+    rsx! {
+        div { class: "popover menu compact-menu mode-menu options-menu",
+            span { class: "menu-title", "{agent_options::mode_title(program)}" }
+            OptionChoices { agent, option: mode, closes: true }
+            span { class: "menu-note", "{agent_options::OWN_MODES}" }
+        }
+    }
+}
+
 /// The composer's mode menu: a pick changes the running agent's mode at once.
 #[component]
 pub fn AgentModeMenu(agent: AgentId, harness: HarnessKind, mode: PermissionMode) -> Element {
@@ -354,7 +474,7 @@ fn FormModelMenu(
 ) -> Element {
     let default_model = model.is_none();
     let default_effort = effort.is_none();
-    let program = harnesses::name(menu.harness);
+    let program = menu.product.name();
     let default_source = match &defaults.model {
         Some(name) => format!(" {name}, from your settings"),
         None => format!(" from your {program} settings"),

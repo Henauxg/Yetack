@@ -1,0 +1,23 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "session/new",
+  "params": {
+    "cwd": "/srv/shop",
+    "mcpServers": [
+      {
+        "name": "yetack",
+        "command": "/opt/yetack/bin/yetack",
+        "args": [
+          "mcp"
+        ],
+        "env": [
+          {
+            "name": "YETACK_AGENT",
+            "value": "7"
+          }
+        ]
+      }
+    ]
+  }
+}

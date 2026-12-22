@@ -9,7 +9,7 @@ use cockpit_app::format;
 use cockpit_app::keymap::Command;
 use cockpit_app::state::agent_map::{self, MapRow, MapTab, MapView, OutlineRow, RowKind, StopKind};
 use cockpit_app::state::call_stage::CallStage;
-use cockpit_app::state::{self, actions, chat_rows, harnesses, subagent_menu};
+use cockpit_app::state::{self, actions, chat_rows, subagent_menu};
 use cockpit_protocol::{
     AgentId, AgentStatus, ItemBody, ItemId, Subagent, SubagentRun, SubagentStatus, Timestamp,
     ToolCall, TranscriptItem,
@@ -801,7 +801,7 @@ fn SubagentDetails(
         .and_then(subagent_menu::prompt)
         .map(str::to_owned);
     let stop = agent_map::stop_kind(&cockpit.state.peek(), agent, &subagent);
-    let program = harnesses::name(cockpit.harness(agent));
+    let program = cockpit.product(agent).name();
     let loaded = call.is_some();
     let waits_for_child = started_subagents
         .iter()

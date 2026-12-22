@@ -1,15 +1,18 @@
 //! The daemon's requests to an agent's harness, and their answers.
 
 use cockpit_protocol::{
-    AgentId, ErrorBody, ErrorCode, ResponseBody, SetModeParams, SetModelParams,
+    AgentId, AgentOptionValue, ErrorBody, ErrorCode, ResponseBody, SetModeParams, SetModelParams,
+    SetOptionParams,
 };
 use serde_json::Value;
 
-use crate::harness::{HarnessKind, HarnessRequest, PluginsReloaded, SkillsReloaded};
+use crate::harness::{ChosenOption, HarnessKind, HarnessRequest, PluginsReloaded, SkillsReloaded};
 use crate::hub::input::{ControlPurpose, Reply};
 use crate::hub::state::Hub;
 use crate::hub::{agents, errors};
 use crate::process::ControlFailure;
+use crate::store::AgentRecord;
+use crate::transcript::AgentView;
 
 impl ControlPurpose {
     /// Answers the client waiting for this request, if any, with `error`.
@@ -18,6 +21,7 @@ impl ControlPurpose {
             Self::Done(reply)
             | Self::Interrupt(reply)
             | Self::SetModel { reply, .. }
+            | Self::SetOption { reply, .. }
             | Self::ContextUsage(reply)
             | Self::McpChanged(reply)
             | Self::McpSignIn(reply)
@@ -148,9 +152,11 @@ impl Hub {
                 agents::respond(reply, result);
             }
             ControlPurpose::SetModel { model, reply } => match result {
-                Ok(_) => {
+                Ok(body) => {
                     view.set_model(model.clone());
+                    harness.read_options(view, body);
                     agent.record.model = Some(model);
+                    drop_undone_choices(&mut agent.record, view);
                     record_changed = true;
                     // The model has its own default effort.
                     refresh_effort = agent.record.effort.is_none();
@@ -160,6 +166,20 @@ impl Hub {
                     agents::respond(reply, Err(errors::control_failed(id, kind, failure)))
                 }
             },
+            ControlPurpose::SetOption { choice, reply } => {
+                let result = match result {
+                    Ok(body) => {
+                        view.set_option(&choice);
+                        record_choice(&mut agent.record, choice);
+                        harness.read_options(view, body);
+                        drop_undone_choices(&mut agent.record, view);
+                        record_changed = true;
+                        Ok(ResponseBody::Done)
+                    }
+                    Err(failure) => Err(errors::control_failed(id, kind, failure)),
+                };
+                agents::respond(reply, result);
+            }
             ControlPurpose::SetMode { mode, reply } => {
                 let result = match result {
                     Ok(_) => {
@@ -351,6 +371,69 @@ impl Hub {
         self.publish(id);
         agents::respond(reply, Ok(ResponseBody::Done));
     }
+
+    /// Asks the running program, or records the choice for the next start. The option that chooses
+    /// the model is [`Hub::set_model`], so that an agent has one model. While its process
+    /// starts, the request fails as other requests do.
+    pub(super) fn set_option(&mut self, params: SetOptionParams, reply: Reply) {
+        let id = params.agent;
+        let Some(agent) = self.agents.get_mut(&id) else {
+            agents::respond(reply, Err(errors::agent_not_found(id)));
+            return;
+        };
+        let mut options = agent.view.details().options.iter();
+        let Some(option) = options.find(|option| option.id == params.option) else {
+            let error = format!(
+                "agent {} has no option {:?}",
+                id.get(),
+                params.option.as_str()
+            );
+            return agents::respond(reply, Err(errors::invalid(error)));
+        };
+        if !option.takes(&params.value) {
+            let error = format!("the option {} does not take this value", option.name);
+            return agents::respond(reply, Err(errors::invalid(error)));
+        }
+        if let AgentOptionValue::Choice(model) = &params.value
+            && agent.view.is_model_option(&params.option)
+        {
+            let model = model.clone();
+            return self.set_model(SetModelParams { agent: id, model }, reply);
+        }
+        let choice = ChosenOption {
+            option: params.option,
+            value: params.value,
+        };
+        if agent.process.is_some() || agent.starting {
+            let request = HarnessRequest::SetOption(choice.clone());
+            self.control(id, request, ControlPurpose::SetOption { choice, reply });
+            return;
+        }
+        agent.view.set_option(&choice);
+        record_choice(&mut agent.record, choice);
+        self.save_agents();
+        self.publish(id);
+        agents::respond(reply, Ok(ResponseBody::Done));
+    }
+}
+
+/// Keeps `choice` for the next starts.
+fn record_choice(record: &mut AgentRecord, choice: ChosenOption) {
+    record
+        .options
+        .retain(|earlier| earlier.option != choice.option);
+    record.options.push(choice);
+}
+
+/// Forgets what the program put back with a later change, as another model can: the next start
+/// then has the options the user last saw.
+fn drop_undone_choices(record: &mut AgentRecord, view: &AgentView) {
+    let shown = &view.details().options;
+    record.options.retain(|kept| {
+        shown
+            .iter()
+            .any(|option| option.id == kept.option && option.current == kept.value)
+    });
 }
 
 /// Reads an answer's body, or says why there is none.

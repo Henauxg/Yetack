@@ -437,7 +437,7 @@ fn CallView(
                     if allowed {
                         span {
                             class: "answer-tag",
-                            title: RequestAnswer::Allowed.title(phone.harness(agent)),
+                            title: RequestAnswer::Allowed.title(phone.product(agent)),
                             Icon { kind: IconKind::Check, size: 13 }
                             "{RequestAnswer::Allowed.word()}"
                         }

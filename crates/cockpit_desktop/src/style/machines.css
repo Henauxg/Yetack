@@ -916,6 +916,12 @@
   font-size: 18px;
 }
 
+/* Two letters take the width of a logo. */
+.tile-letters {
+  font-size: 0.6em;
+  font-weight: 600;
+}
+
 /* A mark or a button that fades as it comes and goes. */
 .presence-fade {
   animation: fade-in var(--motion-in) var(--ease-out) backwards;

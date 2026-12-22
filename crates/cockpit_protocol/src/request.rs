@@ -10,12 +10,14 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
+use crate::acp_program::AcpProgram;
 use crate::agent::{Effort, Mark, PermissionMode};
+use crate::agent_option::AgentOptionValue;
 use crate::details::{McpScope, SendTrigger};
 use crate::git::{GitFileParams, GitShowParams};
 use crate::harness::{HarnessKind, HarnessParams};
 use crate::ids::{
-    AgentId, BackgroundTaskId, ItemId, PendingId, ProcessId, ProfileId, PromptId,
+    AgentId, AgentOptionId, BackgroundTaskId, ItemId, PendingId, ProcessId, ProfileId, PromptId,
     ScheduledPromptId, SessionId,
 };
 use crate::profile::CredentialSource;
@@ -84,6 +86,9 @@ pub enum Request {
     AgentSetEffort(SetEffortParams),
     /// Answered by `Done`.
     AgentSetMode(SetModeParams),
+    /// Changes one of the settings of the agent's program that its details list. Answered by
+    /// `Done`.
+    AgentSetOption(SetOptionParams),
     /// Renames the agent, and its Claude session when its process runs. Answered by `Done`, and
     /// an `AgentUpdated` event to every client.
     AgentRename(RenameParams),
@@ -345,6 +350,8 @@ pub enum Method {
     AgentSetEffort,
     #[strum(serialize = "agent.set_mode")]
     AgentSetMode,
+    #[strum(serialize = "agent.set_option")]
+    AgentSetOption,
     #[strum(serialize = "agent.rename")]
     AgentRename,
     #[strum(serialize = "agent.mark")]
@@ -655,6 +662,13 @@ pub struct SetModeParams {
     pub mode: PermissionMode,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetOptionParams {
+    pub agent: AgentId,
+    pub option: AgentOptionId,
+    pub value: AgentOptionValue,
+}
+
 /// The longest title the daemon keeps, for an agent or a past session: every title goes into
 /// every snapshot.
 pub const MAX_TITLE_CHARS: usize = 200;
@@ -891,8 +905,8 @@ pub struct ClaudeDefaultsParams {
 pub struct ProfileAddParams {
     pub name: String,
     /// Absolute, on the daemon's machine, and no other profile's. `None` takes the one the daemon
-    /// proposes: `.claude-<name>` or `.codex-<name>` in the home folder, with the name made safe
-    /// for a folder name.
+    /// proposes: `.claude-<name>`, `.codex-<name>` or `.acp-<name>` in the home folder, with the
+    /// name made safe for a folder name.
     pub folder: Option<PathBuf>,
     /// `SignIn` when missing.
     #[serde(default)]
@@ -900,6 +914,9 @@ pub struct ProfileAddParams {
     /// The program its agents run in. Claude Code when missing.
     #[serde(default)]
     pub harness: HarnessKind,
+    /// An ACP profile needs one, and no other takes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<AcpProgram>,
 }
 
 /// `None` leaves that setting as it is.
@@ -908,6 +925,9 @@ pub struct ProfileChangeParams {
     pub profile: ProfileId,
     pub name: Option<String>,
     pub credentials: Option<CredentialSource>,
+    /// For an ACP profile. Its running agents keep theirs until they start again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<AcpProgram>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -952,6 +972,7 @@ impl Request {
             Self::AgentSetModel(_) => Method::AgentSetModel,
             Self::AgentSetEffort(_) => Method::AgentSetEffort,
             Self::AgentSetMode(_) => Method::AgentSetMode,
+            Self::AgentSetOption(_) => Method::AgentSetOption,
             Self::AgentRename(_) => Method::AgentRename,
             Self::AgentMark(_) => Method::AgentMark,
             Self::AgentFork(_) => Method::AgentFork,
@@ -1068,6 +1089,7 @@ impl Serialize for Request {
             Self::AgentSetModel(params) => tagged(method, params, serializer),
             Self::AgentSetEffort(params) => tagged(method, params, serializer),
             Self::AgentSetMode(params) => tagged(method, params, serializer),
+            Self::AgentSetOption(params) => tagged(method, params, serializer),
             Self::AgentRename(params) => tagged(method, params, serializer),
             Self::AgentMark(params) => tagged(method, params, serializer),
             Self::AgentFork(params) | Self::AgentChangeFolder(params) => {
@@ -1187,6 +1209,7 @@ impl<'de> Deserialize<'de> for Request {
             Method::AgentSetModel => Self::AgentSetModel(params(raw)?),
             Method::AgentSetEffort => Self::AgentSetEffort(params(raw)?),
             Method::AgentSetMode => Self::AgentSetMode(params(raw)?),
+            Method::AgentSetOption => Self::AgentSetOption(params(raw)?),
             Method::AgentRename => Self::AgentRename(params(raw)?),
             Method::AgentMark => Self::AgentMark(params(raw)?),
             Method::AgentFork => Self::AgentFork(params(raw)?),

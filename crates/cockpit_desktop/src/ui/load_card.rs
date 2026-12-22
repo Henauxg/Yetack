@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::machine_load::{self, AgentLine, IdleAgent, LoadLevel, LoadView, TurnPill};
-use cockpit_app::state::{AppState, Popover, harnesses, stop_session, usage_words};
+use cockpit_app::state::{AppState, Popover, stop_session, usage_words};
 use cockpit_protocol::{AgentId, AgentLoad, MachineLoad};
 use dioxus::prelude::*;
 
@@ -207,7 +207,7 @@ fn agent_line(
                 (true, false) => "load-row load-agent selected",
                 (false, _) => "load-row load-agent",
             };
-            let process = harnesses::process(cockpit.harness(agent));
+            let process = cockpit.product(agent).process();
             let action = match (selected, open) {
                 (true, true) => "Fold",
                 (true, false) => "Unfold",
@@ -337,11 +337,7 @@ fn detail_of(
     let summary = &state.agents.get(&agent)?.summary;
     Some(Detail {
         measured: measured.clone(),
-        facts: machine_load::harness_facts(
-            summary.harness,
-            measured.harness,
-            summary.harness_version.as_ref(),
-        ),
+        facts: machine_load::harness_facts(state, summary, measured.harness),
         busy_idle: pill.is_some_and(TurnPill::is_busy_idle),
         ended: !stop_session::can_stop(summary),
     })
@@ -363,7 +359,7 @@ fn AgentDetail(detail: Option<Detail>) -> Element {
     } = shown.value;
     let agent = measured.agent;
     let facts = facts.join(" · ");
-    let process = harnesses::process(cockpit.harness(agent));
+    let process = cockpit.product(agent).process();
     rsx! {
         div {
             class: if shown.leaving { "load-idle-fold leaving" } else { "load-idle-fold" },

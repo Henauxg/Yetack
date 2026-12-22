@@ -17,8 +17,9 @@ use crate::transcript::AgentView;
 /// The prompts an interrupted `claude` still holds, in its answer to `interrupt`.
 const STILL_QUEUED_KEY: &str = "still_queued";
 
-pub(crate) fn control_request(request: HarnessRequest) -> ControlRequest {
-    match request {
+/// `None` for what Claude Code has no request for.
+pub(crate) fn control_request(request: HarnessRequest) -> Option<ControlRequest> {
+    Some(match request {
         HarnessRequest::Open => ControlRequest::Initialize,
         HarnessRequest::Interrupt => ControlRequest::Interrupt,
         HarnessRequest::SetMode(mode) => ControlRequest::SetPermissionMode {
@@ -50,7 +51,8 @@ pub(crate) fn control_request(request: HarnessRequest) -> ControlRequest {
         },
         HarnessRequest::ReloadSkills => ControlRequest::ReloadSkills,
         HarnessRequest::ReloadPlugins => ControlRequest::ReloadPlugins,
-    }
+        HarnessRequest::SetOption(_) => return None,
+    })
 }
 
 pub(crate) fn read_opened(

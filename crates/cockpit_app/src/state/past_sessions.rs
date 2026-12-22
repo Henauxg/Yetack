@@ -21,6 +21,7 @@ use cockpit_protocol::{
 
 use super::app_state::{self, AppState, Loadable, MachineState};
 use super::drafts::Drafts;
+use super::product::Product;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::{NewAgentForm, NewAgentTab};
 use super::{actions, harnesses, profiles};
@@ -222,12 +223,14 @@ pub fn harness(state: &AppState) -> HarnessKind {
 /// Why the tab lists nothing for the page's profile: its program keeps no sessions the daemon can
 /// list.
 pub fn unavailable(state: &AppState) -> Option<String> {
-    let machine = form(state)?.machine;
+    let form = form(state)?;
     let harness = harness(state);
-    harnesses::lacks(state, machine, harness, Capability::PastSessions).then(|| {
+    harnesses::lacks(state, form.machine, harness, Capability::PastSessions).then(|| {
+        let id = profiles::new_agent_profile(state, form);
+        let program = profiles::product(state, form.machine, id);
         format!(
             "Yetack does not list the past sessions of {}.",
-            harnesses::name(harness)
+            program.named()
         )
     })
 }
@@ -882,7 +885,7 @@ pub fn matched_text(harness: HarnessKind, line: &MatchedLine) -> String {
 pub fn speaker_label(harness: HarnessKind, line: &MatchedLine) -> &'static str {
     match line.speaker {
         Speaker::User => "You",
-        Speaker::Agent => harnesses::speaker(harness),
+        Speaker::Agent => Product::from(harness).speaker(),
     }
 }
 
@@ -910,7 +913,8 @@ mod tests {
     use crate::state::AgentEntry;
     use crate::state::app_state::ConnectionState;
     use crate::state::fixtures::{
-        MACHINE, codex_state, here, profile_of, state_with, summary, the_machine, the_machine_mut,
+        MACHINE, acp_state, codex_state, here, profile_of, state_with, summary, the_machine,
+        the_machine_mut,
     };
     use crate::state::pages::PageKey;
 
@@ -1042,6 +1046,26 @@ mod tests {
         assert_eq!(
             unavailable(&state).as_deref(),
             Some("Yetack does not list the past sessions of Codex.")
+        );
+    }
+
+    #[test]
+    fn a_page_without_past_sessions_names_the_program_of_its_profile() {
+        let said = |command: &str| {
+            let (mut state, _) = resume_tab(Vec::new());
+            let known = acp_state(command, Vec::new());
+            the_machine_mut(&mut state).harnesses = the_machine(&known).harnesses.clone();
+            the_machine_mut(&mut state).profiles = the_machine(&known).profiles.clone();
+            unavailable(&state).unwrap_or_default()
+        };
+
+        assert_eq!(
+            said("opencode acp"),
+            "Yetack does not list the past sessions of opencode."
+        );
+        assert_eq!(
+            said("my-agent acp"),
+            "Yetack does not list the past sessions of the agent."
         );
     }
 
@@ -1391,6 +1415,7 @@ mod tests {
             folder: format!("/home/dev/.claude-{name}").into(),
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         }
     }
 

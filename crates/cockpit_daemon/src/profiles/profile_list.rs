@@ -1,14 +1,15 @@
 use std::path::{Component, Path, PathBuf};
 
 use cockpit_protocol::{
-    CredentialSource, ErrorBody, ErrorCode, FOLDER_SEPARATOR, HarnessKind, MAX_PROFILE_NAME_CHARS,
-    Profile, ProfileAddParams, ProfileChangeParams, ProfileId, enum_or_stored_bool,
-    profile_folder_name,
+    AcpProgram, CredentialSource, ErrorBody, ErrorCode, FOLDER_SEPARATOR, HarnessKind,
+    MAX_FOLDER_VARIABLES, MAX_PROFILE_NAME_CHARS, Profile, ProfileAddParams, ProfileChangeParams,
+    ProfileId, enum_or_stored_bool, profile_folder_name,
 };
 use serde::{Deserialize, Serialize};
 
 /// The default profile's name until the user changes it.
 const DEFAULT_NAME: &str = "Default";
+const NOT_AN_ACP_PROFILE: &str = "only an ACP profile has a program of its own";
 
 /// The profiles, as `settings.json` keeps them. The default profile's folder is the daemon's own,
 /// so only its name and its credentials are kept. The daemon's files call them accounts, so that an
@@ -64,6 +65,7 @@ impl ProfileList {
         home: Option<&Path>,
         default_folder: &Path,
     ) -> Result<Profile, ErrorBody> {
+        let program = checked_program(params.harness, params.program)?;
         let name = self.free_name(&params.name, None)?;
         let taken = self.folders(default_folder);
         let folder = match params.folder {
@@ -85,6 +87,7 @@ impl ProfileList {
             folder,
             credentials: params.credentials,
             harness: params.harness,
+            program,
         };
         self.added.push(profile.clone());
         self.next_profile = next;
@@ -103,6 +106,10 @@ impl ProfileList {
             .name
             .map(|name| self.free_name(&name, Some(params.profile)))
             .transpose()?;
+        let program = match params.program {
+            Some(program) => checked_program(self.harness_of(params.profile), Some(program))?,
+            None => None,
+        };
         if params.profile.is_default() {
             if let Some(name) = name {
                 self.default_name = name;
@@ -123,7 +130,16 @@ impl ProfileList {
         if let Some(credentials) = params.credentials {
             profile.credentials = credentials;
         }
+        if program.is_some() {
+            profile.program = program;
+        }
         Ok(profile.clone())
+    }
+
+    /// Claude Code for the default profile, and for one that does not exist.
+    fn harness_of(&self, id: ProfileId) -> HarnessKind {
+        let added = self.added.iter().find(|profile| profile.id == id);
+        added.map_or_else(HarnessKind::default, |profile| profile.harness)
     }
 
     /// Removes a profile other than the default one. Its folder stays as it is.
@@ -152,6 +168,7 @@ impl ProfileList {
                 folder: PathBuf::from("/home/sam/.claude-work"),
                 credentials: CredentialSource::SignIn,
                 harness: HarnessKind::ClaudeCode,
+                program: None,
             }],
             next_profile: ProfileId::new(4),
         }
@@ -164,6 +181,7 @@ impl ProfileList {
             folder: default_folder.to_owned(),
             credentials: self.default_credentials,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         }
     }
 
@@ -203,6 +221,30 @@ impl ProfileList {
             return Err(invalid(format!("a profile is already named {name}")));
         }
         Ok(name)
+    }
+}
+
+/// The program of a new or changed profile of `harness`: an ACP profile needs one, and no other
+/// takes one.
+fn checked_program(
+    harness: HarnessKind,
+    program: Option<AcpProgram>,
+) -> Result<Option<AcpProgram>, ErrorBody> {
+    match (harness, &program) {
+        (HarnessKind::Acp, None) => Err(invalid(
+            "an ACP profile needs the command that runs its program".to_owned(),
+        )),
+        (HarnessKind::Acp, Some(asked)) if asked.folder_variables.len() > MAX_FOLDER_VARIABLES => {
+            Err(invalid(format!(
+                "a program takes at most {MAX_FOLDER_VARIABLES} variables for its folder"
+            )))
+        }
+        (HarnessKind::ClaudeCode | HarnessKind::Codex, Some(_)) => {
+            Err(invalid(NOT_AN_ACP_PROFILE.to_owned()))
+        }
+        (HarnessKind::Acp, Some(_)) | (HarnessKind::ClaudeCode | HarnessKind::Codex, None) => {
+            Ok(program)
+        }
     }
 }
 
@@ -307,6 +349,8 @@ fn not_found(id: ProfileId) -> ErrorBody {
 
 #[cfg(test)]
 mod tests {
+    use cockpit_protocol::FolderVariable;
+
     use super::*;
 
     /// A made-up home folder, absolute on the platform the tests run on.
@@ -328,8 +372,61 @@ mod tests {
             folder: folder.map(PathBuf::from),
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         };
         list.add(params, Some(&home()), &default_folder())
+    }
+
+    fn acp(command: &str) -> Option<AcpProgram> {
+        serde_json::from_value(serde_json::json!({"command": command})).ok()
+    }
+
+    #[test]
+    fn an_acp_profile_has_a_program_and_no_other_does() {
+        let mut list = ProfileList::default();
+        let params = |name: &str, harness, program| ProfileAddParams {
+            name: name.to_owned(),
+            folder: None,
+            credentials: CredentialSource::SignIn,
+            harness,
+            program,
+        };
+        let change = |profile, program| ProfileChangeParams {
+            profile,
+            name: None,
+            credentials: None,
+            program,
+        };
+        let mut added = |params| list.add(params, Some(&home()), &default_folder());
+
+        let local = added(params("Local", HarnessKind::Acp, acp("qwen --acp"))).unwrap();
+        let without = added(params("None", HarnessKind::Acp, None));
+        let codex = added(params("Codex", HarnessKind::Codex, acp("codex acp")));
+        let mut crowded = acp("qwen --acp").unwrap();
+        let name: FolderVariable = "QWEN_HOME".to_owned().try_into().unwrap();
+        crowded.folder_variables = vec![name; MAX_FOLDER_VARIABLES + 1];
+        let crowded_program = crowded.clone();
+        let crowded = added(params("Many", HarnessKind::Acp, Some(crowded)));
+        let changed = list
+            .change(change(local.id, acp("opencode acp")), &default_folder())
+            .unwrap();
+        let kept = list.change(change(local.id, None), &default_folder());
+        let default = list.change(change(ProfileId::DEFAULT, acp("x")), &default_folder());
+
+        assert_eq!(local.folder, home().join(".acp-local"));
+        for refused in [without, codex, crowded, default] {
+            assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidRequest);
+        }
+        // A refused change leaves the profile as it was.
+        let half = ProfileChangeParams {
+            name: Some("Renamed".to_owned()),
+            ..change(local.id, Some(crowded_program))
+        };
+        list.change(half, &default_folder()).unwrap_err();
+        let after = list.get(local.id, &default_folder()).unwrap();
+        assert_eq!(after.name, "Local");
+        assert_eq!(changed.program, acp("opencode acp"));
+        assert_eq!(kept.unwrap().program, acp("opencode acp"));
     }
 
     #[test]
@@ -434,6 +531,7 @@ mod tests {
                 folder: folder.map(PathBuf::from),
                 credentials: CredentialSource::SignIn,
                 harness: HarnessKind::ClaudeCode,
+                program: None,
             };
             list.add(params, Some(home), default_folder)
         };
@@ -457,6 +555,7 @@ mod tests {
             folder: None,
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         };
 
         let error = list
@@ -475,6 +574,7 @@ mod tests {
             profile,
             name: name.map(str::to_owned),
             credentials,
+            program: None,
         };
 
         let renamed = list

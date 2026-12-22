@@ -28,6 +28,8 @@ pub enum HarnessKind {
     #[default]
     ClaudeCode,
     Codex,
+    /// Any program that speaks the Agent Client Protocol. The profile names it (`AcpProgram`).
+    Acp,
 }
 
 /// Something the app may offer for an agent of one harness, and not of another.

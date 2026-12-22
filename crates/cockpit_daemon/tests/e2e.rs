@@ -496,6 +496,7 @@ impl Client {
             folder: folder.map(Path::to_owned),
             credentials,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         };
         match self.ok(Request::ProfilesAdd(params)).await {
             ResponseBody::Profile(state) => state,
@@ -1313,6 +1314,7 @@ async fn approvals_allow_and_deny() {
     let allow = Answer::Approval(ApprovalAnswer {
         decision: ApprovalDecision::Allow,
         message: None,
+        always: None,
     });
     client
         .answer(agent, approval.pending.clone(), allow.clone())
@@ -1332,6 +1334,7 @@ async fn approvals_allow_and_deny() {
     let deny = Answer::Approval(ApprovalAnswer {
         decision: ApprovalDecision::Deny,
         message: Some("Not now".to_owned()),
+        always: None,
     });
     client.answer(agent, pending.clone(), deny).await;
     client.says(agent, "Denied: Not now").await;

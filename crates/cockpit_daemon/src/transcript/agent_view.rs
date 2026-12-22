@@ -7,17 +7,17 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cockpit_protocol::{
-    AgentDetails, AgentId, AgentStatus, AgentSummary, Answer, AnswerState, Approval,
-    BackgroundTask, BackgroundTaskId, BackgroundTaskKind, BackgroundTaskStatus, ContextUsage,
-    CostUsd, Effort, EffortSource, Event, HarnessKind, HarnessVersion, Image, ItemBody, ItemId,
-    Mark, McpServer, McpToolId, MessageOrigin, NoticeKind, PendingId, PermissionMode, Plan,
-    Position, ProfileId, Prompt, PromptId, Question, Repository, ScheduledPrompt, SessionId,
-    SessionUse, SignInWait, SlashCommand, SubagentRun, SubagentStatus, SubagentToolCall,
-    TaskListItem, Timestamp, ToolCall, ToolCallStatus, ToolKind, TranscriptItem, TurnEnd,
-    UserMessage, WaitingPrompt, WaitingState,
+    AgentDetails, AgentId, AgentOption, AgentOptionId, AgentOptionValue, AgentStatus, AgentSummary,
+    Answer, AnswerState, Approval, BackgroundTask, BackgroundTaskId, BackgroundTaskKind,
+    BackgroundTaskStatus, ContextUsage, CostUsd, Effort, EffortSource, Event, HarnessKind,
+    HarnessVersion, Image, ItemBody, ItemId, Mark, McpServer, McpToolId, MessageOrigin, NoticeKind,
+    PendingId, PermissionMode, Plan, Position, ProfileId, Prompt, PromptId, Question, Repository,
+    ScheduledPrompt, SessionId, SessionUse, SignInWait, SlashCommand, SubagentRun, SubagentStatus,
+    SubagentToolCall, TaskListItem, Timestamp, ToolCall, ToolCallStatus, ToolKind, TranscriptItem,
+    TurnEnd, UserMessage, WaitingPrompt, WaitingState,
 };
 
-use crate::harness::PlanUsageReport;
+use crate::harness::{ChosenOption, PlanUsageReport};
 use crate::transcript::subagents::{Ended, Started, TaskCounts};
 use crate::transcript::tools::ChangedLines;
 use crate::transcript::{details, subagents, tools};
@@ -780,7 +780,44 @@ impl AgentView {
     }
 
     pub(crate) fn set_model(&mut self, model: String) {
+        if let Some(option) = self.model_option() {
+            option.current = AgentOptionValue::Choice(model.clone());
+            self.details_changed = true;
+        }
         self.summary.model = Some(model);
+    }
+
+    /// Takes the settings of the agent's program. One of them can be its model.
+    pub(crate) fn set_options(&mut self, options: Vec<AgentOption>) {
+        self.details.options = options;
+        self.details_changed = true;
+        if let Some(option) = self.model_option()
+            && let AgentOptionValue::Choice(model) = option.current.clone()
+        {
+            self.summary.model = Some(model);
+        }
+    }
+
+    /// Shows a choice of the user, of an option other than the model's.
+    pub(crate) fn set_option(&mut self, choice: &ChosenOption) {
+        let mut options = self.details.options.iter_mut();
+        if let Some(option) = options.find(|option| option.id == choice.option) {
+            option.current = choice.value.clone();
+            self.details_changed = true;
+        }
+    }
+
+    /// Whether the option of this id chooses the agent's model.
+    pub(crate) fn is_model_option(&self, id: &AgentOptionId) -> bool {
+        let mut options = self.details.options.iter();
+        options
+            .find(|option| option.chooses_model())
+            .is_some_and(|option| option.id == *id)
+    }
+
+    fn model_option(&mut self) -> Option<&mut AgentOption> {
+        let mut options = self.details.options.iter_mut();
+        options.find(|option| option.chooses_model())
     }
 
     pub(crate) fn set_mode(&mut self, mode: PermissionMode) {
@@ -860,6 +897,21 @@ impl AgentView {
 
     pub(crate) fn set_cost(&mut self, cost: CostUsd) {
         self.summary.cost = cost;
+    }
+
+    /// What the agent's conversation cost: its turns since the last `/clear`, if any.
+    pub(crate) fn conversation_cost(&self) -> CostUsd {
+        let mut turns = Vec::new();
+        for item in self.items.iter().rev() {
+            match &item.body {
+                ItemBody::TurnEnd(turn) => turns.push(turn.cost.get()),
+                ItemBody::Notice { text, .. } if text == CLEARED_NOTICE => {
+                    return CostUsd::new(turns.iter().sum());
+                }
+                _ => {}
+            }
+        }
+        self.summary.cost
     }
 
     pub(crate) fn is_working(&self) -> bool {

@@ -211,6 +211,7 @@ impl Wire {
             | HarnessRequest::McpToggle { .. }
             | HarnessRequest::McpSignIn { .. }
             | HarnessRequest::McpSignInCallback { .. }
+            | HarnessRequest::SetOption(_)
             | HarnessRequest::StopTask(_)
             | HarnessRequest::ReloadSkills
             | HarnessRequest::ReloadPlugins => refused(NOT_FOR_CODEX),

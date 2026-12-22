@@ -4,7 +4,7 @@
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::composer::{EndButton, STOP_AFTER_SEND};
-use cockpit_app::state::{actions, harnesses, model_menu};
+use cockpit_app::state::{actions, agent_options, model_menu};
 use cockpit_protocol::{AgentId, HarnessKind, PermissionMode, PromptDelivery};
 use dioxus::prelude::*;
 
@@ -88,7 +88,8 @@ pub fn Composer(agent: AgentId) -> Element {
         can_send,
         steers,
         model,
-        harness,
+        program,
+        options,
         mode,
         exited,
     }) = view
@@ -123,11 +124,24 @@ pub fn Composer(agent: AgentId) -> Element {
         phone.change_with_drafts(|state, drafts| actions::start_menu(state, drafts, agent));
         pick(Picker::Commands(agent));
     };
-    let mode_label = format::mode_label(harness, mode);
-    let speaker = harnesses::speaker(harness);
+    let harness = program.harness();
+    // The label and the icon of the mode button: none for a program that lists no mode.
+    let mode_button = match &options {
+        Some(options) => {
+            let own = options.mode.as_ref();
+            own.map(|own| (agent_options::current_name(own), IconKind::Bolt))
+        }
+        None => Some((
+            format::mode_label(harness, mode).to_owned(),
+            mode_icon(mode),
+        )),
+    };
+    let speaker = program.named();
     let steered = match harness {
         HarnessKind::ClaudeCode => "At its next step",
         HarnessKind::Codex => "At once",
+        // The choice does not show.
+        HarnessKind::Acp => "After this turn",
     };
     let commands = actions::has_commands(&phone.state.read(), agent);
     rsx! {
@@ -195,13 +209,15 @@ pub fn Composer(agent: AgentId) -> Element {
                             Icon { kind: IconKind::ChevronDown, size: 14 }
                         }
                         span { class: "spacer" }
-                        button {
-                            class: "menu-button",
-                            r#type: "button",
-                            aria_label: "Mode: {mode_label}",
-                            onclick: move |_| pick(Picker::Mode(agent)),
-                            Icon { kind: mode_icon(mode), size: 15 }
-                            span { class: "menu-label", "{mode_label}" }
+                        if let Some((label, icon)) = mode_button {
+                            button {
+                                class: "menu-button",
+                                r#type: "button",
+                                aria_label: "Mode: {label}",
+                                onclick: move |_| pick(Picker::Mode(agent)),
+                                Icon { kind: icon, size: 15 }
+                                span { class: "menu-label", "{label}" }
+                            }
                         }
                         // One button, so that Send and Stop change in place.
                         button {

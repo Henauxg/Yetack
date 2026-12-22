@@ -36,6 +36,7 @@ All crates live in `crates/` and are application code ([standards/rust/README.md
 | --- | --- | --- |
 | `claude_protocol` | lib | Claude Code's JSON mode: types and parsing, no IO |
 | `codex_protocol` | lib | Codex's app-server protocol: types and parsing, no IO |
+| `acp_protocol` | lib | The Agent Client Protocol, on the client's side: types and parsing, no IO |
 | `cockpit_protocol` | lib | The daemon API and its framing |
 | `cockpit_client` | lib | A connection to a daemon, with reconnection |
 | `cockpit_daemon` | lib | The daemon, and a way to run it in the app |
@@ -50,7 +51,8 @@ All crates live in `crates/` and are application code ([standards/rust/README.md
 Dependencies point one way:
 
 ```text
-codex_protocol  ◄──┐
+acp_protocol    ◄──┐
+codex_protocol  ◄──┤
 claude_protocol ◄── cockpit_daemon ──► cockpit_protocol ◄── cockpit_client
                      ▲   ▲   ▲                                ▲   ▲   ▲  ▲
                      │   │   └───────── cockpit_mcp ──────────┘   │   │  │
@@ -136,7 +138,7 @@ An agent needs you for a pending approval, question or plan, and for a profile t
 
 ### Harnesses
 
-A harness is the program the daemon runs an agent in, one process per running agent (`harness.rs`): Claude Code or Codex.
+A harness is the program the daemon runs an agent in, one process per running agent (`harness.rs`): Claude Code, Codex, or any program that speaks the Agent Client Protocol (ACP). The profile page adds a profile for any of them, and so does `yetack profile add --harness acp --command 'opencode acp'`.
 A profile belongs to one harness, and its agents run in it: the agent's summary and its record in `agents.json` name the harness it started in.
 The welcome lists each harness with its capabilities: what the app may offer for its agents, such as a fork, past sessions, plan usage or MCP sign-in. A capability names requests and parts of the screens; the daemon fills the list, so a harness that lacks a feature never shows it.
 An agent, a profile or an event log saved before harnesses existed reads as Claude Code's.
@@ -185,7 +187,7 @@ A repository's own `.claude/`, `.mcp.json` and `CLAUDE.md` stay shared between p
 Its `credentials` are the folder's login (`sign_in`) or the daemon's own `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` (`environment`).
 The default profile uses the daemon's `CLAUDE_CONFIG_DIR`, else `.claude` in the home folder, and cannot be removed.
 An agent keeps its profile across stops, resumes and daemon restarts.
-A profile names the harness its agents run in (see [Harnesses](#harnesses)).
+A profile names the harness its agents run in (see [Harnesses](#harnesses)), and an ACP profile the command of its program.
 A message or file without a profile reads as the default profile.
 Profiles were called accounts: the daemon's own files and the app's `prefs.json` keep that word, so that an older version still reads them, and the event logs and `tasks.json` of an older daemon still read.
 `settings.json` and the event logs may hold `bool`s in place of `credentials`, and these still read.
@@ -333,7 +335,7 @@ A page also carries the subagent calls its items run under that are older than t
 An item too large for any response comes as a notice under its id, so paging moves on.
 Titles and model names go into every snapshot, so the daemon refuses a title over 200 characters and a model name over 100.
 
-The programs the daemon runs agents in, its harnesses (Claude Code alone today):
+The programs the daemon runs agents in, its harnesses:
 
 - `machine.harnesses` answers each one's version and where its last update stands.
 - `machine.update_harness` starts an update, and answers as it starts. A `HarnessesChanged` message tells every client that it started, then how it ended. It goes unnumbered and unlogged, as `TasksChanged` does: the app asks `machine.harnesses` at each connection.
@@ -490,6 +492,29 @@ Some questions are about a profile, not an agent. For each, the daemon starts a 
 
 After a sign-in from the app, the daemon asks for the profile's login again, even when it has an answer: a check may have seen `auth.json` while Codex wrote it.
 A `codex` that started without a login may not look for one again. So once a profile signed in, from the app or in a terminal, the daemon restarts its idle agents that waited for the sign-in (`hub/restart.rs`), each on its thread.
+
+### ACP processes
+
+- Program: the command of the agent's profile, such as `opencode acp` (`acp_program.rs` in `cockpit_protocol`). The daemon splits it and runs it without a shell, as the Claude command, and adds no argument. On Windows, a bare name is a program on `PATH`, else the batch file of an npm install.
+- Environment: each variable the profile names holds the profile's folder, such as `QWEN_HOME`. A profile that names none leaves the program its own folder. Without credentials from the environment, the variables that hold a model provider's key are removed.
+- The protocol is JSON-RPC, one object per line (crate `acp_protocol`), version 1. Many programs speak it, each at a version of its own, so the crate reads leniently: a word, an update or an option it does not know costs nothing else.
+- The daemon offers the program no file system, no terminal and no form. The program works on the machine by itself, as Claude Code does, and any such request is refused.
+- `harness/acp/wire.rs` opens a session, or takes one up again: with `session/resume` where the program has it, else with `session/load`, which repeats the conversation. The daemon drops the repeated part, since it has its own transcript. An agent whose program can do neither stops, and its transcript says why.
+- The session is recorded with the first thing the agent does, so an agent that never had a prompt starts again on a new one.
+- **An agent takes one prompt at a time.** Some programs refuse a second one, and others drop the first. So a prompt sent during a turn waits in the hub's queue, whatever its delivery says.
+- Text comes in pieces, and nothing marks the last one. The daemon shows a message as a whole once something else starts, the turn ends or the process does. Between two turns, it shows each piece as it comes.
+- A tool call shows by its kind. One that changed several files shows a call for each. A question about a change whose lines the program does not tell shows the call's parameters.
+- A permission request lists its own answers. "Allow" picks the one that allows once, and never one that allows for good. The ones that allow for good go to the app under the program's own names, and only the user picks one. A request without an answer that allows once is allowed for good or denied. A denial's message goes as the next prompt. Work a program leaves running can ask after its turn: the prompts sent meanwhile wait for the answer.
+- `/clear` opens a new session in the same process, with the settings in force, since the protocol has no such command. What the old session still says goes nowhere. An agent that refuses the new session stays in its own.
+- A stop is a message without an answer: the prompt's own answer then ends the turn. The daemon answers the open permission requests first, as the protocol asks, and ends the calls the program says nothing of.
+- An agent's one permission mode is `default`: the user answers what the program asks. What it asks is a setting of the program, and the same word means different things in two of them, so the daemon maps none. It has no effort level either.
+- The program's own settings, such as its mode, its model or how long it thinks, travel in the agent's details as a list of options (`agent_option.rs`), each with its value and its choices. `agent.set_option` changes one. `harness/acp/session_options.rs` makes the list from the session's options, and from the modes and models of older versions, which Gemini CLI still uses, where no option stands for them. An option of a category the daemon does not know shows as any other. One of a type it does not know is left out.
+- The model is the first option of that category, and a change of that option is an `agent.set_model`. An agent has one model, whichever request set it.
+- One choice can change another, so the program's answer replaces the whole list. What the user chose is in `agents.json`, but for a choice that a later one undid, and each start makes those choices again before the first prompt, the model first. A choice the program refuses then shows a notice, and one whose option is gone is left out. What the program changes by itself is no choice of the user, and the next start does not repeat it.
+- The daemon's MCP server goes with the session. Its tools may ask the user, since a request does not say for sure whose tool it is about.
+- A program tells its session's cost so far, in dollars or not at all. The turn's cost is the difference. A process that takes a session up again counts from what the turns since the last `/clear` cost.
+- Whether an ACP profile is signed in is unknown: no question is the same for every program, and a check runs none. Its sign-in command opens the program without the word that makes it speak the protocol. A turn that fails on a login, or a session that does not open for want of one, shows that command.
+- Not there yet: its questions, past sessions, compactions, subagents, and what each program supports on the wire. The daemon refuses a fork or a move from or to an ACP profile before it stops anything.
 
 ### Store
 
@@ -972,7 +997,8 @@ The paths below are in `crates/cockpit_desktop/src/`, except `state/`, `render/`
   - A line offers Update when a newer version is out, and always when the app does not know the newest one. The page's "Restart 6 idle" sends `agent.restart` to each idle agent on an older version. An agent the daemon refuses to restart no longer counts, until the page opens again.
   - A machine whose last update changed nothing gets no mark, or each new version would mark it for good. Its line still offers Update, and shows what `claude update` wrote.
   - The app looks for the newest Claude Code with its own release (`harness_release.rs`), under the same setting and once a day. It reads one line, of 64 bytes at most, from the address where Anthropic publishes the version `claude update` installs, and takes it only when it is a version. The preferences keep it between two checks.
-  - A program shows as its logo on a tile, which each app draws from the paths that `state/harnesses.rs` gives. The drawings come from Lobe Icons. Anthropic and OpenAI ask for a permission to use their logos, and the app has none: the user accepted that. If one of them objects, the agent badge can show letters instead.
+  - A program shows as its logo on a tile, which each app draws from the paths that `state/product.rs` gives. The drawings come from Lobe Icons. Their makers ask for a permission to use them, and the app has none: the user accepted that. If one of them objects, the agent badge can show letters instead.
+  - The daemon has one harness for every ACP program. `state/product.rs` tells them apart by the command of the profile, so opencode and goose have their own name and logo. It also holds what the form of a new profile fills in: the command, and the variables that give the program its folder. A command it does not know shows as an ACP agent, with a letter.
 - **Agent badge** (`state/agent_badge.rs`, `ui/harness_tile.rs`): the tile before an agent's title in the sidebar and in the phone's list. It tells the agent's program and profile, whose names have no room there.
   - Its background is the profile's color, or grey on a machine with one profile. A setting chooses what it holds: the program's logo, the profile's letters, or both.
   - The logos show once the machines the app knows have profiles of two programs: with one program, they would tell nothing. Until then, the badge of an app set to logos has the first letter of the profile's name.
@@ -1029,7 +1055,8 @@ The paths below are in `crates/cockpit_desktop/src/`, except `state/`, `render/`
   - A `~` alone, or followed by a separator (`/`, and `\` on Windows), starts at that machine's home folder, which its daemon's welcome gives (see [Session](#session)). `~user` is refused. While the home folder is unknown, the form says "The machine's home folder isn't known yet: type the whole path."
   - Typing `~` and a separator puts the home folder in the field, so that the folder list and Tab complete from there. A submit puts the resolved folder in the field before it sends it.
   - A machine source's default folder keeps its own check, since its form names no machine.
-- **Model menus** (`state/model_menu.rs`): the new agent page, the task page, the composer, the palette and the phone offer the models, the efforts and the permission modes of the program the agent runs in.
+- **An ACP agent's options** (`state/agent_options.rs`): the composer's model menu lists every option of the agent's program but its mode, the model first, and the mode has the other menu. Names, choices and descriptions are the program's own words. A program tells its options once it runs, so the new agent page has none to offer. The palette has no row for them either.
+- **Model menus** (`state/model_menu.rs`): the new agent page, the task page, the composer, the palette and the phone offer the models, the efforts and the permission modes of the program the agent runs in, Claude Code or Codex.
   - The app knows Claude Code's models. Codex lists its own, and each profile may have others, so the app asks for them with `profiles.models`, once for each profile the window shows. Until the answer comes, the menu says that it waits, and offers no effort.
   - The app forgets an answer when the machine connects again, and when the profile signs in or out. After a failure, it asks again when the menu opens.
   - A page's choices follow its profile. A profile of another program takes the model and the effort back to what a new page starts with. A profile of the same program keeps the model and the effort that it has too. A model that lacks the effort picked takes it back to the default.
@@ -1210,6 +1237,8 @@ On a Windows computer:
 - An MCP sign-in from the app passes one secret through the daemon: the authorization code in the address the browser goes back to. The code works once, and only with the verifier the agent's `claude` keeps in memory (PKCE). The daemon logs that line without the code, and Claude Code keeps the token in the profile's folder.
 - A terminal runs a shell as the daemon's user, in the agent's folder: it can do what the agents' commands can. A client names the shell from the daemon's list, and the daemon runs no other program. Its output goes only to clients that passed the peer checks.
 - The Claude command runs a program of the user's choice on the server, for every agent. This gives a client no new power: a client that passes the peer checks can already run any command through an agent or a terminal. An agent's session cannot set it, so a command an agent runs cannot change it through the daemon. Only `settings.json`, in the state folder of mode 700, keeps it. A command an agent runs can still write that file, as any process of the user can, and the daemon reads it at its next start: Claude Code's sandbox is meant to stop that, as for the socket (see above).
+- The command of an ACP profile is the same: only a full session sets it, with the `profiles.` requests, and `settings.json` alone keeps it. It gives a client no new power either. Listing or checking the profiles never runs it: only starting an agent does. A profile names the variables that get its folder, and holds no variable's value, so that no key is stored there.
+- An ACP program is trusted as `claude` is, and what it writes is not. Its text, titles and paths may come from a file or a page it read. The daemon answers a permission request only by the kind of its options, never by their names or by the title of the call.
 - The Claude command's program runs before `claude`, outside Claude Code's sandbox. A wrapper that reads the agent's folder runs what the agent's commands wrote there, which the sandbox lets them write: with `nix develop -c claude`, an agent that edits `flake.nix` chooses what the next start runs. direnv runs a changed `.envrc` only once the user allows it again. [servers.md § How the daemon runs Claude Code](./servers.md) says so to the user.
 - An update of Claude Code runs `claude update`, a fixed command with nothing from the client in it, through the Claude command and in the home folder. Only a full session can ask for one, or for an agent's restart.
 - A terminal of the machine starts in any folder the client names. This gives a client no new power: a client that passes the peer checks can already start an agent in any folder. An agent's session cannot open, list or reach one (see [Server and peer checks](#server-and-peer-checks)).
@@ -1240,6 +1269,7 @@ On a Windows computer:
 
 - `claude_protocol` parses fixture lines in `crates/claude_protocol/tests/fixtures/`, written by hand from the shapes Claude Code sends, with made-up paths, ids and text.
 - `codex_protocol` has such fixtures for every message it reads or writes, in `crates/codex_protocol/tests/fixtures/`. They follow the JSON schema that Codex publishes for each version. A fake `codex` (`src/bin/fake_codex.rs` in `cockpit_daemon`) answers for the tests as the real one does.
+- `acp_protocol` has fixtures in the same way, in `crates/acp_protocol/tests/fixtures/`, which follow the protocol's published JSON schema. A fake agent (`src/bin/fake_acp.rs` in `cockpit_daemon`) can also act as one of an older version, or as one that takes up no session.
 - `cockpit_daemon` keeps its store in a temporary folder. Its end-to-end tests run a fake `claude`, a test binary that replays a script of lines, selected with `YETACK_CLAUDE`. The daemon in the app runs over in-memory streams (`tests/in_app.rs`).
 - `cockpit_client` runs against an in-process fake daemon over a socket pair.
 - `cockpit_app` tests how the state applies event sequences (`state/apply.rs`), and `cockpit_desktop` tests the service's stop and start against a made-up system.

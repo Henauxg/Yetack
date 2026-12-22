@@ -57,8 +57,10 @@ pub fn ApprovalCard(agent: AgentId, approval: ApprovalView) -> Element {
         input,
         edit,
         reason,
+        always,
         sent,
     } = approval;
+    let always_pending = pending.clone();
     let answer = move |decision: ApprovalDecision| {
         let pending = pending.clone();
         move |_| {
@@ -115,6 +117,25 @@ pub fn ApprovalCard(agent: AgentId, approval: ApprovalView) -> Element {
                     disabled: sent,
                     onclick: answer(ApprovalDecision::Allow),
                     "{cards::ALLOW_ONCE}"
+                }
+                for choice in always {
+                    {
+                        let pending = always_pending.clone();
+                        let id = choice.id.clone();
+                        rsx! {
+                            button {
+                                key: "{choice.id.as_str()}",
+                                class: "button always-choice",
+                                r#type: "button",
+                                disabled: sent,
+                                onclick: move |_| {
+                                    let (pending, id) = (pending.clone(), id.clone());
+                                    phone.change(|_, _| actions::answer_always(agent, pending, id));
+                                },
+                                "{choice.name}"
+                            }
+                        }
+                    }
                 }
                 button {
                     class: "button",
@@ -226,7 +247,7 @@ fn RequestLineView(
                 aria_expanded: foldable.then_some(shown),
                 onclick: move |_| open.toggle(),
                 span { class: "tool-name", title: "{tool}", "{tool}" }
-                span { class: "answer-tag", title: answer.title(phone.harness(agent)),
+                span { class: "answer-tag", title: answer.title(phone.product(agent)),
                     if let Some(sign) = sign {
                         Icon { kind: sign, size: 13 }
                     }
@@ -285,7 +306,7 @@ pub fn PlanCard(agent: AgentId, item: ItemId, plan: PlanView) -> Element {
         div { class: card_class("plan-card", waiting),
             div { class: "card-head",
                 Icon { kind: IconKind::List, size: 16 }
-                span { class: "card-title", "{cards::plan_heading(phone.harness(agent))}" }
+                span { class: "card-title", "{cards::plan_heading(phone.product(agent))}" }
                 WaitingPill { shown: waiting && !sent }
             }
             div { class: "quotable", "data-quote-item": "{item.get()}",
@@ -372,7 +393,7 @@ fn WaitingQuestion(agent: AgentId, item: ItemId, question: Question, sent: bool)
         div { class: "card question-card waiting",
             div { class: "card-head",
                 Icon { kind: IconKind::Info, size: 16 }
-                span { class: "card-title", "{cards::question_heading(phone.harness(agent), &question)}" }
+                span { class: "card-title", "{cards::question_heading(phone.product(agent), &question)}" }
                 if count > 1 {
                     span { class: "question-count", "{answered} of {count} answered" }
                 }

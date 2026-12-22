@@ -116,6 +116,7 @@ impl Hub {
             resume_as: ResumeAs::Same,
             task,
             named,
+            options: Vec::new(),
         };
         let opening = Opening::Start {
             named,
@@ -419,11 +420,11 @@ impl Hub {
         self.publish(id);
     }
 
-    /// Sends the prompts queued while a Codex subagent waited for the user between the agent's
-    /// turns: no turn ends then, which would send them.
+    /// Sends the prompts queued while a Codex subagent, or work an ACP agent left running, waited
+    /// for the user between the agent's turns: no turn ends then, which would send them.
     fn send_queued_to_idle(&mut self, id: AgentId) {
         let waits_for_nothing = self.agents.get(&id).is_some_and(|agent| {
-            agent.harness.kind() == HarnessKind::Codex
+            agent.harness.kind() != HarnessKind::Claude
                 && !agent.view.is_busy()
                 && !agent.queue.is_empty()
         });
@@ -437,6 +438,7 @@ impl Hub {
             return;
         };
         agent.process = None;
+        agent.harness.process_ended(&mut agent.view, state::now());
         let recorded = agent.record.process.take().is_some();
         agent.queue.clear();
         if let Some(restart) = agent.restarting.take() {
@@ -483,6 +485,9 @@ impl Hub {
         if agent.restarting.is_some() {
             return Err(errors::agent_restarting(id));
         }
+        if let Some(why) = agent.harness.refusal_of(&prompt) {
+            return Err(errors::invalid(why.to_owned()));
+        }
         let harness = agent.harness.kind();
         let line = harness
             .prompt_line(&prompt)
@@ -492,7 +497,9 @@ impl Hub {
         agent.record.mark = mark;
         agent.view.set_mark(mark);
         let busy = agent.view.is_busy() || !agent.queue.is_empty();
-        let steers = delivery == PromptDelivery::Steer && !is_slash_command(&prompt.text);
+        let steers = delivery == PromptDelivery::Steer
+            && harness.steers()
+            && !is_slash_command(&prompt.text);
         match process {
             Some(process) if !busy => {
                 agent.view.add_prompt_from(&prompt, origin, state::now());
@@ -576,6 +583,12 @@ impl Hub {
         if agent.process.is_none() || !agent.record.running {
             return Err(errors::agent_exited(id));
         }
+        if !agent.harness.kind().steers() {
+            return Err(errors::invalid(
+                "this agent takes one prompt at a time: the message goes once the turn ends"
+                    .to_owned(),
+            ));
+        }
         let waiting = agent
             .queue
             .iter()
@@ -619,10 +632,12 @@ impl Hub {
         if agent.process.is_none() || !agent.record.running {
             return Err(errors::agent_exited(id));
         }
-        let answered = match agent
-            .harness
-            .answer(&mut agent.view, &params.pending, params.answer)
-        {
+        let answered = match agent.harness.answer(
+            &mut agent.view,
+            &params.pending,
+            params.answer,
+            state::now(),
+        ) {
             Ok(answered) => answered,
             // Claude Code has it from the first request.
             Err(AnswerError::AlreadyGiven(_)) => return Ok(ResponseBody::Done),
@@ -791,7 +806,7 @@ impl Hub {
             .harness
             .kind()
             .effort_prompt(params.effort)
-            .ok_or_else(|| errors::no_effort(params.effort))?;
+            .ok_or_else(|| errors::no_effort(agent.harness.kind(), params.effort))?;
         send_hidden_prompt(agent, prompt);
         agent.record.effort = Some(params.effort);
         agent.view.set_effort(params.effort);
@@ -905,6 +920,7 @@ impl Hub {
             resume_as: ResumeAs::Same,
             task: None,
             named: false,
+            options: Vec::new(),
         };
         self.start_new_agent(record, Some(past.items), Opening::Session, reply);
     }
@@ -1240,6 +1256,7 @@ mod tests {
                 resume_as: ResumeAs::Same,
                 task: None,
                 named: false,
+                options: Vec::new(),
             }],
         }
         .save(&state.agents_file())
@@ -1700,6 +1717,7 @@ mod tests {
             folder: Some(temp.path().join("work-claude")),
             credentials: CredentialSource::SignIn,
             harness: cockpit_protocol::HarnessKind::ClaudeCode,
+            program: None,
         };
         hub.profiles_add(work, reply);
         let Ok(ResponseResult::Ok(ResponseBody::Profile(work))) = added.await else {
@@ -1911,6 +1929,7 @@ mod tests {
             resume_as: ResumeAs::Fork,
             task: None,
             named: false,
+            options: Vec::new(),
         };
         let starting = start::StartingAgent {
             record: fork,
@@ -2182,6 +2201,7 @@ mod tests {
             folder: Some(temp.path().join("codex")),
             credentials: CredentialSource::SignIn,
             harness: cockpit_protocol::HarnessKind::Codex,
+            program: None,
         };
         let default_folder = hub.config.claude_config_dir.clone();
         let profile = hub.settings.profiles.add(codex, None, &default_folder);
@@ -2479,6 +2499,7 @@ mod tests {
             resume_as: ResumeAs::Same,
             task: None,
             named: false,
+            options: Vec::new(),
         };
         let mut logged = initial_summary(&record);
         logged.repository = Some(Repository::from_remote("github.com/acme/app"));
@@ -2552,6 +2573,7 @@ mod tests {
             resume_as: ResumeAs::Same,
             task: None,
             named: false,
+            options: Vec::new(),
         };
         AgentsFile {
             next_agent: AgentId::new(3),

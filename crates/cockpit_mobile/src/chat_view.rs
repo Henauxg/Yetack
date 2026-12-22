@@ -11,6 +11,7 @@ use cockpit_app::state::call_stage::{CallStage, StepState};
 use cockpit_app::state::cards::{RequestAnswer, RequestDetail};
 use cockpit_app::state::chat_rows::{self, CardLeaves, Row};
 use cockpit_app::state::machines::MachineName;
+use cockpit_app::state::product::Product;
 use cockpit_app::state::tool_shape::{self, ToolShape};
 use cockpit_app::state::work_runs::{self, Unit, WorkSummary};
 use cockpit_app::state::{
@@ -18,8 +19,9 @@ use cockpit_app::state::{
 };
 use cockpit_app::{format, path_style, render};
 use cockpit_protocol::{
-    AgentId, AgentStatus, AgentSummary, Approval, EditTexts, ItemBody, ItemId, NoticeKind,
-    PendingId, Question, SignInWait, ToolCall, ToolCallStatus, TranscriptItem, TurnOutcome,
+    AgentId, AgentStatus, AgentSummary, AlwaysChoice, Approval, EditTexts, ItemBody, ItemId,
+    NoticeKind, PendingId, Question, SignInWait, ToolCall, ToolCallStatus, TranscriptItem,
+    TurnOutcome,
 };
 
 /// The most lines of a call's output its open line shows.
@@ -197,6 +199,8 @@ pub struct ApprovalView {
     pub edit: Option<EditShown>,
     /// Why the agent asks, when it says.
     pub reason: Option<String>,
+    /// The answers of the agent's program that allow more than this once.
+    pub always: Vec<AlwaysChoice>,
     /// The answer is on its way: the buttons take no second tap.
     pub sent: bool,
 }
@@ -315,6 +319,7 @@ pub fn view(
     let working = summary.status == AgentStatus::Working;
     let mut chat = Chat {
         entry,
+        program: Product::of_summary(state, summary),
         sign_in_end: profiles::sign_in_turn(entry).map(|turn| turn.turn_end),
         awaiting: &units.awaiting,
         allowed: &units.allowed,
@@ -378,6 +383,7 @@ fn history_line(history: &HistoryState) -> HistoryLine {
 /// What each step of one chat reads.
 struct Chat<'chat> {
     entry: &'chat AgentEntry,
+    program: Product,
     /// The end of the turn that found no login, which the sign-in card takes the place of.
     sign_in_end: Option<ItemId>,
     awaiting: &'chat BTreeSet<ItemId>,
@@ -450,7 +456,6 @@ impl Chat<'_> {
 
     fn item_step(&mut self, item: &TranscriptItem) -> Option<Step> {
         let today = format::local_day(self.now);
-        let harness = self.entry.summary.harness;
         let shape = match &item.body {
             ItemBody::UserMessage(message) => StepShape::User {
                 text: message.text.clone(),
@@ -497,7 +502,10 @@ impl Chat<'_> {
                 pending: plan.pending.clone(),
                 markdown: plan.markdown.clone(),
                 folder: self.entry.summary.folder.clone(),
-                state: self.card_state(&plan.pending, cards::plan_outcome(harness, &plan.answer)),
+                state: self.card_state(
+                    &plan.pending,
+                    cards::plan_outcome(self.program, &plan.answer),
+                ),
             }),
             ItemBody::Question(question) => StepShape::Question {
                 question: question.clone(),
@@ -547,7 +555,7 @@ impl Chat<'_> {
         });
         ApprovalView {
             pending: approval.pending.clone(),
-            heading: cards::approval_heading(self.entry.summary.harness, approval, folder),
+            heading: cards::approval_heading(self.program, approval, folder),
             asked: if edit.is_some() {
                 String::new()
             } else {
@@ -556,6 +564,7 @@ impl Chat<'_> {
             input: cards::approval_input(approval),
             edit,
             reason: approval.reason.clone(),
+            always: approval.always.clone(),
             sent: self.entry.answers_sent.contains(&approval.pending),
         }
     }
@@ -1001,6 +1010,7 @@ mod tests {
             reason: Some("Push the branch.".to_owned()),
             answer,
             tool_call: None,
+            always: Vec::new(),
         }
     }
 
@@ -1042,6 +1052,7 @@ mod tests {
         let denied = AnswerState::Answered(ApprovalAnswer {
             decision: ApprovalDecision::Deny,
             message: Some("Not yet.".to_owned()),
+            always: None,
         });
         let state = state(
             AgentStatus::Idle,
@@ -1065,6 +1076,7 @@ mod tests {
         let allowed = AnswerState::Answered(ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         });
         let mut on_its_call = approval(allowed.clone());
         let call = bash(1, ToolCallStatus::Running);

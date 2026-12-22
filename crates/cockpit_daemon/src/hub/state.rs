@@ -917,6 +917,7 @@ mod tests {
                 resume_as: ResumeAs::Same,
                 task: None,
                 named: false,
+                options: Vec::new(),
             }],
         }
         .save(&state.agents_file())
@@ -1275,7 +1276,7 @@ mod tests {
         assert_eq!(
             answer.await.unwrap(),
             ResponseResult::Ok(ResponseBody::Details {
-                details: with_task("two"),
+                details: Box::new(with_task("two")),
                 last_seq: Some(Seq::new(2)),
             })
         );
@@ -1473,7 +1474,7 @@ mod tests {
         assert_eq!(
             answer.await.unwrap(),
             ResponseResult::Ok(ResponseBody::Details {
-                details: with_task("one"),
+                details: Box::new(with_task("one")),
                 last_seq: Some(Seq::new(1)),
             })
         );

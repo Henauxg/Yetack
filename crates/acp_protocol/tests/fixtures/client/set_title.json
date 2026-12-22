@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "session/set_title",
+  "params": {
+    "sessionId": "session-1",
+    "title": "Cart"
+  }
+}

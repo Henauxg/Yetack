@@ -9,7 +9,7 @@ use strum::VariantArray;
 
 use crate::base64_bytes::Base64;
 use crate::details::SendTrigger;
-use crate::ids::{ItemId, PendingId, TaskId};
+use crate::ids::{AlwaysChoiceId, ItemId, PendingId, TaskId};
 use crate::stored_bool::{FromStoredBool, enum_or_stored_bool};
 use crate::time::Timestamp;
 use crate::usage::{CostUsd, TokenUsage};
@@ -266,6 +266,17 @@ pub struct Approval {
     /// approval saved without it still loads.
     #[serde(default)]
     pub tool_call: Option<ItemId>,
+    /// The program's own answers that allow more than this once, in its order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub always: Vec<AlwaysChoice>,
+}
+
+/// An answer after which the agent's program no longer asks for what the answer covers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlwaysChoice {
+    pub id: AlwaysChoiceId,
+    /// In the program's words, which alone say what the answer covers and for how long.
+    pub name: String,
 }
 
 /// Whether an approval, a question or a plan still waits.
@@ -283,6 +294,9 @@ pub struct ApprovalAnswer {
     pub decision: ApprovalDecision,
     /// For a denial, what Claude should do instead.
     pub message: Option<String>,
+    /// With `Allow`, the one of [`Approval::always`] the user picked in place of "once".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always: Option<AlwaysChoiceId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, VariantArray)]

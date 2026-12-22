@@ -605,6 +605,7 @@ impl Hub {
             resume_as: ResumeAs::Fork,
             task: None,
             named: false,
+            options: Vec::new(),
         };
         self.start_new_agent(record, Some(past.items), Opening::Fork(copy), reply);
     }
@@ -1952,6 +1953,7 @@ done
             folder: Some(temp.join("claude-work")),
             credentials: CredentialSource::SignIn,
             harness: cockpit_protocol::HarnessKind::ClaudeCode,
+            program: None,
         };
         match hub.ask(inputs, Request::ProfilesAdd(params)).await {
             Ok(ResponseBody::Profile(added)) => added.profile.id,
@@ -2130,6 +2132,7 @@ done
             folder: Some(temp.path().join("codex")),
             credentials: CredentialSource::SignIn,
             harness: cockpit_protocol::HarnessKind::Codex,
+            program: None,
         };
         let Ok(ResponseBody::Profile(added)) =
             hub.ask(&mut inputs, Request::ProfilesAdd(codex)).await

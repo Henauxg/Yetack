@@ -1,0 +1,26 @@
+{
+  "sessionId": "session-1",
+  "modes": {
+    "currentModeId": "default",
+    "availableModes": [
+      {
+        "id": "default",
+        "name": "Default"
+      }
+    ]
+  },
+  "models": {
+    "currentModelId": "example-pro",
+    "availableModels": [
+      {
+        "modelId": "example-pro",
+        "name": "Example Pro"
+      },
+      {
+        "modelId": "example-flash",
+        "name": "Example Flash",
+        "description": "Faster"
+      }
+    ]
+  }
+}

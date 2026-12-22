@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use cockpit_protocol::{COMMAND_PREFIX, HarnessKind, ItemId, WaitingPrompt, WaitingState};
 
+use super::product::Product;
 use super::{MessageHold, harnesses};
 use crate::format;
 
@@ -16,16 +17,16 @@ pub const EDIT: &str = "Edit the message";
 pub const CANCEL: &str = "Cancel the message";
 
 /// What the list of these messages is called.
-pub fn list_name(harness: HarnessKind) -> String {
-    format!("Messages {} has not read yet", harnesses::speaker(harness))
+pub fn list_name(program: Product) -> String {
+    format!("Messages {} has not read yet", program.named())
 }
 
 /// "Send now: Claude reads it at its next step".
-pub fn send_now_title(harness: HarnessKind) -> String {
+pub fn send_now_title(program: Product) -> String {
     format!(
         "{SEND_NOW}: {} reads it {}",
-        harnesses::speaker(harness),
-        harnesses::read_moment(harness)
+        program.named(),
+        harnesses::read_moment(program.harness())
     )
 }
 
@@ -39,8 +40,8 @@ pub struct WaitingWords {
 
 impl WaitingWords {
     /// `hold` is what the agent's next step waits for.
-    pub fn of(harness: HarnessKind, state: WaitingState, hold: Option<&MessageHold>) -> Self {
-        let speaker = harnesses::speaker(harness);
+    pub fn of(program: Product, state: WaitingState, hold: Option<&MessageHold>) -> Self {
+        let speaker = program.speaker();
         let (label, title) = match (state, hold) {
             (WaitingState::Sent, Some(MessageHold::Answer { .. })) => (
                 "Sent · waits for ",
@@ -59,13 +60,14 @@ impl WaitingWords {
                 },
             ),
             (WaitingState::Sent, None) => (
-                match harness {
+                match program.harness() {
                     HarnessKind::ClaudeCode => "Sent · read at the next step",
                     HarnessKind::Codex => "Sent",
+                    HarnessKind::Acp => "Sent · read after this turn",
                 },
                 format!(
                     "{speaker} has it, and reads it {}",
-                    harnesses::read_moment(harness)
+                    harnesses::read_moment(program.harness())
                 ),
             ),
             (WaitingState::Queued, _) => ("After this turn", "Sent when the turn ends".to_owned()),
@@ -116,9 +118,11 @@ pub fn images_count(count: u32) -> Option<String> {
 }
 
 /// Whether the agent can read a waiting message at its next step. A slash command waits for the
-/// turn's end: the daemon refuses to send it sooner.
-pub fn can_send_now(prompt: &WaitingPrompt) -> bool {
-    prompt.state == WaitingState::Queued && !prompt.text.starts_with(COMMAND_PREFIX)
+/// turn's end, as every message of an ACP agent does: the daemon refuses to send it sooner.
+pub fn can_send_now(harness: HarnessKind, prompt: &WaitingPrompt) -> bool {
+    harnesses::steers(harness)
+        && prompt.state == WaitingState::Queued
+        && !prompt.text.starts_with(COMMAND_PREFIX)
 }
 
 #[cfg(test)]
@@ -128,7 +132,7 @@ mod tests {
     use super::*;
     use crate::state::BlockingCall;
 
-    const CLAUDE: HarnessKind = HarnessKind::ClaudeCode;
+    const CLAUDE: Product = Product::ClaudeCode;
 
     fn calls(others: usize) -> MessageHold {
         MessageHold::Calls(BlockingCall {
@@ -155,25 +159,22 @@ mod tests {
 
     #[test]
     fn a_waiting_message_names_who_reads_it_and_when() {
-        let sent = |harness| WaitingWords::of(harness, WaitingState::Sent, None);
+        let sent = |program| WaitingWords::of(program, WaitingState::Sent, None);
 
         assert_eq!(
             sent(CLAUDE).title,
             "Claude has it, and reads it at its next step"
         );
         assert_eq!(
-            sent(HarnessKind::Codex),
+            sent(Product::Codex),
             WaitingWords {
                 label: "Sent",
                 title: "Codex has it, and reads it at once".to_owned(),
             }
         );
+        assert_eq!(list_name(Product::Codex), "Messages Codex has not read yet");
         assert_eq!(
-            list_name(HarnessKind::Codex),
-            "Messages Codex has not read yet"
-        );
-        assert_eq!(
-            send_now_title(HarnessKind::Codex),
+            send_now_title(Product::Codex),
             "Send now: Codex reads it at once"
         );
     }
@@ -196,14 +197,21 @@ mod tests {
             sent_at: None,
         };
 
-        assert!(can_send_now(&prompt(
-            "Update the notes.",
-            WaitingState::Queued
-        )));
-        assert!(!can_send_now(&prompt("/compact", WaitingState::Queued)));
-        assert!(!can_send_now(&prompt(
-            "Update the notes.",
-            WaitingState::Sent
-        )));
+        assert!(can_send_now(
+            HarnessKind::ClaudeCode,
+            &prompt("Update the notes.", WaitingState::Queued)
+        ));
+        assert!(!can_send_now(
+            HarnessKind::ClaudeCode,
+            &prompt("/compact", WaitingState::Queued)
+        ));
+        assert!(!can_send_now(
+            HarnessKind::Acp,
+            &prompt("Then this", WaitingState::Queued)
+        ));
+        assert!(!can_send_now(
+            HarnessKind::ClaudeCode,
+            &prompt("Update the notes.", WaitingState::Sent)
+        ));
     }
 }

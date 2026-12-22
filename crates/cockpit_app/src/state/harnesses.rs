@@ -14,12 +14,10 @@ use cockpit_protocol::{
 
 use super::app_state::{AppState, MachineState};
 use super::claude_code_version::TESTED_VERSION;
+use super::product::Product;
 use super::requests::{Outgoing, Purpose};
 use crate::machine::MachineId;
 use crate::{format, version_order};
-
-const CLAUDE_LOGO: &str = include_str!("harnesses_claude_code_logo.svgpath");
-const CODEX_LOGO: &str = include_str!("harnesses_codex_logo.svgpath");
 
 /// The newest version each program's maker published, as the app's daily check found it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -31,7 +29,7 @@ impl PublishedVersions {
     fn of(&self, harness: HarnessKind) -> Option<&HarnessVersion> {
         match harness {
             HarnessKind::ClaudeCode => self.claude_code.as_ref(),
-            HarnessKind::Codex => None,
+            HarnessKind::Codex | HarnessKind::Acp => None,
         }
     }
 }
@@ -354,14 +352,6 @@ pub(super) fn lacks(
     info(state, machine, harness).is_some_and(|info| !info.offers(capability))
 }
 
-/// The program `agent` runs in: Claude Code for an agent the app does not know.
-pub fn of_agent(state: &AppState, agent: AgentId) -> HarnessKind {
-    state
-        .agents
-        .get(&agent)
-        .map_or_else(HarnessKind::default, |entry| entry.summary.harness)
-}
-
 /// Whether the program `agent` runs in lacks `capability`, as its machine's daemon says: what
 /// needs it does not show.
 pub fn agent_lacks(state: &AppState, agent: AgentId, capability: Capability) -> bool {
@@ -375,8 +365,8 @@ pub fn agent_lacks(state: &AppState, agent: AgentId, capability: Capability) -> 
     })
 }
 
-/// `mode` for an agent of `harness`. Codex lacks two of the modes: it asks first in their place,
-/// which gives it no right the user did not choose.
+/// `mode` for an agent of `harness`. Codex lacks two of the modes, and an ACP agent has one: it
+/// asks first in their place, which gives it no right the user did not choose.
 pub(super) fn accepted_mode(
     harness: HarnessKind,
     mode: Option<PermissionMode>,
@@ -385,31 +375,8 @@ pub(super) fn accepted_mode(
         (HarnessKind::Codex, Some(PermissionMode::Plan | PermissionMode::DontAsk)) => {
             Some(PermissionMode::Default)
         }
+        (HarnessKind::Acp, mode) => mode.map(|_| PermissionMode::Default),
         (HarnessKind::ClaudeCode | HarnessKind::Codex, mode) => mode,
-    }
-}
-
-/// A program as the interface names it.
-pub fn name(harness: HarnessKind) -> &'static str {
-    match harness {
-        HarnessKind::ClaudeCode => "Claude Code",
-        HarnessKind::Codex => "Codex",
-    }
-}
-
-/// Who speaks in the chat of an agent of `harness`: "Claude asks to run a command".
-pub fn speaker(harness: HarnessKind) -> &'static str {
-    match harness {
-        HarnessKind::ClaudeCode => "Claude",
-        HarnessKind::Codex => "Codex",
-    }
-}
-
-/// The program's process, as the interface names it.
-pub fn process(harness: HarnessKind) -> &'static str {
-    match harness {
-        HarnessKind::ClaudeCode => "claude",
-        HarnessKind::Codex => "codex",
     }
 }
 
@@ -417,25 +384,26 @@ pub fn process(harness: HarnessKind) -> &'static str {
 pub fn has_cache_timer(harness: HarnessKind) -> bool {
     match harness {
         HarnessKind::ClaudeCode => true,
-        HarnessKind::Codex => false,
+        HarnessKind::Codex | HarnessKind::Acp => false,
     }
 }
 
 /// When a busy agent of `harness` reads a message sent to it: "Claude reads it at its next step".
-/// Codex takes the message into its turn even while a command runs.
+/// Codex takes the message into its turn even while a command runs, and an ACP agent takes none
+/// during its turn.
 pub fn read_moment(harness: HarnessKind) -> &'static str {
     match harness {
         HarnessKind::ClaudeCode => "at its next step",
         HarnessKind::Codex => "at once",
+        HarnessKind::Acp => "once the turn ends",
     }
 }
 
-/// The program's logo, as the path of a drawing 24 by 24, from Lobe Icons (MIT license,
-/// copyright 2023 LobeHub).
-pub fn logo_path(harness: HarnessKind) -> &'static str {
+/// Whether an agent of `harness` can read a message before its turn ends.
+pub fn steers(harness: HarnessKind) -> bool {
     match harness {
-        HarnessKind::ClaudeCode => CLAUDE_LOGO,
-        HarnessKind::Codex => CODEX_LOGO,
+        HarnessKind::ClaudeCode | HarnessKind::Codex => true,
+        HarnessKind::Acp => false,
     }
 }
 
@@ -466,7 +434,7 @@ pub fn list_note(known: &MachineState) -> Option<HarnessNote> {
         .listed()?
         .iter()
         .find_map(|harness| {
-            let name = name(harness.kind);
+            let name = Product::from(harness.kind).name();
             match harness.update {
                 HarnessUpdate::Running => Some(HarnessNote::Updating(format!("Updating {name}…"))),
                 HarnessUpdate::Failed { .. } => {
@@ -495,7 +463,10 @@ pub fn available(state: &AppState, known: &MachineState) -> Option<String> {
         })
         .filter_map(|harness| {
             let version = newer(state, harness)?;
-            Some(format!("{} {version} is available", name(harness.kind)))
+            Some(format!(
+                "{} {version} is available",
+                Product::from(harness.kind).name()
+            ))
         })
         .collect();
     (!texts.is_empty()).then(|| texts.join(". "))
@@ -595,7 +566,7 @@ fn line(
         format!(
             "Yetack {} was tested with {} {TESTED_VERSION}",
             state.app_build.version,
-            name(harness.kind)
+            Product::from(harness.kind).name()
         )
     });
     let newer_text = newer.map(ToString::to_string);

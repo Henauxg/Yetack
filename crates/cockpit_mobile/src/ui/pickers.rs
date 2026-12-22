@@ -5,10 +5,12 @@ use cockpit_app::format;
 use cockpit_app::prefs::ProfileColor;
 use cockpit_app::state::AppState;
 use cockpit_app::state::actions::{self, MenuAction, MenuPick, WindowAction};
+use cockpit_app::state::agent_options::{self, AgentOptions};
 use cockpit_app::state::model_menu::{self, ModelMenu};
+use cockpit_app::state::product::Product;
 use cockpit_app::state::terminal_tab_menu::{self, TerminalTabItem};
 use cockpit_app::state::terminals::{self, DockedTerminal};
-use cockpit_protocol::{AgentId, CommandKind, MAX_TITLE_CHARS};
+use cockpit_protocol::{AgentId, AgentOption, CommandKind, MAX_TITLE_CHARS};
 use dioxus::prelude::*;
 
 use super::agent_menu::{AgentMenu, RenameForm};
@@ -168,6 +170,12 @@ fn GroupingChoices() -> Element {
 #[component]
 fn ModelChoices(agent: AgentId) -> Element {
     let phone: Phone = use_context();
+    let options = AgentOptions::of(&phone.state.read(), agent);
+    if let Some(options) = options {
+        return rsx! {
+            OwnOptions { agent, options: options.model }
+        };
+    }
     let (menu, model, effort) = {
         let state = phone.state.read();
         let Some(entry) = state.agents.get(&agent) else {
@@ -221,10 +229,71 @@ fn ModelChoices(agent: AgentId) -> Element {
     }
 }
 
+/// What the agent's own program lets the user choose, but its mode.
+#[component]
+fn OwnOptions(agent: AgentId, options: Vec<AgentOption>) -> Element {
+    let phone: Phone = use_context();
+    if options.is_empty() {
+        let program: Product = phone.product(agent);
+        return rsx! {
+            div { class: "sheet-empty", role: "status", "{agent_options::nothing_to_choose(program)}" }
+        };
+    }
+    rsx! {
+        for (at , option) in options.into_iter().enumerate() {
+            // The sheet's own title is above the model.
+            if at > 0 || !option.chooses_model() {
+                h2 { class: "sheet-title divided", "{option.name}" }
+            }
+            OwnChoices { agent, closes: option.chooses_model(), option }
+        }
+    }
+}
+
+/// The values of one of the program's own options. A pick changes it at once.
+#[component]
+fn OwnChoices(agent: AgentId, option: AgentOption, closes: bool) -> Element {
+    let phone: Phone = use_context();
+    rsx! {
+        for choice in agent_options::choices(&option) {
+            if let Some(heading) = &choice.heading {
+                h2 { class: "sheet-title", "{heading}" }
+            }
+            ChoiceRow {
+                name: choice.name.clone(),
+                sub: choice.description.clone(),
+                mark: Mark::None,
+                chosen: choice.chosen,
+                onclick: {
+                    let id = option.id.clone();
+                    move |()| {
+                        let (id, value) = (id.clone(), choice.value.clone());
+                        phone.change(move |_, own| {
+                            if closes {
+                                own.picker = None;
+                            }
+                            agent_options::choose(agent, id, value)
+                        });
+                    }
+                },
+            }
+        }
+    }
+}
+
 /// The agent's permission mode, with what each does. A pick changes the running agent at once.
 #[component]
 fn ModeChoices(agent: AgentId) -> Element {
     let phone: Phone = use_context();
+    let options = AgentOptions::of(&phone.state.read(), agent);
+    if let Some(options) = options {
+        return rsx! {
+            if let Some(mode) = options.mode {
+                OwnChoices { agent, option: mode, closes: true }
+                div { class: "sheet-empty", "{agent_options::OWN_MODES}" }
+            }
+        };
+    }
     let Some((harness, current)) = phone
         .state
         .read()
@@ -240,7 +309,7 @@ fn ModeChoices(agent: AgentId) -> Element {
             ChoiceRow {
                 key: "{format::mode_label(harness, mode)}",
                 name: format::mode_label(harness, mode),
-                sub: format::mode_description(harness, mode),
+                sub: format::mode_description(harness, mode).to_owned(),
                 mark: Mark::Icon(composer::mode_icon(mode)),
                 chosen: mode == current,
                 onclick: move |()| phone.change(|_, own| {
@@ -546,7 +615,7 @@ enum Mark {
 fn ChoiceRow(
     name: String,
     /// What the choice does, under its name.
-    sub: Option<&'static str>,
+    sub: Option<String>,
     mark: Mark,
     count: Option<usize>,
     chosen: bool,

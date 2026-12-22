@@ -11,15 +11,13 @@ use serde_json::{Value, json};
 
 use crate::harness::codex::shell_command;
 use crate::transcript::tools::{
-    ELLIPSIS, MAX_OUTPUT_BYTES, one_line, truncate, without_large_texts,
+    COMMAND_FIELD, ELLIPSIS, FILE_FIELD, MAX_OUTPUT_BYTES, one_line, truncate, without_large_texts,
 };
 
 pub(crate) const COMMAND_TOOL: &str = "Shell";
 pub(crate) const EDIT_TOOL: &str = "Edit";
 const WEB_TOOL: &str = "WebSearch";
 const SUBAGENT_TOOL: &str = "Agent";
-/// The field of a command's input that holds its text.
-const COMMAND_FIELD: &str = "command";
 
 /// How a finished item ends its call.
 pub(crate) struct Ending {
@@ -95,7 +93,7 @@ pub(crate) fn change_call(change: &FileChange, folder: &Path) -> ToolCall {
     let path = edit.path.clone();
     let shown = path.strip_prefix(folder).unwrap_or(&path);
     let summary = one_line(&shown.display().to_string());
-    let input = json!({"file_path": path});
+    let input = json!({FILE_FIELD: path});
     ToolCall {
         edit: Some(without_large_texts(edit)),
         ..running(

@@ -789,6 +789,7 @@ mod tests {
             reason: None,
             answer: AnswerState::Answered(answer),
             tool_call: tool_call.map(ItemId::new),
+            always: Vec::new(),
         })
     }
 
@@ -798,6 +799,7 @@ mod tests {
         let allowed = ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         };
         let items = [
             item(
@@ -860,6 +862,7 @@ mod tests {
         let denied = ApprovalAnswer {
             decision: ApprovalDecision::Deny,
             message: Some("Keep the build cache.".to_owned()),
+            always: None,
         };
         let items = [item(
             1,

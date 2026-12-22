@@ -338,6 +338,7 @@ fn add_runs(state: &mut AppState, now: SystemTime) {
                     reason: Some("Update the three crates with a patch release.".to_owned()),
                     answer: AnswerState::Waiting,
                     tool_call: None,
+                    always: Vec::new(),
                 }),
             ));
         }

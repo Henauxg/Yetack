@@ -25,6 +25,13 @@ impl Hub {
             Ok(found) if found.harness == cockpit_protocol::HarnessKind::Codex => {
                 self.refresh_codex_usage(&found, reply);
             }
+            Ok(found) if found.harness == cockpit_protocol::HarnessKind::Acp => respond(
+                reply,
+                Err(ErrorBody::new(
+                    ErrorCode::Unsupported,
+                    "an ACP agent tells no plan usage".to_owned(),
+                )),
+            ),
             Ok(_) => self.refresh_claude_usage(profile, reply),
             Err(error) => respond(reply, Err(error)),
         }

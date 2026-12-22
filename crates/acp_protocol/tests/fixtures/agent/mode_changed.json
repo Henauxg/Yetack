@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+    "sessionId": "session-1",
+    "update": {
+      "sessionUpdate": "current_mode_update",
+      "currentModeId": "plan"
+    }
+  }
+}

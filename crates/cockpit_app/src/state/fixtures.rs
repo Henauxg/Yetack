@@ -4,9 +4,10 @@ use std::path::PathBuf;
 
 use cockpit_client::{SessionUpdate, Welcome};
 use cockpit_protocol::{
-    AgentId, AgentStatus, AgentSummary, BuildCommit, Capability, Catchup, CostUsd,
-    CredentialSource, DaemonId, EffortSource, HarnessInfo, HarnessKind, Mark, PermissionMode,
-    Position, Profile, ProfileId, ReleaseVersion, SessionUse, SignInWait, Timestamp,
+    AcpProgram, AgentId, AgentStatus, AgentSummary, BuildCommit, Capability, Catchup,
+    ClaudeCommandLine, CostUsd, CredentialSource, DaemonId, EffortSource, HarnessInfo, HarnessKind,
+    Mark, PermissionMode, Position, Profile, ProfileId, ReleaseVersion, SessionUse, SignInWait,
+    Timestamp,
 };
 
 use super::app_state::{AgentEntry, AppState, MachineState};
@@ -58,6 +59,7 @@ pub fn profile_of(harness: HarnessKind, id: u32, name: &str) -> Profile {
         folder: PathBuf::from(format!("/home/sam/.config-{id}")),
         credentials: CredentialSource::SignIn,
         harness,
+        program: None,
     }
 }
 
@@ -89,6 +91,35 @@ pub fn codex_state(summaries: Vec<AgentSummary>) -> AppState {
             Capability::CodeSignIn,
             Capability::ModelList,
         ],
+    }];
+    state
+}
+
+/// As `state_with`, every agent in the ACP program that `command` starts, on a daemon that says
+/// what such a program has.
+#[expect(
+    clippy::expect_used,
+    reason = "a test fails at once on a command that is none"
+)]
+pub fn acp_state(command: &str, summaries: Vec<AgentSummary>) -> AppState {
+    let acp = summaries.into_iter().map(|summary| AgentSummary {
+        harness: HarnessKind::Acp,
+        ..summary
+    });
+    let mut state = state_with(acp.collect());
+    let command = ClaudeCommandLine::parse(command).ok().flatten();
+    let program = AcpProgram {
+        command: command.expect("a program's command"),
+        folder_variables: Vec::new(),
+    };
+    let machine = the_machine_mut(&mut state);
+    machine.harnesses = vec![HarnessInfo {
+        kind: HarnessKind::Acp,
+        capabilities: vec![Capability::SlashCommands],
+    }];
+    machine.profiles = vec![Profile {
+        program: Some(program),
+        ..profile_of(HarnessKind::Acp, ProfileId::DEFAULT.get(), "Local")
     }];
     state
 }

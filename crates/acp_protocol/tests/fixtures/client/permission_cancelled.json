@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "id": "request-8",
+  "result": {
+    "outcome": {
+      "outcome": "cancelled"
+    }
+  }
+}

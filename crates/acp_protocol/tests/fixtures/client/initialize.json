@@ -1,0 +1,25 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "initialize",
+  "params": {
+    "protocolVersion": 1,
+    "clientCapabilities": {
+      "fs": {
+        "readTextFile": false,
+        "writeTextFile": false
+      },
+      "terminal": false,
+      "session": {
+        "configOptions": {
+          "boolean": {}
+        }
+      }
+    },
+    "clientInfo": {
+      "name": "yetack",
+      "title": "Yetack",
+      "version": "0.6.0"
+    }
+  }
+}

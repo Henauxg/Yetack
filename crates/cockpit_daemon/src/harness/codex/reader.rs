@@ -914,6 +914,7 @@ mod tests {
             let denial = Answer::Approval(ApprovalAnswer {
                 decision: ApprovalDecision::Deny,
                 message: Some(message.to_owned()),
+                always: None,
             });
             let answered = self.reader.answer(&mut self.view, pending, denial);
             answered.unwrap().lines

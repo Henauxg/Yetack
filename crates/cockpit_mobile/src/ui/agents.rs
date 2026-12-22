@@ -369,8 +369,8 @@ fn AgentBadgeView(badge: AgentBadge) -> Element {
             style: badge.color.map(|color| format!("--acct: {}", color.css())),
             role: "img",
             aria_label: "{badge.title}",
-            if let Some(harness) = badge.logo {
-                HarnessLogo { harness }
+            if let Some(program) = badge.logo {
+                HarnessLogo { program }
             }
             if let Some(letters) = &badge.letters {
                 "{letters}"

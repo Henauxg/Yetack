@@ -1,13 +1,18 @@
 //! The lines between the daemon and an agent's process, and the daemon's requests to it.
 
 use claude_protocol::{InputLine, OutputLine};
-use cockpit_protocol::{BackgroundTaskId, PermissionMode};
+use cockpit_protocol::{AgentOptionId, AgentOptionValue, BackgroundTaskId, PermissionMode};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::harness::acp::{AcpLine, AcpMessage};
 use crate::harness::codex::{CodexLine, CodexMessage};
 
 /// What the agent's process gets for a request the daemon does not handle.
 pub(crate) const UNHANDLED_REQUEST: &str = "Yetack does not handle this request";
+/// The prompt that starts a new conversation, which the harness of a program without the command
+/// does itself.
+pub(crate) const CLEAR_COMMAND: &str = "/clear";
 
 /// The answer to a pending item, ready to send.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +32,8 @@ pub(crate) enum HarnessRequest {
     Interrupt,
     SetMode(PermissionMode),
     SetModel(String),
+    /// Changes a setting of the program that the agent's details list.
+    SetOption(ChosenOption),
     ContextUsage,
     /// The model and the effort the harness applies.
     AppliedSettings,
@@ -53,11 +60,19 @@ pub(crate) enum HarnessRequest {
     ReloadPlugins,
 }
 
+/// A value the user gave one of the program's settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ChosenOption {
+    pub(crate) option: AgentOptionId,
+    pub(crate) value: AgentOptionValue,
+}
+
 /// A line for an agent's process, in its harness's format.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Line {
     Claude(InputLine),
     Codex(CodexLine),
+    Acp(AcpLine),
 }
 
 /// A line that changes a setting, which the transcript shows only when the harness answers it.
@@ -111,11 +126,18 @@ impl RequestId {
 pub(crate) enum Message {
     Claude(Box<OutputLine>),
     Codex(Box<CodexMessage>),
+    Acp(Box<AcpMessage>),
 }
 
 impl From<CodexMessage> for Message {
     fn from(message: CodexMessage) -> Self {
         Self::Codex(Box::new(message))
+    }
+}
+
+impl From<AcpMessage> for Message {
+    fn from(message: AcpMessage) -> Self {
+        Self::Acp(Box::new(message))
     }
 }
 

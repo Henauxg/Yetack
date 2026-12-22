@@ -6,14 +6,15 @@ use std::time::{Duration, SystemTime};
 
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    AgentId, AgentLoad, AgentStatus, AgentSummary, Cores, ErrorCode, HarnessKind, HarnessLoad,
-    HarnessVersion, MachineLoad, ProcessId, Request, ResponseBody, ServerLoad, StopProcessParams,
+    AgentId, AgentLoad, AgentStatus, AgentSummary, Cores, ErrorCode, HarnessLoad, MachineLoad,
+    ProcessId, Request, ResponseBody, ServerLoad, StopProcessParams,
 };
 
 use super::app_state::AppState;
+use super::product::Product;
 use super::requests::Outgoing;
 use super::ui_state::Popover;
-use super::{actions, harnesses, profiles, stop_session, title_emoji};
+use super::{actions, profiles, stop_session, title_emoji};
 use crate::machine::MachineId;
 
 /// How often the app asks for the load while connected: the daemon's sampling interval.
@@ -234,13 +235,14 @@ fn turn_pill(summary: &AgentSummary, measured: &AgentLoad, now: SystemTime) -> O
 /// What the card says of an agent's own process: "Claude Code 2.1.322", "running 5 h 20 min",
 /// "39 min of CPU". Each part the daemon does not give is left out.
 pub fn harness_facts(
-    harness: HarnessKind,
+    state: &AppState,
+    summary: &AgentSummary,
     load: Option<HarnessLoad>,
-    version: Option<&HarnessVersion>,
 ) -> Vec<String> {
     let mut facts = Vec::new();
-    if let Some(version) = version {
-        facts.push(format!("{} {version}", harnesses::name(harness)));
+    if let Some(version) = &summary.harness_version {
+        let program = Product::of_summary(state, summary);
+        facts.push(format!("{} {version}", program.name()));
     }
     if let Some(load) = load {
         facts.push(format!("running {}", to_the_minute(load.running_seconds)));
@@ -377,11 +379,11 @@ pub fn stop_process(agent: AgentId, pid: ProcessId) -> Vec<Outgoing> {
 #[cfg(test)]
 pub(crate) mod tests {
     use cockpit_protocol::{
-        ErrorBody, ErrorCode, LoadAverage, LoadHistory, ResourceUse, Timestamp,
+        ErrorBody, ErrorCode, HarnessVersion, LoadAverage, LoadHistory, ResourceUse, Timestamp,
     };
 
     use super::*;
-    use crate::state::fixtures::MACHINE;
+    use crate::state::fixtures::{MACHINE, acp_state, codex_state};
     use crate::state::{state_with, summary};
 
     const GIB: u64 = 1 << 30;
@@ -647,16 +649,25 @@ pub(crate) mod tests {
             running_seconds: 5 * 3600 + 20 * 60 + 42,
             cpu_seconds: 40,
         };
-        let version = HarnessVersion::new("2.1.322".to_owned());
+        let mut agent = summary(1, AgentStatus::Idle);
+        agent.harness_version = Some(HarnessVersion::new("2.1.322".to_owned()));
+        let facts = |state: &AppState, load| {
+            let entry = &state.agents[&AgentId::new(1)];
+            harness_facts(state, &entry.summary, load)
+        };
 
         assert_eq!(
-            harness_facts(HarnessKind::ClaudeCode, Some(claude), Some(&version)),
+            facts(&state_with(vec![agent.clone()]), Some(claude)),
             ["Claude Code 2.1.322", "running 5 h 20 min", "40 s of CPU"]
         );
         assert_eq!(
-            harness_facts(HarnessKind::Codex, None, Some(&version)),
+            facts(&codex_state(vec![agent.clone()]), None),
             ["Codex 2.1.322"],
             "an older daemon"
+        );
+        assert_eq!(
+            facts(&acp_state("opencode acp", vec![agent]), None),
+            ["opencode 2.1.322"]
         );
     }
 

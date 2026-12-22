@@ -1,0 +1,10 @@
+{
+  "stopReason": "max_tokens",
+  "usage": {
+    "totalTokens": 1540,
+    "inputTokens": 1200,
+    "outputTokens": 340,
+    "cachedReadTokens": 900,
+    "thoughtTokens": null
+  }
+}

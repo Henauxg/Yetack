@@ -8,7 +8,7 @@ use crate::daemon_config::CLAUDE_CONFIG_DIR_ENV;
 use crate::profiles::ROUTE_ENV;
 
 /// A login token that would take the place of any folder's login.
-const OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+pub(crate) const OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 /// An API key, which Claude Code prefers to the folder's login.
 pub const API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
 /// A token sent as a bearer token, which Claude Code also prefers to the folder's login.
@@ -103,6 +103,7 @@ mod tests {
             folder: PathBuf::from("/home/sam/.claude-work"),
             credentials,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         }
     }
 

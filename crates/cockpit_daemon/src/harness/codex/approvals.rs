@@ -45,6 +45,7 @@ pub(crate) fn command_approval(
         reason: asked.reason.clone(),
         answer: AnswerState::Waiting,
         tool_call: item,
+        always: Vec::new(),
     }
 }
 
@@ -73,6 +74,7 @@ pub(crate) fn change_approval(
         reason: asked.reason.clone(),
         answer: AnswerState::Waiting,
         tool_call: item,
+        always: Vec::new(),
     }
 }
 
@@ -102,6 +104,7 @@ pub(crate) fn tool_approval(
         reason: None,
         answer: AnswerState::Waiting,
         tool_call: item,
+        always: Vec::new(),
     }
 }
 

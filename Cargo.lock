@@ -3,6 +3,16 @@
 version = 4
 
 [[package]]
+name = "acp_protocol"
+version = "0.6.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "strum",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -744,6 +754,7 @@ dependencies = [
 name = "cockpit_daemon"
 version = "0.6.0"
 dependencies = [
+ "acp_protocol",
  "base64 0.22.1",
  "claude_protocol",
  "cockpit_client",

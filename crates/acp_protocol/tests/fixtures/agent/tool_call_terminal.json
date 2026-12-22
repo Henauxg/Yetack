@@ -1,0 +1,17 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+    "sessionId": "session-1",
+    "update": {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call-1",
+      "content": [
+        {
+          "type": "terminal",
+          "terminalId": "terminal-1"
+        }
+      ]
+    }
+  }
+}

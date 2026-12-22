@@ -6,6 +6,7 @@ use cockpit_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::harness::ChosenOption;
 use crate::store::atomic_file;
 use crate::store::store_error::StoreError;
 
@@ -65,10 +66,14 @@ pub(crate) struct AgentRecord {
     /// saved before tasks existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) task: Option<TaskId>,
-    /// The user gave the title, which a Codex thread then gets as its name when it opens. False in
-    /// a file saved before Codex agents existed.
+    /// The user gave the title, which the conversation of a Codex or an ACP agent then gets when it
+    /// opens. False in a file saved before Codex agents existed.
     #[serde(default)]
     pub(crate) named: bool,
+    /// What the user chose of the settings of the agent's program, the last choice last. The model
+    /// is in `model`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) options: Vec<ChosenOption>,
 }
 
 /// What the next start of an agent with a session does with it.
@@ -149,6 +154,7 @@ impl AgentsFile {
 
 #[cfg(test)]
 mod tests {
+    use cockpit_protocol::{AgentOptionId, AgentOptionValue};
     use serde_json::Value;
 
     use super::*;
@@ -183,7 +189,13 @@ mod tests {
       "harness": "claude_code",
       "mark": "to_handle",
       "resume_as": "fork",
-      "named": true
+      "named": true,
+      "options": [
+        {
+          "option": "tone",
+          "value": "dry"
+        }
+      ]
     }
   ]
 }
@@ -221,6 +233,10 @@ mod tests {
                 resume_as: ResumeAs::Fork,
                 task: None,
                 named: true,
+                options: vec![ChosenOption {
+                    option: AgentOptionId::new("tone".to_owned()),
+                    value: AgentOptionValue::Choice("dry".to_owned()),
+                }],
             }],
         }
     }

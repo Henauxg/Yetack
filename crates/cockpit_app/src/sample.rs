@@ -26,6 +26,7 @@ use serde_json::Value;
 use crate::path_style::PathStyle;
 use crate::state::{AppState, claude_code_version};
 
+pub mod acp;
 pub mod agent_changes;
 pub mod files;
 pub mod terminals;
@@ -813,6 +814,10 @@ pub fn harnesses() -> Vec<HarnessInfo> {
                 Capability::ModelList,
             ],
         },
+        HarnessInfo {
+            kind: HarnessKind::Acp,
+            capabilities: vec![Capability::SlashCommands],
+        },
     ]
 }
 
@@ -876,9 +881,9 @@ fn shell(command: &str, kind: ToolKind, status: ToolCallStatus, output: Option<&
     })
 }
 
-/// A change of one file, as Codex's transcript shows it.
-fn codex_edit(path: &str, old_text: &str, new_text: &str) -> ItemBody {
-    let whole = in_folder(REPORT_FOLDER, path);
+/// A change of one file, as the transcript of a program without Claude Code's tools shows it.
+fn file_edit(folder: &str, path: &str, old_text: &str, new_text: &str) -> ItemBody {
+    let whole = in_folder(folder, path);
     ItemBody::ToolCall(ToolCall {
         kind: Some(ToolKind::FileEdit {
             path: whole.clone(),
@@ -949,12 +954,18 @@ fn codex_agent(now: SystemTime) -> SampleAgent {
             ),
         ),
         text("`total` gives what the last line needs. The export goes in a module of its own."),
-        codex_edit(
+        file_edit(
+            REPORT_FOLDER,
             CSV_FILE,
             "",
             "use crate::report::{Line, total};\n\n/// One line per entry, then the total.\npub fn export(lines: &[Line]) -> String {\n    let mut csv = String::from(\"label,amount\\n\");\n    for line in lines {\n        csv.push_str(&format!(\"{},{}\\n\", line.label, line.amount));\n    }\n    csv.push_str(&format!(\"Total,{}\\n\", total(lines)));\n    csv\n}\n",
         ),
-        codex_edit("src/main.rs", "mod report;\n", "mod csv;\nmod report;\n"),
+        file_edit(
+            REPORT_FOLDER,
+            "src/main.rs",
+            "mod report;\n",
+            "mod csv;\nmod report;\n",
+        ),
         shell(
             "cargo test csv",
             ToolKind::Command,
@@ -984,6 +995,7 @@ fn codex_agent(now: SystemTime) -> SampleAgent {
             reason: Some("The push needs the network, which the sandbox blocks.".to_owned()),
             answer: AnswerState::Waiting,
             tool_call: push,
+            always: Vec::new(),
         }),
     ));
     let changed = |path: &str, lines_added| ChangedFile {
@@ -1128,7 +1140,7 @@ pub fn answer(
         }),
         Request::AgentDetails(params) => {
             sample(&params.agent).map(|sample| ResponseBody::Details {
-                details: sample.details.clone(),
+                details: Box::new(sample.details.clone()),
                 last_seq: None,
             })
         }
@@ -1627,6 +1639,7 @@ fn approval_agent(now: SystemTime) -> SampleAgent {
                 reason: Some("Push the branch so the preview builds.".to_owned()),
                 answer: AnswerState::Waiting,
                 tool_call: None,
+                always: Vec::new(),
             }),
         ),
     ];
@@ -1655,8 +1668,10 @@ fn answered_approval(
         answer: AnswerState::Answered(ApprovalAnswer {
             decision,
             message: message.map(str::to_owned),
+            always: None,
         }),
         tool_call,
+        always: Vec::new(),
     })
 }
 
@@ -2393,6 +2408,7 @@ fn map_agent(now: SystemTime) -> SampleAgent {
                 reason: Some("The command reads the cluster's configuration".to_owned()),
                 answer: AnswerState::Waiting,
                 tool_call: Some(ItemId::new(196)),
+                always: Vec::new(),
             }),
         ),
         item(
@@ -2632,7 +2648,7 @@ mod tests {
             matches!(history, Some(Ok(ResponseBody::History(page))) if page.items == parser.items)
         );
         assert!(
-            matches!(details, Some(Ok(ResponseBody::Details { details, .. })) if details == parser.details)
+            matches!(details, Some(Ok(ResponseBody::Details { details, .. })) if *details == parser.details)
         );
         assert!(
             matches!(commands, Some(Ok(ResponseBody::Commands { commands: listed })) if listed == super::commands())

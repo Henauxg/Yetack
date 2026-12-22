@@ -1,0 +1,663 @@
+//! A fake coding agent for the integration tests: `fake-acp acp` speaks the Agent Client Protocol
+//! on stdin and stdout, and the first word of each prompt picks a script.
+//!
+//! - `approve`: a command that asks for permission, then says which option was picked.
+//! - `always`: the same, with no option that allows it once.
+//! - `later`: asks for permission for work it leaves running, and ends its turn meanwhile.
+//! - `withdraw`: asks for permission, takes the question back, then answers.
+//! - `change <file>`: a change of that file and of `other.md`, which it does not write.
+//! - `pieces`: a thought and two messages, in pieces, around a call.
+//! - `plan`: a task list of two steps, then answers.
+//! - `tokens`: says how full its context is and what the session cost, then answers.
+//! - `slow`: starts a command and waits until it is stopped. `stubborn` then fails instead of
+//!   saying that it was stopped.
+//! - `limit`: ends at the model's token limit.
+//! - `garbage`: writes a line that is not JSON and an update no one knows, then answers.
+//! - `unknown`: asks to read a file through the client, then says whether it was refused.
+//! - `nologin`: fails as an agent does without a login. `broken` fails with a detail.
+//! - `env <name>`: says what the variable holds.
+//! - `mode <id>`: goes into that mode by itself, then answers.
+//! - `options`: says what its options are set to.
+//! - `servers`: names the MCP servers it was given, with their variables.
+//! - anything else: answers "Echo: <prompt>", with the number of images when it got some.
+//!
+//! It refuses a second prompt while one runs. With `FAKE_ACP_HOME` set, a session has a file there
+//! from its first prompt on, and a resume takes no other one. While that folder holds a file
+//! `signed_out`, no session starts.
+//!
+//! Its options start at the same values in each new session. Another model puts the tone back.
+//!
+//! After `acp`, `--old` makes it an agent of older versions: it takes a session up again only by
+//! repeating the conversation, names its modes and models without options, and takes no images.
+//! `--bare` makes it one that can take up no session.
+
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use serde_json::{Value, json};
+
+const ACP_ARG: &str = "acp";
+const OLD_ARG: &str = "--old";
+const BARE_ARG: &str = "--bare";
+const HOME_ENV: &str = "FAKE_ACP_HOME";
+const SIGNED_OUT_FILE: &str = "signed_out";
+const DEFAULT_MODEL: &str = "fake-model";
+const OTHER_MODEL: &str = "other-model";
+const DEFAULT_MODE: &str = "ask";
+const PLAN_MODE: &str = "plan";
+const DEFAULT_TONE: &str = "plain";
+const DRY_TONE: &str = "dry";
+const AUTH_REQUIRED: i64 = -32000;
+const NO_METHOD: i64 = -32601;
+const INVALID: i64 = -32602;
+const NO_SESSION: i64 = -32002;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Age {
+    Current,
+    Old,
+    Bare,
+}
+
+/// What the turn waits for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Waiting {
+    /// The answer to the request it sent.
+    Answer(i64),
+    Stop,
+    /// A stop, which it answers with a failure.
+    StopToFail,
+}
+
+struct Turn {
+    /// The id of its prompt.
+    prompt: Value,
+    waiting: Waiting,
+}
+
+struct Fake {
+    age: Age,
+    initialized: bool,
+    /// How many it opened.
+    sessions: u32,
+    session: String,
+    servers: Value,
+    model: String,
+    mode: String,
+    tone: String,
+    /// Whether it searches the web, for a client that reads options that are on or off.
+    web: Option<bool>,
+    turn: Option<Turn>,
+    last_request: i64,
+    last_call: u32,
+}
+
+struct Failure {
+    code: i64,
+    message: &'static str,
+    detail: Value,
+}
+
+impl Failure {
+    fn new(code: i64, message: &'static str) -> Self {
+        Self {
+            code,
+            message,
+            detail: Value::Null,
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("fake-acp: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> io::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let has = |wanted: &str| args.iter().any(|arg| arg == wanted);
+    if !has(ACP_ARG) {
+        return Err(io::Error::other(format!("expected `{ACP_ARG}`")));
+    }
+    let age = match (has(OLD_ARG), has(BARE_ARG)) {
+        (true, _) => Age::Old,
+        (_, true) => Age::Bare,
+        _ => Age::Current,
+    };
+    let mut fake = Fake {
+        age,
+        initialized: false,
+        sessions: 0,
+        session: String::new(),
+        servers: Value::Null,
+        model: DEFAULT_MODEL.to_owned(),
+        mode: DEFAULT_MODE.to_owned(),
+        tone: DEFAULT_TONE.to_owned(),
+        web: None,
+        turn: None,
+        last_request: 0,
+        last_call: 0,
+    };
+    for line in io::stdin().lock().lines() {
+        let message: Value = serde_json::from_str(&line?)?;
+        fake.receive(&message)?;
+    }
+    Ok(())
+}
+
+fn write_line(line: &str) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{line}")?;
+    out.flush()
+}
+
+fn write(mut message: Value) -> io::Result<()> {
+    if let Value::Object(fields) = &mut message {
+        fields.insert("jsonrpc".to_owned(), json!("2.0"));
+    }
+    write_line(&message.to_string())
+}
+
+fn text_of<'value>(value: &'value Value, pointer: &str) -> &'value str {
+    value
+        .pointer(pointer)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+fn home_file(name: &str) -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os(HOME_ENV)?).join(name))
+}
+
+fn text(text: &str) -> Value {
+    json!({"type": "text", "text": text})
+}
+
+fn once_or_not() -> Value {
+    json!([
+        {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+        {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
+        {"optionId": "no", "name": "Reject", "kind": "reject_once"},
+    ])
+}
+
+impl Fake {
+    fn receive(&mut self, message: &Value) -> io::Result<()> {
+        let method = text_of(message, "/method");
+        if method.is_empty() {
+            return self.answered(message);
+        }
+        let params = message.get("params").unwrap_or(&Value::Null);
+        let Some(id) = message.get("id") else {
+            return match method {
+                "session/cancel" => self.stopped(),
+                _ => Ok(()),
+            };
+        };
+        if method == "session/prompt" {
+            return self.prompted(id, params);
+        }
+        let answer = self.answer(method, params)?;
+        let opened =
+            answer.is_ok() && ["session/new", "session/resume", "session/load"].contains(&method);
+        respond(id, answer)?;
+        if opened {
+            self.tell_commands()?;
+        }
+        Ok(())
+    }
+
+    fn answer(&mut self, method: &str, params: &Value) -> io::Result<Result<Value, Failure>> {
+        if method == "initialize" {
+            self.initialized = true;
+            let boolean = "/clientCapabilities/session/configOptions/boolean";
+            self.web = params.pointer(boolean).map(|_| false);
+            return Ok(Ok(self.initialize()));
+        }
+        if !self.initialized {
+            return Ok(Err(Failure::new(-32600, "Not initialized")));
+        }
+        let asked = text_of(params, "/sessionId").to_owned();
+        Ok(match method {
+            "session/new" => {
+                if home_file(SIGNED_OUT_FILE).is_some_and(|file| file.exists()) {
+                    return Ok(Err(Failure::new(AUTH_REQUIRED, "Authentication required")));
+                }
+                self.sessions += 1;
+                let session = format!("session-{}-{}", std::process::id(), self.sessions);
+                self.open(session, params);
+                DEFAULT_MODEL.clone_into(&mut self.model);
+                DEFAULT_MODE.clone_into(&mut self.mode);
+                DEFAULT_TONE.clone_into(&mut self.tone);
+                self.web = self.web.map(|_| false);
+                let mut opened = self.state();
+                if let Value::Object(fields) = &mut opened {
+                    fields.insert("sessionId".to_owned(), json!(self.session));
+                }
+                Ok(opened)
+            }
+            "session/resume" if self.age == Age::Current => self.take_up(asked, params),
+            "session/load" if self.age == Age::Old => {
+                let opened = self.take_up(asked, params);
+                if opened.is_ok() {
+                    self.update(&json!({"sessionUpdate": "user_message_chunk",
+                        "content": text("An old prompt")}))?;
+                    self.say("An old answer.")?;
+                }
+                opened
+            }
+            "session/set_title" if self.age == Age::Current => {
+                Ok(json!({"title": text_of(params, "/title")}))
+            }
+            "session/set_config_option" if self.age == Age::Current => self.set_option(params),
+            "session/set_model" if self.age == Age::Old => self
+                .set_model(text_of(params, "/modelId"))
+                .map(|()| json!({})),
+            "session/set_mode" if self.age == Age::Old => self
+                .set_mode(text_of(params, "/modeId"))
+                .map(|()| json!({})),
+            _ => Err(Failure::new(NO_METHOD, "Method not found")),
+        })
+    }
+
+    fn initialize(&self) -> Value {
+        let session = match self.age {
+            Age::Current => json!({"resume": {}, "close": {}, "title": {}}),
+            Age::Old | Age::Bare => json!({}),
+        };
+        json!({
+            "protocolVersion": 1,
+            "agentInfo": {"name": "fake", "title": "Fake Agent", "version": "9.9.9"},
+            "agentCapabilities": {
+                "loadSession": self.age == Age::Old,
+                "promptCapabilities": {"image": self.age != Age::Old},
+                "sessionCapabilities": session,
+            },
+            "authMethods": [{"id": "fake-login", "name": "Log in with Fake"}],
+        })
+    }
+
+    fn open(&mut self, session: String, params: &Value) {
+        self.session = session;
+        self.servers = params.get("mcpServers").cloned().unwrap_or_default();
+    }
+
+    fn take_up(&mut self, session: String, params: &Value) -> Result<Value, Failure> {
+        if home_file(&session).is_some_and(|file| !file.exists()) {
+            return Err(Failure::new(NO_SESSION, "Resource not found"));
+        }
+        self.open(session, params);
+        Ok(self.state())
+    }
+
+    /// The session's settings, and what they can be.
+    fn state(&self) -> Value {
+        match self.age {
+            Age::Current => json!({"configOptions": self.options()}),
+            Age::Old => json!({"models": {
+                "currentModelId": self.model,
+                "availableModels": [
+                    {"modelId": DEFAULT_MODEL, "name": "Fake Model"},
+                    {"modelId": OTHER_MODEL, "name": "Other Model"},
+                ],
+            }, "modes": {
+                "currentModeId": self.mode,
+                "availableModes": [
+                    {"id": DEFAULT_MODE, "name": "Ask"},
+                    {"id": PLAN_MODE, "name": "Plan", "description": "Changes no file"},
+                ],
+            }}),
+            Age::Bare => json!({}),
+        }
+    }
+
+    fn options(&self) -> Value {
+        let mut options = vec![
+            json!({
+                "id": "how", "name": "Mode", "category": "mode", "type": "select",
+                "currentValue": self.mode,
+                "options": [
+                    {"value": DEFAULT_MODE, "name": "Ask"},
+                    {"value": PLAN_MODE, "name": "Plan", "description": "Changes no file"},
+                ],
+            }),
+            json!({
+                "id": "llm", "name": "Model", "category": "model", "type": "select",
+                "currentValue": self.model,
+                "options": [
+                    {"group": "local", "name": "On this machine",
+                        "options": [{"value": DEFAULT_MODEL, "name": "Fake Model"}]},
+                    {"group": "cloud", "name": "Cloud",
+                        "options": [{"value": OTHER_MODEL, "name": "Other Model"}]},
+                ],
+            }),
+            json!({
+                "id": "tone", "name": "Tone", "category": "mood", "type": "select",
+                "currentValue": self.tone,
+                "options": [
+                    {"value": DEFAULT_TONE, "name": "Plain"},
+                    {"value": DRY_TONE, "name": "Dry"},
+                ],
+            }),
+        ];
+        if let Some(web) = self.web {
+            options.push(json!({
+                "id": "web", "name": "Web search", "type": "boolean", "currentValue": web,
+            }));
+        }
+        Value::Array(options)
+    }
+
+    fn set_option(&mut self, params: &Value) -> Result<Value, Failure> {
+        let value = text_of(params, "/value");
+        match text_of(params, "/configId") {
+            "how" => self.set_mode(value)?,
+            "llm" => self.set_model(value)?,
+            "tone" if [DEFAULT_TONE, DRY_TONE].contains(&value) => {
+                value.clone_into(&mut self.tone);
+            }
+            "web" if text_of(params, "/type") == "boolean" => {
+                self.web = params.get("value").and_then(Value::as_bool);
+            }
+            _ => return Err(Failure::new(INVALID, "No such option or value")),
+        }
+        Ok(json!({"configOptions": self.options()}))
+    }
+
+    fn set_model(&mut self, model: &str) -> Result<(), Failure> {
+        if ![DEFAULT_MODEL, OTHER_MODEL].contains(&model) {
+            return Err(Failure::new(INVALID, "No such model"));
+        }
+        model.clone_into(&mut self.model);
+        DEFAULT_TONE.clone_into(&mut self.tone);
+        Ok(())
+    }
+
+    fn set_mode(&mut self, mode: &str) -> Result<(), Failure> {
+        if ![DEFAULT_MODE, PLAN_MODE].contains(&mode) {
+            return Err(Failure::new(INVALID, "No such mode"));
+        }
+        mode.clone_into(&mut self.mode);
+        Ok(())
+    }
+
+    fn tell_commands(&self) -> io::Result<()> {
+        self.update(
+            &json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+                {"name": "compact", "description": "Compact the session"},
+            ]}),
+        )
+    }
+
+    fn update(&self, update: &Value) -> io::Result<()> {
+        write(json!({"method": "session/update",
+            "params": {"sessionId": self.session, "update": update}}))
+    }
+
+    fn say(&self, words: &str) -> io::Result<()> {
+        self.update(&json!({"sessionUpdate": "agent_message_chunk", "content": text(words)}))
+    }
+
+    fn ask(&mut self, method: &str, params: &Value) -> io::Result<()> {
+        self.last_request += 1;
+        if let Some(turn) = &mut self.turn {
+            turn.waiting = Waiting::Answer(self.last_request);
+        }
+        write(json!({"id": self.last_request, "method": method, "params": params}))
+    }
+
+    /// Starts a command, which shows as `cargo test`.
+    fn start_command(&mut self, status: &str) -> io::Result<()> {
+        self.last_call += 1;
+        self.update(
+            &json!({"sessionUpdate": "tool_call", "toolCallId": self.call(),
+            "title": "cargo test", "name": "shell", "kind": "execute", "status": status,
+            "rawInput": {"command": "cargo test"}}),
+        )
+    }
+
+    fn call(&self) -> String {
+        format!("call-{}", self.last_call)
+    }
+
+    fn end_command(&self, status: &str, output: &str) -> io::Result<()> {
+        self.update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": self.call(),
+            "status": status, "content": [{"type": "content", "content": text(output)}]}),
+        )
+    }
+
+    fn ask_permission(&mut self, options: &Value) -> io::Result<()> {
+        self.start_command("pending")?;
+        let params = json!({"sessionId": self.session, "options": options,
+            "toolCall": {"toolCallId": self.call(), "title": "cargo test", "kind": "execute",
+                "status": "pending", "rawInput": {"command": "cargo test"}}});
+        self.ask("session/request_permission", &params)
+    }
+
+    fn prompted(&mut self, id: &Value, params: &Value) -> io::Result<()> {
+        if self.turn.is_some() {
+            return respond(id, Err(Failure::new(INVALID, "a prompt already runs")));
+        }
+        if let Some(file) = home_file(&self.session) {
+            std::fs::write(file, "")?;
+        }
+        self.turn = Some(Turn {
+            prompt: id.clone(),
+            waiting: Waiting::Stop,
+        });
+        let parts = params.get("prompt").and_then(Value::as_array);
+        let parts: Vec<Value> = parts.cloned().unwrap_or_default();
+        let prompt = parts
+            .iter()
+            .map(|part| text_of(part, "/text"))
+            .find(|text| !text.is_empty())
+            .unwrap_or_default()
+            .to_owned();
+        let images = parts
+            .iter()
+            .filter(|part| text_of(part, "/type") == "image");
+        let images = images.count();
+        let (script, rest) = prompt.split_once(' ').unwrap_or((&prompt, ""));
+        match script {
+            "approve" => return self.ask_permission(&once_or_not()),
+            "always" => {
+                return self.ask_permission(&json!([
+                    {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+                    {"optionId": "never", "name": "Never allow", "kind": "reject_always"},
+                ]));
+            }
+            "later" => self.ask_permission(&once_or_not())?,
+            "withdraw" => {
+                self.ask_permission(&once_or_not())?;
+                write(json!({"method": "$/cancel_request",
+                    "params": {"requestId": self.last_request}}))?;
+                return Ok(());
+            }
+            "change" => self.change(rest)?,
+            "pieces" => self.pieces()?,
+            "plan" => {
+                self.update(&json!({"sessionUpdate": "plan", "entries": [
+                    {"content": "Read the cart", "priority": "high", "status": "completed"},
+                    {"content": "Fix the tax", "priority": "high", "status": "in_progress"},
+                ]}))?;
+                self.say("Planned.")?;
+            }
+            "tokens" => {
+                self.update(
+                    &json!({"sessionUpdate": "usage_update", "used": 5000, "size": 20000,
+                    "cost": {"amount": 0.25, "currency": "USD"}}),
+                )?;
+                self.say("Counted.")?;
+                return self.end(
+                    &json!({"stopReason": "end_turn", "usage": {"totalTokens": 5000,
+                    "inputTokens": 4000, "outputTokens": 1000, "cachedReadTokens": 3000}}),
+                );
+            }
+            "slow" | "stubborn" => {
+                self.start_command("in_progress")?;
+                if script == "stubborn"
+                    && let Some(turn) = &mut self.turn
+                {
+                    turn.waiting = Waiting::StopToFail;
+                }
+                return Ok(());
+            }
+            "limit" => {
+                self.say("A long ans")?;
+                return self.end(&json!({"stopReason": "max_tokens"}));
+            }
+            "garbage" => {
+                write_line("A new version is available!")?;
+                self.update(&json!({"sessionUpdate": "weather_update", "rain": true}))?;
+                self.say("Done.")?;
+            }
+            "unknown" => {
+                let params = json!({"sessionId": self.session, "path": "/srv/shop/notes.md"});
+                return self.ask("fs/read_text_file", &params);
+            }
+            "nologin" => {
+                return self.fail(Failure::new(AUTH_REQUIRED, "Authentication required"));
+            }
+            "broken" => {
+                return self.fail(Failure {
+                    detail: json!({"details": "the model server is down"}),
+                    ..Failure::new(-32603, "Internal error")
+                });
+            }
+            "env" => {
+                let value = std::env::var(rest).unwrap_or_else(|_| "unset".to_owned());
+                self.say(&format!("{rest}: {value}"))?;
+            }
+            "mode" => {
+                if self.set_mode(rest).is_err() {
+                    return self.fail(Failure::new(INVALID, "No such mode"));
+                }
+                self.update(&match self.age {
+                    Age::Current => json!({"sessionUpdate": "config_option_update",
+                        "configOptions": self.options()}),
+                    Age::Old | Age::Bare => json!({"sessionUpdate": "current_mode_update",
+                        "currentModeId": self.mode}),
+                })?;
+                self.say("Changed my mode.")?;
+            }
+            "options" => {
+                let web = match self.web {
+                    None => "not offered",
+                    Some(true) => "on",
+                    Some(false) => "off",
+                };
+                self.say(&format!(
+                    "mode {}, model {}, tone {}, web {web}",
+                    self.mode, self.model, self.tone
+                ))?;
+            }
+            "servers" => {
+                let servers = self.servers.to_string();
+                self.say(&servers)?;
+            }
+            _ if images > 0 => self.say(&format!("Echo: {prompt} ({images} images)"))?,
+            _ => self.say(&format!("Echo: {prompt}"))?,
+        }
+        self.end(&json!({"stopReason": "end_turn"}))
+    }
+
+    fn change(&mut self, file: &str) -> io::Result<()> {
+        self.last_call += 1;
+        let folder = std::env::current_dir()?;
+        let (first, other) = (folder.join(file), folder.join("other.md"));
+        self.update(
+            &json!({"sessionUpdate": "tool_call", "toolCallId": self.call(),
+            "title": format!("Edit {file}"), "kind": "edit", "status": "in_progress",
+            "locations": [{"path": first}]}),
+        )?;
+        self.update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": self.call(),
+            "status": "completed", "content": [
+                {"type": "diff", "path": first, "oldText": "old\n", "newText": "new\nmore\n"},
+                {"type": "diff", "path": other, "newText": "Other\n"},
+            ]}),
+        )?;
+        self.say("Changed.")
+    }
+
+    fn pieces(&mut self) -> io::Result<()> {
+        for piece in ["The tax ", "comes twice."] {
+            self.update(&json!({"sessionUpdate": "agent_thought_chunk", "content": text(piece)}))?;
+        }
+        self.say("Let me ")?;
+        self.say("test.")?;
+        self.start_command("in_progress")?;
+        self.end_command("completed", "12 passed")?;
+        for (message, piece) in [("m1", "All "), ("m1", "pass."), ("m2", "Done.")] {
+            self.update(
+                &json!({"sessionUpdate": "agent_message_chunk", "messageId": message,
+                "content": text(piece)}),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The answer to the request the turn waits on.
+    fn answered(&mut self, message: &Value) -> io::Result<()> {
+        let id = message.get("id").and_then(Value::as_i64);
+        let Some(Waiting::Answer(waiting)) = self.turn.as_ref().map(|turn| turn.waiting) else {
+            return Ok(());
+        };
+        if id != Some(waiting) {
+            return Ok(());
+        }
+        if message.get("error").is_some() {
+            self.say("Refused.")?;
+            return self.end(&json!({"stopReason": "end_turn"}));
+        }
+        let picked = text_of(message, "/result/outcome/optionId");
+        match picked {
+            "once" | "always" => self.end_command("completed", "12 passed")?,
+            _ => self.end_command("failed", "Not allowed")?,
+        }
+        let picked = if picked.is_empty() { "none" } else { picked };
+        self.say(&format!("Picked: {picked}"))?;
+        self.end(&json!({"stopReason": "end_turn"}))
+    }
+
+    fn stopped(&mut self) -> io::Result<()> {
+        match self.turn.as_ref().map(|turn| turn.waiting) {
+            None => Ok(()),
+            Some(Waiting::StopToFail) => {
+                self.fail(Failure::new(-32603, "This operation was aborted"))
+            }
+            Some(Waiting::Stop | Waiting::Answer(_)) => {
+                self.end(&json!({"stopReason": "cancelled"}))
+            }
+        }
+    }
+
+    fn end(&mut self, answer: &Value) -> io::Result<()> {
+        match self.turn.take() {
+            Some(turn) => respond(&turn.prompt, Ok(answer.clone())),
+            None => Ok(()),
+        }
+    }
+
+    fn fail(&mut self, failure: Failure) -> io::Result<()> {
+        match self.turn.take() {
+            Some(turn) => respond(&turn.prompt, Err(failure)),
+            None => Ok(()),
+        }
+    }
+}
+
+fn respond(id: &Value, answer: Result<Value, Failure>) -> io::Result<()> {
+    write(match answer {
+        Ok(result) => json!({"id": id, "result": result}),
+        Err(failure) => json!({"id": id, "error": {"code": failure.code,
+            "message": failure.message, "data": failure.detail}}),
+    })
+}

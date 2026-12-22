@@ -154,4 +154,17 @@ mod tests {
         assert_eq!(keyframes_setting(sheet, "opacity"), Vec::<&str>::new());
         assert_eq!(lasting_animations(sheet), ["spin"]);
     }
+
+    /// A program lists as many modes as it wants: past the window's top, no one could reach them.
+    #[test]
+    fn a_menu_of_a_programs_own_options_scrolls_inside_the_window() {
+        let rule = STYLESHEET
+            .split_once(".options-menu {")
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .map(|(body, _)| body)
+            .unwrap_or_default();
+
+        assert!(rule.contains("max-height: calc(100vh"), "{rule:?}");
+        assert!(rule.contains("overflow-y: auto"), "{rule:?}");
+    }
 }

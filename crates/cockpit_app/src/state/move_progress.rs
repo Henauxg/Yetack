@@ -13,9 +13,9 @@ use cockpit_protocol::{
 
 use super::app_state::AppState;
 use super::drafts::Drafts;
-use super::harnesses;
 use super::machines::MachineName;
 use super::pages::PageKey;
+use super::product::Product;
 use super::relocate::{self, FormId};
 use super::requests::Outgoing;
 use super::transfer::{self, TransferRun};
@@ -228,7 +228,7 @@ impl Names {
             to: MachineName::of(state, to.machine),
             other_machine: from != to.machine,
             folder: relocate::short_folder(&to.folder),
-            program: harnesses::name(harnesses::of_agent(state, to.agent)),
+            program: Product::of_agent(state, to.agent).name(),
         }
     }
 

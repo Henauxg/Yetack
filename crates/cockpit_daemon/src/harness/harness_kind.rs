@@ -4,9 +4,10 @@ use serde_json::Value;
 use strum::VariantArray;
 
 use crate::daemon_config::{DEFAULT_CLAUDE_PROGRAM, DEFAULT_CODEX_PROGRAM};
+use crate::harness::acp::AcpLine;
 use crate::harness::claude::prompts::TypedSetting;
 use crate::harness::codex::CodexLine;
-use crate::harness::{AppliedSettings, HiddenPrompt, Line, PlanUsageRead, claude, codex};
+use crate::harness::{AppliedSettings, HiddenPrompt, Line, PlanUsageRead, acp, claude, codex};
 
 /// The kind of harness an agent runs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, VariantArray)]
@@ -14,6 +15,8 @@ pub(crate) enum HarnessKind {
     #[default]
     Claude,
     Codex,
+    /// Any program that speaks the Agent Client Protocol.
+    Acp,
 }
 
 impl From<cockpit_protocol::HarnessKind> for HarnessKind {
@@ -21,6 +24,7 @@ impl From<cockpit_protocol::HarnessKind> for HarnessKind {
         match kind {
             cockpit_protocol::HarnessKind::ClaudeCode => Self::Claude,
             cockpit_protocol::HarnessKind::Codex => Self::Codex,
+            cockpit_protocol::HarnessKind::Acp => Self::Acp,
         }
     }
 }
@@ -31,6 +35,7 @@ impl HarnessKind {
         match self {
             Self::Claude => cockpit_protocol::HarnessKind::ClaudeCode,
             Self::Codex => cockpit_protocol::HarnessKind::Codex,
+            Self::Acp => cockpit_protocol::HarnessKind::Acp,
         }
     }
 
@@ -39,6 +44,7 @@ impl HarnessKind {
         match self {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex",
+            Self::Acp => "The agent",
         }
     }
 
@@ -47,6 +53,8 @@ impl HarnessKind {
         match self {
             Self::Claude => DEFAULT_CLAUDE_PROGRAM,
             Self::Codex => DEFAULT_CODEX_PROGRAM,
+            // The profile names it.
+            Self::Acp => "the agent's program",
         }
     }
 
@@ -54,6 +62,16 @@ impl HarnessKind {
         match self {
             Self::Claude => true,
             Self::Codex => codex::Permissions::of(mode).is_some(),
+            Self::Acp => mode == acp::DEFAULT_MODE,
+        }
+    }
+
+    /// Whether an agent reads a prompt during its turn. One that does not gets it once the turn
+    /// ended.
+    pub(crate) fn steers(self) -> bool {
+        match self {
+            Self::Claude | Self::Codex => true,
+            Self::Acp => false,
         }
     }
 
@@ -83,6 +101,8 @@ impl HarnessKind {
                 Capability::CodeSignIn,
                 Capability::ModelList,
             ],
+            // What every program does. Its own capabilities come once it runs.
+            Self::Acp => vec![Capability::SlashCommands],
         };
         HarnessInfo {
             kind: self.protocol_kind(),
@@ -100,6 +120,7 @@ impl HarnessKind {
         match self {
             Self::Claude => claude::prompts::prompt_line(prompt).map(Line::Claude),
             Self::Codex => codex::prompt_line(prompt).map(Line::Codex),
+            Self::Acp => acp::prompt_line(prompt).map(Line::Acp),
         }
     }
 
@@ -109,6 +130,10 @@ impl HarnessKind {
             Self::Claude => claude_command(claude::prompts::rename_command(title)),
             Self::Codex => HiddenPrompt {
                 line: Line::Codex(CodexLine::Rename(title.to_owned())),
+                text: String::new(),
+            },
+            Self::Acp => HiddenPrompt {
+                line: Line::Acp(AcpLine::Rename(title.to_owned())),
                 text: String::new(),
             },
         }
@@ -122,6 +147,7 @@ impl HarnessKind {
                 line: Line::Codex(CodexLine::Effort(effort)),
                 text: String::new(),
             }),
+            Self::Acp => None,
         }
     }
 
@@ -129,7 +155,7 @@ impl HarnessKind {
     pub(crate) fn typed_setting(self, text: &str) -> Option<TypedSetting> {
         match self {
             Self::Claude => TypedSetting::parse(text),
-            Self::Codex => None,
+            Self::Codex | Self::Acp => None,
         }
     }
 
@@ -137,6 +163,10 @@ impl HarnessKind {
         match self {
             Self::Claude => claude::read_applied_settings(body),
             Self::Codex => Ok(codex::read_applied_settings(body)),
+            Self::Acp => Ok(AppliedSettings {
+                model: None,
+                effort: None,
+            }),
         }
     }
 
@@ -146,7 +176,7 @@ impl HarnessKind {
         match self {
             Self::Claude => claude::read_plan_usage(body),
             // The protocol's state refuses the request.
-            Self::Codex => Ok(None),
+            Self::Codex | Self::Acp => Ok(None),
         }
     }
 }
@@ -187,6 +217,10 @@ mod tests {
                         Capability::CodeSignIn,
                         Capability::ModelList,
                     ],
+                },
+                HarnessInfo {
+                    kind: cockpit_protocol::HarnessKind::Acp,
+                    capabilities: vec![Capability::SlashCommands],
                 }
             ]
         );

@@ -8,9 +8,9 @@ use std::time::{Instant, SystemTime};
 
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    AgentId, AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState,
-    ApprovalAnswer, ApprovalDecision, BackgroundTaskId, COMMAND_PREFIX, Capability, CommandKind,
-    Effort, EffortSource, HarnessKind, IgnoredSearch, Image, ItemBody, ItemId,
+    AgentId, AgentParams, AgentStatus, AgentSummary, AlwaysChoiceId, Answer, AnswerParams,
+    AnswerState, ApprovalAnswer, ApprovalDecision, BackgroundTaskId, COMMAND_PREFIX, Capability,
+    CommandKind, Effort, EffortSource, HarnessKind, IgnoredSearch, Image, ItemBody, ItemId,
     MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES_BYTES, McpRemoveParams, McpScope, McpToggleAction,
     McpToggleParams, MoveParams, PastSession, PathOrigin, PendingId, PermissionMode, Placed,
     PlanAnswer, PlanDecision, ProfileId, Prompt, PromptDelivery, PromptId, PromptParams, Question,
@@ -31,6 +31,7 @@ use super::drafts::{
 use super::folder_field::FieldOwner;
 use super::model_menu::{self, ModelMenu};
 use super::pages::{self, Page, PageKey};
+use super::product::Product;
 use super::projects::ProjectKey;
 use super::reload::{self, Reload};
 use super::requests::{Outgoing, Purpose, Shift, history_request};
@@ -711,7 +712,8 @@ pub fn palette_entries<'entry>(
     entries
 }
 
-/// The actions among `actions` that match the menu's `query`, in their order.
+/// The actions among `actions` that match the menu's `query`, in their order. An ACP agent has no
+/// row for the app's settings: its program's own have their menus beside the prompt.
 pub fn matching_actions<'command>(
     actions: &[MenuAction],
     harness: HarnessKind,
@@ -721,6 +723,7 @@ pub fn matching_actions<'command>(
     actions
         .iter()
         .copied()
+        .filter(|action| harness != HarnessKind::Acp || !action.is_setting())
         .filter(|action| action.matches(harness, &query))
         .map(PaletteEntry::Action)
         .collect()
@@ -893,7 +896,7 @@ pub fn pick_entry(
             }
         }
         MenuAction::ExportConversation => {
-            let markdown = export::conversation_markdown(entry);
+            let markdown = export::conversation_markdown(state, entry);
             let note = if export::is_complete(entry) {
                 "Copied the conversation to the clipboard as Markdown."
             } else {
@@ -1160,6 +1163,7 @@ fn effort_words(harness: HarnessKind) -> &'static [Effort] {
     match harness {
         HarnessKind::ClaudeCode => &EFFORT_CHOICES,
         HarnessKind::Codex => Effort::VARIANTS,
+        HarnessKind::Acp => &[],
     }
 }
 
@@ -1186,7 +1190,7 @@ pub fn setting_note(
         if action == MenuAction::Effort {
             "This model has no levels".to_owned()
         } else {
-            format!("{} lists no model", harnesses::name(summary.harness))
+            format!("{} lists no model", Product::from(summary.harness).name())
         }
     }))
 }
@@ -1547,6 +1551,17 @@ pub fn answer_approval(
     let approval = ApprovalAnswer {
         decision,
         message: None,
+        always: None,
+    };
+    answer(agent, pending, Answer::Approval(approval))
+}
+
+/// Allows the request by one of its program's own "always" answers.
+pub fn answer_always(agent: AgentId, pending: PendingId, always: AlwaysChoiceId) -> Vec<Outgoing> {
+    let approval = ApprovalAnswer {
+        decision: ApprovalDecision::Allow,
+        message: None,
+        always: Some(always),
     };
     answer(agent, pending, Answer::Approval(approval))
 }
@@ -3360,12 +3375,12 @@ const NEW_AGENT_MODEL: &str = format::OPUS.alias;
 /// one the page carries over.
 const NEW_AGENT_MODE: PermissionMode = PermissionMode::Auto;
 
-/// The model a new agent of `harness` starts with when it copies none. Codex takes the one of its
-/// own settings.
+/// The model a new agent of `harness` starts with when it copies none. The others take the one of
+/// their own settings.
 fn starting_model(harness: HarnessKind) -> Option<String> {
     match harness {
         HarnessKind::ClaudeCode => Some(NEW_AGENT_MODEL.to_owned()),
-        HarnessKind::Codex => None,
+        HarnessKind::Codex | HarnessKind::Acp => None,
     }
 }
 
@@ -3425,15 +3440,15 @@ pub fn open_new_agent(state: &mut AppState, drafts: &mut Drafts) {
 }
 
 /// Gives `form` the model, the effort and the permission mode of the agent it copies. The model and
-/// the effort come only from an agent of the same program, and for Codex of the same profile, since
-/// another login may have other models. A mode Claude Code's menu does not offer is left out, and
-/// so is Plan, which is usually for a while.
+/// the effort come only from an agent of the same program, and but for Claude Code of the same
+/// profile, since another login may have other models. A mode Claude Code's menu does not offer is
+/// left out, and so is Plan, which is usually for a while.
 fn copy_choices(state: &AppState, copied: Option<&AgentSummary>, form: &mut NewAgentForm) {
     let profile = profiles::new_agent_profile(state, form);
     let harness = profiles::harness(state, form.machine, profile);
     let same_models = copied.filter(|summary| match harness {
         HarnessKind::ClaudeCode => summary.harness == harness,
-        HarnessKind::Codex => {
+        HarnessKind::Codex | HarnessKind::Acp => {
             MachineId::of(summary.id) == form.machine && summary.profile == profile
         }
     });
@@ -3441,7 +3456,7 @@ fn copy_choices(state: &AppState, copied: Option<&AgentSummary>, form: &mut NewA
         .and_then(|summary| summary.model.as_deref())
         .and_then(|model| match harness {
             HarnessKind::ClaudeCode => format::model_alias(model),
-            HarnessKind::Codex => Some(model),
+            HarnessKind::Codex | HarnessKind::Acp => Some(model),
         })
         .map(str::to_owned)
         .or_else(|| starting_model(harness));
@@ -3843,7 +3858,7 @@ mod tests {
     use crate::prefs::{CommentPlacement, ProjectSplit};
     use crate::state::app_state::ConnectionState;
     use crate::state::fixtures::{
-        MACHINE, codex_state, ids, placed, profile_of, state_with, summary, the_machine,
+        MACHINE, acp_state, codex_state, ids, placed, profile_of, state_with, summary, the_machine,
         the_machine_mut,
     };
     use crate::state::grouping::GroupKey;
@@ -7981,6 +7996,7 @@ mod tests {
                 folder: PathBuf::from("/home/dev/.claude"),
                 credentials: CredentialSource::SignIn,
                 harness: HarnessKind::ClaudeCode,
+                program: None,
             }];
             known.sign_ins.checked_at = Some(SystemTime::UNIX_EPOCH);
         }
@@ -8936,5 +8952,50 @@ mod tests {
         ));
         assert_eq!(state.ui.dialog, None);
         assert_eq!(state.prefs.chat.esc_stop, EscStop::AtOnce);
+    }
+
+    /// The program's own menus hold its settings: a row here would say that it has none.
+    #[test]
+    fn the_menu_of_an_acp_agent_has_no_row_for_the_settings_of_the_app() {
+        let mut state = acp_state("opencode acp", vec![summary(1, AgentStatus::Idle)]);
+        state.ui.selected = Some(agent());
+        let mut drafts = Drafts::default();
+
+        open_menu(&mut state, &mut drafts, "");
+        let entries = open_palette_entries(&state, &drafts, agent());
+
+        assert!(entries.contains(&PaletteEntry::Action(MenuAction::Rename)));
+        for setting in [MenuAction::Model, MenuAction::Effort, MenuAction::Mode] {
+            assert!(
+                !entries.contains(&PaletteEntry::Action(setting)),
+                "{setting:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_export_names_the_program_of_an_acp_agent() {
+        let mut state = acp_state("opencode acp", vec![summary(1, AgentStatus::Idle)]);
+        let mut drafts = Drafts::default();
+        let answer = TranscriptItem {
+            id: ItemId::new(1),
+            parent: None,
+            body: ItemBody::AssistantText {
+                markdown: "Done.".to_owned(),
+                sent_at: None,
+            },
+        };
+        state
+            .agents
+            .get_mut(&agent())
+            .unwrap()
+            .transcript
+            .append(answer);
+
+        let entry = MenuPick::Action(MenuAction::ExportConversation);
+        let picked = pick_entry(&mut state, &mut drafts, agent(), entry);
+
+        let copied = "# Agent 1\n\n## opencode\n\nDone.\n".to_owned();
+        assert_eq!(picked.window, Some(WindowAction::Copy(copied)));
     }
 }

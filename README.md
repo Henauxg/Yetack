@@ -60,6 +60,12 @@ Pick Codex, and give the folder `~/.codex` to use the sign-in you already have, 
 **Sign in with a code** signs a new profile in from any browser.
 An agent runs in the program of the profile you pick for it.
 
+## Other programs
+
+Yetack also runs programs that speak the [Agent Client Protocol](https://agentclientprotocol.com), such as opencode, Qwen Code and goose.
+Install the program, add a profile and pick it from the list. **Another program** takes any other command.
+The program keeps its own models, modes and settings, and shows them in the composer's menus.
+
 ## Add a server
 
 A server needs Linux on x86_64 or ARM, SSH access with a key, and Claude Code or Codex installed.
@@ -78,7 +84,7 @@ When a daemon is older than the app, its row in the sidebar offers **Update**. [
 ## How it works
 
 The daemon runs the official `claude` program without its terminal interface: the daemon writes JSON messages to the program's standard input and reads JSON messages from its standard output. Claude Code runs unmodified and signs in with your own account. The app never sees your credentials.
-Codex runs the same way, through its `codex app-server`.
+Codex runs the same way, through its `codex app-server`, and the other programs through the Agent Client Protocol.
 
 The app reaches a server with your SSH key, and the daemon opens no network port.
 

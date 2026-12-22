@@ -10,6 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use acp_protocol::SessionId as AcpSessionId;
 use cockpit_protocol::{
     AgentId, ErrorBody, ErrorCode, ImportStartParams, MessageOrigin, Profile, ProfileId, Prompt,
     ResponseBody, ScheduledPromptId, StartParams, TranscriptItem,
@@ -19,6 +20,7 @@ use tokio::sync::mpsc;
 use tokio::time;
 
 use crate::blocking::{self, BlockingError, Scope};
+use crate::harness::acp::{self, AcpCommand, AcpEnv};
 use crate::harness::claude::{ClaudeCommand, InterruptedTurn, UserSetup, words};
 use crate::harness::codex::{self, CodexCommand, CodexEnv, CodexServer, Permissions};
 use crate::harness::{AgentCommand, HarnessKind, HarnessRequest, ProcessSession};
@@ -267,6 +269,7 @@ impl Hub {
             HarnessKind::Codex => self
                 .codex_command(record, &profile)
                 .map(AgentCommand::Codex),
+            HarnessKind::Acp => self.acp_command(record, &profile).map(AgentCommand::Acp),
         }
     }
 
@@ -316,6 +319,45 @@ impl Hub {
         })
     }
 
+    fn acp_command(
+        &self,
+        record: &AgentRecord,
+        profile: &Profile,
+    ) -> Result<AcpCommand, ErrorBody> {
+        let harness = HarnessKind::Acp;
+        if let Some(mode) = record.mode.filter(|&mode| !harness.has_mode(mode)) {
+            return Err(errors::no_mode(harness, mode));
+        }
+        if let Some(effort) = record.effort {
+            return Err(errors::no_effort(harness, effort));
+        }
+        let program = profile.program.as_ref().ok_or_else(|| {
+            errors::invalid(format!("the profile {} names no program", profile.name))
+        })?;
+        let session = record
+            .session
+            .as_ref()
+            .map(|session| AcpSessionId::new(session.as_str().to_owned()));
+        Ok(AcpCommand {
+            command: program.command.clone(),
+            env: AcpEnv::new(profile.folder.clone(), program, profile.credentials),
+            folder: record.folder.clone(),
+            opening: acp::Opening {
+                session,
+                folder: record.folder.clone(),
+                mcp_servers: self
+                    .agent_tools
+                    .iter()
+                    .map(|tools| tools.acp_server(record.id))
+                    .collect(),
+                model: record.model.clone(),
+                options: record.options.clone(),
+                title: record.named.then(|| record.title.clone()),
+                sign_in: self.sign_in_notice(profile.id),
+            },
+        })
+    }
+
     fn claude_command(
         &self,
         record: &AgentRecord,
@@ -324,7 +366,10 @@ impl Hub {
     ) -> Result<ClaudeCommand, ErrorBody> {
         let effort = record
             .effort
-            .map(|effort| words::effort_word(effort).ok_or_else(|| errors::no_effort(effort)))
+            .map(|effort| {
+                words::effort_word(effort)
+                    .ok_or_else(|| errors::no_effort(HarnessKind::Claude, effort))
+            })
             .transpose()?;
         Ok(ClaudeCommand {
             launcher: self.claude_launcher(),

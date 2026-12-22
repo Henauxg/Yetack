@@ -116,6 +116,10 @@ pub struct AddProfileDraft {
     pub folder: String,
     /// The folder was typed in: it no longer follows the name.
     pub folder_typed: bool,
+    /// The command of a program of the ACP.
+    pub command: String,
+    /// The names of the variables that give it the folder, apart by spaces or commas.
+    pub folder_variables: String,
 }
 
 /// The agent switcher's search, while it is open.

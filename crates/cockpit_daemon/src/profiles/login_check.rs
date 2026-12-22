@@ -3,6 +3,7 @@
 //! does not answer, the folder's credentials file tells, as far as its metadata can.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -13,7 +14,7 @@ use tokio::task::JoinSet;
 
 use crate::daemon_config::ClaudeConfigSource;
 use crate::harness::codex::{CodexEnv, CodexServer, helper};
-use crate::process::program::{self, ClaudeLauncher, HarnessProgram};
+use crate::process::program::{self, ClaudeLauncher, HarnessProgram, TerminalName};
 use crate::profiles::auth_status::{AuthStatus, auth_status};
 use crate::profiles::{ClaudeEnv, FromEnvironment};
 
@@ -76,6 +77,12 @@ pub(crate) struct Login {
 }
 
 impl Login {
+    /// An ACP profile's: its program alone knows.
+    const UNKNOWN: Self = Self {
+        sign_in: SignIn::Unknown,
+        failed: SignIn::Unknown,
+    };
+
     /// The login `status` tells of, else the one the credentials file tells of.
     fn new(status: Option<AuthStatus>, has_credentials_file: bool) -> Self {
         let store = LoginStore::CURRENT;
@@ -208,7 +215,8 @@ pub(crate) struct ResolvedPrograms {
 }
 
 impl ResolvedPrograms {
-    /// Looks for files on Windows: it blocks.
+    /// Looks for files on Windows: it blocks. An ACP profile names its own program, which no check
+    /// runs.
     pub(crate) fn resolve(programs: &Programs) -> Self {
         Self {
             claude: program::resolve(&programs.claude),
@@ -216,10 +224,20 @@ impl ResolvedPrograms {
         }
     }
 
-    pub(crate) fn of(&self, harness: HarnessKind) -> &HarnessProgram {
-        match harness {
-            HarnessKind::ClaudeCode => &self.claude,
-            HarnessKind::Codex => &self.codex,
+    /// The program of `profile`. Claude Code's for an ACP profile without one, which starts no
+    /// agent.
+    pub(crate) fn of(&self, profile: &Profile) -> HarnessProgram {
+        match (profile.harness, &profile.program) {
+            (HarnessKind::Codex, _) => self.codex.clone(),
+            (HarnessKind::Acp, Some(program)) => {
+                let command = &program.command;
+                HarnessProgram {
+                    path: PathBuf::from(command.program()),
+                    name: TerminalName::Words(command.words().to_vec()),
+                    leading: command.leading_args().iter().map(OsString::from).collect(),
+                }
+            }
+            (HarnessKind::ClaudeCode | HarnessKind::Acp, _) => self.claude.clone(),
         }
     }
 }
@@ -243,12 +261,15 @@ impl FolderFiles {
     /// Reads the metadata of the profile's files: it blocks.
     fn read(profile: Profile, source: ClaudeConfigSource, home: Option<&Path>) -> Self {
         let (credentials, config) = match profile.harness {
-            HarnessKind::ClaudeCode => (CREDENTIALS_FILE, config_file(&profile, source, home)),
-            HarnessKind::Codex => (CODEX_CREDENTIALS_FILE, None),
+            HarnessKind::ClaudeCode => {
+                (Some(CREDENTIALS_FILE), config_file(&profile, source, home))
+            }
+            HarnessKind::Codex => (Some(CODEX_CREDENTIALS_FILE), None),
+            HarnessKind::Acp => (None, None),
         };
         let config = config.and_then(|path| FileStamp::of(&path));
         Self {
-            credentials: FileStamp::of(&profile.folder.join(credentials)),
+            credentials: credentials.and_then(|name| FileStamp::of(&profile.folder.join(name))),
             config,
             exists: profile.id.is_default() || profile.folder.is_dir(),
             profile,
@@ -316,11 +337,11 @@ pub(crate) async fn check_logins(
     let mut asked = JoinSet::new();
     for folder in &folders {
         let id = folder.profile.id;
-        let program = programs.of(folder.profile.harness);
+        let program = programs.of(&folder.profile);
         if !folder.exists
             || known
                 .get(&id)
-                .is_some_and(|known| folder.unchanged_since(known, program, at_work.contains(&id)))
+                .is_some_and(|known| folder.unchanged_since(known, &program, at_work.contains(&id)))
         {
             continue;
         }
@@ -343,6 +364,8 @@ pub(crate) async fn check_logins(
                 };
                 asked.spawn(async move { (id, codex_login(&server, home.as_deref()).await) });
             }
+            // No question is the same for every program, and a check must not run one.
+            HarnessKind::Acp => {}
         }
     }
     let mut statuses = BTreeMap::new();
@@ -359,11 +382,13 @@ pub(crate) async fn check_logins(
                 Some(status) => (status, None),
                 // The check keeps the missing files' stamps, so that the folder is asked about once
                 // it comes back.
-                None if !folder.exists => (Some(AuthStatus::SignedOut), None),
+                None if !folder.exists && folder.profile.harness != HarnessKind::Acp => {
+                    (Some(AuthStatus::SignedOut), None)
+                }
                 None => (previous.and_then(|known| known.status), previous),
             };
-            let program = programs.of(folder.profile.harness);
-            let mut checked = checked(&folder, status, program);
+            let program = programs.of(&folder.profile);
+            let mut checked = checked(&folder, status, &program);
             // The answer kept stays tied to the stamp it was given on, so that a change it did
             // not ask about asks once the profile rests.
             if let Some(previous) = kept {
@@ -396,7 +421,12 @@ fn checked(
         .and_then(|stamp| Timestamp::from_system_time(stamp.modified));
     CheckedLogin {
         profile: folder.profile.id,
-        login: Login::new(status, folder.has_credentials_file()),
+        login: match folder.profile.harness {
+            HarnessKind::ClaudeCode | HarnessKind::Codex => {
+                Login::new(status, folder.has_credentials_file())
+            }
+            HarnessKind::Acp => Login::UNKNOWN,
+        },
         written,
         known: KnownLogin {
             credentials: folder.credentials,
@@ -431,6 +461,7 @@ mod tests {
             folder,
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         }
     }
 

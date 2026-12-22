@@ -249,11 +249,14 @@ pub fn profile_choices(state: &AppState, form: &RelocateForm) -> Vec<ProfileChoi
                 _ if harness.is_some_and(|harness| harness != runs) => Some(match runs {
                     HarnessKind::ClaudeCode => "runs Claude Code",
                     HarnessKind::Codex => "runs Codex",
+                    HarnessKind::Acp => "runs an ACP agent",
                 }),
                 Billing::NotSignedIn => Some("not signed in"),
-                Billing::Plan | Billing::Console | Billing::Environment | Billing::Provider(_) => {
-                    None
-                }
+                Billing::Plan
+                | Billing::Console
+                | Billing::Environment
+                | Billing::Provider(_)
+                | Billing::OwnModels => None,
             };
             ProfileChoice {
                 own: same_machine && own == Some(label.id),
@@ -992,6 +995,7 @@ mod tests {
             folder: PathBuf::from(format!("/home/dev/.claude-{id}")),
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         }
     }
 

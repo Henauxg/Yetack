@@ -205,6 +205,7 @@ mod tests {
             resume_as: ResumeAs::Same,
             task: None,
             named: false,
+            options: Vec::new(),
         }
     }
 
@@ -436,6 +437,7 @@ mod tests {
             resume_as: ResumeAs::Fork,
             task: None,
             named: false,
+            options: Vec::new(),
             ..record(1)
         };
         AgentsFile {

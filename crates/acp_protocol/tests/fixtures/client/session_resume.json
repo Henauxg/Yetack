@@ -1,0 +1,10 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "session/resume",
+  "params": {
+    "sessionId": "session-1",
+    "cwd": "/srv/shop",
+    "mcpServers": []
+  }
+}

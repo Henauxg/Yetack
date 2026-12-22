@@ -51,6 +51,7 @@ impl Request {
             Self::AgentSetModel(params) => &mut params.agent,
             Self::AgentSetEffort(params) => &mut params.agent,
             Self::AgentSetMode(params) => &mut params.agent,
+            Self::AgentSetOption(params) => &mut params.agent,
             Self::AgentRename(params) => &mut params.agent,
             Self::AgentMark(params) => &mut params.agent,
             Self::AgentFork(params) | Self::AgentChangeFolder(params) => &mut params.agent,

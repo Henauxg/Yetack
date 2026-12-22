@@ -525,6 +525,7 @@ mod tests {
             reason: None,
             answer: AnswerState::Waiting,
             tool_call: None,
+            always: Vec::new(),
         })
     }
 

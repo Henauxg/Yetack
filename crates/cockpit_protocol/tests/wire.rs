@@ -14,49 +14,51 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cockpit_protocol::{
-    AgentDetails, AgentHistory, AgentId, AgentLoad, AgentParams, AgentStatus, AgentSummary,
-    AgentWorks, Answer, AnswerParams, AnswerState, Approval, ApprovalAnswer, ApprovalDecision,
-    AskedQuestion, BackgroundTask, BackgroundTaskId, BackgroundTaskKind, BackgroundTaskStatus,
-    Base64, BlameRun, BranchState, BuildCommit, ByteCount, Capability, Catchup, ChangedFile,
-    CheckoutKind, CheckoutState, ClaudeCommandParams, ClaudeDefaults, ClaudeDefaultsParams,
-    ClaudeRoute, ClientMessage, CommandChanges, CommandKind, CommandLoad, Commit, CommitHash,
-    CommitTexts, Completeness, ContextCategory, ContextUsage, Conversation, ConversationParams,
-    ConversationPlace, ConversationSize, Cores, CostUsd, CredentialSource, DEFAULT_TITLE_MAX_CHARS,
-    DaemonId, DetailsChange, DirEntry, DirListing, EditTexts, Effort, EffortSource, EntryKind,
-    EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, Event, EventRecord, ExportEndParams,
-    ExportOutcome, ExportReadParams, ExportStartParams, FileChange, FileEdit, FileLocation,
-    FileNow, FileStatus, FindFilesParams, FoldersListParams, FoundFile, GitBlame, GitCommitFile,
-    GitFile, GitFileParams, GitIgnore, GitShowParams, GitStatus, HarnessInfo, HarnessInstall,
-    HarnessKind, HarnessLoad, HarnessModel, HarnessModels, HarnessParams, HarnessUpdate,
-    HarnessVersion, HistoryPage, HistoryParams, IgnoredSearch, IgnoredSearched, Image,
-    ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody, ItemId, KeepRuns, LastRunWorks,
-    LineCounts, ListDirParams, LoadAverage, LoadHistory, LocateFilesParams, LogEntry, LoginKind,
-    MachineHarness, MachineLoad, MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams,
-    MatchedLine, McpCallbackParams, McpRemoveParams, McpScope, McpServer, McpServerParams,
-    McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpToolId, McpTransport,
-    MemoryCopy, MessageOrigin, Method, MissedRun, MoveParams, MoveProgress, MoveStep, Notes,
-    NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PathOrigin, PendingId,
-    PermissionMode, PlaceParams, Plan, PlanAnswer, PlanDecision, PlanUsage, Position, ProcessId,
-    Profile, ProfileAddParams, ProfileChangeParams, ProfileId, ProfileParams, ProfilePlanUsage,
-    ProfileSpend, ProfileState, Prompt, PromptDelivery, PromptId, PromptParams, Question,
-    QuestionAnswer, QuestionOption, QueuedPromptParams, RateLimitStatus, ReadFileParams,
-    ReleaseVersion, Remote, RenameParams, Repository, Request, RequestId, ResourceUse,
-    ResponseBody, ResponseResult, RunOf, RunOutcome, RunsIn, Schedule, ScheduleParams,
-    ScheduledPrompt, ScheduledPromptId, ScheduledPromptParams, SearchOutcome, SearchScope,
-    Selection, SendTrigger, Seq, ServerLoad, ServerMessage, ServerPoint, SessionCount,
-    SessionCursor, SessionId, SessionLookupParams, SessionMatch, SessionResumeParams,
-    SessionSearchEnd, SessionSearchId, SessionSearchParams, SessionSearchProgress, SessionUse,
-    SessionsOlderParams, SetEffortParams, SetModeParams, SetModelParams, Settings, ShellChoice,
-    SignIn, SignInWait, SlashCommand, Snapshot, Speaker, SpeechHintsFile, SpeechHintsParams,
-    StartParams, StopProcessParams, StopTaskParams, Subagent, SubagentRun, SubagentStatus,
-    SubagentToolCall, Task, TaskDate, TaskId, TaskListItem, TaskParams, TaskPauseParams,
-    TaskProgress, TaskRun, TaskSaveParams, TaskSpec, TaskStatus, TaskTime, TaskZone,
-    TerminalChange, TerminalCursor, TerminalExit, TerminalId, TerminalInfo, TerminalInputParams,
-    TerminalOpenParams, TerminalOwner, TerminalParams, TerminalReadParams, TerminalRenameParams,
-    TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate,
-    TextRead, Timestamp, TokenUsage, ToolCall, ToolCallStatus, ToolKind, TranscriptItem,
-    TransferAction, TransferFile, TransferId, TransferParams, TransferPart, TurnEnd, TurnOutcome,
-    Upstream, UsageWindow, UserMessage, WaitingPrompt, WaitingState, Weekday, WindowUsage,
+    AgentDetails, AgentHistory, AgentId, AgentLoad, AgentOption, AgentOptionCategory,
+    AgentOptionChoice, AgentOptionId, AgentOptionValue, AgentParams, AgentStatus, AgentSummary,
+    AgentWorks, AlwaysChoice, AlwaysChoiceId, Answer, AnswerParams, AnswerState, Approval,
+    ApprovalAnswer, ApprovalDecision, AskedQuestion, BackgroundTask, BackgroundTaskId,
+    BackgroundTaskKind, BackgroundTaskStatus, Base64, BlameRun, BranchState, BuildCommit,
+    ByteCount, Capability, Catchup, ChangedFile, CheckoutKind, CheckoutState, ClaudeCommandParams,
+    ClaudeDefaults, ClaudeDefaultsParams, ClaudeRoute, ClientMessage, CommandChanges, CommandKind,
+    CommandLoad, Commit, CommitHash, CommitTexts, Completeness, ContextCategory, ContextUsage,
+    Conversation, ConversationParams, ConversationPlace, ConversationSize, Cores, CostUsd,
+    CredentialSource, DEFAULT_TITLE_MAX_CHARS, DaemonId, DetailsChange, DirEntry, DirListing,
+    EditTexts, Effort, EffortSource, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody,
+    ErrorCode, Event, EventRecord, ExportEndParams, ExportOutcome, ExportReadParams,
+    ExportStartParams, FileChange, FileEdit, FileLocation, FileNow, FileStatus, FindFilesParams,
+    FoldersListParams, FoundFile, GitBlame, GitCommitFile, GitFile, GitFileParams, GitIgnore,
+    GitShowParams, GitStatus, HarnessInfo, HarnessInstall, HarnessKind, HarnessLoad, HarnessModel,
+    HarnessModels, HarnessParams, HarnessUpdate, HarnessVersion, HistoryPage, HistoryParams,
+    IgnoredSearch, IgnoredSearched, Image, ImageMediaType, ImportStartParams, ImportWriteParams,
+    ItemBody, ItemId, KeepRuns, LastRunWorks, LineCounts, ListDirParams, LoadAverage, LoadHistory,
+    LocateFilesParams, LogEntry, LoginKind, MachineHarness, MachineLoad, MachineTerminalInfo,
+    MachineTerminalOpenParams, Mark, MarkParams, MatchedLine, McpCallbackParams, McpRemoveParams,
+    McpScope, McpServer, McpServerParams, McpServerStatus, McpSignIn, McpToggleAction,
+    McpToggleParams, McpTool, McpToolId, McpTransport, MemoryCopy, MessageOrigin, Method,
+    MissedRun, MoveParams, MoveProgress, MoveStep, Notes, NoticeKind, OlderItems, OnRemote,
+    PROTOCOL_VERSION, PastSession, PathOrigin, PendingId, PermissionMode, PlaceParams, Plan,
+    PlanAnswer, PlanDecision, PlanUsage, Position, ProcessId, Profile, ProfileAddParams,
+    ProfileChangeParams, ProfileId, ProfileParams, ProfilePlanUsage, ProfileSpend, ProfileState,
+    Prompt, PromptDelivery, PromptId, PromptParams, Question, QuestionAnswer, QuestionOption,
+    QueuedPromptParams, RateLimitStatus, ReadFileParams, ReleaseVersion, Remote, RenameParams,
+    Repository, Request, RequestId, ResourceUse, ResponseBody, ResponseResult, RunOf, RunOutcome,
+    RunsIn, Schedule, ScheduleParams, ScheduledPrompt, ScheduledPromptId, ScheduledPromptParams,
+    SearchOutcome, SearchScope, Selection, SendTrigger, Seq, ServerLoad, ServerMessage,
+    ServerPoint, SessionCount, SessionCursor, SessionId, SessionLookupParams, SessionMatch,
+    SessionResumeParams, SessionSearchEnd, SessionSearchId, SessionSearchParams,
+    SessionSearchProgress, SessionUse, SessionsOlderParams, SetEffortParams, SetModeParams,
+    SetModelParams, SetOptionParams, Settings, ShellChoice, SignIn, SignInWait, SlashCommand,
+    Snapshot, Speaker, SpeechHintsFile, SpeechHintsParams, StartParams, StopProcessParams,
+    StopTaskParams, Subagent, SubagentRun, SubagentStatus, SubagentToolCall, Task, TaskDate,
+    TaskId, TaskListItem, TaskParams, TaskPauseParams, TaskProgress, TaskRun, TaskSaveParams,
+    TaskSpec, TaskStatus, TaskTime, TaskZone, TerminalChange, TerminalCursor, TerminalExit,
+    TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalOwner,
+    TerminalParams, TerminalReadParams, TerminalRenameParams, TerminalResizeParams,
+    TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate, TextRead, Timestamp,
+    TokenUsage, ToolCall, ToolCallStatus, ToolKind, TranscriptItem, TransferAction, TransferFile,
+    TransferId, TransferParams, TransferPart, TurnEnd, TurnOutcome, Upstream, UsageWindow,
+    UserMessage, WaitingPrompt, WaitingState, Weekday, WindowUsage,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -202,6 +204,7 @@ fn default_profile() -> Profile {
         folder: PathBuf::from("/home/sam/.claude"),
         credentials: CredentialSource::SignIn,
         harness: HarnessKind::ClaudeCode,
+        program: None,
     }
 }
 
@@ -212,6 +215,7 @@ fn work_profile() -> Profile {
         folder: PathBuf::from("/home/sam/.claude-work"),
         credentials: CredentialSource::Environment,
         harness: HarnessKind::ClaudeCode,
+        program: None,
     }
 }
 
@@ -301,6 +305,14 @@ fn approval_answer() -> ApprovalAnswer {
     ApprovalAnswer {
         decision: ApprovalDecision::Deny,
         message: Some("Run only the login tests".to_owned()),
+        always: None,
+    }
+}
+
+fn always_choice() -> AlwaysChoice {
+    AlwaysChoice {
+        id: AlwaysChoiceId::new("0".to_owned()),
+        name: "Always allow".to_owned(),
     }
 }
 
@@ -377,6 +389,7 @@ fn bodies() -> Vec<ItemBody> {
             reason: Some("The command deletes files".to_owned()),
             answer: AnswerState::Answered(approval_answer()),
             tool_call: Some(ItemId::new(12)),
+            always: Vec::new(),
         }),
         ItemBody::Approval(Approval {
             pending: pending(),
@@ -387,6 +400,7 @@ fn bodies() -> Vec<ItemBody> {
             reason: None,
             answer: AnswerState::Waiting,
             tool_call: None,
+            always: vec![always_choice()],
         }),
         ItemBody::Question(Question {
             pending: pending(),
@@ -524,6 +538,40 @@ fn commands() -> Vec<SlashCommand> {
     ]
 }
 
+fn options() -> Vec<AgentOption> {
+    let choice = |value: &str, name: &str| AgentOptionChoice {
+        value: value.to_owned(),
+        name: name.to_owned(),
+        description: None,
+        group: None,
+    };
+    vec![
+        AgentOption {
+            id: AgentOptionId::new("llm".to_owned()),
+            name: "Model".to_owned(),
+            description: Some("What answers".to_owned()),
+            category: AgentOptionCategory::Model,
+            current: AgentOptionValue::Choice("small".to_owned()),
+            choices: vec![
+                choice("small", "Small"),
+                AgentOptionChoice {
+                    description: Some("Slower".to_owned()),
+                    group: Some("Cloud".to_owned()),
+                    ..choice("large", "Large")
+                },
+            ],
+        },
+        AgentOption {
+            id: AgentOptionId::new("web".to_owned()),
+            name: "Web search".to_owned(),
+            description: None,
+            category: AgentOptionCategory::Other,
+            current: AgentOptionValue::Switch(true),
+            choices: Vec::new(),
+        },
+    ]
+}
+
 fn details() -> AgentDetails {
     AgentDetails {
         tasks: vec![
@@ -585,6 +633,7 @@ fn details() -> AgentDetails {
             },
         ],
         scheduled_prompts: vec![scheduled_prompt()],
+        options: options(),
     }
 }
 
@@ -655,6 +704,7 @@ fn details_changes() -> Vec<DetailsChange> {
         subagents,
         waiting_prompts,
         scheduled_prompts,
+        options,
     } = details();
     vec![
         DetailsChange::Tasks { tasks },
@@ -664,6 +714,7 @@ fn details_changes() -> Vec<DetailsChange> {
         DetailsChange::McpServers { mcp_servers },
         DetailsChange::WaitingPrompts { waiting_prompts },
         DetailsChange::ScheduledPrompts { scheduled_prompts },
+        DetailsChange::Options { options },
         DetailsChange::Subagents {
             changed: subagents,
             removed: vec![ItemId::new(12)],
@@ -789,6 +840,11 @@ fn requests() -> Vec<Request> {
         Request::AgentSetMode(SetModeParams {
             agent,
             mode: PermissionMode::BypassPermissions,
+        }),
+        Request::AgentSetOption(SetOptionParams {
+            agent,
+            option: AgentOptionId::new("tone".to_owned()),
+            value: AgentOptionValue::Choice("dry".to_owned()),
         }),
         Request::AgentRename(RenameParams {
             agent,
@@ -1026,11 +1082,13 @@ fn requests() -> Vec<Request> {
             folder: None,
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         }),
         Request::ProfilesChange(ProfileChangeParams {
             profile: work_profile().id,
             name: Some("Client work".to_owned()),
             credentials: None,
+            program: None,
         }),
         Request::ProfilesRemove(ProfileParams {
             profile: work_profile().id,
@@ -1233,6 +1291,7 @@ fn answers() -> Vec<Answer> {
         Answer::Approval(ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         }),
         Answer::Approval(approval_answer()),
         Answer::Question {
@@ -1410,11 +1469,11 @@ fn response_bodies() -> Vec<ResponseBody> {
             ancestors: Vec::new(),
         }),
         ResponseBody::Details {
-            details: details(),
+            details: Box::new(details()),
             last_seq: Some(Seq::new(41)),
         },
         ResponseBody::Details {
-            details: AgentDetails::default(),
+            details: Box::default(),
             last_seq: None,
         },
         ResponseBody::ContextUsage(context_usage()),
@@ -2017,6 +2076,7 @@ fn method_names_are_pinned() {
             "agent.set_model",
             "agent.set_effort",
             "agent.set_mode",
+            "agent.set_option",
             "agent.rename",
             "agent.mark",
             "agent.fork",
@@ -2240,6 +2300,7 @@ fn message_and_body_tags_are_pinned() {
             "mcp_servers",
             "waiting_prompts",
             "scheduled_prompts",
+            "options",
             "subagents",
         ]
     );
@@ -2291,8 +2352,29 @@ fn message_and_body_tags_are_pinned() {
 }
 
 #[test]
+fn an_agents_options_are_pinned() {
+    assert_eq!(
+        serde_json::to_value(options()).unwrap(),
+        json!([
+            {
+                "id": "llm",
+                "name": "Model",
+                "description": "What answers",
+                "category": "model",
+                "current": "small",
+                "choices": [
+                    {"value": "small", "name": "Small"},
+                    {"value": "large", "name": "Large", "description": "Slower", "group": "Cloud"},
+                ],
+            },
+            {"id": "web", "name": "Web search", "category": "other", "current": true},
+        ])
+    );
+}
+
+#[test]
 fn words_are_pinned() {
-    assert_eq!(words::<HarnessKind>(), ["claude_code", "codex"]);
+    assert_eq!(words::<HarnessKind>(), ["claude_code", "codex", "acp"]);
     assert_eq!(
         words::<Capability>(),
         [
@@ -2314,6 +2396,17 @@ fn words_are_pinned() {
             "cost",
             "code_sign_in",
             "model_list"
+        ]
+    );
+    assert_eq!(
+        words::<AgentOptionCategory>(),
+        [
+            "mode",
+            "model",
+            "model_config",
+            "speed",
+            "thought_level",
+            "other"
         ]
     );
     assert_eq!(words::<SearchScope>(), ["prompts", "prompts_and_answers"]);
@@ -4279,7 +4372,7 @@ fn a_subagents_update_on_the_wire() {
 #[test]
 fn the_details_answer_says_the_last_event_they_hold() {
     let body = ResponseBody::Details {
-        details: AgentDetails::default(),
+        details: Box::default(),
         last_seq: Some(Seq::new(41)),
     };
 
@@ -4572,6 +4665,7 @@ fn an_approval_and_a_turn_end_on_the_wire() {
         reason: None,
         answer: AnswerState::Answered(approval_answer()),
         tool_call: Some(ItemId::new(16)),
+        always: Vec::new(),
     });
     let turn_end = ItemBody::TurnEnd(TurnEnd {
         duration: Duration::from_millis(83_250),
@@ -5093,11 +5187,13 @@ fn profile_requests_on_the_wire() {
         folder: Some(PathBuf::from("/home/sam/.claude-work")),
         credentials: CredentialSource::Environment,
         harness: HarnessKind::ClaudeCode,
+        program: None,
     });
     let change = Request::ProfilesChange(ProfileChangeParams {
         profile: ProfileId::new(2),
         name: None,
         credentials: Some(CredentialSource::SignIn),
+        program: None,
     });
     let remove = Request::ProfilesRemove(ProfileParams {
         profile: ProfileId::new(2),
@@ -5154,6 +5250,7 @@ fn a_profile_added_with_only_a_name_takes_the_proposed_folder_and_no_api_key() {
             folder: None,
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         })
     );
 }
@@ -5301,6 +5398,23 @@ fn a_profile_added_without_a_harness_is_claude_codes() {
         serde_json::from_value(json!({"name": "Work", "folder": null})).unwrap();
 
     assert_eq!(params.harness, HarnessKind::ClaudeCode);
+}
+
+/// A profile of another harness says nothing of a program.
+#[test]
+fn an_acp_profile_carries_its_program() {
+    let saved = json!({"id": 3, "name": "Local", "folder": "/home/sam/.acp-local",
+        "credentials": "sign_in", "harness": "acp",
+        "program": {"command": "qwen --acp", "folder_variables": ["QWEN_HOME"]}});
+
+    let profile: Profile = serde_json::from_value(saved.clone()).unwrap();
+
+    assert_eq!(profile.program.as_ref().unwrap().command.program(), "qwen");
+    assert_eq!(serde_json::to_value(profile).unwrap(), saved);
+    let work = serde_json::to_value(work_profile()).unwrap();
+    assert!(work.get("program").is_none());
+    let read: Profile = serde_json::from_value(work).unwrap();
+    assert_eq!(read, work_profile());
 }
 
 /// The event logs and `tasks.json` of a daemon from before profiles call them accounts.
@@ -6163,4 +6277,20 @@ fn file_locations_on_the_wire() {
             ],
         }),
     );
+}
+
+#[test]
+fn an_approval_names_its_ways_to_always_allow_only_when_it_has_some() {
+    let answer = |always| ApprovalAnswer {
+        decision: ApprovalDecision::Allow,
+        message: None,
+        always,
+    };
+
+    assert_wire(&answer(None), json!({"decision": "allow", "message": null}));
+    assert_wire(
+        &answer(Some(always_choice().id)),
+        json!({"decision": "allow", "message": null, "always": "0"}),
+    );
+    assert_wire(&always_choice(), json!({"id": "0", "name": "Always allow"}));
 }

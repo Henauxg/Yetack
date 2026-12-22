@@ -241,6 +241,19 @@
   overflow-y: auto;
 }
 
+.options-menu {
+  max-height: calc(100vh - 230px);
+  overflow-y: auto;
+}
+
+.options-menu.model-menu {
+  width: 300px;
+}
+
+.options-menu .menu-item {
+  flex: none;
+}
+
 .mode-menu {
   right: 20px;
   width: 320px;

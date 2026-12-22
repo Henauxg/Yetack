@@ -10,6 +10,7 @@ license = "MPL-2.0"
 
 [workspace.dependencies]
 claude_protocol = { path = "crates/claude_protocol" }
+acp_protocol = { path = "crates/acp_protocol" }
 codex_protocol = { path = "crates/codex_protocol" }
 cockpit_protocol = { path = "crates/cockpit_protocol" }
 cockpit_client = { path = "crates/cockpit_client" }

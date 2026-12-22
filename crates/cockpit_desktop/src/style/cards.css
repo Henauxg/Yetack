@@ -47,6 +47,19 @@
   gap: 8px;
 }
 
+/* The agent's program names the answer. */
+.always-choice {
+  min-width: 0;
+  max-width: min(100%, 360px);
+}
+
+.always-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .approval-command {
   display: block;
   padding: 8px 10px;

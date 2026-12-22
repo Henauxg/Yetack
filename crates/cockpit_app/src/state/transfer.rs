@@ -940,10 +940,10 @@ mod tests {
             let (request, _, run) = next(&mut state);
             let result = match &request {
                 Request::AgentDetails(_) => Ok(ResponseBody::Details {
-                    details: AgentDetails {
+                    details: Box::new(AgentDetails {
                         scheduled_prompts: listed.clone(),
                         ..AgentDetails::default()
-                    },
+                    }),
                     last_seq: None,
                 }),
                 Request::AgentCancelScheduled(_) => Ok(ResponseBody::CancelledPrompt {

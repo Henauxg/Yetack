@@ -4,11 +4,12 @@
 use std::path::Path;
 
 use cockpit_protocol::{
-    AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, HarnessKind,
-    PlanAnswer, PlanDecision, Question, QuestionAnswer,
+    AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, PlanAnswer,
+    PlanDecision, Question, QuestionAnswer,
 };
 
-use super::{file_edits, harnesses, tool_shape};
+use super::product::Product;
+use super::{file_edits, tool_shape};
 
 /// What a withdrawn card says.
 const WITHDRAWN: &str = "Withdrawn when the turn stopped.";
@@ -80,8 +81,8 @@ impl RequestAnswer {
     }
 
     /// What the tag says whole.
-    pub fn title(self, harness: HarnessKind) -> String {
-        let name = harnesses::name(harness);
+    pub fn title(self, program: Product) -> String {
+        let name = program.name();
         match self {
             Self::Allowed => format!("You allowed it when {name} asked"),
             Self::Denied => format!("You denied it when {name} asked"),
@@ -126,8 +127,8 @@ impl RequestDetail {
 }
 
 /// "Claude asks to run a command", to change a file, or to use a tool.
-pub fn approval_heading(harness: HarnessKind, approval: &Approval, folder: &Path) -> String {
-    let speaker = harnesses::speaker(harness);
+pub fn approval_heading(program: Product, approval: &Approval, folder: &Path) -> String {
+    let speaker = program.speaker();
     if tool_shape::asks_for_command(approval) {
         format!("{speaker} asks to run a command")
     } else if let Some(edit) = &approval.edit {
@@ -159,11 +160,14 @@ pub fn approval_input(approval: &Approval) -> Option<String> {
 }
 
 /// What an answered or withdrawn approval says, `None` while it waits.
-pub fn approval_outcome(answer: &AnswerState<ApprovalAnswer>) -> Option<String> {
-    match answer {
+pub fn approval_outcome(approval: &Approval) -> Option<String> {
+    match &approval.answer {
         AnswerState::Waiting => None,
         AnswerState::Answered(answer) => Some(match (answer.decision, &answer.message) {
-            (ApprovalDecision::Allow, _) => "You allowed it.".to_owned(),
+            (ApprovalDecision::Allow, _) => match always_picked(approval, answer) {
+                Some(always) => format!("You answered “{always}”."),
+                None => "You allowed it.".to_owned(),
+            },
             (ApprovalDecision::Deny, Some(message)) => format!("You denied it: {message}"),
             (ApprovalDecision::Deny, None) => "You denied it.".to_owned(),
         }),
@@ -171,14 +175,25 @@ pub fn approval_outcome(answer: &AnswerState<ApprovalAnswer>) -> Option<String> 
     }
 }
 
+/// The name of the "always" answer the user picked.
+fn always_picked<'approval>(
+    approval: &'approval Approval,
+    answer: &ApprovalAnswer,
+) -> Option<&'approval str> {
+    let picked = answer.always.as_ref()?;
+    let choice = approval.always.iter().find(|choice| choice.id == *picked)?;
+    Some(&choice.name)
+}
+
 /// "Claude proposes a plan".
-pub fn plan_heading(harness: HarnessKind) -> String {
-    format!("{} proposes a plan", harnesses::speaker(harness))
+pub fn plan_heading(program: Product) -> String {
+    format!("{} proposes a plan", program.speaker())
 }
 
 /// What an answered or withdrawn plan says, `None` while it waits.
-pub fn plan_outcome(harness: HarnessKind, answer: &AnswerState<PlanAnswer>) -> Option<String> {
-    let speaker = harnesses::speaker(harness);
+pub fn plan_outcome(program: Product, answer: &AnswerState<PlanAnswer>) -> Option<String> {
+    let speaker = program.speaker();
+    let inside = program.named();
     match answer {
         AnswerState::Waiting => None,
         AnswerState::Answered(answer) => Some(match answer.decision {
@@ -189,8 +204,8 @@ pub fn plan_outcome(harness: HarnessKind, answer: &AnswerState<PlanAnswer>) -> O
                 format!("You approved the plan. {speaker} asks before each edit.")
             }
             PlanDecision::KeepPlanning => match &answer.message {
-                Some(message) => format!("You asked {speaker} to keep planning: {message}"),
-                None => format!("You asked {speaker} to keep planning."),
+                Some(message) => format!("You asked {inside} to keep planning: {message}"),
+                None => format!("You asked {inside} to keep planning."),
             },
         }),
         AnswerState::Cancelled => Some(WITHDRAWN.to_owned()),
@@ -198,8 +213,8 @@ pub fn plan_outcome(harness: HarnessKind, answer: &AnswerState<PlanAnswer>) -> O
 }
 
 /// "Claude asks a question", or "Claude asks 3 questions".
-pub fn question_heading(harness: HarnessKind, question: &Question) -> String {
-    let speaker = harnesses::speaker(harness);
+pub fn question_heading(program: Product, question: &Question) -> String {
+    let speaker = program.speaker();
     match question.questions.len() {
         1 => format!("{speaker} asks a question"),
         count => format!("{speaker} asks {count} questions"),
@@ -239,7 +254,7 @@ pub fn question_outcome(question: &Question) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use cockpit_protocol::{EditTexts, FileEdit, PendingId};
+    use cockpit_protocol::{AlwaysChoice, AlwaysChoiceId, EditTexts, FileEdit, PendingId};
 
     use serde_json::{Value, json};
 
@@ -249,6 +264,7 @@ mod tests {
         AnswerState::Answered(ApprovalAnswer {
             decision,
             message: None,
+            always: None,
         })
     }
 
@@ -282,6 +298,7 @@ mod tests {
             reason: None,
             answer,
             tool_call: None,
+            always: Vec::new(),
         };
         let command = with(
             "Bash",
@@ -290,6 +307,7 @@ mod tests {
             AnswerState::Answered(ApprovalAnswer {
                 decision: ApprovalDecision::Deny,
                 message: Some("Keep the cache.".to_owned()),
+                always: None,
             }),
         );
         let mcp = with(
@@ -350,7 +368,32 @@ mod tests {
             reason: None,
             answer: AnswerState::Waiting,
             tool_call: None,
+            always: Vec::new(),
         }
+    }
+
+    #[test]
+    fn an_answered_card_says_which_always_you_picked() {
+        let id = AlwaysChoiceId::new("push".to_owned());
+        let mut asked = approval("git push", json!({ "command": "git push" }));
+        asked.always = vec![AlwaysChoice {
+            id: id.clone(),
+            name: "Always allow git push".to_owned(),
+        }];
+        assert_eq!(approval_outcome(&asked), None);
+
+        asked.answer = answered(ApprovalDecision::Allow);
+        assert_eq!(approval_outcome(&asked).as_deref(), Some("You allowed it."));
+
+        asked.answer = AnswerState::Answered(ApprovalAnswer {
+            decision: ApprovalDecision::Allow,
+            message: None,
+            always: Some(id),
+        });
+        assert_eq!(
+            approval_outcome(&asked).as_deref(),
+            Some("You answered “Always allow git push”.")
+        );
     }
 
     #[test]
@@ -419,10 +462,10 @@ mod tests {
             decision: PlanDecision::AskBeforeEdits,
             message: None,
         });
-        let codex = HarnessKind::Codex;
+        let codex = Product::Codex;
 
         assert_eq!(
-            approval_heading(HarnessKind::ClaudeCode, &command, folder),
+            approval_heading(Product::ClaudeCode, &command, folder),
             "Claude asks to run a command"
         );
         assert_eq!(
@@ -445,7 +488,7 @@ mod tests {
             "You allowed it when Codex asked"
         );
         assert_eq!(
-            RequestAnswer::Withdrawn.title(HarnessKind::ClaudeCode),
+            RequestAnswer::Withdrawn.title(Product::ClaudeCode),
             "Claude Code stopped asking before you answered"
         );
     }

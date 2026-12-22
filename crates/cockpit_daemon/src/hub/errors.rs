@@ -55,9 +55,10 @@ pub(super) fn no_session(agent: AgentId) -> ErrorBody {
     invalid(format!("agent {} has no Claude session yet", agent.get()))
 }
 
-/// Codex has every level of the protocol, so only Claude Code lacks one.
-pub(super) fn no_effort(effort: Effort) -> ErrorBody {
-    invalid(format!("Claude Code has no effort level {effort:?}"))
+/// Codex has every level of the protocol. Claude Code lacks one, and an ACP agent has none.
+pub(super) fn no_effort(harness: HarnessKind, effort: Effort) -> ErrorBody {
+    let name = harness.name();
+    invalid(format!("{name} has no effort level {effort:?}"))
 }
 
 pub(super) fn no_mode(harness: HarnessKind, mode: PermissionMode) -> ErrorBody {

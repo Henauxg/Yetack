@@ -79,7 +79,7 @@ pub enum ResponseBody {
     History(HistoryPage),
     /// The details as the agent's last details event left them.
     Details {
-        details: AgentDetails,
+        details: Box<AgentDetails>,
         /// The daemon's last event when it answered: a details event after it changes these
         /// details, and one up to it is in them. `None` before the daemon's first event.
         last_seq: Option<Seq>,

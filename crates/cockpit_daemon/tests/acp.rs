@@ -1,0 +1,1081 @@
+//! Agents of the Agent Client Protocol in a daemon, against the fake one, on Windows as on Unix.
+
+#![allow(
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test code: a failure is a failed test"
+)]
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use cockpit_client::{Connection, InAppLink, RequestError, Transport};
+use cockpit_daemon::{ClaudeConfigSource, DaemonConfig, InAppDaemon};
+use cockpit_protocol::{
+    AcpProgram, AgentDetails, AgentId, AgentOptionCategory, AgentOptionId, AgentOptionValue,
+    AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState, Approval,
+    ApprovalAnswer, ApprovalDecision, Base64, Catchup, CredentialSource, Effort, ErrorBody,
+    ErrorCode, Event, HarnessKind, HarnessVersion, Image, ImageMediaType, ItemBody, ItemId,
+    PendingId, PermissionMode, ProfileAddParams, ProfileChangeParams, ProfileId, Prompt,
+    PromptDelivery, PromptParams, QueuedPromptParams, RenameParams, Request, ResponseBody,
+    SetEffortParams, SetModeParams, SetModelParams, SetOptionParams, SignIn, StartParams,
+    TaskStatus, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome, WaitingState,
+};
+use serde_json::json;
+use tempfile::TempDir;
+
+const WAIT: Duration = Duration::from_secs(20);
+/// The id of the ACP profile in the daemon's settings.
+const PROFILE: u32 = 1;
+
+/// A daemon in the app with an ACP profile, and the agent a test follows.
+struct Daemon {
+    temp: TempDir,
+    /// `None` while it is stopped.
+    running: Option<(InAppDaemon, Connection)>,
+    agent: AgentId,
+    summary: Option<AgentSummary>,
+    details: AgentDetails,
+    items: BTreeMap<ItemId, TranscriptItem>,
+}
+
+impl Daemon {
+    /// With a profile that runs the fake agent with `args` after `acp`.
+    async fn start(args: &str) -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        for folder in ["state", "work", "claude"] {
+            std::fs::create_dir(temp.path().join(folder)).unwrap();
+        }
+        let settings = json!({"accounts": {"next_account": 2, "added": [{
+            "id": PROFILE, "name": "Local", "folder": temp.path().join("home"),
+            "credentials": "sign_in", "harness": "acp", "program": program(args),
+        }]}});
+        std::fs::write(
+            temp.path().join("state/settings.json"),
+            settings.to_string(),
+        )
+        .unwrap();
+        let mut daemon = Self {
+            temp,
+            running: None,
+            agent: AgentId::new(1),
+            summary: None,
+            details: AgentDetails::default(),
+            items: BTreeMap::new(),
+        };
+        daemon.run().await;
+        daemon
+    }
+
+    fn folder(&self, name: &str) -> PathBuf {
+        self.temp.path().join(name)
+    }
+
+    /// Runs the daemon, and takes the agent as the snapshot shows it.
+    async fn run(&mut self) {
+        let config = DaemonConfig {
+            state_dir: self.folder("state"),
+            claude_program: self.folder("no-claude"),
+            codex_program: self.folder("no-codex"),
+            claude_config_dir: self.folder("claude"),
+            claude_config_source: ClaudeConfigSource::Home,
+        };
+        let (link, connections) = InAppLink::new();
+        let daemon = InAppDaemon::start(config, connections).await.unwrap();
+        let transport = Transport::InApp(link);
+        let connect = Connection::connect(&transport, None);
+        let (connection, welcome) = tokio::time::timeout(WAIT, connect).await.unwrap().unwrap();
+        if let Catchup::Snapshot(snapshot) = welcome.catchup {
+            self.summary = snapshot.agents.into_iter().next();
+        }
+        self.running = Some((daemon, connection));
+    }
+
+    /// Stops the daemon as the app does as it closes, from a thread outside any runtime.
+    fn stop(&mut self) {
+        if let Some((daemon, _)) = self.running.take() {
+            std::thread::spawn(move || daemon.shutdown(WAIT))
+                .join()
+                .unwrap();
+        }
+    }
+
+    async fn ask(&mut self, request: Request) -> Result<ResponseBody, ErrorBody> {
+        let (_, connection) = self.running.as_mut().expect("the daemon runs");
+        match tokio::time::timeout(WAIT, connection.request(request))
+            .await
+            .expect("an answer in time")
+        {
+            Ok(body) => Ok(body),
+            Err(RequestError::Failed(error)) => Err(error),
+            Err(error) => panic!("no answer: {error}"),
+        }
+    }
+
+    fn start_params(&self, prompt: Option<&str>) -> StartParams {
+        StartParams {
+            folder: self.folder("work"),
+            title: None,
+            model: None,
+            effort: None,
+            mode: None,
+            prompt: prompt.map(text),
+            profile: ProfileId::new(PROFILE),
+        }
+    }
+
+    /// Starts an agent with a first prompt.
+    async fn agent(prompt: &str) -> Self {
+        let mut daemon = Self::start("").await;
+        daemon.start_agent(daemon.start_params(Some(prompt))).await;
+        daemon
+    }
+
+    async fn start_agent(&mut self, params: StartParams) {
+        let Ok(ResponseBody::AgentStarted { agent }) = self.ask(Request::AgentStart(params)).await
+        else {
+            panic!("expected AgentStarted");
+        };
+        self.agent = agent;
+    }
+
+    async fn send(&mut self, prompt: Prompt) -> Result<ResponseBody, ErrorBody> {
+        let params = PromptParams {
+            agent: self.agent,
+            prompt,
+            delivery: PromptDelivery::Steer,
+        };
+        self.ask(Request::AgentPrompt(params)).await
+    }
+
+    async fn prompt(&mut self, prompt: &str) {
+        self.send(text(prompt)).await.unwrap();
+    }
+
+    async fn answer(
+        &mut self,
+        decision: ApprovalDecision,
+        message: Option<&str>,
+    ) -> Result<ResponseBody, ErrorBody> {
+        self.answer_with(ApprovalAnswer {
+            decision,
+            message: message.map(str::to_owned),
+            always: None,
+        })
+        .await
+    }
+
+    async fn answer_with(&mut self, answer: ApprovalAnswer) -> Result<ResponseBody, ErrorBody> {
+        let params = AnswerParams {
+            agent: self.agent,
+            pending: self.approval().pending.clone(),
+            answer: Answer::Approval(answer),
+        };
+        self.ask(Request::AgentAnswer(params)).await
+    }
+
+    async fn interrupt(&mut self) {
+        let agent = self.agent;
+        self.ask(Request::AgentInterrupt(AgentParams { agent }))
+            .await
+            .unwrap();
+    }
+
+    async fn choose(
+        &mut self,
+        option: &str,
+        value: AgentOptionValue,
+    ) -> Result<ResponseBody, ErrorBody> {
+        let params = SetOptionParams {
+            agent: self.agent,
+            option: AgentOptionId::new(option.to_owned()),
+            value,
+        };
+        self.ask(Request::AgentSetOption(params)).await
+    }
+
+    /// Follows the agent's events until `reached`.
+    async fn until(&mut self, what: &str, reached: impl Fn(&Self) -> bool) {
+        while !reached(self) {
+            let (_, connection) = self.running.as_mut().expect("the daemon runs");
+            let Ok(record) = tokio::time::timeout(WAIT, connection.next_event()).await else {
+                panic!("never {what}: {:?} {:#?}", self.summary, self.items);
+            };
+            match record.expect("the connection is open").event {
+                Event::AgentAdded(summary) | Event::AgentUpdated(summary) => {
+                    self.summary = Some(summary);
+                }
+                Event::TranscriptAppended { item, .. } | Event::TranscriptChanged { item, .. } => {
+                    self.items.insert(item.id, item);
+                }
+                Event::DetailsChanged { details, .. } => self.details = details,
+                Event::DetailsUpdated { changes, .. } => {
+                    for change in changes {
+                        self.details.apply(change);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn until_option(&mut self, option: &str, value: &AgentOptionValue) {
+        self.until(&format!("{option} is {value:?}"), |daemon| {
+            daemon.option(option).as_ref() == Some(value)
+        })
+        .await;
+    }
+
+    async fn until_status(&mut self, status: AgentStatus) {
+        self.until(&format!("{status:?}"), |daemon| {
+            daemon.status() == Some(status)
+        })
+        .await;
+    }
+
+    /// Until `turns` turns ended, and the agent rests.
+    async fn until_turns(&mut self, turns: usize) {
+        self.until(&format!("{turns} turns ended"), |daemon| {
+            daemon.turns().len() == turns && daemon.status() != Some(AgentStatus::Working)
+        })
+        .await;
+    }
+
+    fn status(&self) -> Option<AgentStatus> {
+        self.summary.as_ref().map(|summary| summary.status)
+    }
+
+    fn summary(&self) -> &AgentSummary {
+        self.summary.as_ref().expect("the agent is listed")
+    }
+
+    fn turns(&self) -> Vec<&TurnEnd> {
+        self.items
+            .values()
+            .filter_map(|item| match &item.body {
+                ItemBody::TurnEnd(end) => Some(end),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn outcomes(&self) -> Vec<TurnOutcome> {
+        self.turns().iter().map(|end| end.outcome).collect()
+    }
+
+    /// What was said, in order: the user's messages after `> `, thoughts after `~ `, calls after
+    /// `$ ` and notices after `! `.
+    fn said(&self) -> Vec<String> {
+        self.items
+            .values()
+            .filter_map(|item| match &item.body {
+                ItemBody::UserMessage(message) => Some(format!("> {}", message.text)),
+                ItemBody::AssistantText { markdown, .. } => Some(markdown.clone()),
+                ItemBody::Thinking { text } => Some(format!("~ {text}")),
+                ItemBody::ToolCall(call) => Some(format!("$ {}", call.summary)),
+                ItemBody::Notice { text, .. } => Some(format!("! {text}")),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn calls(&self) -> Vec<&ToolCall> {
+        self.items
+            .values()
+            .filter_map(|item| match &item.body {
+                ItemBody::ToolCall(call) => Some(call),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The newest approval.
+    fn approval(&self) -> &Approval {
+        let mut items = self.items.values().rev();
+        items
+            .find_map(|item| match &item.body {
+                ItemBody::Approval(approval) => Some(approval),
+                _ => None,
+            })
+            .expect("an approval")
+    }
+
+    fn option(&self, id: &str) -> Option<AgentOptionValue> {
+        let mut options = self.details.options.iter();
+        let option = options.find(|option| option.id.as_str() == id)?;
+        Some(option.current.clone())
+    }
+
+    /// How often the daemon sent `method`, from the raw log.
+    fn sent(&self, method: &str) -> usize {
+        let log = self.folder(&format!("state/raw/{}.jsonl", self.agent.get()));
+        let log = std::fs::read_to_string(&log).unwrap_or_default();
+        log.lines()
+            .filter(|line| {
+                line.contains(&format!("\"{method}\""))
+                    || line.contains(&format!("\\\"{method}\\\""))
+            })
+            .count()
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn program(args: &str) -> AcpProgram {
+    let fake = env!("CARGO_BIN_EXE_fake-acp");
+    serde_json::from_value(json!({
+        "command": format!("'{fake}' acp {args}"),
+        "folder_variables": ["FAKE_ACP_HOME"],
+    }))
+    .unwrap()
+}
+
+fn choice(value: &str) -> AgentOptionValue {
+    AgentOptionValue::Choice(value.to_owned())
+}
+
+fn text(text: &str) -> Prompt {
+    Prompt {
+        text: text.to_owned(),
+        images: Vec::new(),
+    }
+}
+
+fn with_image(words: &str) -> Prompt {
+    Prompt {
+        images: vec![Image {
+            media_type: ImageMediaType::Png,
+            data: Base64::new("iVBORw0KGgo=".to_owned()),
+        }],
+        ..text(words)
+    }
+}
+
+#[tokio::test]
+async fn an_agent_answers_a_prompt() {
+    let mut daemon = Daemon::agent("Hello").await;
+    daemon.until_turns(1).await;
+
+    let summary = daemon.summary();
+    assert_eq!(summary.harness, HarnessKind::Acp);
+    assert_eq!(summary.status, AgentStatus::Idle);
+    assert_eq!(summary.model.as_deref(), Some("fake-model"));
+    assert_eq!(summary.mode, PermissionMode::Default);
+    assert_eq!(
+        summary.harness_version,
+        Some(HarnessVersion::new("9.9.9".to_owned()))
+    );
+    assert!(summary.session.is_some());
+    assert_eq!(daemon.outcomes(), [TurnOutcome::Completed]);
+    assert_eq!(daemon.said(), ["> Hello", "Echo: Hello"]);
+    let agent = daemon.agent;
+    let commands = daemon
+        .ask(Request::AgentCommands(AgentParams { agent }))
+        .await;
+    let Ok(ResponseBody::Commands { commands }) = commands else {
+        panic!("expected the commands: {commands:?}");
+    };
+    assert_eq!(commands[0].name, "compact");
+    // The daemon makes the folder the program keeps its sessions in.
+    assert_eq!(std::fs::read_dir(daemon.folder("home")).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn pieces_show_as_whole_messages_and_a_change_shows_each_file() {
+    let mut daemon = Daemon::agent("pieces").await;
+    daemon.until_turns(1).await;
+    assert_eq!(
+        daemon.said(),
+        [
+            "> pieces",
+            "~ The tax comes twice.",
+            "Let me test.",
+            "$ cargo test",
+            "All pass.",
+            "Done."
+        ]
+    );
+    let test = daemon.calls()[0];
+    assert_eq!(test.status, ToolCallStatus::Done);
+    assert_eq!(test.output.as_deref(), Some("12 passed"));
+
+    daemon.prompt("change notes.md").await;
+    daemon.until_turns(2).await;
+
+    let calls = daemon.calls();
+    let summaries: Vec<&str> = calls.iter().map(|call| call.summary.as_str()).collect();
+    assert_eq!(summaries, ["cargo test", "notes.md", "other.md"]);
+    assert_eq!(calls[1].edit.as_ref().unwrap().new_text, "new\nmore\n");
+    // Details that follow others closely wait a moment.
+    daemon
+        .until("two files changed", |daemon| {
+            daemon.details.changed_files.len() == 2
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_plan_and_what_the_session_used_show() {
+    let mut daemon = Daemon::agent("plan").await;
+    daemon.until_turns(1).await;
+    daemon
+        .until("the plan shows", |daemon| !daemon.details.tasks.is_empty())
+        .await;
+    let statuses: Vec<TaskStatus> = daemon
+        .details
+        .tasks
+        .iter()
+        .map(|task| task.status)
+        .collect();
+    assert_eq!(statuses, [TaskStatus::Completed, TaskStatus::InProgress]);
+
+    daemon.prompt("tokens").await;
+    daemon.until_turns(2).await;
+
+    assert_eq!(daemon.summary().context_percent, Some(25));
+    let turns = daemon.turns();
+    assert!((turns[1].cost.get() - 0.25).abs() < 1e-9);
+    assert_eq!(
+        (turns[1].usage.input, turns[1].usage.cache_read),
+        (1000, 3000)
+    );
+    assert!((daemon.summary().cost.get() - 0.25).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn an_approval_takes_the_users_answer() {
+    let mut daemon = Daemon::agent("approve").await;
+    daemon.until_status(AgentStatus::NeedsYou).await;
+    let approval = daemon.approval();
+    assert_eq!(
+        (approval.tool.as_str(), approval.summary.as_str()),
+        ("Shell", "cargo test")
+    );
+    assert!(approval.tool_call.is_some());
+
+    daemon.answer(ApprovalDecision::Allow, None).await.unwrap();
+    daemon.until_turns(1).await;
+    assert_eq!(daemon.said().last().unwrap(), "Picked: once");
+    assert_eq!(daemon.calls()[0].status, ToolCallStatus::Done);
+
+    daemon.prompt("approve").await;
+    daemon.until_status(AgentStatus::NeedsYou).await;
+    daemon
+        .answer(ApprovalDecision::Deny, Some("Use nextest"))
+        .await
+        .unwrap();
+    // The message goes as a prompt of its own once the turn ended.
+    daemon.until_turns(3).await;
+
+    let said = daemon.said();
+    assert_eq!(
+        &said[said.len() - 3..],
+        ["Picked: no", "> Use nextest", "Echo: Use nextest"]
+    );
+    assert_eq!(daemon.calls()[1].status, ToolCallStatus::Failed);
+}
+
+#[tokio::test]
+async fn an_always_goes_to_the_program_as_its_own_answer() {
+    let mut daemon = Daemon::agent("approve").await;
+    daemon.until_status(AgentStatus::NeedsYou).await;
+    let offered = daemon.approval().always.clone();
+    let always = offered.first().map(|choice| choice.id.clone());
+
+    let answer = ApprovalAnswer {
+        decision: ApprovalDecision::Allow,
+        message: None,
+        always,
+    };
+    daemon.answer_with(answer).await.unwrap();
+    daemon.until_turns(1).await;
+
+    let names: Vec<&str> = offered.iter().map(|choice| choice.name.as_str()).collect();
+    assert_eq!(names, ["Always allow"]);
+    assert_eq!(daemon.said().last().unwrap(), "Picked: always");
+}
+
+/// "Allow" must not become an "always" the user did not choose.
+#[tokio::test]
+async fn a_request_that_offers_only_an_always_can_be_denied_alone() {
+    let mut daemon = Daemon::agent("always").await;
+    daemon.until_status(AgentStatus::NeedsYou).await;
+
+    let allowed = daemon.answer(ApprovalDecision::Allow, None).await;
+    daemon.answer(ApprovalDecision::Deny, None).await.unwrap();
+    daemon.until_turns(1).await;
+
+    assert_eq!(allowed.unwrap_err().code, ErrorCode::InvalidRequest);
+    assert!(daemon.approval().reason.is_some());
+    assert_eq!(daemon.said().last().unwrap(), "Picked: none");
+}
+
+/// Work an agent leaves running can ask after its turn. No turn ends once the user answered, which
+/// would send what waited.
+#[tokio::test]
+async fn an_answer_between_two_turns_lets_the_next_prompt_go() {
+    let mut daemon = Daemon::agent("later").await;
+    daemon.until_turns(1).await;
+    assert_eq!(daemon.status(), Some(AgentStatus::NeedsYou));
+    daemon.prompt("Then this").await;
+    daemon.answer(ApprovalDecision::Allow, None).await.unwrap();
+    daemon.until_turns(2).await;
+    assert_eq!(daemon.said().last().unwrap(), "Echo: Then this");
+
+    daemon.prompt("later").await;
+    daemon.until_turns(3).await;
+    daemon
+        .answer(ApprovalDecision::Deny, Some("Use nextest"))
+        .await
+        .unwrap();
+    daemon.until_turns(4).await;
+
+    let said = daemon.said();
+    assert_eq!(
+        &said[said.len() - 2..],
+        ["> Use nextest", "Echo: Use nextest"]
+    );
+}
+
+#[tokio::test]
+async fn an_agent_can_take_its_question_back() {
+    let mut daemon = Daemon::agent("withdraw").await;
+    daemon.until_turns(1).await;
+
+    assert_eq!(daemon.approval().answer, AnswerState::Cancelled);
+    assert_eq!(daemon.status(), Some(AgentStatus::Idle));
+}
+
+#[tokio::test]
+async fn a_stop_ends_the_turn_and_what_runs_in_it() {
+    let mut daemon = Daemon::agent("slow").await;
+    daemon
+        .until("a command runs", |daemon| !daemon.calls().is_empty())
+        .await;
+    daemon.interrupt().await;
+    daemon.until_turns(1).await;
+    assert_eq!(daemon.calls()[0].status, ToolCallStatus::Failed);
+
+    // One that tells its own abort as an error stopped too.
+    daemon.prompt("stubborn").await;
+    daemon
+        .until("a command runs", |daemon| daemon.calls().len() == 2)
+        .await;
+    daemon.interrupt().await;
+    daemon.until_turns(2).await;
+    daemon.prompt("approve").await;
+    daemon.until_status(AgentStatus::NeedsYou).await;
+    daemon.interrupt().await;
+    daemon.until_turns(3).await;
+
+    assert_eq!(daemon.outcomes(), [TurnOutcome::Stopped; 3]);
+    assert_eq!(daemon.approval().answer, AnswerState::Cancelled);
+}
+
+/// No ACP agent takes a prompt during its turn, so none can be sent for its next step.
+#[tokio::test]
+async fn a_prompt_during_a_turn_waits_for_its_end() {
+    let mut daemon = Daemon::agent("slow").await;
+    daemon
+        .until("a command runs", |daemon| !daemon.calls().is_empty())
+        .await;
+    daemon.prompt("Then this").await;
+    daemon
+        .until("it waits", |daemon| {
+            !daemon.details.waiting_prompts.is_empty()
+        })
+        .await;
+    let waiting = daemon.details.waiting_prompts[0].clone();
+    let now = QueuedPromptParams {
+        agent: daemon.agent,
+        prompt: waiting.id,
+    };
+    let steered = daemon.ask(Request::AgentSendQueued(now)).await;
+
+    daemon.interrupt().await;
+    daemon.until_turns(2).await;
+
+    assert_eq!(waiting.state, WaitingState::Queued);
+    assert_eq!(steered.unwrap_err().code, ErrorCode::InvalidRequest);
+    assert_eq!(
+        daemon.outcomes(),
+        [TurnOutcome::Stopped, TurnOutcome::Completed]
+    );
+    assert_eq!(daemon.said().last().unwrap(), "Echo: Then this");
+    assert!(daemon.details.waiting_prompts.is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_goes_on_after_the_daemon_restarts() {
+    for args in ["", "--old"] {
+        let mut daemon = Daemon::start(args).await;
+        daemon.start_agent(daemon.start_params(Some("Hello"))).await;
+        daemon.until_turns(1).await;
+        let session = daemon.summary().session.clone();
+
+        daemon.stop();
+        daemon.run().await;
+        daemon.until_status(AgentStatus::Idle).await;
+        daemon.prompt("Again").await;
+        daemon.until_turns(2).await;
+
+        assert_eq!(daemon.summary().session, session, "{args}");
+        assert!(session.is_some());
+        // The items since the restart: nothing of the old conversation came back.
+        let since: Vec<String> = daemon.said().into_iter().rev().take(2).rev().collect();
+        assert_eq!(since, ["> Again", "Echo: Again"], "{args}");
+        assert!(!daemon.said().iter().any(|said| said.contains("An old")));
+    }
+}
+
+#[tokio::test]
+async fn a_clear_starts_a_new_conversation_with_the_same_settings() {
+    let mut daemon = Daemon::agent("one").await;
+    daemon.until_turns(1).await;
+    let dry = AgentOptionValue::Choice("dry".to_owned());
+    daemon.choose("tone", dry.clone()).await.unwrap();
+    daemon.until_option("tone", &dry).await;
+    let before = daemon.summary().session.clone();
+    assert!(before.is_some());
+
+    daemon.prompt("/clear").await;
+    daemon
+        .until("cleared", |daemon| daemon.summary().session.is_none())
+        .await;
+    daemon.until_status(AgentStatus::Idle).await;
+    daemon.prompt("options").await;
+    daemon.until_turns(2).await;
+
+    let after = daemon.summary().session.clone();
+    assert!(after.is_some() && after != before);
+    let said = daemon.said().last().unwrap().clone();
+    assert!(said.contains("dry"), "{said}");
+    daemon.until_option("tone", &dry).await;
+}
+
+#[tokio::test]
+async fn a_title_given_to_a_stopped_agent_reaches_its_program() {
+    let mut daemon = Daemon::agent("Hello").await;
+    daemon.until_turns(1).await;
+    let agent = daemon.agent;
+    let stop = Request::AgentStop(AgentParams { agent });
+    daemon.ask(stop).await.unwrap();
+    daemon.until_status(AgentStatus::Exited).await;
+    let title = "The cart's tax".to_owned();
+    let rename = Request::AgentRename(RenameParams { agent, title });
+    daemon.ask(rename).await.unwrap();
+    assert_eq!(daemon.sent("session/set_title"), 0);
+
+    let resume = Request::AgentResume(AgentParams { agent });
+    daemon.ask(resume).await.unwrap();
+    daemon.until_status(AgentStatus::Idle).await;
+    daemon.prompt("Again").await;
+    daemon.until_turns(2).await;
+
+    assert_eq!(daemon.sent("session/set_title"), 1);
+}
+
+#[tokio::test]
+async fn an_agent_that_keeps_no_session_says_so_when_it_starts_again() {
+    let mut daemon = Daemon::start("--bare").await;
+    daemon.start_agent(daemon.start_params(Some("Hello"))).await;
+    daemon.until_turns(1).await;
+    let agent = daemon.agent;
+    daemon
+        .ask(Request::AgentStop(AgentParams { agent }))
+        .await
+        .unwrap();
+    daemon.until_status(AgentStatus::Exited).await;
+
+    daemon
+        .ask(Request::AgentResume(AgentParams { agent }))
+        .await
+        .unwrap();
+    daemon
+        .until("it says why", |daemon| {
+            daemon
+                .said()
+                .iter()
+                .any(|said| said.contains("Start a new agent"))
+                && daemon.status() == Some(AgentStatus::Exited)
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn an_agent_that_never_had_a_prompt_starts_again_on_a_new_session() {
+    let mut daemon = Daemon::start("").await;
+    daemon.start_agent(daemon.start_params(None)).await;
+    daemon
+        .until("it opened", |daemon| {
+            daemon
+                .summary
+                .as_ref()
+                .is_some_and(|summary| summary.model.is_some())
+        })
+        .await;
+    assert_eq!(daemon.summary().session, None);
+
+    daemon.stop();
+    daemon.run().await;
+    daemon.prompt("Hello").await;
+    daemon.until_turns(1).await;
+
+    assert_eq!(daemon.said().last().unwrap(), "Echo: Hello");
+}
+
+#[tokio::test]
+async fn failures_end_the_turn_with_their_reason() {
+    let mut daemon = Daemon::agent("broken").await;
+    daemon.until_turns(1).await;
+    assert_eq!(
+        daemon.turns()[0].error.as_deref(),
+        Some("Internal error: the model server is down")
+    );
+
+    daemon.prompt("limit").await;
+    daemon.until_turns(2).await;
+    daemon.prompt("garbage").await;
+    daemon.until_turns(3).await;
+    daemon.prompt("unknown").await;
+    daemon.until_turns(4).await;
+
+    assert_eq!(
+        daemon.outcomes(),
+        [
+            TurnOutcome::Failed,
+            TurnOutcome::Failed,
+            TurnOutcome::Completed,
+            TurnOutcome::Completed
+        ]
+    );
+    // The daemon reads no file for an agent.
+    assert_eq!(daemon.said().last().unwrap(), "Refused.");
+}
+
+#[tokio::test]
+async fn an_agent_without_a_login_says_how_to_sign_in() {
+    let mut daemon = Daemon::agent("nologin").await;
+    daemon.until_turns(1).await;
+    let notice = daemon.said().pop().unwrap();
+    assert_eq!(daemon.outcomes(), [TurnOutcome::NotSignedIn]);
+    assert_eq!(daemon.status(), Some(AgentStatus::NeedsYou));
+    assert!(notice.contains("asks for a sign-in"), "{notice}");
+    assert!(notice.contains("FAKE_ACP_HOME"), "{notice}");
+    // The command opens the program as its user knows it.
+    assert!(!notice.contains(" acp"), "{notice}");
+
+    std::fs::write(daemon.folder("home").join("signed_out"), "").unwrap();
+    daemon.start_agent(daemon.start_params(Some("Hello"))).await;
+    daemon.items.clear();
+    let agent = daemon.agent;
+    daemon
+        .until("the new agent says so", |daemon| {
+            daemon
+                .summary
+                .as_ref()
+                .is_some_and(|summary| summary.id == agent && summary.status == AgentStatus::Exited)
+                && daemon
+                    .said()
+                    .iter()
+                    .any(|said| said.contains("asks for a sign-in"))
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn the_model_changes_and_the_other_settings_are_the_programs_own() {
+    for (args, method) in [
+        ("", "session/set_config_option"),
+        ("--old", "session/set_model"),
+    ] {
+        let mut daemon = Daemon::start(args).await;
+        let start = StartParams {
+            model: Some("other-model".to_owned()),
+            ..daemon.start_params(Some("Hello"))
+        };
+        daemon.start_agent(start).await;
+        daemon.until_turns(1).await;
+        assert_eq!(daemon.summary().model.as_deref(), Some("other-model"));
+        assert_eq!(daemon.sent(method), 1);
+
+        let agent = daemon.agent;
+        let set = |model: &str| {
+            Request::AgentSetModel(SetModelParams {
+                agent,
+                model: model.to_owned(),
+            })
+        };
+        daemon.ask(set("fake-model")).await.unwrap();
+        let unknown = daemon.ask(set("no-model")).await;
+        let mode = SetModeParams {
+            agent,
+            mode: PermissionMode::BypassPermissions,
+        };
+        let mode = daemon.ask(Request::AgentSetMode(mode)).await;
+        let effort = SetEffortParams {
+            agent,
+            effort: Effort::High,
+        };
+        let effort = daemon.ask(Request::AgentSetEffort(effort)).await;
+
+        assert!(unknown.unwrap_err().message.contains("No such model"));
+        assert!(mode.is_err() && effort.is_err());
+        assert_eq!(daemon.summary().mode, PermissionMode::Default);
+    }
+}
+
+#[tokio::test]
+async fn an_agent_shows_the_options_of_its_program() {
+    let mut daemon = Daemon::agent("options").await;
+    daemon.until_turns(1).await;
+
+    let options = &daemon.details.options;
+    let shown: Vec<_> = options
+        .iter()
+        .map(|option| (option.id.as_str(), option.category))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("how", AgentOptionCategory::Mode),
+            ("llm", AgentOptionCategory::Model),
+            ("tone", AgentOptionCategory::Other),
+            ("web", AgentOptionCategory::Other),
+        ]
+    );
+    assert_eq!(options[1].choices[1].group.as_deref(), Some("Cloud"));
+    assert_eq!(daemon.option("web"), Some(AgentOptionValue::Switch(false)));
+
+    // One change can bring another: the model puts the tone back.
+    daemon.choose("tone", choice("dry")).await.unwrap();
+    daemon.choose("llm", choice("other-model")).await.unwrap();
+    daemon.until_option("llm", &choice("other-model")).await;
+    assert_eq!(daemon.option("tone"), Some(choice("plain")));
+    assert_eq!(daemon.summary().model.as_deref(), Some("other-model"));
+
+    for (option, value) in [
+        ("gone", choice("dry")),
+        ("tone", choice("loud")),
+        ("tone", AgentOptionValue::Switch(true)),
+    ] {
+        let refused = daemon.choose(option, value).await;
+        assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidRequest);
+    }
+}
+
+#[tokio::test]
+async fn a_program_can_change_its_own_mode() {
+    for (args, mode) in [("", "how"), ("--old", "yetack:mode")] {
+        let mut daemon = Daemon::start(args).await;
+        let start = daemon.start_params(Some("mode plan"));
+        daemon.start_agent(start).await;
+        daemon.until_turns(1).await;
+        daemon.until_option(mode, &choice("plan")).await;
+
+        // It is no choice of the user, so the next start leaves it out.
+        daemon.stop();
+        daemon.run().await;
+        daemon.prompt("options").await;
+        daemon.until_turns(2).await;
+        assert!(daemon.said().last().unwrap().starts_with("mode ask"));
+        daemon.until_option(mode, &choice("ask")).await;
+    }
+}
+
+#[tokio::test]
+async fn a_choice_that_a_later_one_undid_does_not_come_back() {
+    let mut daemon = Daemon::agent("Hello").await;
+    daemon.until_turns(1).await;
+    daemon.choose("tone", choice("dry")).await.unwrap();
+    daemon.choose("llm", choice("other-model")).await.unwrap();
+    daemon.until_option("tone", &choice("plain")).await;
+
+    daemon.stop();
+    daemon.run().await;
+    daemon.prompt("options").await;
+    daemon.until_turns(2).await;
+
+    let said = daemon.said();
+    assert_eq!(
+        said.last().unwrap(),
+        "mode ask, model other-model, tone plain, web off"
+    );
+}
+
+#[tokio::test]
+async fn the_options_the_user_chose_outlive_the_process() {
+    let current = [
+        ("web", AgentOptionValue::Switch(true)),
+        ("tone", choice("dry")),
+        ("how", choice("plan")),
+        ("llm", choice("other-model")),
+    ];
+    let old = [
+        ("yetack:mode", choice("plan")),
+        ("yetack:model", choice("other-model")),
+    ];
+    for (args, choices, said) in [
+        (
+            "",
+            current.as_slice(),
+            "mode plan, model other-model, tone dry, web on",
+        ),
+        (
+            "--old",
+            old.as_slice(),
+            "mode plan, model other-model, tone plain, web off",
+        ),
+    ] {
+        let mut daemon = Daemon::start(args).await;
+        let start = daemon.start_params(Some("Hello"));
+        daemon.start_agent(start).await;
+        daemon.until_turns(1).await;
+        // The last one is chosen while the program does not run.
+        let ((last, value), first) = choices.split_last().unwrap();
+        for (option, value) in first {
+            daemon.choose(option, value.clone()).await.unwrap();
+        }
+        let agent = daemon.agent;
+        let stop = Request::AgentStop(AgentParams { agent });
+        daemon.ask(stop).await.unwrap();
+        daemon.until_status(AgentStatus::Exited).await;
+        daemon.choose(last, value.clone()).await.unwrap();
+
+        daemon.stop();
+        daemon.run().await;
+        assert_eq!(daemon.summary().model.as_deref(), Some("other-model"));
+        let resume = Request::AgentResume(AgentParams { agent });
+        daemon.ask(resume).await.unwrap();
+        daemon.prompt("options").await;
+        daemon.until_turns(2).await;
+
+        assert_eq!(daemon.said().last().unwrap(), said);
+        for (option, value) in choices {
+            daemon.until_option(option, value).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_agent_starts_only_with_what_the_program_has() {
+    let mut daemon = Daemon::start("").await;
+    let mode = StartParams {
+        mode: Some(PermissionMode::Auto),
+        ..daemon.start_params(None)
+    };
+    let effort = StartParams {
+        effort: Some(Effort::High),
+        ..daemon.start_params(None)
+    };
+
+    for params in [mode, effort] {
+        let refused = daemon.ask(Request::AgentStart(params)).await;
+        assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidRequest);
+    }
+}
+
+#[tokio::test]
+async fn images_go_to_an_agent_that_takes_them() {
+    let mut daemon = Daemon::agent("Hello").await;
+    daemon.until_turns(1).await;
+    daemon.send(with_image("Look")).await.unwrap();
+    daemon.until_turns(2).await;
+    assert_eq!(daemon.said().last().unwrap(), "Echo: Look (1 images)");
+
+    let mut old = Daemon::start("--old").await;
+    let start = StartParams {
+        prompt: Some(with_image("Look")),
+        ..old.start_params(None)
+    };
+    old.start_agent(start).await;
+    old.until_turns(1).await;
+    let refused = old.send(with_image("Look again")).await;
+
+    assert!(
+        old.said()
+            .iter()
+            .any(|said| said.contains("takes no images"))
+    );
+    assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidRequest);
+}
+
+#[tokio::test]
+async fn a_profile_with_a_program_is_added_and_changed() {
+    let mut daemon = Daemon::start("").await;
+    let folder = daemon.folder("other");
+    let add = |program| {
+        Request::ProfilesAdd(ProfileAddParams {
+            name: "Other".to_owned(),
+            folder: Some(folder.clone()),
+            credentials: CredentialSource::SignIn,
+            harness: HarnessKind::Acp,
+            program,
+        })
+    };
+    let refused = daemon.ask(add(None)).await;
+    let added = daemon.ask(add(Some(program("")))).await;
+    let Ok(ResponseBody::Profile(added)) = added else {
+        panic!("expected the profile: {added:?}");
+    };
+    let change = Request::ProfilesChange(ProfileChangeParams {
+        profile: added.profile.id,
+        name: None,
+        credentials: None,
+        program: Some(program("--old")),
+    });
+    let Ok(ResponseBody::Profile(changed)) = daemon.ask(change).await else {
+        panic!("expected the profile");
+    };
+
+    assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidRequest);
+    // The daemon runs no program to tell.
+    assert_eq!(added.sign_in, SignIn::Unknown);
+    assert!(added.sign_in_command.contains("FAKE_ACP_HOME"));
+    assert!(folder.is_dir());
+    assert_eq!(changed.profile.program, Some(program("--old")));
+
+    // Its agents run the changed command.
+    let start = StartParams {
+        profile: added.profile.id,
+        ..daemon.start_params(Some("Hello"))
+    };
+    daemon.start_agent(start).await;
+    let agent = daemon.agent;
+    daemon
+        .until("it takes no images", |daemon| {
+            daemon
+                .summary
+                .as_ref()
+                .is_some_and(|summary| summary.id == agent)
+                && daemon.said().iter().any(|said| said == "Echo: Hello")
+        })
+        .await;
+    assert!(daemon.send(with_image("Look")).await.is_err());
+}
+
+#[tokio::test]
+async fn a_question_that_is_gone_takes_no_answer() {
+    let mut daemon = Daemon::agent("Hello").await;
+    daemon.until_turns(1).await;
+    let params = AnswerParams {
+        agent: daemon.agent,
+        pending: PendingId::new("9".to_owned()),
+        answer: Answer::Approval(ApprovalAnswer {
+            decision: ApprovalDecision::Allow,
+            message: None,
+            always: None,
+        }),
+    };
+
+    let answered = daemon.ask(Request::AgentAnswer(params)).await;
+
+    assert_eq!(answered.unwrap_err().code, ErrorCode::NotFound);
+}

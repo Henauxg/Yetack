@@ -8,7 +8,8 @@ use cockpit_protocol::{
 };
 
 use super::app_state::AppState;
-use super::{code_sign_in, harnesses, profiles};
+use super::product::Product;
+use super::{code_sign_in, profiles};
 use crate::machine::MachineId;
 use crate::{format, path_style};
 
@@ -64,7 +65,7 @@ pub struct SignInCard {
     /// to a Console account.
     pub console_hint: bool,
     /// The profile's program.
-    pub harness: HarnessKind,
+    pub program: Product,
     /// The profile signs in by a code, which the card offers before the command.
     pub by_code: bool,
     /// Claude Code refused the key or token of the daemon's environment: no login helps.
@@ -103,7 +104,7 @@ pub fn card(state: &AppState, agent: AgentId) -> Option<SignInCard> {
         console_hint: sign_ins.is_some_and(|sign_ins| {
             sign_ins.login(id).is_none() && sign_ins.command(id, LoginKind::Console).is_some()
         }),
-        harness: entry.summary.harness,
+        program: Product::of_summary(state, &entry.summary),
         by_code: code_sign_in::offered(state, machine, id),
         refused: profiles::credentials_refused(state, machine, id),
         waits: entry.summary.sign_in_wait == SignInWait::Waiting,
@@ -133,10 +134,7 @@ impl SignInCard {
             parts.push(part(")", Emphasis::Plain));
         }
         parts.push(part(
-            format!(
-                ". {} did not send your message.",
-                harnesses::name(self.harness)
-            ),
+            format!(". {} did not send your message.", self.program.name()),
             Emphasis::Plain,
         ));
         parts
@@ -254,6 +252,7 @@ pub fn status(
                     "The daemon cannot check a Console key, or a login in the macOS Keychain"
                 }
                 HarnessKind::Codex => "Codex did not tell the daemon whether it is signed in",
+                HarnessKind::Acp => "Only its program knows. It says so when an agent starts",
             }
             .to_owned(),
         ),
@@ -287,7 +286,7 @@ mod tests {
 
     use super::*;
     use crate::state::fixtures::{
-        MACHINE, codex_state, state_with, summary, the_machine, the_machine_mut,
+        MACHINE, acp_state, codex_state, state_with, summary, the_machine, the_machine_mut,
     };
 
     fn work() -> ProfileId {
@@ -317,6 +316,7 @@ mod tests {
             folder: PathBuf::from("/home/sam/.claude-work"),
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         }];
         let entry = state.agents.get_mut(&AgentId::new(1)).unwrap();
         entry.transcript.append(item(
@@ -568,5 +568,27 @@ mod tests {
             "Checked 20 s ago"
         );
         assert_eq!(checked_text(None, now), "Checking");
+    }
+
+    #[test]
+    fn the_card_names_the_program_of_an_acp_profile() {
+        let mut state = waiting();
+        let known = acp_state("opencode acp", Vec::new());
+        the_machine_mut(&mut state).profiles[0].harness = HarnessKind::Acp;
+        the_machine_mut(&mut state).profiles[0].program =
+            the_machine(&known).profiles[0].program.clone();
+        state
+            .agents
+            .get_mut(&AgentId::new(1))
+            .unwrap()
+            .summary
+            .harness = HarnessKind::Acp;
+
+        let intro = words(&card(&state, AgentId::new(1)).unwrap().intro());
+
+        assert!(
+            intro.ends_with(" opencode did not send your message."),
+            "{intro}"
+        );
     }
 }

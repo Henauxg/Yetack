@@ -383,6 +383,7 @@ mod tests {
                 resume_as: ResumeAs::Same,
                 task: None,
                 named: false,
+                options: Vec::new(),
             }],
         }
         .save(&state.agents_file())

@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use cockpit_app::state::product::Product;
 use cockpit_app::state::sending::{SendingId, SendingPlace};
 use cockpit_app::state::waiting_messages::{self, HeldBy, WaitingWords};
 use cockpit_app::state::{AppState, send_later};
@@ -57,8 +58,9 @@ pub fn rows(state: &AppState, agent: AgentId, now: SystemTime) -> Vec<WaitingRow
         return Vec::new();
     };
     let hold = entry.message_hold();
+    let program = Product::of_summary(state, &entry.summary);
     let waiting = entry.waiting_prompts().iter().map(|prompt| {
-        let words = WaitingWords::of(entry.summary.harness, prompt.state, hold.as_ref());
+        let words = WaitingWords::of(program, prompt.state, hold.as_ref());
         let held_by = HeldBy::of(prompt.state, hold.as_ref());
         let queued = prompt.state == WaitingState::Queued;
         let pending = send_later::Pending::Queued {
@@ -75,7 +77,8 @@ pub fn rows(state: &AppState, agent: AgentId, now: SystemTime) -> Vec<WaitingRow
             ),
             text: prompt.text.clone(),
             images: waiting_messages::images_count(prompt.image_count),
-            send_now: waiting_messages::can_send_now(prompt).then_some(waiting_messages::SEND_NOW),
+            send_now: waiting_messages::can_send_now(entry.summary.harness, prompt)
+                .then_some(waiting_messages::SEND_NOW),
             edits: false,
             cancels: queued,
             busy: send_later::is_pending(state, pending),

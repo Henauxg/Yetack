@@ -79,7 +79,7 @@ impl Hub {
                 self.send_held_details(params.agent);
                 let last_seq = self.last_seq;
                 let details = self.agent(params.agent).map(|agent| ResponseBody::Details {
-                    details: agent.sent_details().clone(),
+                    details: Box::new(agent.sent_details().clone()),
                     last_seq,
                 });
                 agents::respond(reply, details);
@@ -87,6 +87,7 @@ impl Hub {
             Request::AgentSetModel(params) => self.set_model(params, reply),
             Request::AgentSetEffort(params) => agents::respond(reply, self.set_effort(params)),
             Request::AgentSetMode(params) => self.set_mode(params, reply),
+            Request::AgentSetOption(params) => self.set_option(params, reply),
             Request::AgentRename(params) => agents::respond(reply, self.rename(params)),
             Request::AgentMark(params) => agents::respond(reply, self.mark(params)),
             Request::AgentFork(params) => self.fork(params, reply),
@@ -727,6 +728,7 @@ mod tests {
             resume_as: ResumeAs::Same,
             task: None,
             named: false,
+            options: Vec::new(),
         };
         hub.add_agent(record, None, None);
         let mut ask = |agent: AgentId| {

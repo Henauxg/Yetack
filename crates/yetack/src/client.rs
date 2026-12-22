@@ -10,8 +10,8 @@ use clap::ValueEnum;
 use cockpit_client::BRIDGE_SUBCOMMAND;
 use cockpit_client::{Backoff, Connection, Session, SessionUpdate, Transport, Welcome};
 use cockpit_protocol::{
-    AgentId, AgentParams, Answer, AnswerParams, ApprovalAnswer, ApprovalDecision, Catchup,
-    CredentialSource, Effort, Event, HarnessKind, MoveParams, PermissionMode, PlanAnswer,
+    AcpProgram, AgentId, AgentParams, Answer, AnswerParams, ApprovalAnswer, ApprovalDecision,
+    Catchup, CredentialSource, Effort, Event, HarnessKind, MoveParams, PermissionMode, PlanAnswer,
     PlanDecision, ProfileAddParams, ProfileChangeParams, ProfileParams, ProfileState, Prompt,
     PromptDelivery, PromptParams, QuestionAnswer, RenameParams, Request, ResponseBody, StartParams,
 };
@@ -167,12 +167,18 @@ async fn profile(transport: &Transport, command: ProfileCommand) -> anyhow::Resu
             name,
             harness,
             folder,
+            command,
+            folder_variable,
             use_environment_credentials,
         } => Request::ProfilesAdd(ProfileAddParams {
             name,
             folder,
             credentials: credentials(use_environment_credentials),
             harness: harness.into(),
+            program: command.map(|command| AcpProgram {
+                command,
+                folder_variables: folder_variable,
+            }),
         }),
         ProfileCommand::Change {
             profile,
@@ -182,6 +188,7 @@ async fn profile(transport: &Transport, command: ProfileCommand) -> anyhow::Resu
             profile,
             name,
             credentials: use_environment_credentials.map(credentials),
+            program: None,
         }),
         ProfileCommand::Remove { profile } => Request::ProfilesRemove(ProfileParams { profile }),
     };
@@ -302,10 +309,12 @@ fn answer_of(answer: AnswerCommand) -> Answer {
         AnswerCommand::Allow => Answer::Approval(ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         }),
         AnswerCommand::Deny { message } => Answer::Approval(ApprovalAnswer {
             decision: ApprovalDecision::Deny,
             message,
+            always: None,
         }),
         AnswerCommand::Question { answers } => Answer::Question {
             answers: answers
@@ -420,6 +429,7 @@ mod tests {
                     folder: "/home/dev/.codex-work".into(),
                     credentials: CredentialSource::SignIn,
                     harness,
+                    program: None,
                 },
                 sign_in: SignIn::SignedIn,
                 sign_in_command: String::new(),

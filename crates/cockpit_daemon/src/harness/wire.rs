@@ -1,5 +1,5 @@
 use crate::harness::{
-    HarnessKind, HarnessRequest, Line, Outgoing, Received, Requested, claude, codex,
+    HarnessKind, HarnessRequest, Line, Outgoing, Received, Requested, acp, claude, codex,
 };
 
 /// The daemon's side of the protocol one process speaks, for as long as the process runs. Each
@@ -8,6 +8,7 @@ use crate::harness::{
 pub(crate) enum Wire {
     Claude(claude::wire::Wire),
     Codex(Box<codex::wire::Wire>),
+    Acp(Box<acp::Wire>),
 }
 
 impl Wire {
@@ -15,6 +16,7 @@ impl Wire {
         match self {
             Self::Claude(_) => HarnessKind::Claude,
             Self::Codex(_) => HarnessKind::Codex,
+            Self::Acp(_) => HarnessKind::Acp,
         }
     }
 
@@ -23,6 +25,7 @@ impl Wire {
         match self {
             Self::Claude(_) => claude::wire::receive(line, out),
             Self::Codex(wire) => wire.receive(line, out),
+            Self::Acp(wire) => wire.receive(line, out),
         }
     }
 
@@ -34,6 +37,7 @@ impl Wire {
         match self {
             Self::Claude(wire) => wire.request(request, out),
             Self::Codex(wire) => wire.request(request, out),
+            Self::Acp(wire) => wire.request(request, out),
         }
     }
 
@@ -42,7 +46,8 @@ impl Wire {
         match (self, line) {
             (Self::Claude(_), Line::Claude(line)) => out.push(claude::wire::outgoing(&line)),
             (Self::Codex(wire), Line::Codex(line)) => wire.write(line, out),
-            (Self::Claude(_), Line::Codex(_)) | (Self::Codex(_), Line::Claude(_)) => {
+            (Self::Acp(wire), Line::Acp(line)) => wire.write(line, out),
+            (Self::Claude(_) | Self::Codex(_) | Self::Acp(_), _) => {
                 tracing::warn!("dropped a line for another harness");
             }
         }

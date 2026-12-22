@@ -72,7 +72,7 @@ pub fn ApprovalCard(
     } else {
         (waiting, sent)
     };
-    let heading = cards::approval_heading(cockpit.harness(agent), &approval, &folder);
+    let heading = cards::approval_heading(cockpit.product(agent), &approval, &folder);
     let diff: Diff = approval
         .edit
         .as_ref()
@@ -103,7 +103,7 @@ pub fn ApprovalCard(
     let outcome = if leaving {
         None
     } else {
-        cards::approval_outcome(&approval.answer)
+        cards::approval_outcome(&approval)
     };
     let pending = approval.pending.clone();
     let allow_pending = pending.clone();
@@ -154,6 +154,25 @@ pub fn ApprovalCard(
                         span { class: "key-hint", "Y" }
                         "{cards::ALLOW_ONCE}"
                     }
+                    for choice in approval.always.clone() {
+                        {
+                            let pending = pending.clone();
+                            let id = choice.id.clone();
+                            rsx! {
+                                button {
+                                    key: "{choice.id.as_str()}",
+                                    class: "button always-choice",
+                                    title: "{choice.name}",
+                                    disabled: sent,
+                                    onclick: move |_| {
+                                        let (pending, id) = (pending.clone(), id.clone());
+                                        cockpit.change(|_| actions::answer_always(agent, pending, id));
+                                    },
+                                    span { class: "always-name", "{choice.name}" }
+                                }
+                            }
+                        }
+                    }
                     button {
                         class: "button warning-outline",
                         disabled: sent,
@@ -178,9 +197,9 @@ pub fn PlanCard(agent: AgentId, folder: PathBuf, plan: Plan, item: Option<ItemId
     let cockpit: Cockpit = use_context();
     let waiting = plan.answer == AnswerState::Waiting;
     let sent = use_answer_sent(agent, &plan.pending, waiting);
-    let harness = cockpit.harness(agent);
-    let heading = cards::plan_heading(harness);
-    let outcome = cards::plan_outcome(harness, &plan.answer);
+    let program = cockpit.product(agent);
+    let heading = cards::plan_heading(program);
+    let outcome = cards::plan_outcome(program, &plan.answer);
     let decide = move |decision: PlanDecision| {
         let pending = plan.pending.clone();
         move |_: MouseEvent| {

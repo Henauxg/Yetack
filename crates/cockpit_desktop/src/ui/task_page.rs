@@ -82,7 +82,7 @@ pub fn TaskPage(form: TaskForm) -> Element {
             ModelMenu::of(&state, form.machine, form.profile),
         )
     };
-    let harness = menu.harness;
+    let harness = menu.product.harness();
     let defaults = PageDefaults::of_menu(&menu, form.model.as_deref());
     let machine = form.machine;
     let picked = form

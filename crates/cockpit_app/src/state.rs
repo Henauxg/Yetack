@@ -4,6 +4,7 @@
 pub mod actions;
 pub mod agent_badge;
 pub mod agent_map;
+pub mod agent_options;
 pub mod agent_schedules;
 mod app_state;
 mod apply;
@@ -64,6 +65,7 @@ pub mod open_file;
 pub mod page_copy;
 pub mod pages;
 pub mod past_sessions;
+pub mod product;
 pub mod profile_copy;
 pub mod profile_usage;
 pub mod profiles;

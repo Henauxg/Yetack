@@ -6,7 +6,8 @@ use cockpit_app::format;
 use cockpit_app::state::past_sessions::{
     self, Foot, FoundSection, IdSection, OlderSessions, ResumeView, SearchStatus,
 };
-use cockpit_app::state::{Loadable, actions, harnesses, profiles};
+use cockpit_app::state::product::Product;
+use cockpit_app::state::{Loadable, actions, profiles};
 use cockpit_protocol::{HarnessKind, MatchedLine, PastSession, SessionMatch};
 use dioxus::prelude::*;
 
@@ -232,7 +233,7 @@ fn FoundRows(
             .is_some_and(|form| form.resume.include_answers);
         (include_answers, past_sessions::harness(&state))
     };
-    let speaker = harnesses::speaker(harness);
+    let speaker = Product::from(harness).named();
     let (running, status) = match section.status {
         SearchStatus::Running(text) => (true, Some(text)),
         SearchStatus::Ended(text) => (false, Some(text)),

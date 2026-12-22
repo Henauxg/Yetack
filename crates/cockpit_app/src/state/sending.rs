@@ -823,7 +823,7 @@ mod tests {
             Method::AgentDetails,
             crate::state::Purpose::Details { agent: agent() },
             Ok(ResponseBody::Details {
-                details: waiting(&[]),
+                details: Box::new(waiting(&[])),
                 last_seq: Some(Seq::new(100)),
             }),
             MACHINE,
@@ -869,7 +869,7 @@ mod tests {
             Method::AgentDetails,
             crate::state::Purpose::Details { agent: agent() },
             Ok(cockpit_protocol::ResponseBody::Details {
-                details: waiting(&[(1, "yes")]),
+                details: Box::new(waiting(&[(1, "yes")])),
                 last_seq: None,
             }),
             MACHINE,

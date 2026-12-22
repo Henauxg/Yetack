@@ -4,10 +4,10 @@ use cockpit_protocol::{Base64, Image, Prompt};
 use codex_protocol::UserInput;
 use serde_json::Value;
 
+use crate::harness::CLEAR_COMMAND;
 use crate::harness::codex::CodexLine;
 
 const COMPACT_COMMAND: &str = "/compact";
-const CLEAR_COMMAND: &str = "/clear";
 /// Around the media type of an image in its `data:` address.
 const DATA_SCHEME: &str = "data:";
 const BASE64_MARK: &str = ";base64,";

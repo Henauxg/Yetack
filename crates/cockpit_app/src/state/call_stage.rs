@@ -121,6 +121,7 @@ mod tests {
             reason: None,
             answer,
             tool_call: None,
+            always: Vec::new(),
         })
     }
 
@@ -140,6 +141,7 @@ mod tests {
         let allowed = AnswerState::Answered(ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         });
         let message = ItemBody::UserMessage(UserMessage {
             text: "Run the tests".to_owned(),

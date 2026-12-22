@@ -129,7 +129,7 @@ fn WaitingQuestion(
         live_sent
     };
     let answered = (0..count).filter(|&asked| draft.has_answer(asked)).count();
-    let title = cards::question_heading(cockpit.harness(agent), &question);
+    let title = cards::question_heading(cockpit.product(agent), &question);
     let next = question
         .questions
         .get(shown + 1)

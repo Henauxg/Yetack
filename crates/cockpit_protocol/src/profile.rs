@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
+use crate::acp_program::AcpProgram;
 use crate::harness::HarnessKind;
 use crate::ids::ProfileId;
 use crate::stored_bool::{FromStoredBool, enum_or_stored_bool};
@@ -22,8 +23,8 @@ pub const CONSOLE_LOGIN_FLAG: &str = "--console";
 pub const FOLDER_SEPARATOR: char = '-';
 
 /// The name of the folder the daemon proposes for a profile of `harness`, in its home folder:
-/// `.claude-` or `.codex-`, and the name in lower case, each run of characters other than ASCII
-/// letters, digits, `_` and `.` replaced by `-`, without a `-` or `.` at either end ("profile"
+/// `.claude-`, `.codex-` or `.acp-`, and the name in lower case, each run of characters other than
+/// ASCII letters, digits, `_` and `.` replaced by `-`, without a `-` or `.` at either end ("profile"
 /// when nothing is left).
 /// `Client Work` gives `.claude-client-work`.
 pub fn profile_folder_name(name: &str, harness: HarnessKind) -> String {
@@ -44,6 +45,7 @@ pub fn profile_folder_name(name: &str, harness: HarnessKind) -> String {
     let prefix = match harness {
         HarnessKind::ClaudeCode => ".claude-",
         HarnessKind::Codex => ".codex-",
+        HarnessKind::Acp => ".acp-",
     };
     format!("{prefix}{word}")
 }
@@ -54,7 +56,8 @@ pub struct Profile {
     pub name: String,
     /// The harness's config folder, absolute, on the daemon's machine. The daemon starts the
     /// profile's agents with it as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, except for the default
-    /// profile, whose `claude` gets the daemon's own environment.
+    /// profile, whose `claude` gets the daemon's own environment. An ACP program gets it in the
+    /// variables `program` names.
     pub folder: PathBuf,
     /// `settings.json` and the event logs of older daemons hold `use_environment_api_key`, a
     /// `bool`, in its place.
@@ -67,6 +70,9 @@ pub struct Profile {
     /// and the event logs of a daemon that predates harnesses.
     #[serde(default)]
     pub harness: HarnessKind,
+    /// Set for an ACP profile alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<AcpProgram>,
 }
 
 /// What the profile's agents sign in to Claude with.
@@ -173,7 +179,7 @@ pub struct ProfileState {
     /// for a POSIX shell, or for PowerShell on Windows.
     pub sign_in_command: String,
     /// The same command for an Anthropic Console account, which bills per token like an API key.
-    /// `None` for a Codex profile, and from older daemons.
+    /// `None` for a profile of another harness, and from older daemons.
     #[serde(default)]
     pub console_sign_in_command: Option<String>,
     /// The kind of login Claude Code found for the profile. `None` without a login, when the

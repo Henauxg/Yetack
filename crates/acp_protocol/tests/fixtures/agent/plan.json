@@ -1,0 +1,27 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+    "sessionId": "session-1",
+    "update": {
+      "sessionUpdate": "plan",
+      "entries": [
+        {
+          "content": "Read the cart",
+          "priority": "high",
+          "status": "completed"
+        },
+        {
+          "content": "Fix the tax",
+          "priority": "high",
+          "status": "in_progress"
+        },
+        {
+          "content": "Run the tests",
+          "priority": "low",
+          "status": "pending"
+        }
+      ]
+    }
+  }
+}

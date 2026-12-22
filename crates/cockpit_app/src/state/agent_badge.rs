@@ -1,16 +1,17 @@
 //! The small tile that stands for an agent's program and profile on its row: the program's logo,
 //! the profile's letters, or both, on the profile's color.
 
-use cockpit_protocol::{AgentSummary, HarnessKind};
+use cockpit_protocol::AgentSummary;
 
 use super::app_state::AppState;
-use super::{harnesses, profiles};
+use super::product::Product;
+use super::profiles;
 use crate::machine::MachineId;
 use crate::prefs::{BadgeContent, ProfileColor};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentBadge {
-    pub logo: Option<HarnessKind>,
+    pub logo: Option<Product>,
     pub letters: Option<String>,
     /// `None` on a machine with one profile, whose color would say nothing.
     pub color: Option<ProfileColor>,
@@ -32,25 +33,31 @@ impl AgentBadge {
 }
 
 /// The agent's badge, `None` when it would say nothing: one program everywhere, and one profile on
-/// the agent's machine.
+/// the agent's machine. The profile's letters stand in for the logo of a program the app does not
+/// know.
 pub fn of(state: &AppState, summary: &AgentSummary) -> Option<AgentBadge> {
     let machine = MachineId::of(summary.id);
     let label = profiles::label(state, machine, summary.profile);
+    let product = Product::of_summary(state, summary);
     let content = state.prefs.sidebar.badge;
     let several_programs = shows_logos(state);
-    let logo = (content != BadgeContent::Letters && several_programs).then_some(summary.harness);
+    let logo = (content != BadgeContent::Letters && several_programs)
+        .then_some(product)
+        .filter(|product| product.logo_path().is_some());
     let letters = label
         .as_ref()
         .filter(|_| content != BadgeContent::Logo || logo.is_none())
         .map(|label| match content {
             // Without logos, the row looks as it does with Claude Code alone.
-            BadgeContent::Logo => first_letter(&label.name),
-            BadgeContent::Letters | BadgeContent::Both => label.letters.as_str().to_owned(),
+            BadgeContent::Logo if !several_programs => first_letter(&label.name),
+            BadgeContent::Logo | BadgeContent::Letters | BadgeContent::Both => {
+                label.letters.as_str().to_owned()
+            }
         });
     if logo.is_none() && letters.is_none() {
         return None;
     }
-    let program = several_programs.then(|| harnesses::name(summary.harness).to_owned());
+    let program = several_programs.then(|| product.name().to_owned());
     let profile = label
         .as_ref()
         .map(|label| format!("Profile: {}", label.name));
@@ -69,7 +76,7 @@ pub fn shows_logos(state: &AppState) -> bool {
         .machines
         .all()
         .flat_map(|(_, known)| known.profiles.iter())
-        .map(|profile| profile.harness);
+        .map(Product::of_profile);
     let Some(first) = programs.next() else {
         return false;
     };
@@ -83,15 +90,12 @@ fn first_letter(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::AgentStatus;
+    use cockpit_protocol::{AgentStatus, HarnessKind, ProfileId};
 
     use super::*;
     use crate::state::fixtures::{profile_of, state_with, summary, the_machine_mut};
 
-    fn badge(
-        state: &AppState,
-        agent: &AgentSummary,
-    ) -> Option<(Option<HarnessKind>, Option<String>)> {
+    fn badge(state: &AppState, agent: &AgentSummary) -> Option<(Option<Product>, Option<String>)> {
         of(state, agent).map(|badge| (badge.logo, badge.letters))
     }
 
@@ -111,7 +115,7 @@ mod tests {
             profile_of(HarnessKind::ClaudeCode, 0, "Personal"),
             profile_of(HarnessKind::Codex, 1, "Side"),
         ];
-        let claude = Some(HarnessKind::ClaudeCode);
+        let claude = Some(Product::ClaudeCode);
         let letters = Some("PE".to_owned());
 
         assert_eq!(badge(&state, &agent), Some((claude, None)));
@@ -121,6 +125,29 @@ mod tests {
         assert_eq!(badge(&state, &agent), Some((claude, letters)));
         let title = of(&state, &agent).map(|badge| badge.title);
         assert_eq!(title.as_deref(), Some("Claude Code. Profile: Personal"));
+    }
+
+    #[test]
+    fn letters_stand_in_for_the_logo_a_program_lacks() {
+        let mut agent = summary(1, AgentStatus::Idle);
+        agent.harness = HarnessKind::Acp;
+        agent.profile = ProfileId::new(1);
+        let mut state = state_with(vec![agent.clone()]);
+        let mut local = profile_of(HarnessKind::Acp, 1, "Local");
+        local.program = serde_json::from_str(r#"{"command": "my-agent acp"}"#).ok();
+        the_machine_mut(&mut state).profiles =
+            vec![profile_of(HarnessKind::ClaudeCode, 0, "Personal"), local];
+
+        for content in [
+            BadgeContent::Logo,
+            BadgeContent::Letters,
+            BadgeContent::Both,
+        ] {
+            state.prefs.sidebar.badge = content;
+            assert_eq!(badge(&state, &agent), Some((None, Some("LO".to_owned()))));
+        }
+        let title = of(&state, &agent).map(|badge| badge.title);
+        assert_eq!(title.as_deref(), Some("ACP agent. Profile: Local"));
     }
 
     #[test]

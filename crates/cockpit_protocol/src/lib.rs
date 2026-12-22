@@ -15,8 +15,10 @@
 //! [`ClientMessage`] and [`ServerMessage`] are the two directions. This crate does not know
 //! Claude Code's wire format: the daemon converts it into these types.
 
+mod acp_program;
 mod agent;
 mod agent_ids;
+mod agent_option;
 mod base64_bytes;
 mod build_commit;
 mod claude_command;
@@ -49,10 +51,12 @@ mod transcript;
 mod transfer;
 mod usage;
 
+pub use acp_program::{AcpProgram, FolderVariable, MAX_FOLDER_VARIABLES, NotAVariable};
 pub use agent::{
     AgentStatus, AgentSummary, Effort, EffortSource, HarnessVersion, Mark, PermissionMode,
     SessionUse, SignInWait, TaskProgress,
 };
+pub use agent_option::{AgentOption, AgentOptionCategory, AgentOptionChoice, AgentOptionValue};
 pub use base64_bytes::{Base64, NotBase64};
 pub use build_commit::{RELEASE_VERSION, build_commit, version_text};
 pub use claude_command::{ClaudeCommandError, ClaudeCommandLine, MAX_CLAUDE_COMMAND_CHARS};
@@ -76,8 +80,8 @@ pub use harness::{
     HarnessParams, HarnessUpdate, MachineHarness,
 };
 pub use ids::{
-    AgentId, BackgroundTaskId, ItemId, PendingId, ProcessId, ProfileId, PromptId, RequestId,
-    ScheduledPromptId, Seq, SessionId, TaskId,
+    AgentId, AgentOptionId, AlwaysChoiceId, BackgroundTaskId, ItemId, PendingId, ProcessId,
+    ProfileId, PromptId, RequestId, ScheduledPromptId, Seq, SessionId, TaskId,
 };
 pub use machine_load::{
     AgentHistory, AgentLoad, CommandLoad, Cores, HarnessLoad, LoadAverage, LoadHistory,
@@ -101,7 +105,7 @@ pub use request::{
     ProfileAddParams, ProfileChangeParams, ProfileParams, Prompt, PromptDelivery, PromptParams,
     QueuedPromptParams, ReadFileParams, RenameParams, Request, ScheduleParams,
     ScheduledPromptParams, SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams,
-    StartParams, StopProcessParams, StopTaskParams, default_title,
+    SetOptionParams, StartParams, StopProcessParams, StopTaskParams, default_title,
 };
 pub use response::{
     ClaudeDefaults, CommandChanges, Completeness, DirEntry, DirListing, EntryKind, EntryLink,
@@ -141,11 +145,11 @@ pub use terminal::{
 };
 pub use time::Timestamp;
 pub use transcript::{
-    AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, EditTexts, FileEdit,
-    Image, ImageMediaType, ItemBody, MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES_BYTES, McpToolId,
-    MessageOrigin, NoticeKind, Plan, PlanAnswer, PlanDecision, Question, QuestionAnswer,
-    QuestionOption, Selection, ToolCall, ToolCallStatus, ToolKind, TranscriptItem, TurnEnd,
-    TurnOutcome, UserMessage, skill_instructions_title,
+    AlwaysChoice, AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion,
+    EditTexts, FileEdit, Image, ImageMediaType, ItemBody, MAX_PROMPT_IMAGE_BYTES,
+    MAX_PROMPT_IMAGES_BYTES, McpToolId, MessageOrigin, NoticeKind, Plan, PlanAnswer, PlanDecision,
+    Question, QuestionAnswer, QuestionOption, Selection, ToolCall, ToolCallStatus, ToolKind,
+    TranscriptItem, TurnEnd, TurnOutcome, UserMessage, skill_instructions_title,
 };
 pub use transfer::{
     Conversation, ConversationParams, ConversationPlace, ConversationSize, ExportEndParams,

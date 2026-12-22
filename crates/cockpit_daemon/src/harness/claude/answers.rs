@@ -118,6 +118,7 @@ mod tests {
         let answer = ApprovalAnswer {
             decision: ApprovalDecision::Deny,
             message: None,
+            always: None,
         };
 
         let decision = approval(Map::new(), &answer);

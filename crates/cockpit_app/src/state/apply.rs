@@ -1700,11 +1700,13 @@ mod tests {
                 reason: None,
                 answer,
                 tool_call: None,
+                always: Vec::new(),
             }),
         };
         let allowed = AnswerState::Answered(ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         });
         let send_allow = |state: &mut AppState| {
             let mut requests =
@@ -1751,12 +1753,14 @@ mod tests {
                 reason: None,
                 answer,
                 tool_call: Some(ItemId::new(1)),
+                always: Vec::new(),
             }),
         };
         let allowed = || {
             AnswerState::Answered(ApprovalAnswer {
                 decision: ApprovalDecision::Allow,
                 message: None,
+                always: None,
             })
         };
         for entry in state.agents.values_mut() {

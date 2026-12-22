@@ -45,6 +45,9 @@ const CONSOLE_PROFILE: u32 = 2;
 /// The profile signed in to ChatGPT, whose agents run in Codex.
 const CODEX_PROFILE: u32 = 3;
 
+/// The profile whose agents run in opencode.
+const ACP_PROFILE: u32 = 4;
+
 /// After every item of the first agent's sample.
 const EDIT_APPROVAL_ITEM: u32 = 500;
 
@@ -86,7 +89,7 @@ pub enum Scene {
 }
 
 /// The conversation and details of each agent of `state`: a sample's, the samples taken in turn.
-/// An agent that runs in Codex takes one of Codex's.
+/// An agent that runs in Codex takes one of Codex's, and one that runs in opencode its own.
 /// The live sample, whose conversation comes in pages of its own, is left out.
 pub fn samples(state: &AppState) -> BTreeMap<AgentId, SampleAgent> {
     let samples = paired(state).into_iter();
@@ -117,6 +120,7 @@ fn paired(state: &AppState) -> Vec<(AgentId, SampleAgent)> {
         first.items.push(edit_approval());
     }
     paired.extend(agents_of(HarnessKind::Codex).zip(sample::codex_agents(SystemTime::now())));
+    paired.extend(agents_of(HarnessKind::Acp).zip(sample::acp::acp_agents(SystemTime::now())));
     paired
 }
 
@@ -137,6 +141,7 @@ fn edit_approval() -> TranscriptItem {
         reason: None,
         answer: AnswerState::Waiting,
         tool_call: None,
+        always: Vec::new(),
     };
     sample::item(EDIT_APPROVAL_ITEM, None, ItemBody::Approval(approval))
 }
@@ -414,7 +419,7 @@ fn server(name: &str, user: &str, host: &str) -> Server {
 }
 
 /// Personal is signed in, Work is not, Team API is signed in to a Console login, whose agents
-/// spent $5.47 here, and ChatGPT's agents run in Codex.
+/// spent $5.47 here, ChatGPT's agents run in Codex, and those of Local models in opencode.
 fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, load: MachineLoad) {
     let profiles = vec![
         profile(0, "Personal"),
@@ -425,14 +430,18 @@ fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, loa
             harness: HarnessKind::Codex,
             ..profile(CODEX_PROFILE, "ChatGPT")
         },
+        sample::acp::acp_profile(ProfileId::new(ACP_PROFILE)),
     ];
     let states = profiles.iter().map(|profile| {
         let console = profile.id == ProfileId::new(CONSOLE_PROFILE);
         let codex = profile.harness == HarnessKind::Codex;
+        let acp = profile.harness == HarnessKind::Acp;
         let signed_in = profile.id == ProfileId::DEFAULT || console || codex;
         let folder = profile.folder.display();
         let sign_in_command = if codex {
             format!("CODEX_HOME='{folder}' codex login --device-auth")
+        } else if acp {
+            "opencode".to_owned()
         } else {
             format!("CLAUDE_CONFIG_DIR='{folder}' claude auth login")
         };
@@ -443,12 +452,15 @@ fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, loa
         };
         let state = ProfileState {
             profile: profile.clone(),
-            sign_in: if signed_in {
+            sign_in: if acp {
+                SignIn::Unknown
+            } else if signed_in {
                 SignIn::SignedIn
             } else {
                 SignIn::NotSignedIn
             },
-            console_sign_in_command: (!codex).then(|| format!("{sign_in_command} --console")),
+            console_sign_in_command: (!codex && !acp)
+                .then(|| format!("{sign_in_command} --console")),
             sign_in_command,
             login: signed_in.then_some(login),
             spend: console.then(|| ProfileSpend {
@@ -486,6 +498,7 @@ fn profile(id: u32, name: &str) -> Profile {
         folder: format!("/home/dev/.claude-{id}").into(),
         credentials: CredentialSource::SignIn,
         harness: HarnessKind::ClaudeCode,
+        program: None,
     }
 }
 
@@ -701,6 +714,15 @@ fn sample() -> Vec<AgentSummary> {
                 agent(ATLAS, 7, TIDES, "Export the report as CSV", NeedsYou, 48),
                 "Waits for approval: git push",
                 22,
+            )
+        },
+        AgentSummary {
+            profile: ProfileId::new(ACP_PROFILE),
+            harness: HarnessKind::Acp,
+            ..says(
+                agent(ATLAS, 8, TIDES, "Cache the exchange rates", NeedsYou, 95),
+                "Waits for approval: bun test rates",
+                16,
             )
         },
         says(

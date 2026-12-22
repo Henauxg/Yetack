@@ -14,6 +14,7 @@ use cockpit_app::machine_config::{
 };
 use cockpit_app::path_style::PathStyle;
 use cockpit_app::prefs::{CommentPlacement, Dock, GroupBy, ProjectRule, ProjectSplit};
+use cockpit_app::sample::acp::ACP_AGENT;
 use cockpit_app::sample::terminals::{SERVER_OUTPUT, TESTS_OUTPUT};
 use cockpit_app::sample::{
     self, APPROVAL_AGENT, BENCHMARK_AGENT, CHANGELOG_FILE, CODEX_AGENT, CODEX_IDLE_AGENT,
@@ -165,13 +166,15 @@ const GPU_FOLDER: &str = "/home/dev/ml/ranking";
 /// The folder of the agent on a machine of `MachinesScene::Cloud`.
 const CLOUD_FOLDER: &str = "/home/coder/billing";
 
-/// The agents of this computer the showcase leaves out: the sign-in, the map, the plan and Codex's.
-const SHOWCASE_LEFT_OUT: [u32; 5] = [
+/// The agents of this computer the showcase leaves out: the sign-in, the map, the plan,
+/// Codex's and opencode's.
+const SHOWCASE_LEFT_OUT: [u32; 6] = [
     SIGN_IN_AGENT,
     MAP_AGENT,
     PLAN_AGENT,
     CODEX_AGENT,
     CODEX_IDLE_AGENT,
+    ACP_AGENT,
 ];
 
 const UPDATE_MACHINE: &str = "build-box";
@@ -243,6 +246,8 @@ const CLIENT_PROFILE: u32 = 3;
 const CONSOLE_PROFILE: u32 = 4;
 /// A profile signed in to ChatGPT, whose agents run in Codex.
 const CODEX_PROFILE: u32 = 5;
+/// A profile whose agents run in opencode.
+const ACP_PROFILE: u32 = 6;
 /// What the Console account's agents spent on this computer, and since how long ago.
 const CONSOLE_SPENT: f64 = 5.47;
 const CONSOLE_COUNT_AGE: Duration = Duration::from_secs(2 * 24 * 3600 + 3 * 3600);
@@ -293,11 +298,12 @@ const DEMO_FILL_VARIABLE: &str = "YETACK_DEMO_FILL";
 const FILL_FIRST_ID: u32 = 10_000;
 
 /// The sidebar's order, top first, as a user arranged it: neither by id nor by status.
-const SIDEBAR_ORDER: [u32; 11] = [
+const SIDEBAR_ORDER: [u32; 12] = [
     1,
     SIGN_IN_AGENT,
     MAP_AGENT,
     CODEX_AGENT,
+    ACP_AGENT,
     LIVE_AGENT,
     PLAN_AGENT,
     2,
@@ -1493,7 +1499,8 @@ pub fn state(daemon: &ReachLabel) -> AppState {
     local::this_mut(&mut state).harnesses = sample::harnesses();
     let agents = sample::agents(now)
         .into_iter()
-        .chain(sample::codex_agents(now));
+        .chain(sample::codex_agents(now))
+        .chain(sample::acp::acp_agents(now));
     // `YETACK_DEMO_FILL=2000` gives the parser agent and the invoice export agent that many more
     // entries, as a morning of work leaves agents in the app: a check of how the chat copes.
     let fill: u32 = std::env::var(DEMO_FILL_VARIABLE)
@@ -1543,6 +1550,7 @@ pub fn state(daemon: &ReachLabel) -> AppState {
             (QUESTION_AGENT, CONSOLE_PROFILE),
             (CODEX_AGENT, CODEX_PROFILE),
             (CODEX_IDLE_AGENT, CODEX_PROFILE),
+            (ACP_AGENT, ACP_PROFILE),
         ]);
     for (agent, profile) in agent_profiles {
         if let Some(entry) = state.agents.get_mut(&AgentId::new(agent)) {
@@ -2409,7 +2417,7 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
     match request {
         Request::AgentDetails(params) => {
             agent_details(params.agent).map(|details| ResponseBody::Details {
-                details,
+                details: Box::new(details),
                 last_seq: None,
             })
         }
@@ -3308,6 +3316,7 @@ fn profiles() -> Vec<Profile> {
             folder: PathBuf::from("/home/dev/.claude"),
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         },
         Profile {
             id: ProfileId::new(WORK_PROFILE),
@@ -3315,6 +3324,7 @@ fn profiles() -> Vec<Profile> {
             folder: PathBuf::from("/home/dev/.claude-work"),
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         },
         Profile {
             id: ProfileId::new(LAB_PROFILE),
@@ -3322,6 +3332,7 @@ fn profiles() -> Vec<Profile> {
             folder: PathBuf::from("/home/dev/.claude-lab"),
             credentials: CredentialSource::Environment,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         },
         Profile {
             id: ProfileId::new(CLIENT_PROFILE),
@@ -3329,6 +3340,7 @@ fn profiles() -> Vec<Profile> {
             folder: PathBuf::from("/home/dev/.claude-client"),
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         },
         Profile {
             id: ProfileId::new(CONSOLE_PROFILE),
@@ -3336,6 +3348,7 @@ fn profiles() -> Vec<Profile> {
             folder: PathBuf::from("/home/dev/.claude-team-api"),
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         },
         Profile {
             id: ProfileId::new(CODEX_PROFILE),
@@ -3343,7 +3356,9 @@ fn profiles() -> Vec<Profile> {
             folder: PathBuf::from("/home/dev/.codex"),
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::Codex,
+            program: None,
         },
+        sample::acp::acp_profile(ProfileId::new(ACP_PROFILE)),
     ]
 }
 
@@ -3368,7 +3383,9 @@ fn profile_state(state: &AppState, machine: MachineId, profile: Profile) -> Prof
         id if id > CLIENT_PROFILE => known.is_some(),
         _ => true,
     };
-    let sign_in = if signed_in {
+    let sign_in = if profile.harness == HarnessKind::Acp {
+        SignIn::Unknown
+    } else if signed_in {
         SignIn::SignedIn
     } else {
         SignIn::NotSignedIn
@@ -3376,6 +3393,7 @@ fn profile_state(state: &AppState, machine: MachineId, profile: Profile) -> Prof
     let folder = profile.folder.to_string_lossy().replace('\'', r"'\''");
     let sign_in_command = match profile.harness {
         HarnessKind::Codex => format!("CODEX_HOME='{folder}' codex login --device-auth"),
+        HarnessKind::Acp => "opencode".to_owned(),
         HarnessKind::ClaudeCode if profile.id.is_default() => "claude auth login".to_owned(),
         HarnessKind::ClaudeCode => format!("CLAUDE_CONFIG_DIR='{folder}' claude auth login"),
     };
@@ -3463,6 +3481,7 @@ fn profile_answer(
                 folder,
                 credentials: params.credentials,
                 harness: params.harness,
+                program: params.program.clone(),
             };
             Ok(ResponseBody::Profile(profile_state(
                 state, machine, profile,
@@ -3484,6 +3503,9 @@ fn profile_answer(
             }
             if let Some(credentials) = params.credentials {
                 profile.credentials = credentials;
+            }
+            if params.program.is_some() {
+                profile.program.clone_from(&params.program);
             }
             Ok(ResponseBody::Profile(profile_state(
                 state, machine, profile,
@@ -3956,7 +3978,15 @@ mod tests {
 
         assert_eq!(
             names,
-            ["Personal", "Work", "Lab", "Client", "Team API", "ChatGPT"]
+            [
+                "Personal",
+                "Work",
+                "Lab",
+                "Client",
+                "Team API",
+                "ChatGPT",
+                "Local models"
+            ]
         );
         assert!(errors.is_empty(), "{errors:?}");
     }
@@ -4254,6 +4284,8 @@ pub struct ParseError {
                 // The two agents that run in Codex.
                 Some(WaitingKind::Approval),
                 None,
+                // The agent that runs in opencode.
+                Some(WaitingKind::Approval),
                 // The server's agents ask nothing.
                 None,
                 None,

@@ -892,6 +892,7 @@ mod tests {
             resume_as: ResumeAs::Same,
             task,
             named: false,
+            options: Vec::new(),
         }
     }
 

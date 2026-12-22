@@ -12,7 +12,7 @@ use cockpit_protocol::{
 
 use crate::daemon_config::HOME_ENV;
 use crate::harness::codex::CodexServer;
-use crate::harness::{PlanUsageRead, PlanUsageReport};
+use crate::harness::{PlanUsageRead, PlanUsageReport, acp};
 use crate::hub::input::{HubInput, Reply};
 use crate::hub::state::{self, Hub};
 use crate::hub::{agents, errors};
@@ -43,7 +43,7 @@ impl Hub {
         Ok(profile)
     }
 
-    /// The `codex` of the profile, for what Codex alone does. `refusal` says so for another harness.
+    /// The `codex` of the profile, for what Codex alone does. `refusal` says so for Claude Code.
     pub(super) fn codex_server_of(
         &self,
         id: ProfileId,
@@ -55,6 +55,10 @@ impl Hub {
             HarnessKind::ClaudeCode => {
                 Err(ErrorBody::new(ErrorCode::Unsupported, refusal.to_owned()))
             }
+            HarnessKind::Acp => Err(ErrorBody::new(
+                ErrorCode::Unsupported,
+                "the daemon does this for no ACP profile: use its program in a terminal".to_owned(),
+            )),
         }
     }
 
@@ -112,7 +116,7 @@ impl Hub {
                             // agents' waits.
                             let sign_in = checked.login.sign_in(false);
                             let kind = checked.known.kind();
-                            let name = programs.of(profile.harness).name.clone();
+                            let name = programs.of(&profile).name;
                             let shell = SignInShell::CURRENT;
                             profile_state(profile, sign_in, kind, shell, &name, source)
                         })
@@ -461,7 +465,7 @@ impl Hub {
         };
         let kind = self.known_logins.get(&id).and_then(KnownLogin::kind);
         let programs = ResolvedPrograms::resolve(&self.login_programs());
-        let program = &programs.of(profile.harness).name;
+        let program = &programs.of(&profile).name;
         let command = sign_in_command(
             &profile,
             SignInShell::CURRENT,
@@ -472,6 +476,12 @@ impl Hub {
         if profile.harness == HarnessKind::Codex {
             return format!(
                 "The profile {} is not signed in to Codex, or its login expired. Run this command in a terminal on the daemon's machine to sign in, then send your message again: {command}",
+                profile.name
+            );
+        }
+        if profile.harness == HarnessKind::Acp {
+            return format!(
+                "The program of the profile {} asks for a sign-in. Run this command in a terminal on the daemon's machine, sign in to the program there, then send your message again: {command}",
                 profile.name
             );
         }
@@ -506,11 +516,20 @@ impl Hub {
         let waited_on = self.profiles_waited_on().contains(&profile.id);
         let spend = self.spend_or_start(profile.id);
         let codex = (profile.harness == HarnessKind::Codex).then(|| self.codex_server(&profile));
+        let acp = (profile.harness == HarnessKind::Acp).then(|| profile.clone());
         tokio::spawn(async move {
             let state = async {
                 if let Some(server) = codex {
                     // The sign-in command runs a `codex` that refuses a missing folder.
                     let made = tokio::task::spawn_blocking(move || server.make_home()).await;
+                    if let Ok(Err(error)) = made {
+                        tracing::warn!(%error, "cannot make the profile's folder");
+                    }
+                }
+                if let Some(profile) = acp {
+                    // The sign-in command runs a program that may refuse a missing folder.
+                    let made =
+                        tokio::task::spawn_blocking(move || acp::make_folder(&profile)).await;
                     if let Ok(Err(error)) = made {
                         tracing::warn!(%error, "cannot make the profile's folder");
                     }
@@ -528,7 +547,7 @@ impl Hub {
                 let sign_in = checked_login
                     .map_or(SignIn::Unknown, |checked| checked.login.sign_in(waited_on));
                 let kind = checked_login.and_then(|checked| checked.known.kind());
-                let name = checked.programs.of(profile.harness).name.clone();
+                let name = checked.programs.of(&profile).name;
                 tokio::task::spawn_blocking(move || ProfileState {
                     spend: Some(spend),
                     ..profile_state(profile, sign_in, kind, SignInShell::CURRENT, &name, source)
@@ -713,6 +732,7 @@ mod tests {
                 folder: temp.path().join(format!("claude-{}", id.get())),
                 credentials: CredentialSource::SignIn,
                 harness: HarnessKind::ClaudeCode,
+                program: None,
             },
             sign_in: SignIn::Unknown,
             sign_in_command: "claude auth login".to_owned(),
@@ -760,6 +780,7 @@ mod tests {
             folder: Some(temp.path().join("work-claude")),
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         };
         let work = profiles
             .add(params, None, &hub.config.claude_config_dir)

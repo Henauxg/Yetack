@@ -528,6 +528,7 @@ mod tests {
             folder: PathBuf::from("/home/dev/.claude-lab"),
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         }];
         let mut first = needed(&mut state);
         answer(
@@ -626,6 +627,7 @@ mod tests {
                 folder: PathBuf::from(format!("/home/dev/.claude-{}", id.get())),
                 credentials: CredentialSource::SignIn,
                 harness: HarnessKind::ClaudeCode,
+                program: None,
             },
             sign_in,
             sign_in_command: String::new(),

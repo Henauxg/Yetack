@@ -11,6 +11,7 @@ use crate::harness::{
 };
 
 const CONTROL_ID_PREFIX: &str = "cockpit-";
+const NOT_FOR_CLAUDE_CODE: &str = "Claude Code has no such option";
 
 pub(crate) fn receive(line: &str, out: &mut Vec<Outgoing>) -> Received {
     let parsed: OutputLine = match line.parse() {
@@ -68,10 +69,12 @@ impl Wire {
         request: HarnessRequest,
         out: &mut Vec<Outgoing>,
     ) -> Requested {
+        let Some(request) = control_request(request) else {
+            return Requested::Answered(Err(NOT_FOR_CLAUDE_CODE.to_owned()));
+        };
         self.requests = self.requests.saturating_add(1);
         let id = format!("{CONTROL_ID_PREFIX}{}", self.requests);
-        let line =
-            InputLine::control_request(ControlRequestId::new(id.clone()), control_request(request));
+        let line = InputLine::control_request(ControlRequestId::new(id.clone()), request);
         out.push(outgoing(&line));
         Requested::Waits(RequestId::new(id))
     }

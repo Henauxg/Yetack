@@ -8,12 +8,14 @@ use cockpit_app::format;
 use cockpit_app::state::actions::{
     self, CommandMatch, MenuAction, MenuPick, MenuSection, PaletteEntry,
 };
+use cockpit_app::state::agent_options::AgentOptions;
 use cockpit_app::state::composer::{DEFAULT_MODEL, EndButton};
 use cockpit_app::state::model_menu::ModelMenu;
+use cockpit_app::state::product::Product;
 use cockpit_app::state::reload::{self, Reload};
 use cockpit_app::state::resume::{self, Resume};
 use cockpit_app::state::{AppState, Draft, Drafts, PaletteOrigin, Popover, harnesses, profiles};
-use cockpit_protocol::{AgentId, AgentStatus, CommandKind, HarnessKind, PermissionMode};
+use cockpit_protocol::{AgentId, AgentStatus, CommandKind, PermissionMode};
 
 /// The actions the slash button's menu lists before the commands. The others are the desktop's
 /// alone, or wait for the phone's files.
@@ -36,7 +38,9 @@ pub struct ComposerView {
     pub steers: bool,
     /// "Opus 4.6", or "Default model" before the agent says.
     pub model: String,
-    pub harness: HarnessKind,
+    pub program: Product,
+    /// The settings the agent's own program lists, in the place of the model and the mode.
+    pub options: Option<AgentOptions>,
     pub mode: PermissionMode,
     /// An agent that exited takes no message until it resumes.
     pub exited: bool,
@@ -69,17 +73,22 @@ pub fn view(
         EndButton::new(status, draft)
     };
     let exited = status == AgentStatus::Exited;
+    let program = Product::of_summary(state, summary);
+    let options = AgentOptions::of(state, agent);
+    let model = match (&options, summary.model.as_deref()) {
+        (Some(options), _) => options.model_label().model,
+        (None, Some(model)) => ModelMenu::of_agent(state, summary).label(model),
+        (None, None) => DEFAULT_MODEL.to_owned(),
+    };
     Some(ComposerView {
-        placeholder: placeholder(status, summary.harness),
+        placeholder: placeholder(status, program),
         end,
         resting,
         can_send: !exited && !holds.attaching && !draft.is_empty(),
-        steers: end == EndButton::SendNow,
-        model: summary.model.as_deref().map_or_else(
-            || DEFAULT_MODEL.to_owned(),
-            |model| ModelMenu::of_agent(state, summary).label(model),
-        ),
-        harness: summary.harness,
+        steers: end == EndButton::SendNow && harnesses::steers(summary.harness),
+        model,
+        program,
+        options,
         mode: summary.mode,
         exited,
     })
@@ -105,7 +114,7 @@ pub fn exited_bar(state: &AppState, agent: AgentId, now: SystemTime) -> Option<E
             reason: format::sentence(&refusal.reason),
         });
     }
-    let process = harnesses::process(entry.summary.harness);
+    let process = Product::of_summary(state, &entry.summary).process();
     let ended = match entry.summary.last_activity_at {
         Some(moment) => format!(
             "The {process} process ended {}.",
@@ -235,12 +244,16 @@ pub fn typed_commands(state: &AppState, drafts: &Drafts, agent: AgentId) -> Opti
     (!rows.is_empty()).then_some(rows)
 }
 
-fn placeholder(status: AgentStatus, harness: HarnessKind) -> String {
-    let speaker = harnesses::speaker(harness);
+fn placeholder(status: AgentStatus, program: Product) -> String {
+    let speaker = program.speaker();
     match status {
-        AgentStatus::NeedsYou => format!("Answer above, or tell {speaker} what to do instead"),
+        AgentStatus::NeedsYou => format!(
+            "Answer above, or tell {} what to do instead",
+            program.named()
+        ),
         AgentStatus::Working => {
-            format!("{speaker} reads this {}.", harnesses::read_moment(harness))
+            let moment = harnesses::read_moment(program.harness());
+            format!("{speaker} reads this {moment}.")
         }
         AgentStatus::Idle => "Ask for a change.".to_owned(),
         AgentStatus::Exited => "Resume the agent to send a message".to_owned(),
@@ -251,9 +264,12 @@ fn placeholder(status: AgentStatus, harness: HarnessKind) -> String {
 mod tests {
     use std::time::Duration;
 
-    use cockpit_app::state::fixtures::{codex_state, state_with, summary};
-    use cockpit_app::state::{self, Utf16Offset};
-    use cockpit_protocol::{Base64, Image, ImageMediaType, SignInWait, SlashCommand, Timestamp};
+    use cockpit_app::state::fixtures::{acp_state, codex_state, state_with, summary};
+    use cockpit_app::state::{self, Loadable, Utf16Offset};
+    use cockpit_protocol::{
+        AgentDetails, AgentOption, AgentOptionCategory, AgentOptionId, AgentOptionValue, Base64,
+        Image, ImageMediaType, SignInWait, SlashCommand, Timestamp,
+    };
 
     use super::*;
 
@@ -632,5 +648,51 @@ mod tests {
 
         assert_eq!(before, "Default model");
         assert_eq!(after, "Opus 4.6");
+    }
+
+    #[test]
+    fn the_exited_bar_names_the_process_of_an_acp_program() {
+        let ended = |command: &str| {
+            let state = acp_state(command, vec![summary(1, AgentStatus::Exited)]);
+            match exited_bar(&state, agent(), SystemTime::UNIX_EPOCH) {
+                Some(ExitedBar::Ended { text, .. }) => text,
+                bar => panic!("{bar:?}"),
+            }
+        };
+
+        assert!(ended("opencode acp").starts_with("The opencode process ended."));
+        assert!(ended("my-agent acp").starts_with("The program process ended."));
+    }
+
+    /// The button holds the model: the details that list the program's options come after the
+    /// summary, and a program can list options without a model.
+    #[test]
+    fn the_button_of_an_acp_agent_names_its_model_and_no_other_option() {
+        let mut told = summary(1, AgentStatus::Idle);
+        told.model = Some("local/coder-large".to_owned());
+        let mut state = acp_state("opencode acp", vec![told]);
+        let model = |state: &AppState| {
+            let shown = view(state, &Drafts::default(), agent(), Holds::default()).unwrap();
+            shown.model
+        };
+        let before = model(&state);
+        let fast = AgentOption {
+            id: AgentOptionId::new("fast".to_owned()),
+            name: "Fast".to_owned(),
+            description: None,
+            category: AgentOptionCategory::Speed,
+            current: AgentOptionValue::Switch(false),
+            choices: Vec::new(),
+        };
+        state.agents.get_mut(&agent()).unwrap().details = Loadable::Loaded(AgentDetails {
+            options: vec![fast],
+            ..AgentDetails::default()
+        });
+        let with_another = model(&state);
+        state.agents.get_mut(&agent()).unwrap().summary.model = None;
+
+        assert_eq!(before, "local/coder-large");
+        assert_eq!(with_another, "local/coder-large");
+        assert_eq!(model(&state), DEFAULT_MODEL);
     }
 }

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
+use crate::agent_option::AgentOption;
 use crate::ids::{BackgroundTaskId, ItemId, PromptId, ScheduledPromptId};
 use crate::task::RunOf;
 use crate::time::Timestamp;
@@ -32,6 +33,10 @@ pub struct AgentDetails {
     /// Left out when empty, so an app that predates them reads the details.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scheduled_prompts: Vec<ScheduledPrompt>,
+    /// The settings the agent's program lets the user choose, in its order. Empty for Claude Code
+    /// and Codex, and until the program told them. Left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<AgentOption>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

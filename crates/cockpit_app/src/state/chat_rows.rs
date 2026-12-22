@@ -518,6 +518,7 @@ mod tests {
                 reason: None,
                 answer,
                 tool_call: call.map(ItemId::new),
+                always: Vec::new(),
             }),
         }
     }
@@ -525,6 +526,7 @@ mod tests {
         AnswerState::Answered(ApprovalAnswer {
             decision,
             message: None,
+            always: None,
         })
     }
     #[test]

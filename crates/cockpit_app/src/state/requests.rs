@@ -869,7 +869,7 @@ pub fn apply_response(
             };
             match result {
                 Ok(ResponseBody::Details { details, last_seq }) => {
-                    details_updates::answered(entry, details, last_seq);
+                    details_updates::answered(entry, *details, last_seq);
                 }
                 other => {
                     details_updates::failed(entry, Failure::from_result(other).into_loadable());

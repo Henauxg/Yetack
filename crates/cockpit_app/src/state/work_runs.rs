@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::PathBuf;
 
-use cockpit_protocol::{ItemBody, ItemId, NoticeKind, ToolCall, TranscriptItem};
+use cockpit_protocol::{ItemBody, ItemId, NoticeKind, ToolCall, ToolKind, TranscriptItem};
 
 use super::call_stage::CallStage;
 use super::chat_rows::Row;
@@ -200,9 +200,18 @@ enum CallKind {
     Other,
 }
 
+/// The file a call changes. Some programs tell the file without its lines.
+fn edited_file(call: &ToolCall) -> Option<&PathBuf> {
+    match (&call.edit, &call.kind) {
+        (Some(edit), _) => Some(&edit.path),
+        (None, Some(ToolKind::FileEdit { path })) => Some(path),
+        (None, _) => None,
+    }
+}
+
 impl CallKind {
     fn of(call: &ToolCall) -> Self {
-        if call.edit.is_some() {
+        if edited_file(call).is_some() {
             return Self::Edit;
         }
         match ToolAction::of(call) {
@@ -280,9 +289,7 @@ impl WorkSummary {
         }
         match kind {
             CallKind::Edit => {
-                if let Some(edit) = &call.edit {
-                    self.files_edited.insert(edit.path.clone());
-                }
+                self.files_edited.extend(edited_file(call).cloned());
             }
             CallKind::Command => self.commands += 1,
             CallKind::Read => {
@@ -361,7 +368,7 @@ fn capitalized(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{EditTexts, FileEdit, ToolCallStatus, ToolKind};
+    use cockpit_protocol::{EditTexts, FileEdit, ToolCallStatus};
     use serde_json::json;
 
     use crate::state::chat_rows;
@@ -629,6 +636,19 @@ mod tests {
         let units = units(&rows, &BTreeSet::new(), first_new);
 
         assert_eq!(new_units(&rows, &units, first_new), 2);
+    }
+
+    #[test]
+    fn an_edit_without_its_lines_counts_as_an_edited_file() {
+        let path = PathBuf::from("/home/dev/calc/notes.md");
+        let mut write = call(1, "Edit", "notes.md", ToolCallStatus::Done);
+        if let ItemBody::ToolCall(call) = &mut write.body {
+            call.kind = Some(ToolKind::FileEdit { path });
+        }
+
+        let summary = WorkSummary::of(&[Row::Item(&write)]);
+
+        assert_eq!(summary.words(), "Edited 1 file");
     }
 
     #[test]

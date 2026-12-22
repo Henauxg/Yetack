@@ -811,6 +811,7 @@ impl Hub {
             resume_as,
             task: None,
             named: false,
+            options: Vec::new(),
         };
         if running {
             self.transfers.starting.insert(transfer);

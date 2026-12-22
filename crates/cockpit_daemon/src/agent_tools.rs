@@ -9,6 +9,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use acp_protocol::{EnvVariable, McpServer};
 use cockpit_protocol::{AgentId, MCP_SERVER_NAME};
 use serde_json::json;
 
@@ -104,6 +105,22 @@ impl AgentTools {
         .into_iter()
         .flat_map(|setting| [OsString::from(CODEX_SETTING_FLAG), OsString::from(setting)])
         .collect()
+    }
+}
+
+impl AgentTools {
+    /// The server as `session/new` gives it to `agent`'s program. Its tools may ask the user: a
+    /// request of the protocol does not say for sure whose tool it is about.
+    pub(crate) fn acp_server(&self, agent: AgentId) -> McpServer {
+        McpServer {
+            name: MCP_SERVER_NAME.to_owned(),
+            command: self.program.clone(),
+            args: self.args.clone(),
+            env: vec![EnvVariable {
+                name: AGENT_ENV.to_owned(),
+                value: agent.get().to_string(),
+            }],
+        }
     }
 }
 

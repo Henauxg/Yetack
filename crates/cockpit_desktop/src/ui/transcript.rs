@@ -21,7 +21,7 @@ use cockpit_app::state::tool_shape::{self, ToolAction, ToolShape};
 use cockpit_app::state::work_runs::{self, Unit, WorkSummary};
 use cockpit_app::state::{
     self, AgentEntry, AppState, CARD_EXIT, ChatReveal, HistoryState, Revision, TurnStart, actions,
-    chat_images, file_edits, harnesses, message_origin, profiles, send_later, turn_end,
+    chat_images, file_edits, message_origin, profiles, send_later, turn_end,
 };
 use cockpit_app::{format, path_style};
 use cockpit_protocol::{
@@ -1966,7 +1966,7 @@ fn AnswerTag(agent: AgentId, answer: RequestAnswer) -> Element {
         RequestAnswer::Denied => ("answer-tag denied", Some(IconKind::Close)),
         RequestAnswer::Withdrawn => ("answer-tag", None),
     };
-    let (text, title) = (answer.word(), answer.title(cockpit.harness(agent)));
+    let (text, title) = (answer.word(), answer.title(cockpit.product(agent)));
     rsx! {
         span { class, title,
             if let Some(sign) = sign {
@@ -2271,7 +2271,7 @@ pub(crate) fn StatusMark(agent: AgentId, calls: Vec<ItemId>, dot_class: &'static
         Some(task) => rsx! {
             StopButton {
                 aria_label: "Stop this call",
-                title: "Stop this call: {harnesses::speaker(cockpit.harness(agent))} gets it as stopped, goes on, and reads the messages it has",
+                title: "Stop this call: {cockpit.product(agent).speaker()} gets it as stopped, goes on, and reads the messages it has",
                 place: StopPlace::Dot,
                 extra_class: SKIP_CLASS,
                 onclick: move |event: MouseEvent| {

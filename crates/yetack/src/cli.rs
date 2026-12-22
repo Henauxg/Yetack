@@ -13,8 +13,8 @@ use cockpit_client::Transport;
 use cockpit_daemon::MCP_SUBCOMMAND;
 use cockpit_daemon::{HOME_ENV, STATE_DIR_FLAG};
 use cockpit_protocol::{
-    AgentId, Effort, HarnessKind, PendingId, PermissionMode, PlanDecision, ProfileId,
-    RELEASE_VERSION, build_commit, version_text,
+    AgentId, ClaudeCommandLine, Effort, FolderVariable, HarnessKind, NotAVariable, PendingId,
+    PermissionMode, PlanDecision, ProfileId, RELEASE_VERSION, build_commit, version_text,
 };
 
 pub(crate) use cockpit_protocol::PROGRAM;
@@ -172,12 +172,19 @@ pub(crate) enum ProfileCommand {
         #[arg(long, value_enum, default_value_t)]
         harness: HarnessArg,
         /// Its config folder, absolute
-        /// [default: .claude-<name> or .codex-<name> in the home folder]
+        /// [default: .claude-<name>, .codex-<name> or .acp-<name> in the home folder]
         #[arg(long)]
         folder: Option<PathBuf>,
+        /// With `--harness acp`, the command that runs its program, such as 'opencode acp'
+        #[arg(long, value_parser = command_line, required_if_eq("harness", "acp"))]
+        command: Option<ClaudeCommandLine>,
+        /// With `--harness acp`, a variable that gives the program the folder, such as QWEN_HOME.
+        /// May be repeated
+        #[arg(long, value_parser = folder_variable, requires = "command")]
+        folder_variable: Vec<FolderVariable>,
         /// Give its agents the credentials in the daemon's own environment: for Claude Code,
         /// ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN; for Codex, OPENAI_API_KEY, CODEX_API_KEY and
-        /// CODEX_ACCESS_TOKEN
+        /// CODEX_ACCESS_TOKEN; for an ACP program, every provider's key
         #[arg(long, alias = "use-environment-api-key")]
         use_environment_credentials: bool,
     },
@@ -253,6 +260,8 @@ pub(crate) enum HarnessArg {
     #[default]
     ClaudeCode,
     Codex,
+    /// Any program that speaks the Agent Client Protocol
+    Acp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -310,6 +319,7 @@ impl From<HarnessArg> for HarnessKind {
         match harness {
             HarnessArg::ClaudeCode => Self::ClaudeCode,
             HarnessArg::Codex => Self::Codex,
+            HarnessArg::Acp => Self::Acp,
         }
     }
 }
@@ -319,6 +329,7 @@ impl From<HarnessKind> for HarnessArg {
         match harness {
             HarnessKind::ClaudeCode => Self::ClaudeCode,
             HarnessKind::Codex => Self::Codex,
+            HarnessKind::Acp => Self::Acp,
         }
     }
 }
@@ -353,6 +364,17 @@ fn agent_id(text: &str) -> Result<AgentId, ParseIntError> {
 
 fn profile_id(text: &str) -> Result<ProfileId, ParseIntError> {
     text.parse().map(ProfileId::new)
+}
+
+/// A command split as the daemon splits it.
+fn command_line(text: &str) -> Result<ClaudeCommandLine, String> {
+    ClaudeCommandLine::parse(text)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "the command names no program".to_owned())
+}
+
+fn folder_variable(name: &str) -> Result<FolderVariable, NotAVariable> {
+    name.to_owned().try_into()
 }
 
 fn pending_id(text: &str) -> Result<PendingId, Infallible> {
@@ -437,6 +459,38 @@ mod tests {
             start.command,
             Command::Start { profile: Some(profile), .. } if profile == ProfileId::new(2)
         ));
+    }
+
+    #[test]
+    fn an_acp_profile_needs_a_command() {
+        let parse = |words: &[&str]| {
+            let start = ["yetack", "profile", "add", "Local"];
+            Cli::try_parse_from(start.iter().chain(words))
+        };
+
+        let added = parse(&[
+            "--harness=acp",
+            "--command=opencode acp",
+            "--folder-variable=XDG_CONFIG_HOME",
+            "--folder-variable=XDG_DATA_HOME",
+        ]);
+
+        let Command::Profile {
+            command:
+                ProfileCommand::Add {
+                    command: Some(command),
+                    folder_variable,
+                    ..
+                },
+        } = added.unwrap().command
+        else {
+            panic!("expected a profile to add");
+        };
+        assert_eq!(command.words(), ["opencode", "acp"]);
+        assert_eq!(folder_variable.len(), 2);
+        assert!(parse(&["--harness=acp"]).is_err());
+        assert!(parse(&["--harness=acp", "--command='open"]).is_err());
+        assert!(parse(&["--folder-variable=XDG_DATA_HOME"]).is_err());
     }
 
     #[test]

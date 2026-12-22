@@ -7,6 +7,7 @@ use cockpit_app::machine::MachineId;
 use cockpit_app::state::harnesses::{self, HarnessLine, HarnessLines, LineState, UnderLine};
 use cockpit_app::state::machine_status::{StatusAction, Tone};
 use cockpit_app::state::machines::{self, MachineRow};
+use cockpit_app::state::product::Product;
 use cockpit_app::state::{MachineEdit, MachinesView};
 use dioxus::prelude::*;
 
@@ -146,11 +147,12 @@ fn DaemonLine(row: MachineRow<LineAction>) -> Element {
 fn HarnessLineView(machine: MachineId, line: HarnessLine) -> Element {
     let cockpit: Cockpit = use_context();
     let harness = line.kind;
-    let name = harnesses::name(harness);
+    let program = Product::from(harness);
+    let name = program.name();
     let button = use_presence(line.button);
     rsx! {
         div { class: "program-row with-tile",
-            HarnessTile { harness }
+            HarnessTile { program }
             div { class: "program-main",
                 span { class: "program-name",
                     "{name}"

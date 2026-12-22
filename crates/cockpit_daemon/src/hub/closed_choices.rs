@@ -244,6 +244,7 @@ mod tests {
             resume_as: ResumeAs::Same,
             task: None,
             named: false,
+            options: Vec::new(),
         }
     }
 

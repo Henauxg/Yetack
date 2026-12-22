@@ -385,9 +385,9 @@ pub fn own_session(summary: &AgentSummary) -> Option<&SessionId> {
 
 impl AgentEntry {
     /// What the agent's next step waits for, `None` when nothing does. Codex reads a message
-    /// without waiting for its next step.
+    /// without waiting for its next step, and an ACP agent once its turn ended.
     pub fn message_hold(&self) -> Option<MessageHold> {
-        if self.summary.harness == HarnessKind::Codex {
+        if self.summary.harness != HarnessKind::ClaudeCode {
             return None;
         }
         let running: Vec<_> = self.transcript.running_calls().collect();
@@ -1201,6 +1201,7 @@ mod tests {
                 reason: None,
                 answer,
                 tool_call: Some(ItemId::new(CALL)),
+                always: Vec::new(),
             }),
         }
     }
@@ -1347,6 +1348,7 @@ mod tests {
         let allow = ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         };
         let answer = approval_of_the_call(AnswerState::Answered(allow));
         entry.note_call(&answer, answered);

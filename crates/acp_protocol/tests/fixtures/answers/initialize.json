@@ -1,0 +1,29 @@
+{
+  "protocolVersion": 1,
+  "agentInfo": {
+    "name": "example",
+    "title": "Example Agent",
+    "version": "2.6.0"
+  },
+  "agentCapabilities": {
+    "loadSession": true,
+    "promptCapabilities": {
+      "image": true,
+      "embeddedContext": true
+    },
+    "mcpCapabilities": {
+      "http": true
+    },
+    "sessionCapabilities": {
+      "resume": {},
+      "list": {}
+    }
+  },
+  "authMethods": [
+    {
+      "id": "example-login",
+      "name": "Log in with Example",
+      "description": "Run `example login` in a terminal"
+    }
+  ]
+}

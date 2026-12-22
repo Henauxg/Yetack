@@ -247,6 +247,7 @@ mod tests {
             resume_as: ResumeAs::Same,
             task: None,
             named: false,
+            options: Vec::new(),
         };
         AgentsFile {
             next_agent: AgentId::new(4),

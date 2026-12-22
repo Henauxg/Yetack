@@ -10,6 +10,7 @@ use cockpit_protocol::{
 };
 
 use super::app_state::AppState;
+use super::product::Product;
 use super::requests::{Outgoing, Purpose};
 use super::{harnesses, profiles};
 use crate::format::{self, EFFORT_CHOICES, MODEL_CHOICES};
@@ -90,7 +91,7 @@ pub fn takes_two_rows(efforts: &[Effort]) -> bool {
 /// What the model menu of a profile's agents offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelMenu {
-    pub harness: HarnessKind,
+    pub product: Product,
     pub models: Vec<ModelOption>,
     pub listing: Listing,
     /// The model of an agent started without one, when the program's list says it.
@@ -102,19 +103,25 @@ pub struct ModelMenu {
 impl ModelMenu {
     /// Of the agents a profile starts.
     pub fn of(state: &AppState, machine: MachineId, profile: ProfileId) -> Self {
-        let harness = profiles::harness(state, machine, profile);
-        Self::new(state, machine, profile, harness)
+        let product = profiles::product(state, machine, profile);
+        Self::new(state, machine, profile, product)
     }
 
     /// Of a running agent, which knows its program itself.
     pub fn of_agent(state: &AppState, agent: &AgentSummary) -> Self {
         let machine = MachineId::of(agent.id);
-        Self::new(state, machine, agent.profile, agent.harness)
+        let product = Product::of_summary(state, agent);
+        Self::new(state, machine, agent.profile, product)
     }
 
-    fn new(state: &AppState, machine: MachineId, profile: ProfileId, harness: HarnessKind) -> Self {
+    fn new(state: &AppState, machine: MachineId, profile: ProfileId, product: Product) -> Self {
+        let harness = product.harness();
         if harness == HarnessKind::ClaudeCode {
             return Self::claude_code();
+        }
+        if harness == HarnessKind::Acp {
+            // The daemon has no list to give before an agent runs.
+            return Self::without_models(product);
         }
         let kept = state
             .machines
@@ -132,11 +139,21 @@ impl ModelMenu {
             default_effort: listed.default_effort,
         });
         Self {
-            harness,
+            product,
             models: models.collect(),
             listing,
             default_model: listed.default_model,
             default_effort: listed.default_effort,
+        }
+    }
+
+    fn without_models(product: Product) -> Self {
+        Self {
+            product,
+            models: Vec::new(),
+            listing: Listing::Ready,
+            default_model: None,
+            default_effort: None,
         }
     }
 
@@ -148,7 +165,7 @@ impl ModelMenu {
             default_effort: None,
         });
         Self {
-            harness: HarnessKind::ClaudeCode,
+            product: Product::ClaudeCode,
             models: models.collect(),
             listing: Listing::Ready,
             default_model: None,
@@ -158,7 +175,7 @@ impl ModelMenu {
 
     /// The choice for `model`, which is the id the program reports or the one a form holds.
     pub fn chosen(&self, model: &str) -> Option<&ModelOption> {
-        match self.harness {
+        match self.product.harness() {
             // Claude Code reports the id of a version, and the menu offers its family.
             HarnessKind::ClaudeCode => {
                 let label = format::model_label(model);
@@ -166,24 +183,26 @@ impl ModelMenu {
                     .iter()
                     .find(|choice| choice.model == model || label.starts_with(&choice.label))
             }
-            HarnessKind::Codex => self.models.iter().find(|choice| choice.model == model),
+            HarnessKind::Codex | HarnessKind::Acp => {
+                self.models.iter().find(|choice| choice.model == model)
+            }
         }
     }
 
     /// How a running agent's model reads: Claude Code's with its version, another's as listed.
     pub fn label(&self, model: &str) -> String {
-        match self.harness {
+        match self.product.harness() {
             HarnessKind::ClaudeCode => format::model_label(model),
-            HarnessKind::Codex => self
+            HarnessKind::Codex | HarnessKind::Acp => self
                 .chosen(model)
                 .map_or_else(|| model.to_owned(), |choice| choice.label.clone()),
         }
     }
 
     /// The efforts of `model`, or of the default model for `None`: none while the program lists its
-    /// models, and the usual ones for a model it did not list.
+    /// models or for an ACP agent, and the usual ones for a model it did not list.
     pub fn efforts(&self, model: Option<&str>) -> Vec<Effort> {
-        if self.listing == Listing::Asking {
+        if self.listing == Listing::Asking || self.product.harness() == HarnessKind::Acp {
             return Vec::new();
         }
         self.option(model)
@@ -197,7 +216,7 @@ impl ModelMenu {
         model: Option<String>,
         effort: Option<Effort>,
     ) -> (Option<String>, Option<Effort>) {
-        if self.harness == HarnessKind::ClaudeCode {
+        if self.product.harness() == HarnessKind::ClaudeCode {
             return (model, effort);
         }
         if model
@@ -212,7 +231,7 @@ impl ModelMenu {
 
     /// Why the menu has no models yet, or none.
     pub fn listing_note(&self) -> Option<String> {
-        let name = harnesses::name(self.harness);
+        let name = self.product.name();
         match &self.listing {
             Listing::Ready => None,
             Listing::Asking => Some(format!("Asking {name} for its models")),
@@ -254,6 +273,7 @@ pub fn default_mode(harness: HarnessKind) -> Option<PermissionMode> {
     match harness {
         HarnessKind::ClaudeCode => None,
         HarnessKind::Codex => Some(PermissionMode::Auto),
+        HarnessKind::Acp => Some(PermissionMode::Default),
     }
 }
 

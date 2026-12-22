@@ -291,7 +291,11 @@ fn what_for(
     }
     let provider = match profiles::billing(state, from, label.id) {
         Billing::Provider(route) => Some(route),
-        Billing::Plan | Billing::Console | Billing::Environment | Billing::NotSignedIn => None,
+        Billing::Plan
+        | Billing::Console
+        | Billing::Environment
+        | Billing::NotSignedIn
+        | Billing::OwnModels => None,
     };
     let environment = uses_environment(state, from, label.id);
     if label.id.is_default() {
@@ -375,11 +379,14 @@ pub fn copy(state: &mut AppState) -> Vec<Outgoing> {
                 folder: None,
                 credentials,
                 harness: profiles::harness(state, from, row.label.id),
+                program: profiles::profile(state, from, row.label.id)
+                    .and_then(|profile| profile.program.clone()),
             }),
             CopyWhat::NameDefault { .. } => Request::ProfilesChange(ProfileChangeParams {
                 profile: ProfileId::DEFAULT,
                 name: Some(name.clone()),
                 credentials: Some(credentials),
+                program: None,
             }),
             CopyWhat::AlreadyThere | CopyWhat::DefaultKept { .. } => continue,
         };
@@ -480,6 +487,7 @@ mod tests {
             folder: PathBuf::from(folder),
             credentials,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         }
     }
 
@@ -797,6 +805,29 @@ mod tests {
         assert_eq!(profiles::ordered_ids(&state, devbox), daemon_order);
     }
 
+    /// The daemon refuses an ACP profile without its command.
+    #[test]
+    fn the_copy_of_an_acp_profile_takes_its_program_along() {
+        let (mut state, _) = two_machines();
+        let program = serde_json::from_str(r#"{"command": "opencode acp"}"#).ok();
+        let lab = the_machine_mut(&mut state)
+            .profiles
+            .iter_mut()
+            .find(|profile| profile.name == "Lab")
+            .unwrap();
+        lab.harness = HarnessKind::Acp;
+        lab.program = program.clone();
+        open(&mut state);
+
+        let sent = copy(&mut state);
+
+        assert!(sent.iter().any(|outgoing| matches!(
+            &outgoing.request,
+            Request::ProfilesAdd(params)
+                if params.harness == HarnessKind::Acp && params.program == program
+        )));
+    }
+
     #[test]
     fn the_copy_adds_the_new_profiles_and_names_the_default_one_when_ticked() {
         let (mut state, devbox) = two_machines();
@@ -819,6 +850,7 @@ mod tests {
                         profile: ProfileId::DEFAULT,
                         name: Some("Personal".to_owned()),
                         credentials: Some(CredentialSource::SignIn),
+                        program: None,
                     }),
                     devbox
                 ),
@@ -828,6 +860,7 @@ mod tests {
                         folder: None,
                         credentials: CredentialSource::Environment,
                         harness: HarnessKind::ClaudeCode,
+                        program: None,
                     }),
                     devbox
                 ),
@@ -837,6 +870,7 @@ mod tests {
                         folder: None,
                         credentials: CredentialSource::SignIn,
                         harness: HarnessKind::ClaudeCode,
+                        program: None,
                     }),
                     devbox
                 ),
@@ -956,6 +990,7 @@ mod tests {
                     profile: ProfileId::DEFAULT,
                     name: Some("Main".to_owned()),
                     credentials: Some(CredentialSource::SignIn),
+                    program: None,
                 }),
                 MACHINE
             )]

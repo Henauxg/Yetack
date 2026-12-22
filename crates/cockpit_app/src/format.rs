@@ -57,12 +57,16 @@ const CODEX_MODES: [PermissionMode; 4] = [
     PermissionMode::BypassPermissions,
 ];
 
+/// The one mode of an ACP agent, whose program has modes of its own.
+const ACP_MODES: [PermissionMode; 1] = [PermissionMode::Default];
+
 /// The modes the mode menu offers for a program; the others show only when an agent already runs
 /// in them.
 pub fn mode_choices(harness: HarnessKind) -> &'static [PermissionMode] {
     match harness {
         HarnessKind::ClaudeCode => &CLAUDE_CODE_MODES,
         HarnessKind::Codex => &CODEX_MODES,
+        HarnessKind::Acp => &ACP_MODES,
     }
 }
 
@@ -172,6 +176,8 @@ pub fn subagent_status_class(status: SubagentStatus) -> &'static str {
 /// The mode as its program names it.
 pub fn mode_label(harness: HarnessKind, mode: PermissionMode) -> &'static str {
     match (harness, mode) {
+        // An ACP agent has no other mode.
+        (HarnessKind::Acp, _) => "As its program asks",
         (_, PermissionMode::Default) => "Ask first",
         (HarnessKind::ClaudeCode, PermissionMode::AcceptEdits) => "Accept edits",
         (HarnessKind::Codex, PermissionMode::AcceptEdits) => "Work in the folder",
@@ -186,6 +192,7 @@ pub fn mode_label(harness: HarnessKind, mode: PermissionMode) -> &'static str {
 
 pub fn mode_description(harness: HarnessKind, mode: PermissionMode) -> &'static str {
     match (harness, mode) {
+        (HarnessKind::Acp, _) => "The program's own settings say what it asks you",
         (HarnessKind::ClaudeCode, PermissionMode::Default) => "Asks before edits and commands",
         (HarnessKind::Codex, PermissionMode::Default) => {
             "Runs commands that only read, asks before the others and before edits"

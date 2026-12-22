@@ -17,6 +17,7 @@ use cockpit_app::state::machine_sources::{
     self, ListedState, SourceMachine, SourceState, SourceStep,
 };
 use cockpit_app::state::machines::{self, Adding, MachineChange};
+use cockpit_app::state::product::Product;
 use cockpit_app::state::server_setup::{self, InstallReport, SetupRun};
 use cockpit_app::state::source_stop::{self, StopRun};
 use cockpit_app::state::update_offer::{self, VersionGap};
@@ -26,13 +27,13 @@ use cockpit_app::state::update_plan::{
 };
 use cockpit_app::state::{
     self, AgentEntry, Alert, AppState, ConnectionState, Drafts, LastError, MachineState, Outgoing,
-    Purpose, TitlePlace, Utf16Offset, actions, field_palette, file_reread, harnesses,
-    notification_levels, past_sessions, terminals,
+    Purpose, TitlePlace, Utf16Offset, actions, field_palette, file_reread, notification_levels,
+    past_sessions, terminals,
 };
 use cockpit_app::{format, sample};
 use cockpit_client::{Backoff, RequestError, SessionError, Transport};
 use cockpit_link::{Ended, Link, LinkMessage, Router, Shell, TerminalOutput, ToLink};
-use cockpit_protocol::{AgentId, HarnessKind, PROGRAM, Request};
+use cockpit_protocol::{AgentId, PROGRAM, Request};
 use dioxus::desktop::DesktopContext;
 use dioxus::dioxus_core::spawn_forever;
 use dioxus::prelude::*;
@@ -158,8 +159,8 @@ impl Cockpit {
     }
 
     /// The program `agent` runs in, without following the state: an agent keeps its program.
-    pub fn harness(&self, agent: AgentId) -> HarnessKind {
-        harnesses::of_agent(&self.state.peek(), agent)
+    pub fn product(&self, agent: AgentId) -> Product {
+        Product::of_agent(&self.state.peek(), agent)
     }
 
     /// Takes a request to its machine's task, for a task of `cockpit_link` that changes the state

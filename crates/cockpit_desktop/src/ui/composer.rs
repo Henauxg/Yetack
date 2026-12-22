@@ -3,20 +3,21 @@
 //! agent map, the prompt cache timer, Send later, and Send and Stop.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use cockpit_app::format;
 use cockpit_app::keymap::Command;
+use cockpit_app::state::agent_options::AgentOptions;
 use cockpit_app::state::composer::{EndButton, STOP_AFTER_SEND};
+use cockpit_app::state::product::Product;
 use cockpit_app::state::send_later::{self, SEND_LATER};
 use cockpit_app::state::sending::{SendingPlace, SendingPrompt};
 use cockpit_app::state::{
     PaletteOrigin, Popover, actions, agent_map, harnesses, profiles, waiting_messages,
 };
-use cockpit_protocol::{
-    AgentId, AgentStatus, HarnessKind, Image, PromptDelivery, PromptId, SubagentStatus,
-};
+use cockpit_protocol::{AgentId, AgentStatus, Image, PromptDelivery, PromptId, SubagentStatus};
 use dioxus::prelude::*;
 
 use crate::bridge::{self, COMPOSER_ID};
@@ -28,15 +29,24 @@ use crate::ui::move_bar::MoveBar;
 use crate::ui::palette::Palette;
 use crate::ui::presence::Presence;
 use crate::ui::prompt_box::{PromptBox, PromptTarget};
-use crate::ui::prompt_menus::{AgentModeMenu, AgentModelMenu, ModePick, ModelPick};
+use crate::ui::prompt_menus::{
+    AgentModeMenu, AgentModelMenu, AgentOptionsMenu, AgentOwnModeMenu, ModePick, ModelPick,
+};
 use crate::ui::quotes::{QuoteRows, chat_is_wide};
 use crate::ui::send_later::SendLaterMenu;
 use crate::ui::waiting_prompts::WaitingPrompts;
 
-fn placeholder(status: AgentStatus, harness: HarnessKind, commands: bool) -> String {
-    let speaker = harnesses::speaker(harness);
+fn placeholder(status: AgentStatus, program: Product, commands: bool) -> String {
+    let speaker = program.speaker();
+    let harness = program.harness();
     match status {
-        AgentStatus::NeedsYou => format!("Answer above, or tell {speaker} what to do instead"),
+        AgentStatus::NeedsYou => {
+            let named = program.named();
+            format!("Answer above, or tell {named} what to do instead")
+        }
+        AgentStatus::Working if !harnesses::steers(harness) => {
+            format!("{speaker} reads this {}.", harnesses::read_moment(harness))
+        }
         AgentStatus::Working => format!(
             "{speaker} reads this {}. Alt+Enter waits for the turn to end.",
             harnesses::read_moment(harness)
@@ -56,12 +66,15 @@ fn end_label(end: EndButton) -> &'static str {
     }
 }
 
-fn end_title(end: EndButton, harness: HarnessKind) -> String {
+fn end_title(end: EndButton, program: Product) -> String {
     match end {
         EndButton::Stop => end_label(end).to_owned(),
+        EndButton::SendNow if !harnesses::steers(program.harness()) => {
+            "Send the message (Enter). It waits for the turn to end.".to_owned()
+        }
         EndButton::SendNow => format!(
             "{} (Enter). Alt+Enter queues it until the turn ends.",
-            waiting_messages::send_now_title(harness)
+            waiting_messages::send_now_title(program)
         ),
         EndButton::Send => "Send the message (Enter)".to_owned(),
     }
@@ -122,6 +135,8 @@ pub fn Composer() -> Element {
     let effort = summary.effort;
     let mode = summary.mode;
     let harness = summary.harness;
+    let program = Product::of_summary(&state, summary);
+    let options = AgentOptions::of(&state, agent).map(Rc::new);
     let commands = actions::has_commands(&state, agent);
     let menu_name = actions::menu_name(commands);
     let can_send = !exited && !draft.is_empty();
@@ -158,10 +173,18 @@ pub fn Composer() -> Element {
                     Palette { agent, origin }
                 }
                 Presence { open: popover == Some(Popover::Model),
-                    AgentModelMenu { agent, model: model.clone(), effort }
+                    if let Some(options) = options.clone() {
+                        AgentOptionsMenu { agent, program, options }
+                    } else {
+                        AgentModelMenu { agent, model: model.clone(), effort }
+                    }
                 }
                 Presence { open: popover == Some(Popover::Mode),
-                    AgentModeMenu { agent, harness, mode }
+                    if let Some(options) = options.clone() {
+                        AgentOwnModeMenu { agent, program, options }
+                    } else {
+                        AgentModeMenu { agent, harness, mode }
+                    }
                 }
                 Presence { open: later_open,
                     SendLaterMenu { agent }
@@ -171,12 +194,18 @@ pub fn Composer() -> Element {
                 WaitingPrompts { agent, prompts: waiting, sending, scheduled, hold, images: waiting_images }
                 PromptBox {
                     target: PromptTarget::Composer(agent),
-                    placeholder: placeholder(status, harness, commands),
+                    placeholder: placeholder(status, program, commands),
                     aria_label: format!("Message {title}"),
                     rows: 2,
                     disabled: exited,
-                    model: ModelPick::Agent { agent, model, effort },
-                    mode: ModePick::Agent { harness, mode },
+                    model: match options.clone() {
+                        Some(options) => ModelPick::Options { options },
+                        None => ModelPick::Agent { agent, model, effort },
+                    },
+                    mode: match options {
+                        Some(options) => ModePick::Options { options },
+                        None => ModePick::Agent { harness, mode },
+                    },
                     head: rsx! {
                         if !draft.quotes.is_empty() {
                             QuoteRows { agent, quotes: draft.quotes.clone(), wide: chat_is_wide(&state, agent) }
@@ -226,7 +255,7 @@ pub fn Composer() -> Element {
                                 (_, false) => "send-button",
                             },
                             aria_label: end_label(end),
-                            title: end_title(end, harness),
+                            title: end_title(end, program),
                             disabled: end == EndButton::Send && !can_send && !resting,
                             aria_disabled: resting,
                             oncontextmenu: move |event| {
@@ -273,25 +302,25 @@ mod tests {
 
     #[test]
     fn the_composer_names_who_reads_the_message_and_when() {
-        let working = |harness| placeholder(AgentStatus::Working, harness, true);
+        let working = |program| placeholder(AgentStatus::Working, program, true);
 
         assert_eq!(
-            working(HarnessKind::ClaudeCode),
+            working(Product::ClaudeCode),
             "Claude reads this at its next step. Alt+Enter waits for the turn to end."
         );
         assert_eq!(
-            working(HarnessKind::Codex),
+            working(Product::Codex),
             "Codex reads this at once. Alt+Enter waits for the turn to end."
         );
         assert_eq!(
-            end_title(EndButton::SendNow, HarnessKind::Codex),
+            end_title(EndButton::SendNow, Product::Codex),
             "Send now: Codex reads it at once (Enter). Alt+Enter queues it until the turn ends."
         );
     }
 
     #[test]
     fn a_program_without_commands_gets_no_word_of_them() {
-        let idle = |commands| placeholder(AgentStatus::Idle, HarnessKind::Codex, commands);
+        let idle = |commands| placeholder(AgentStatus::Idle, Product::Codex, commands);
 
         assert_eq!(idle(false), "Ask for a change.");
         assert_eq!(

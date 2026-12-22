@@ -1,7 +1,8 @@
 use std::path::Path;
 
 use cockpit_protocol::{
-    CONSOLE_LOGIN_FLAG, ClaudeRoute, HarnessKind, LoginKind, Profile, ProfileState, SignIn,
+    AcpProgram, CONSOLE_LOGIN_FLAG, ClaudeRoute, HarnessKind, LoginKind, Profile, ProfileState,
+    SignIn,
 };
 
 use crate::daemon_config::{
@@ -19,6 +20,8 @@ const POWERSHELL_QUOTES: [char; 5] = [SINGLE_QUOTE, '\u{2018}', '\u{2019}', '\u{
 const AUTH_LOGIN: &str = "auth login";
 /// Codex's, after `codex`: by a code, since a browser may run on another machine.
 const CODEX_LOGIN: &str = "login --device-auth";
+/// The words of a command that make a program speak the Agent Client Protocol.
+const ACP_WORDS: [&str; 3] = ["acp", "--acp", "--experimental-acp"];
 /// The characters besides ASCII letters and digits that a word of the Claude command may hold
 /// unquoted in a sign-in command: neither shell gives them a meaning inside a word.
 const PLAIN_PUNCTUATION: [char; 5] = ['-', '_', '.', '/', ':'];
@@ -68,6 +71,22 @@ impl SignInShell {
     fn codex_command(self, folder: &Path, program: &TerminalName) -> String {
         let program = self.program(program, DEFAULT_CODEX_PROGRAM);
         self.with_folder(CODEX_HOME_ENV, folder, &format!("{program} {CODEX_LOGIN}"))
+    }
+
+    /// The command that opens an ACP profile's program as its user knows it, to sign in there: the
+    /// agents' command without the words that make it speak the protocol.
+    fn acp_command(self, folder: &Path, program: &AcpProgram) -> String {
+        let mut words = vec![program.command.program().to_owned()];
+        let args = program.command.leading_args().iter();
+        words.extend(
+            args.filter(|word| !ACP_WORDS.contains(&word.as_str()))
+                .cloned(),
+        );
+        let command = self.program(&TerminalName::Words(words), "");
+        let variables = program.folder_variables.iter();
+        variables.fold(command, |command, variable| {
+            self.with_folder(variable.as_str(), folder, &command)
+        })
     }
 
     /// What runs `program`, whose plain name is `plain`.
@@ -161,6 +180,9 @@ pub(crate) fn sign_in_command(
     if profile.harness == HarnessKind::Codex {
         return shell.codex_command(&profile.folder, program);
     }
+    if let Some(program) = &profile.program {
+        return shell.acp_command(&profile.folder, program);
+    }
     let variable = if profile.id.is_default() && source == ClaudeConfigSource::Home {
         None
     } else {
@@ -189,8 +211,8 @@ pub(crate) fn profile_state(
         spend: None,
         route: match profile.harness {
             HarnessKind::ClaudeCode => route(&profile),
-            // The app names no route of Codex's.
-            HarnessKind::Codex => ClaudeRoute::default(),
+            // The app names no route of the others.
+            HarnessKind::Codex | HarnessKind::Acp => ClaudeRoute::default(),
         },
         profile,
     }
@@ -213,6 +235,30 @@ mod tests {
     }
 
     #[test]
+    fn an_acp_profile_signs_in_in_its_program() {
+        let program = |text: &str| serde_json::from_str::<AcpProgram>(text).unwrap();
+        let folder = Path::new("/home/sam/.acp-work");
+        let qwen = program(r#"{"command":"qwen --acp","folder_variables":["QWEN_HOME"]}"#);
+        let opencode = program(
+            r#"{"command":"opencode acp","folder_variables":["XDG_CONFIG_HOME","XDG_DATA_HOME"]}"#,
+        );
+        let plain = program(r#"{"command":"'/opt/my tools/agy' acp --sandbox"}"#);
+
+        let posix = |program| SignInShell::Posix.acp_command(folder, program);
+        assert_eq!(posix(&qwen), "QWEN_HOME='/home/sam/.acp-work' qwen");
+        assert_eq!(
+            posix(&opencode),
+            "XDG_DATA_HOME='/home/sam/.acp-work' XDG_CONFIG_HOME='/home/sam/.acp-work' opencode"
+        );
+        assert_eq!(posix(&plain), "'/opt/my tools/agy' --sandbox");
+        assert_eq!(posix(&program(r#"{"command":"acp acp"}"#)), "acp");
+        assert_eq!(
+            SignInShell::PowerShell.acp_command(folder, &qwen),
+            "$env:QWEN_HOME = '/home/sam/.acp-work'; qwen; Remove-Item Env:QWEN_HOME"
+        );
+    }
+
+    #[test]
     fn a_codex_profile_signs_in_by_a_code() {
         let profile = Profile {
             id: ProfileId::new(3),
@@ -220,6 +266,7 @@ mod tests {
             folder: PathBuf::from("/home/sam/.codex-work"),
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::Codex,
+            program: None,
         };
         let command = |shell| {
             let kind = LoginKind::Subscription;
@@ -345,6 +392,7 @@ mod tests {
             folder: PathBuf::from(folder),
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         };
         let default = profile(ProfileId::DEFAULT, "/home/sam/.claude");
         let work = profile(ProfileId::new(1), "/home/sam/.claude-work");
@@ -390,6 +438,7 @@ mod tests {
             folder: PathBuf::from("/home/sam/.claude-work"),
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         };
 
         let state = profile_state(

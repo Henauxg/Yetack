@@ -12,6 +12,10 @@ use cockpit_protocol::{
 pub(crate) const SUMMARY_MAX_CHARS: usize = 200;
 pub(crate) const TRUNCATED_MARK: &str = "\n[truncated]";
 pub(crate) const ELLIPSIS: char = '…';
+/// The fields of a call's input that the apps read: the text of a command, and the file a call
+/// reads or changes.
+pub(crate) const COMMAND_FIELD: &str = "command";
+pub(crate) const FILE_FIELD: &str = "file_path";
 
 /// The most of a tool's output a transcript item keeps, so that a history page stays small.
 pub(crate) const MAX_OUTPUT_BYTES: usize = 64 * 1024;

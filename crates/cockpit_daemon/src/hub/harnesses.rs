@@ -130,6 +130,13 @@ impl Hub {
                     "the daemon does not update Codex yet".to_owned(),
                 )),
             ),
+            HarnessKind::Acp => respond(
+                reply,
+                Err(ErrorBody::new(
+                    ErrorCode::Unsupported,
+                    "the daemon does not update the programs of ACP profiles".to_owned(),
+                )),
+            ),
         }
     }
 

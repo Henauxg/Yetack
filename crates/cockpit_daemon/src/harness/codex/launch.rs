@@ -17,8 +17,11 @@ use crate::store::{self, RawLog, StoreError};
 const SERVER_ARG: &str = "app-server";
 /// Codex's own setting for its folder, which holds its login, settings and sessions.
 pub(crate) const CODEX_HOME_ENV: &str = "CODEX_HOME";
+const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
+const CODEX_API_KEY_ENV: &str = "CODEX_API_KEY";
 /// The keys and tokens Codex prefers to the folder's login.
-const CREDENTIALS_ENV: [&str; 3] = ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
+pub(crate) const CREDENTIALS_ENV: [&str; 3] =
+    [OPENAI_API_KEY_ENV, CODEX_API_KEY_ENV, "CODEX_ACCESS_TOKEN"];
 
 /// What an agent's `codex` gets from its profile.
 #[derive(Debug, Clone, PartialEq, Eq)]

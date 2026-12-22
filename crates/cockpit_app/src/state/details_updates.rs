@@ -210,6 +210,7 @@ mod tests {
 
     fn answer_details(state: &mut AppState, details: AgentDetails, last_seq: u64) {
         let last_seq = Some(Seq::new(last_seq));
+        let details = Box::new(details);
         answer(state, Ok(ResponseBody::Details { details, last_seq }));
     }
 

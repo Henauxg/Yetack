@@ -1030,6 +1030,7 @@ impl Reader {
                 }),
                 answer: AnswerState::Waiting,
                 tool_call: tool_item,
+                always: Vec::new(),
             }),
         };
         // A question or a plan takes the place of its tool call's item, which says nothing more.
@@ -2137,6 +2138,7 @@ mod tests {
         let answer = Answer::Approval(ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         });
         let answered = view
             .answer(&PendingId::new("req-1".to_owned()), answer)
@@ -2160,6 +2162,7 @@ mod tests {
             Answer::Approval(ApprovalAnswer {
                 decision: ApprovalDecision::Deny,
                 message: None,
+                always: None,
             }),
         );
         assert!(
@@ -2174,6 +2177,7 @@ mod tests {
         let allow = Answer::Approval(ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         });
         let pending = PendingId::new("req-1".to_owned());
         apply(
@@ -2234,6 +2238,7 @@ mod tests {
             Answer::Approval(ApprovalAnswer {
                 decision: ApprovalDecision::Allow,
                 message: None,
+                always: None,
             }),
         );
         assert!(matches!(mismatched_kind, Err(AnswerError::Mismatch(_))));
@@ -2930,6 +2935,7 @@ mod tests {
         let answer = Answer::Approval(ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         });
         view.answer(&PendingId::new("req-1".to_owned()), answer)
             .unwrap();
@@ -4286,6 +4292,7 @@ mod tests {
         let answer = Answer::Approval(ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         });
         view.answer(&PendingId::new("req-1".to_owned()), answer)
             .unwrap();

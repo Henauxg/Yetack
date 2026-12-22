@@ -389,7 +389,7 @@ fn StartForm(form: NewAgentForm) -> Element {
         let menu = ModelMenu::of(&state, form.machine, profile);
         (claude_defaults::shown(&state, &form), menu)
     };
-    let harness = menu.harness;
+    let harness = menu.product.harness();
     rsx! {
         div { class: "page-body",
             div { class: "field-group",

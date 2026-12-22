@@ -559,7 +559,7 @@ mod tests {
                 GroupItem::Row(_) => None,
             })
             .collect();
-        assert_eq!(lines, [("kestrel", 2), ("atlas", 2)]);
+        assert_eq!(lines, [("kestrel", 2), ("atlas", 3)]);
     }
 
     #[test]
@@ -587,7 +587,7 @@ mod tests {
         );
         assert_eq!(filtered.project.unwrap().chosen.as_deref(), Some("Ledger"));
         let all = filtered.chips.iter().find(|chip| chip.label() == "All");
-        assert_eq!(all.map(|chip| chip.count), Some(11));
+        assert_eq!(all.map(|chip| chip.count), Some(12));
     }
 
     /// The chips keep one choice in the shared filter, which hides statuses, and read it back.

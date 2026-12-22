@@ -161,6 +161,7 @@ mod tests {
             folder,
             credentials,
             harness: HarnessKind::ClaudeCode,
+            program: None,
         }
     }
 

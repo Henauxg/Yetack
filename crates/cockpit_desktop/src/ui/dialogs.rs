@@ -7,7 +7,7 @@ use cockpit_app::prefs::EscStop;
 use cockpit_app::state::actions::{self, Direction};
 use cockpit_app::state::folder_field::FieldOwner;
 use cockpit_app::state::machines::MachineName;
-use cockpit_app::state::{Dialog, TerminalFolderForm, harnesses, terminal_folder};
+use cockpit_app::state::{Dialog, TerminalFolderForm, terminal_folder};
 use cockpit_app::{format, path_style};
 use cockpit_protocol::{AgentId, AgentStatus};
 use dioxus::html::geometry::ScreenPoint;
@@ -262,7 +262,7 @@ fn StopAgentDialog(agent: AgentId) -> Element {
         };
         entry.summary.title.clone()
     };
-    let speaker = harnesses::speaker(cockpit.harness(agent));
+    let speaker = cockpit.product(agent).speaker();
     let written = cockpit
         .drafts
         .read()

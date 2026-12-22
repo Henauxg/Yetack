@@ -5,12 +5,12 @@
 use std::collections::BTreeSet;
 
 use cockpit_protocol::{
-    AnswerState, Approval, ApprovalDecision, HarnessKind, ItemBody, ItemId, NoticeKind, Plan,
-    PlanDecision, Question, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome,
+    AnswerState, Approval, ApprovalDecision, ItemBody, ItemId, NoticeKind, Plan, PlanDecision,
+    Question, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome,
 };
 
-use super::app_state::AgentEntry;
-use super::harnesses;
+use super::app_state::{AgentEntry, AppState};
+use super::product::Product;
 use super::transcript::{self, HistoryState};
 use crate::format;
 
@@ -21,14 +21,14 @@ const MIN_FENCE: usize = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Speaker {
     You,
-    Agent(HarnessKind),
+    Agent(Product),
 }
 
 impl Speaker {
     fn heading(self) -> String {
         match self {
             Self::You => "## You".to_owned(),
-            Self::Agent(harness) => format!("## {}", harnesses::speaker(harness)),
+            Self::Agent(program) => format!("## {}", program.speaker()),
         }
     }
 }
@@ -46,10 +46,10 @@ pub fn is_complete(entry: &AgentEntry) -> bool {
 
 /// The conversation the window holds. A subagent's own items are left out: its call's line
 /// stands for them.
-pub fn conversation_markdown(entry: &AgentEntry) -> String {
+pub fn conversation_markdown(state: &AppState, entry: &AgentEntry) -> String {
     let mut parts = vec![Part::Paragraph(format!("# {}", entry.summary.title))];
-    let harness = entry.summary.harness;
-    let answers = Speaker::Agent(harness);
+    let program = Product::of_summary(state, &entry.summary);
+    let answers = Speaker::Agent(program);
     let mut speaker = None;
     let mut say = |parts: &mut Vec<Part>, from: Speaker, part: Part| {
         if speaker != Some(from) {
@@ -99,7 +99,7 @@ pub fn conversation_markdown(entry: &AgentEntry) -> String {
             }
             ItemBody::Plan(plan) => {
                 say(&mut parts, answers, Part::Paragraph(plan.markdown.clone()));
-                if let Some(line) = plan_line(harness, plan) {
+                if let Some(line) = plan_line(program, plan) {
                     say(&mut parts, answers, Part::ListLine(line));
                 }
             }
@@ -157,8 +157,8 @@ fn approval_line(approval: &Approval) -> Option<String> {
 }
 
 /// "- Plan approved, Claude asks before each edit". `None` while it waits.
-fn plan_line(harness: HarnessKind, plan: &Plan) -> Option<String> {
-    let speaker = harnesses::speaker(harness);
+fn plan_line(program: Product, plan: &Plan) -> Option<String> {
+    let speaker = program.named();
     let outcome = match &plan.answer {
         AnswerState::Waiting => return None,
         AnswerState::Answered(answer) => match (answer.decision, &answer.message) {
@@ -263,8 +263,8 @@ mod tests {
     use std::time::Duration;
 
     use cockpit_protocol::{
-        AgentStatus, ApprovalAnswer, AskedQuestion, Base64, CostUsd, HistoryPage, Image,
-        ImageMediaType, OlderItems, PendingId, PlanAnswer, QuestionAnswer, QuestionOption,
+        AgentStatus, ApprovalAnswer, AskedQuestion, Base64, CostUsd, HarnessKind, HistoryPage,
+        Image, ImageMediaType, OlderItems, PendingId, PlanAnswer, QuestionAnswer, QuestionOption,
         Selection, TokenUsage, UserMessage,
     };
     use serde_json::Value;
@@ -398,7 +398,7 @@ mod tests {
             OlderItems::None,
         );
 
-        let markdown = conversation_markdown(&entry);
+        let markdown = conversation_markdown(&AppState::new(), &entry);
 
         assert_eq!(
             markdown,
@@ -446,7 +446,7 @@ Thanks
         entry.summary.harness = HarnessKind::Codex;
 
         assert_eq!(
-            conversation_markdown(&entry),
+            conversation_markdown(&AppState::new(), &entry),
             "# Agent 1\n\n## Codex\n\n1. Rename the module\n\n- Plan approved, Codex edits files without asking\n"
         );
     }
@@ -466,7 +466,7 @@ Thanks
         );
 
         assert_eq!(
-            conversation_markdown(&entry),
+            conversation_markdown(&AppState::new(), &entry),
             "# Agent 1\n\n_Message from another session: The cart test passes now._\n"
         );
     }
@@ -483,6 +483,7 @@ Thanks
                 reason: None,
                 answer,
                 tool_call: Some(ItemId::new(call)),
+                always: Vec::new(),
             })
         };
         let plan = |answer| {
@@ -506,6 +507,7 @@ Thanks
         let denied = AnswerState::Answered(ApprovalAnswer {
             decision: ApprovalDecision::Deny,
             message: Some("Not on main.\nOpen a branch.".to_owned()),
+            always: None,
         });
         let keep_planning = AnswerState::Answered(PlanAnswer {
             decision: PlanDecision::KeepPlanning,
@@ -541,7 +543,7 @@ Thanks
             OlderItems::None,
         );
 
-        let markdown = conversation_markdown(&entry);
+        let markdown = conversation_markdown(&AppState::new(), &entry);
 
         assert_eq!(
             markdown,
@@ -591,7 +593,7 @@ Context usage
         };
         let entry = entry_with(vec![(None, ItemBody::Question(question))], OlderItems::None);
 
-        let markdown = conversation_markdown(&entry);
+        let markdown = conversation_markdown(&AppState::new(), &entry);
 
         assert_eq!(
             markdown,

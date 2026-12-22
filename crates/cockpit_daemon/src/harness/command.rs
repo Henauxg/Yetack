@@ -2,6 +2,7 @@ use std::path::Path;
 
 use tokio::sync::mpsc;
 
+use crate::harness::acp::{self, AcpCommand};
 use crate::harness::claude::{self, ClaudeCommand};
 use crate::harness::codex::{self, CodexCommand};
 use crate::process::{ProcessError, ProcessEvent, Spawned};
@@ -12,6 +13,7 @@ use crate::store::RawLog;
 pub(crate) enum AgentCommand {
     Claude(ClaudeCommand),
     Codex(CodexCommand),
+    Acp(AcpCommand),
 }
 
 impl AgentCommand {
@@ -19,6 +21,7 @@ impl AgentCommand {
         match self {
             Self::Claude(command) => &command.folder,
             Self::Codex(command) => &command.folder,
+            Self::Acp(command) => &command.folder,
         }
     }
 
@@ -38,6 +41,7 @@ impl AgentCommand {
         match self {
             Self::Claude(command) => claude::spawn(command, raw_log, events, wrap),
             Self::Codex(command) => codex::spawn(command, raw_log, events, wrap),
+            Self::Acp(command) => acp::spawn(command, raw_log, events, wrap),
         }
     }
 }

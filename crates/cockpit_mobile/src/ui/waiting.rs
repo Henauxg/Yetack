@@ -26,7 +26,7 @@ pub fn WaitingMessages(agent: AgentId) -> Element {
     let slots = waiting_view::slots(drawn.peek().as_deref().unwrap_or_default(), rows());
     drawn.set(Some(slots.clone()));
     rsx! {
-        div { class: "waiting-rows", role: "list", aria_label: waiting_messages::list_name(phone.harness(agent)),
+        div { class: "waiting-rows", role: "list", aria_label: waiting_messages::list_name(phone.product(agent)),
             for slot in slots {
                 WaitingSlot { key: "{slot.key:?}", agent, row: slot.row, instant: instant || slot.instant }
             }

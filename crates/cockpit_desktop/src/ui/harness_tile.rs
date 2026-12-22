@@ -1,16 +1,21 @@
 //! The logo of a program agents run in, alone, on a tile, or on an agent's badge.
 
 use cockpit_app::state::agent_badge::AgentBadge;
-use cockpit_app::state::harnesses;
-use cockpit_protocol::HarnessKind;
+use cockpit_app::state::product::Product;
 use dioxus::prelude::*;
 
 use crate::ui::profiles::color_style;
 
-/// As high as the text around it. A screen reader skips it: the program's name goes beside it, or
-/// in the label of its place.
+/// What the tile of a program without a logo shows.
+const TILE_LETTERS: &str = "AC";
+
+/// As high as the text around it. Nothing for a program without a logo. A screen reader skips it:
+/// the program's name goes beside it, or in the label of its place.
 #[component]
-pub fn HarnessLogo(harness: HarnessKind) -> Element {
+pub fn HarnessLogo(program: Product) -> Element {
+    let Some(path) = program.logo_path() else {
+        return rsx! {};
+    };
     rsx! {
         svg {
             class: "harness-logo",
@@ -19,15 +24,21 @@ pub fn HarnessLogo(harness: HarnessKind) -> Element {
             fill_rule: "evenodd",
             clip_rule: "evenodd",
             "aria-hidden": "true",
-            path { d: harnesses::logo_path(harness) }
+            path { d: path }
         }
     }
 }
 
 #[component]
-pub fn HarnessTile(harness: HarnessKind) -> Element {
+pub fn HarnessTile(program: Product) -> Element {
     rsx! {
-        span { class: "harness-tile", aria_hidden: true, HarnessLogo { harness } }
+        span { class: "harness-tile", aria_hidden: true,
+            if program.logo_path().is_some() {
+                HarnessLogo { program }
+            } else {
+                span { class: "tile-letters", "{TILE_LETTERS}" }
+            }
+        }
     }
 }
 
@@ -46,8 +57,8 @@ pub fn AgentBadgeView(badge: AgentBadge) -> Element {
             class,
             style: color.map(color_style),
             title: "{title}",
-            if let Some(harness) = logo {
-                HarnessLogo { harness }
+            if let Some(program) = logo {
+                HarnessLogo { program }
             }
             if let Some(letters) = letters {
                 span { aria_hidden: true, "{letters}" }

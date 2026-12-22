@@ -406,6 +406,7 @@ fn approve(decision: ApprovalDecision, message: Option<&str>) -> Answer {
     Answer::Approval(ApprovalAnswer {
         decision,
         message: message.map(str::to_owned),
+        always: None,
     })
 }
 
@@ -1410,6 +1411,7 @@ async fn a_codex_profile_added_from_the_app_gets_its_folder() {
         folder: Some(folder.clone()),
         credentials: CredentialSource::SignIn,
         harness: HarnessKind::Codex,
+        program: None,
     });
 
     let Ok(ResponseBody::Profile(added)) = codex.ask(add).await else {
