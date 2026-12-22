@@ -26,7 +26,7 @@ use super::pages::{Page, PageKey, Pages};
 use super::past_sessions::ResumeForm;
 use super::projects::{ProjectKey, RuleKind};
 use super::relocate::{FormId, SizeFor};
-use super::reopen_files::ClosedTabs;
+use super::reopen_files::{ClosedDock, ClosedTabs};
 use super::send_later::{Pending, SendLaterForm};
 use super::stop_session::StopIdleView;
 use super::tasks::{TaskKey, TasksUi};
@@ -485,7 +485,7 @@ pub struct BranchCard {
 /// The agent closed last, which the undo note brings back for a few seconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosedAgent {
-    /// Tells this close from the next one, whose note replaces it.
+    /// The note's id. The next close has another, and its note replaces this one.
     pub serial: u32,
     pub agent: AgentId,
     pub title: String,
@@ -1018,7 +1018,8 @@ pub struct UiState {
     pub title_edit: Option<TitleEdit>,
     /// The notes at the bottom left: errors, and what an action did.
     pub errors: Vec<ErrorNote>,
-    next_error: u32,
+    /// The id of the next note: an error, what an action did, or a close to undo.
+    next_note: u32,
     /// The agents whose chat is scrolled up, each with the last entry it held when it left its
     /// bottom (`None` when it held none). The entries after it arrived since.
     pub chat_scrolled_up: BTreeMap<AgentId, Option<ItemId>>,
@@ -1047,7 +1048,8 @@ pub struct UiState {
     pub closing: BTreeSet<AgentId>,
     /// The undo note's agent.
     pub closed: Option<ClosedAgent>,
-    next_closed: u32,
+    /// The dock whose files closed last, while a note offers them back.
+    pub closed_dock: Option<ClosedDock>,
     pub reopening: Option<Reopening>,
     /// The agents whose chat shows its find (Ctrl+F). Each agent keeps its own.
     pub chat_finds: BTreeSet<AgentId>,
@@ -1100,7 +1102,7 @@ impl Default for UiState {
             mcp_auth_checks: AuthChecks::new(),
             title_edit: None,
             errors: Vec::new(),
-            next_error: 0,
+            next_note: 0,
             chat_scrolled_up: BTreeMap::new(),
             chat_new_from: BTreeMap::new(),
             perf_info: false,
@@ -1114,7 +1116,7 @@ impl Default for UiState {
             branch_card: None,
             closing: BTreeSet::new(),
             closed: None,
-            next_closed: 0,
+            closed_dock: None,
             reopening: None,
             chat_finds: BTreeSet::new(),
             find_focus: FindFocus::default(),
@@ -1165,14 +1167,23 @@ impl UiState {
     }
 
     fn note(&mut self, text: String, kind: NoteKind) {
-        self.errors.push(ErrorNote {
-            id: self.next_error,
-            text,
-            kind,
-        });
-        self.next_error = self.next_error.wrapping_add(1);
-        let excess = self.errors.len().saturating_sub(MAX_ERRORS);
-        self.errors.drain(..excess);
+        let id = self.take_note_id();
+        self.errors.push(ErrorNote { id, text, kind });
+        if self.errors.len() > MAX_ERRORS {
+            // What an action did gives way before an error does.
+            let oldest = self
+                .errors
+                .iter()
+                .position(|note| note.kind == NoteKind::Info)
+                .unwrap_or(0);
+            self.errors.remove(oldest);
+        }
+    }
+
+    pub(super) fn take_note_id(&mut self) -> u32 {
+        let id = self.next_note;
+        self.next_note = id.wrapping_add(1);
+        id
     }
 
     pub fn dismiss(&mut self, id: u32) {
@@ -1187,7 +1198,7 @@ impl UiState {
         project: Option<ProjectKey>,
     ) {
         self.closed = Some(ClosedAgent {
-            serial: self.next_closed,
+            serial: self.take_note_id(),
             agent: summary.id,
             title: summary.title.clone(),
             // A fork that has not started its own session would come back as its original.
@@ -1196,7 +1207,6 @@ impl UiState {
             before,
             project,
         });
-        self.next_closed = self.next_closed.wrapping_add(1);
     }
 
     /// Hides the undo note of the close numbered `serial`, unless a later close replaced it.
@@ -1504,6 +1514,12 @@ mod tests {
 
         let texts: Vec<&str> = ui.errors.iter().map(|note| note.text.as_str()).collect();
         assert_eq!(texts, ["error 2", "error 3", "error 4", "error 5"]);
+
+        ui.dismiss(ui.errors[3].id);
+        ui.inform("Copied".to_owned());
+        ui.report("error 6".to_owned());
+        let texts: Vec<&str> = ui.errors.iter().map(|note| note.text.as_str()).collect();
+        assert_eq!(texts, ["error 2", "error 3", "error 4", "error 6"]);
 
         let first = ui.errors.first().map(|note| note.id).unwrap();
         ui.dismiss(first);

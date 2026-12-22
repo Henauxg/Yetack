@@ -884,6 +884,128 @@
   margin-bottom: 2px;
 }
 
+/* The other notes at the foot of the sidebar. Each is a row of the foot, with the foot's gap and
+   the release note's fold. */
+.foot-notes {
+  display: contents;
+}
+
+.release-note.foot-note {
+  position: relative;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  margin-bottom: 0;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.foot-note .release-dot {
+  margin-top: 6px;
+  background: var(--dim);
+}
+
+.release-note.foot-note.failed {
+  background: rgba(248, 81, 73, 0.1);
+}
+
+.foot-note.failed .release-dot {
+  background: var(--red);
+}
+
+/* Level with the text's first line, which is lower than the button. */
+.foot-note .release-note-close {
+  margin-top: -2px;
+}
+
+/* Two lines, then the title or a click gives the rest. */
+.foot-note-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: -webkit-box;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+button.foot-note-text {
+  border-radius: 4px;
+  transition: color var(--motion-hover) var(--ease);
+}
+
+button.foot-note-text:hover {
+  color: var(--text-bright);
+}
+
+button.foot-note-text:active {
+  color: var(--muted);
+}
+
+.release-note.foot-note.open {
+  flex-wrap: wrap;
+}
+
+.foot-note.open .foot-note-text {
+  flex-basis: calc(100% - 60px);
+  -webkit-line-clamp: none;
+}
+
+.foot-note.open .link-button {
+  order: 1;
+  margin: 0 0 2px 15px;
+}
+
+/* The time a note has left. It stops, as the time does, while the pointer is on the notes. */
+.foot-note-time {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--dim);
+  opacity: 0.4;
+  transform-origin: left;
+  animation: foot-note-time var(--note-life) linear both;
+}
+
+.foot-notes:hover .foot-note-time {
+  animation-play-state: paused;
+}
+
+@keyframes foot-note-time {
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.foot-notes-more {
+  margin-left: 6px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  transition:
+    background var(--motion-hover) var(--ease),
+    color var(--motion-hover) var(--ease);
+}
+
+.foot-notes-more:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.foot-notes-more:active {
+  background: var(--pressed);
+}
+
 /* A newer release in Settings' About. It folds open and shut, and the dialog's gap above it
    closes with it. */
 .release-row-fold {

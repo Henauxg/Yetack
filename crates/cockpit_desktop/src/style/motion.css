@@ -6,6 +6,8 @@
   --motion-hover: 90ms;
   --motion-in: 140ms;
   --motion-out: 100ms;
+  /* How long a note stays that is no error: `NOTE_LIFE` in ui/notes.rs. */
+  --note-life: 8s;
   /* A spinner's 8 frames: 6.7 a second. */
   --motion-steps: 1.2s;
   /* A frame of a running step's square of pixels. */
@@ -669,10 +671,6 @@ html.splitting .sidebar {
   animation: slide-in-left var(--motion-in) var(--ease-out) backwards;
 }
 
-.error-note {
-  animation: rise-in var(--motion-in) var(--ease-out) backwards;
-}
-
 .block-body,
 .subagent-body,
 .compact-search > .tool-io,
@@ -774,6 +772,11 @@ html.splitting .sidebar {
 
   .skeleton {
     animation: none;
+  }
+
+  /* The note still goes when its time is over. */
+  .foot-note-time {
+    display: none;
   }
 
   /* Its red still says that the agent takes a dictation. */

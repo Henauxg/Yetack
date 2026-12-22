@@ -32,6 +32,7 @@ use crate::ui::branch_card::CardHover;
 use crate::ui::grouping::GroupButton;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machines::{machine_icon, run_strip_action};
+use crate::ui::notes::Notes;
 use crate::ui::notification_levels::{self as levels_ui, AppBell, LevelIcon};
 use crate::ui::presence::{Presence, use_presence};
 use crate::ui::profiles::{ProfileLetter, ProfilesButton};
@@ -1407,13 +1408,14 @@ fn RowTimeView(time: RowTime, back: bool) -> Element {
     }
 }
 
-/// The note of a newer release, then Profiles, Machines and the Settings gear. Each machine's
+/// The notes, the one of a newer release, then Profiles, Machines and the Settings gear. Each machine's
 /// panel, or the strip above the list, says how its machine answers.
 #[component]
 fn SidebarFoot() -> Element {
     let cockpit: Cockpit = use_context();
     rsx! {
         div { class: "sidebar-foot",
+            Notes {}
             ReleaseNotice {}
             div { class: "foot-buttons",
                 ProfilesButton {}

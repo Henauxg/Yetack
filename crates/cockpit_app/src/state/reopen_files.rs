@@ -9,6 +9,7 @@ use super::app_state::AppState;
 use super::docks::{Dock, MAIN_DOCKS, TabKey};
 use super::ui_state::{FilePlace, FileView};
 use super::{actions, docks, terminals};
+use crate::path_style::PathStyle;
 
 /// The closes kept for each agent.
 const MAX_CLOSES: usize = 20;
@@ -16,8 +17,19 @@ const MAX_CLOSES: usize = 20;
 /// File tabs that closed together, and their dock as it was before.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosedTabs {
+    /// Of the count of the notes, one of which may offer it back.
+    id: u32,
     files: Vec<ClosedFile>,
     before: DockBefore,
+}
+
+/// The files of a dock its "×" closed, as the note that offers them back says them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedDock {
+    /// The note's id, and the close's.
+    pub id: u32,
+    pub agent: AgentId,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,10 +122,60 @@ pub fn keeping(state: &mut AppState, agent: AgentId, close: impl FnOnce(&mut App
         if files.is_empty() {
             continue;
         }
+        let id = state.ui.take_note_id();
         let kept = state.ui.closed_tabs.entry(agent).or_default();
-        kept.push(ClosedTabs { files, before });
+        kept.push(ClosedTabs { id, files, before });
         let past = kept.len().saturating_sub(MAX_CLOSES);
         kept.drain(..past);
+    }
+}
+
+/// As [`keeping`], for a dock's "×": a note offers the files back.
+pub fn closing_dock(state: &mut AppState, agent: AgentId, close: impl FnOnce(&mut AppState)) {
+    let last = |state: &AppState| {
+        let style = PathStyle::of(&state.agents.get(&agent)?.summary.folder);
+        let closed = state.ui.closed_tabs.get(&agent)?.last()?;
+        Some(ClosedDock {
+            id: closed.id,
+            agent,
+            text: closed_text(style, &closed.files),
+        })
+    };
+    let before = last(state);
+    keeping(state, agent, close);
+    let after = last(state);
+    if after != before {
+        state.ui.closed_dock = after;
+    }
+}
+
+fn closed_text(style: PathStyle, files: &[ClosedFile]) -> String {
+    match files {
+        [file] => {
+            let path = file.path.to_string_lossy();
+            format!("Closed {}", style.file_name(&path).unwrap_or(&path))
+        }
+        files => format!("Closed {} files", files.len()),
+    }
+}
+
+/// Brings back the files the note offers, and shows their agent.
+pub fn undo(state: &mut AppState) {
+    let Some(note) = state.ui.closed_dock.take() else {
+        return;
+    };
+    let Some(kept) = state.ui.closed_tabs.get_mut(&note.agent) else {
+        return;
+    };
+    let Some(at) = kept.iter().position(|closed| closed.id == note.id) else {
+        return;
+    };
+    let closed = kept.remove(at);
+    if state.ui.selected != Some(note.agent) {
+        actions::select_agent(state, note.agent);
+    }
+    if let Some(closed) = still_closed(state, note.agent, closed) {
+        put_back(state, note.agent, closed);
     }
 }
 
@@ -125,16 +187,22 @@ pub fn reopen(state: &mut AppState) {
     };
     loop {
         let last = state.ui.closed_tabs.get_mut(&agent).and_then(Vec::pop);
-        let Some(mut closed) = last else {
+        let Some(closed) = last else {
             return;
         };
-        closed
-            .files
-            .retain(|file| !is_open(state, agent, &file.path));
-        if !closed.files.is_empty() {
+        state.ui.closed_dock.take_if(|note| note.id == closed.id);
+        if let Some(closed) = still_closed(state, agent, closed) {
             return put_back(state, agent, closed);
         }
     }
+}
+
+/// `closed` without the files opened again since. `None` when none is left.
+fn still_closed(state: &AppState, agent: AgentId, mut closed: ClosedTabs) -> Option<ClosedTabs> {
+    closed
+        .files
+        .retain(|file| !is_open(state, agent, &file.path));
+    (!closed.files.is_empty()).then_some(closed)
 }
 
 /// Whether a dock has a tab for `path`.
@@ -146,7 +214,11 @@ fn is_open(state: &AppState, agent: AgentId, path: &Path) -> bool {
 }
 
 fn put_back(state: &mut AppState, agent: AgentId, closed: ClosedTabs) {
-    let ClosedTabs { files, before } = closed;
+    let ClosedTabs {
+        id: _,
+        files,
+        before,
+    } = closed;
     // The file the dock showed, else the last of those that closed.
     let shown = files
         .iter()
@@ -300,6 +372,7 @@ mod tests {
 
     use super::*;
     use crate::state::drafts::Drafts;
+    use crate::state::notes::{self, Note};
     use crate::state::tab_menu::{self, TabGroup};
     use crate::state::ui_state::{TabMenuOrigin, Travel, ViewMode};
     use crate::state::{Loadable, state_with, summary};
@@ -408,6 +481,66 @@ mod tests {
         assert_eq!(place(&state), before);
         actions::travel_files(&mut state, agent(), Travel::Back);
         assert_eq!(shown_in(&state, Dock::Side).1.as_deref(), Some("b.rs"));
+    }
+
+    #[test]
+    fn a_docks_cross_offers_its_files_back_and_a_tabs_close_does_not() {
+        let mut state = with_files(&["a.rs", "src/b.rs"]);
+        close(&mut state, "a.rs");
+        let after_a_tab = notes::listed(&state.ui);
+
+        actions::close_file_panel(&mut state, agent());
+        let one_file = notes::listed(&state.ui);
+        reopen(&mut state);
+        let once_back = notes::listed(&state.ui);
+        reopen(&mut state);
+        actions::close_file_panel(&mut state, agent());
+        let two_files = notes::listed(&state.ui);
+
+        let texts = |notes: &[Note]| -> Vec<String> {
+            notes.iter().map(|note| note.text.clone()).collect()
+        };
+        assert!(after_a_tab.is_empty());
+        assert_eq!(texts(&one_file), ["Closed b.rs"]);
+        assert!(once_back.is_empty());
+        assert_eq!(texts(&two_files), ["Closed 2 files"]);
+    }
+
+    #[test]
+    fn a_file_of_a_windows_machine_is_named_without_its_folders() {
+        let mut state = with_files(&["src\\b.rs"]);
+        state.agents.get_mut(&agent()).unwrap().summary.folder = PathBuf::from(r"C:\work\shop");
+
+        actions::close_file_panel(&mut state, agent());
+
+        assert_eq!(notes::listed(&state.ui)[0].text, "Closed b.rs");
+    }
+
+    #[test]
+    fn the_notes_undo_brings_its_dock_back_whatever_closed_or_opened_since() {
+        let mut state = with_files(&["a.rs", "b.rs"]);
+        state.agents.insert(
+            AgentId::new(2),
+            state_with(vec![summary(2, AgentStatus::Idle)])
+                .agents
+                .remove(&AgentId::new(2))
+                .unwrap(),
+        );
+        actions::close_file_panel(&mut state, agent());
+        open(&mut state, "c.rs");
+        close(&mut state, "c.rs");
+        actions::select_agent(&mut state, AgentId::new(2));
+
+        undo(&mut state);
+
+        assert_eq!(state.ui.selected, Some(agent()));
+        assert_eq!(
+            shown_in(&state, Dock::Side),
+            files(&["a.rs", "b.rs"], "b.rs")
+        );
+        assert!(notes::listed(&state.ui).is_empty());
+        reopen(&mut state);
+        assert_eq!(shown_in(&state, Dock::Side).1.as_deref(), Some("c.rs"));
     }
 
     #[test]

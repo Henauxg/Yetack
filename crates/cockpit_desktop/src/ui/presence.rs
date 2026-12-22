@@ -8,7 +8,7 @@ use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
 /// At least the stylesheet's `--motion-out`, which every exit animation lasts.
-const EXIT: Duration = Duration::from_millis(120);
+pub const EXIT: Duration = Duration::from_millis(120);
 
 /// The class of an element that plays its exit animation.
 pub const LEAVING: &str = "leaving";

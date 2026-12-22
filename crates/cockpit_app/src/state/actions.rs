@@ -2628,7 +2628,7 @@ pub fn close_file_view(state: &mut AppState, agent: AgentId, dock: Dock) {
 
 /// The side dock's "×": closes its files, and hides its terminals.
 pub fn close_file_panel(state: &mut AppState, agent: AgentId) {
-    reopen_files::keeping(state, agent, |state| {
+    reopen_files::closing_dock(state, agent, |state| {
         terminals::hide_dock(state, agent, Dock::Side);
         close_file_view(state, agent, Dock::Side);
     });
@@ -2636,7 +2636,7 @@ pub fn close_file_panel(state: &mut AppState, agent: AgentId) {
 
 /// The bottom dock's "×": closes its files, and hides its terminals.
 pub fn close_bottom_dock(state: &mut AppState, agent: AgentId) {
-    reopen_files::keeping(state, agent, |state| {
+    reopen_files::closing_dock(state, agent, |state| {
         terminals::hide_dock(state, agent, Dock::Bottom);
         close_file_view(state, agent, Dock::Bottom);
     });

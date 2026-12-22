@@ -48,6 +48,7 @@ pub mod mcp_sign_in;
 pub mod menu_keys;
 pub mod message_origin;
 pub mod move_progress;
+pub mod notes;
 pub mod notification_ledger;
 pub mod notification_levels;
 pub mod open_file;

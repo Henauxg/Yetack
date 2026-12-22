@@ -4,9 +4,7 @@ use std::time::{Duration, Instant};
 
 use cockpit_app::perf;
 use cockpit_app::prefs::Dock;
-use cockpit_app::state::{
-    NoteKind, actions, blocks_view, daemon_update, file_tree, pages, sending,
-};
+use cockpit_app::state::{blocks_view, daemon_update, file_tree, pages, sending};
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
@@ -25,7 +23,6 @@ use crate::ui::file_view::{FileViewPanel, use_page_copies};
 use crate::ui::files_pane::{FilesPane, TreeMenu};
 use crate::ui::find::{ChatFindBar, FindPlace, use_find};
 use crate::ui::header::Header;
-use crate::ui::icons::{Icon, IconKind};
 use crate::ui::kept_folds::use_kept_folds;
 use crate::ui::no_daemon::NoDaemonScreen;
 use crate::ui::pages::PageTabMenu;
@@ -196,7 +193,6 @@ pub fn App() -> Element {
                 div { id: CHAT_STAGE_ID, class: "chat-stage",
                     div { class: "chat-area",
                         TranscriptView { in_view }
-                        ErrorNotes {}
                     }
                     QuoteLayer {}
                     FloatingBlocks { in_view }
@@ -330,68 +326,6 @@ fn use_held_release(cockpit: Cockpit) {
             }
         }
     });
-}
-
-/// How long the note of a closed agent offers it back.
-const UNDO_CLOSE: Duration = Duration::from_secs(8);
-
-#[component]
-fn ErrorNotes() -> Element {
-    let cockpit: Cockpit = use_context();
-    let notes = cockpit.state.read().ui.errors.clone();
-    rsx! {
-        div { class: "error-notes", aria_live: "polite",
-            ClosedNote {}
-            for note in notes {
-                div { key: "{note.id}", class: if note.kind == NoteKind::Info { "error-note info" } else { "error-note" },
-                    span { "{note.text}" }
-                    button {
-                        class: "icon-button tiny",
-                        aria_label: "Dismiss",
-                        onclick: move |_| cockpit.update(|state| state.ui.dismiss(note.id)),
-                        Icon { kind: IconKind::Close, size: 12 }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// "Closed <title>", with Undo while `UNDO_CLOSE` runs. A later close replaces it.
-#[component]
-fn ClosedNote() -> Element {
-    let cockpit: Cockpit = use_context();
-    let closed = cockpit.state.read().ui.closed.clone();
-    let mut timed = use_hook(|| CopyValue::new(None::<u32>));
-    let Some(closed) = closed else {
-        return rsx! {};
-    };
-    let serial = closed.serial;
-    if timed() != Some(serial) {
-        timed.set(Some(serial));
-        spawn(async move {
-            tokio::time::sleep(UNDO_CLOSE).await;
-            cockpit.update(|state| state.ui.expire_closed(serial));
-        });
-    }
-    rsx! {
-        div { key: "closed-{serial}", class: "error-note info closed-note",
-            span { "Closed {closed.title}." }
-            if closed.session.is_some() {
-                button {
-                    class: "link-button undo-button",
-                    onclick: move |_| cockpit.change(actions::undo_close),
-                    "Undo"
-                }
-            }
-            button {
-                class: "icon-button tiny",
-                aria_label: "Dismiss",
-                onclick: move |_| cockpit.update(|state| state.ui.expire_closed(serial)),
-                Icon { kind: IconKind::Close, size: 12 }
-            }
-        }
-    }
 }
 
 #[cfg(test)]

@@ -46,6 +46,7 @@ mod messages;
 mod move_bar;
 mod new_agent_page;
 mod no_daemon;
+mod notes;
 mod notification_levels;
 mod open_file;
 mod pages;
