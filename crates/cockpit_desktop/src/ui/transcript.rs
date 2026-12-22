@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use cockpit_app::keymap::Command;
 use cockpit_app::perf::{self, Timed};
@@ -672,11 +672,8 @@ pub fn TranscriptView(in_view: Signal<Option<InView>>) -> Element {
             spawn(async move {
                 tokio::time::sleep(CARD_EXIT).await;
                 cockpit.update(|state| {
-                    let now = Instant::now();
                     for entry in state.agents.values_mut() {
-                        entry
-                            .cards_leaving
-                            .retain(|_, answered| now.duration_since(*answered) < CARD_EXIT);
+                        entry.drop_cards_left();
                     }
                 });
             });

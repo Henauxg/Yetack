@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use cockpit_app::format;
-use cockpit_app::state::actions;
 use cockpit_app::state::call_stage::{CallStage, StepState};
 use cockpit_app::state::cards::RequestAnswer;
+use cockpit_app::state::{AgentEntry, CARD_EXIT, actions};
 use cockpit_protocol::{AgentId, AnswerState, ItemId, NoticeKind};
 use dioxus::prelude::*;
 
@@ -59,6 +59,7 @@ pub fn AgentPage(agent: AgentId) -> Element {
         decided: use_signal(BTreeMap::new),
         commented: use_memo(move || quotes_view::commented_item(&phone.drafts.read(), agent)),
     };
+    use_cards_leave(phone, agent);
     let mut counted = use_hook(|| CopyValue::new(CountedEdits::new()));
     // The chat is built again only when what it shows from changes: other agents' events and the
     // clock's seconds leave it as it is.
@@ -120,6 +121,28 @@ pub fn AgentPage(agent: AgentId) -> Element {
         QuoteField { agent }
         Composer { agent }
     }
+}
+
+/// Drops the card of a request answered a moment ago once it has folded away: no event may come
+/// to do it, as while the call it allowed runs.
+fn use_cards_leave(phone: Phone, agent: AgentId) {
+    let leaving = use_memo(move || {
+        let state = phone.state.read();
+        let entry = state.agents.get(&agent);
+        entry.map(AgentEntry::cards_leaving_ids).unwrap_or_default()
+    });
+    use_effect(move || {
+        if !leaving.read().is_empty() {
+            spawn(async move {
+                tokio::time::sleep(CARD_EXIT).await;
+                phone.update(|state, _| {
+                    if let Some(entry) = state.agents.get_mut(&agent) {
+                        entry.drop_cards_left();
+                    }
+                });
+            });
+        }
+    });
 }
 
 /// The line of a turn that works, with its time, which follows the clock.
@@ -505,5 +528,33 @@ fn notice_class(kind: NoticeKind) -> &'static str {
         NoticeKind::TaskDone => "task-done",
         NoticeKind::TaskFailed => "task-failed",
         NoticeKind::TaskStopped => "task-stopped",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+    use crate::demo;
+    use crate::phone::testing;
+
+    #[tokio::test]
+    async fn an_answered_card_leaves_without_another_event() {
+        let (mut state, own, agent) = demo::opened();
+        let entry = state.agents.get_mut(&agent).unwrap();
+        entry.cards_leaving.insert(ItemId::new(1), Instant::now());
+        let mut dom = testing::dom(state, own, || {
+            let phone: Phone = use_context();
+            let agent = phone.state.peek().ui.selected.unwrap();
+            use_cards_leave(phone, agent);
+            rsx! {}
+        });
+        dom.rebuild_in_place();
+        let phone = testing::phone(&dom);
+
+        let left = || phone.state.peek().agents[&agent].cards_leaving.is_empty();
+        assert!(!left(), "the card stays while it folds");
+        testing::run_until(&mut dom, left).await;
     }
 }

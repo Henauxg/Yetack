@@ -113,7 +113,28 @@ pub fn use_last<T: Clone + 'static>(current: Option<T>) -> Option<T> {
 
 #[cfg(test)]
 mod tests {
+    use cockpit_app::state::CARD_EXIT;
+
     use super::*;
+
+    #[test]
+    fn the_exits_last_at_least_the_stylesheet_exit_animation() {
+        use crate::app::STYLESHEET;
+        const TOKEN: &str = "--motion-out:";
+
+        let declared = STYLESHEET
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(TOKEN))
+            .and_then(|value| value.trim().strip_suffix("ms;"))
+            .and_then(|millis| millis.parse::<u64>().ok());
+
+        for exit in [EXIT, CARD_EXIT] {
+            assert!(
+                declared.is_some_and(|millis| Duration::from_millis(millis) <= exit),
+                "`{TOKEN}` is {declared:?} ms, over the {exit:?} the element stays"
+            );
+        }
+    }
 
     #[test]
     fn a_closed_value_leaves_until_its_wait_ends() {

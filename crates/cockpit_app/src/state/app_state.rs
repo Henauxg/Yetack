@@ -256,9 +256,9 @@ pub struct FileUpdate {
     pub lines: BTreeSet<u32>,
 }
 
-/// How long a request's card stays once answered, shrinking: at least the stylesheet's
-/// `--motion-out`.
-pub const CARD_EXIT: Duration = Duration::from_millis(120);
+/// How long a request's card stays once answered, shrinking: at least the `--motion-out` of both
+/// apps' style sheets.
+pub const CARD_EXIT: Duration = Duration::from_millis(160);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentEntry {
@@ -525,6 +525,13 @@ impl AgentEntry {
     /// The requests whose card is leaving.
     pub fn cards_leaving_ids(&self) -> BTreeSet<ItemId> {
         self.cards_leaving.keys().copied().collect()
+    }
+
+    /// Drops the cards whose exit animation has ended.
+    pub fn drop_cards_left(&mut self) {
+        let now = Instant::now();
+        self.cards_leaving
+            .retain(|_, answered| now.duration_since(*answered) < CARD_EXIT);
     }
 
     /// The daemon's start of the running turn, else the app's own record of it.

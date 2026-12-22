@@ -11,9 +11,7 @@ use cockpit_protocol::{
     PendingId, ProfileId, SignInWait, Snapshot, TranscriptItem,
 };
 
-use super::app_state::{
-    AgentEntry, AppState, Arrival, CARD_EXIT, ConnectionState, HeldFinish, LastError,
-};
+use super::app_state::{AgentEntry, AppState, Arrival, ConnectionState, HeldFinish, LastError};
 use super::drafts::Drafts;
 use super::profiles::{self, SignIns};
 use super::sending::Sending;
@@ -504,12 +502,9 @@ pub fn apply(
                 if let Some(pending) = closed_card(&item.body) {
                     entry.answers_sent.remove(pending);
                 }
-                let now = Instant::now();
-                entry
-                    .cards_leaving
-                    .retain(|_, answered| now.duration_since(*answered) < CARD_EXIT);
+                entry.drop_cards_left();
                 if looked_at && answers_a_waiting_request(&entry.transcript, &item) {
-                    entry.cards_leaving.insert(item.id, now);
+                    entry.cards_leaving.insert(item.id, Instant::now());
                 }
                 entry.note_call(&item, Instant::now());
                 entry.transcript.change(item);
