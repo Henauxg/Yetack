@@ -70,6 +70,7 @@ pub mod relocate;
 pub mod reopen_files;
 mod requests;
 pub mod resume;
+pub mod saved_drafts;
 pub mod saved_files;
 pub mod send_later;
 pub mod sending;

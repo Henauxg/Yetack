@@ -31,6 +31,7 @@ mod startup;
 mod storage;
 mod tabs_view;
 mod ui;
+mod unsent;
 mod waiting_view;
 
 use std::path::PathBuf;

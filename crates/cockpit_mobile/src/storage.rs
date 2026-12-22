@@ -1,14 +1,18 @@
-//! What the app keeps in its own folder: the servers, and the host keys the user confirmed.
+//! What the app keeps in its own folder: the servers, the host keys the user confirmed, and the
+//! messages not sent yet.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::private_file;
 use crate::server::Server;
+use crate::unsent::Unsent;
 
 const SERVERS_FILE: &str = "servers.json";
+const UNSENT_FILE: &str = "unsent.json";
 const KNOWN_HOSTS_FILE: &str = "known_hosts";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +54,12 @@ struct Saved {
     servers: Vec<Server>,
 }
 
+/// The file of the messages not sent yet.
+#[derive(Default, Serialize, Deserialize)]
+struct SavedUnsent {
+    messages: Vec<Unsent>,
+}
+
 impl Storage {
     pub fn open(folder: PathBuf) -> Result<Self, StorageError> {
         private_file::create_folder(&folder).map_err(|source| StorageError::Folder {
@@ -70,32 +80,48 @@ impl Storage {
 
     /// A missing file holds no server.
     pub fn servers(&self) -> Result<Vec<Server>, StorageError> {
-        let path = self.servers_file();
-        let bytes = match std::fs::read(&path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            read => read.map_err(|source| StorageError::Read {
-                path: path.clone(),
-                source,
-            })?,
-        };
-        let saved: Saved = serde_json::from_slice(&bytes)
-            .map_err(|source| StorageError::Parse { path, source })?;
+        let saved: Saved = read(self.servers_file())?;
         Ok(saved.servers)
     }
 
     pub fn save_servers(&self, servers: Vec<Server>) -> Result<(), StorageError> {
-        let path = self.servers_file();
-        let write = |path: &Path| -> io::Result<()> {
-            let mut bytes = serde_json::to_vec_pretty(&Saved { servers })?;
-            bytes.push(b'\n');
-            private_file::replace(path, &bytes)
-        };
-        write(&path).map_err(|source| StorageError::Write { path, source })
+        write(self.servers_file(), &Saved { servers })
+    }
+
+    /// A missing file holds no message.
+    pub fn unsent(&self) -> Result<Vec<Unsent>, StorageError> {
+        let saved: SavedUnsent = read(self.folder.join(UNSENT_FILE))?;
+        Ok(saved.messages)
+    }
+
+    pub fn save_unsent(&self, messages: Vec<Unsent>) -> Result<(), StorageError> {
+        write(self.folder.join(UNSENT_FILE), &SavedUnsent { messages })
     }
 
     fn servers_file(&self) -> PathBuf {
         self.folder.join(SERVERS_FILE)
     }
+}
+
+/// The content of the file at `path`, empty when there is none.
+fn read<Content: Default + DeserializeOwned>(path: PathBuf) -> Result<Content, StorageError> {
+    let bytes = match std::fs::read(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Content::default()),
+        read => read.map_err(|source| StorageError::Read {
+            path: path.clone(),
+            source,
+        })?,
+    };
+    serde_json::from_slice(&bytes).map_err(|source| StorageError::Parse { path, source })
+}
+
+fn write(path: PathBuf, content: &impl Serialize) -> Result<(), StorageError> {
+    let replace = |path: &Path| -> io::Result<()> {
+        let mut bytes = serde_json::to_vec_pretty(content)?;
+        bytes.push(b'\n');
+        private_file::replace(path, &bytes)
+    };
+    replace(&path).map_err(|source| StorageError::Write { path, source })
 }
 
 #[cfg(test)]
@@ -126,6 +152,39 @@ mod tests {
         storage.save_servers(servers.clone()).unwrap();
 
         assert_eq!(storage.servers().unwrap(), servers);
+    }
+
+    #[test]
+    fn a_kept_message_reads_back_from_its_pinned_form() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = Storage::open(temp.path().to_owned()).unwrap();
+        assert_eq!(storage.unsent().unwrap(), []);
+        let file = temp.path().join("unsent.json");
+        let saved = serde_json::json!({ "messages": [{
+            "host": "atlas.example.org",
+            "port": 22,
+            "user": "ops",
+            "agent": 7,
+            "draft": {
+                "text": "And add a test.",
+                "quotes": [{
+                    "passage": {
+                        "anchor": { "item": 3, "start": 0, "end": 4 },
+                        "raw": "tide",
+                        "text": "tide",
+                        "code": false,
+                    },
+                    "comment": "Which one?",
+                }],
+            },
+        }] });
+        std::fs::write(&file, saved.to_string()).unwrap();
+
+        storage.save_unsent(storage.unsent().unwrap()).unwrap();
+
+        let text = std::fs::read_to_string(&file).unwrap();
+        let again: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(again, saved);
     }
 
     #[test]

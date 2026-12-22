@@ -362,7 +362,8 @@ pub fn apply_catchup(
         .ui
         .chat_finds
         .retain(|agent| agents.contains_key(agent));
-    drafts.retain_agents(|agent| agents.contains_key(&agent));
+    // The agents of a machine that has not answered yet are unknown, not gone.
+    drafts.retain_agents(|agent| MachineId::of(agent) != machine || agents.contains_key(&agent));
     for agent in gone {
         actions::forget_in_windows(state, agent);
     }
@@ -1104,6 +1105,43 @@ mod tests {
                 kind: NoticeKind::Plain,
             },
         }
+    }
+
+    #[test]
+    fn a_snapshot_keeps_the_messages_for_the_agents_of_a_machine_not_connected_yet() {
+        let (devbox, atlas) = (MachineId::new(1), MachineId::new(2));
+        let mut state = state_with(Vec::new());
+        for machine in [devbox, atlas] {
+            let label = DaemonLabel::ssh("server".to_owned());
+            state.machines.insert(machine, MachineState::new(label));
+        }
+        let mut listed = summary(1, AgentStatus::Idle);
+        listed.id = devbox.app_agent(AgentId::new(1));
+        let mut drafts = Drafts::default();
+        let gone = devbox.app_agent(AgentId::new(2));
+        let unknown = atlas.app_agent(AgentId::new(1));
+        for agent in [listed.id, gone, unknown] {
+            drafts.draft_mut(agent).text = "Fix the tide offset.".to_owned();
+        }
+        let kept = [listed.id, unknown];
+
+        apply_update(
+            &mut state,
+            &mut drafts,
+            connected_update(Catchup::Snapshot(Snapshot {
+                agents: vec![listed],
+                plan_usage: PlanUsage::default(),
+                settings: Settings::default(),
+                last_seq: None,
+                profiles: Vec::new(),
+                other_plan_usage: Vec::new(),
+            })),
+            Instant::now(),
+            devbox,
+        );
+
+        let left: Vec<AgentId> = drafts.composer.keys().copied().collect();
+        assert_eq!(left, kept, "only the agent its own machine dropped goes");
     }
 
     #[test]

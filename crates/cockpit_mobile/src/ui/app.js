@@ -19,7 +19,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") window.yetackBack();
 });
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") dioxus.send(true);
+  dioxus.send(document.visibilityState === "visible");
 });
 // A device pixel in CSS pixels, on which the spinner's squares fall. A move to a screen of another
 // scale may leave the page's size as it was: the query on the present ratio says when it changes.

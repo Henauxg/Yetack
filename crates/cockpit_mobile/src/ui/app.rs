@@ -17,7 +17,7 @@ use crate::phone::{Phone, use_clock, use_phone};
 use crate::phone_state::{MAX_SCREENS, Screen};
 use crate::startup::Startup;
 
-/// Names the page, says when the app comes back in front, and gives the system's back gesture
+/// Names the page, says when the app goes behind and comes back in front, and gives the system's back gesture
 /// something to press: the top screen's own way back, or that of the menu or the image over it.
 /// `yetackBack` returns false when nothing is left to close, which `MainActivity` reads. The
 /// renderer's page has a title of its own, which a second `<title>` would not replace. It also
@@ -31,8 +31,12 @@ pub fn App() -> Element {
     use_clock();
     use_future(move || async move {
         let mut page = document::eval(PAGE_SCRIPT);
-        while page.recv::<bool>().await.is_ok() {
-            phone.in_front();
+        while let Ok(in_front) = page.recv::<bool>().await {
+            if in_front {
+                phone.in_front();
+            } else {
+                phone.behind();
+            }
         }
     });
     let covered = {

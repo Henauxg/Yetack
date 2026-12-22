@@ -23,6 +23,7 @@ use crate::server_link::{Command, Listener, ServerLink};
 use crate::server_shell::ServerShell;
 use crate::startup::{Run, Startup};
 use crate::storage::Storage;
+use crate::unsent::{self, Unsent};
 
 /// What the screens ask of the connections' task.
 enum ToLinks {
@@ -46,6 +47,8 @@ pub struct Phone {
     pub drafts: Signal<Drafts>,
     /// `None` while nothing may be saved.
     storage: CopyValue<Option<Storage>>,
+    /// The messages not sent yet, as the file has them.
+    kept_unsent: CopyValue<Vec<Unsent>>,
     link: Coroutine<ToLinks>,
 }
 
@@ -144,6 +147,28 @@ impl Phone {
     pub fn in_front(&self) {
         self.link.send(ToLinks::InFront);
     }
+
+    /// The app went behind, where Android may end it at any time.
+    pub fn behind(&self) {
+        self.keep_unsent();
+    }
+
+    /// Saves the messages not sent yet, when they changed since the last time.
+    fn keep_unsent(&self) {
+        let storage = self.storage.peek();
+        let Some(storage) = storage.as_ref() else {
+            return;
+        };
+        let messages = unsent::collect(&self.drafts.peek(), &self.phone.peek().servers);
+        let mut kept = self.kept_unsent;
+        if *kept.peek() == messages {
+            return;
+        }
+        match storage.save_unsent(messages.clone()) {
+            Ok(()) => kept.set(messages),
+            Err(error) => tracing::warn!("{}", state::error_chain(&error)),
+        }
+    }
 }
 
 fn save(storage: Option<&Storage>, servers: Vec<Server>) -> Result<(), String> {
@@ -167,9 +192,18 @@ pub fn use_phone(startup: Startup) -> Phone {
         Run::Live(storage) => Some(storage.clone()),
         Run::Demo(_) | Run::Still => None,
     };
+    let kept = use_hook(|| {
+        let kept = stored.as_ref().map(Storage::unsent).transpose();
+        let kept = kept.unwrap_or_else(|error| {
+            tracing::warn!("{}", state::error_chain(&error));
+            None
+        });
+        kept.unwrap_or_default()
+    });
+    let kept_unsent = use_hook(|| CopyValue::new(kept.clone()));
+    let drafts = use_signal(|| unsent::restore(kept, &initial_phone.servers));
     let state = use_signal(move || initial);
     let phone = use_signal(move || initial_phone);
-    let drafts = use_signal(Drafts::default);
     let stored = use_hook(move || CopyValue::new(stored));
     use_context_provider(|| platform.clone());
     let link = use_coroutine(move |requests: UnboundedReceiver<ToLinks>| {
@@ -191,11 +225,32 @@ pub fn use_phone(startup: Startup) -> Phone {
         phone,
         drafts,
         storage: stored,
+        kept_unsent,
         link,
     });
+    use_unsent_kept(provided);
     // The state the app starts with may already need requests, such as an agent the demo opens.
     use_hook(|| provided.update(|_, _| {}));
     provided
+}
+
+/// How long the typing pauses before the message is saved.
+const KEPT_AFTER: Duration = Duration::from_secs(1);
+
+/// Keeps the messages not sent yet, for an app that ends without a word.
+fn use_unsent_kept(phone: Phone) {
+    let mut change = use_hook(|| CopyValue::new(0_u32));
+    use_effect(move || {
+        phone.drafts.read();
+        let this = change.peek().wrapping_add(1);
+        change.set(this);
+        spawn(async move {
+            tokio::time::sleep(KEPT_AFTER).await;
+            if *change.peek() == this {
+                phone.keep_unsent();
+            }
+        });
+    });
 }
 
 /// Answers the requests of an app that reaches no server: from `samples` where they hold an
@@ -614,6 +669,70 @@ mod tests {
             .expect("answered within 5 seconds");
         let state = phone.state.peek().clone();
         (agent, asked, state)
+    }
+
+    /// An app on the files of `folder`, whose one server refuses every connection.
+    fn live(folder: &std::path::Path) -> (VirtualDom, Phone) {
+        let storage = Storage::open(folder.to_owned()).unwrap();
+        let mut state = AppState::new();
+        let refusing = Server {
+            name: "atlas".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port: 1,
+            user: "ops".to_owned(),
+            remote_command: "/opt/yetack/bin/yetack".to_owned(),
+            confirmed: None,
+        };
+        let phone = PhoneState::with_servers(&mut state, vec![refusing]);
+        let startup = Startup {
+            platform: Platform::new().unwrap(),
+            state,
+            phone,
+            run: Run::Live(storage),
+        };
+        let mut dom = VirtualDom::new_with_props(Root, startup);
+        dom.rebuild_in_place();
+        let phone = dom.in_scope(ScopeId::APP, consume_context::<Phone>);
+        (dom, phone)
+    }
+
+    #[tokio::test]
+    async fn a_message_not_sent_is_there_when_the_app_starts_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = MachineId::new(1).app_agent(AgentId::new(7));
+        let text = |phone: &Phone| {
+            let drafts = phone.drafts.peek();
+            drafts.draft(agent).map(|draft| draft.text.clone())
+        };
+        let type_text = |dom: &VirtualDom, phone: Phone, text: &str| {
+            dom.in_scope(ScopeId::APP, || {
+                let mut drafts = phone.drafts;
+                drafts.write().draft_mut(agent).text = text.to_owned();
+            });
+        };
+        let file = temp.path().join("unsent.json");
+        let holds = |text: &str| {
+            let kept = std::fs::read_to_string(&file).unwrap_or_default();
+            kept.contains(text)
+        };
+
+        let (mut dom, phone) = live(temp.path());
+        assert_eq!(text(&phone), None);
+        type_text(&dom, phone, "Fix the tide offset.");
+        run_until(&mut dom, || holds("Fix the tide offset.")).await;
+        type_text(&dom, phone, "Fix the tide offset for Brest.");
+        dom.in_scope(ScopeId::APP, || phone.behind());
+        assert!(holds("for Brest"), "saved at once as the app goes behind");
+        drop(dom);
+
+        let (dom, phone) = live(temp.path());
+        assert_eq!(
+            text(&phone).as_deref(),
+            Some("Fix the tide offset for Brest.")
+        );
+        type_text(&dom, phone, "");
+        dom.in_scope(ScopeId::APP, || phone.behind());
+        assert!(!holds("tide"), "a message sent or emptied is not kept");
     }
 
     #[tokio::test]
