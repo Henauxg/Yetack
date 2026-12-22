@@ -16,10 +16,11 @@ use cockpit_app::render::{self, LineRef};
 use cockpit_app::state::docks::{self, Dock, TabKey};
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::terminal_menu::{self, MenuSpot, TerminalLink};
-use cockpit_app::state::terminals::{self, AgentTerminals, DockedTerminal};
+use cockpit_app::state::terminals::{self, AgentTerminals, DockedTerminal, SHARED_TOOLTIP};
 use cockpit_app::state::{
     AppState, Popover, actions, grouping, machine_terminals, pages, terminal_tab_menu,
 };
+use cockpit_app::terminal_page::{FIT_SETTLE_MS, GHOSTTY_WEB, SCREEN_SCRIPT};
 use cockpit_protocol::{AgentId, MAX_TITLE_CHARS, TerminalId, TerminalSize, TerminalSizeAt};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -34,29 +35,16 @@ use crate::ui::popout::AwayChip;
 use crate::ui::shell_menu::ShellButton;
 use crate::ui::splitter::BOTTOM_FILE_VIEW_ID;
 
-/// ghostty-web 0.4.0, an ES module that holds its WebAssembly inline. See
-/// `assets/ghostty-web/README.md`.
-const GHOSTTY_WEB: &str = include_str!("../../assets/ghostty-web/ghostty-web.js");
-
 // The elements that hold the terminal each dock shows: the bottom dock's, then the side dock's.
 const SCREEN_ID: &str = "terminal-screen";
 const SIDE_SCREEN_ID: &str = "terminal-screen-side";
 /// The field that holds a terminal tab's title while it is renamed: one at a time.
 pub const TERMINAL_NAME_FIELD_ID: &str = "terminal-name-field";
-/// The tooltip of a shared tab's eye.
-const SHARED_TOOLTIP: &str = "The agent can read this terminal";
 
-/// Receives ghostty-web's source, then the pane's ids and the size limits, then output and
-/// screens. Sends what the user types, the sizes, the titles, and which terminals it needs the
-/// kept output of.
-const SCRIPT: &str = concat!(
-    include_str!("osc8_filter.js"),
-    include_str!("terminal_pane.js")
-);
-
-/// How long the pane's size stays the same before the terminal fits it: past its opening
-/// animation.
-pub const FIT_SETTLE_MS: u32 = 180;
+/// Runs after [`SCREEN_SCRIPT`]. Receives ghostty-web's source, then the pane's ids and the size
+/// limits, then output and screens. Sends what the user types, the sizes, the titles, and which
+/// terminals it needs the kept output of.
+const SCRIPT: &str = include_str!("terminal_pane.js");
 
 #[derive(Serialize)]
 struct Settings {
@@ -281,7 +269,7 @@ impl PageLink {
 pub fn use_terminal_script(cockpit: Cockpit) {
     let feed: FeedReceiver = use_context();
     let script = use_hook(|| {
-        let mut script = document::eval(SCRIPT);
+        let mut script = document::eval(&[SCREEN_SCRIPT, SCRIPT].concat());
         let settings = Settings {
             screen_ids: [SCREEN_ID, SIDE_SCREEN_ID],
             settle_ms: FIT_SETTLE_MS,
@@ -582,22 +570,13 @@ pub fn tab_view(
     shown: Option<TerminalId>,
 ) -> Option<TerminalTabViewProps> {
     let tab = terminals.tab(terminal)?;
-    let title = if tab.shown_title().is_empty() {
-        "shell".to_owned()
-    } else {
-        tab.shown_title().to_owned()
-    };
-    let exited = tab.exited.map(|exit| match exit.code {
-        Some(code) => format!("exit {code}"),
-        None => "ended".to_owned(),
-    });
     Some(TerminalTabViewProps {
         agent,
         dock,
         terminal,
-        title,
+        title: tab.label().to_owned(),
         machine: TabMachine::of(state, agent, terminal),
-        exited,
+        exited: tab.exit_label(),
         selected: shown == Some(terminal),
         pinned: docks::is_pinned(state, agent, &TabKey::Terminal(terminal)),
         // The eye would promise a read that a daemon without terminal tools cannot do.

@@ -20,7 +20,7 @@ use cockpit_protocol::{
     CredentialSource, EditTexts, EffortSource, FileEdit, HarnessKind, ItemBody, LoadHistory,
     LoginKind, MachineLoad, Mark, PROTOCOL_VERSION, PendingId, PermissionMode, Position, Profile,
     ProfileId, ProfileSpend, ProfileState, ReleaseVersion, Repository, ResourceUse, ServerLoad,
-    SessionUse, SignIn, SignInWait, TaskProgress, Timestamp, TranscriptItem,
+    SessionUse, SignIn, SignInWait, TaskProgress, TerminalId, Timestamp, TranscriptItem,
 };
 use p256::ecdsa::VerifyingKey;
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -78,6 +78,7 @@ pub enum Scene {
     McpServers,
     McpServer,
     McpSignIn,
+    Terminal,
     Problem,
 }
 
@@ -250,6 +251,11 @@ pub fn scene(scene: Scene) -> (AppState, PhoneState) {
                     .insert((agent, server.clone()), waiting);
                 phone.open_mcp_server(&mut state, agent, server);
             }
+        }
+        Scene::Terminal => {
+            let agent = open_first(&mut state, &mut phone);
+            let terminal = MachineId::of(agent).app_terminal(TerminalId::new(1));
+            phone.show_terminal(&mut state, agent, terminal);
         }
         Scene::Problem => {
             phone.problem = Some("cannot understand servers.json: expected value".to_owned());
@@ -442,6 +448,7 @@ fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, loa
         *known = MachineState {
             connection: ConnectionState::Connected,
             daemon_version: Some(ReleaseVersion::new("0.5.0".to_owned())),
+            agent_tools: true,
             profiles,
             sign_ins,
             plan_usage: sample::plan_usage(SystemTime::now()),
@@ -714,16 +721,22 @@ pub fn settled(mut state: AppState) -> AppState {
 /// Answers what `state` asks for from the samples, until it asks for nothing more they answer.
 #[cfg(test)]
 pub fn settle(state: &mut AppState) {
+    use cockpit_app::sample::terminals::SampleTerminals;
     use cockpit_app::state::{Drafts, apply_response, needed_requests};
 
     let samples = samples(state);
+    let mut terminals = SampleTerminals::of(first_agent());
     let mut drafts = Drafts::default();
     loop {
         let requests = needed_requests(state);
         let mut answered = false;
         for mut outgoing in requests {
             let machine = outgoing.machine();
-            if let Some(answer) = sample::answer(&samples, &outgoing.request) {
+            let terminal = terminals.answer(&outgoing.request);
+            let answer = terminal
+                .map(|answered| answered.answer)
+                .or_else(|| sample::answer(&samples, &outgoing.request));
+            if let Some(answer) = answer {
                 let method = outgoing.request.method();
                 apply_response(
                     state,
@@ -835,6 +848,7 @@ mod tests {
                 "mcp-servers",
                 "mcp-server",
                 "mcp-sign-in",
+                "terminal",
                 "problem",
             ]
         );

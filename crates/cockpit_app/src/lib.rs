@@ -14,4 +14,5 @@ pub mod render;
 #[cfg(feature = "sample")]
 pub mod sample;
 pub mod state;
+pub mod terminal_page;
 pub mod version_order;

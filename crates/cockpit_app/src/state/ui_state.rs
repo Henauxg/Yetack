@@ -904,13 +904,22 @@ pub enum SelectionRule {
     Explicit,
 }
 
+/// Where an app shows terminals, which says what it asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalsShown {
+    /// The agents' and the machines', in docks: a dock whose terminals show with none in it opens
+    /// one.
+    InDocks,
+    /// The agents' alone, each on a screen of its own, which only the user opens.
+    OnScreens,
+}
+
 /// What an app shows beside an agent's chat. The app asks the daemons only for what it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shown {
     /// Each agent's checkouts: the file views' git, the header's branch, the sidebar's cards.
     pub git: bool,
-    /// The terminals of the agents and of the machines.
-    pub terminals: bool,
+    pub terminals: TerminalsShown,
     /// The app dictates: it asks the agents for the words they use, for the speech model.
     pub dictation: bool,
     /// The programs each machine runs agents in, with their versions.
@@ -946,7 +955,7 @@ impl ShownServers {
 impl Shown {
     pub const EVERYTHING: Self = Self {
         git: true,
-        terminals: true,
+        terminals: TerminalsShown::InDocks,
         dictation: true,
         harnesses: true,
         files: true,

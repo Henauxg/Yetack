@@ -101,6 +101,16 @@ pub fn use_presence<T: Clone + 'static>(current: Option<T>) -> Option<Shown<T>> 
     presence.read().shown()
 }
 
+/// The last `Some` that `current` was: what an element that leaves goes on showing once the state
+/// no longer holds it.
+pub fn use_last<T: Clone + 'static>(current: Option<T>) -> Option<T> {
+    let mut last = use_hook(|| CopyValue::new(None));
+    if current.is_some() {
+        last.set(current);
+    }
+    last.cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,11 +1,11 @@
-//! An agent's open tabs as cards: its chat and its files, each with a short preview.
+//! An agent's open tabs as cards: its chat, its files and its terminals, each with a short preview.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use cockpit_app::path_style::PathStyle;
 use cockpit_app::render::{self, DiffRow, LineKind};
-use cockpit_app::state::docks::{self, Dock};
+use cockpit_app::state::docks::{self, Dock, TabKey};
 use cockpit_app::state::file_names::{ShortPath, full_path, tab_labels};
 use cockpit_app::state::file_tree::{self, LineCounts};
 use cockpit_app::state::{
@@ -13,11 +13,11 @@ use cockpit_app::state::{
 };
 use cockpit_protocol::{
     AgentId, AgentStatus, AgentSummary, ChangedFile, EditTexts, FileEdit, ItemBody, ItemId,
-    ToolCallStatus, TranscriptItem,
+    TerminalId, ToolCallStatus, TranscriptItem,
 };
 
 /// The most lines of a card's preview.
-const PREVIEW_LINES: usize = 5;
+pub const PREVIEW_LINES: usize = 5;
 /// The most characters of a preview's line: a line can be a whole file.
 const PREVIEW_CHARS: usize = 80;
 /// The most characters of the chat's last words, about what its card shows.
@@ -52,12 +52,12 @@ fn changed_files(entry: &AgentEntry) -> &[ChangedFile] {
         .map_or(&[], |details| details.changed_files.as_slice())
 }
 
-/// Counts an agent's open files, again only when they change: every screen of the agent shows the
-/// count, and the state changes many times a second while the agent works.
+/// Counts an agent's open files and terminals, the files again only when they change: every screen
+/// of the agent shows the count, and the state changes many times a second while the agent works.
 #[derive(Debug, Default)]
 pub struct CountWatch {
     seen: Option<OpenFiles>,
-    count: usize,
+    files: usize,
 }
 
 impl CountWatch {
@@ -72,9 +72,9 @@ impl CountWatch {
             .is_some_and(|seen| seen.is_now(state, entry));
         if !same {
             self.seen = Some(OpenFiles::of(state, entry));
-            self.count = docks::file_tabs_in(state, agent, Dock::Side).len();
+            self.files = docks::file_tabs_in(state, agent, Dock::Side).len();
         }
-        self.count
+        self.files + entry.terminals.tabs.len()
     }
 }
 
@@ -89,6 +89,7 @@ pub struct TabsWatch {
 #[derive(Debug)]
 struct Seen {
     files: OpenFiles,
+    terminals: Vec<TerminalCard>,
     /// The chat's last words and the last edits come from it.
     revision: Revision,
     summary: AgentSummary,
@@ -107,6 +108,7 @@ impl TabsWatch {
                     && seen.summary == entry.summary
                     && seen.holds_text == holds_text(state, entry)
                     && seen.files.is_now(state, entry)
+                    && seen.terminals == terminal_cards(state, entry)
             }
             (None, None) => true,
             _ => false,
@@ -114,6 +116,7 @@ impl TabsWatch {
         if !same {
             self.seen = entry.map(|entry| Seen {
                 files: OpenFiles::of(state, entry),
+                terminals: terminal_cards(state, entry),
                 revision: entry.transcript.revision(),
                 summary: entry.summary.clone(),
                 holds_text: holds_text(state, entry),
@@ -147,6 +150,38 @@ pub struct TabsView {
     pub activity: Option<String>,
     pub waits: bool,
     pub files: Vec<FileCard>,
+    pub terminals: Vec<TerminalCard>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalCard {
+    pub terminal: TerminalId,
+    pub name: String,
+    /// The agent may read it.
+    pub shared: bool,
+    pub pinned: bool,
+    /// "exit 0", once the shell ended.
+    pub exited: Option<String>,
+}
+
+/// The agent's terminals, the pinned ones first.
+fn terminal_cards(state: &AppState, entry: &AgentEntry) -> Vec<TerminalCard> {
+    let agent = entry.id();
+    let mut cards: Vec<TerminalCard> = entry
+        .terminals
+        .tabs
+        .iter()
+        .map(|tab| TerminalCard {
+            terminal: tab.terminal,
+            name: tab.label().to_owned(),
+            // The eye would promise a read that a daemon without terminal tools cannot do.
+            shared: tab.shared && state.agent_reads_terminals(agent),
+            pinned: docks::is_pinned(state, agent, &TabKey::Terminal(tab.terminal)),
+            exited: tab.exit_label(),
+        })
+        .collect();
+    cards.sort_by_key(|card| !card.pinned);
+    cards
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -218,6 +253,7 @@ pub fn view(state: &AppState, agent: AgentId) -> Option<TabsView> {
         activity: summary.activity.clone().filter(|_| busy),
         waits: summary.status == AgentStatus::NeedsYou,
         files,
+        terminals: terminal_cards(state, entry),
     })
 }
 
@@ -329,6 +365,13 @@ fn changed_lines(edit: &FileEdit) -> Vec<PreviewLine> {
     cut(lines.take(PREVIEW_LINES).collect())
 }
 
+/// What a terminal's card shows of `lines`, the last ones the phone saw.
+pub fn terminal_lines(lines: Vec<String>) -> Vec<PreviewLine> {
+    let from = lines.len().saturating_sub(PREVIEW_LINES);
+    let last = lines.into_iter().skip(from);
+    cut(last.map(|line| (LineKind::Context, line)).collect())
+}
+
 fn first_lines(text: &str, kind: LineKind) -> Vec<PreviewLine> {
     let lines = text.lines().filter(|line| !line.trim().is_empty());
     let lines = lines.take(PREVIEW_LINES);
@@ -365,8 +408,11 @@ mod tests {
 
         let view = view(&state, agent).unwrap();
 
-        assert_eq!(CountWatch::default().follow(&state, agent), 0);
         assert_eq!(view.files, []);
+        assert_eq!(
+            CountWatch::default().follow(&state, agent),
+            view.terminals.len()
+        );
         assert!(
             view.words
                 .starts_with("In the columns worktree, the column math is in")
@@ -390,7 +436,7 @@ mod tests {
         };
 
         assert_eq!(
-            view.files.len(),
+            view.files.len() + view.terminals.len(),
             CountWatch::default().follow(&state, agent)
         );
         let error = card("error.rs");
@@ -464,6 +510,38 @@ mod tests {
         assert_eq!(first, same);
         assert_eq!((closed.0 > same.0, closed.1), (true, same.1 - 1));
         assert_eq!((said.0 > closed.0, said.1), (true, closed.1));
+    }
+
+    #[test]
+    fn the_terminals_come_with_the_eye_and_the_pinned_ones_first() {
+        let (mut state, _, agent) = demo::opened();
+        let cards = |state: &AppState| view(state, agent).unwrap().terminals;
+        let names = |cards: &[TerminalCard]| -> Vec<(String, bool, bool)> {
+            let cards = cards.iter();
+            cards
+                .map(|card| (card.name.clone(), card.shared, card.pinned))
+                .collect()
+        };
+        let mut watch = TabsWatch::default();
+        let before = cards(&state);
+        let first = watch.follow(&state, agent);
+
+        let server = before[1].terminal;
+        docks::toggle_pin(&mut state, agent, &TabKey::Terminal(server));
+        let pinned = watch.follow(&state, agent);
+
+        assert_eq!(
+            names(&before),
+            [
+                ("cargo test".to_owned(), true, false),
+                ("dev server".to_owned(), false, false),
+            ]
+        );
+        assert_eq!(
+            names(&cards(&state))[0],
+            ("dev server".to_owned(), false, true)
+        );
+        assert!(pinned > first, "the cards are made again");
     }
 
     #[test]

@@ -27,6 +27,7 @@ use crate::state::{AppState, claude_code_version};
 
 pub mod agent_changes;
 pub mod files;
+pub mod terminals;
 
 /// The image of a message the approval agent got: the app's icon.
 const ICON_PNG: &[u8] = include_bytes!("../assets/sample-icon.png");

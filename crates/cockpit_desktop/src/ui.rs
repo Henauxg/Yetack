@@ -102,4 +102,3 @@ pub use question_card::answer_field_id;
 pub use quotes::COMMENT_FIELD_ID;
 pub use sidebar::item_id as sidebar_item_id;
 pub use splitter::{FILE_VIEW_ATTRIBUTE, FILES_PANE_ID};
-pub use terminal_pane::FIT_SETTLE_MS;

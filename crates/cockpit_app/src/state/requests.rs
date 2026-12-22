@@ -30,7 +30,7 @@ use super::resume::{self, FolderState, Refusal};
 use super::sending::{self, SendingId};
 use super::transcript::HistoryState;
 use super::transfer::RunId;
-use super::ui_state::{Dialog, OpenFileView, RelocateAction};
+use super::ui_state::{Dialog, OpenFileView, RelocateAction, TerminalsShown};
 use super::{
     actions, chat_images, chat_reveal, claude_command, claude_defaults, details_updates,
     file_edits, file_tree, git, harnesses, machine_terminals, mcp_auth_check, mcp_reconnect,
@@ -408,8 +408,8 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     requests.extend(mcp_auth_check::needed_requests(state));
     requests.extend(transfer::needed_requests(state));
     requests.extend(relocate::size_requests(state));
-    if state.ui.shown.terminals {
-        requests.extend(terminals::needed_requests(state));
+    requests.extend(terminals::needed_requests(state));
+    if state.ui.shown.terminals == TerminalsShown::InDocks {
         requests.extend(machine_terminals::needed_requests(state));
     }
     requests.extend(claude_command::needed_requests(state));
@@ -1819,7 +1819,7 @@ mod tests {
         let everything = asked(Shown::EVERYTHING);
         let chat = asked(Shown {
             git: false,
-            terminals: false,
+            terminals: TerminalsShown::OnScreens,
             dictation: false,
             harnesses: false,
             files: false,

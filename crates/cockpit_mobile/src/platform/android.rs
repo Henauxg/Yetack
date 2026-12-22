@@ -73,6 +73,22 @@ fn text_of(env: &mut JNIEnv<'_>, thrown: &JThrowable<'_>) -> Result<String, Java
     Ok(env.get_string(&text.into())?.into())
 }
 
+/// The system's clipboard.
+fn clipboard<'local>(
+    env: &mut JNIEnv<'local>,
+    context: &JObject<'_>,
+) -> Result<JObject<'local>, JavaError> {
+    let service = env.new_string("clipboard")?;
+    Ok(env
+        .call_method(
+            context,
+            "getSystemService",
+            "(Ljava/lang/String;)Ljava/lang/Object;",
+            &[JValue::Object(&service)],
+        )?
+        .l()?)
+}
+
 impl Android {
     /// The running app's. Android must have started the activity, which it does before `main`.
     fn current() -> Result<Self, JavaError> {
@@ -127,15 +143,7 @@ impl Android {
 
     fn copy(&self, text: &str) -> Result<(), JavaError> {
         self.call(|env, context| {
-            let service = env.new_string("clipboard")?;
-            let clipboard = env
-                .call_method(
-                    context,
-                    "getSystemService",
-                    "(Ljava/lang/String;)Ljava/lang/Object;",
-                    &[JValue::Object(&service)],
-                )?
-                .l()?;
+            let clipboard = clipboard(env, context)?;
             let label = env.new_string(CLIP_LABEL)?;
             let text = env.new_string(text)?;
             let clip = env
@@ -153,6 +161,48 @@ impl Android {
                 &[JValue::Object(&clip)],
             )?;
             Ok(())
+        })
+    }
+
+    /// The text of the clipboard's first item. Android gives it only to the app in front, and
+    /// tells the user.
+    fn clipboard_text(&self) -> Result<Option<String>, JavaError> {
+        self.call(|env, context| {
+            let clipboard = clipboard(env, context)?;
+            let clip = env
+                .call_method(
+                    &clipboard,
+                    "getPrimaryClip",
+                    "()Landroid/content/ClipData;",
+                    &[],
+                )?
+                .l()?;
+            if clip.is_null() || env.call_method(&clip, "getItemCount", "()I", &[])?.i()? == 0 {
+                return Ok(None);
+            }
+            let item = env
+                .call_method(
+                    &clip,
+                    "getItemAt",
+                    "(I)Landroid/content/ClipData$Item;",
+                    &[JValue::Int(0)],
+                )?
+                .l()?;
+            let text = env
+                .call_method(
+                    &item,
+                    "coerceToText",
+                    "(Landroid/content/Context;)Ljava/lang/CharSequence;",
+                    &[JValue::Object(context)],
+                )?
+                .l()?;
+            if text.is_null() {
+                return Ok(None);
+            }
+            let text = env
+                .call_method(&text, "toString", "()Ljava/lang/String;", &[])?
+                .l()?;
+            Ok(Some(env.get_string(&text.into())?.into()))
         })
     }
 
@@ -224,6 +274,17 @@ impl Platform {
             Err(error) => {
                 tracing::warn!("cannot copy: {error}");
                 false
+            }
+        }
+    }
+
+    /// The text on the clipboard. Async as the window's, which waits for its page to read it.
+    pub async fn clipboard_text(&self) -> Option<String> {
+        match self.android.clipboard_text() {
+            Ok(text) => text.filter(|text| !text.is_empty()),
+            Err(error) => {
+                tracing::warn!("cannot read the clipboard: {error}");
+                None
             }
         }
     }

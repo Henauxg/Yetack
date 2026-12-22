@@ -1,6 +1,6 @@
 # ghostty-web
 
-The terminal emulator of the terminal pane: [coder/ghostty-web](https://github.com/coder/ghostty-web) 0.4.0, MIT (see LICENSE).
+The terminal emulator of the desktop's terminal pane and of the phone's terminal screen: [coder/ghostty-web](https://github.com/coder/ghostty-web) 0.4.0, MIT (see LICENSE).
 
 `ghostty-web.js` is the package's `dist/ghostty-web.js`, unchanged. It holds Ghostty's parser as an inline WebAssembly module, so it needs no other file. The npm tarball's sha512 integrity was `0puDBik2qapbD/QQBW9o5ZHfXnZBqZWx/ctBiVtKZ6ZLds4NYb+wZuw1cRLXZk9zYovIQ908z3rvFhexAvc5Hg==`.
 
@@ -19,9 +19,17 @@ The pane's script uses these private members:
 - `Terminal.wasmTerm.readResponse()`, which returns `null` once no answer is left, to send or drop the answers to a replay's queries past the 256 bytes of them that a write emits. The replay also counts on `write()` emitting its answers through `onData` before it returns.
 - `Terminal.canvas`, `renderer.charWidth`, `renderer.charHeight`, `wasmTerm.getScrollbackLength()`, `getViewportY()`, `linkDetector.getLinkAt()` and `linkDetector.scannedRows`, to find the link under a right-click as ghostty-web finds the one a click opens.
 
+The phone's script (`cockpit_mobile`'s `ui/terminal.js`) uses these too:
+
+- `Terminal.inputHandler.handleKeyDown()`, which the script calls with each key of its own field and of the row of keys. The terminal's box is inert: the phone's keyboard types in a field beside it, which outlives each terminal.
+- `getCell()`'s `isInvisible()`, `getFgColor()` and `getBgColor()`, to offer no web address that a program hides. An unset background is 0.
+- `renderer.metrics` and `renderer.ctx`, to give the cells the font's own width and a taller line. `render()` sets the canvas's size again when it differs from the cells', which happens at each draw when the device's pixels are no whole number of them.
+- `Terminal.selectionManager`'s `selectionStart`, `selectionEnd`, `markCurrentSelectionDirty()`, `getSelectionCoords()`, `pixelToCell()` and `viewportRowToAbsolute()`, to select with a finger.
+- `wasmTerm.isAlternateScreen()`, to send a full-screen program arrows. The view scrolls by whole lines: between two lines, `render()` draws a wrong row under the history.
+
 Check them when updating the library.
 
-The pane takes the OSC 8 hyperlinks out of every write, live output and replay alike, and keeps their text (`ui/osc8_filter.js`): once a terminal holds one, a resize corrupts its pages and the next `update()` can spin forever, throw an out-of-bounds error or drop scrollback ([coder/ghostty-web#240](https://github.com/coder/ghostty-web/issues/240)). It wraps `Terminal.write()`, which the pane and ghostty-web's own `writeln()` and `input()` call, and skips a write left empty, since ghostty-web throws on one. So the OSC 8 provider and the pane's work around OSC 8 links below find none while the filter is in. Once a release fixes the hang, the filter goes, as `docs/todos.md` says.
+The pane takes the OSC 8 hyperlinks out of every write, live output and replay alike, and keeps their text (`src/terminal_page/osc8_filter.js`): once a terminal holds one, a resize corrupts its pages and the next `update()` can spin forever, throw an out-of-bounds error or drop scrollback ([coder/ghostty-web#240](https://github.com/coder/ghostty-web/issues/240)). It wraps `Terminal.write()`, which the pane and ghostty-web's own `writeln()` and `input()` call, and skips a write left empty, since ghostty-web throws on one. So the OSC 8 provider and the pane's work around OSC 8 links below find none while the filter is in. Once a release fixes the hang, the filter goes, as `docs/todos.md` says.
 
 Each terminal has an instance of its own from `Ghostty.load()`, passed as the `ghostty` option, rather than the one instance `init()` loads for all. ghostty-web 0.4.0 gives a new terminal a closed one's memory without zeroing it, and the closed one's text shows in it ([coder/ghostty-web#141](https://github.com/coder/ghostty-web/issues/141)). Once a release fixes that, the terminals can share one instance again.
 

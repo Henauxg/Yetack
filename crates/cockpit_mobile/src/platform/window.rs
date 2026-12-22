@@ -40,6 +40,9 @@ const DEFAULT_DATA_HOME: &str = ".local/share";
 /// page is not a secure context.
 const COPY_SCRIPT: &str = include_str!("window.js");
 
+/// Sends the text on the clipboard, or an empty one when the page may not read it.
+const CLIPBOARD_SCRIPT: &str = include_str!("window_clipboard.js");
+
 #[derive(Clone)]
 pub struct Platform;
 
@@ -64,6 +67,17 @@ impl Platform {
             Err(error) => {
                 tracing::warn!("cannot copy: {error}");
                 false
+            }
+        }
+    }
+
+    /// The text on the clipboard, when the page may read it.
+    pub async fn clipboard_text(&self) -> Option<String> {
+        match document::eval(CLIPBOARD_SCRIPT).recv::<String>().await {
+            Ok(text) => Some(text).filter(|text| !text.is_empty()),
+            Err(error) => {
+                tracing::warn!("cannot read the clipboard: {error}");
+                None
             }
         }
     }

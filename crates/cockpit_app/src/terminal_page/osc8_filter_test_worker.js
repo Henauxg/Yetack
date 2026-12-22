@@ -2,7 +2,7 @@
 // For `osc8_filter_test.js`: the repro of coder/ghostty-web#240 in the bundled ghostty-web, its
 // output through the filter, a few bytes per write. Posts each resize it got through, then `done`
 // or the error. A hang never ends, so the test runs this in a worker it can stop.
-import { loadPageScript } from "./page_script_testing.js";
+import { loadPageScript } from "../../../cockpit_desktop/src/ui/page_script_testing.js";
 
 const self_ = /** @type {Worker} */ (/** @type {unknown} */ (self));
 try {

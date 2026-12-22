@@ -33,6 +33,8 @@ mod server_shell;
 mod startup;
 mod storage;
 mod tabs_view;
+mod terminal_feed;
+mod terminal_view;
 mod ui;
 mod unsent;
 mod waiting_view;

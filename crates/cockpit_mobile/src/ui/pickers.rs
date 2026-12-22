@@ -1,21 +1,26 @@
-//! The menus that slide up from the bottom: the agents list's, and the agent page's model, mode
-//! and slash button.
+//! The menus that slide up from the bottom: the agents list's, the agent page's model, mode and
+//! slash button, and a terminal's.
 
 use cockpit_app::format::{self, MODE_CHOICES, MODEL_CHOICES};
 use cockpit_app::prefs::ProfileColor;
+use cockpit_app::state::AppState;
 use cockpit_app::state::actions::{self, MenuAction, MenuPick, WindowAction};
-use cockpit_protocol::{AgentId, CommandKind, Effort};
+use cockpit_app::state::terminal_tab_menu::{self, TerminalTabItem};
+use cockpit_app::state::terminals::{self, DockedTerminal};
+use cockpit_protocol::{AgentId, CommandKind, Effort, MAX_TITLE_CHARS};
 use dioxus::prelude::*;
 
 use super::agent_menu::{AgentMenu, RenameForm};
 use super::icons::{Icon, IconKind};
 use super::mcp::McpServerMenu;
-use super::presence::use_presence;
+use super::parts::{Button, ButtonKind};
+use super::presence::{use_last, use_presence};
 use super::{attachments, composer};
 use crate::agents_view;
 use crate::composer_view::{self, MenuRow};
 use crate::phone::Phone;
 use crate::phone_state::{Grouping, Picker};
+use crate::platform::Platform;
 
 #[component]
 pub fn PickerSheet() -> Element {
@@ -31,6 +36,8 @@ pub fn PickerSheet() -> Element {
         Picker::Model(_) => "Model",
         Picker::Mode(_) => "Permission mode",
         Picker::Commands(_) => actions::MENU_NAME,
+        Picker::Terminal(_) => "Terminal menu",
+        Picker::TerminalName(_) => TerminalTabItem::Rename.label(),
         Picker::Agent(_) => "Agent",
         Picker::Rename(_) => "Rename",
         Picker::McpServer(_) => "Server",
@@ -46,33 +53,45 @@ pub fn PickerSheet() -> Element {
                 aria_label: "Close the menu",
                 onclick: move |_| phone.back(),
             }
-            // Renaming takes the place of the agent's menu: it comes in afresh.
-            for sheet in [shown.value] {
-            div { key: "{sheet:?}", class: "sheet", role: "dialog", aria_label: title,
-                div { class: "sheet-grip", aria_hidden: true }
-                match sheet {
-                    Picker::Commands(agent) => rsx! { CommandMenu { agent } },
-                    Picker::Agent(agent) => rsx! { AgentMenu { agent } },
-                    Picker::Rename(agent) => rsx! { RenameForm { agent } },
-                    Picker::McpServer(agent) => rsx! { McpServerMenu { agent } },
-                    picker => rsx! {
-                        h2 { class: "sheet-title", "{title}" }
-                        div { class: "sheet-items",
-                            match picker {
-                                Picker::Project => rsx! { ProjectChoices {} },
-                                Picker::Machine => rsx! { MachineChoices {} },
-                                Picker::Grouping => rsx! { GroupingChoices {} },
-                                Picker::Model(agent) => rsx! { ModelChoices { agent } },
-                                Picker::Mode(agent) => rsx! { ModeChoices { agent } },
-                                Picker::Commands(_)
-                                | Picker::Agent(_)
-                                | Picker::Rename(_)
-                                | Picker::McpServer(_) => rsx! {},
-                            }
-                        }
-                    },
-                }
+            // A key counts on the root of a loop alone: a menu that another takes the place of comes
+            // up afresh.
+            for picker in [shown.value] {
+                Sheet { key: "{picker:?}", picker, title }
             }
+        }
+    }
+}
+
+#[component]
+fn Sheet(picker: Picker, title: &'static str) -> Element {
+    rsx! {
+        div { class: "sheet", role: "dialog", aria_label: title,
+            div { class: "sheet-grip", aria_hidden: true }
+            match picker {
+                Picker::Commands(agent) => rsx! { CommandMenu { agent } },
+                Picker::Agent(agent) => rsx! { AgentMenu { agent } },
+                Picker::Rename(agent) => rsx! { RenameForm { agent } },
+                Picker::McpServer(agent) => rsx! { McpServerMenu { agent } },
+                Picker::Terminal(shown) => rsx! { TerminalMenu { shown } },
+                Picker::TerminalName(shown) => rsx! { TerminalName { shown } },
+                picker => rsx! {
+                    h2 { class: "sheet-title", "{title}" }
+                    div { class: "sheet-items",
+                        match picker {
+                            Picker::Project => rsx! { ProjectChoices {} },
+                            Picker::Machine => rsx! { MachineChoices {} },
+                            Picker::Grouping => rsx! { GroupingChoices {} },
+                            Picker::Model(agent) => rsx! { ModelChoices { agent } },
+                            Picker::Mode(agent) => rsx! { ModeChoices { agent } },
+                            Picker::Commands(_)
+                            | Picker::Agent(_)
+                            | Picker::Rename(_)
+                            | Picker::McpServer(_)
+                            | Picker::Terminal(_)
+                            | Picker::TerminalName(_) => rsx! {},
+                        }
+                    }
+                },
             }
         }
     }
@@ -259,6 +278,135 @@ fn CommandMenu(agent: AgentId) -> Element {
             for (at, row) in rows.into_iter().enumerate() {
                 CommandMenuRow { key: "{at}", agent, row }
             }
+        }
+    }
+}
+
+/// A terminal's menu: the desktop's rows, but for the move to another dock.
+#[component]
+fn TerminalMenu(shown: DockedTerminal) -> Element {
+    let phone: Phone = use_context();
+    let DockedTerminal { agent, terminal } = shown;
+    let menu = {
+        let state = phone.state.read();
+        let items = terminal_tab_menu::items(&state, agent, terminal);
+        items.map(|items| {
+            let heading = terminal_tab_menu::heading(&state, agent, terminal);
+            (heading, terminal_name(&state, shown), items)
+        })
+    };
+    // A menu that leaves with its terminal goes on showing its rows.
+    let Some((heading, name, items)) = use_last(menu) else {
+        return rsx! {};
+    };
+    let rows = items
+        .into_iter()
+        .filter(|item| !matches!(item, TerminalTabItem::MoveTo(_)));
+    rsx! {
+        h2 { class: "sheet-title ellipsis", title: "{name}", "{heading}: {name}" }
+        div { class: "sheet-items",
+            for item in rows {
+                TerminalMenuRow { key: "{item.key()}", shown, item }
+            }
+        }
+    }
+}
+
+fn terminal_name(state: &AppState, shown: DockedTerminal) -> String {
+    state
+        .agents
+        .get(&shown.agent)
+        .and_then(|entry| entry.terminals.tab(shown.terminal))
+        .map(|tab| tab.label().to_owned())
+        .unwrap_or_default()
+}
+
+#[component]
+fn TerminalMenuRow(shown: DockedTerminal, item: TerminalTabItem) -> Element {
+    let phone: Phone = use_context();
+    let platform: Platform = use_context();
+    let DockedTerminal { agent, terminal } = shown;
+    let (icon, sub) = match item {
+        TerminalTabItem::Share | TerminalTabItem::StopSharing => (IconKind::Eye, item.title()),
+        TerminalTabItem::Rename => (IconKind::Pencil, ""),
+        TerminalTabItem::CopyId => (IconKind::Copy, ""),
+        TerminalTabItem::Pin | TerminalTabItem::Unpin | TerminalTabItem::MoveTo(_) => {
+            (IconKind::Pin, "")
+        }
+        TerminalTabItem::Close => (IconKind::Close, "Ends its shell"),
+    };
+    let pick = move |_| {
+        if item == TerminalTabItem::CopyId {
+            platform.copy(terminal_tab_menu::id_text(terminal));
+        }
+        phone.change(|state, own| {
+            own.picker = None;
+            match item {
+                TerminalTabItem::Rename => {
+                    own.picker = Some(Picker::TerminalName(shown));
+                    Vec::new()
+                }
+                TerminalTabItem::Close => own.close_terminal(state, agent, terminal),
+                _ => terminal_tab_menu::run(state, agent, terminal, item),
+            }
+        });
+    };
+    rsx! {
+        button {
+            class: if item == TerminalTabItem::Close { "choice danger divided" } else { "choice" },
+            r#type: "button",
+            onclick: pick,
+            span { class: "choice-mark", Icon { kind: icon, size: 20 } }
+            span { class: "choice-text",
+                span { class: "choice-name", "{item.label()}" }
+                if !sub.is_empty() {
+                    span { class: "choice-sub", "{sub}" }
+                }
+            }
+        }
+    }
+}
+
+const TERMINAL_NAME_ID: &str = "terminal-name";
+
+/// Names a terminal. An empty name gives the shell's own title back.
+#[component]
+fn TerminalName(shown: DockedTerminal) -> Element {
+    let phone: Phone = use_context();
+    let DockedTerminal { agent, terminal } = shown;
+    let opened_with = use_hook(|| {
+        let state = phone.state.peek();
+        let tab = state.agents.get(&agent);
+        tab.and_then(|entry| entry.terminals.tab(terminal))
+            .map(|tab| tab.shown_title().to_owned())
+            .unwrap_or_default()
+    });
+    let mut typed = use_signal(|| opened_with.clone());
+    let text = opened_with.clone();
+    use_effect(|| composer::focus_field(TERMINAL_NAME_ID.to_owned()));
+    rsx! {
+        form {
+            class: "sheet-form",
+            onsubmit: move |event| {
+                event.prevent_default();
+                phone.change(|state, own| {
+                    own.picker = None;
+                    terminals::start_rename(state, agent, terminal);
+                    terminals::finish_rename(state, agent, terminal, &opened_with, &typed.peek())
+                });
+            },
+            label { class: "l", r#for: TERMINAL_NAME_ID, "The terminal's name" }
+            input {
+                id: TERMINAL_NAME_ID,
+                class: "text-field",
+                r#type: "text",
+                maxlength: "{MAX_TITLE_CHARS}",
+                autocapitalize: "off",
+                initial_value: "{text}",
+                oninput: move |event: FormEvent| typed.set(event.value()),
+            }
+            p { class: "choice-sub", "Without a name, it shows its shell's title." }
+            Button { kind: ButtonKind::Primary, submits: true, {TerminalTabItem::Rename.label()} }
         }
     }
 }

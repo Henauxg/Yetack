@@ -15,6 +15,7 @@ use super::presence::use_presence;
 use super::ssh_key::SshKey;
 use super::stopped::Stopped;
 use super::tabs::TabsPage;
+use super::terminal::TerminalPage;
 use crate::phone::{Phone, use_clock, use_phone};
 use crate::phone_state::{MAX_SCREENS, Screen};
 use crate::startup::Startup;
@@ -108,6 +109,7 @@ fn LayerScreen(screen: Screen, leaving: bool, top: bool) -> Element {
                 Screen::Tabs(agent) => rsx! { TabsPage { agent } },
                 Screen::Files(agent) => rsx! { FilesPage { agent } },
                 Screen::File(agent) => rsx! { FilePage { agent } },
+                Screen::Terminal(agent) => rsx! { TerminalPage { agent } },
                 Screen::Blocks(agent) => rsx! { BlocksPage { agent } },
                 Screen::McpServers(agent) => rsx! { McpServersPage { agent } },
                 Screen::McpServer(agent) => rsx! { McpServerPage { agent } },

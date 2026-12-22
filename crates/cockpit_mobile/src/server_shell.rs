@@ -5,30 +5,39 @@ use std::time::SystemTime;
 
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::machine_load::LoadView;
+use cockpit_app::state::terminals::DockedTerminal;
 use cockpit_app::state::{AppState, MachineState};
 use cockpit_client::SessionError;
-use cockpit_link::Shell;
+use cockpit_link::{Shell, TerminalOutput};
 use dioxus::prelude::*;
 
 use crate::needs_user::{self, Stop};
 use crate::phone_state::PhoneState;
 use crate::server_feed::{self, FailedAttempt};
+use crate::terminal_feed::{Output, TerminalFeed};
 
 pub struct ServerShell {
     machine: MachineId,
     state: Signal<AppState>,
     phone: Signal<PhoneState>,
+    feed: TerminalFeed,
     /// What the last failed attempt says of the daemon's protocol, for the state once it took the
     /// failure.
     failed_attempt: Option<FailedAttempt>,
 }
 
 impl ServerShell {
-    pub fn new(machine: MachineId, state: Signal<AppState>, phone: Signal<PhoneState>) -> Self {
+    pub fn new(
+        machine: MachineId,
+        state: Signal<AppState>,
+        phone: Signal<PhoneState>,
+        feed: TerminalFeed,
+    ) -> Self {
         Self {
             machine,
             state,
             phone,
+            feed,
             failed_attempt: None,
         }
     }
@@ -64,6 +73,7 @@ impl Shell for ServerShell {
     fn applied(&mut self, state: &mut AppState, new_connection: bool) {
         if new_connection {
             self.phone.write().connected(self.machine);
+            self.feed.forget(self.machine);
         }
         let failed = self.failed_attempt.take();
         server_feed::after_update(state, self.machine, failed);
@@ -86,6 +96,21 @@ impl Shell for ServerShell {
     fn show_load(&mut self, view: LoadView) {
         if self.phone.peek().loads.get(&self.machine) != Some(&view) {
             self.phone.write().loads.insert(self.machine, view);
+        }
+    }
+
+    /// The daemon sends every terminal's output: only the open screen's goes on. A terminal of the
+    /// machine, which no agent has, shows nowhere.
+    fn terminal_output(&mut self, _state: &AppState, output: TerminalOutput) {
+        let TerminalOutput {
+            agent,
+            terminal,
+            offset,
+            data,
+        } = output;
+        if let Some(agent) = agent {
+            self.feed
+                .send(DockedTerminal { agent, terminal }, Output { offset, data });
         }
     }
 }
@@ -113,7 +138,8 @@ mod tests {
         let picker = dom.in_scope(ScopeId::ROOT, || {
             let phone = Signal::new_in_scope(phone, ScopeId::ROOT);
             let signal = Signal::new_in_scope(AppState::new(), ScopeId::ROOT);
-            let mut shell = ServerShell::new(MachineId::of(agent), signal, phone);
+            let mut shell =
+                ServerShell::new(MachineId::of(agent), signal, phone, TerminalFeed::default());
             shell.applied(&mut state, false);
             let kept = phone.peek().picker;
             state.agents.remove(&agent);
@@ -141,7 +167,13 @@ mod tests {
                 let phone = Signal::new_in_scope(own, ScopeId::ROOT);
                 let signal = Signal::new_in_scope(AppState::new(), ScopeId::ROOT);
                 [its_machine, other].map(|machine| {
-                    ServerShell::new(machine, signal, phone).wants_load(&AppState::new())
+                    ServerShell::new(
+                        machine,
+                        signal,
+                        phone,
+                        crate::terminal_feed::TerminalFeed::default(),
+                    )
+                    .wants_load(&AppState::new())
                 })
             })
         };

@@ -141,6 +141,22 @@ pub fn target(state: &AppState) -> Option<TerminalTabTarget> {
     else {
         return None;
     };
+    Some(TerminalTabTarget {
+        agent,
+        terminal,
+        heading: heading(state, agent, terminal),
+        x,
+        y,
+        items: items(state, agent, terminal)?,
+    })
+}
+
+/// The rows of the menu of `agent`'s `terminal`, or `None` once it is gone.
+pub fn items(
+    state: &AppState,
+    agent: AgentId,
+    terminal: TerminalId,
+) -> Option<Vec<TerminalTabItem>> {
     let tab = state.agents.get(&agent)?.terminals.tab(terminal)?;
     // A daemon whose agents get no terminal tools has nothing to share with, and an agent reads
     // only the terminals of its own machine.
@@ -157,23 +173,16 @@ pub fn target(state: &AppState) -> Option<TerminalTabTarget> {
         TerminalTabItem::Pin
     };
     let dock = docks::terminal_dock(state, agent, terminal);
-    Some(TerminalTabTarget {
-        agent,
-        terminal,
-        heading: heading(state, agent, terminal),
-        x,
-        y,
-        items: share
-            .into_iter()
-            .chain([TerminalTabItem::Rename])
-            .chain(copy_id)
-            .chain([
-                pin,
-                TerminalTabItem::MoveTo(dock.other()),
-                TerminalTabItem::Close,
-            ])
-            .collect(),
-    })
+    let rows = share
+        .into_iter()
+        .chain([TerminalTabItem::Rename])
+        .chain(copy_id)
+        .chain([
+            pin,
+            TerminalTabItem::MoveTo(dock.other()),
+            TerminalTabItem::Close,
+        ]);
+    Some(rows.collect())
 }
 
 /// Does what the picked row says, and closes the menu.

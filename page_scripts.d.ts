@@ -19,15 +19,98 @@ interface Window {
   yetackPerf?: boolean;
   /** Presses the mobile app's top way back, and says whether there was one. */
   yetackBack?: () => boolean;
+  /** The mobile app's ghostty-web module, once a terminal loaded it. */
+  yetackGhostty?: Promise<any>;
 }
 
 // The pure scripts that the Rust code joins in front of the scripts that use them.
 
-/** `ui/osc8_filter.js`: takes the OSC 8 hyperlinks out of a terminal's output, a write at a time. */
+/**
+ * `cockpit_app`'s `terminal_page/osc8_filter.js`: takes the OSC 8 hyperlinks out of a terminal's
+ * output, a write at a time.
+ */
 declare function osc8Filter(): {
   filter(data: string | Uint8Array): string | Uint8Array;
   reset(): void;
 };
+
+/**
+ * `cockpit_app`'s `terminal_page/terminal_screen.js`: what the terminals of both apps do with
+ * ghostty-web, in front of `terminal_pane.js` and `terminal.js`, whose `send` it calls. `Term` and
+ * the instances behind it are ghostty-web's, which has no types here.
+ */
+declare function send(message: unknown): void;
+declare const pushedLines: WeakMap<object, number>;
+declare function bytes(base64: string): Uint8Array;
+declare function pasteInto(term: any, text: string | undefined): void;
+declare function writeKeepingView(term: any, data: string | Uint8Array): void;
+declare function cellsText(row: any): string;
+declare function webLinksAt(
+  term: any,
+  y: number,
+  open: (url: string) => void,
+  hover: (title: string) => void,
+): {
+  text: string;
+  range: { start: { x: number; y: number }; end: { x: number; y: number } };
+  target: { web: string };
+  activate: (event: MouseEvent) => void;
+  hover: (on: boolean) => void;
+}[];
+type ShellSize = { cols: number; rows: number };
+declare function resizeTo(term: any, size: ShellSize): void;
+declare function replay(
+  entry: {
+    term: any;
+    replaying: { on: boolean; answers: boolean };
+    hyperlinks: { reset(): void };
+    sendInput(data: string): void;
+    sendSize(size: ShellSize): void;
+  },
+  start: number,
+  data: Uint8Array,
+  sizes: { offset: number; size: ShellSize }[],
+  fresh: boolean,
+): void;
+declare function scrollbarFor(term: any, box: HTMLElement): () => void;
+declare function openIn(
+  term: any,
+  box: HTMLElement,
+): [string, EventListenerOrEventListenerObject, boolean | AddEventListenerOptions | undefined][];
+declare function drawerFor(term: any, box: HTMLElement, holder?: HTMLElement): {
+  draw(): void;
+  show(on: boolean): void;
+  dispose(): void;
+};
+
+/** The mobile app's `ui/terminal_keys.js`: a terminal's logic with no page, for `terminal.js`. */
+declare const ERASE: string;
+declare function typedChange(
+  before: string,
+  after: string,
+  start: number,
+): { erased: number; text: string; elsewhere: boolean };
+declare function isPasted(text: string, erased: number): boolean;
+declare function runsAtOnce(text: string, bracketed: boolean): boolean;
+declare function controlOf(key: string): string;
+type HeldCtrl = { state: string; at: number };
+declare const CTRL_OFF: HeldCtrl;
+declare function ctrlTapped(ctrl: HeldCtrl, now: number): HeldCtrl;
+declare function ctrlUsed(ctrl: HeldCtrl): HeldCtrl;
+declare function outputStep(
+  end: number,
+  offset: number,
+  length: number,
+): { does: string; from: number };
+type RestPlan = { rest: number; longest: number };
+declare const RESTARTS_IN_A_ROW: number;
+declare const SHORT_REST: RestPlan;
+declare const LONG_REST: RestPlan;
+declare const NO_RESTART: RestPlan;
+declare function restPlan(restarts: number[], now: number, failedDraws?: number): RestPlan;
+declare function restartWait(plan: RestPlan, lostAt: number, now: number): number;
+declare function commandWait(bracketed: boolean, rested: number): number;
+declare function isConcealed(cells: any[], background: number): boolean;
 
 /** `ui/find_stops.js`: the find's logic that needs no page, in front of `find.js`. */
 type FindRect = { top: number; bottom: number; width: number; height: number };

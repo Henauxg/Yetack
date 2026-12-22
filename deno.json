@@ -19,5 +19,5 @@
     "lib": ["dom", "dom.iterable", "esnext"],
     "types": ["./page_scripts.d.ts"]
   },
-  "exclude": ["crates/cockpit_desktop/assets/"]
+  "exclude": ["crates/cockpit_app/assets/"]
 }

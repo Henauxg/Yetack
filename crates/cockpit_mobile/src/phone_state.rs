@@ -12,10 +12,12 @@ use cockpit_app::state::docks::Dock;
 use cockpit_app::state::file_tree::{self, RowKind, TreeFilter, TreeRow};
 use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::projects::ProjectKey;
+use cockpit_app::state::terminals::{self, DockedTerminal};
 use cockpit_app::state::{
-    AppState, SelectionRule, Shown, ShownServers, ViewMode, actions, grouping,
+    AppState, Outgoing, SelectionRule, Shown, ShownServers, TerminalsShown, ViewMode, actions,
+    grouping,
 };
-use cockpit_protocol::{AgentId, Image, is_pdf_name};
+use cockpit_protocol::{AgentId, Image, TerminalId, is_pdf_name};
 use strum::VariantArray;
 
 use crate::add_server_form::{AddServerForm, FormError};
@@ -26,8 +28,8 @@ use crate::needs_user::NeedsUser;
 use crate::server::{ConfirmedKey, Server};
 
 /// The most screens over the agents list: an agent's page, with its tabs, its files and a file, or
-/// with its blocks, its MCP servers and one of them, each once. The other screens' own links stack
-/// fewer.
+/// with its blocks, its MCP servers and one of them, each once. A terminal takes the place of the
+/// files and the file, and the other screens' own links stack fewer.
 pub const MAX_SCREENS: usize = 4;
 
 /// A screen over the agents list, which is always at the bottom.
@@ -39,12 +41,14 @@ pub enum Screen {
     /// What a server waits for the user to settle.
     Stop(MachineId),
     Agent(AgentId),
-    /// The agent's chat and its open files, as cards.
+    /// The agent's chat, its open files and its terminals, as cards.
     Tabs(AgentId),
     /// The agent's folder as a tree.
     Files(AgentId),
     /// The file the agent's file view shows.
     File(AgentId),
+    /// The terminal the agent's side dock shows.
+    Terminal(AgentId),
     /// The agent's tasks, running work and messages, as cards.
     Blocks(AgentId),
     McpServers(AgentId),
@@ -64,12 +68,24 @@ pub enum Picker {
     Mode(AgentId),
     /// The slash button's menu: actions on the conversation, then the agent's commands.
     Commands(AgentId),
+    /// A terminal's menu.
+    Terminal(DockedTerminal),
+    /// The field that names a terminal.
+    TerminalName(DockedTerminal),
     /// The menu of the agent's page: what it shows beside the chat, and actions on the agent.
     Agent(AgentId),
     /// The field of the agent's title.
     Rename(AgentId),
     /// The actions on the MCP server whose page shows.
     McpServer(AgentId),
+}
+
+/// A command that waits for the terminal it was asked with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingCommand {
+    pub text: String,
+    /// The agent's terminals as the command was asked: none of them is the one that opens.
+    others: Vec<TerminalId>,
 }
 
 /// How the agents list groups its rows.
@@ -129,8 +145,10 @@ pub enum KeyState {
 pub struct PhoneState {
     /// The screens over the agents list, from bottom to top.
     pub screens: Vec<Screen>,
-    /// The tab of the file under the tabs was closed: back skips the file.
-    pub file_closed: bool,
+    /// The tab of the file or the terminal under the tabs was closed: back skips that place.
+    pub tab_closed: bool,
+    /// The command that each agent's terminal on its way gets at its prompt, for the user to run.
+    pub commands: BTreeMap<AgentId, WaitingCommand>,
     pub picker: Option<Picker>,
     /// The image shown over the whole screen.
     pub viewed_image: Option<Arc<Image>>,
@@ -188,13 +206,13 @@ impl PhoneState {
 
     /// The phone that reaches `servers`, and their machines in the shared state. Numbers start at
     /// 1, as the desktop's servers do.
-    /// The phone selects an agent only when the user opens it. It shows no git, no terminals
-    /// and no versions of Claude Code, and does not dictate.
+    /// The phone selects an agent only when the user opens it. It shows no git and no versions of
+    /// Claude Code, and does not dictate.
     pub fn with_servers(state: &mut AppState, servers: Vec<Server>) -> Self {
         state.ui.selection = SelectionRule::Explicit;
         state.ui.shown = Shown {
             git: false,
-            terminals: false,
+            terminals: TerminalsShown::OnScreens,
             dictation: false,
             harnesses: false,
             files: false,
@@ -202,6 +220,7 @@ impl PhoneState {
         };
         // A phone is narrower than most code.
         state.prefs.file_view.wrap = true;
+        state.prefs.terminal.place = Dock::Side;
         let mut phone = Self::default();
         for server in servers {
             phone.insert(state, server);
@@ -237,6 +256,7 @@ impl PhoneState {
         self.opened = Some(agent);
         self.open(Screen::Agent(agent));
         actions::select_agent(state, agent);
+        self.follow_screens(state, agent);
     }
 
     /// Shows `agent`'s tabs over the place they are opened from.
@@ -248,7 +268,6 @@ impl PhoneState {
     /// Shows `agent`'s folder, whose listings the open files pane asks for. Leaving it goes to the
     /// chat.
     pub fn open_files(&mut self, state: &mut AppState, agent: AgentId) {
-        self.screens.retain(|screen| *screen != Screen::File(agent));
         self.place(agent, Screen::Files(agent));
         self.follow_screens(state, agent);
     }
@@ -271,13 +290,98 @@ impl PhoneState {
         let under = self
             .screens
             .ends_with(&[Screen::File(agent), Screen::Tabs(agent)]);
-        if under && !self.file_closed && shown.is_some_and(|view| view.path == path) {
+        if under && !self.tab_closed && shown.is_some_and(|view| view.path == path) {
             self.screens.pop();
         } else {
             actions::show_file(state, agent, path);
             self.show_file(state, agent);
         }
         self.follow_screens(state, agent);
+    }
+
+    /// Shows a terminal of `agent`'s. The one right under the tabs shows again as it was left.
+    pub fn show_terminal(&mut self, state: &mut AppState, agent: AgentId, terminal: TerminalId) {
+        let shown = state.ui.side_terminal.get(&agent);
+        let under = self
+            .screens
+            .ends_with(&[Screen::Terminal(agent), Screen::Tabs(agent)]);
+        if under && !self.tab_closed && shown == Some(&terminal) {
+            self.screens.pop();
+        } else {
+            terminals::show(state, agent, terminal);
+            self.place(agent, Screen::Terminal(agent));
+        }
+        self.follow_screens(state, agent);
+    }
+
+    /// Opens a new terminal of `agent`'s, with the server's default shell, and shows it.
+    pub fn new_terminal(&mut self, state: &mut AppState, agent: AgentId) -> Vec<Outgoing> {
+        let opening = state
+            .agents
+            .get(&agent)
+            .is_some_and(|entry| entry.terminals.opening);
+        let sent = if opening {
+            Vec::new()
+        } else {
+            self.commands.remove(&agent);
+            state.ui.side_terminal.remove(&agent);
+            terminals::open(state, agent, None, Dock::Side)
+        };
+        self.place(agent, Screen::Terminal(agent));
+        self.follow_screens(state, agent);
+        sent
+    }
+
+    /// Opens a new terminal of `agent`'s with `command` at its prompt, or gives it to the one that
+    /// opens already. The user runs it. A line end or another control character in it would act at
+    /// once.
+    pub fn new_terminal_with(
+        &mut self,
+        state: &mut AppState,
+        agent: AgentId,
+        command: &str,
+    ) -> Vec<Outgoing> {
+        let sent = self.new_terminal(state, agent);
+        let characters = command.chars();
+        let text = characters
+            .filter(|character| !character.is_control())
+            .collect();
+        let others = state.agents.get(&agent).map_or_else(Vec::new, |entry| {
+            let tabs = entry.terminals.tabs.iter();
+            tabs.map(|tab| tab.terminal).collect()
+        });
+        self.commands.insert(agent, WaitingCommand { text, others });
+        sent
+    }
+
+    /// Whether a command waits for `terminal`, whose screen asks for its first output.
+    pub fn has_command_for(&self, state: &AppState, terminal: DockedTerminal) -> bool {
+        let DockedTerminal { agent, terminal } = terminal;
+        let new = state
+            .agents
+            .get(&agent)
+            .is_some_and(|entry| entry.terminals.fresh.contains(&terminal));
+        let waiting = self.commands.get(&agent);
+        new && waiting.is_some_and(|waiting| !waiting.others.contains(&terminal))
+    }
+
+    /// Closes a terminal of `agent`'s, which ends its shell. From its own screen it goes back to
+    /// the chat. From the tabs, back then skips that screen, as for a file.
+    pub fn close_terminal(
+        &mut self,
+        state: &mut AppState,
+        agent: AgentId,
+        terminal: TerminalId,
+    ) -> Vec<Outgoing> {
+        let shown = state.ui.side_terminal.get(&agent) == Some(&terminal);
+        let sent = terminals::close(state, agent, terminal);
+        if self.screens.last() == Some(&Screen::Terminal(agent)) {
+            self.back_to_chat(state, agent);
+        } else if shown {
+            self.tab_closed |= self.screens.contains(&Screen::Terminal(agent));
+        }
+        self.follow_screens(state, agent);
+        sent
     }
 
     /// Opens `choice`, one of the files that may be the one named `name`, in the place of the list.
@@ -339,7 +443,7 @@ impl PhoneState {
     pub fn close_tab(&mut self, state: &mut AppState, agent: AgentId, path: &Path) {
         let shown = state.ui.file_view_in(agent, Dock::Side);
         if shown.is_some_and(|view| view.path == path) {
-            self.file_closed = self.screens.contains(&Screen::File(agent));
+            self.tab_closed |= self.screens.contains(&Screen::File(agent));
         }
         actions::close_tab(state, agent, path);
         self.follow_screens(state, agent);
@@ -351,35 +455,48 @@ impl PhoneState {
             Screen::Tabs(agent),
             Screen::Files(agent),
             Screen::File(agent),
+            Screen::Terminal(agent),
             Screen::Blocks(agent),
             Screen::McpServers(agent),
             Screen::McpServer(agent),
         ];
         self.screens.retain(|screen| !places.contains(screen));
-        self.file_closed = false;
+        self.tab_closed = false;
         self.follow_screens(state, agent);
     }
 
     /// Shows a place of `agent`'s over its page. Each place shows once: one already there comes to
-    /// the top, so that ten files do not take ten presses of back.
+    /// the top, so that ten files do not take ten presses of back. A terminal and the files take
+    /// each other's place: a terminal under a file would go on getting its output.
     pub(crate) fn place(&mut self, agent: AgentId, place: Screen) {
         if !self.screens.contains(&Screen::Agent(agent)) {
             return;
         }
         self.picker = None;
         self.viewed_image = None;
-        self.screens.retain(|screen| *screen != place);
+        let replaced: &[Screen] = match place {
+            Screen::Files(_) => &[Screen::File(agent), Screen::Terminal(agent)],
+            Screen::File(_) => &[Screen::Terminal(agent)],
+            Screen::Terminal(_) => &[Screen::Files(agent), Screen::File(agent)],
+            _ => &[],
+        };
+        self.screens
+            .retain(|screen| *screen != place && !replaced.contains(screen));
         self.screens.push(place);
         if place != Screen::Tabs(agent) {
-            self.file_closed = false;
+            self.tab_closed = false;
         }
     }
 
     /// Has the daemons asked only for what a screen shows: the folders while the files are on top, and
     /// the text of the file while its place is among the screens. A PDF is not read: the phone does
-    /// not show it. The MCP servers that need a sign-in are tried while their list or one's page
-    /// shows.
-    pub(crate) fn follow_screens(&self, state: &mut AppState, agent: AgentId) {
+    /// not show it. The agent's terminals are listed while its page is open, since every place of
+    /// it counts them. The kept output of a terminal is asked for by its screen alone. The MCP
+    /// servers that need a sign-in are tried while their list or one's page shows.
+    pub(crate) fn follow_screens(&mut self, state: &mut AppState, agent: AgentId) {
+        if self.screens.contains(&Screen::Agent(agent)) {
+            state.ui.terminal_docks.insert((agent, Dock::Side));
+        }
         let pane = if self.screens.last() == Some(&Screen::Files(agent)) {
             PaneState::Open
         } else {
@@ -391,7 +508,7 @@ impl PhoneState {
             .file_view_in(agent, Dock::Side)
             .is_some_and(|view| !is_pdf_name(&view.path.to_string_lossy()));
         state.ui.shown.files =
-            reads && self.screens.contains(&Screen::File(agent)) && !self.file_closed;
+            reads && self.screens.contains(&Screen::File(agent)) && !self.tab_closed;
         self.follow_mcp(state, agent);
     }
 
@@ -404,6 +521,10 @@ impl PhoneState {
             | Picker::Agent(agent)
             | Picker::Rename(agent)
             | Picker::McpServer(agent) => state.agents.contains_key(agent),
+            Picker::Terminal(shown) | Picker::TerminalName(shown) => state
+                .agents
+                .get(&shown.agent)
+                .is_some_and(|entry| entry.terminals.tab(shown.terminal).is_some()),
             Picker::Project | Picker::Machine | Picker::Grouping => true,
         })
     }
@@ -422,6 +543,7 @@ impl PhoneState {
                 | Screen::Tabs(agent)
                 | Screen::Files(agent)
                 | Screen::File(agent)
+                | Screen::Terminal(agent)
                 | Screen::Blocks(agent)
                 | Screen::McpServers(agent)
                 | Screen::McpServer(agent),
@@ -430,8 +552,8 @@ impl PhoneState {
         }
     }
 
-    /// Closes the image or the menu, else the top screen. The files and a file close with the tabs
-    /// they were opened from, and the MCP servers with the blocks: back goes to the chat.
+    /// Closes the image or the menu, else the top screen. The files, a file and a terminal close with
+    /// the tabs they were opened from, and the MCP servers with the blocks: back goes to the chat.
     pub fn back(&mut self) {
         if self.viewed_image.take().is_some() || self.picker.take().is_some() {
             return;
@@ -439,12 +561,13 @@ impl PhoneState {
         match self.screens.pop() {
             Some(Screen::Machines) => self.added = None,
             Some(Screen::Stop(_)) => self.confirm_error = None,
-            Some(Screen::Files(agent) | Screen::File(agent)) => {
+            Some(Screen::Files(agent) | Screen::File(agent) | Screen::Terminal(agent)) => {
                 self.screens.pop_if(|below| *below == Screen::Tabs(agent));
             }
-            Some(Screen::Tabs(agent)) if self.file_closed => {
-                self.file_closed = false;
-                self.screens.pop_if(|below| *below == Screen::File(agent));
+            Some(Screen::Tabs(agent)) if self.tab_closed => {
+                self.tab_closed = false;
+                self.screens
+                    .pop_if(|below| [Screen::File(agent), Screen::Terminal(agent)].contains(below));
             }
             Some(Screen::McpServers(agent)) => {
                 self.screens.pop_if(|below| *below == Screen::Blocks(agent));
@@ -1013,7 +1136,179 @@ mod tests {
         assert_eq!(other.screens, [chat, file], "the shown file stays");
         assert_eq!(phone.screens, [chat]);
         assert_eq!(opened.screens, [chat], "another file is no closed one");
-        assert!(!opened.file_closed);
+        assert!(!opened.tab_closed);
+    }
+
+    /// The agent's two terminals, as the demo's daemon lists them.
+    fn two_terminals(state: &mut AppState, agent: AgentId) -> [TerminalId; 2] {
+        crate::demo::settle(state);
+        let tabs = &state.agents[&agent].terminals.tabs;
+        [tabs[0].terminal, tabs[1].terminal]
+    }
+
+    #[test]
+    fn a_terminal_goes_back_to_the_chat_and_keeps_running() {
+        let (mut state, mut phone, agent) = on_a_page();
+        let [first, _] = two_terminals(&mut state, agent);
+        let chat = Screen::Agent(agent);
+
+        phone.open_files(&mut state, agent);
+        phone.open_file(&mut state, agent, "src/lexer.rs".into(), None);
+        phone.open_tabs(&mut state, agent);
+        phone.show_terminal(&mut state, agent, first);
+        let opened = phone.screens.clone();
+        back(&mut state, &mut phone);
+
+        assert_eq!(opened, [chat, Screen::Tabs(agent), Screen::Terminal(agent)]);
+        assert_eq!(phone.screens, [chat]);
+        assert_eq!(state.agents[&agent].terminals.tabs.len(), 2);
+    }
+
+    /// A terminal under a file would go on getting its output.
+    #[test]
+    fn a_file_opened_from_the_tabs_takes_the_terminals_place() {
+        let (mut state, mut phone, agent) = on_a_page();
+        let [first, second] = two_terminals(&mut state, agent);
+        phone.show_terminal(&mut state, agent, first);
+
+        phone.open_tabs(&mut state, agent);
+        let mut same = (state.clone(), phone.clone());
+        same.1.show_terminal(&mut same.0, agent, first);
+        let mut other = (state.clone(), phone.clone());
+        other.1.show_terminal(&mut other.0, agent, second);
+        phone.open_file(&mut state, agent, "src/lexer.rs".into(), None);
+
+        let [tabs, terminal] = [Screen::Tabs(agent), Screen::Terminal(agent)];
+        assert_eq!(same.1.screens[1..], [terminal], "as it was left");
+        assert_eq!(other.1.screens[1..], [tabs, terminal]);
+        assert_eq!(phone.screens[1..], [tabs, Screen::File(agent)]);
+        assert_eq!(state.ui.side_terminal.get(&agent), None);
+    }
+
+    #[test]
+    fn a_closed_terminal_leaves_its_screen_or_is_skipped_by_back() {
+        let (mut state, mut phone, agent) = on_a_page();
+        let [first, second] = two_terminals(&mut state, agent);
+        phone.show_terminal(&mut state, agent, first);
+
+        let sent = phone.close_terminal(&mut state, agent, first);
+        let from_its_screen = phone.screens.clone();
+        phone.show_terminal(&mut state, agent, second);
+        phone.open_tabs(&mut state, agent);
+        phone.close_terminal(&mut state, agent, second);
+        let from_the_tabs = phone.screens.clone();
+        back(&mut state, &mut phone);
+
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].request.method(), Method::TerminalClose);
+        assert_eq!(from_its_screen, [Screen::Agent(agent)]);
+        assert_eq!(from_the_tabs.len(), 3, "the tabs stay as they are");
+        assert_eq!(phone.screens, [Screen::Agent(agent)]);
+        let after = methods(&mut state);
+        assert_eq!(after, [], "the phone opens no terminal by itself");
+    }
+
+    fn methods(state: &mut AppState) -> Vec<Method> {
+        let asked = cockpit_app::state::needed_requests(state);
+        let asked = asked.iter().map(|outgoing| outgoing.request.method());
+        asked.collect()
+    }
+
+    /// Every place of an agent counts its terminals, and no other agent's are listed.
+    #[test]
+    fn an_agents_terminals_are_listed_once_while_its_page_is_open() {
+        let (mut state, mut phone) = crate::demo::agents();
+        let agent = crate::demo::first_agent();
+        let lists = |state: &mut AppState| {
+            let asked = methods(state);
+            let lists = asked.iter().filter(|method| {
+                matches!(method, Method::AgentTerminals | Method::MachineTerminals)
+            });
+            lists.count()
+        };
+
+        let on_the_list = lists(&mut state);
+        phone.open_agent(&mut state, agent);
+        let on_its_page = lists(&mut state);
+        terminals::listed(&mut state, agent, Some(Vec::new()), Vec::new());
+        phone.open_tabs(&mut state, agent);
+        phone.new_terminal(&mut state, agent);
+
+        assert_eq!((on_the_list, on_its_page, lists(&mut state)), (0, 1, 0));
+    }
+
+    /// The next terminal of `agent`'s, whose shell runs.
+    fn started(state: &mut AppState, agent: AgentId, number: u32) -> DockedTerminal {
+        let terminal = MachineId::of(agent).app_terminal(TerminalId::new(number));
+        terminals::opened(state, agent, Some(terminal));
+        DockedTerminal { agent, terminal }
+    }
+
+    #[test]
+    fn a_command_waits_for_its_own_terminal_wherever_the_user_goes_meanwhile() {
+        let (mut state, mut phone, agent) = on_a_page();
+        let [first, _] = two_terminals(&mut state, agent);
+
+        let sent = phone.new_terminal_with(&mut state, agent, "claude auth login\r\n");
+        phone.open_tabs(&mut state, agent);
+        phone.show_terminal(&mut state, agent, first);
+        back(&mut state, &mut phone);
+        let opened = started(&mut state, agent, 7);
+        phone.show_terminal(&mut state, agent, opened.terminal);
+
+        assert_eq!(sent.len(), 1);
+        assert_eq!(phone.commands[&agent].text, "claude auth login");
+        assert!(phone.has_command_for(&state, opened));
+        let other = DockedTerminal {
+            agent,
+            terminal: first,
+        };
+        assert!(!phone.has_command_for(&state, other));
+    }
+
+    #[test]
+    fn a_command_asked_while_a_terminal_opens_goes_to_it_and_not_to_the_next_one() {
+        let (mut state, mut phone, agent) = on_a_page();
+        two_terminals(&mut state, agent);
+
+        phone.new_terminal(&mut state, agent);
+        let sent = phone.new_terminal_with(&mut state, agent, "claude auth login");
+        let opened = started(&mut state, agent, 7);
+        let waits = phone.has_command_for(&state, opened);
+        phone.new_terminal(&mut state, agent);
+        let next = started(&mut state, agent, 8);
+
+        assert!(sent.is_empty(), "the one on its way takes it");
+        assert!(waits);
+        assert!(!phone.has_command_for(&state, next));
+    }
+
+    #[test]
+    fn a_second_card_closed_leaves_the_first_ones_place_closed() {
+        let (mut state, mut phone, agent) = on_a_page();
+        let [terminal, _] = two_terminals(&mut state, agent);
+        phone.open_file(&mut state, agent, "src/lexer.rs".into(), None);
+        phone.show_terminal(&mut state, agent, terminal);
+        phone.open_tabs(&mut state, agent);
+
+        phone.close_terminal(&mut state, agent, terminal);
+        phone.close_tab(&mut state, agent, Path::new("src/lexer.rs"));
+        back(&mut state, &mut phone);
+
+        assert_eq!(phone.screens, [Screen::Agent(agent)]);
+    }
+
+    #[test]
+    fn a_menu_about_a_closed_terminal_shows_no_more() {
+        let (mut state, mut phone, agent) = on_a_page();
+        let [terminal, _] = two_terminals(&mut state, agent);
+        let picker = Picker::Terminal(DockedTerminal { agent, terminal });
+        phone.picker = Some(picker);
+        let open = phone.shown_picker(&state);
+
+        terminals::close(&mut state, agent, terminal);
+
+        assert_eq!((open, phone.shown_picker(&state)), (Some(picker), None));
     }
 
     #[test]

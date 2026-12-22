@@ -5,16 +5,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::machine::MachineId;
+use cockpit_app::sample::terminals::{Answered, SampleTerminals};
 use cockpit_app::sample::{self, SampleAgent, agent_changes};
 use cockpit_app::state::machine_load::LoadView;
-use cockpit_app::state::{self, AppState, ConnectionState, Drafts, Outgoing};
+use cockpit_app::state::terminals::{self, DockedTerminal};
+use cockpit_app::state::{self, AppState, ConnectionState, Drafts, Outgoing, Purpose};
 use cockpit_client::ssh_key::{HashAlg, PublicKey};
 use cockpit_client::{Backoff, Transport};
 use cockpit_link::{Link, Router};
-use cockpit_protocol::{AgentId, Image, Request, Timestamp};
+use cockpit_protocol::{AgentId, Image, Request, TerminalChange, TerminalUpdate, Timestamp};
 use dioxus::prelude::*;
 use tokio::sync::mpsc;
 
+use crate::demo;
 use crate::key::PhoneKey;
 use crate::needs_user::NeedsUser;
 use crate::phone_state::{KeyState, PhoneState, Screen};
@@ -24,6 +27,7 @@ use crate::server_link::{Command, Listener, ServerLink};
 use crate::server_shell::ServerShell;
 use crate::startup::{Run, Startup};
 use crate::storage::Storage;
+use crate::terminal_feed::{Output, TerminalFeed};
 use crate::unsent::{self, Unsent};
 
 /// What the reason of a sign-in that cannot come back calls the device the app runs on.
@@ -49,6 +53,8 @@ pub struct Phone {
     pub phone: Signal<PhoneState>,
     /// A signal of its own: typing changes it alone, so the chat does not draw again.
     pub drafts: Signal<Drafts>,
+    /// The terminals' output, which goes to the page apart from the state.
+    pub feed: CopyValue<TerminalFeed>,
     /// `None` while nothing may be saved.
     storage: CopyValue<Option<Storage>>,
     /// The messages not sent yet, as the file has them.
@@ -83,6 +89,13 @@ impl Phone {
         cockpit_link::change(self.state, changed, |outgoing| {
             self.link.send(ToLinks::Send(Box::new(outgoing)));
         });
+    }
+
+    /// Sends a terminal's keys or size without a change of the state, which would draw the app again
+    /// for each key.
+    pub fn send_terminal_keys(&self, outgoing: Outgoing) {
+        debug_assert!(matches!(outgoing.purpose, Purpose::TerminalKeys));
+        self.link.send(ToLinks::Send(Box::new(outgoing)));
     }
 
     /// Changes the state as `change` does, for a change that asks for nothing itself.
@@ -226,17 +239,21 @@ pub fn use_phone(startup: Startup) -> Phone {
     let phone = use_signal(move || initial_phone);
     let stored = use_hook(move || CopyValue::new(stored));
     use_context_provider(|| platform.clone());
+    let feed = use_hook(TerminalFeed::default);
+    let provided_feed = use_hook(|| CopyValue::new(feed.clone()));
     let link = use_coroutine(move |requests: UnboundedReceiver<ToLinks>| {
         let run = run.clone();
         let platform = platform.clone();
+        let feed = feed.clone();
         async move {
             match run {
                 Run::Live(storage) => {
-                    let links = Links::new(state, phone, drafts, storage, platform);
+                    let links = Links::new(state, phone, drafts, feed, storage, platform);
                     links.run(requests).await;
                 }
                 Run::Demo(samples) => {
-                    let answering = answer_still(state, drafts, Some(&samples), requests);
+                    let demo = Demo::new(samples, feed);
+                    let answering = answer_still(state, drafts, Some(demo), requests);
                     tokio::join!(answering, measure_still(phone));
                 }
                 Run::Still => answer_still(state, drafts, None, requests).await,
@@ -247,6 +264,7 @@ pub fn use_phone(startup: Startup) -> Phone {
         state,
         phone,
         drafts,
+        feed: provided_feed,
         storage: stored,
         kept_unsent,
         link,
@@ -276,13 +294,63 @@ fn use_unsent_kept(phone: Phone) {
     });
 }
 
-/// Answers the requests of an app that reaches no server: from `samples` where they hold an
-/// answer, else with a failure. The requests that follow an answer are answered the same way.
-/// Those that follow a failure are not sent: the state would ask again at once.
+/// What the demo's daemons hold.
+struct Demo {
+    samples: BTreeMap<AgentId, SampleAgent>,
+    terminals: SampleTerminals,
+    feed: TerminalFeed,
+}
+
+impl Demo {
+    fn new(samples: BTreeMap<AgentId, SampleAgent>, feed: TerminalFeed) -> Self {
+        Self {
+            samples,
+            terminals: SampleTerminals::of(demo::first_agent()),
+            feed,
+        }
+    }
+
+    /// What `request` gets, and what the daemon says to every client after it.
+    fn answer(&mut self, state: &mut AppState, request: &Request) -> Option<Answered> {
+        self.terminals.answer(request).or_else(|| {
+            let answer = sample::answer(&self.samples, request)
+                .or_else(|| agent_changes::act(state, request))?;
+            Some(Answered {
+                answer,
+                updates: Vec::new(),
+            })
+        })
+    }
+
+    /// Takes the terminals' updates to the page or to the state, as a server's connection does.
+    fn say(&self, state: &mut AppState, updates: Vec<TerminalUpdate>) {
+        for update in updates {
+            match (update.agent, update.change) {
+                (Some(agent), TerminalChange::Output { offset, data }) => {
+                    let terminal = update.terminal;
+                    let output = Output { offset, data };
+                    self.feed.send(DockedTerminal { agent, terminal }, output);
+                }
+                (agent, change) => terminals::apply_update(
+                    state,
+                    TerminalUpdate {
+                        agent,
+                        change,
+                        ..update
+                    },
+                ),
+            }
+        }
+    }
+}
+
+/// Answers the requests of an app that reaches no server: from `demo` where it holds an answer,
+/// else with a failure. The requests that follow an answer are answered the same way. Those that
+/// follow a failure are not sent: the state would ask again at once.
 async fn answer_still(
     mut state: Signal<AppState>,
     mut drafts: Signal<Drafts>,
-    samples: Option<&BTreeMap<AgentId, SampleAgent>>,
+    mut demo: Option<Demo>,
     mut requests: UnboundedReceiver<ToLinks>,
 ) {
     use futures_util::StreamExt;
@@ -294,18 +362,20 @@ async fn answer_still(
         let mut queue = VecDeque::from([*outgoing]);
         while let Some(mut outgoing) = queue.pop_front() {
             let machine = outgoing.machine();
-            if samples.is_some() && matches!(outgoing.request, Request::AgentMcpReconnect(_)) {
+            if demo.is_some() && matches!(outgoing.request, Request::AgentMcpReconnect(_)) {
                 tokio::time::sleep(agent_changes::RECONNECT_TIME).await;
             }
-            let answer = samples.and_then(|samples| {
-                sample::answer(samples, &outgoing.request)
-                    .or_else(|| agent_changes::act(&mut state.write(), &outgoing.request))
-            });
-            let Some(answer) = answer else {
+            let answered = demo
+                .as_mut()
+                .and_then(|demo| demo.answer(&mut state.write(), &outgoing.request));
+            let Some(Answered { answer, updates }) = answered else {
                 cockpit_link::refuse(state, drafts, machine, outgoing);
                 continue;
             };
             let mut state = state.write();
+            if let Some(demo) = &demo {
+                demo.say(&mut state, updates);
+            }
             let method = outgoing.request.method();
             state::apply_response(
                 &mut state,
@@ -347,6 +417,7 @@ struct Links {
     state: Signal<AppState>,
     phone: Signal<PhoneState>,
     drafts: Signal<Drafts>,
+    feed: TerminalFeed,
     /// Takes the requests a server's task finds for another server.
     router: Router,
     routed: mpsc::UnboundedReceiver<Outgoing>,
@@ -362,6 +433,7 @@ impl Links {
         state: Signal<AppState>,
         phone: Signal<PhoneState>,
         drafts: Signal<Drafts>,
+        feed: TerminalFeed,
         storage: Storage,
         platform: Platform,
     ) -> Self {
@@ -370,6 +442,7 @@ impl Links {
             state,
             phone,
             drafts,
+            feed,
             router,
             routed,
             storage,
@@ -488,7 +561,7 @@ impl Links {
             drafts: self.drafts,
             router: self.router.clone(),
         };
-        let shell = ServerShell::new(machine, self.state, self.phone);
+        let shell = ServerShell::new(machine, self.state, self.phone, self.feed.clone());
         spawn(link.run(shared, received, listener, shell));
     }
 

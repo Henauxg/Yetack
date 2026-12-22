@@ -1,5 +1,8 @@
 /// <reference lib="deno.ns" />
-import { assertEquals, loadPageScript } from "./page_script_testing.js";
+import {
+  assertEquals,
+  loadPageScript,
+} from "../../../cockpit_desktop/src/ui/page_script_testing.js";
 
 const { osc8Filter } = await loadPageScript(
   new URL("./osc8_filter.js", import.meta.url),

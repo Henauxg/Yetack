@@ -33,6 +33,9 @@
   --faint: #616161;
   --teal: #2dd4bf;
   --teal-fill: rgba(45, 212, 191, 0.16);
+  --teal-line: rgba(45, 212, 191, 0.5);
+  --terminal-bg: #111111;
+  --terminal-text: #d6d6d6;
   --amber: #f5a524;
   --amber-fill: rgba(245, 165, 36, 0.16);
   --green: #4ac26b;
@@ -1462,6 +1465,20 @@ b {
 .choice:active {
   background: var(--pressed);
 }
+.choice.danger,
+.choice.danger .choice-mark {
+  color: var(--red);
+}
+.choice.divided {
+  margin-top: 6px;
+  box-shadow: 0 -1px 0 var(--line-divider);
+}
+.sheet-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 16px 10px;
+}
 .choice-mark {
   flex: none;
   display: inline-flex;
@@ -1521,6 +1538,9 @@ b {
   .menu-button:hover {
     background: var(--hover);
   }
+  .terminal-key:not(.on):hover {
+    background: var(--hover);
+  }
   .selection-menu button:hover {
     background: var(--hover);
   }
@@ -1558,7 +1578,8 @@ b {
   .project-head:active,
   .agent-row:active,
   .choice:active,
-  .button:not(.primary, .danger):active {
+  .button:not(.primary, .danger):active,
+  .terminal-key:not(.on):active {
     background: var(--pressed);
   }
 }
@@ -3401,6 +3422,33 @@ button.option-row:enabled:active {
 .selection-menu button + button {
   border-left: 1px solid var(--line-strong);
 }
+/* The address stands over the buttons, whole up to a few lines. */
+.link-menu {
+  flex-wrap: wrap;
+  height: auto;
+  max-width: min(320px, calc(100% - 16px));
+}
+.link-menu > .menu-address {
+  flex: 1 0 100%;
+  max-height: 96px;
+  margin: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-strong);
+  overflow-y: auto;
+  color: var(--link);
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.link-menu > button {
+  flex: 1 1 auto;
+  justify-content: center;
+  min-height: 40px;
+}
+.selection-menu button[hidden],
+.selection-menu .back-target {
+  display: none;
+}
 .selection-menu button:first-child {
   border-radius: 9px 0 0 9px;
 }
@@ -3558,7 +3606,7 @@ button.option-row:enabled:active {
   --spinner-size: 16px;
 }
 
-/* How many files are open. */
+/* How many files and terminals are open. */
 .tabs-icon {
   display: grid;
   place-items: center;
@@ -3603,6 +3651,14 @@ button.option-row:enabled:active {
   animation: fade-in var(--motion-in) var(--ease-out) backwards;
 }
 
+/* The fold around a section clips it: this leaves the ring of a marked card its room. */
+.tabs-page > .chat-fold {
+  flex: none;
+  margin: 0 -2px;
+}
+.tabs-section {
+  padding: 0 2px 2px;
+}
 .tab-cards {
   position: relative;
   display: grid;
@@ -3720,6 +3776,215 @@ button.option-row:enabled:active {
 }
 .tab-card-folder {
   overflow-wrap: anywhere;
+}
+/* The eye of a terminal the agent may read, always in its card, so that it can grow in and shrink
+   out. */
+.shared-eye {
+  flex: none;
+  display: inline-flex;
+  width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--teal);
+  opacity: 0;
+  transition:
+    width var(--motion-out) var(--ease-in),
+    opacity var(--motion-out) var(--ease-in);
+}
+.tab-card-head > .terminal-exited {
+  flex: none;
+}
+.shared-eye.on {
+  width: 13px;
+  opacity: 1;
+  transition:
+    width var(--motion-in) var(--ease-out),
+    opacity var(--motion-in) var(--ease-out);
+}
+.terminal-state {
+  flex: none;
+}
+.terminal-state.leaving {
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
+}
+.terminal-behind {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  left: 8px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--text-soft);
+  font-size: 13px;
+  text-align: left;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(4px);
+  transition:
+    background var(--motion-hover) var(--ease),
+    opacity var(--motion-out) var(--ease-in),
+    transform var(--motion-out) var(--ease-in),
+    visibility 0s linear var(--motion-out);
+}
+.terminal-behind[data-shown] {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition:
+    background var(--motion-hover) var(--ease),
+    opacity var(--motion-in) var(--ease-out),
+    transform var(--motion-in) var(--ease-out);
+}
+.terminal-behind > span {
+  flex: 1 1 auto;
+}
+.terminal-behind > b {
+  flex: none;
+  color: var(--teal);
+}
+.terminal-behind:active {
+  background: var(--pressed);
+}
+.paste-text {
+  max-height: 180px;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  overflow: auto;
+  background: var(--bg);
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.terminal-away {
+  color: var(--waiting-text);
+}
+.terminal-exited {
+  color: var(--faint);
+}
+
+/* A terminal. */
+
+.terminal-machine {
+  flex: 0 1 auto;
+}
+.terminal-screen {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--terminal-bg);
+}
+.terminal-box {
+  position: absolute;
+  inset: 10px 8px 6px 12px;
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+/* It waits for its output, at its size, behind the one it replaces. */
+.terminal-box.waiting {
+  visibility: hidden;
+  animation: none;
+}
+.terminal-box.instant {
+  animation: none;
+}
+/* The keyboard types here. The terminal draws its own cursor. */
+.terminal-field {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  opacity: 0;
+  overflow: hidden;
+  resize: none;
+  white-space: nowrap;
+}
+.terminal-touch {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+/* The page's script sizes and places the thumb. A finger scrolls the text itself. */
+.terminal-scrollbar {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  bottom: 0;
+  width: 3px;
+  pointer-events: none;
+}
+.terminal-scrollbar-thumb {
+  width: 100%;
+  border-radius: 2px;
+  background: var(--line-control);
+}
+.terminal-opening {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 20px 16px;
+  color: var(--dim);
+}
+
+.terminal-keys {
+  flex: none;
+  display: flex;
+  gap: 3px;
+  padding: 3px 4px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--panel);
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+.terminal-key {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  transition:
+    background var(--motion-hover) var(--ease),
+    border-color var(--motion-hover) var(--ease),
+    box-shadow var(--motion-hover) var(--ease),
+    transform var(--motion-hover) var(--ease);
+}
+/* The touch area reaches the next key and the row's edges. */
+.terminal-key::after {
+  content: "";
+  position: absolute;
+  inset: -4px -3px;
+}
+.terminal-key:active {
+  background: var(--pressed);
+  transform: scale(var(--press-scale));
+}
+/* Ctrl holds for the next key, and with a line under it until its next tap. */
+.terminal-key.on {
+  border-color: var(--teal-line);
+  background: var(--teal-fill);
+}
+.terminal-key.held {
+  box-shadow: inset 0 -2px var(--teal);
 }
 
 .mono {

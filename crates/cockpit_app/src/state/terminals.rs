@@ -18,7 +18,7 @@ use super::docks::{self, Dock, MAIN_DOCKS, TabKey};
 use super::machine_terminals::StartFolder;
 use super::machines::MachineName;
 use super::requests::{Outgoing, Purpose};
-use super::ui_state::{MenuSide, Popover};
+use super::ui_state::{MenuSide, Popover, TerminalsShown};
 use super::{blocks_view, machine_terminals, terminal_menu};
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
@@ -34,6 +34,9 @@ const SHELL_MENU_ROW: i32 = 28;
 const SHELL_MENU_GAP: i32 = 4;
 /// The room between the shell menu and the window's edge, in pixels.
 const SHELL_MENU_MARGIN: i32 = 8;
+
+/// What the eye of a terminal the agent may read says.
+pub const SHARED_TOOLTIP: &str = "The agent can read this terminal";
 
 /// An agent's terminals, as the pane shows them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -85,6 +88,22 @@ impl TerminalTab {
     /// What the tab shows: the user's name for it, else the shell's title.
     pub fn shown_title(&self) -> &str {
         self.name.as_deref().unwrap_or(&self.title)
+    }
+
+    /// The tab's words: its title, or what it is while it has none.
+    pub fn label(&self) -> &str {
+        match self.shown_title() {
+            "" => "shell",
+            title => title,
+        }
+    }
+
+    /// "exit 0", once the shell ended.
+    pub fn exit_label(&self) -> Option<String> {
+        self.exited.map(|exit| match exit.code {
+            Some(code) => format!("exit {code}"),
+            None => "ended".to_owned(),
+        })
     }
 }
 
@@ -461,8 +480,8 @@ pub fn move_terminal(
 }
 
 /// While terminals or files show, the selected agent's terminals are listed, with the shells a
-/// dock's shell menu offers. While terminals show, an agent with none gets one, in the dock it
-/// opens terminals in, else in the other dock that shows.
+/// dock's shell menu offers. While docks show terminals, an agent with none gets one, in the dock
+/// it opens terminals in, else in the other dock that shows.
 pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     let Some(agent) = state.ui.selected else {
         return Vec::new();
@@ -478,6 +497,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     if !pane && !files {
         return Vec::new();
     }
+    let opens_first = state.ui.shown.terminals == TerminalsShown::InDocks;
     let default = docks::default_dock(state, agent);
     let dock = if docks::terminals_shown(state, agent, default) {
         default
@@ -497,7 +517,8 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
             )]
         }
         Listing::Listed
-            if pane
+            if opens_first
+                && pane
                 && terminals.tabs.is_empty()
                 && !terminals.opening
                 && !terminals.open_failed =>
@@ -1238,6 +1259,52 @@ mod tests {
             .iter()
             .map(|tab| tab.terminal.get())
             .collect()
+    }
+
+    #[test]
+    fn an_app_with_a_screen_per_terminal_lists_them_and_opens_none_by_itself() {
+        let mut state = reachable();
+        state.ui.shown.terminals = TerminalsShown::OnScreens;
+        state.ui.selected = Some(agent());
+        state.ui.terminal_docks.insert((agent(), Dock::Side));
+
+        let list = needed_requests(&mut state);
+        listed(&mut state, agent(), Some(Vec::new()), Vec::new());
+        let after = needed_requests(&mut state);
+
+        assert!(matches!(
+            list.as_slice(),
+            [Outgoing {
+                request: Request::AgentTerminals(_),
+                ..
+            }]
+        ));
+        assert_eq!(after, []);
+    }
+
+    #[test]
+    fn a_tabs_words_are_the_users_name_the_shells_title_or_what_it_is() {
+        let mut tab = TerminalTab {
+            terminal: TerminalId::new(1),
+            folder: None,
+            title: String::new(),
+            exited: None,
+            shared: false,
+            name: None,
+        };
+        let new = (tab.label().to_owned(), tab.exit_label());
+        tab.title = "zsh".to_owned();
+        tab.exited = Some(TerminalExit { code: Some(2) });
+        let ended = (tab.label().to_owned(), tab.exit_label());
+        tab.name = Some("tests".to_owned());
+        tab.exited = Some(TerminalExit { code: None });
+
+        assert_eq!(new, ("shell".to_owned(), None));
+        assert_eq!(ended, ("zsh".to_owned(), Some("exit 2".to_owned())));
+        assert_eq!(
+            (tab.label(), tab.exit_label().as_deref()),
+            ("tests", Some("ended"))
+        );
     }
 
     #[test]

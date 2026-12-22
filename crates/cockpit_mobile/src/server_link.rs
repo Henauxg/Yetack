@@ -157,6 +157,7 @@ mod tests {
     use super::*;
     use crate::phone_state::PhoneState;
     use crate::server_shell::ServerShell;
+    use crate::terminal_feed::TerminalFeed;
 
     const FAST: Backoff = Backoff {
         initial: Duration::from_millis(10),
@@ -334,7 +335,7 @@ mod tests {
         let (link_ended, mut over) = oneshot::channel();
         dom.in_scope(ScopeId::ROOT, || {
             let shell = Recording {
-                shell: ServerShell::new(MACHINE, link.state, phone),
+                shell: ServerShell::new(MACHINE, link.state, phone, TerminalFeed::default()),
                 recorder: recorder.clone(),
                 last: None,
             };

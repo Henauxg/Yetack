@@ -14,6 +14,7 @@ use cockpit_app::machine_config::{
 };
 use cockpit_app::path_style::PathStyle;
 use cockpit_app::prefs::{CommentPlacement, Dock, GroupBy, ProjectRule, ProjectSplit};
+use cockpit_app::sample::terminals::{SERVER_OUTPUT, TESTS_OUTPUT};
 use cockpit_app::sample::{
     self, APPROVAL_AGENT, BENCHMARK_AGENT, CHANGELOG_FILE, COUNT_ANSWER, COUNT_ITEM, ERROR_FILE,
     FUZZ_TASK, GONE_FOLDER, LEXER_FILE, LEXER_LINE_AFTER, LEXER_LINE_BEFORE, LIVE_AGENT,
@@ -45,6 +46,7 @@ use cockpit_app::state::{
     AgentEntry, AppState, Block, ConnectionState, Drafts, Loadable, MachineState, Popover,
     Utf16Offset, ViewMode, actions, machines, quotes, resume, sending, source_stop, terminals,
 };
+use cockpit_app::terminal_page::FIT_SETTLE_MS;
 use cockpit_client::RequestError;
 use cockpit_protocol::{
     AgentDetails, AgentHistory, AgentId, AgentLoad, AgentStatus, Answer, AnswerState, Approval,
@@ -73,7 +75,7 @@ use crate::local::LocalDaemon;
 use crate::no_daemon::{self, Absence};
 use crate::reach_label::ReachLabel;
 use crate::self_update::CheckFileError;
-use crate::{command_line, local, ui, voice_hints};
+use crate::{command_line, local, voice_hints};
 
 pub mod harnesses;
 mod past_sessions;
@@ -123,15 +125,6 @@ fn machine_terminal() -> TerminalId {
 /// The agent of the devbox that owns [`machine_terminal`], by the devbox's ids.
 const MACHINE_TERMINAL_OWNER: u32 = 2;
 
-/// What [`machine_terminal`] shows.
-const MACHINE_TERMINAL_OUTPUT: &str = concat!(
-    "\x1b[1;32mdev@laptop\x1b[0m \x1b[1;34m~/projects/shop\x1b[0m $ npm run dev\r\n",
-    "\r\n",
-    "  VITE v5.4.2  ready in 412 ms\r\n",
-    "\r\n",
-    "  \x1b[32m->\x1b[0m  Local:   http://localhost:5173/\r\n",
-);
-
 /// The daemon id of a demo machine.
 fn demo_daemon(host: &str) -> DaemonId {
     DaemonId::new(format!("demo-{host}"))
@@ -150,23 +143,6 @@ fn demo_shells() -> Vec<ShellChoice> {
         shell("fish", false),
     ]
 }
-
-/// What the demo's terminal shows: the agent's tests. It fits the pane's default height.
-const TERMINAL_OUTPUT: &str = concat!(
-    "\x1b[1;32mdev@laptop\x1b[0m \x1b[1;34m~/projects/calc-parser\x1b[0m \x1b[33m(columns)\x1b[0m $ cargo test -p calc-lexer columns\r\n",
-    "\x1b[1;32m   Compiling\x1b[0m calc-lexer v0.4.0 (/home/dev/projects/calc-parser/crates/calc-lexer)\r\n",
-    "\x1b[1;32m    Finished\x1b[0m `test` profile [unoptimized + debuginfo] target(s) in 2.41s\r\n",
-    "\x1b[1;32m     Running\x1b[0m unittests src/lib.rs (target/debug/deps/calc_lexer-3f9c2e17ab54c90d)\r\n",
-    "\r\n",
-    "running 4 tests\r\n",
-    "test position::tests::columns_count_from_one ... \x1b[32mok\x1b[0m\r\n",
-    "test position::tests::a_tab_counts_as_one_column ... \x1b[32mok\x1b[0m\r\n",
-    "test tests::columns::an_unexpected_token_reports_its_column ... \x1b[32mok\x1b[0m\r\n",
-    "test tests::columns::the_end_of_the_input_has_a_column ... \x1b[32mok\x1b[0m\r\n",
-    "\r\n",
-    "test result: \x1b[32mok\x1b[0m. 4 passed; 0 failed; 0 ignored; 0 measured; 27 filtered out; finished in 0.00s\r\n",
-    "\x1b[1;32mdev@laptop\x1b[0m \x1b[1;34m~/projects/calc-parser\x1b[0m \x1b[33m(columns)\x1b[0m $ ",
-);
 
 /// Wide enough for the showcase's titles to show whole.
 const SHOWCASE_SIDEBAR_WIDTH: u16 = 430;
@@ -2091,7 +2067,7 @@ pub fn latency(request: &Request) -> Duration {
         // The screen must come after the pane fits the terminal to its box, past its opening. A
         // screen drawn narrower wraps its prompt, and the widening leaves the cursor in the middle
         // of it: the demo has no shell to draw the prompt again.
-        Request::TerminalAttach(_) => Duration::from_millis(5 * u64::from(ui::FIT_SETTLE_MS)),
+        Request::TerminalAttach(_) => Duration::from_millis(5 * u64::from(FIT_SETTLE_MS)),
         _ => Duration::ZERO,
     }
 }
@@ -2489,7 +2465,7 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
 
             Ok(ResponseBody::TerminalScreen {
                 offset: 0,
-                data: BASE64.encode(MACHINE_TERMINAL_OUTPUT),
+                data: BASE64.encode(SERVER_OUTPUT),
                 sizes: Vec::new(),
             })
         }
@@ -2499,7 +2475,7 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
 
             Ok(ResponseBody::TerminalScreen {
                 offset: 0,
-                data: BASE64.encode(TERMINAL_OUTPUT),
+                data: BASE64.encode(TESTS_OUTPUT),
                 // The demo runs no PTY, so its terminal never took a size.
                 sizes: Vec::new(),
             })
@@ -4069,7 +4045,7 @@ mod tests {
             panic!("expected the terminal's screen");
         };
         assert_eq!(offset, 0);
-        assert_eq!(BASE64.decode(data).unwrap(), TERMINAL_OUTPUT.as_bytes());
+        assert_eq!(BASE64.decode(data).unwrap(), TESTS_OUTPUT.as_bytes());
     }
 
     /// The card would keep its buttons disabled, its answer on its way, until the app restarts.

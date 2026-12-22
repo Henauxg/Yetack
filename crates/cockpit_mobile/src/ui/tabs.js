@@ -1,6 +1,6 @@
 // Dioxus takes a closed card out at once, and the others take its room. Each one slides from where
 // it was, so that nothing jumps.
-const grid = [...document.querySelectorAll(".tab-cards")].at(-1);
+const grid = document.getElementById(await dioxus.recv());
 if (grid) {
   const places = new Map();
   const cards = () => /** @type {HTMLElement[]} */ ([...grid.children]);

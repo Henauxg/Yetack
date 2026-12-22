@@ -639,6 +639,17 @@ pub fn SignInCard(agent: AgentId) -> Element {
                         }
                     }
                 }
+                if !card.refused && let Some(command) = card.command.clone() {
+                    button {
+                        class: "button",
+                        r#type: "button",
+                        onclick: move |_| {
+                            phone.change(|state, own| own.new_terminal_with(state, agent, &command));
+                        },
+                        Icon { kind: IconKind::Terminal, size: 17 }
+                        "Open a terminal"
+                    }
+                }
             } else {
                 div { class: "signin-status signed",
                     span { class: "status-dot", aria_hidden: true }

@@ -32,6 +32,7 @@ mod ssh_key;
 mod stopped;
 mod tabs;
 mod task_stop;
+mod terminal;
 mod waiting;
 
 pub use app::App;
