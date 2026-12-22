@@ -13,7 +13,6 @@ use cockpit_protocol::{
 #[cfg(test)]
 use cockpit_protocol::{ErrorBody, Request, ResponseBody, ResponseResult};
 use tokio::runtime::Handle;
-use tokio::sync::mpsc::error::TrySendError;
 #[cfg(test)]
 use tokio::sync::oneshot;
 use tokio::sync::{Semaphore, mpsc};
@@ -22,6 +21,7 @@ use tokio::time::MissedTickBehavior;
 use crate::agent_tools::AgentTools;
 use crate::daemon_config::DaemonConfig;
 use crate::harness::{Harness, Line};
+use crate::hub::clients::{Clients, OutputOf};
 use crate::hub::closed_choices::ClosedChoices;
 use crate::hub::folders::{Clearing, ForkCopy, PendingMove};
 use crate::hub::harnesses::ClaudeCodeStatus;
@@ -32,7 +32,7 @@ use crate::hub::restore::{Restored, RestoredAgent};
 use crate::hub::start::StartingAgent;
 use crate::hub::terminals::{self, Terminals};
 use crate::hub::transfers::Transfers;
-use crate::hub::{claude_probe, spend, tasks};
+use crate::hub::{agents, claude_probe, spend, tasks};
 use crate::machine_load::LoadSampler;
 use crate::process::ProcessHandle;
 use crate::profiles::KnownLogin;
@@ -78,7 +78,7 @@ pub(crate) struct Hub {
     pub(super) spend: SpendFile,
     pub(super) logs: EventLogs,
     pub(super) last_seq: Option<Seq>,
-    pub(super) clients: Vec<mpsc::Sender<Frame>>,
+    pub(super) clients: Clients,
     /// For the process tasks and the helper tasks, which report to the hub.
     pub(super) inputs: mpsc::Sender<HubInput>,
     /// Samples the machine's load while clients ask for it.
@@ -315,7 +315,7 @@ impl Hub {
             spend,
             logs,
             last_seq: restored.last_seq,
-            clients: Vec::new(),
+            clients: Clients::default(),
             inputs,
             load: LoadSampler::default(),
             sign_ins: BTreeMap::new(),
@@ -395,8 +395,17 @@ impl Hub {
 
     pub(super) fn handle(&mut self, input: HubInput) {
         match input {
-            HubInput::Connect { last_seq, reply } => {
-                let registration = self.register(last_seq);
+            HubInput::Connect {
+                last_seq,
+                attached_output_only,
+                reply,
+            } => {
+                let output_of = if attached_output_only {
+                    OutputOf::Attached(BTreeSet::new())
+                } else {
+                    OutputOf::EveryTerminal
+                };
+                let registration = self.register(last_seq, output_of);
                 // The connection may have closed meanwhile.
                 let _ = reply.send(registration);
             }
@@ -407,6 +416,16 @@ impl Hub {
                 progress,
                 reply,
             } => self.sessions_search(params, cancel, progress, reply),
+            HubInput::TerminalAttach {
+                client,
+                params,
+                reply,
+            } => agents::respond(reply, self.attach_terminal(client, params)),
+            HubInput::TerminalDetach {
+                client,
+                params,
+                reply,
+            } => agents::respond(reply, Ok(self.detach_terminal(client, params))),
             #[cfg(unix)]
             HubInput::AgentOfProcess { process, reply } => {
                 // The connection may have closed meanwhile.
@@ -518,7 +537,7 @@ impl Hub {
         }
     }
 
-    fn register(&mut self, last_seq: Option<Seq>) -> Registration {
+    fn register(&mut self, last_seq: Option<Seq>, output_of: OutputOf) -> Registration {
         let (sender, frames) = mpsc::channel(CLIENT_QUEUE);
         let joined = match last_seq {
             Some(after) if self.can_replay(after) => Joined::Replay {
@@ -534,8 +553,8 @@ impl Hub {
             },
             Some(_) | None => Joined::Snapshot(Box::new(self.snapshot())),
         };
-        self.clients.push(sender);
         Registration {
+            client: self.clients.add(sender, output_of),
             joined,
             daemon_id: self.daemon_id.clone(),
             frames,
@@ -593,7 +612,7 @@ impl Hub {
             tracing::error!(error = %crate::hub::errors::chain(&error), "cannot log an event");
             self.lost_from_logs(seq);
         }
-        self.broadcast(&frame);
+        self.clients.send_event(&frame);
     }
 
     fn emit_all_details(&mut self, agent: AgentId, events: Vec<Event>) {
@@ -613,7 +632,7 @@ impl Hub {
             return;
         };
         self.save_details(agent, seq);
-        self.broadcast(&frame);
+        self.clients.send_event(&frame);
     }
 
     /// Saves an agent's whole details at `seq`, for a replay and for a restart.
@@ -671,38 +690,6 @@ impl Hub {
     fn lost_from_logs(&mut self, seq: Seq) {
         self.replay_floor = Some(seq);
         self.save_agents();
-    }
-
-    fn broadcast(&mut self, frame: &Frame) {
-        self.clients.retain(|client| {
-            let sent = client.try_send(frame.clone());
-            if sent.is_err() {
-                tracing::info!("dropped a client that reads too slowly or left");
-            }
-            sent.is_ok()
-        });
-    }
-
-    /// Sends a message that has no number and no log to every client. A client whose queue is
-    /// full misses it rather than being dropped, and so does one with no more than `spare` places
-    /// left, since an event that finds the queue full drops the client.
-    pub(super) fn send_unnumbered(&mut self, message: &ServerMessage, spare: usize) {
-        let frame = match Frame::encode(message) {
-            Ok(frame) => frame,
-            Err(error) => {
-                tracing::error!(%error, "cannot encode a message: it is lost");
-                return;
-            }
-        };
-        self.clients.retain(|client| {
-            if client.capacity() <= spare {
-                return !client.is_closed();
-            }
-            match client.try_send(frame.clone()) {
-                Ok(()) | Err(TrySendError::Full(_)) => true,
-                Err(TrySendError::Closed(_)) => false,
-            }
-        });
     }
 
     /// Emits what changed in an agent's view. A details change waits when the last one went out
@@ -960,7 +947,10 @@ mod tests {
 
     /// The seq and the details of each details frame a replay after `after` sends.
     fn replayed_details(hub: &mut Hub, after: u64) -> Vec<(u64, AgentDetails)> {
-        let Joined::Replay { details, .. } = hub.register(Some(Seq::new(after))).joined else {
+        let Joined::Replay { details, .. } = hub
+            .register(Some(Seq::new(after)), OutputOf::EveryTerminal)
+            .joined
+        else {
             panic!("expected a replay");
         };
         details
@@ -1478,9 +1468,9 @@ mod tests {
         let mut hub = Hub::for_tests(&temp.path().join("state"));
         hub.home = Some(PathBuf::from("/home/dev"));
 
-        let with_home = hub.register(None).home;
+        let with_home = hub.register(None, OutputOf::EveryTerminal).home;
         hub.home = None;
-        let without = hub.register(None).home;
+        let without = hub.register(None, OutputOf::EveryTerminal).home;
 
         assert_eq!(with_home, Some(PathBuf::from("/home/dev")));
         assert_eq!(without, None);

@@ -8,7 +8,7 @@ use cockpit_protocol::{
 };
 use tokio::sync::mpsc;
 
-use crate::connection::{Connection, EVENT_QUEUE, Unnumbered, Welcome};
+use crate::connection::{Connection, EVENT_QUEUE, LiveOutput, Unnumbered, Welcome};
 use crate::error::{CloseError, ConnectError, RequestError};
 use crate::lossy_channel::{LossyReceiver, LossySender, Received, Sent};
 use crate::requester::{Command, Requester};
@@ -90,16 +90,37 @@ pub struct Session {
 }
 
 impl Session {
-    /// Starts connecting at once.
+    /// Starts connecting at once. The daemon sends the output of every terminal.
     ///
     /// # Panics
     ///
     /// Outside a Tokio runtime, since it spawns the session's task.
     #[must_use]
     pub fn start(transport: Transport, backoff: Backoff) -> Self {
+        Self::start_with_output(transport, backoff, LiveOutput::EveryTerminal)
+    }
+
+    /// Starts as [`Session::start`] does, and gets the output that `live_output` says. A new
+    /// connection is attached to no terminal, so its user attaches again after each `Connected`.
+    ///
+    /// # Panics
+    ///
+    /// Outside a Tokio runtime, since it spawns the session's task.
+    #[must_use]
+    pub fn start_with_output(
+        transport: Transport,
+        backoff: Backoff,
+        live_output: LiveOutput,
+    ) -> Self {
         let (commands_sender, commands) = mpsc::unbounded_channel();
         let (updates_sender, updates) = lossy_channel::channel(EVENT_QUEUE);
-        tokio::spawn(run(transport, backoff, commands, updates_sender));
+        tokio::spawn(run(
+            transport,
+            backoff,
+            live_output,
+            commands,
+            updates_sender,
+        ));
         Self {
             requester: Requester::new(commands_sender),
             updates,
@@ -134,6 +155,7 @@ impl Session {
 async fn run(
     transport: Transport,
     backoff: Backoff,
+    live_output: LiveOutput,
     mut commands: mpsc::UnboundedReceiver<Command>,
     updates: LossySender<SessionUpdate>,
 ) {
@@ -149,7 +171,7 @@ async fn run(
         {
             return;
         }
-        let connect = Connection::connect(&transport, last_seq);
+        let connect = Connection::connect_with_output(&transport, last_seq, live_output);
         let Some(connected) = while_disconnected(connect, &mut commands, &updates).await else {
             return;
         };

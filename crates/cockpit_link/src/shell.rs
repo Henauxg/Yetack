@@ -2,7 +2,7 @@
 
 use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::{Alert, AppState};
-use cockpit_client::SessionError;
+use cockpit_client::{LiveOutput, SessionError};
 use cockpit_protocol::{AgentId, TerminalId};
 use tokio::sync::mpsc;
 
@@ -23,6 +23,11 @@ pub struct TerminalOutput {
 pub trait Shell {
     /// Why a session ended for the app, which its caller acts on.
     type End;
+
+    /// The terminals whose output the machine's daemon sends. The link asks as it connects.
+    fn live_output(&self) -> LiveOutput {
+        LiveOutput::EveryTerminal
+    }
 
     /// A `Disconnected` update with `error` came, before the state takes it. `Some` ends the
     /// session there, and the state never takes it. `None` lets the session try again by itself.

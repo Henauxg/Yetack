@@ -61,8 +61,9 @@ pub struct Outgoing {
 pub enum Purpose {
     /// Answered by `Done`: only a failure shows.
     Action,
-    /// A key typed in a terminal, or its new size. Its answer does not touch the state, since each
-    /// write renders the window again. A failure, as on an ended shell, is only logged.
+    /// A key typed in a terminal, its new size, or the end of its screen. Its answer does not touch
+    /// the state, since each write renders the window again. A failure, as on an ended shell, is
+    /// only logged.
     TerminalKeys,
     /// `agent.answer` for a card, which a failure lets answer again.
     Answer {

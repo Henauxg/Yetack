@@ -673,6 +673,7 @@ fn peer(words: &[&str]) -> io::Result<String> {
         protocol_version: PROTOCOL_VERSION,
         last_seq: None,
         heartbeat: false,
+        attached_output_only: false,
     };
     if let ServerMessage::Refused { reason, .. } = exchange(&hello)? {
         return Ok(format!("refused: {reason}"));

@@ -167,7 +167,6 @@ impl Hub {
             }
             Request::AgentTerminalOpen(params) => self.open_terminal(params, reply),
             Request::AgentTerminals(params) => self.list_terminals(params.agent, reply),
-            Request::TerminalAttach(params) => agents::respond(reply, self.attach_terminal(params)),
             Request::TerminalInput(params) => agents::respond(reply, self.type_in_terminal(params)),
             Request::TerminalResize(params) => agents::respond(reply, self.resize_terminal(params)),
             Request::TerminalClose(params) => agents::respond(reply, self.close_terminal(params)),
@@ -242,6 +241,13 @@ impl Hub {
                 Err(ErrorBody::new(
                     ErrorCode::InvalidRequest,
                     "a search goes through a client's connection".to_owned(),
+                )),
+            ),
+            Request::TerminalAttach(_) | Request::TerminalDetach(_) => agents::respond(
+                reply,
+                Err(ErrorBody::new(
+                    ErrorCode::InvalidRequest,
+                    "a terminal's output goes through a client's connection".to_owned(),
                 )),
             ),
             Request::FoldersList(params) => list_folders(params, reply),

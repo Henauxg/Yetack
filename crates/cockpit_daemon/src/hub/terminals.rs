@@ -11,7 +11,8 @@
 //!
 //! Three threads serve each shell, since the PTY's reads, writes and wait block: one reads its
 //! output, one writes what the user types, and one waits for it to end. The first and the last
-//! report to the hub, which keeps the recent output and sends every client what comes.
+//! report to the hub, which keeps the recent output and sends what comes to the clients that get
+//! it (module `clients`).
 //!
 //! The user may share a terminal with its agent, which then reads the kept output as text
 //! (`terminal.read_text`, module `terminal_text`), and may give its tab a name.
@@ -42,6 +43,7 @@ use tokio::time;
 use crate::blocking::{self, Scope};
 use crate::daemon_config::HOME_ENV;
 use crate::hub::agents::{self, respond};
+use crate::hub::clients::ClientId;
 use crate::hub::input::{HubInput, Reply};
 use crate::hub::shells::{self, Shell};
 use crate::hub::state::{CLIENT_QUEUE, Hub};
@@ -894,8 +896,11 @@ impl Hub {
         respond(reply, listed);
     }
 
+    /// Answers the kept output, and sends the client what the shell writes after it. The hub does
+    /// both before it takes any more output, so that none falls between them.
     pub(super) fn attach_terminal(
         &mut self,
+        client: ClientId,
         params: TerminalParams,
     ) -> Result<ResponseBody, ErrorBody> {
         let Screen {
@@ -906,11 +911,23 @@ impl Hub {
             .terminals
             .screen(params.agent, params.terminal)
             .map_err(not_found)?;
+        self.clients.attach(client, params.terminal);
         Ok(ResponseBody::TerminalScreen {
             offset,
             data,
             sizes,
         })
+    }
+
+    /// Stops what [`Hub::attach_terminal`] started. A screen may close because its terminal did,
+    /// so a closed terminal is no error.
+    pub(super) fn detach_terminal(
+        &mut self,
+        client: ClientId,
+        params: TerminalParams,
+    ) -> ResponseBody {
+        self.clients.detach(client, params.terminal);
+        ResponseBody::Done
     }
 
     pub(super) fn type_in_terminal(
@@ -1146,10 +1163,11 @@ impl Hub {
         }
     }
 
-    /// Sends a terminal update to every client. Unlike an event, it has no number and no log, and
-    /// a client whose queue is full misses it rather than being dropped: it asks
-    /// `terminal.attach` for the output it missed. Output also skips a client whose queue is half
-    /// full, since an event that finds the queue full drops the client.
+    /// Sends a terminal update to every client, and output to those that get the terminal's.
+    /// Unlike an event, it has no number and no log, and a client whose queue is full misses it
+    /// rather than being dropped: it asks `terminal.attach` for the output it missed. Output also
+    /// skips a client whose queue is half full, since an event that finds the queue full drops
+    /// the client.
     fn send_terminal(&mut self, update: TerminalUpdate) {
         let spare = match update.change {
             TerminalChange::Output { .. } => CLIENT_QUEUE / 2,
@@ -1159,7 +1177,8 @@ impl Hub {
             | TerminalChange::Renamed { .. }
             | TerminalChange::Closed => 0,
         };
-        self.send_unnumbered(&ServerMessage::Terminal(update), spare);
+        self.clients
+            .send_unnumbered(&ServerMessage::Terminal(update), spare);
     }
 }
 
@@ -1700,7 +1719,17 @@ mod tests {
     /// The hub's answer to `request`, which may come from a blocking thread rather than the hub.
     async fn answer(hub: &mut Hub, request: Request) -> Result<ResponseBody, ErrorBody> {
         let (reply, answered) = tokio::sync::oneshot::channel();
-        hub.request(request, reply);
+        match request {
+            Request::TerminalAttach(params) => {
+                let client = hub.clients.push(mpsc::channel(1).0);
+                hub.handle(HubInput::TerminalAttach {
+                    client,
+                    params,
+                    reply,
+                });
+            }
+            request => hub.request(request, reply),
+        }
         tokio::time::timeout(std::time::Duration::from_secs(10), answered)
             .await
             .expect("an answer in time")

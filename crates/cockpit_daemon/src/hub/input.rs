@@ -8,13 +8,14 @@ use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
     AgentId, CostUsd, DaemonId, ErrorBody, Frame, HarnessVersion, MoveProgress, PermissionMode,
     ProfileId, ProfileState, Repository, Request, ResponseBody, ResponseResult, Seq,
-    SessionSearchParams, ShellChoice, SlashCommand, Snapshot, TaskId, TerminalId, Timestamp,
-    TransferAction, TransferId,
+    SessionSearchParams, ShellChoice, SlashCommand, Snapshot, TaskId, TerminalId, TerminalParams,
+    Timestamp, TransferAction, TransferId,
 };
 use tokio::sync::{mpsc, oneshot};
 
 use crate::blocking::BlockingError;
 use crate::harness::PlanUsageRead;
+use crate::hub::clients::ClientId;
 use crate::hub::folders::{BeforeMove, Clearing, ForkCopied, ForkOf};
 use crate::hub::harnesses::AfterVersion;
 use crate::hub::past_sessions::SearchProgress;
@@ -37,6 +38,8 @@ pub(crate) enum HubInput {
     /// A client passed the handshake. The reply registers it for live events.
     Connect {
         last_seq: Option<Seq>,
+        /// Whether the client gets the output of only the terminals it attaches to.
+        attached_output_only: bool,
         reply: oneshot::Sender<Registration>,
     },
     Request {
@@ -49,6 +52,18 @@ pub(crate) enum HubInput {
         params: SessionSearchParams,
         cancel: Arc<AtomicBool>,
         progress: SearchProgress,
+        reply: Reply,
+    },
+    /// `terminal.attach` from `client`, which gets the terminal's output from then on.
+    TerminalAttach {
+        client: ClientId,
+        params: TerminalParams,
+        reply: Reply,
+    },
+    /// `terminal.detach` from `client`.
+    TerminalDetach {
+        client: ClientId,
+        params: TerminalParams,
         reply: Reply,
     },
     /// A connection from under the daemon asks which agent's `claude` is `process`, the daemon's
@@ -219,6 +234,7 @@ pub(crate) enum HubInput {
 
 /// A client's place among the hub's clients.
 pub(crate) struct Registration {
+    pub(crate) client: ClientId,
     pub(crate) joined: Joined,
     pub(crate) daemon_id: DaemonId,
     /// Whether each agent's `claude` gets the daemon's MCP server, as the welcome says.

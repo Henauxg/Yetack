@@ -10,7 +10,9 @@ impl Request {
     /// The terminal the request is about, if any.
     pub fn terminal_mut(&mut self) -> Option<&mut TerminalId> {
         let terminal = match self {
-            Self::TerminalAttach(params) | Self::TerminalClose(params) => &mut params.terminal,
+            Self::TerminalAttach(params)
+            | Self::TerminalDetach(params)
+            | Self::TerminalClose(params) => &mut params.terminal,
             Self::TerminalInput(params) => &mut params.terminal,
             Self::TerminalResize(params) => &mut params.terminal,
             Self::TerminalShare(params) => &mut params.terminal,

@@ -932,6 +932,10 @@ fn requests() -> Vec<Request> {
             agent: Some(agent),
             terminal: TerminalId::new(2),
         }),
+        Request::TerminalDetach(TerminalParams {
+            agent: Some(agent),
+            terminal: TerminalId::new(2),
+        }),
         Request::TerminalInput(TerminalInputParams {
             agent: Some(agent),
             terminal: TerminalId::new(2),
@@ -1743,11 +1747,13 @@ fn client_messages() -> Vec<ClientMessage> {
             protocol_version: PROTOCOL_VERSION,
             last_seq: None,
             heartbeat: false,
+            attached_output_only: false,
         },
         ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
             last_seq: Some(Seq::new(41)),
             heartbeat: true,
+            attached_output_only: true,
         },
     ];
     let mut requests = requests();
@@ -2020,6 +2026,7 @@ fn method_names_are_pinned() {
             "agent.terminal_open",
             "agent.terminals",
             "terminal.attach",
+            "terminal.detach",
             "terminal.input",
             "terminal.resize",
             "terminal.close",
@@ -2436,13 +2443,14 @@ fn hello_is_one_exact_line() {
         protocol_version: 1,
         last_seq: Some(Seq::new(41)),
         heartbeat: true,
+        attached_output_only: true,
     };
 
     let json = serde_json::to_string(&hello).unwrap();
 
     assert_eq!(
         json,
-        r#"{"type":"hello","protocol_version":1,"last_seq":41,"heartbeat":true}"#
+        r#"{"type":"hello","protocol_version":1,"last_seq":41,"heartbeat":true,"attached_output_only":true}"#
     );
 }
 
@@ -2455,9 +2463,10 @@ fn a_ping_and_its_pong_are_one_exact_line_each() {
     assert_eq!(pong, r#"{"type":"pong"}"#);
 }
 
-/// A client that predates the heartbeat leaves the field out, so the daemon never pings it.
+/// A client that predates the heartbeat leaves the field out, so the daemon never pings it. One
+/// that predates `attached_output_only` gets every terminal's output.
 #[test]
-fn a_hello_without_heartbeat_reads_as_a_client_that_does_not_answer_pings() {
+fn a_hello_of_an_older_client_asks_for_no_ping_and_for_every_terminals_output() {
     let older = r#"{"type":"hello","protocol_version":19,"last_seq":41}"#;
 
     let read: ClientMessage = serde_json::from_str(older).unwrap();
@@ -2468,6 +2477,7 @@ fn a_hello_without_heartbeat_reads_as_a_client_that_does_not_answer_pings() {
             protocol_version: 19,
             last_seq: Some(Seq::new(41)),
             heartbeat: false,
+            attached_output_only: false,
         }
     );
 }
@@ -3840,6 +3850,10 @@ fn a_machine_terminal_names_no_agent_on_the_wire() {
         agent: None,
         terminal: TerminalId::new(5),
     });
+    let detach = Request::TerminalDetach(TerminalParams {
+        agent: None,
+        terminal: TerminalId::new(5),
+    });
     let input = Request::TerminalInput(TerminalInputParams {
         agent: None,
         terminal: TerminalId::new(5),
@@ -3854,6 +3868,10 @@ fn a_machine_terminal_names_no_agent_on_the_wire() {
     assert_wire(
         &attach,
         json!({"method": "terminal.attach", "params": {"terminal": 5}}),
+    );
+    assert_wire(
+        &detach,
+        json!({"method": "terminal.detach", "params": {"terminal": 5}}),
     );
     assert_wire(
         &input,
@@ -4953,6 +4971,7 @@ fn a_missing_optional_field_reads_as_none() {
             protocol_version: 1,
             last_seq: None,
             heartbeat: false,
+            attached_output_only: false,
         }
     );
 }
@@ -4969,6 +4988,7 @@ fn unknown_fields_are_ignored() {
             protocol_version: 1,
             last_seq: Some(Seq::new(2)),
             heartbeat: false,
+            attached_output_only: false,
         }
     );
 }

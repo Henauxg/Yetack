@@ -182,8 +182,14 @@ pub enum Request {
     AgentTerminalOpen(TerminalOpenParams),
     /// The agent's terminals. Answered by `Terminals`.
     AgentTerminals(AgentParams),
-    /// The output the daemon keeps of a terminal, to show it again. Answered by `TerminalScreen`.
+    /// The output the daemon keeps of a terminal, to show it again. A client whose hello says
+    /// `attached_output_only` also gets the terminal's output from then on. Answered by
+    /// `TerminalScreen`.
     TerminalAttach(TerminalParams),
+    /// Stops the output that `terminal.attach` started on this connection, however many times the
+    /// client attached. A client that gets every terminal's output goes on getting it. Answered by
+    /// `Done`, for a closed terminal too.
+    TerminalDetach(TerminalParams),
     /// Writes to a terminal what the user typed. Answered by `Done`.
     TerminalInput(TerminalInputParams),
     /// Answered by `Done`.
@@ -405,6 +411,8 @@ pub enum Method {
     AgentTerminals,
     #[strum(serialize = "terminal.attach")]
     TerminalAttach,
+    #[strum(serialize = "terminal.detach")]
+    TerminalDetach,
     #[strum(serialize = "terminal.input")]
     TerminalInput,
     #[strum(serialize = "terminal.resize")]
@@ -963,6 +971,7 @@ impl Request {
             Self::AgentTerminalOpen(_) => Method::AgentTerminalOpen,
             Self::AgentTerminals(_) => Method::AgentTerminals,
             Self::TerminalAttach(_) => Method::TerminalAttach,
+            Self::TerminalDetach(_) => Method::TerminalDetach,
             Self::TerminalInput(_) => Method::TerminalInput,
             Self::TerminalResize(_) => Method::TerminalResize,
             Self::TerminalClose(_) => Method::TerminalClose,
@@ -1076,7 +1085,9 @@ impl Serialize for Request {
             Self::AgentGitStatus(params) => tagged(method, params, serializer),
             Self::AgentTerminalOpen(params) => tagged(method, params, serializer),
             Self::AgentTerminals(params) => tagged(method, params, serializer),
-            Self::TerminalAttach(params) => tagged(method, params, serializer),
+            Self::TerminalAttach(params) | Self::TerminalDetach(params) => {
+                tagged(method, params, serializer)
+            }
             Self::TerminalInput(params) => tagged(method, params, serializer),
             Self::TerminalResize(params) => tagged(method, params, serializer),
             Self::TerminalClose(params) => tagged(method, params, serializer),
@@ -1190,6 +1201,7 @@ impl<'de> Deserialize<'de> for Request {
             Method::AgentTerminalOpen => Self::AgentTerminalOpen(params(raw)?),
             Method::AgentTerminals => Self::AgentTerminals(params(raw)?),
             Method::TerminalAttach => Self::TerminalAttach(params(raw)?),
+            Method::TerminalDetach => Self::TerminalDetach(params(raw)?),
             Method::TerminalInput => Self::TerminalInput(params(raw)?),
             Method::TerminalResize => Self::TerminalResize(params(raw)?),
             Method::TerminalClose => Self::TerminalClose(params(raw)?),

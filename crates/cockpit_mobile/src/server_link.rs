@@ -142,7 +142,7 @@ mod tests {
     use cockpit_app::machine::MachineId;
     use cockpit_app::state::machine_load::{LOAD_POLL, LoadView};
     use cockpit_app::state::{AppState, ConnectionState, Drafts, MachineState};
-    use cockpit_client::{InAppLink, SessionError};
+    use cockpit_client::{InAppLink, LiveOutput, SessionError};
     use cockpit_protocol::{
         Catchup, ClientMessage, DaemonId, ErrorBody, ErrorCode, Frame, FrameReader,
         PROTOCOL_VERSION, PlanUsage, ReleaseVersion, Request, RequestId, ResponseResult, Seq,
@@ -230,6 +230,10 @@ mod tests {
 
     impl Shell for Recording {
         type End = Stop;
+
+        fn live_output(&self) -> LiveOutput {
+            self.shell.live_output()
+        }
 
         /// A stop leaves the state without an update: the next session's first attempt is
         /// noted afresh.
@@ -377,9 +381,15 @@ mod tests {
                 writer: write,
             };
             let hello = in_time(peer.reader.next_message()).await.unwrap();
-            let Some(ClientMessage::Hello { last_seq, .. }) = hello else {
+            let Some(ClientMessage::Hello {
+                last_seq,
+                attached_output_only,
+                ..
+            }) = hello
+            else {
                 panic!("expected a hello");
             };
+            assert!(attached_output_only, "each connection says so again");
             (peer, last_seq)
         }
 
@@ -567,6 +577,58 @@ mod tests {
                 !asked.contains(&Request::MachineLoad),
                 "nobody looks: {asked:?}"
             );
+        })
+        .await;
+    }
+
+    /// A detach that came after the attach of the terminal's next screen would stop its output.
+    #[tokio::test(start_paused = true)]
+    async fn the_attaches_and_detaches_of_a_terminal_reach_the_daemon_in_order() {
+        use cockpit_app::state::terminals;
+        use cockpit_protocol::{AgentId, TerminalId, TerminalParams};
+
+        const TURNS: usize = 20;
+        let (link, mut streams) = in_app();
+        let (commands, received) = mpsc::unbounded_channel();
+        let (recorder, _heard) = Recorder::new();
+        let shown = TerminalParams {
+            agent: Some(AgentId::new(3)),
+            terminal: TerminalId::new(2),
+        };
+        let agent = MACHINE.app_agent(AgentId::new(3));
+        let terminal = MACHINE.app_terminal(TerminalId::new(2));
+
+        beside(link, received, recorder, async {
+            let (mut peer, _) = Peer::accept(&mut streams).await;
+            peer.welcome().await;
+            // The session takes requests once the state took the welcome.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            for _ in 0..TURNS {
+                for request in [
+                    terminals::detach(agent, terminal),
+                    terminals::attach(agent, terminal),
+                ] {
+                    commands.send(Command::Send(Box::new(request))).unwrap();
+                }
+            }
+
+            let mut came = Vec::new();
+            while came.len() < 2 * TURNS {
+                let (_, request) = peer.request().await;
+                if matches!(
+                    request,
+                    Request::TerminalAttach(_) | Request::TerminalDetach(_)
+                ) {
+                    came.push(request);
+                }
+            }
+            let sent = [
+                Request::TerminalDetach(shown),
+                Request::TerminalAttach(shown),
+            ];
+            for turn in came.chunks(2) {
+                assert_eq!(turn, sent);
+            }
         })
         .await;
     }

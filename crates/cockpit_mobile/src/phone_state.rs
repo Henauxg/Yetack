@@ -160,6 +160,8 @@ pub struct PhoneState {
     pub loads: BTreeMap<MachineId, LoadView>,
     /// When the connection to a server that is away was lost.
     pub last_seen: BTreeMap<MachineId, SystemTime>,
+    /// How many times each server's connection came.
+    pub connections: BTreeMap<MachineId, u32>,
     pub key: KeyState,
     pub form: AddServerForm,
     /// The project the list keeps to.
@@ -641,6 +643,8 @@ impl PhoneState {
     pub fn connected(&mut self, machine: MachineId) {
         self.last_seen.remove(&machine);
         self.added.take_if(|added| *added == machine);
+        let count = self.connections.entry(machine).or_default();
+        *count = count.wrapping_add(1);
     }
 
     /// The user confirmed a host key of `machine`, and the app recorded it.

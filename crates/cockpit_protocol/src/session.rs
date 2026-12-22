@@ -5,6 +5,8 @@
 //! 3. The client sends `Request`s; the daemon sends `Response`s and `Event`s, in any order.
 //! 4. When the hello says `heartbeat`, the daemon pings the client, which answers each `Ping`
 //!    with a `Pong`. The daemon drops such a client once it has sent nothing for a while.
+//! 5. When the hello says `attached_output_only`, the client gets the output of the terminals it
+//!    attached to, and of no other.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -97,6 +99,11 @@ pub enum ClientMessage {
         /// out, which reads as no.
         #[serde(default)]
         heartbeat: bool,
+        /// Whether the client gets a terminal's output only from its `terminal.attach` to its
+        /// `terminal.detach`. An older client of this protocol leaves it out, which reads as no:
+        /// it gets every terminal's. An older daemon ignores it, and sends every terminal's.
+        #[serde(default)]
+        attached_output_only: bool,
     },
     Request {
         id: RequestId,

@@ -91,8 +91,8 @@ impl Phone {
         });
     }
 
-    /// Sends a terminal's keys or size without a change of the state, which would draw the app again
-    /// for each key.
+    /// Sends a terminal's keys or size, or the end of its screen, without a change of the state,
+    /// which would draw the app again for each key.
     pub fn send_terminal_keys(&self, outgoing: Outgoing) {
         debug_assert!(matches!(outgoing.purpose, Purpose::TerminalKeys));
         self.link.send(ToLinks::Send(Box::new(outgoing)));

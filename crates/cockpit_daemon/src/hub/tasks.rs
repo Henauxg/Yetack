@@ -600,7 +600,8 @@ impl Hub {
             tracing::error!(error = %errors::chain(&error), "cannot save the tasks");
         }
         let tasks = self.tasks.tasks.clone();
-        self.send_unnumbered(&ServerMessage::TasksChanged { tasks }, 0);
+        self.clients
+            .send_unnumbered(&ServerMessage::TasksChanged { tasks }, 0);
     }
 }
 

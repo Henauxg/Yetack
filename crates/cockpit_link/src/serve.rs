@@ -35,7 +35,9 @@ pub async fn serve<S: Shell, M: LinkMessage>(
 ) -> Ended<S::End> {
     let machine = link.machine;
     let (mut state, mut drafts) = (link.state, link.drafts);
-    let mut session = Session::start(transport.clone(), backoff);
+    let start =
+        |shell: &S| Session::start_with_output(transport.clone(), backoff, shell.live_output());
+    let mut session = start(shell);
     let mut requester = session.requester().clone();
     let mut opened = shell.take_opened();
     let mut load_ticks = tokio::time::interval(LOAD_POLL);
@@ -143,7 +145,7 @@ pub async fn serve<S: Shell, M: LinkMessage>(
                         .get(machine)
                         .is_some_and(MachineState::is_connected);
                     if !answers {
-                        session = Session::start(transport.clone(), backoff);
+                        session = start(shell);
                         requester = session.requester().clone();
                     }
                 }
@@ -310,9 +312,16 @@ mod tests {
             let hello = in_time(reader.next_message::<ClientMessage>())
                 .await
                 .unwrap();
+            let Some(ClientMessage::Hello {
+                attached_output_only,
+                ..
+            }) = hello
+            else {
+                panic!("expected a hello, got {hello:?}");
+            };
             assert!(
-                matches!(hello, Some(ClientMessage::Hello { .. })),
-                "{hello:?}"
+                !attached_output_only,
+                "a shell that does not say gets every terminal's output"
             );
             Self {
                 _reader: reader,

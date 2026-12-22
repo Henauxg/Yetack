@@ -1203,6 +1203,17 @@ pub fn attach(agent: AgentId, terminal: TerminalId) -> Outgoing {
     )
 }
 
+/// No screen shows the terminal any more: a daemon that sends the output of only the terminals a
+/// screen shows stops this one's. An older daemon does not know the request, and the output it goes
+/// on sending is the app's to drop.
+pub fn detach(agent: AgentId, terminal: TerminalId) -> Outgoing {
+    outgoing(
+        agent,
+        Request::TerminalDetach(machine_terminals::params(agent, terminal)),
+        Purpose::TerminalKeys,
+    )
+}
+
 /// `terminal.attach` answered: the page writes it before the output that follows. Only the first
 /// screen of a terminal this window opened is fresh.
 pub fn screen(state: &mut AppState, mut screen: Screen) {
@@ -1217,7 +1228,9 @@ mod tests {
     use std::time::Instant;
 
     use cockpit_client::RequestError;
-    use cockpit_protocol::{AgentStatus, Catchup, CommitHash, Method, ResponseBody};
+    use cockpit_protocol::{
+        AgentStatus, Catchup, CommitHash, ErrorBody, ErrorCode, Method, ResponseBody,
+    };
 
     use super::*;
     use crate::prefs::BlocksForm;
@@ -1748,6 +1761,29 @@ mod tests {
         );
 
         assert!(state.ui.errors.is_empty());
+    }
+
+    /// A daemon of the same protocol may predate the detach. It goes on sending the output, which
+    /// the app drops: the user has nothing to do.
+    #[test]
+    fn a_daemon_that_does_not_know_the_detach_leaves_no_note() {
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let closed = detach(agent(), TerminalId::new(2));
+        let unknown = Method::unknown_message(Method::TerminalDetach.as_str());
+
+        apply_response(
+            &mut state,
+            &mut Drafts::default(),
+            closed.request.method(),
+            closed.purpose,
+            Err(RequestError::Failed(ErrorBody::new(
+                ErrorCode::InvalidRequest,
+                unknown,
+            ))),
+            MACHINE,
+        );
+
+        assert!(state.ui.errors.is_empty(), "{:?}", state.ui.errors);
     }
 
     /// The page writes each part of the kept output at the size the shell wrote it for.

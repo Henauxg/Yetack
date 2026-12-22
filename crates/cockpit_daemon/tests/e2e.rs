@@ -3741,6 +3741,7 @@ async fn two_searches_in_a_row_each_send_their_progress_before_their_answer() {
         protocol_version: PROTOCOL_VERSION,
         last_seq: None,
         heartbeat: false,
+        attached_output_only: false,
     };
     let line = |message: &ClientMessage| format!("{}\n", serde_json::to_string(message).unwrap());
     write.write_all(line(&hello).as_bytes()).await.unwrap();

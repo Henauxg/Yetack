@@ -57,6 +57,15 @@ pub struct Connection {
     close: Option<oneshot::Receiver<CloseError>>,
 }
 
+/// The terminals whose output the daemon sends a client as it comes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveOutput {
+    EveryTerminal,
+    /// Each terminal from its `terminal.attach` to its `terminal.detach`. An older daemon sends
+    /// every terminal's output all the same, and refuses the detach as an unknown method.
+    AttachedTerminals,
+}
+
 /// What the daemon said when it accepted the connection.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Welcome {
@@ -90,6 +99,7 @@ type Reply = oneshot::Sender<Result<ResponseBody, RequestError>>;
 
 impl Connection {
     /// Opens the transport, sends `Hello` with `last_seq`, and waits for the daemon's `Welcome`.
+    /// The daemon sends the output of every terminal.
     ///
     /// # Panics
     ///
@@ -98,11 +108,30 @@ impl Connection {
         transport: &Transport,
         last_seq: Option<Seq>,
     ) -> Result<(Self, Welcome), ConnectError> {
+        Self::connect_with_output(transport, last_seq, LiveOutput::EveryTerminal).await
+    }
+
+    /// Connects as [`Connection::connect`] does, and gets the output that `live_output` says.
+    ///
+    /// # Panics
+    ///
+    /// Outside a Tokio runtime, since it spawns the connection's task.
+    pub async fn connect_with_output(
+        transport: &Transport,
+        last_seq: Option<Seq>,
+        live_output: LiveOutput,
+    ) -> Result<(Self, Welcome), ConnectError> {
+        let hello = ClientMessage::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            last_seq,
+            heartbeat: true,
+            attached_output_only: live_output == LiveOutput::AttachedTerminals,
+        };
         match transport {
             #[cfg(unix)]
             Transport::Local { socket } => {
                 let (read, write) = transport::connect_socket(socket).await?.into_split();
-                establish(read, write, None, last_seq).await
+                establish(read, write, None, &hello).await
             }
             #[cfg(windows)]
             Transport::Local { socket } => Err(transport::socket_unsupported(socket)),
@@ -111,16 +140,16 @@ impl Connection {
                 remote_command,
             } => {
                 let ssh = transport::spawn_ssh(host, remote_command)?;
-                establish(ssh.stdout, ssh.stdin, Some(ssh.guard), last_seq).await
+                establish(ssh.stdout, ssh.stdin, Some(ssh.guard), &hello).await
             }
             #[cfg(feature = "russh")]
             Transport::InProcessSsh(target) => {
                 let ssh = in_process_ssh::connect(target).await?;
-                establish(ssh.stdout, ssh.stdin, Some(ssh.guard), last_seq).await
+                establish(ssh.stdout, ssh.stdin, Some(ssh.guard), &hello).await
             }
             Transport::InApp(link) => {
                 let (read, write) = tokio::io::split(transport::connect_in_app(link)?);
-                establish(read, write, None, last_seq).await
+                establish(read, write, None, &hello).await
             }
         }
     }
@@ -179,7 +208,7 @@ async fn establish<R, W>(
     read: R,
     write: W,
     ssh: Option<SshGuard>,
-    last_seq: Option<Seq>,
+    hello: &ClientMessage,
 ) -> Result<(Connection, Welcome), ConnectError>
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -187,7 +216,7 @@ where
 {
     let mut reader = FrameReader::new(BufReader::new(read));
     let mut writer = FrameWriter::new(write);
-    let handshake = handshake(&mut reader, &mut writer, last_seq);
+    let handshake = handshake(&mut reader, &mut writer, hello);
     let welcome = match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await {
         Ok(Ok(welcome)) => welcome,
         Ok(Err(error)) => return Err(explain_with_ssh(error, ssh).await),
@@ -215,18 +244,13 @@ where
 async fn handshake<R, W>(
     reader: &mut FrameReader<R>,
     writer: &mut FrameWriter<W>,
-    last_seq: Option<Seq>,
+    hello: &ClientMessage,
 ) -> Result<Welcome, ConnectError>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let hello = ClientMessage::Hello {
-        protocol_version: PROTOCOL_VERSION,
-        last_seq,
-        heartbeat: true,
-    };
-    writer.send(&hello).await?;
+    writer.send(hello).await?;
     match reader.next_message().await? {
         Some(ServerMessage::Welcome {
             protocol_version,

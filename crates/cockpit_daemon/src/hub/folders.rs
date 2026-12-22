@@ -405,13 +405,14 @@ impl Hub {
     /// Tells every client the step a fork or a move starts.
     fn report(&mut self, plan: &MovePlan, step: MoveStep) {
         let progress = ServerMessage::MoveProgress(plan.at(step, None));
-        self.send_unnumbered(&progress, 0);
+        self.clients.send_unnumbered(&progress, 0);
     }
 
     /// Tells every client how far a copy is. A client whose queue is half full misses it, as it
     /// does a terminal's output.
     pub(super) fn copy_progress(&mut self, progress: MoveProgress) {
-        self.send_unnumbered(&ServerMessage::MoveProgress(progress), CLIENT_QUEUE / 2);
+        self.clients
+            .send_unnumbered(&ServerMessage::MoveProgress(progress), CLIENT_QUEUE / 2);
     }
 
     /// Resolves the fork's folder off the hub, then forks in [`Hub::fork_to`].

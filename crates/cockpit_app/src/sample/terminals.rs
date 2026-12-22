@@ -134,6 +134,12 @@ impl SampleTerminals {
                 });
             }
             Request::TerminalAttach(params) => (params.agent?, params.terminal, None),
+            Request::TerminalDetach(_) => {
+                return Some(Answered {
+                    answer: Ok(ResponseBody::Done),
+                    updates: Vec::new(),
+                });
+            }
             Request::TerminalInput(params) => (
                 params.agent?,
                 params.terminal,

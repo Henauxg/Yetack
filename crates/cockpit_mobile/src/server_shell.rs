@@ -7,7 +7,7 @@ use cockpit_app::machine::MachineId;
 use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::terminals::DockedTerminal;
 use cockpit_app::state::{AppState, MachineState};
-use cockpit_client::SessionError;
+use cockpit_client::{LiveOutput, SessionError};
 use cockpit_link::{Shell, TerminalOutput};
 use dioxus::prelude::*;
 
@@ -45,6 +45,11 @@ impl ServerShell {
 
 impl Shell for ServerShell {
     type End = Stop;
+
+    /// The other terminals' output would use the phone's network for nothing.
+    fn live_output(&self) -> LiveOutput {
+        LiveOutput::AttachedTerminals
+    }
 
     /// An error that needs the user ends the session: nothing tries again until they act.
     fn ends(&mut self, error: &SessionError, _connected_before: bool) -> Option<Stop> {
@@ -99,8 +104,9 @@ impl Shell for ServerShell {
         }
     }
 
-    /// The daemon sends every terminal's output: only the open screen's goes on. A terminal of the
-    /// machine, which no agent has, shows nowhere.
+    /// Only the open screen's output goes on: an older daemon sends every terminal's, and some is
+    /// still on its way as a screen closes. A terminal of the machine, which no agent has, shows
+    /// nowhere.
     fn terminal_output(&mut self, _state: &AppState, output: TerminalOutput) {
         let TerminalOutput {
             agent,

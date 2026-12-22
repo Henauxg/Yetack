@@ -1,6 +1,7 @@
 //! The output of the terminal on the screen, on its way from its server's connection to the page,
 //! apart from the state: a busy shell writes many times a second, and each change of the state
-//! draws the app again. The output of every other terminal stops here.
+//! draws the app again. The output of every other terminal stops here, and the feed says when a
+//! terminal has no screen left, for the daemon to stop its output.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -9,6 +10,7 @@ use std::rc::Rc;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::terminals::DockedTerminal;
 use cockpit_protocol::TerminalId;
+use dioxus::prelude::ScopeId;
 use tokio::sync::mpsc;
 
 /// The most output, in base64, that waits for the page to take it: what the daemon keeps of a
@@ -35,6 +37,9 @@ struct Feed {
 /// The terminal whose screen is open, and the screen's end.
 #[derive(Debug)]
 struct OpenScreen {
+    /// The component that draws the screen: a terminal's next screen can open before its last one
+    /// is gone.
+    scope: ScopeId,
     terminal: DockedTerminal,
     sender: mpsc::UnboundedSender<Output>,
     /// The output sent that the page has not taken, in base64.
@@ -55,22 +60,41 @@ impl Output {
 }
 
 impl TerminalFeed {
-    /// The screen of `terminal` asks for its output: it goes there from now on, and no other's.
-    /// `None` when the screen that is open for it asks again.
-    pub fn open(&self, terminal: DockedTerminal) -> Option<mpsc::UnboundedReceiver<Output>> {
+    /// The screen of `terminal` opened in `scope`: its output goes there from now on, and no
+    /// other's. `None` when that screen asks again. The next screen of the same terminal can open
+    /// before the last one is gone, and takes its place.
+    pub fn open(
+        &self,
+        scope: ScopeId,
+        terminal: DockedTerminal,
+    ) -> Option<mpsc::UnboundedReceiver<Output>> {
         let mut feed = self.0.borrow_mut();
         let open = feed.open.as_ref();
-        if open.is_some_and(|open| open.terminal == terminal && !open.sender.is_closed()) {
+        if open.is_some_and(|open| {
+            (open.scope, open.terminal) == (scope, terminal) && !open.sender.is_closed()
+        }) {
             return None;
         }
         let (sender, receiver) = mpsc::unbounded_channel();
         feed.open = Some(OpenScreen {
+            scope,
             terminal,
             sender,
             waiting: 0,
             dropped_to: None,
         });
         Some(receiver)
+    }
+
+    /// The screen of `terminal` in `scope` closed. Returns whether no other screen shows the
+    /// terminal.
+    #[must_use]
+    pub fn close(&self, scope: ScopeId, terminal: DockedTerminal) -> bool {
+        let mut feed = self.0.borrow_mut();
+        feed.open.take_if(|open| open.scope == scope);
+        feed.open
+            .as_ref()
+            .is_none_or(|open| open.terminal != terminal)
     }
 
     pub fn send(&self, terminal: DockedTerminal, output: Output) {
@@ -90,10 +114,10 @@ impl TerminalFeed {
         }
     }
 
-    /// The page took `length` of the output of `terminal`, in base64.
-    pub fn taken(&self, terminal: DockedTerminal, length: usize) {
+    /// The page of the screen in `scope` took `length` of its output, in base64.
+    pub fn taken(&self, scope: ScopeId, length: usize) {
         let mut feed = self.0.borrow_mut();
-        if let Some(open) = feed.open.as_mut().filter(|open| open.terminal == terminal) {
+        if let Some(open) = feed.open.as_mut().filter(|open| open.scope == scope) {
             open.waiting = open.waiting.saturating_sub(length);
             // Past the end of what the page has: it asks for the kept output.
             if let Some(offset) = open.dropped_to.take() {
@@ -128,6 +152,8 @@ mod tests {
 
     use super::*;
 
+    const SCREEN: ScopeId = ScopeId(5);
+
     fn terminal(machine: u16, terminal: u32) -> DockedTerminal {
         let machine = MachineId::new(machine);
         DockedTerminal {
@@ -148,10 +174,10 @@ mod tests {
         let feed = TerminalFeed::default();
         feed.send(terminal(1, 1), output(0));
 
-        let mut first = feed.open(terminal(1, 1)).unwrap();
+        let mut first = feed.open(ScopeId(5), terminal(1, 1)).unwrap();
         feed.send(terminal(1, 1), output(4));
         feed.send(terminal(1, 2), output(8));
-        let mut second = feed.open(terminal(1, 2)).unwrap();
+        let mut second = feed.open(ScopeId(6), terminal(1, 2)).unwrap();
         feed.send(terminal(1, 1), output(12));
         feed.send(terminal(1, 2), output(16));
 
@@ -165,11 +191,11 @@ mod tests {
     #[test]
     fn a_screen_that_asks_again_keeps_its_end_and_one_that_closed_does_not() {
         let feed = TerminalFeed::default();
-        let first = feed.open(terminal(1, 1));
+        let first = feed.open(SCREEN, terminal(1, 1));
 
-        let again = feed.open(terminal(1, 1)).is_some();
+        let again = feed.open(SCREEN, terminal(1, 1)).is_some();
         drop(first);
-        let after_it_closed = feed.open(terminal(1, 1)).is_some();
+        let after_it_closed = feed.open(SCREEN, terminal(1, 1)).is_some();
 
         assert!(!again);
         assert!(after_it_closed);
@@ -179,7 +205,7 @@ mod tests {
     #[test]
     fn output_the_page_does_not_take_stops_at_a_limit() {
         let feed = TerminalFeed::default();
-        let mut screen = feed.open(terminal(1, 1)).unwrap();
+        let mut screen = feed.open(SCREEN, terminal(1, 1)).unwrap();
         let chunk = |offset| Output {
             offset,
             data: "a".repeat(MOST_WAITING / 4),
@@ -192,7 +218,7 @@ mod tests {
         while let Ok(output) = screen.try_recv() {
             waiting += output.data.len();
         }
-        feed.taken(terminal(1, 1), waiting);
+        feed.taken(SCREEN, waiting);
         feed.send(terminal(1, 1), chunk(100));
 
         assert_eq!(waiting, MOST_WAITING);
@@ -206,6 +232,30 @@ mod tests {
             Ok(chunk(100)),
             "it goes on once the page did"
         );
+    }
+
+    /// The next screen of a terminal can open before the last one is gone, and needs the output.
+    #[test]
+    fn a_screen_that_closes_ends_its_terminals_output_unless_the_next_one_shows_it() {
+        let feed = TerminalFeed::default();
+        let (last, next) = (ScopeId(5), ScopeId(6));
+        let [first, second] = [1, 2].map(|number| terminal(1, number));
+
+        let _last = feed.open(last, first);
+        let mut output_of_next = feed.open(next, first).unwrap();
+        let replaced = feed.close(last, first);
+        feed.send(first, output(4));
+        let alone = feed.close(next, first);
+        let _last = feed.open(last, first);
+        let _next = feed.open(next, second);
+        let beside_another = feed.close(last, first);
+        let never_opened = feed.close(last, second);
+
+        assert!(!replaced, "the next screen shows the terminal");
+        assert_eq!(output_of_next.try_recv(), Ok(output(4)));
+        assert!(alone);
+        assert!(beside_another, "the next screen shows another terminal");
+        assert!(!never_opened, "the open screen shows the terminal");
     }
 
     #[test]

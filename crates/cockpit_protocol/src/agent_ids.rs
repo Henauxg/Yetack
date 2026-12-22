@@ -37,7 +37,9 @@ impl Request {
             | Self::AgentTerminals(params)
             | Self::TerminalListShared(params) => &mut params.agent,
             Self::AgentTerminalOpen(params) => &mut params.agent,
-            Self::TerminalAttach(params) | Self::TerminalClose(params) => {
+            Self::TerminalAttach(params)
+            | Self::TerminalDetach(params)
+            | Self::TerminalClose(params) => {
                 return params.agent.as_mut();
             }
             Self::TerminalInput(params) => return params.agent.as_mut(),

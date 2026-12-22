@@ -193,6 +193,7 @@ mod tests {
             protocol_version: 1,
             last_seq: Some(Seq::new(last_seq)),
             heartbeat: false,
+            attached_output_only: false,
         }
     }
 
@@ -366,7 +367,7 @@ mod tests {
         let written = String::from_utf8(writer.writer).unwrap();
         assert_eq!(
             written,
-            "{\"type\":\"hello\",\"protocol_version\":1,\"last_seq\":3,\"heartbeat\":false}\n{\"type\":\"request\",\"id\":1,\"request\":{\"method\":\"agent.interrupt\",\"params\":{\"agent\":2}}}\n"
+            "{\"type\":\"hello\",\"protocol_version\":1,\"last_seq\":3,\"heartbeat\":false,\"attached_output_only\":false}\n{\"type\":\"request\",\"id\":1,\"request\":{\"method\":\"agent.interrupt\",\"params\":{\"agent\":2}}}\n"
         );
     }
 

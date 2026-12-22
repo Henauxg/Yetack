@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use cockpit_app::format;
+use cockpit_app::machine::MachineId;
 use cockpit_app::state::terminal_menu::TerminalItem;
 use cockpit_app::state::terminals::{self, DockedTerminal};
 use cockpit_app::terminal_page::{FIT_SETTLE_MS, GHOSTTY_WEB, SCREEN_SCRIPT};
@@ -159,6 +160,10 @@ pub fn TerminalPage(agent: AgentId) -> Element {
             .contains(&Screen::Terminal(agent));
         open.then(|| terminal_view::view(&phone.state.read(), agent))
     });
+    let connection = use_memo(move || {
+        let phone = phone.phone.read();
+        phone.connections.get(&MachineId::of(agent)).copied()
+    });
     let Some(view) = use_last(view()).flatten() else {
         return rsx! {
             AgentGone { lead: Lead::Back }
@@ -199,10 +204,12 @@ pub fn TerminalPage(agent: AgentId) -> Element {
             }
         }
         match place {
-            // A key counts on the root of a loop alone: another terminal mounts afresh.
+            // A key counts on the root of a loop alone: another terminal mounts afresh. So does the
+            // same one after a new connection, which sends its output only once it attaches: the
+            // terminals can be listed again before the page draws without them.
             Place::Shown(terminal) => rsx! {
-                for terminal in [terminal] {
-                    TerminalScreen { key: "{terminal.get()}", agent, terminal }
+                for (terminal , connection) in [(terminal, connection().unwrap_or_default())] {
+                    TerminalScreen { key: "{terminal.get()}-{connection}", agent, terminal }
                 }
             },
             Place::Opening => rsx! {
@@ -286,8 +293,9 @@ fn TerminalScreen(agent: AgentId, terminal: TerminalId) -> Element {
     let phone: Phone = use_context();
     let platform: Platform = use_context();
     let shown = DockedTerminal { agent, terminal };
+    let scope = use_hook(dioxus_core::current_scope_id);
     // A terminal that leaves is still in the page as it comes back.
-    let id = use_hook(|| format!("terminal-{}", dioxus_core::current_scope_id().0));
+    let id = use_hook(|| format!("terminal-{}", scope.0));
     let part = |name: &str| format!("{id}-{name}");
     let [keys, menu, link_menu, behind] = ["keys", "menu", "link", "behind"].map(part);
     let script = use_hook(|| Rc::new(Cell::new(None::<document::Eval>)));
@@ -298,6 +306,9 @@ fn TerminalScreen(agent: AgentId, terminal: TerminalId) -> Element {
             && let Err(error) = eval.send(None::<ToPage>)
         {
             tracing::warn!("cannot end the terminal's script: {error}");
+        }
+        if phone.feed.peek().close(scope, shown) {
+            phone.send_terminal_keys(terminals::detach(agent, terminal));
         }
     });
     let settings = Rc::new(Settings {
@@ -329,7 +340,7 @@ fn TerminalScreen(agent: AgentId, terminal: TerminalId) -> Element {
             loop {
                 match eval.recv::<FromPage>().await {
                     Ok(FromPage::AskPaste { text }) => asked.set(Some(text)),
-                    Ok(message) => receive(phone, &platform, shown, eval, message).await,
+                    Ok(message) => receive(phone, &platform, scope, shown, eval, message).await,
                     Err(document::EvalError::Serialization(error)) => {
                         tracing::warn!("cannot read a message of the terminal's script: {error}");
                     }
@@ -494,6 +505,7 @@ fn say(eval: document::Eval, message: ToPage) {
 async fn receive(
     phone: Phone,
     platform: &Platform,
+    scope: ScopeId,
     shown: DockedTerminal,
     eval: document::Eval,
     message: FromPage,
@@ -508,7 +520,7 @@ async fn receive(
         ),
         FromPage::Attach => {
             // A terminal that starts again keeps the output it gets already.
-            if let Some(mut outputs) = phone.feed.peek().open(shown) {
+            if let Some(mut outputs) = phone.feed.peek().open(scope, shown) {
                 spawn(async move {
                     while let Some(Output { offset, data }) = outputs.recv().await {
                         say(eval, ToPage::Output { offset, data });
@@ -542,7 +554,7 @@ async fn receive(
         FromPage::Lines { lines } => {
             phone.feed.peek().keep_lines(terminal, lines);
         }
-        FromPage::Taken { length } => phone.feed.peek().taken(shown, length),
+        FromPage::Taken { length } => phone.feed.peek().taken(scope, length),
         // The screen asks: it has the sheet.
         FromPage::AskPaste { .. } => {}
         FromPage::OpenUrl { url } => {
@@ -574,7 +586,9 @@ async fn receive(
 
 #[cfg(test)]
 mod tests {
+    use dioxus::dioxus_core::{AttributeValue, Mutation};
     use serde_json::json;
+    use tokio::sync::mpsc::error::TryRecvError;
 
     use super::*;
 
@@ -668,6 +682,71 @@ mod tests {
             ])
         );
         assert!(read.iter().all(Result::is_ok), "{read:?}");
+    }
+
+    /// The number of the scope of a terminal's screen that `edits` draw.
+    fn screen_drawn(edits: &[Mutation]) -> Option<ScopeId> {
+        edits.iter().find_map(|edit| match edit {
+            Mutation::SetAttribute {
+                name: "id",
+                value: AttributeValue::Text(id),
+                ..
+            } => id.strip_prefix("terminal-")?.parse().ok().map(ScopeId),
+            _ => None,
+        })
+    }
+
+    /// A new connection is attached to no terminal, so the open screen starts again. It does so
+    /// even when the terminals never left the state in between.
+    #[tokio::test]
+    async fn a_new_connection_draws_the_open_terminal_afresh() {
+        use std::time::Duration;
+
+        use crate::demo;
+        use crate::phone::testing;
+
+        #[component]
+        fn Page() -> Element {
+            let phone: Phone = use_context();
+            let agent = phone.state.peek().ui.selected.unwrap();
+            rsx! {
+                TerminalPage { agent }
+            }
+        }
+
+        let (mut state, own) = demo::scene(demo::Scene::Terminal);
+        demo::settle(&mut state);
+        let agent = state.ui.selected.unwrap();
+        let terminal = state.ui.side_terminal[&agent];
+        let mut dom = testing::dom(state, own, Page);
+        let first = screen_drawn(&dom.rebuild_to_vec().edits).unwrap();
+        let phone = testing::phone(&dom);
+        let feed = dom.in_scope(ScopeId::APP, || phone.feed.peek().clone());
+        let mut output = feed
+            .open(first, DockedTerminal { agent, terminal })
+            .unwrap();
+
+        dom.in_scope(ScopeId::APP, || {
+            phone.change_phone(|own| own.connected(MachineId::of(agent)));
+        });
+        let drawn = async {
+            loop {
+                dom.wait_for_work().await;
+                if let Some(screen) = screen_drawn(&dom.render_immediate_to_vec().edits) {
+                    return screen;
+                }
+            }
+        };
+        let next = tokio::time::timeout(Duration::from_secs(10), drawn)
+            .await
+            .expect("drawn within 10 seconds");
+
+        assert_ne!(next, first);
+        assert_eq!(
+            output.try_recv(),
+            Err(TryRecvError::Disconnected),
+            "the old screen left the feed"
+        );
     }
 
     /// The script finds Ctrl by this name.

@@ -130,6 +130,7 @@ impl Peer {
                 protocol_version,
                 last_seq,
                 heartbeat,
+                attached_output_only: _,
             }) => {
                 assert_eq!(protocol_version, PROTOCOL_VERSION);
                 assert!(heartbeat, "the client answers pings");

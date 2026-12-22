@@ -259,7 +259,8 @@ impl Hub {
 
     fn tell_harnesses(&mut self) {
         let harnesses = self.harnesses();
-        self.send_unnumbered(&ServerMessage::HarnessesChanged { harnesses }, 0);
+        self.clients
+            .send_unnumbered(&ServerMessage::HarnessesChanged { harnesses }, 0);
     }
 }
 
