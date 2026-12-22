@@ -324,6 +324,10 @@ pub fn apply_catchup(
         .retain(|agent, _| agents.contains_key(agent));
     state
         .ui
+        .closed_tabs
+        .retain(|agent, _| agents.contains_key(agent));
+    state
+        .ui
         .layouts
         .retain(|agent, _| agents.contains_key(agent));
     state
@@ -620,6 +624,7 @@ pub fn forget_agent(
     state.ui.pressed_dock.remove(&agent);
     state.ui.bottom_picks_file.remove(&agent);
     state.ui.closed_files.remove(&agent);
+    state.ui.closed_tabs.remove(&agent);
     state.ui.layouts.remove(&agent);
     state.ui.terminal_docks.retain(|(shown, _)| *shown != agent);
     state.ui.side_terminal.remove(&agent);

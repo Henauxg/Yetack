@@ -15,8 +15,8 @@ use super::transcript::WaitingKind;
 use super::ui_state::{Dialog, PaletteOrigin, Popover, Travel};
 use super::utf16_offset::Utf16Offset;
 use super::{
-    agent_map, blocks_view, file_reread, file_tree, open_file, profiles, quotes, terminals,
-    to_handle,
+    agent_map, blocks_view, file_reread, file_tree, open_file, profiles, quotes, reopen_files,
+    terminals, to_handle,
 };
 use crate::keymap::{Chord, Command};
 use crate::prefs::EscStop;
@@ -140,6 +140,10 @@ fn run(
                 }
             }
         }
+        // It shows the files over a page, so an open page does not hold it back.
+        Command::ReopenFiles if state.ui.dialog.is_none() && !press.covered => {
+            reopen_files::reopen(state);
+        }
         Command::FileBack if no_dialog && target == KeyTarget::Page => {
             actions::travel_selected(state, Travel::Back)
         }
@@ -159,6 +163,7 @@ fn run(
         | Command::Rename
         | Command::MoveUp
         | Command::MoveDown
+        | Command::ReopenFiles
         | Command::FileBack
         | Command::FileForward => {}
     }
@@ -437,6 +442,8 @@ fn card_key(
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use cockpit_protocol::{
         AgentDetails, AgentStatus, Answer, AnswerState, Approval, AskedQuestion, Base64,
         CommandKind, Image, ImageMediaType, ItemBody, ItemId, Method, PendingId, Question,
@@ -654,6 +661,29 @@ mod tests {
 
         assert_eq!(from_the_message, Some("b.rs".into()));
         assert_eq!(from_the_page, Some("a.rs".into()));
+    }
+
+    #[test]
+    fn ctrl_shift_t_reopens_a_closed_file_from_the_message_and_not_under_a_dialog() {
+        let mut state = state(AgentStatus::Working, None);
+        let mut drafts = Drafts::default();
+        let agent = AgentId::new(1);
+        actions::open_file(&mut state, agent, PathBuf::from("a.rs"), None);
+        actions::close_tab(&mut state, agent, Path::new("a.rs"));
+        let keys = KeyPress {
+            shift: true,
+            target: KeyTarget::Composer,
+            ..ctrl("T")
+        };
+
+        state.ui.dialog = Some(Dialog::StopAgent(agent));
+        handle_key(&mut state, &mut drafts, &keys);
+        let under_a_dialog = state.ui.file_view(agent).is_some();
+        state.ui.dialog = None;
+        handle_key(&mut state, &mut drafts, &keys);
+
+        assert!(!under_a_dialog);
+        assert!(state.ui.file_view(agent).is_some());
     }
 
     #[test]

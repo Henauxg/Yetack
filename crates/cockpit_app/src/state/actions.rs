@@ -35,15 +35,15 @@ use super::reload::{self, Reload};
 use super::requests::{Outgoing, Purpose, Shift, history_request};
 use super::transcript::HistoryState;
 use super::ui_state::{
-    Block, Dialog, FileView, FormMenu, MovedFile, NewAgentForm, NewAgentTab, PaletteOrigin, Popout,
-    Popover, Reopening, SelectionRule, TitleEdit, TitlePlace, Travel, ViewMode, WindowSpot,
-    is_markdown,
+    Block, Dialog, FilePlace, FileView, FormMenu, MovedFile, NewAgentForm, NewAgentTab,
+    PaletteOrigin, Popout, Popover, Reopening, SelectionRule, TitleEdit, TitlePlace, Travel,
+    ViewMode, WindowSpot, is_markdown,
 };
 use super::utf16_offset::Utf16Offset;
 use super::{
     blocks_view, claude_defaults, docks, export, file_edits, file_reread, file_tree, folder_field,
     grouping, list_search, machine_sources, open_file, past_sessions, profiles, projects, quotes,
-    send_later, sending, stop_session, terminals, title_emoji,
+    reopen_files, send_later, sending, stop_session, terminals, title_emoji,
 };
 use crate::format::{self, MODE_CHOICES, MODEL_CHOICES};
 use crate::machine::MachineId;
@@ -1913,6 +1913,18 @@ fn open_place_in(
     state.ui.badge = None;
 }
 
+/// Shows `place` in `dock`, in its own mode when that was settled.
+pub(super) fn show_place_in(state: &mut AppState, agent: AgentId, place: FilePlace, dock: Dock) {
+    open_place_in(state, agent, place.path, place.line, Arrival::Opened, dock);
+    if let Some(view) = state.ui.file_view_in_mut(agent, dock) {
+        if let Some(mode) = place.mode {
+            view.mode = mode;
+            view.mode_settled = true;
+        }
+        view.take_place_commit(place.commit);
+    }
+}
+
 /// A file's tab, or its row in the list of open files. The file under the terminal's tab shows
 /// as it was: opening it again would read it again and reset its mode, its line and its scroll.
 pub fn show_file(state: &mut AppState, agent: AgentId, path: PathBuf) {
@@ -2121,9 +2133,14 @@ pub fn ask_where_file_is(state: &AppState, drafts: &mut Drafts, agent: AgentId, 
     drafts.draft_written(agent);
 }
 
-/// Closes a tab. When it is the shown one, the tab after it shows, or the one before it for the
-/// last tab; closing the only tab closes the file view.
+/// Closes a tab, which `reopen_files` can bring back.
 pub fn close_tab(state: &mut AppState, agent: AgentId, path: &Path) {
+    reopen_files::keeping(state, agent, |state| drop_tab(state, agent, path));
+}
+
+/// Takes a tab out of its dock. When it is the shown one, the tab after it shows, or the one
+/// before it for the last tab; without the only tab, the file view closes.
+pub(super) fn drop_tab(state: &mut AppState, agent: AgentId, path: &Path) {
     let Some(entry) = state.agents.get(&agent) else {
         return;
     };
@@ -2196,7 +2213,7 @@ pub fn move_file(
             let text = entry.files.get(path).cloned()?;
             Some((text, entry.file_freshness.get(path).cloned()))
         });
-        close_tab(state, agent, path);
+        drop_tab(state, agent, path);
         if let Some(view) = state.ui.file_view_in_mut(agent, from) {
             view.back.retain(|place| place.path != path);
             view.forward.retain(|place| place.path != path);
@@ -2611,14 +2628,18 @@ pub fn close_file_view(state: &mut AppState, agent: AgentId, dock: Dock) {
 
 /// The side dock's "×": closes its files, and hides its terminals.
 pub fn close_file_panel(state: &mut AppState, agent: AgentId) {
-    terminals::hide_dock(state, agent, Dock::Side);
-    close_file_view(state, agent, Dock::Side);
+    reopen_files::keeping(state, agent, |state| {
+        terminals::hide_dock(state, agent, Dock::Side);
+        close_file_view(state, agent, Dock::Side);
+    });
 }
 
 /// The bottom dock's "×": closes its files, and hides its terminals.
 pub fn close_bottom_dock(state: &mut AppState, agent: AgentId) {
-    terminals::hide_dock(state, agent, Dock::Bottom);
-    close_file_view(state, agent, Dock::Bottom);
+    reopen_files::keeping(state, agent, |state| {
+        terminals::hide_dock(state, agent, Dock::Bottom);
+        close_file_view(state, agent, Dock::Bottom);
+    });
 }
 
 pub fn set_view_mode(state: &mut AppState, agent: AgentId, mode: ViewMode) {

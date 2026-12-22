@@ -26,6 +26,7 @@ use super::pages::{Page, PageKey, Pages};
 use super::past_sessions::ResumeForm;
 use super::projects::{ProjectKey, RuleKind};
 use super::relocate::{FormId, SizeFor};
+use super::reopen_files::ClosedTabs;
 use super::send_later::{Pending, SendLaterForm};
 use super::stop_session::StopIdleView;
 use super::tasks::{TaskKey, TasksUi};
@@ -995,6 +996,9 @@ pub struct UiState {
     /// The changed files each agent without a file view closed, which stay closed when the view
     /// opens again.
     pub closed_files: BTreeMap<AgentId, BTreeSet<PathBuf>>,
+    /// The file tabs each agent's user closed, the last close last, for the shortcut that reopens
+    /// them.
+    pub closed_tabs: BTreeMap<AgentId, Vec<ClosedTabs>>,
     /// Each agent's docks: where its terminals sit, and the order and the pins of the tabs.
     pub layouts: BTreeMap<AgentId, AgentLayout>,
     /// The windows popped out of the main window, each a dock of tabs from any agents.
@@ -1085,6 +1089,7 @@ impl Default for UiState {
             pressed_dock: BTreeMap::new(),
             bottom_picks_file: BTreeSet::new(),
             closed_files: BTreeMap::new(),
+            closed_tabs: BTreeMap::new(),
             layouts: BTreeMap::new(),
             popouts: BTreeMap::new(),
             popout_serial: 0,

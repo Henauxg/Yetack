@@ -14,7 +14,7 @@ use super::docks::{Dock, PopoutId, TabKey};
 use super::drafts::Drafts;
 use super::git::PageKind;
 use super::ui_state::{Popover, TabMenuOrigin};
-use super::{actions, docks, file_edits, file_list, file_tree, git, machines};
+use super::{actions, docks, file_edits, file_list, file_tree, git, machines, reopen_files};
 use crate::path_style::{self, PathStyle};
 
 /// What the menu item that shows a file says on this system.
@@ -376,24 +376,26 @@ pub fn close(
     close_menu(state);
     let terminal_shown = state.ui.side_terminal.get(&agent).copied();
     let dock = state.ui.active_files_dock(agent);
-    actions::keeping_window_shown(state, dock, |state| {
-        let shown = |state: &AppState| state.ui.file_view(agent).map(|view| view.path.clone());
-        if shown(state).is_some_and(|shown| closing.contains(&shown))
-            && !closing.iter().any(|tab| tab == path)
-        {
-            actions::open_file(state, agent, path.to_owned(), None);
-        }
-        // The shown tab goes last: closing it shows a neighbour, which would read that file first.
-        let shown_now = shown(state);
-        for tab in closing
-            .iter()
-            .filter(|tab| Some(*tab) != shown_now.as_ref())
-        {
-            actions::close_tab(state, agent, tab);
-        }
-        if let Some(shown_now) = shown_now.filter(|shown_now| closing.contains(shown_now)) {
-            actions::close_tab(state, agent, &shown_now);
-        }
+    reopen_files::keeping(state, agent, |state| {
+        actions::keeping_window_shown(state, dock, |state| {
+            let shown = |state: &AppState| state.ui.file_view(agent).map(|view| view.path.clone());
+            if shown(state).is_some_and(|shown| closing.contains(&shown))
+                && !closing.iter().any(|tab| tab == path)
+            {
+                actions::open_file(state, agent, path.to_owned(), None);
+            }
+            // The shown tab goes last: closing it shows a neighbour, which would read that file first.
+            let shown_now = shown(state);
+            for tab in closing
+                .iter()
+                .filter(|tab| Some(*tab) != shown_now.as_ref())
+            {
+                actions::drop_tab(state, agent, tab);
+            }
+            if let Some(shown_now) = shown_now.filter(|shown_now| closing.contains(shown_now)) {
+                actions::drop_tab(state, agent, &shown_now);
+            }
+        });
     });
     // Files closed behind a terminal's tab leave the terminal shown.
     if let Some(terminal) = terminal_shown {

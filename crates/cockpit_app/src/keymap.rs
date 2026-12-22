@@ -99,6 +99,8 @@ pub enum Command {
     MoveUp,
     MoveDown,
     ReloadFile,
+    /// Brings back the file tabs closed last.
+    ReopenFiles,
     /// Shows the file shown before in the file view.
     FileBack,
     /// Shows again the file Back left.
@@ -161,6 +163,7 @@ impl Command {
             Self::MoveUp => "Move up in the sidebar",
             Self::MoveDown => "Move down in the sidebar",
             Self::ReloadFile => "Read the file again",
+            Self::ReopenFiles => "Reopen the files closed last",
             Self::FileBack => "Go back to the file shown before",
             Self::FileForward => "Go forward to the file Back left",
             Self::Talk => "Dictate: hold to talk, or tap to start and stop",
@@ -182,7 +185,9 @@ impl Command {
             | Self::CloseAgent
             | Self::MoveUp
             | Self::MoveDown => Group::SelectedAgent,
-            Self::ReloadFile | Self::FileBack | Self::FileForward => Group::FileView,
+            Self::ReloadFile | Self::ReopenFiles | Self::FileBack | Self::FileForward => {
+                Group::FileView
+            }
             Self::Talk => Group::Message,
         }
     }
@@ -202,7 +207,8 @@ impl Command {
             | Self::Find
             | Self::MarkToHandle
             | Self::CloseAgent
-            | Self::ReloadFile => Reach::Everywhere,
+            | Self::ReloadFile
+            | Self::ReopenFiles => Reach::Everywhere,
             Self::Talk => Reach::OutsideFields,
         }
     }
@@ -223,6 +229,7 @@ impl Command {
             Self::MoveUp => Chord::alt("ArrowUp"),
             Self::MoveDown => Chord::alt("ArrowDown"),
             Self::ReloadFile => Chord::plain("F5"),
+            Self::ReopenFiles => Chord::ctrl_shift("t"),
             Self::FileBack => Chord::alt("ArrowLeft"),
             Self::FileForward => Chord::alt("ArrowRight"),
             Self::Talk => Chord::ctrl(SPACE),
@@ -247,6 +254,7 @@ impl Command {
             | Self::MoveUp
             | Self::MoveDown
             | Self::ReloadFile
+            | Self::ReopenFiles
             | Self::FileBack
             | Self::FileForward
             | Self::Talk => Vec::new(),
@@ -878,6 +886,7 @@ mod tests {
                 "move_up",
                 "move_down",
                 "reload_file",
+                "reopen_files",
                 "file_back",
                 "file_forward",
                 "talk",

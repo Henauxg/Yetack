@@ -1205,8 +1205,8 @@ mod tests {
     use crate::state::tab_menu::{self, TabGroup};
     use crate::state::{
         Block, Drafts, TabMenuOrigin, Travel, actions, apply_response,
-        apply_update as apply_session_update, connected_update, git, state_with, summary,
-        terminal_tab_menu,
+        apply_update as apply_session_update, connected_update, git, reopen_files, state_with,
+        summary, terminal_tab_menu,
     };
 
     fn agent() -> AgentId {
@@ -1922,6 +1922,35 @@ mod tests {
         assert!(side_hidden);
         assert!(state.ui.file_view(agent()).is_none());
         assert!(bottom_open(&state, agent()), "the bottom dock stays");
+    }
+
+    #[test]
+    fn a_side_dock_reopened_shows_its_terminal_over_its_files_again() {
+        let mut state = in_file_view_with_two_files();
+        toggle_pane(&mut state);
+        actions::select_agent(&mut state, agent());
+
+        actions::close_file_panel(&mut state, agent());
+        let closed = side_open(&state, agent());
+        reopen_files::reopen(&mut state);
+
+        assert!(!closed);
+        assert!(shows_terminal(&state));
+        assert_eq!(docks::file_tabs(&state, agent()).len(), 2);
+    }
+
+    #[test]
+    fn a_file_reopened_shows_over_the_terminal_that_stayed() {
+        let mut state = in_file_view_with_two_files();
+        toggle_pane(&mut state);
+        actions::select_agent(&mut state, agent());
+        actions::close_tab(&mut state, agent(), Path::new("b.rs"));
+        actions::close_tab(&mut state, agent(), Path::new("a.rs"));
+
+        reopen_files::reopen(&mut state);
+
+        assert_eq!(shown_file(&state, agent()), Some(Path::new("a.rs")));
+        assert!(docks::terminals_shown(&state, agent(), Dock::Side));
     }
 
     #[test]

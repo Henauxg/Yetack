@@ -63,6 +63,7 @@ pub mod prompt_box;
 pub mod quotes;
 pub mod reload;
 pub mod relocate;
+pub mod reopen_files;
 mod requests;
 pub mod resume;
 pub mod saved_files;
