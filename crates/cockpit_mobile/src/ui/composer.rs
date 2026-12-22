@@ -1,10 +1,11 @@
-//! The composer under an agent's chat: the message and its images, when Claude reads it, the slash
-//! button's menu, the model and the mode, and Send or Stop.
+//! The composer under an agent's chat: the message and its images, when the agent reads it, the
+//! slash button's menu, the model and the mode, and Send or Stop.
 
 use cockpit_app::format;
-use cockpit_app::state::actions;
+use cockpit_app::machine::MachineId;
 use cockpit_app::state::composer::{EndButton, STOP_AFTER_SEND};
-use cockpit_protocol::{AgentId, PermissionMode, PromptDelivery};
+use cockpit_app::state::{actions, harnesses, model_menu};
+use cockpit_protocol::{AgentId, HarnessKind, PermissionMode, PromptDelivery};
 use dioxus::prelude::*;
 
 use super::attachments::{AttachButton, AttachmentList};
@@ -87,6 +88,7 @@ pub fn Composer(agent: AgentId) -> Element {
         can_send,
         steers,
         model,
+        harness,
         mode,
         exited,
     }) = view
@@ -121,7 +123,13 @@ pub fn Composer(agent: AgentId) -> Element {
         phone.change_with_drafts(|state, drafts| actions::start_menu(state, drafts, agent));
         pick(Picker::Commands(agent));
     };
-    let mode_label = format::mode_label(mode);
+    let mode_label = format::mode_label(harness, mode);
+    let speaker = harnesses::speaker(harness);
+    let steered = match harness {
+        HarnessKind::ClaudeCode => "At its next step",
+        HarnessKind::Codex => "At once",
+    };
+    let commands = actions::has_commands(&phone.state.read(), agent);
     rsx! {
         // The comment field takes its place, and it keeps its message meanwhile.
         div {
@@ -147,9 +155,9 @@ pub fn Composer(agent: AgentId) -> Element {
                         },
                     }
                     Fold { open: steers,
-                        div { class: "segmented steer", role: "group", aria_label: "When Claude reads it",
+                        div { class: "segmented steer", role: "group", aria_label: "When {speaker} reads it",
                             for (choice , words) in [
-                                (PromptDelivery::Steer, "At its next step"),
+                                (PromptDelivery::Steer, steered),
                                 (PromptDelivery::Queue, "After this turn"),
                             ]
                             {
@@ -170,16 +178,19 @@ pub fn Composer(agent: AgentId) -> Element {
                         button {
                             class: "tap",
                             r#type: "button",
-                            aria_label: actions::MENU_NAME,
+                            aria_label: actions::menu_name(commands),
                             onclick: open_menu,
-                            Icon { kind: IconKind::Slash, size: 20 }
+                            Icon { kind: if commands { IconKind::Slash } else { IconKind::Dots }, size: 20 }
                         }
                         button {
                             class: "menu-button model",
                             r#type: "button",
                             title: "{model}",
                             aria_label: "Model: {model}",
-                            onclick: move |_| pick(Picker::Model(agent)),
+                            onclick: move |_| {
+                                phone.update(|state, _| model_menu::opened(state, MachineId::of(agent)));
+                                pick(Picker::Model(agent));
+                            },
                             span { class: "menu-label", "{model}" }
                             Icon { kind: IconKind::ChevronDown, size: 14 }
                         }

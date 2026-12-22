@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Child;
 
-use crate::process::program::{self, ClaudeProgram};
+use crate::process::program::{self, HarnessProgram};
 use crate::profiles::ClaudeEnv;
 
 /// How much of the end of each output is kept.
@@ -52,7 +52,7 @@ pub(crate) enum OneOffError {
 /// Runs `program` with `args` in `folder`, with the environment `env` gives an agent's `claude`.
 /// Past `limit`, it ends with every process it started.
 pub(crate) async fn run(
-    program: &ClaudeProgram,
+    program: &HarnessProgram,
     env: &ClaudeEnv,
     folder: Option<&Path>,
     args: &[OsString],

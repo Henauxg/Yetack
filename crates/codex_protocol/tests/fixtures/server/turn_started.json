@@ -1,0 +1,12 @@
+{
+  "method": "turn/started",
+  "params": {
+    "threadId": "thread-1",
+    "turn": {
+      "id": "turn-1",
+      "items": [],
+      "status": "inProgress",
+      "startedAt": 1700000000
+    }
+  }
+}

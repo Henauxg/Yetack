@@ -14,6 +14,7 @@ use cockpit_protocol::{
 };
 use serde::Serialize;
 use serde_json::Value;
+use strum::VariantArray;
 
 pub(crate) fn mode_to_cockpit(mode: ClaudePermissionMode) -> PermissionMode {
     match mode {
@@ -37,14 +38,24 @@ pub(crate) fn mode_to_claude(mode: PermissionMode) -> ClaudePermissionMode {
     }
 }
 
-/// The level as `/effort` and `--effort` take it: the protocol's own word.
-pub(crate) fn effort_word(effort: Effort) -> Option<String> {
-    serde_word(effort)
+/// The level as `/effort` and `--effort` take it; `None` for one Claude Code lacks.
+pub(crate) fn effort_word(effort: Effort) -> Option<&'static str> {
+    match effort {
+        Effort::Low => Some("low"),
+        Effort::Medium => Some("medium"),
+        Effort::High => Some("high"),
+        Effort::Xhigh => Some("xhigh"),
+        Effort::Max => Some("max"),
+        Effort::Ultra | Effort::Persistent => None,
+    }
 }
 
-/// Reads a level Claude Code wrote; `None` for one the cockpit does not know.
+/// Reads a level Claude Code or a user wrote; `None` for one Claude Code lacks.
 pub(crate) fn effort_from_word(word: &str) -> Option<Effort> {
-    serde_json::from_value(Value::String(word.to_owned())).ok()
+    Effort::VARIANTS
+        .iter()
+        .copied()
+        .find(|&effort| effort_word(effort) == Some(word))
 }
 
 /// Such as `image/png`: the protocol's own word.
@@ -164,20 +175,14 @@ mod tests {
     }
 
     #[test]
-    fn every_effort_and_media_type_has_a_word() {
-        for &effort in Effort::VARIANTS {
-            assert!(effort_word(effort).is_some(), "{effort:?}");
-        }
+    fn efforts_and_media_types_round_trip() {
         for &media_type in ImageMediaType::VARIANTS {
             let word = media_type_word(media_type).unwrap();
             assert_eq!(media_type_from_word(&word), Some(media_type));
         }
-        assert_eq!(effort_word(Effort::Xhigh).as_deref(), Some("xhigh"));
-        for &effort in Effort::VARIANTS {
-            let word = effort_word(effort).unwrap_or_default();
-            assert_eq!(effort_from_word(&word), Some(effort), "{word}");
-        }
+        assert_eq!(effort_from_word("xhigh"), Some(Effort::Xhigh));
         assert_eq!(effort_from_word("auto"), None);
+        assert_eq!(effort_from_word("ultra"), None);
         assert_eq!(media_type_from_word("image/tiff"), None);
     }
 }

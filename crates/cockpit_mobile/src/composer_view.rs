@@ -1,6 +1,6 @@
 //! The composer as the agent's page draws it: its placeholder, its end button, the choice of when
-//! Claude reads a message, and the model and the mode it runs with. Above it, the bar of an agent
-//! that exited, and the menu of its slash button.
+//! the agent reads a message, and the model and the mode it runs with. Above it, the bar of an
+//! agent that exited, and the menu of its slash button.
 
 use std::time::SystemTime;
 
@@ -9,10 +9,11 @@ use cockpit_app::state::actions::{
     self, CommandMatch, MenuAction, MenuPick, MenuSection, PaletteEntry,
 };
 use cockpit_app::state::composer::{DEFAULT_MODEL, EndButton};
-use cockpit_app::state::reload::Reload;
+use cockpit_app::state::model_menu::ModelMenu;
+use cockpit_app::state::reload::{self, Reload};
 use cockpit_app::state::resume::{self, Resume};
-use cockpit_app::state::{AppState, Draft, Drafts, PaletteOrigin, Popover, profiles};
-use cockpit_protocol::{AgentId, AgentStatus, CommandKind, PermissionMode};
+use cockpit_app::state::{AppState, Draft, Drafts, PaletteOrigin, Popover, harnesses, profiles};
+use cockpit_protocol::{AgentId, AgentStatus, CommandKind, HarnessKind, PermissionMode};
 
 /// The actions the slash button's menu lists before the commands. The others are the desktop's
 /// alone, or wait for the phone's files.
@@ -24,17 +25,18 @@ const MENU_ACTIONS: [MenuAction; 3] = [
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposerView {
-    pub placeholder: &'static str,
+    pub placeholder: String,
     pub end: EndButton,
     /// The button sent a message a moment ago: it shows an inactive Send, so that a second tap
     /// stops nothing.
     pub resting: bool,
     /// The message can go: it holds something, its images are read, and the agent has not exited.
     pub can_send: bool,
-    /// Claude reads the message during a turn: the user chooses when.
+    /// The agent reads the message during a turn: the user chooses when.
     pub steers: bool,
     /// "Opus 4.6", or "Default model" before the agent says.
     pub model: String,
+    pub harness: HarnessKind,
     pub mode: PermissionMode,
     /// An agent that exited takes no message until it resumes.
     pub exited: bool,
@@ -68,15 +70,16 @@ pub fn view(
     };
     let exited = status == AgentStatus::Exited;
     Some(ComposerView {
-        placeholder: placeholder(status),
+        placeholder: placeholder(status, summary.harness),
         end,
         resting,
         can_send: !exited && !holds.attaching && !draft.is_empty(),
         steers: end == EndButton::SendNow,
-        model: summary
-            .model
-            .as_deref()
-            .map_or_else(|| DEFAULT_MODEL.to_owned(), format::model_label),
+        model: summary.model.as_deref().map_or_else(
+            || DEFAULT_MODEL.to_owned(),
+            |model| ModelMenu::of_agent(state, summary).label(model),
+        ),
+        harness: summary.harness,
         mode: summary.mode,
         exited,
     })
@@ -102,12 +105,13 @@ pub fn exited_bar(state: &AppState, agent: AgentId, now: SystemTime) -> Option<E
             reason: format::sentence(&refusal.reason),
         });
     }
+    let process = harnesses::process(entry.summary.harness);
     let ended = match entry.summary.last_activity_at {
         Some(moment) => format!(
-            "The claude process ended {}.",
+            "The {process} process ended {}.",
             format::ago_in_sentence(moment, now)
         ),
-        None => "The claude process ended.".to_owned(),
+        None => format!("The {process} process ended."),
     };
     Some(ExitedBar::Ended {
         text: format!("{ended} Resume starts it again on the same conversation."),
@@ -129,7 +133,7 @@ pub enum MenuRow {
         description: String,
         kind: CommandKind,
     },
-    /// `disabled`: the agent exited, and has no Claude Code to reload.
+    /// `disabled`: the agent exited, and has no program to reload.
     Reload {
         reload: Reload,
         disabled: bool,
@@ -162,9 +166,10 @@ pub fn menu_rows(state: &AppState, drafts: &Drafts, agent: AgentId) -> Option<Ve
     let entry = state.agents.get(&agent)?;
     let exited = entry.summary.status == AgentStatus::Exited;
     let query = drafts.palette.query.as_str();
-    let mut entries = actions::matching_actions(&MENU_ACTIONS, query);
+    let mut entries = actions::matching_actions(&MENU_ACTIONS, entry.summary.harness, query);
     entries.extend(actions::command_entries(
         &entry.commands,
+        &reload::offered(state, agent),
         query,
         CommandMatch::Anywhere,
     ));
@@ -214,7 +219,8 @@ pub fn typed_commands(state: &AppState, drafts: &Drafts, agent: AgentId) -> Opti
     let entry = state.agents.get(&agent)?;
     let exited = entry.summary.status == AgentStatus::Exited;
     let entries = actions::palette_entries(
-        &entry.commands,
+        state,
+        entry,
         &drafts.palette.query,
         actions::command_match(&drafts.palette),
         PaletteOrigin::Typed,
@@ -229,12 +235,15 @@ pub fn typed_commands(state: &AppState, drafts: &Drafts, agent: AgentId) -> Opti
     (!rows.is_empty()).then_some(rows)
 }
 
-fn placeholder(status: AgentStatus) -> &'static str {
+fn placeholder(status: AgentStatus, harness: HarnessKind) -> String {
+    let speaker = harnesses::speaker(harness);
     match status {
-        AgentStatus::NeedsYou => "Answer above, or tell Claude what to do instead",
-        AgentStatus::Working => "Claude reads this at its next step.",
-        AgentStatus::Idle => "Ask for a change.",
-        AgentStatus::Exited => "Resume the agent to send a message",
+        AgentStatus::NeedsYou => format!("Answer above, or tell {speaker} what to do instead"),
+        AgentStatus::Working => {
+            format!("{speaker} reads this {}.", harnesses::read_moment(harness))
+        }
+        AgentStatus::Idle => "Ask for a change.".to_owned(),
+        AgentStatus::Exited => "Resume the agent to send a message".to_owned(),
     }
 }
 
@@ -242,7 +251,7 @@ fn placeholder(status: AgentStatus) -> &'static str {
 mod tests {
     use std::time::Duration;
 
-    use cockpit_app::state::fixtures::{state_with, summary};
+    use cockpit_app::state::fixtures::{codex_state, state_with, summary};
     use cockpit_app::state::{self, Utf16Offset};
     use cockpit_protocol::{Base64, Image, ImageMediaType, SignInWait, SlashCommand, Timestamp};
 
@@ -333,6 +342,54 @@ mod tests {
         assert!(written.can_send);
         assert!(!written.steers, "an idle agent reads it at once");
         assert_eq!(empty.placeholder, "Ask for a change.");
+    }
+
+    #[test]
+    fn a_codex_agents_composer_and_bar_name_codex() {
+        let codex = |status| {
+            let mut state = codex_state(vec![summary(1, status)]);
+            state.ui.selected = Some(agent());
+            state
+        };
+        let placeholder = |status| {
+            let state = codex(status);
+            let drafts = Drafts::default();
+            view(&state, &drafts, agent(), Holds::default())
+                .unwrap()
+                .placeholder
+        };
+
+        assert_eq!(
+            placeholder(AgentStatus::Working),
+            "Codex reads this at once."
+        );
+        assert_eq!(
+            placeholder(AgentStatus::NeedsYou),
+            "Answer above, or tell Codex what to do instead"
+        );
+        let bar = exited_bar(&codex(AgentStatus::Exited), agent(), SystemTime::UNIX_EPOCH);
+        assert_eq!(
+            bar,
+            Some(ExitedBar::Ended {
+                text: "The codex process ended. Resume starts it again on the same conversation."
+                    .to_owned(),
+                sending: false,
+            })
+        );
+    }
+
+    #[test]
+    fn a_program_without_commands_has_a_menu_of_actions_alone() {
+        let state = codex_state(vec![summary(1, AgentStatus::Idle)]);
+
+        let rows = menu_rows(&state, &Drafts::default(), agent()).unwrap();
+
+        assert_eq!(rows.first(), Some(&MenuRow::Section(MenuSection::Context)));
+        let actions = rows
+            .iter()
+            .filter(|row| matches!(row, MenuRow::Action { .. }));
+        assert_eq!(actions.count(), MENU_ACTIONS.len());
+        assert_eq!(rows.len(), MENU_ACTIONS.len() + 1);
     }
 
     #[test]

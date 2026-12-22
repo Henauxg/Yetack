@@ -102,6 +102,9 @@ impl Request {
             | Self::ProfilesRemove(_)
             | Self::ProfilesRefreshUsage(_)
             | Self::ProfilesResetSpend(_)
+            | Self::ProfilesModels(_)
+            | Self::ProfilesSignIn(_)
+            | Self::ProfilesSignInCancel(_)
             // A task names its machine by `to`, and `map_agents` maps its picked agent.
             | Self::TasksList
             | Self::TasksSave(_)
@@ -150,6 +153,8 @@ impl ResponseBody {
             | Self::ContextUsage(_)
             | Self::McpServers { .. }
             | Self::McpSignIn(_)
+            | Self::CodeSignIn { .. }
+            | Self::Models(_)
             | Self::Commands { .. }
             | Self::SkillsReloaded { .. }
             | Self::PluginsReloaded { .. }
@@ -215,6 +220,7 @@ impl Event {
             | Self::SettingsChanged(_)
             | Self::ProfilePlanUsageChanged(_)
             | Self::ProfileSpendChanged { .. }
+            | Self::ProfileSignInEnded { .. }
             | Self::ProfilesChanged { .. }
             | Self::ClaudeCommandChanged { .. } => {}
         }

@@ -13,6 +13,7 @@ use cockpit_protocol::{
 
 use super::app_state::AppState;
 use super::drafts::Drafts;
+use super::harnesses;
 use super::machines::MachineName;
 use super::pages::PageKey;
 use super::relocate::{self, FormId};
@@ -189,7 +190,7 @@ impl Run {
                 let step = self
                     .steps
                     .get(self.current)
-                    .map_or("", |kind| bar_step(*kind));
+                    .map_or_else(String::new, |kind| names.bar_step(*kind));
                 match self.bytes {
                     Some(bytes) => format!(
                         "{doing} to {place}: {step}, {}",
@@ -215,6 +216,8 @@ struct Names {
     to: MachineName,
     other_machine: bool,
     folder: String,
+    /// "Claude Code", which starts there.
+    program: &'static str,
 }
 
 impl Names {
@@ -225,6 +228,7 @@ impl Names {
             to: MachineName::of(state, to.machine),
             other_machine: from != to.machine,
             folder: relocate::short_folder(&to.folder),
+            program: harnesses::name(harnesses::of_agent(state, to.agent)),
         }
     }
 
@@ -248,11 +252,13 @@ impl Names {
             (StepKind::Send, false) => format!("Sending the conversation to {to}"),
             (StepKind::Send, true) => format!("Sent the conversation to {to}"),
             (StepKind::Start, false) if self.other_machine => {
-                format!("Starting Claude Code on {to}")
+                format!("Starting {} on {to}", self.program)
             }
-            (StepKind::Start, true) if self.other_machine => format!("Started Claude Code on {to}"),
-            (StepKind::Start, false) => format!("Starting Claude Code in {}", self.folder),
-            (StepKind::Start, true) => format!("Started Claude Code in {}", self.folder),
+            (StepKind::Start, true) if self.other_machine => {
+                format!("Started {} on {to}", self.program)
+            }
+            (StepKind::Start, false) => format!("Starting {} in {}", self.program, self.folder),
+            (StepKind::Start, true) => format!("Started {} in {}", self.program, self.folder),
             (StepKind::SetAside, false) if self.other_machine => {
                 format!("Setting the old copy aside on {from}")
             }
@@ -263,16 +269,16 @@ impl Names {
             (StepKind::SetAside, true) => "Set the old copy aside".to_owned(),
         }
     }
-}
 
-/// A step in the bar's sentence, which names the place already.
-fn bar_step(kind: StepKind) -> &'static str {
-    match kind {
-        StepKind::Stop => "stopping the agent",
-        StepKind::Copy => "copying the conversation",
-        StepKind::Send => "sending the conversation",
-        StepKind::Start => "starting Claude Code",
-        StepKind::SetAside => "setting the old copy aside",
+    /// A step in the bar's sentence, which names the place already.
+    fn bar_step(&self, kind: StepKind) -> String {
+        match kind {
+            StepKind::Stop => "stopping the agent".to_owned(),
+            StepKind::Copy => "copying the conversation".to_owned(),
+            StepKind::Send => "sending the conversation".to_owned(),
+            StepKind::Start => format!("starting {}", self.program),
+            StepKind::SetAside => "setting the old copy aside".to_owned(),
+        }
     }
 }
 
@@ -573,8 +579,9 @@ pub(super) fn done_words(state: &AppState, to: &Destination) -> String {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        AgentStatus, Base64, Catchup, Conversation, Mark, Method, PlanUsage, Request, ResponseBody,
-        SessionId, Settings, Snapshot, TransferAction, TransferFile, TransferId, TransferPart,
+        AgentStatus, Base64, Catchup, Conversation, HarnessKind, Mark, Method, PlanUsage, Request,
+        ResponseBody, SessionId, Settings, Snapshot, TransferAction, TransferFile, TransferId,
+        TransferPart,
     };
 
     use super::*;
@@ -731,6 +738,21 @@ mod tests {
         assert_eq!(lines[1].percent, Some(37));
         assert_eq!(run.row_text().as_deref(), Some("2 of 4"));
         assert!(!run.can_give_up(), "a move on one machine goes on");
+    }
+
+    #[test]
+    fn the_steps_name_the_agents_program() {
+        let mut state = state();
+        move_here(&mut state, RelocateAction::Move);
+        arrived(&mut state, progress(MoveStep::Start, None));
+        if let Some(entry) = state.agents.get_mut(&agent()) {
+            entry.summary.harness = HarnessKind::Codex;
+        }
+
+        let run = of_form(&state, form(&state)).unwrap();
+
+        assert_eq!(run.lines(&state)[2].text, "Starting Codex in …/shop_fix");
+        assert_eq!(run.bar_text(&state), "Moving to …/shop_fix: starting Codex");
     }
 
     #[test]

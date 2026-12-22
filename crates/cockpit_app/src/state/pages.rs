@@ -360,7 +360,14 @@ impl Pages {
         }
     }
 
-    /// The task forms, each with its tab.
+    /// The task forms.
+    pub fn tasks(&self) -> impl Iterator<Item = &TaskForm> {
+        self.open.iter().filter_map(|open| match &open.page {
+            Page::Task(form) => Some(form.as_ref()),
+            _ => None,
+        })
+    }
+
     pub fn tasks_mut(&mut self) -> impl Iterator<Item = &mut TaskForm> {
         self.open
             .iter_mut()

@@ -1,5 +1,5 @@
-//! The messages Claude has not read yet, pinned above the composer, and the messages on their way
-//! at the end of the chat.
+//! The messages the agent has not read yet, pinned above the composer, and the messages on their
+//! way at the end of the chat.
 
 use cockpit_app::state::sending::SendingId;
 use cockpit_app::state::{actions, send_later, waiting_messages};
@@ -26,7 +26,7 @@ pub fn WaitingMessages(agent: AgentId) -> Element {
     let slots = waiting_view::slots(drawn.peek().as_deref().unwrap_or_default(), rows());
     drawn.set(Some(slots.clone()));
     rsx! {
-        div { class: "waiting-rows", role: "list", aria_label: waiting_messages::LIST_NAME,
+        div { class: "waiting-rows", role: "list", aria_label: waiting_messages::list_name(phone.harness(agent)),
             for slot in slots {
                 WaitingSlot { key: "{slot.key:?}", agent, row: slot.row, instant: instant || slot.instant }
             }

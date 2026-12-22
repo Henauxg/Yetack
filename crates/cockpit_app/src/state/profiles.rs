@@ -6,26 +6,26 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use cockpit_protocol::{
-    AgentId, AgentStatus, AgentSummary, CLAUDE_HOME_FOLDER, ClaudeRoute, CostUsd, CredentialSource,
-    EnvironmentCredentials, FOLDER_SEPARATOR, ItemBody, ItemId, LoginKind, NoticeKind, PlanUsage,
-    Profile, ProfileAddParams, ProfileChangeParams, ProfileId, ProfileParams, ProfileSpend,
-    ProfileState, Prompt, PromptDelivery, PromptParams, Request, ResponseBody, SignIn, SignInWait,
-    Timestamp, TranscriptItem, TurnOutcome, UsageWindow, UserMessage, WindowUsage,
-    profile_folder_name,
+    AgentId, AgentStatus, AgentSummary, CLAUDE_HOME_FOLDER, Capability, ClaudeRoute, CostUsd,
+    CredentialSource, EnvironmentCredentials, FOLDER_SEPARATOR, HarnessKind, ItemBody, ItemId,
+    LoginKind, NoticeKind, PlanUsage, Profile, ProfileAddParams, ProfileChangeParams, ProfileId,
+    ProfileParams, ProfileSpend, ProfileState, Prompt, PromptDelivery, PromptParams, Request,
+    ResponseBody, SignIn, SignInWait, Timestamp, TranscriptItem, TurnOutcome, UsageWindow,
+    UserMessage, WindowUsage, profile_folder_name,
 };
 
-use super::actions::Direction;
+use super::actions::{self, Direction};
 use super::app_state::{AgentEntry, AppState, MachineState};
 use super::drafts::Drafts;
 use super::pages::{self, Page, PageKey};
 use super::profile_copy::CopyProfilesForm;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::NewAgentForm;
-use super::{claude_defaults, folder_field, sign_in_card};
+use super::{claude_defaults, folder_field, harnesses, sign_in_card};
 use crate::format;
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
-use crate::prefs::ProfileColor;
+use crate::prefs::{ProfileColor, ProfileLetters};
 
 /// What `profiles.list` last answered.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -109,6 +109,7 @@ pub struct ProfileLabel {
     pub id: ProfileId,
     pub name: String,
     pub color: ProfileColor,
+    pub letters: ProfileLetters,
 }
 
 /// What the app knows of `machine`, whose daemon has the profiles, else of the first machine.
@@ -130,6 +131,11 @@ pub fn profile(state: &AppState, machine: MachineId, id: ProfileId) -> Option<&P
         .find(|profile| profile.id == id)
 }
 
+/// The program the profile's agents run in: Claude Code for a profile the app does not know.
+pub fn harness(state: &AppState, machine: MachineId, id: ProfileId) -> HarnessKind {
+    profile(state, machine, id).map_or_else(HarnessKind::default, |profile| profile.harness)
+}
+
 pub fn color(state: &AppState, machine: MachineId, id: ProfileId) -> ProfileColor {
     match known(state, machine) {
         Some(known) => state.prefs.profiles.color(&known.daemon.machine, id),
@@ -139,11 +145,14 @@ pub fn color(state: &AppState, machine: MachineId, id: ProfileId) -> ProfileColo
 
 /// The profile's label, whatever the number of profiles.
 pub fn label_of(state: &AppState, machine: MachineId, id: ProfileId) -> Option<ProfileLabel> {
+    let known = known(state, machine)?;
     let profile = profile(state, machine, id)?;
+    let prefs = &state.prefs.profiles;
     Some(ProfileLabel {
         id,
         name: profile.name.clone(),
         color: color(state, machine, id),
+        letters: prefs.letters(&known.daemon.machine, id, &profile.name),
     })
 }
 
@@ -162,13 +171,16 @@ pub fn labels(state: &AppState, machine: MachineId) -> Vec<ProfileLabel> {
         .collect()
 }
 
-/// The machine's profiles in the order chosen in the Profiles page, else the daemon's.
+/// The machine's profiles in the order chosen in the Profiles page, else the daemon's, those of one
+/// program together.
 pub fn ordered_ids(state: &AppState, machine: MachineId) -> Vec<ProfileId> {
     let Some(known) = known(state, machine) else {
         return Vec::new();
     };
     let ids: Vec<ProfileId> = known.profiles.iter().map(|profile| profile.id).collect();
-    state.prefs.profiles.ordered(&known.daemon.machine, &ids)
+    let mut ordered = state.prefs.profiles.ordered(&known.daemon.machine, &ids);
+    ordered.sort_by_key(|id| harness(state, machine, *id));
+    ordered
 }
 
 /// Puts `profile` just above `before`, or last, in the order of the machine the Profiles page
@@ -190,7 +202,8 @@ pub fn drop_profile(state: &mut AppState, profile: ProfileId, before: Option<Pro
     save_order(state, machine, order);
 }
 
-/// Moves `profile` past the next profile up or down, as Alt+Up and Alt+Down on its card do.
+/// Moves `profile` past the next profile of its program up or down, as Alt+Up and Alt+Down on its
+/// card do.
 pub fn step_profile(
     state: &mut AppState,
     machine: MachineId,
@@ -219,7 +232,7 @@ pub(super) fn save_order(state: &mut AppState, machine: MachineId, order: Vec<Pr
     state.prefs.profiles.set_order(&name, order);
 }
 
-/// How a profile's agents pay for Claude.
+/// How a profile's agents pay for their model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Billing {
     /// A Claude subscription's plan, with its windows. Also a profile whose sign-in the daemon
@@ -257,8 +270,17 @@ pub fn billing(state: &AppState, machine: MachineId, id: ProfileId) -> Billing {
     }
 }
 
-/// What the profile's agents spent on `machine`, at API prices, since the count started.
+/// What the profile's agents spent on `machine`, at API prices, since the count started. `None` too
+/// for a program that says no cost.
 pub fn spend(state: &AppState, machine: MachineId, id: ProfileId) -> Option<ProfileSpend> {
+    if harnesses::lacks(
+        state,
+        machine,
+        harness(state, machine, id),
+        Capability::Cost,
+    ) {
+        return None;
+    }
     known(state, machine)?.sign_ins.spend(id)
 }
 
@@ -470,7 +492,20 @@ pub enum ChoiceDetail {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileChoice {
     pub label: ProfileLabel,
+    pub harness: HarnessKind,
     pub detail: ChoiceDetail,
+}
+
+/// `items` by program, each in its own order. The programs come in the order of the protocol.
+pub fn by_program<T>(
+    items: Vec<T>,
+    harness: impl Fn(&T) -> HarnessKind,
+) -> Vec<(HarnessKind, Vec<T>)> {
+    let mut groups: BTreeMap<HarnessKind, Vec<T>> = BTreeMap::new();
+    for item in items {
+        groups.entry(harness(&item)).or_default().push(item);
+    }
+    groups.into_iter().collect()
 }
 
 pub fn choices(state: &AppState, machine: MachineId, now: SystemTime) -> Vec<ProfileChoice> {
@@ -489,7 +524,11 @@ pub fn choices(state: &AppState, machine: MachineId, now: SystemTime) -> Vec<Pro
                 }
             }
         };
-        ProfileChoice { label, detail }
+        ProfileChoice {
+            harness: harness(state, machine, label.id),
+            label,
+            detail,
+        }
     });
     choices.collect()
 }
@@ -497,12 +536,12 @@ pub fn choices(state: &AppState, machine: MachineId, now: SystemTime) -> Vec<Pro
 /// The new agent page's profile menu picks a profile for as long as the page stays on its
 /// machine. The resume list then shows that profile's sessions, with the first one highlighted.
 pub fn pick_new_agent_profile(state: &mut AppState, drafts: &mut Drafts, id: ProfileId) {
-    if let Some(form) = state.ui.pages.new_agent_mut() {
+    actions::change_new_agent_profile(state, |form| {
         form.profile = Some(id);
         form.menu = None;
         form.defaults_folder = claude_defaults::field_folder(drafts);
         drafts.new_agent.sessions.highlighted = 0;
-    }
+    });
 }
 
 /// The profile whose sessions the "Resume a session" tab lists: the page's profile. `None` when
@@ -564,12 +603,15 @@ pub fn sign_in_turn(entry: &AgentEntry) -> Option<SignInTurn> {
 }
 
 /// Whether Claude Code refused the API key or token the profile takes from the daemon's
-/// environment. With neither variable set, Claude Code used the folder's login instead.
+/// environment. With neither variable set, Claude Code used the folder's login instead. The daemon
+/// says nothing of Codex's variables.
 pub fn credentials_refused(state: &AppState, machine: MachineId, id: ProfileId) -> bool {
     known(state, machine)
         .is_some_and(|known| known.sign_ins.environment_credentials == EnvironmentCredentials::Set)
-        && profile(state, machine, id)
-            .is_some_and(|profile| profile.credentials == CredentialSource::Environment)
+        && profile(state, machine, id).is_some_and(|profile| {
+            profile.credentials == CredentialSource::Environment
+                && profile.harness == HarnessKind::ClaudeCode
+        })
 }
 
 /// Whether "Send the message again" sends: the profile signed in since the turn failed, or no
@@ -865,6 +907,15 @@ pub fn set_color(state: &mut AppState, machine: MachineId, id: ProfileId, color:
     state.prefs.profiles.set_color(&name, id, color);
 }
 
+/// Sets the letters that stand for the profile, those of its name when `typed` holds none.
+pub fn set_letters(state: &mut AppState, machine: MachineId, id: ProfileId, typed: &str) {
+    let Some(name) = known(state, machine).map(|known| known.daemon.machine.clone()) else {
+        return;
+    };
+    let letters = ProfileLetters::new(typed);
+    state.prefs.profiles.set_letters(&name, id, letters);
+}
+
 /// Renames the profile, when the name changed and is not empty.
 pub fn rename_profile(
     state: &AppState,
@@ -950,6 +1001,8 @@ pub fn remove_profile(state: &mut AppState, machine: MachineId, id: ProfileId) -
 pub struct AddProfileForm {
     /// The machine whose daemon adds the profile.
     pub machine: MachineId,
+    /// The program its agents run in.
+    pub harness: HarnessKind,
     pub color: ProfileColor,
     pub use_environment: bool,
     /// The login the user picked for the sign-in command. `None` shows the one the daemon finds.
@@ -978,6 +1031,7 @@ pub fn open_add_profile(state: &mut AppState, drafts: &mut Drafts) {
         .pages
         .replace(Page::Profiles(ProfilesPage::Add(AddProfileForm {
             machine,
+            harness: HarnessKind::ClaudeCode,
             color: free_color(state, machine),
             use_environment: false,
             login: None,
@@ -1006,12 +1060,44 @@ pub fn free_color(state: &AppState, machine: MachineId) -> ProfileColor {
     free.unwrap_or_else(|| ProfileColor::for_id(next_id))
 }
 
-/// The folder the daemon proposes for a new profile named `name`: `.claude-<name>` in the home
-/// folder, which the default profile's `.claude` shows, with a number added when another profile
-/// has it. `None` when the default profile's folder is elsewhere, as with `CLAUDE_CONFIG_DIR`,
-/// or relative, as from a home folder that is: the daemon then proposes none.
-pub fn proposed_folder(state: &AppState, machine: MachineId, name: &str) -> Option<String> {
-    proposed_folder_after(state, machine, name, &[])
+/// The programs a new profile of `machine` can run, as its daemon lists them.
+pub fn programs(state: &AppState, machine: MachineId) -> Vec<HarnessKind> {
+    let known = state.machines.get(machine);
+    known.map_or_else(Vec::new, |known| {
+        known.harnesses.iter().map(|info| info.kind).collect()
+    })
+}
+
+/// Picks the program of the profile to add, unless the daemon is adding it. Returns the folder
+/// field's new text while the folder follows the name.
+pub fn pick_profile_harness(
+    state: &mut AppState,
+    drafts: &mut Drafts,
+    harness: HarnessKind,
+) -> Option<String> {
+    match state.ui.pages.profiles_mut() {
+        Some(ProfilesPage::Add(form)) if !form.adding => form.harness = harness,
+        _ => return None,
+    }
+    let name = drafts.add_profile.name.clone();
+    if name.trim().is_empty() {
+        return None;
+    }
+    type_profile_name(state, drafts, name)
+}
+
+/// The folder the daemon proposes for a new profile named `name`: `.claude-<name>`, or
+/// `.codex-<name>` for Codex, in the home folder, which the default profile's `.claude` shows,
+/// with a number added when another profile has it. `None` when the default profile's folder is
+/// elsewhere, as with `CLAUDE_CONFIG_DIR`, or relative, as from a home folder that is: the daemon
+/// then proposes none.
+pub fn proposed_folder(
+    state: &AppState,
+    machine: MachineId,
+    name: &str,
+    harness: HarnessKind,
+) -> Option<String> {
+    proposed_folder_after(state, machine, name, harness, &[])
 }
 
 /// The folder the daemon proposes, as [`proposed_folder`] says, once it has added profiles in the
@@ -1020,6 +1106,7 @@ pub(super) fn proposed_folder_after(
     state: &AppState,
     machine: MachineId,
     name: &str,
+    harness: HarnessKind,
     added: &[String],
 ) -> Option<String> {
     let default = profile(state, machine, ProfileId::DEFAULT)?;
@@ -1029,7 +1116,7 @@ pub(super) fn proposed_folder_after(
         return None;
     }
     let home = style.parent(&text)?;
-    let folder_name = profile_folder_name(name);
+    let folder_name = profile_folder_name(name, harness);
     let taken = |folder: &str| {
         let mut folders = known(state, machine)
             .into_iter()
@@ -1053,11 +1140,11 @@ pub fn type_profile_name(state: &AppState, drafts: &mut Drafts, name: String) ->
     if draft.folder_typed {
         return None;
     }
-    let machine = match state.ui.pages.profiles() {
-        Some(ProfilesPage::Add(form)) => form.machine,
-        _ => state.selected_machine()?,
+    let (machine, harness) = match state.ui.pages.profiles() {
+        Some(ProfilesPage::Add(form)) => (form.machine, form.harness),
+        _ => (state.selected_machine()?, HarnessKind::ClaudeCode),
     };
-    let folder = proposed_folder(state, machine, &draft.name).unwrap_or_default();
+    let folder = proposed_folder(state, machine, &draft.name, harness).unwrap_or_default();
     draft.folder.clone_from(&folder);
     Some(folder)
 }
@@ -1114,6 +1201,7 @@ pub fn add_profile(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
             name: name.to_owned(),
             folder,
             credentials: credentials(form.use_environment),
+            harness: form.harness,
         }),
         purpose: Purpose::ProfileAdded { color: form.color },
         to: form.machine,
@@ -1152,6 +1240,9 @@ pub(super) fn keep_state(state: &mut AppState, machine: MachineId, profile_state
     known
         .claude_defaults
         .profile_seen(states.get(&profile_state.profile.id), &profile_state);
+    known
+        .models
+        .profile_seen(states.get(&profile_state.profile.id), &profile_state);
     states.insert(profile_state.profile.id, profile_state);
 }
 
@@ -1173,6 +1264,7 @@ pub fn listed(state: &mut AppState, machine: MachineId, result: Result<ResponseB
             for now in &profiles {
                 let before = sign_ins.states.get(&now.profile.id);
                 known.claude_defaults.profile_seen(before, now);
+                known.models.profile_seen(before, now);
             }
             sign_ins.states = profiles
                 .into_iter()
@@ -1249,7 +1341,7 @@ mod tests {
     use crate::machine::MachineId;
     use crate::state::app_state::Loadable;
     use crate::state::drafts::NewAgentDraft;
-    use crate::state::fixtures::{MACHINE, the_machine, the_machine_mut};
+    use crate::state::fixtures::{MACHINE, codex_state, profile_of, the_machine, the_machine_mut};
     use crate::state::folder_field::FieldOwner;
     use crate::state::ui_state::{Dialog, FormMenu};
     use crate::state::{ConnectionState, actions, folder_field, state_with, summary};
@@ -1418,6 +1510,7 @@ mod tests {
                 id: ProfileId::DEFAULT,
                 name: "Personal".to_owned(),
                 color: ProfileColor::Blue,
+                letters: ProfileLetters::new("PE"),
             })
         );
         assert_eq!(
@@ -1773,6 +1866,74 @@ mod tests {
         );
     }
 
+    /// The Profiles page and the profile menu list the profiles under their program.
+    #[test]
+    fn a_profile_moves_among_those_of_its_program() {
+        let mut state = state_with(Vec::new());
+        the_machine_mut(&mut state).profiles = vec![
+            profile_of(HarnessKind::Codex, 3, "Side"),
+            named(ProfileId::DEFAULT, "Personal", "/home/sam/.claude"),
+            profile_of(HarnessKind::Codex, 4, "Lab"),
+            named(work(), "Work", "/home/sam/.claude-work"),
+        ];
+        let order = |state: &AppState| {
+            let ids = ordered_ids(state, MACHINE).into_iter();
+            ids.map(ProfileId::get).collect::<Vec<_>>()
+        };
+        open_profiles(&mut state, None);
+
+        let first = order(&state);
+        step_profile(&mut state, MACHINE, ProfileId::DEFAULT, Direction::Down);
+        let stepped = order(&state);
+        // Under the last profile of its program, just above the other program's first one.
+        drop_profile(&mut state, work(), Some(ProfileId::new(3)));
+        let dropped = order(&state);
+
+        assert_eq!(first, [0, 1, 3, 4]);
+        assert_eq!(stepped, [1, 0, 3, 4]);
+        assert_eq!(dropped, [0, 1, 3, 4]);
+    }
+
+    #[test]
+    fn profiles_come_under_their_program_in_their_own_order() {
+        use HarnessKind::{ClaudeCode, Codex};
+
+        let items = vec![(Codex, 3), (ClaudeCode, 1), (Codex, 2)];
+
+        let groups = by_program(items, |(harness, _)| *harness);
+
+        assert_eq!(
+            groups,
+            [
+                (ClaudeCode, vec![(ClaudeCode, 1)]),
+                (Codex, vec![(Codex, 3), (Codex, 2)])
+            ]
+        );
+    }
+
+    /// Codex says no cost: a count of its key's agents would stay at $0.00.
+    #[test]
+    fn an_api_key_of_codex_shows_no_spend() {
+        let mut state = codex_state(Vec::new());
+        the_machine_mut(&mut state).profiles = vec![profile_of(HarnessKind::Codex, 1, "Side")];
+        let mut listed_state = work_with_login(&state, Some(LoginKind::Console));
+        if let ResponseBody::Profiles { profiles, .. } = &mut listed_state {
+            profiles[0].spend = Some(ProfileSpend {
+                spent: CostUsd::new(0.0),
+                since: Timestamp::from_unix_millis(0),
+            });
+        }
+
+        listed(&mut state, MACHINE, Ok(listed_state));
+
+        assert_eq!(billing(&state, MACHINE, work()), Billing::Console);
+        assert_eq!(
+            plan_chip(&state, MACHINE, work(), now()),
+            PlanChip::Console(None)
+        );
+        assert_eq!(card_usage(&state, MACHINE, work(), now()), None);
+    }
+
     #[test]
     fn the_plan_chip_shows_the_agents_profile() {
         let mut state = state_with(Vec::new());
@@ -1986,6 +2147,45 @@ mod tests {
         );
     }
 
+    /// The folder follows the program picked, as it follows the name.
+    #[test]
+    fn a_codex_profile_is_added_with_its_program() {
+        let mut state = state_with(Vec::new());
+        three_profiles(&mut state);
+        let mut drafts = Drafts::default();
+        open_add_profile(&mut state, &mut drafts);
+        type_profile_name(&state, &mut drafts, "Side".to_owned());
+
+        let folder = pick_profile_harness(&mut state, &mut drafts, HarnessKind::Codex);
+        let request = add_profile(&mut state, &drafts);
+
+        assert_eq!(folder.as_deref(), Some("/home/sam/.codex-side"));
+        assert!(matches!(
+            request.as_slice(),
+            [Outgoing { request: Request::ProfilesAdd(params), .. }]
+                if params.harness == HarnessKind::Codex && params.folder.is_none()
+        ));
+    }
+
+    /// The page then shows how to sign in to the program of the profile the daemon adds.
+    #[test]
+    fn the_program_stays_while_the_daemon_adds_the_profile() {
+        let mut state = state_with(Vec::new());
+        three_profiles(&mut state);
+        let mut drafts = Drafts::default();
+        open_add_profile(&mut state, &mut drafts);
+        type_profile_name(&state, &mut drafts, "Side".to_owned());
+        add_profile(&mut state, &drafts);
+
+        let folder = pick_profile_harness(&mut state, &mut drafts, HarnessKind::Codex);
+
+        assert_eq!(folder, None);
+        let Some(ProfilesPage::Add(form)) = state.ui.pages.profiles() else {
+            panic!("the page closed");
+        };
+        assert_eq!(form.harness, HarnessKind::ClaudeCode);
+    }
+
     fn color_of(state: &AppState, id: ProfileId) -> ProfileColor {
         color(state, MACHINE, id)
     }
@@ -2084,10 +2284,10 @@ mod tests {
         let mut state = state_with(Vec::new());
         the_machine_mut(&mut state).profiles =
             vec![named(ProfileId::DEFAULT, "Default", "/srv/claude-config")];
-        let elsewhere = proposed_folder(&state, MACHINE, "Work");
+        let elsewhere = proposed_folder(&state, MACHINE, "Work", HarnessKind::ClaudeCode);
         the_machine_mut(&mut state).profiles =
             vec![named(ProfileId::DEFAULT, "Default", "home/.claude")];
-        let relative = proposed_folder(&state, MACHINE, "Work");
+        let relative = proposed_folder(&state, MACHINE, "Work", HarnessKind::ClaudeCode);
 
         assert_eq!(elsewhere, None);
         assert_eq!(relative, None);
@@ -2097,13 +2297,13 @@ mod tests {
     fn the_proposed_folder_takes_a_number_as_the_daemon_does_when_another_profile_has_it() {
         let mut state = state_with(Vec::new());
         three_profiles(&mut state);
-        let unix = proposed_folder(&state, MACHINE, "Work");
+        let unix = proposed_folder(&state, MACHINE, "Work", HarnessKind::ClaudeCode);
         the_machine_mut(&mut state).profiles = vec![
             named(ProfileId::DEFAULT, "Default", r"C:\Users\sam\.claude"),
             named(work(), "Work", r"C:\Users\sam\.Claude-Work"),
             named(lab(), "Work 2", r"c:/users/sam/.claude-work-2"),
         ];
-        let windows = proposed_folder(&state, MACHINE, "work");
+        let windows = proposed_folder(&state, MACHINE, "work", HarnessKind::ClaudeCode);
 
         assert_eq!(unix.as_deref(), Some("/home/sam/.claude-work-2"));
         assert_eq!(windows.as_deref(), Some(r"C:\Users\sam\.claude-work-3"));

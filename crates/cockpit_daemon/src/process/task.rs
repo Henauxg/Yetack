@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::harness::{
-    HarnessKind, HarnessRequest, Line, Message, Received, RequestId, RequestLine,
+    HarnessRequest, Line, Message, Outgoing, Received, RequestId, Requested, Wire,
 };
 #[cfg(windows)]
 use crate::process::job::{self, Job};
@@ -151,13 +151,13 @@ impl<T> fmt::Debug for Spawned<T> {
     }
 }
 
-/// Starts `command`, whose lines `harness` reads and writes, and makes the task that owns it. Each
+/// Starts `command`, whose lines `wire` reads and writes, and makes the task that owns it. Each
 /// event goes to `events` through `wrap`. It waits until the process runs in its folder, so a
 /// folder on a stuck mount holds it.
 pub(crate) fn start<T, M, W>(
     mut command: Command,
     program: &Path,
-    harness: HarnessKind,
+    wire: Wire,
     raw_log: Option<RawLog>,
     events: mpsc::Sender<M>,
     wrap: W,
@@ -207,11 +207,10 @@ where
         child,
         #[cfg(windows)]
         job,
-        harness,
+        wire,
         stdin: Some(stdin_lines),
         raw_log,
         pending: HashMap::new(),
-        next_control: 1,
         stop_deadline: None,
         events,
         wrap,
@@ -243,7 +242,7 @@ struct PendingControl<T> {
 
 struct Task<T, M, W> {
     child: Child,
-    harness: HarnessKind,
+    wire: Wire,
     /// Holds `claude` and every process it started. `None` when Windows could not make one.
     #[cfg(windows)]
     job: Option<Job>,
@@ -251,7 +250,6 @@ struct Task<T, M, W> {
     stdin: Option<mpsc::UnboundedSender<String>>,
     raw_log: Option<RawLog>,
     pending: HashMap<RequestId, PendingControl<T>>,
-    next_control: u64,
     stop_deadline: Option<Instant>,
     events: mpsc::Sender<M>,
     wrap: W,
@@ -350,7 +348,8 @@ where
             // Dropping the task kills `claude`'s group.
             return;
         }
-        let notice = describe_exit(self.wait().await);
+        let status = self.wait().await;
+        let notice = describe_exit(self.wire.kind().program(), status);
         let pending: Vec<PendingControl<T>> =
             self.pending.drain().map(|(_, pending)| pending).collect();
         for control in pending {
@@ -369,7 +368,9 @@ where
     async fn handle(&mut self, command: ProcessCommand<T>) -> Result<(), HubGone> {
         match command {
             ProcessCommand::Write(line) => {
-                self.send_line(&line);
+                let mut out = Vec::new();
+                self.wire.write(line, &mut out);
+                self.send(out);
                 Ok(())
             }
             ProcessCommand::Control { request, tag } => {
@@ -380,13 +381,21 @@ where
                     };
                     return self.report(answer).await;
                 }
-                let RequestLine { id, line } =
-                    self.harness.request_line(self.next_control, request);
-                self.next_control = self.next_control.saturating_add(1);
-                self.send_line(&line);
-                let deadline = Instant::now() + CONTROL_TIMEOUT;
-                self.pending.insert(id, PendingControl { tag, deadline });
-                Ok(())
+                let mut out = Vec::new();
+                let requested = self.wire.request(request, &mut out);
+                self.send(out);
+                match requested {
+                    Requested::Waits(id) => {
+                        let deadline = Instant::now() + CONTROL_TIMEOUT;
+                        self.pending.insert(id, PendingControl { tag, deadline });
+                        Ok(())
+                    }
+                    Requested::Answered(result) => {
+                        let result = result.map_err(ControlFailure::Refused);
+                        self.report(ProcessEvent::ControlAnswer { tag, result })
+                            .await
+                    }
+                }
             }
             ProcessCommand::Stop => {
                 self.close_stdin();
@@ -399,29 +408,22 @@ where
 
     async fn received(&mut self, line: &str) -> Result<(), HubGone> {
         self.raw(Direction::FromClaude, line);
-        match self.harness.read_line(line) {
+        let mut out = Vec::new();
+        let received = self.wire.receive(line, &mut out);
+        self.send(out);
+        match received {
             Received::Answer { id, result } => self.answered(&id, result).await,
             Received::Message(message) => self.report(ProcessEvent::Message(message)).await,
-            Received::Unhandled { refusal } => {
-                self.refuse(&refusal);
+            Received::Refused { what } => {
+                tracing::warn!(what, "refused a request from the agent's process");
                 Ok(())
             }
-            Received::Unreadable { error, refusal } => {
-                tracing::warn!(%error, "skipped a line from claude");
-                if let Some(refusal) = refusal {
-                    self.refuse(&refusal);
-                }
+            Received::Unreadable { error } => {
+                tracing::warn!(%error, "skipped a line from the agent's process");
                 Ok(())
             }
             Received::Ignored => Ok(()),
         }
-    }
-
-    /// Answers a request the daemon cannot handle, so the process does not wait forever.
-    fn refuse(&mut self, refusal: &RequestLine) {
-        let id = refusal.id.as_str();
-        tracing::warn!(id, "refused a control request from claude");
-        self.send_line(&refusal.line);
     }
 
     /// Routes an answer to one of the daemon's requests. An answer under an id the daemon did not
@@ -479,26 +481,30 @@ where
         }
     }
 
-    fn send_line(&mut self, line: &Line) {
-        let text = match self.harness.encode(line) {
-            Ok(text) => text,
-            Err(error) => {
-                tracing::warn!(%error, "cannot encode a line for claude");
-                return;
+    fn send(&mut self, lines: Vec<Outgoing>) {
+        for Outgoing { text, redacted } in lines {
+            let text = match text {
+                Ok(text) => text,
+                Err(error) => {
+                    tracing::warn!(%error, "cannot encode a line for the agent's process");
+                    continue;
+                }
+            };
+            if self.stdin.is_none() {
+                tracing::debug!("dropped a line for the agent's process: its stdin is closed");
+                continue;
             }
-        };
-        if self.stdin.is_none() {
-            tracing::debug!("dropped a line for claude: its stdin is closed");
-            return;
-        }
-        match self.harness.redacted(line) {
-            None => self.raw(Direction::ToClaude, &text),
-            Some(Ok(redacted)) => self.raw(Direction::ToClaude, &redacted),
-            Some(Err(error)) => tracing::warn!(%error, "cannot encode a redacted line for the log"),
-        }
-        if let Some(stdin) = &self.stdin {
-            // When the writer has stopped, the process is ending and reports it.
-            let _ = stdin.send(text);
+            match redacted {
+                None => self.raw(Direction::ToClaude, &text),
+                Some(Ok(redacted)) => self.raw(Direction::ToClaude, &redacted),
+                Some(Err(error)) => {
+                    tracing::warn!(%error, "cannot encode a redacted line for the log");
+                }
+            }
+            if let Some(stdin) = &self.stdin {
+                // When the writer has stopped, the process is ending and reports it.
+                let _ = stdin.send(text);
+            }
         }
     }
 
@@ -561,27 +567,27 @@ pub(crate) fn contain(child: &mut Child) -> std::io::Result<Option<Job>> {
 }
 
 #[cfg(unix)]
-fn describe_exit(status: Option<ExitStatus>) -> String {
+fn describe_exit(program: &str, status: Option<ExitStatus>) -> String {
     use std::os::unix::process::ExitStatusExt;
 
     match status {
         Some(status) => match (status.code(), status.signal()) {
-            (Some(0), _) => "claude exited".to_owned(),
-            (Some(code), _) => format!("claude exited with status {code}"),
-            (None, Some(signal)) => format!("claude was killed by signal {signal}"),
-            (None, None) => "claude exited".to_owned(),
+            (Some(0), _) => format!("{program} exited"),
+            (Some(code), _) => format!("{program} exited with status {code}"),
+            (None, Some(signal)) => format!("{program} was killed by signal {signal}"),
+            (None, None) => format!("{program} exited"),
         },
-        None => "claude exited, with an unknown status".to_owned(),
+        None => format!("{program} exited, with an unknown status"),
     }
 }
 
 /// A Windows process always ends with a code: a killed one ends with the code its killer chose.
 #[cfg(windows)]
-fn describe_exit(status: Option<ExitStatus>) -> String {
+fn describe_exit(program: &str, status: Option<ExitStatus>) -> String {
     match status.map(|status| status.code()) {
-        Some(Some(0) | None) => "claude exited".to_owned(),
-        Some(Some(code)) => format!("claude exited with status {code}"),
-        None => "claude exited, with an unknown status".to_owned(),
+        Some(Some(0) | None) => format!("{program} exited"),
+        Some(Some(code)) => format!("{program} exited with status {code}"),
+        None => format!("{program} exited, with an unknown status"),
     }
 }
 
@@ -633,15 +639,15 @@ mod tests {
     #[test]
     fn exits_are_described() {
         assert_eq!(
-            describe_exit(Some(ExitStatus::from_raw(0))),
+            describe_exit("claude", Some(ExitStatus::from_raw(0))),
             "claude exited"
         );
         assert_eq!(
-            describe_exit(Some(ExitStatus::from_raw(1 << 8))),
+            describe_exit("claude", Some(ExitStatus::from_raw(1 << 8))),
             "claude exited with status 1"
         );
         assert_eq!(
-            describe_exit(Some(ExitStatus::from_raw(9))),
+            describe_exit("claude", Some(ExitStatus::from_raw(9))),
             "claude was killed by signal 9"
         );
     }
@@ -689,7 +695,7 @@ mod tests {
         let handle: ProcessHandle<u8> = start(
             shell(script),
             Path::new("sh"),
-            HarnessKind::Claude,
+            Wire::Claude(Default::default()),
             None,
             events_sender,
             |event| event,
@@ -723,7 +729,7 @@ mod tests {
         let handle: ProcessHandle<u8> = start(
             shell("read -r line"),
             Path::new("sh"),
-            HarnessKind::Claude,
+            Wire::Claude(Default::default()),
             None,
             events_sender,
             |event| event,
@@ -749,7 +755,7 @@ mod tests {
         let handle: ProcessHandle<u8> = start(
             shell("while read -r line; do :; done; exit 0"),
             Path::new("sh"),
-            HarnessKind::Claude,
+            Wire::Claude(Default::default()),
             None,
             events_sender,
             |event| event,
@@ -772,7 +778,7 @@ mod tests {
         let handle: ProcessHandle<u8> = start(
             shell("exec sleep 600"),
             Path::new("sh"),
-            HarnessKind::Claude,
+            Wire::Claude(Default::default()),
             None,
             events_sender,
             |event| event,

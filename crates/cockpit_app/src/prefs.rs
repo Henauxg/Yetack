@@ -249,6 +249,40 @@ impl Serialize for ProjectSplit {
     }
 }
 
+/// What an agent's badge shows on its profile's color.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumString, IntoStaticStr, VariantArray,
+)]
+#[strum(serialize_all = "snake_case")]
+pub enum BadgeContent {
+    /// The logo of the program the agent runs in.
+    #[default]
+    Logo,
+    /// The profile's letters.
+    Letters,
+    Both,
+}
+
+impl BadgeContent {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Serialize for BadgeContent {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.into())
+    }
+}
+
+/// A word this version does not know reads as `Logo`, rather than costing the whole file.
+impl<'de> Deserialize<'de> for BadgeContent {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let word = String::deserialize(deserializer)?;
+        Ok(word.parse().unwrap_or_default())
+    }
+}
+
 /// The "to handle" mark the shortcut, or the row's menu, puts on an agent without one. The next
 /// press gives the other kind, and the one after clears it.
 #[derive(
@@ -508,6 +542,61 @@ pub struct ProfilePrefs {
     /// The order the Profiles page's drags and Alt+Up and Alt+Down set, by machine.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub order: BTreeMap<String, Vec<ProfileId>>,
+    /// The letters chosen, by machine, then by profile id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub letters: BTreeMap<String, BTreeMap<ProfileId, ProfileLetters>>,
+}
+
+/// How many characters a profile's letters can have.
+pub const MAX_PROFILE_LETTERS: usize = 3;
+
+/// The letters that stand for a profile on an agent's badge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub struct ProfileLetters(String);
+
+impl ProfileLetters {
+    /// The first characters of `typed`, without its spaces. Empty when nothing else is typed.
+    pub fn new(typed: &str) -> Self {
+        let letters = typed.chars().filter(|letter| !letter.is_whitespace());
+        Self(letters.take(MAX_PROFILE_LETTERS).collect())
+    }
+
+    /// Those of a profile whose user chose none: the first letters of its first two words, else
+    /// the first two of its one word. "Team API" is "TA", "Personal" is "PE".
+    pub fn of_name(name: &str) -> Self {
+        let mut words = name.split_whitespace();
+        let first = words.next().unwrap_or_default();
+        let letters: String = match words.next() {
+            Some(second) => first
+                .chars()
+                .take(1)
+                .chain(second.chars().take(1))
+                .collect(),
+            None => first.chars().take(2).collect(),
+        };
+        Self::new(&letters.to_uppercase())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<String> for ProfileLetters {
+    fn from(typed: String) -> Self {
+        Self::new(&typed)
+    }
+}
+
+impl From<ProfileLetters> for String {
+    fn from(letters: ProfileLetters) -> Self {
+        letters.0
+    }
 }
 
 impl ProfilePrefs {
@@ -544,6 +633,26 @@ impl ProfilePrefs {
             .and_then(|colors| colors.get(&profile))
             .copied()
             .unwrap_or_else(|| ProfileColor::for_id(profile))
+    }
+
+    /// The profile's chosen letters, else those its name gives.
+    pub fn letters(&self, machine: &str, profile: ProfileId, name: &str) -> ProfileLetters {
+        self.letters
+            .get(machine)
+            .and_then(|letters| letters.get(&profile))
+            .cloned()
+            .unwrap_or_else(|| ProfileLetters::of_name(name))
+    }
+
+    /// Empty letters go back to those of the name.
+    pub fn set_letters(&mut self, machine: &str, profile: ProfileId, letters: ProfileLetters) {
+        let chosen = self.letters.entry(machine.to_owned()).or_default();
+        if letters.is_empty() {
+            chosen.remove(&profile);
+        } else {
+            chosen.insert(profile, letters);
+        }
+        self.letters.retain(|_, chosen| !chosen.is_empty());
     }
 
     pub fn set_color(&mut self, machine: &str, profile: ProfileId, color: ProfileColor) {
@@ -648,6 +757,8 @@ pub struct SidebarPrefs {
     pub project_split: ProjectSplit,
     #[serde(skip_serializing_if = "FirstMark::is_default")]
     pub first_mark: FirstMark,
+    #[serde(skip_serializing_if = "BadgeContent::is_default")]
+    pub badge: BadgeContent,
 }
 
 /// The sidebar's width, in pixels, until it is moved.
@@ -1303,9 +1414,9 @@ pub fn is_share(share: f64) -> bool {
 }
 
 impl Prefs {
-    /// Moves what the preferences keep under a server's name to its new name: its profiles' colors
-    /// and order, its agents' notification levels, projects, files panes, cleared folders, open
-    /// files, terminal places and places in the sidebar.
+    /// Moves what the preferences keep under a server's name to its new name: its profiles' colors,
+    /// order and letters, its agents' notification levels, projects, files panes, cleared folders,
+    /// open files, terminal places and places in the sidebar.
     /// What the new name held, left by a server removed earlier, goes.
     pub fn rename_machine(&mut self, old: &str, new: &str) {
         fn moved<V>(map: &mut BTreeMap<String, V>, old: &str, new: &str) {
@@ -1319,6 +1430,7 @@ impl Prefs {
         }
         moved(&mut self.profiles.colors, old, new);
         moved(&mut self.profiles.order, old, new);
+        moved(&mut self.profiles.letters, old, new);
         moved(&mut self.notifications.agents, old, new);
         moved(&mut self.projects.agents, old, new);
         moved(&mut self.files_pane.agents, old, new);
@@ -1338,6 +1450,7 @@ impl Prefs {
     pub fn forget_machine(&mut self, machine: &str) {
         self.profiles.colors.remove(machine);
         self.profiles.order.remove(machine);
+        self.profiles.letters.remove(machine);
         self.notifications.agents.remove(machine);
         self.projects.agents.remove(machine);
         self.files_pane.forget_machine(machine);
@@ -1420,7 +1533,8 @@ mod tests {
     "width": 300,
     "group_by": "project",
     "project_split": "by_machine",
-    "first_mark": "kept"
+    "first_mark": "kept",
+    "badge": "both"
   },
   "files_pane": {
     "new_agents": "open",
@@ -1462,6 +1576,11 @@ mod tests {
         1,
         0
       ]
+    },
+    "letters": {
+      "build-box": {
+        "1": "WK"
+      }
     }
   },
   "notifications": {
@@ -1572,6 +1691,7 @@ mod tests {
                     group_by: GroupBy::Project,
                     project_split: ProjectSplit::ByMachine,
                     first_mark: FirstMark::Kept,
+                    badge: BadgeContent::Both,
                 },
                 terminal: TerminalPrefs::default(),
                 files_pane: FilesPanePrefs {
@@ -1609,6 +1729,10 @@ mod tests {
                     order: BTreeMap::from([(
                         "build-box".to_owned(),
                         vec![ProfileId::new(1), ProfileId::DEFAULT],
+                    )]),
+                    letters: BTreeMap::from([(
+                        "build-box".to_owned(),
+                        BTreeMap::from([(ProfileId::new(1), ProfileLetters::new("WK"))]),
                     )]),
                 },
                 notifications: NotificationPrefs {
@@ -1822,6 +1946,9 @@ mod tests {
             .profiles
             .order
             .insert(name.clone(), vec![profile, ProfileId::new(agent.get() + 1)]);
+        prefs
+            .profiles
+            .set_letters(machine, profile, ProfileLetters::new("WK"));
         prefs.notifications.agents.insert(
             name.clone(),
             BTreeMap::from([(agent, NotificationLevel::Off)]),
@@ -2005,6 +2132,33 @@ mod tests {
 
         assert_eq!(words, ["kept", "until_message"]);
         assert_eq!(unknown.sidebar.first_mark, FirstMark::UntilMessage);
+    }
+
+    #[test]
+    fn the_badge_words_are_pinned_and_an_unknown_one_reads_as_logo() {
+        let words: Vec<&str> = BadgeContent::VARIANTS
+            .iter()
+            .map(|&content| content.into())
+            .collect();
+        let unknown: Prefs = serde_json::from_str(r#"{"sidebar": {"badge": "hologram"}}"#).unwrap();
+
+        assert_eq!(words, ["logo", "letters", "both"]);
+        assert_eq!(unknown.sidebar.badge, BadgeContent::Logo);
+    }
+
+    #[test]
+    fn a_profiles_letters_come_from_its_name_until_some_are_chosen() {
+        let names = ["Personal", "team api two", "É", "ßeta", " ", ""];
+        let given = names.map(|name| ProfileLetters::of_name(name).as_str().to_owned());
+        let mut prefs = ProfilePrefs::default();
+        let id = ProfileId::new(1);
+
+        assert_eq!(given, ["PE", "TA", "É", "SSE", "", ""]);
+        prefs.set_letters("build-box", id, ProfileLetters::new(" w o r k "));
+        assert_eq!(prefs.letters("build-box", id, "Personal").as_str(), "wor");
+        assert_eq!(prefs.letters("devbox", id, "Personal").as_str(), "PE");
+        prefs.set_letters("build-box", id, ProfileLetters::new("  "));
+        assert_eq!(prefs, ProfilePrefs::default());
     }
 
     #[test]

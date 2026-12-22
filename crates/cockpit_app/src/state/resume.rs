@@ -22,7 +22,7 @@ pub const RESUMING: &str = "Resuming…";
 /// Resume, once refused.
 pub const TRY_AGAIN: &str = "Try again";
 /// What Resume does.
-pub const RESUME_DOES: &str = "Starts its claude again on the same conversation.";
+pub const RESUME_DOES: &str = "Starts the agent again on the same conversation.";
 
 /// Whether the bar shows above the agent's composer: it exited, and this app is not moving it,
 /// since the bar of the move says what happens meanwhile.

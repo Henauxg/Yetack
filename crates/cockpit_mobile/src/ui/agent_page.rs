@@ -359,6 +359,7 @@ fn CallView(
     linked: &'static str,
     folds: Folds,
 ) -> Element {
+    let phone: Phone = use_context();
     let fold = FoldKey::Call(item);
     let CallLine {
         name,
@@ -413,7 +414,7 @@ fn CallView(
                     if allowed {
                         span {
                             class: "answer-tag",
-                            title: RequestAnswer::Allowed.title(),
+                            title: RequestAnswer::Allowed.title(phone.harness(agent)),
                             Icon { kind: IconKind::Check, size: 13 }
                             "{RequestAnswer::Allowed.word()}"
                         }
@@ -449,19 +450,15 @@ fn CallView(
     }
 }
 
-/// Stops a running call alone: Claude gets it as stopped, and goes on. Nothing for a call Claude
-/// Code runs as no task, which cannot stop alone.
+/// Stops a running call alone: the agent gets it as stopped, and goes on. It shows nothing for a
+/// call that is no task, and for a program that cannot stop a task.
 #[component]
 fn StopCall(agent: AgentId, item: ItemId, leaving: bool) -> Element {
     let phone: Phone = use_context();
     let (asked, stop) = use_task_stop(agent);
     // A call that ended is no task any more, and its button leaves with the task it had.
     let mut last = use_hook(|| CopyValue::new(None));
-    let task = use_memo(move || {
-        let state = phone.state.read();
-        let task = state.agents.get(&agent)?.call_task(item)?;
-        Some(task.id.clone())
-    });
+    let task = use_memo(move || actions::call_task(&phone.state.read(), agent, item));
     if let Some(task) = task() {
         last.set(Some(task));
     }

@@ -164,6 +164,7 @@ impl LoggedAgent {
             | Event::SettingsChanged(_)
             | Event::ProfilePlanUsageChanged(_)
             | Event::ProfileSpendChanged { .. }
+            | Event::ProfileSignInEnded { .. }
             | Event::ProfilesChanged { .. }
             | Event::ClaudeCommandChanged { .. } => {}
         }
@@ -203,6 +204,7 @@ mod tests {
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task: None,
+            named: false,
         }
     }
 
@@ -433,6 +435,7 @@ mod tests {
             running: false,
             resume_as: ResumeAs::Fork,
             task: None,
+            named: false,
             ..record(1)
         };
         AgentsFile {

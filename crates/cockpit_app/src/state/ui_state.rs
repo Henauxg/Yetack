@@ -490,7 +490,7 @@ pub struct ClosedAgent {
     pub agent: AgentId,
     pub title: String,
     /// `None` for an agent with no session of its own yet, such as a fork that has not started
-    /// one: nothing can bring it back.
+    /// one, and for one whose harness keeps no past sessions: nothing can bring it back.
     pub session: Option<SessionId>,
     /// The profile whose folder holds the session.
     pub profile: ProfileId,

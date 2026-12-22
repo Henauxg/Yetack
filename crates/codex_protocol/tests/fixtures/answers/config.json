@@ -1,0 +1,8 @@
+{
+  "config": {
+    "model": "gpt-example",
+    "model_reasoning_effort": "high",
+    "sandbox_mode": null
+  },
+  "origins": {}
+}

@@ -1,0 +1,13 @@
+{
+  "id": 1,
+  "method": "thread/resume",
+  "params": {
+    "threadId": "thread-1",
+    "excludeTurns": true,
+    "cwd": "/srv/shop",
+    "model": "gpt-example",
+    "approvalPolicy": "on-request",
+    "approvalsReviewer": "auto_review",
+    "sandbox": "workspace-write"
+  }
+}

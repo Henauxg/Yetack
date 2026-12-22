@@ -1,5 +1,7 @@
 //! The mockups' icons, as SVG markup: 24 by 24 strokes drawn in the text color.
 
+use cockpit_app::state::harnesses;
+use cockpit_protocol::HarnessKind;
 use dioxus::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +18,7 @@ pub enum IconKind {
     Close,
     Collapse,
     Copy,
+    Dots,
     Eye,
     EyeOff,
     File,
@@ -64,6 +67,9 @@ impl IconKind {
             Self::Collapse => r#"<path d="M7 4l5 5 5-5"></path><path d="M7 20l5-5 5 5"></path>"#,
             Self::Copy => {
                 r#"<rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15V6a2 2 0 0 1 2-2h9"></path>"#
+            }
+            Self::Dots => {
+                r#"<circle cx="5" cy="12" r="1.2"></circle><circle cx="12" cy="12" r="1.2"></circle><circle cx="19" cy="12" r="1.2"></circle>"#
             }
             Self::Eye => {
                 r#"<path d="M3 12s4-6 9-6 9 6 9 6-4 6-9 6-9-6-9-6z"></path><circle cx="12" cy="12" r="3"></circle>"#
@@ -156,5 +162,21 @@ pub fn Icon(kind: IconKind, size: u16) -> Element {
     );
     rsx! {
         span { class: "icon", dangerous_inner_html: markup }
+    }
+}
+
+/// The logo of a program agents run in, whose name goes beside it or in its place's label.
+#[component]
+pub fn HarnessLogo(harness: HarnessKind) -> Element {
+    rsx! {
+        svg {
+            class: "harness-logo",
+            view_box: "0 0 24 24",
+            fill: "currentColor",
+            fill_rule: "evenodd",
+            clip_rule: "evenodd",
+            "aria-hidden": "true",
+            path { d: harnesses::logo_path(harness) }
+        }
     }
 }

@@ -72,7 +72,7 @@ impl ProfileList {
                 let home = home.filter(|home| home.is_absolute()).ok_or_else(|| {
                     invalid("the daemon has no home folder: give the profile's folder".to_owned())
                 })?;
-                proposed_folder(home, &name, &taken, FolderCase::CURRENT)
+                proposed_folder(home, &name, params.harness, &taken, FolderCase::CURRENT)
             }
         };
         let id = self.next_profile;
@@ -84,7 +84,7 @@ impl ProfileList {
             name,
             folder,
             credentials: params.credentials,
-            harness: HarnessKind::ClaudeCode,
+            harness: params.harness,
         };
         self.added.push(profile.clone());
         self.next_profile = next;
@@ -278,10 +278,16 @@ fn free_folder(folder: &Path, taken: &[&Path], case: FolderCase) -> Result<PathB
     Ok(folder.to_owned())
 }
 
-/// `.claude-<name>` in `home`, the name made safe for a folder, and a number added when another
-/// profile has that folder.
-fn proposed_folder(home: &Path, name: &str, taken: &[&Path], case: FolderCase) -> PathBuf {
-    let folder_name = profile_folder_name(name);
+/// `.claude-<name>` or `.codex-<name>` in `home`, the name made safe for a folder, and a number
+/// added when another profile has that folder.
+fn proposed_folder(
+    home: &Path,
+    name: &str,
+    harness: HarnessKind,
+    taken: &[&Path],
+    case: FolderCase,
+) -> PathBuf {
+    let folder_name = profile_folder_name(name, harness);
     let mut folder = home.join(&folder_name);
     let mut number: u32 = 2;
     while case.taken(&folder, taken) {
@@ -321,6 +327,7 @@ mod tests {
             name: name.to_owned(),
             folder: folder.map(PathBuf::from),
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
         };
         list.add(params, Some(&home()), &default_folder())
     }
@@ -393,8 +400,20 @@ mod tests {
 
         let refused = free_folder(given, &taken, FolderCase::Ignored).unwrap_err();
         let accepted = free_folder(given, &taken, FolderCase::Matters).unwrap();
-        let proposed = proposed_folder(home, "Work", &taken, FolderCase::Ignored);
-        let kept = proposed_folder(home, "Work", &taken, FolderCase::Matters);
+        let proposed = proposed_folder(
+            home,
+            "Work",
+            HarnessKind::ClaudeCode,
+            &taken,
+            FolderCase::Ignored,
+        );
+        let kept = proposed_folder(
+            home,
+            "Work",
+            HarnessKind::ClaudeCode,
+            &taken,
+            FolderCase::Matters,
+        );
 
         assert_eq!(refused.code, ErrorCode::InvalidRequest);
         assert_eq!(accepted, given);
@@ -414,6 +433,7 @@ mod tests {
                 name: name.to_owned(),
                 folder: folder.map(PathBuf::from),
                 credentials: CredentialSource::SignIn,
+                harness: HarnessKind::ClaudeCode,
             };
             list.add(params, Some(home), default_folder)
         };
@@ -436,6 +456,7 @@ mod tests {
             name: "Work".to_owned(),
             folder: None,
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
         };
 
         let error = list

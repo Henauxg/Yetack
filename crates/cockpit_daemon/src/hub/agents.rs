@@ -18,8 +18,8 @@ use tokio::time;
 
 use crate::blocking::{self, BlockingError, Scope};
 use crate::harness::claude::InterruptedTurn;
-use crate::harness::claude::prompts::{self, TypedSetting};
-use crate::harness::{Harness, HarnessKind, HarnessRequest, Message};
+use crate::harness::claude::prompts::TypedSetting;
+use crate::harness::{Harness, HarnessKind, HarnessRequest, HiddenPrompt, Message};
 use crate::hub::closed_choices::{Choices, Found};
 use crate::hub::folders::{PendingMove, Place};
 use crate::hub::input::{ControlPurpose, HubInput, Reply};
@@ -38,8 +38,6 @@ const MODEL_MAX_CHARS: usize = 100;
 const REPOSITORY_TIME: Duration = Duration::from_secs(10);
 /// The notice of an agent that came stopped from another machine.
 const STOPPED_ELSEWHERE: &str = "moved here while it was stopped";
-/// The notice of an agent stopped while its `claude` started.
-pub(super) const STOPPED_WHILE_STARTING: &str = "stopped before claude started";
 
 impl Hub {
     pub(super) fn start_restored_agents(&mut self) {
@@ -117,6 +115,7 @@ impl Hub {
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task,
+            named,
         };
         let opening = Opening::Start {
             named,
@@ -210,8 +209,8 @@ impl Hub {
                 // Before the first message: the session has the name even if the agent stops
                 // before its first turn ends.
                 if named && let Some(started) = self.agents.get_mut(&id) {
-                    let text = prompts::rename_command(&started.record.title);
-                    send_quiet_prompt(started, text);
+                    let rename = started.harness.kind().rename_prompt(&started.record.title);
+                    send_quiet_prompt(started, rename);
                 }
                 if let Some(prompt) = prompt {
                     self.prompt_from(id, prompt, PromptDelivery::Steer, origin)?;
@@ -332,10 +331,9 @@ impl Hub {
 
     pub(super) fn exited_at_start(&mut self, id: AgentId, error: &str) {
         if let Some(agent) = self.agents.get_mut(&id) {
-            tracing::warn!(agent = id.get(), error, "cannot start claude");
-            agent
-                .view
-                .process_exited(format!("cannot start claude: {error}"), state::now());
+            let notice = cannot_start(agent, error);
+            tracing::warn!(agent = id.get(), "{notice}");
+            agent.view.process_exited(notice, state::now());
         }
     }
 
@@ -375,14 +373,7 @@ impl Hub {
             && agent.view.summary().model != model_before
             && agent.record.effort.is_none();
         let profile = agent.record.profile;
-        let session = agent.view.summary().session.clone();
-        let session_changed = session.is_some() && session != agent.record.session;
-        if session_changed {
-            agent.record.session = session;
-            // A fork has its own session from now on.
-            agent.record.resume_as = ResumeAs::Same;
-            agent.view.set_session_use(SessionUse::Own);
-        }
+        let mut session_changed = record_session(agent);
         // Claude Code names the session itself after a `/rename` typed in the composer.
         let title_changed = agent.view.summary().title != agent.record.title;
         if title_changed {
@@ -406,6 +397,12 @@ impl Hub {
                         agent.view.add_notice(notice);
                     }
                 }
+                FollowUp::SessionCleared => {
+                    if let Some(agent) = self.agents.get_mut(&id) {
+                        agent.record.session = None;
+                    }
+                    session_changed = true;
+                }
             }
         }
         if session_changed || title_changed {
@@ -418,7 +415,21 @@ impl Hub {
                 ControlPurpose::DefaultEffort,
             );
         }
+        self.send_queued_to_idle(id);
         self.publish(id);
+    }
+
+    /// Sends the prompts queued while a Codex subagent waited for the user between the agent's
+    /// turns: no turn ends then, which would send them.
+    fn send_queued_to_idle(&mut self, id: AgentId) {
+        let waits_for_nothing = self.agents.get(&id).is_some_and(|agent| {
+            agent.harness.kind() == HarnessKind::Codex
+                && !agent.view.is_busy()
+                && !agent.queue.is_empty()
+        });
+        if waits_for_nothing {
+            self.send_next_queued(id);
+        }
     }
 
     fn process_exited(&mut self, id: AgentId, notice: String) {
@@ -428,8 +439,8 @@ impl Hub {
         agent.process = None;
         let recorded = agent.record.process.take().is_some();
         agent.queue.clear();
-        if let Some(reply) = agent.restarting.take() {
-            return self.restart_exited(id, reply, notice);
+        if let Some(restart) = agent.restarting.take() {
+            return self.restart_exited(id, restart, notice);
         }
         agent.view.process_exited(notice, state::now());
         self.publish(id);
@@ -485,7 +496,7 @@ impl Hub {
         match process {
             Some(process) if !busy => {
                 agent.view.add_prompt_from(&prompt, origin, state::now());
-                agent.harness.prompt_sent(prompt.text.clone());
+                agent.harness.prompt_sent(&prompt);
                 process.write(line);
                 record_changed |= record_typed_setting(agent, &prompt.text);
             }
@@ -540,7 +551,7 @@ impl Hub {
                     agent
                         .view
                         .queued_prompt_started(prompt, &queued.prompt, state::now());
-                    agent.harness.prompt_sent(queued.prompt.text.clone());
+                    agent.harness.prompt_sent(&queued.prompt);
                     shown_text = Some(queued.prompt.text);
                     break;
                 }
@@ -623,7 +634,9 @@ impl Hub {
             }
         };
         if let Some(process) = &agent.process {
-            process.write(answered.line);
+            for line in answered.lines {
+                process.write(line);
+            }
         }
         agent.view.note_answer(state::now());
         if let Some(mode) = answered.then_mode {
@@ -633,6 +646,7 @@ impl Hub {
                 ControlPurpose::SetMode { mode, reply: None },
             );
         }
+        self.send_queued_to_idle(id);
         self.publish(id);
         Ok(ResponseBody::Done)
     }
@@ -649,15 +663,14 @@ impl Hub {
             agent.generation = agent.generation.wrapping_add(1);
             agent.starting = false;
             agent.queue.clear();
-            agent
-                .view
-                .process_exited(STOPPED_WHILE_STARTING.to_owned(), state::now());
+            let notice = stopped_while_starting(agent.harness.kind());
+            agent.view.process_exited(notice.clone(), state::now());
             agent.record.running = false;
             // Left due, they would make the next tick start the agent again.
             let due = agent.scheduled.due(state::now());
             self.save_agents();
             self.publish(id);
-            self.scheduled_failed(id, &due, STOPPED_WHILE_STARTING);
+            self.scheduled_failed(id, &due, &notice);
             // Its conversation is in the new place already.
             self.move_arrived(id);
             return Ok(ResponseBody::Done);
@@ -733,8 +746,8 @@ impl Hub {
     pub(super) fn discard(&mut self, id: AgentId) {
         self.drop_exports_of(id);
         if let Some(agent) = self.agents.remove(&id) {
-            if let Some(reply) = agent.restarting {
-                respond(reply, Err(errors::agent_not_found(id)));
+            if let Some(restart) = agent.restarting {
+                restart.answer(Err(errors::agent_not_found(id)));
             }
             if let Some(moving) = agent.moving {
                 self.moving_agent_gone(id, agent.record.session, moving);
@@ -774,9 +787,12 @@ impl Hub {
             .agents
             .get_mut(&id)
             .ok_or(errors::agent_not_found(id))?;
-        let text = prompts::effort_command(params.effort)
-            .ok_or_else(|| errors::internal("the effort has no word".to_owned()))?;
-        send_hidden_prompt(agent, text);
+        let prompt = agent
+            .harness
+            .kind()
+            .effort_prompt(params.effort)
+            .ok_or_else(|| errors::no_effort(params.effort))?;
+        send_hidden_prompt(agent, prompt);
         agent.record.effort = Some(params.effort);
         agent.view.set_effort(params.effort);
         self.save_agents();
@@ -793,8 +809,10 @@ impl Hub {
             .agents
             .get_mut(&id)
             .ok_or(errors::agent_not_found(id))?;
-        send_hidden_prompt(agent, prompts::rename_command(&title));
+        let rename = agent.harness.kind().rename_prompt(&title);
+        send_hidden_prompt(agent, rename);
         agent.record.title = title.clone();
+        agent.record.named = true;
         agent.view.set_title(title);
         self.save_agents();
         self.publish(id);
@@ -818,8 +836,8 @@ impl Hub {
     /// Gives the agent's name to its Claude session, whose saved name is another.
     pub(super) fn rename_session(&mut self, id: AgentId) {
         if let Some(agent) = self.agents.get_mut(&id) {
-            let text = prompts::rename_command(&agent.record.title);
-            send_hidden_prompt(agent, text);
+            let rename = agent.harness.kind().rename_prompt(&agent.record.title);
+            send_hidden_prompt(agent, rename);
         }
     }
 
@@ -886,6 +904,7 @@ impl Hub {
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task: None,
+            named: false,
         };
         self.start_new_agent(record, Some(past.items), Opening::Session, reply);
     }
@@ -957,10 +976,23 @@ fn has_session(record: &AgentRecord, session: &SessionId, profile: ProfileId) ->
         && record.resume_as == ResumeAs::Same
 }
 
+/// Records the session the harness reported. True when it is another one.
+pub(super) fn record_session(agent: &mut Agent) -> bool {
+    let session = agent.view.summary().session.clone();
+    if session.is_none() || session == agent.record.session {
+        return false;
+    }
+    agent.record.session = session;
+    // A fork has its own session from now on.
+    agent.record.resume_as = ResumeAs::Same;
+    agent.view.set_session_use(SessionUse::Own);
+    true
+}
+
 /// Records the setting a prompt typed in the composer changes, as the agent's menus do, once the
 /// prompt goes to `claude`. True when the agent's record changed.
 fn record_typed_setting(agent: &mut Agent, text: &str) -> bool {
-    match TypedSetting::parse(text) {
+    match agent.harness.kind().typed_setting(text) {
         Some(TypedSetting::Effort(effort)) => {
             agent.record.effort = Some(effort);
             agent.view.set_effort(effort);
@@ -995,14 +1027,23 @@ fn take_queued(agent: &mut Agent, prompt: PromptId) -> Result<QueuedPrompt, Erro
         })
 }
 
+/// Why the agent's process did not start, for the user.
+pub(super) fn cannot_start(agent: &Agent, error: &str) -> String {
+    format!("cannot start {}: {error}", agent.harness.kind().program())
+}
+
+/// Why an agent stopped while its process started has none, for the user.
+pub(super) fn stopped_while_starting(harness: HarnessKind) -> String {
+    format!("stopped before {} started", harness.program())
+}
+
 /// Sends a prompt the transcript does not show, such as `/effort high`, now, after the current
 /// turn, or once `claude` runs. An exited agent gets nothing.
-fn send_hidden_prompt(agent: &mut Agent, text: String) {
+fn send_hidden_prompt(agent: &mut Agent, prompt: HiddenPrompt) {
     if agent.process.is_none() && !agent.starting {
         return;
     }
-    let harness = agent.harness.kind();
-    let line = harness.text_line(text.clone());
+    let HiddenPrompt { line, text } = prompt;
     match &agent.process {
         Some(process) if !agent.view.is_busy() && agent.queue.is_empty() => {
             process.write(line);
@@ -1021,14 +1062,13 @@ fn send_hidden_prompt(agent: &mut Agent, text: String) {
 
 /// Sends a hidden prompt whose output shows no notice, now if the agent is idle. Queued behind a
 /// turn, it goes as any hidden prompt does, and its output shows.
-fn send_quiet_prompt(agent: &mut Agent, text: String) {
+fn send_quiet_prompt(agent: &mut Agent, prompt: HiddenPrompt) {
     match &agent.process {
         Some(process) if !agent.view.is_busy() && agent.queue.is_empty() => {
-            let harness = agent.harness.kind();
-            process.write(harness.text_line(text.clone()));
-            agent.harness.quiet_prompt_sent(text);
+            process.write(prompt.line);
+            agent.harness.quiet_prompt_sent(prompt.text);
         }
-        Some(_) | None => send_hidden_prompt(agent, text),
+        Some(_) | None => send_hidden_prompt(agent, prompt),
     }
 }
 
@@ -1199,6 +1239,7 @@ mod tests {
                 mark: Mark::Unmarked,
                 resume_as: ResumeAs::Same,
                 task: None,
+                named: false,
             }],
         }
         .save(&state.agents_file())
@@ -1658,6 +1699,7 @@ mod tests {
             name: "Work".to_owned(),
             folder: Some(temp.path().join("work-claude")),
             credentials: CredentialSource::SignIn,
+            harness: cockpit_protocol::HarnessKind::ClaudeCode,
         };
         hub.profiles_add(work, reply);
         let Ok(ResponseResult::Ok(ResponseBody::Profile(work))) = added.await else {
@@ -1868,6 +1910,7 @@ mod tests {
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Fork,
             task: None,
+            named: false,
         };
         let starting = start::StartingAgent {
             record: fork,
@@ -2079,7 +2122,7 @@ mod tests {
         assert_eq!(
             notices(&stopped.view),
             [
-                (STOPPED_WHILE_STARTING.to_owned(), None),
+                (stopped_while_starting(HarnessKind::Claude), None),
                 (
                     "Message not sent".to_owned(),
                     Some("Then run the tests".to_owned())
@@ -2124,6 +2167,99 @@ mod tests {
                 Some("Fix the cart total".to_owned())
             )
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_codex_agent_takes_no_version_of_claude_code() {
+        use cockpit_protocol::{CredentialSource, HarnessVersion, ProfileAddParams};
+
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs) = quiet_hub(temp.path());
+        hub.config.codex_program = hub.config.claude_program.clone();
+        let codex = ProfileAddParams {
+            name: "Codex".to_owned(),
+            folder: Some(temp.path().join("codex")),
+            credentials: CredentialSource::SignIn,
+            harness: cockpit_protocol::HarnessKind::Codex,
+        };
+        let default_folder = hub.config.claude_config_dir.clone();
+        let profile = hub.settings.profiles.add(codex, None, &default_folder);
+        let params = StartParams {
+            profile: profile.unwrap().id,
+            ..start_params(temp.path())
+        };
+        let start = hub.ask(&mut inputs, Request::AgentStart(params)).await;
+        let Ok(ResponseBody::AgentStarted { agent }) = start else {
+            panic!("the agent did not start: {start:?}");
+        };
+
+        hub.claude_code_is(Ok(HarnessVersion::new("9.9.9".to_owned())));
+
+        assert_eq!(hub.agents[&agent].view.summary().harness_version, None);
+    }
+
+    #[tokio::test]
+    async fn a_codex_agent_that_cannot_start_names_codex() {
+        let temp = tempfile::tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        let folder = temp.path().join("app");
+        std::fs::create_dir_all(&folder).unwrap();
+        let agent = state_with_agent(&state_dir, &folder, true);
+        let file = StateDir::create(&state_dir).unwrap().agents_file();
+        let mut saved = AgentsFile::load(&file).unwrap();
+        saved.agents[0].harness = cockpit_protocol::HarnessKind::Codex;
+        saved.save(&file).unwrap();
+        let (mut hub, mut inputs) = Hub::for_tests_with_inputs(&state_dir);
+
+        hub.start_restored_agents();
+        let start = next_start(&mut hub, &mut inputs).await;
+        hub.handle(start);
+
+        let shown = notices(&hub.agents[&agent].view);
+        assert!(
+            shown[0].0.starts_with("cannot start codex: "),
+            "{}",
+            shown[0].0
+        );
+    }
+
+    #[test]
+    fn a_codex_that_does_not_open_in_time_says_so() {
+        let temp = tempfile::tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        let agent = state_with_agent(&state_dir, temp.path(), false);
+        let mut hub = Hub::for_tests(&state_dir);
+        let found = hub.agents.get_mut(&agent).unwrap();
+        found.harness = Harness::new(HarnessKind::Codex, Duration::ZERO);
+
+        let late = Err(crate::process::ControlFailure::TimedOut);
+        hub.control_answered(agent, ControlPurpose::Initialize, late);
+
+        let shown = notices(&hub.agents[&agent].view);
+        assert_eq!(shown, [("Codex did not answer in time".to_owned(), None)]);
+    }
+
+    /// The transcript and the errors name the program the agent runs in.
+    #[test]
+    fn a_codex_agent_never_names_claude() {
+        let temp = tempfile::tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        let agent = state_with_agent(&state_dir, temp.path(), false);
+        let mut hub = Hub::for_tests(&state_dir);
+        let found = hub.agents.get_mut(&agent).unwrap();
+        found.harness = Harness::new(HarnessKind::Codex, Duration::ZERO);
+        found.starting = true;
+
+        hub.stop(agent).unwrap();
+        let (reply, answered) = oneshot::channel();
+        let late = Err(crate::process::ControlFailure::TimedOut);
+        hub.control_answered(agent, ControlPurpose::Done(reply), late);
+
+        let shown = notices(&hub.agents[&agent].view);
+        assert_eq!(shown, [("stopped before codex started".to_owned(), None)]);
+        let error = answered.blocking_recv().unwrap().into_result().unwrap_err();
+        assert_eq!(error.message, "agent 1's codex did not answer in time");
     }
 
     /// A close takes out a running agent at once, with its log, and tells the clients.
@@ -2342,6 +2478,7 @@ mod tests {
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task: None,
+            named: false,
         };
         let mut logged = initial_summary(&record);
         logged.repository = Some(Repository::from_remote("github.com/acme/app"));
@@ -2414,6 +2551,7 @@ mod tests {
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task: None,
+            named: false,
         };
         AgentsFile {
             next_agent: AgentId::new(3),

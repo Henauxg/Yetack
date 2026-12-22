@@ -1,0 +1,36 @@
+{
+  "id": 9,
+  "method": "item/tool/requestUserInput",
+  "params": {
+    "threadId": "thread-1",
+    "turnId": "turn-1",
+    "itemId": "item-12",
+    "isBlocking": true,
+    "questions": [
+      {
+        "id": "database",
+        "header": "Database",
+        "question": "Which database?",
+        "isOther": true,
+        "isSecret": false,
+        "options": [
+          {
+            "label": "SQLite",
+            "description": "In memory"
+          },
+          {
+            "label": "Postgres",
+            "description": "Like production"
+          }
+        ]
+      },
+      {
+        "id": "password",
+        "header": "Password",
+        "question": "Its password?",
+        "isSecret": true,
+        "options": null
+      }
+    ]
+  }
+}

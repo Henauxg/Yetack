@@ -9,7 +9,7 @@ use crate::agent::Effort;
 use crate::base64_bytes::Base64;
 use crate::details::{AgentDetails, ContextUsage, McpServer, SlashCommand};
 use crate::git::{GitBlame, GitCommitFile, GitFile, GitStatus, LogEntry};
-use crate::harness::MachineHarness;
+use crate::harness::{HarnessModels, MachineHarness};
 use crate::ids::{AgentId, ProfileId, Seq, SessionId};
 use crate::machine_load::MachineLoad;
 use crate::profile::{EnvironmentCredentials, ProfileState};
@@ -89,6 +89,13 @@ pub enum ResponseBody {
         servers: Vec<McpServer>,
     },
     McpSignIn(McpSignIn),
+    /// Open `url` in a browser on any device, and type `code` there.
+    CodeSignIn {
+        url: String,
+        code: String,
+    },
+    /// For `profiles.models`.
+    Models(HarnessModels),
     Commands {
         commands: Vec<SlashCommand>,
     },

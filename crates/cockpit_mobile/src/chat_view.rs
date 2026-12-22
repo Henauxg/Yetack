@@ -14,7 +14,7 @@ use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::tool_shape::{self, ToolShape};
 use cockpit_app::state::work_runs::{self, Unit, WorkSummary};
 use cockpit_app::state::{
-    AgentEntry, AppState, HistoryState, Revision, actions, cards, file_edits, profiles,
+    AgentEntry, AppState, HistoryState, Revision, actions, cards, file_edits, profiles, turn_end,
 };
 use cockpit_app::{format, path_style, render};
 use cockpit_protocol::{
@@ -124,7 +124,7 @@ pub enum StepShape {
         folder: PathBuf,
         time: Option<String>,
     },
-    /// Claude's Markdown, whose paths are relative to `folder`.
+    /// The agent's Markdown, whose paths are relative to `folder`.
     Says {
         markdown: String,
         folder: PathBuf,
@@ -174,7 +174,7 @@ const APPROVAL_ROWS: usize = 40;
 pub enum CardState {
     /// `sent`: the answer is on its way, and the card takes no second tap.
     Waiting { sent: bool },
-    /// What the answer was, or that Claude Code withdrew the card.
+    /// What the answer was, or that the agent withdrew the card.
     Ended { outcome: String },
 }
 
@@ -195,7 +195,7 @@ pub struct ApprovalView {
     /// The whole input of another tool, as indented JSON.
     pub input: Option<String>,
     pub edit: Option<EditShown>,
-    /// Why Claude Code asks, when it says.
+    /// Why the agent asks, when it says.
     pub reason: Option<String>,
     /// The answer is on its way: the buttons take no second tap.
     pub sent: bool,
@@ -235,7 +235,7 @@ pub enum EditDiff {
     TooLarge,
 }
 
-/// A request Claude Code no longer waits on: one line, which opens on what it asked.
+/// A request the agent no longer waits on: one line, which opens on what it asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestLine {
     pub tool: String,
@@ -284,7 +284,7 @@ pub struct CallLine {
     pub file: Option<NamedFile>,
     pub changes: Option<LineChanges>,
     pub stage: CallStage,
-    /// You allowed it when Claude Code asked: its line says so.
+    /// You allowed it when asked: its line says so.
     pub allowed: bool,
     pub input: Option<String>,
     pub output: Option<String>,
@@ -320,6 +320,7 @@ pub fn view(
         allowed: &units.allowed,
         leaving: &units.leaving,
         now,
+        shows_cost: turn_end::shows_cost(state, agent),
         counted,
     };
     let last = units.units.len().saturating_sub(1);
@@ -383,6 +384,8 @@ struct Chat<'chat> {
     allowed: &'chat BTreeSet<ItemId>,
     leaving: &'chat BTreeMap<ItemId, CardLeaves>,
     now: SystemTime,
+    /// The agent's program says what a turn cost.
+    shows_cost: bool,
     counted: &'chat mut CountedEdits,
 }
 
@@ -447,6 +450,7 @@ impl Chat<'_> {
 
     fn item_step(&mut self, item: &TranscriptItem) -> Option<Step> {
         let today = format::local_day(self.now);
+        let harness = self.entry.summary.harness;
         let shape = match &item.body {
             ItemBody::UserMessage(message) => StepShape::User {
                 text: message.text.clone(),
@@ -493,7 +497,7 @@ impl Chat<'_> {
                 pending: plan.pending.clone(),
                 markdown: plan.markdown.clone(),
                 folder: self.entry.summary.folder.clone(),
-                state: self.card_state(&plan.pending, cards::plan_outcome(&plan.answer)),
+                state: self.card_state(&plan.pending, cards::plan_outcome(harness, &plan.answer)),
             }),
             ItemBody::Question(question) => StepShape::Question {
                 question: question.clone(),
@@ -507,7 +511,7 @@ impl Chat<'_> {
                     .ended_at
                     .and_then(|ended_at| format::moment_in_sentence(ended_at, today));
                 StepShape::TurnEnd {
-                    text: format::turn_end_text(end, ended.as_deref()),
+                    text: turn_end::text(end, ended.as_deref(), self.shows_cost),
                     failed: matches!(end.outcome, TurnOutcome::Failed | TurnOutcome::NotSignedIn),
                 }
             }
@@ -543,7 +547,7 @@ impl Chat<'_> {
         });
         ApprovalView {
             pending: approval.pending.clone(),
-            heading: cards::approval_heading(approval, folder),
+            heading: cards::approval_heading(self.entry.summary.harness, approval, folder),
             asked: if edit.is_some() {
                 String::new()
             } else {
@@ -607,7 +611,7 @@ impl Chat<'_> {
                 counted
             });
         CallLine {
-            name: tool_shape::call_name(&call.tool),
+            name: tool_shape::call_name(call),
             meta,
             file,
             changes,
@@ -700,7 +704,7 @@ mod tests {
 
     fn read(id: u32) -> TranscriptItem {
         let mut call = sample::bash("", "", ToolCallStatus::Done, Some("1 line"));
-        call.tool = file_edits::READ_TOOL.to_owned();
+        call.tool = "Read".to_owned();
         call.summary = "src/tz.rs".to_owned();
         call.input = serde_json::json!({"file_path": "/home/dev/tides/src/tz.rs"});
         item(id, None, ItemBody::ToolCall(call))

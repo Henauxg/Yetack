@@ -277,6 +277,7 @@ impl Hub {
     fn can_leave(&self, id: AgentId, action: TransferAction) -> Result<(), ErrorBody> {
         let agent = self.agent(id)?;
         let record = &agent.record;
+        self.claude_profile(record.profile)?;
         let session = record
             .session
             .as_ref()
@@ -601,7 +602,7 @@ impl Hub {
         action: TransferAction,
         to: &Place,
     ) -> Result<(), ErrorBody> {
-        self.profile(to.profile)?;
+        self.claude_profile(to.profile)?;
         if let Some(model) = &conversation.model {
             agents::check_model(model)?;
         }
@@ -809,6 +810,7 @@ impl Hub {
             mark,
             resume_as,
             task: None,
+            named: false,
         };
         if running {
             self.transfers.starting.insert(transfer);

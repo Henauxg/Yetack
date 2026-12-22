@@ -35,6 +35,8 @@ pub(crate) enum FollowUp {
     /// The harness could not sign in to the agent's profile: the transcript needs to say how to
     /// sign in. Once per turn.
     SignInNeeded,
+    /// The agent goes on in a new conversation, which is no session yet.
+    SessionCleared,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -59,6 +61,8 @@ pub(crate) struct TurnEnding {
     pub(crate) error: Option<String>,
     /// The turn found no valid login: the agent waits for a sign-in.
     pub(crate) not_signed_in: bool,
+    /// What still waits for an answer after the turn, as a question of a subagent that runs on.
+    pub(crate) still_asked: Vec<PendingId>,
     /// The turn's end in the transcript. `None` for a turn of no conversation, such as a command
     /// the harness ran itself.
     pub(crate) record: Option<TurnEnd>,
@@ -102,8 +106,9 @@ pub(crate) const LAST_PAST_ID: u32 = 2_001;
 const QUIET_AFTER: Duration = Duration::from_secs(5);
 /// A prompt the agent never read, because its process ended. The notice unfolds to its text.
 pub(crate) const UNREAD_PROMPT_NOTICE: &str = "Message not sent";
-/// In the transcript, where an idle agent's process ended and started again.
-const RESTARTED_NOTICE: &str = "Claude Code restarted";
+/// The user starts the conversation over with `/clear`.
+pub(crate) const CLEARED_NOTICE: &str = "Conversation cleared";
+pub(crate) const COMPACTED_NOTICE: &str = "Conversation compacted";
 /// Why an answer of one kind cannot answer an item that waits for another.
 pub(crate) const ANSWER_KIND_MISMATCH: &str = "the answer's kind does not match what waits";
 
@@ -599,6 +604,20 @@ impl AgentView {
         self.pending.clear();
     }
 
+    /// The agent goes on in a new conversation: what waited or ran in the old one ends, and its
+    /// task list, its context and its session go.
+    pub(crate) fn clear_conversation(&mut self, now: Timestamp) {
+        self.cancel_all_pending();
+        self.fail_running_calls();
+        self.stop_subagents(Some(now));
+        self.set_task_list(Vec::new());
+        self.details.context = None;
+        self.summary.context_percent = None;
+        self.summary.session = None;
+        self.go_idle();
+        self.add_notice(CLEARED_NOTICE.to_owned());
+    }
+
     /// The profile's credentials file was written at `modified`. An agent whose turn found no
     /// login before that stops waiting for you. Returns whether it did.
     pub(crate) fn profile_signed_in(&mut self, modified: Timestamp) -> bool {
@@ -616,6 +635,32 @@ impl AgentView {
     /// The user resumed the exited agent. A daemon restart that resumes it is no activity.
     pub(crate) fn resumed_by_user(&mut self, now: Timestamp) {
         self.summary.last_activity_at = Some(now);
+    }
+
+    /// The harness refused the sent prompt `text`, which leaves for a notice that keeps its text.
+    pub(crate) fn waiting_prompt_refused(&mut self, text: &str) {
+        let refused = self
+            .details
+            .waiting_prompts
+            .iter()
+            .find(|prompt| prompt.state == WaitingState::Sent && prompt.text == text)
+            .map(|prompt| prompt.id);
+        if let Some(id) = refused {
+            self.remove_waiting_prompt(id);
+            self.add_unsent_prompt(text.to_owned());
+        }
+    }
+
+    /// A prompt the agent will not read.
+    pub(crate) fn add_unsent_prompt(&mut self, text: String) {
+        self.push_item(
+            None,
+            ItemBody::Notice {
+                text: UNREAD_PROMPT_NOTICE.to_owned(),
+                detail: Some(text),
+                kind: NoticeKind::Plain,
+            },
+        );
     }
 
     /// The `claude` process ended: what waited is cancelled, what ran failed.
@@ -640,9 +685,9 @@ impl AgentView {
     }
 
     /// The process of an idle agent ended to start again. That is no activity of the agent.
-    pub(crate) fn process_restarts(&mut self, now: Timestamp) {
+    pub(crate) fn process_restarts(&mut self, notice: String, now: Timestamp) {
         let last_activity_at = self.summary.last_activity_at;
-        self.process_exited(RESTARTED_NOTICE.to_owned(), now);
+        self.process_exited(notice, now);
         self.summary.last_activity_at = last_activity_at;
     }
 
@@ -656,14 +701,7 @@ impl AgentView {
         }
         self.details_changed = true;
         for prompt in waiting {
-            self.push_item(
-                None,
-                ItemBody::Notice {
-                    text: UNREAD_PROMPT_NOTICE.to_owned(),
-                    detail: Some(prompt.text),
-                    kind: NoticeKind::Plain,
-                },
-            );
+            self.add_unsent_prompt(prompt.text);
         }
     }
 
@@ -844,6 +882,7 @@ impl AgentView {
             subagents: status,
             error,
             not_signed_in,
+            still_asked,
             record,
         } = ending;
         self.summary.sign_in_wait = if not_signed_in {
@@ -860,13 +899,23 @@ impl AgentView {
         if subagents::end_turn(&mut self.details.subagents, &ended) {
             self.details_changed = true;
         }
-        self.cancel_all_pending();
+        let withdrawn: Vec<PendingId> = self
+            .pending
+            .keys()
+            .filter(|pending| !still_asked.contains(pending))
+            .cloned()
+            .collect();
+        for pending in withdrawn {
+            self.cancel_pending(&pending);
+        }
         self.end_work();
         // The harness starts the next turn itself with a prompt the agent has not read.
         if self.has_unread_prompts() {
             self.working = true;
         }
-        self.summary.activity = None;
+        if self.pending.is_empty() {
+            self.summary.activity = None;
+        }
         let Some(record) = record else {
             return;
         };
@@ -938,6 +987,11 @@ impl AgentView {
         }
     }
 
+    pub(crate) fn has_running_subagents(&self) -> bool {
+        let mut subagents = self.details.subagents.iter();
+        subagents.any(|subagent| subagent.status.is_running())
+    }
+
     /// How the subagent of the call `item` runs, `None` for a call that started none.
     pub(crate) fn subagent_run(&self, item: ItemId) -> Option<SubagentRun> {
         self.details
@@ -983,10 +1037,20 @@ impl AgentView {
     }
 
     pub(crate) fn fail_running_calls(&mut self) {
+        self.fail_running_calls_where(|_| true);
+    }
+
+    /// Fails the running calls of the subagent that the call `owner` started, `None` for the
+    /// agent's own.
+    pub(crate) fn fail_running_calls_under(&mut self, owner: Option<ItemId>) {
+        self.fail_running_calls_where(|parent| parent == owner);
+    }
+
+    fn fail_running_calls_where(&mut self, is_under: impl Fn(Option<ItemId>) -> bool) {
         let running: Vec<ItemId> = self
             .items
             .iter()
-            .filter(|item| is_running_call(&item.body))
+            .filter(|item| is_under(item.parent) && is_running_call(&item.body))
             .map(|item| item.id)
             .collect();
         for id in running {
@@ -1276,14 +1340,7 @@ impl AgentView {
                 holds_lines(&message.text, &prompt.text)
             });
             if !read {
-                self.push_item(
-                    None,
-                    ItemBody::Notice {
-                        text: UNREAD_PROMPT_NOTICE.to_owned(),
-                        detail: Some(prompt.text),
-                        kind: NoticeKind::Plain,
-                    },
-                );
+                self.add_unsent_prompt(prompt.text);
             }
         }
         self.working = false;

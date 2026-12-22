@@ -490,7 +490,7 @@ impl Hub {
 
     pub(super) fn session_place(&self, place: &Place) -> Result<SessionPlace, ErrorBody> {
         Ok(SessionPlace {
-            claude_folder: self.profile(place.profile)?.folder,
+            claude_folder: self.claude_profile(place.profile)?.folder,
             folder: place.folder.clone(),
         })
     }
@@ -604,6 +604,7 @@ impl Hub {
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Fork,
             task: None,
+            named: false,
         };
         self.start_new_agent(record, Some(past.items), Opening::Fork(copy), reply);
     }
@@ -686,7 +687,8 @@ impl Hub {
             folder,
             profile: target.profile.unwrap_or(from.profile),
         };
-        self.profile(to.profile)?;
+        self.claude_profile(from.profile)?;
+        self.claude_profile(to.profile)?;
         match self.file_user(session, &to, Some(id)) {
             None => {}
             Some(FileUser::HasSession) => {
@@ -1949,6 +1951,7 @@ done
             name: "Work".to_owned(),
             folder: Some(temp.join("claude-work")),
             credentials: CredentialSource::SignIn,
+            harness: cockpit_protocol::HarnessKind::ClaudeCode,
         };
         match hub.ask(inputs, Request::ProfilesAdd(params)).await {
             Ok(ResponseBody::Profile(added)) => added.profile.id,
@@ -2115,6 +2118,42 @@ done
         assert_eq!(hub.agents[&agent].record.profile, ProfileId::DEFAULT);
         assert!(session_file(&hub, &folder).is_file());
         assert_eq!(set_aside_count(&hub), 0);
+    }
+
+    /// Its conversation is a file of Claude Code's, which no other harness reads.
+    #[tokio::test]
+    async fn a_claude_code_agent_goes_to_no_profile_of_another_harness() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs, agent) = hub_with_agent(temp.path()).await;
+        let codex = ProfileAddParams {
+            name: "Codex".to_owned(),
+            folder: Some(temp.path().join("codex")),
+            credentials: CredentialSource::SignIn,
+            harness: cockpit_protocol::HarnessKind::Codex,
+        };
+        let Ok(ResponseBody::Profile(added)) =
+            hub.ask(&mut inputs, Request::ProfilesAdd(codex)).await
+        else {
+            panic!("the profile was not added");
+        };
+        let folder = hub.agents[&agent].record.folder.clone();
+        let target = Target {
+            profile: Some(added.profile.id),
+            ..Target::here(agent)
+        };
+        let agents = hub.agents.len();
+
+        let moved = move_agent_to(&mut hub, &mut inputs, target, &folder)
+            .await
+            .unwrap_err();
+        let (reply, answered) = oneshot::channel();
+        hub.fork_to(target, folder, reply);
+        let forked = hub.await_answer(&mut inputs, answered).await.unwrap_err();
+
+        assert_eq!(moved.code, ErrorCode::Unsupported);
+        assert_eq!(forked.code, ErrorCode::Unsupported);
+        assert!(hub.agents[&agent].moving.is_none());
+        assert_eq!(hub.agents.len(), agents);
     }
 
     #[tokio::test]

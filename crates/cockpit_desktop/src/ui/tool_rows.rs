@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 use cockpit_app::format;
 use cockpit_app::state::call_stage::CallStage;
-use cockpit_app::state::{chat_rows, file_edits};
+use cockpit_app::state::chat_rows;
+use cockpit_app::state::tool_shape::{self, ToolAction};
 use cockpit_protocol::{AgentId, ItemBody, ItemId, ToolCall, TranscriptItem};
 use dioxus::prelude::*;
 
@@ -164,10 +165,10 @@ impl ExploredSummary {
                 continue;
             };
             let stage = CallStage::new(call, false);
-            if call.tool != file_edits::READ_TOOL {
+            if ToolAction::of(call) != ToolAction::Read {
                 summary.searches += 1;
             } else if stage == CallStage::Done {
-                files.insert(call.summary.as_str());
+                files.insert(tool_shape::read_file(call));
             }
             match stage {
                 CallStage::Running | CallStage::AwaitsApproval => {

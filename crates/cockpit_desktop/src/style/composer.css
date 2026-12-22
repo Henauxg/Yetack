@@ -543,6 +543,7 @@
    dialog opens: the button widens and the level fades in. The negative margin takes back the
    button's gap while the level has no width. The max-width holds "Extra high". */
 .button-level {
+  flex: none;
   max-width: 8em;
   overflow: hidden;
   white-space: nowrap;

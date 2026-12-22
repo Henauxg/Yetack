@@ -10,8 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cockpit_protocol::{
-    AgentDetails, AgentId, AgentStatus, AgentSummary, ApprovalDecision, ItemId, PlanDecision,
-    Subagent, SubagentRun, SubagentStatus,
+    AgentDetails, AgentId, AgentStatus, AgentSummary, ApprovalDecision, Capability, ItemId,
+    PlanDecision, Subagent, SubagentRun, SubagentStatus,
 };
 
 use super::app_state::AppState;
@@ -20,7 +20,7 @@ use super::requests::Outgoing;
 use super::shortcuts::{KEY_DOWN, KEY_ENTER, KEY_LEFT, KEY_NO, KEY_RIGHT, KEY_UP, KEY_YES};
 use super::transcript::{Transcript, Waiting, WaitingKind};
 use super::ui_state::RevealPlace;
-use super::{actions, chat_reveal};
+use super::{actions, chat_reveal, harnesses};
 
 /// Siblings a level shows before its ended ones fold into one row.
 pub const SIBLING_CAP: usize = 8;
@@ -406,8 +406,10 @@ pub enum StopKind {
     Turn,
 }
 
-pub fn stop_kind(subagent: &Subagent) -> Option<StopKind> {
-    if !subagent.status.is_running() {
+/// `None` too when the agent's program cannot stop a subagent.
+pub fn stop_kind(state: &AppState, agent: AgentId, subagent: &Subagent) -> Option<StopKind> {
+    let lacks_stop = harnesses::agent_lacks(state, agent, Capability::StopTask);
+    if lacks_stop || !subagent.status.is_running() {
         return None;
     }
     match (&subagent.task, subagent.run) {
@@ -430,7 +432,7 @@ pub fn stop(state: &AppState, agent: AgentId, item: ItemId) -> Vec<Outgoing> {
     let Some(subagent) = subagents.iter().find(|subagent| subagent.item == item) else {
         return Vec::new();
     };
-    match stop_kind(subagent) {
+    match stop_kind(state, agent, subagent) {
         Some(StopKind::Task) => {
             let mut requests = Vec::new();
             for running in with_running_descendants(subagents, item) {
@@ -835,8 +837,8 @@ fn chat_entry(transcript: &Transcript, item: ItemId) -> Option<ItemId> {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        BackgroundTaskId, HistoryPage, ItemBody, OlderItems, Request, Timestamp, ToolCall,
-        ToolCallStatus, TranscriptItem,
+        BackgroundTaskId, HarnessKind, HistoryPage, ItemBody, OlderItems, Request, Timestamp,
+        ToolCall, ToolCallStatus, TranscriptItem,
     };
     use serde_json::Value;
 
@@ -844,7 +846,7 @@ mod tests {
     use crate::state::app_state::{AgentEntry, Loadable};
     use crate::state::docks::Dock;
     use crate::state::drafts::Drafts;
-    use crate::state::fixtures::{state_with, summary};
+    use crate::state::fixtures::{codex_state, state_with, summary};
 
     const TURN: u32 = 3;
 
@@ -1362,6 +1364,18 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_stops_no_task_offers_no_stop() {
+        let mut state = map_state(vec![subagent(1, None, Running)]);
+        let codex = codex_state(vec![summary(1, AgentStatus::Working)]);
+        state.machines = codex.machines;
+        if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
+            entry.summary.harness = HarnessKind::Codex;
+        }
+
+        assert!(stop(&state, AgentId::new(1), ItemId::new(1)).is_empty());
+    }
+
+    #[test]
     fn stop_without_a_task_stops_the_turn_for_a_foreground_subagent_only() {
         let mut background = subagent(2, None, Running);
         background.run = SubagentRun::Background;
@@ -1380,6 +1394,8 @@ mod tests {
         assert!(unstoppable.is_empty());
         assert_eq!(
             stop_kind(
+                &state,
+                AgentId::new(1),
                 &state.agents[&AgentId::new(1)]
                     .details
                     .loaded()

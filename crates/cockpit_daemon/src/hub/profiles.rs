@@ -11,14 +11,14 @@ use cockpit_protocol::{
 };
 
 use crate::daemon_config::HOME_ENV;
+use crate::harness::codex::CodexServer;
 use crate::harness::{PlanUsageRead, PlanUsageReport};
 use crate::hub::input::{HubInput, Reply};
 use crate::hub::state::{self, Hub};
 use crate::hub::{agents, errors};
-use crate::process::program;
 use crate::profiles::{
-    API_KEY_ENV, AUTH_TOKEN_ENV, CheckedLogin, KnownLogin, ProfileList, SignInShell, check_logins,
-    environment_credentials, profile_state, sign_in_command,
+    API_KEY_ENV, AUTH_TOKEN_ENV, CheckedLogin, KnownLogin, ProfileList, Programs, ResolvedPrograms,
+    SignInShell, check_logins, environment_credentials, profile_state, sign_in_command,
 };
 use crate::sessions::ProfileFolder;
 use crate::store::{DaemonSettings, LogName};
@@ -29,6 +29,33 @@ impl Hub {
             .profiles
             .get(id, &self.config.claude_config_dir)
             .ok_or_else(|| ErrorBody::new(ErrorCode::NotFound, format!("no profile {}", id.get())))
+    }
+
+    /// The profile, for what the daemon does with Claude Code's own files and program alone.
+    pub(super) fn claude_profile(&self, id: ProfileId) -> Result<Profile, ErrorBody> {
+        let profile = self.profile(id)?;
+        if profile.harness != HarnessKind::ClaudeCode {
+            return Err(ErrorBody::new(
+                ErrorCode::Unsupported,
+                "Yetack does this only for Claude Code yet".to_owned(),
+            ));
+        }
+        Ok(profile)
+    }
+
+    /// The `codex` of the profile, for what Codex alone does. `refusal` says so for another harness.
+    pub(super) fn codex_server_of(
+        &self,
+        id: ProfileId,
+        refusal: &str,
+    ) -> Result<CodexServer, ErrorBody> {
+        let profile = self.profile(id)?;
+        match profile.harness {
+            HarnessKind::Codex => Ok(self.codex_server(&profile)),
+            HarnessKind::ClaudeCode => {
+                Err(ErrorBody::new(ErrorCode::Unsupported, refusal.to_owned()))
+            }
+        }
     }
 
     /// The program a profile's agents run in. Claude Code for a profile that is gone, which a
@@ -60,21 +87,21 @@ impl Hub {
     pub(super) fn profiles_list(&self, reply: Reply) {
         let profiles = self.profiles();
         let inputs = self.inputs.clone();
-        let launcher = self.claude_launcher();
+        let programs = self.login_programs();
         let source = self.config.claude_config_source;
         let home = self.home.clone();
         tokio::spawn(async move {
             let checked = async {
                 let checked = check_logins(
                     profiles.clone(),
-                    launcher,
+                    programs,
                     source,
                     home,
                     BTreeMap::new(),
                     BTreeSet::new(),
                 )
                 .await?;
-                let name = checked.program.name;
+                let programs = checked.programs;
                 let logins = checked.logins;
                 let states = tokio::task::spawn_blocking(move || {
                     let states: Vec<ProfileState> = profiles
@@ -85,14 +112,9 @@ impl Hub {
                             // agents' waits.
                             let sign_in = checked.login.sign_in(false);
                             let kind = checked.known.kind();
-                            profile_state(
-                                profile,
-                                sign_in,
-                                kind,
-                                SignInShell::CURRENT,
-                                &name,
-                                source,
-                            )
+                            let name = programs.of(profile.harness).name.clone();
+                            let shell = SignInShell::CURRENT;
+                            profile_state(profile, sign_in, kind, shell, &name, source)
                         })
                         .collect();
                     (states, logins)
@@ -201,13 +223,46 @@ impl Hub {
                 signed_in.push(agent.record.id);
             }
         }
-        for agent in signed_in {
-            self.publish(agent);
+        self.sign_in_waits_ended(&signed_in);
+    }
+
+    /// Asks about the login of `profile`, which signed in, whatever the daemon knows of it: a
+    /// check may have seen its files while they were written. Waits for the check that runs.
+    pub(super) fn check_new_sign_in(&mut self, profile: ProfileId) {
+        self.signed_in_now.insert(profile);
+        if !self.checking_sign_ins {
+            self.check_new_sign_ins();
         }
     }
 
-    /// Checks the profiles' logins away from the hub, unless the last check still runs. Claude
-    /// Code is asked only about the profiles whose files changed since the last check.
+    fn check_new_sign_ins(&mut self) {
+        for profile in std::mem::take(&mut self.signed_in_now) {
+            self.known_logins.remove(&profile);
+        }
+        self.check_sign_ins();
+    }
+
+    /// Ends the wait of the agents of `profile`, which signed in just now.
+    pub(super) fn end_waits_of(&mut self, profile: ProfileId) {
+        let now = state::now();
+        let mut signed_in = Vec::new();
+        for agent in self.agents.values_mut() {
+            if agent.record.profile == profile && agent.view.profile_signed_in(now) {
+                signed_in.push(agent.record.id);
+            }
+        }
+        self.sign_in_waits_ended(&signed_in);
+    }
+
+    fn sign_in_waits_ended(&mut self, agents: &[AgentId]) {
+        for &agent in agents {
+            self.publish(agent);
+        }
+        self.restart_signed_in(agents);
+    }
+
+    /// Checks the profiles' logins away from the hub, unless the last check still runs. A harness
+    /// is asked only about the profiles whose files changed since the last check.
     pub(super) fn check_sign_ins(&mut self) {
         if self.checking_sign_ins {
             return;
@@ -215,13 +270,13 @@ impl Hub {
         self.checking_sign_ins = true;
         let profiles = self.profiles();
         let inputs = self.inputs.clone();
-        let launcher = self.claude_launcher();
+        let programs = self.login_programs();
         let source = self.config.claude_config_source;
         let home = self.home.clone();
         let known = self.known_logins.clone();
         let at_work = self.profiles_at_work();
         tokio::spawn(async move {
-            let checked = check_logins(profiles, launcher, source, home, known, at_work).await;
+            let checked = check_logins(profiles, programs, source, home, known, at_work).await;
             let logins = match checked {
                 Ok(checked) => Some(checked.logins),
                 Err(error) => {
@@ -241,9 +296,15 @@ impl Hub {
     /// client lists the profiles when it connects.
     pub(super) fn sign_ins_checked(&mut self, logins: Option<Vec<CheckedLogin>>) {
         self.checking_sign_ins = false;
-        let Some(logins) = logins else {
-            return;
-        };
+        if let Some(logins) = logins {
+            self.apply_sign_ins(logins);
+        }
+        if !self.signed_in_now.is_empty() {
+            self.check_new_sign_ins();
+        }
+    }
+
+    fn apply_sign_ins(&mut self, logins: Vec<CheckedLogin>) {
         self.end_sign_in_waits(&logins);
         let waited_on = self.profiles_waited_on();
         let sign_ins: BTreeMap<ProfileId, SignIn> = logins
@@ -272,6 +333,13 @@ impl Hub {
         if changed {
             let profiles = self.profiles();
             self.emit(LogName::Daemon, Event::ProfilesChanged { profiles });
+        }
+    }
+
+    fn login_programs(&self) -> Programs {
+        Programs {
+            claude: self.claude_launcher(),
+            codex: self.config.codex_program.clone(),
         }
     }
 
@@ -330,6 +398,7 @@ impl Hub {
         profiles.remove(id)?;
         self.save_profiles(profiles)?;
         self.plan_usage.remove(&id);
+        self.code_sign_ins.remove(&id);
         self.forget_spend(id);
         Ok(ResponseBody::Done)
     }
@@ -379,9 +448,10 @@ impl Hub {
         self.emit(LogName::Daemon, event);
     }
 
-    /// What the transcript says when Claude Code finds no valid login for the profile, with the
-    /// command for the kind of login the last check found, else the subscription's and a word on
-    /// the Console's. Looks for the `claude` program on Windows, as starting an agent does.
+    /// What the transcript says when the harness finds no valid login for the profile, with the
+    /// command that signs in. For Claude Code, that is the command for the kind of login the last
+    /// check found, else the subscription's and a word on the Console's. Looks for the program on
+    /// Windows, as starting an agent does.
     pub(super) fn sign_in_notice(&self, id: ProfileId) -> String {
         let Ok(profile) = self.profile(id) else {
             return format!(
@@ -390,14 +460,21 @@ impl Hub {
             );
         };
         let kind = self.known_logins.get(&id).and_then(KnownLogin::kind);
-        let program = program::resolve(&self.claude_launcher()).name;
+        let programs = ResolvedPrograms::resolve(&self.login_programs());
+        let program = &programs.of(profile.harness).name;
         let command = sign_in_command(
             &profile,
             SignInShell::CURRENT,
-            &program,
+            program,
             self.config.claude_config_source,
             kind.unwrap_or_default(),
         );
+        if profile.harness == HarnessKind::Codex {
+            return format!(
+                "The profile {} is not signed in to Codex, or its login expired. Run this command in a terminal on the daemon's machine to sign in, then send your message again: {command}",
+                profile.name
+            );
+        }
         let console_note = if kind.is_none() {
             format!(" (add {CONSOLE_LOGIN_FLAG} for an Anthropic Console account)")
         } else {
@@ -423,16 +500,24 @@ impl Hub {
             Ok(profile) => profile,
             Err(error) => return agents::respond(reply, Err(error)),
         };
-        let launcher = self.claude_launcher();
+        let programs = self.login_programs();
         let source = self.config.claude_config_source;
         let home = self.home.clone();
         let waited_on = self.profiles_waited_on().contains(&profile.id);
         let spend = self.spend_or_start(profile.id);
+        let codex = (profile.harness == HarnessKind::Codex).then(|| self.codex_server(&profile));
         tokio::spawn(async move {
             let state = async {
+                if let Some(server) = codex {
+                    // The sign-in command runs a `codex` that refuses a missing folder.
+                    let made = tokio::task::spawn_blocking(move || server.make_home()).await;
+                    if let Ok(Err(error)) = made {
+                        tracing::warn!(%error, "cannot make the profile's folder");
+                    }
+                }
                 let checked = check_logins(
                     vec![profile.clone()],
-                    launcher,
+                    programs,
                     source,
                     home,
                     BTreeMap::new(),
@@ -443,7 +528,7 @@ impl Hub {
                 let sign_in = checked_login
                     .map_or(SignIn::Unknown, |checked| checked.login.sign_in(waited_on));
                 let kind = checked_login.and_then(|checked| checked.known.kind());
-                let name = checked.program.name;
+                let name = checked.programs.of(profile.harness).name.clone();
                 tokio::task::spawn_blocking(move || ProfileState {
                     spend: Some(spend),
                     ..profile_state(profile, sign_in, kind, SignInShell::CURRENT, &name, source)
@@ -674,6 +759,7 @@ mod tests {
             name: "Work".to_owned(),
             folder: Some(temp.path().join("work-claude")),
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
         };
         let work = profiles
             .add(params, None, &hub.config.claude_config_dir)

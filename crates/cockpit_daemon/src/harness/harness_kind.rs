@@ -1,32 +1,59 @@
 use claude_protocol::InputLine;
-use cockpit_protocol::{Capability, HarnessInfo, Prompt};
+use cockpit_protocol::{Capability, Effort, HarnessInfo, PermissionMode, Prompt};
 use serde_json::Value;
 use strum::VariantArray;
 
-use crate::harness::{
-    AppliedSettings, HarnessRequest, Line, PlanUsageRead, Received, RequestLine, claude,
-};
+use crate::daemon_config::{DEFAULT_CLAUDE_PROGRAM, DEFAULT_CODEX_PROGRAM};
+use crate::harness::claude::prompts::TypedSetting;
+use crate::harness::codex::CodexLine;
+use crate::harness::{AppliedSettings, HiddenPrompt, Line, PlanUsageRead, claude, codex};
 
 /// The kind of harness an agent runs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, VariantArray)]
 pub(crate) enum HarnessKind {
     #[default]
     Claude,
+    Codex,
 }
 
 impl From<cockpit_protocol::HarnessKind> for HarnessKind {
     fn from(kind: cockpit_protocol::HarnessKind) -> Self {
         match kind {
             cockpit_protocol::HarnessKind::ClaudeCode => Self::Claude,
+            cockpit_protocol::HarnessKind::Codex => Self::Codex,
         }
     }
 }
 
 impl HarnessKind {
     /// The harness as the clients know it.
-    pub(crate) fn wire(self) -> cockpit_protocol::HarnessKind {
+    pub(crate) fn protocol_kind(self) -> cockpit_protocol::HarnessKind {
         match self {
             Self::Claude => cockpit_protocol::HarnessKind::ClaudeCode,
+            Self::Codex => cockpit_protocol::HarnessKind::Codex,
+        }
+    }
+
+    /// The product's name, for the transcript.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+        }
+    }
+
+    /// The program's name, for the transcript.
+    pub(crate) fn program(self) -> &'static str {
+        match self {
+            Self::Claude => DEFAULT_CLAUDE_PROGRAM,
+            Self::Codex => DEFAULT_CODEX_PROGRAM,
+        }
+    }
+
+    pub(crate) fn has_mode(self, mode: PermissionMode) -> bool {
+        match self {
+            Self::Claude => true,
+            Self::Codex => codex::Permissions::of(mode).is_some(),
         }
     }
 
@@ -51,9 +78,14 @@ impl HarnessKind {
                 Capability::StopTask,
                 Capability::Cost,
             ],
+            Self::Codex => vec![
+                Capability::PlanUsage,
+                Capability::CodeSignIn,
+                Capability::ModelList,
+            ],
         };
         HarnessInfo {
-            kind: self.wire(),
+            kind: self.protocol_kind(),
             capabilities,
         }
     }
@@ -63,51 +95,48 @@ impl HarnessKind {
         Self::VARIANTS.iter().map(|kind| kind.info()).collect()
     }
 
-    /// What a line the process wrote is.
-    pub(crate) fn read_line(self, line: &str) -> Received {
-        match self {
-            Self::Claude => claude::wire::read_line(line),
-        }
-    }
-
-    /// The daemon's request number `number`, with the id its answer comes back under.
-    pub(crate) fn request_line(self, number: u64, request: HarnessRequest) -> RequestLine {
-        match self {
-            Self::Claude => claude::wire::request_line(number, request),
-        }
-    }
-
-    /// The text of a line for the process.
-    pub(crate) fn encode(self, line: &Line) -> Result<String, String> {
-        match (self, line) {
-            (Self::Claude, Line::Claude(line)) => claude::wire::encode(line),
-        }
-    }
-
-    /// A line for the process as the raw log keeps it, `None` when it keeps the line itself.
-    pub(crate) fn redacted(self, line: &Line) -> Option<Result<String, String>> {
-        match (self, line) {
-            (Self::Claude, Line::Claude(line)) => claude::wire::redacted(line),
-        }
-    }
-
     /// The line that sends `prompt`, or `None` when it cannot be encoded.
     pub(crate) fn prompt_line(self, prompt: &Prompt) -> Option<Line> {
         match self {
             Self::Claude => claude::prompts::prompt_line(prompt).map(Line::Claude),
+            Self::Codex => codex::prompt_line(prompt).map(Line::Codex),
         }
     }
 
-    /// The line that sends a prompt of text alone.
-    pub(crate) fn text_line(self, text: String) -> Line {
+    /// Gives the session `title` as its name.
+    pub(crate) fn rename_prompt(self, title: &str) -> HiddenPrompt {
         match self {
-            Self::Claude => Line::Claude(InputLine::prompt(text)),
+            Self::Claude => claude_command(claude::prompts::rename_command(title)),
+            Self::Codex => HiddenPrompt {
+                line: Line::Codex(CodexLine::Rename(title.to_owned())),
+                text: String::new(),
+            },
+        }
+    }
+
+    /// Sets the agent's effort. `None` when the harness has no word for it.
+    pub(crate) fn effort_prompt(self, effort: Effort) -> Option<HiddenPrompt> {
+        match self {
+            Self::Claude => claude::prompts::effort_command(effort).map(claude_command),
+            Self::Codex => Some(HiddenPrompt {
+                line: Line::Codex(CodexLine::Effort(effort)),
+                text: String::new(),
+            }),
+        }
+    }
+
+    /// The setting a prompt typed in the composer changes, for a harness that has such commands.
+    pub(crate) fn typed_setting(self, text: &str) -> Option<TypedSetting> {
+        match self {
+            Self::Claude => TypedSetting::parse(text),
+            Self::Codex => None,
         }
     }
 
     pub(crate) fn read_applied_settings(self, body: &Value) -> Result<AppliedSettings, String> {
         match self {
             Self::Claude => claude::read_applied_settings(body),
+            Self::Codex => Ok(codex::read_applied_settings(body)),
         }
     }
 
@@ -116,7 +145,17 @@ impl HarnessKind {
     pub(crate) fn read_plan_usage(self, body: &Value) -> Result<Option<PlanUsageRead>, String> {
         match self {
             Self::Claude => claude::read_plan_usage(body),
+            // The protocol's state refuses the request.
+            Self::Codex => Ok(None),
         }
+    }
+}
+
+/// A slash command, which Claude Code takes as a prompt.
+fn claude_command(text: String) -> HiddenPrompt {
+    HiddenPrompt {
+        line: Line::Claude(InputLine::prompt(text.clone())),
+        text,
     }
 }
 
@@ -125,22 +164,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_welcome_offers_everything_for_claude_code() {
+    fn the_welcome_offers_what_each_harness_has() {
         let infos = HarnessKind::infos();
 
         assert_eq!(
             infos,
-            [HarnessInfo {
-                kind: cockpit_protocol::HarnessKind::ClaudeCode,
-                capabilities: Capability::VARIANTS.to_vec(),
-            }]
+            [
+                HarnessInfo {
+                    kind: cockpit_protocol::HarnessKind::ClaudeCode,
+                    capabilities: Capability::VARIANTS
+                        .iter()
+                        .copied()
+                        .filter(|capability| {
+                            !matches!(capability, Capability::CodeSignIn | Capability::ModelList)
+                        })
+                        .collect(),
+                },
+                HarnessInfo {
+                    kind: cockpit_protocol::HarnessKind::Codex,
+                    capabilities: vec![
+                        Capability::PlanUsage,
+                        Capability::CodeSignIn,
+                        Capability::ModelList,
+                    ],
+                }
+            ]
         );
     }
 
     #[test]
     fn a_harness_keeps_its_kind_across_the_wire() {
         for &kind in HarnessKind::VARIANTS {
-            assert_eq!(HarnessKind::from(kind.wire()), kind);
+            assert_eq!(HarnessKind::from(kind.protocol_kind()), kind);
         }
     }
 }

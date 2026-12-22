@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::path_style::{self, PathStyle};
-use cockpit_app::prefs::ProfileColor;
+use cockpit_app::prefs::{MAX_PROFILE_LETTERS, ProfileColor};
 use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::profile_usage::{self, UsageRefresh};
 use cockpit_app::state::profiles::{
@@ -15,18 +15,22 @@ use cockpit_app::state::profiles::{
     ProfilesPage, ProfilesView, RemoveBlock, SignIns,
 };
 use cockpit_app::state::sign_in_card::{self, Emphasis, StatusTone, TextPart};
-use cockpit_app::state::{AppState, actions, machine_picker, profile_copy};
+use cockpit_app::state::{
+    AppState, actions, agent_badge, code_sign_in, harnesses, machine_picker, profile_copy,
+};
 use cockpit_daemon::{API_KEY_ENV, AUTH_TOKEN_ENV, CLAUDE_CONFIG_DIR_ENV};
 use cockpit_protocol::{
-    AgentId, CONSOLE_LOGIN_FLAG, CredentialSource, EnvironmentCredentials, LoginKind, ProfileId,
-    SignIn, UsageWindow, WindowUsage,
+    AgentId, CONSOLE_LOGIN_FLAG, CredentialSource, EnvironmentCredentials, HarnessKind, LoginKind,
+    ProfileId, SignIn, UsageWindow, WindowUsage,
 };
 use dioxus::prelude::*;
 use strum::VariantArray;
 
 use crate::connection::{Clock, Cockpit};
 use crate::ui::code::{CopyButton, CopyLook};
+use crate::ui::code_sign_in::CodeOrCommand;
 use crate::ui::field_help::HelpMark;
+use crate::ui::harness_tile::HarnessTile;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::MachinePicker;
 use crate::ui::presence::{Presence, use_presence};
@@ -75,26 +79,6 @@ pub fn ProfileTag(label: ProfileLabel) -> Element {
             span { class: "acct-name", "{label.name}" }
         }
     }
-}
-
-/// The profile's first letter in its color, where a line has no room for its name: on a sidebar
-/// row. The name shows on hover.
-#[component]
-pub fn ProfileLetter(label: ProfileLabel) -> Element {
-    rsx! {
-        span {
-            class: "acct-letter",
-            style: color_style(label.color),
-            title: "Profile: {label.name}",
-            span { aria_hidden: true, "{first_letter(&label.name)}" }
-            span { class: "visually-hidden", "Profile: {label.name}" }
-        }
-    }
-}
-
-/// The first letter of `name`, in capitals. A letter whose capital is two letters keeps both.
-fn first_letter(name: &str) -> String {
-    name.chars().take(1).flat_map(char::to_uppercase).collect()
 }
 
 #[component]
@@ -215,7 +199,12 @@ pub fn ProfilePicker(
     on_pick: EventHandler<ProfileId>,
 ) -> Element {
     let cockpit: Cockpit = use_context();
-    let label = profiles::label_of(&cockpit.state.read(), machine, profile);
+    let (label, logo) = {
+        let state = cockpit.state.read();
+        let logo =
+            agent_badge::shows_logos(&state).then(|| profiles::harness(&state, machine, profile));
+        (profiles::label_of(&state, machine, profile), logo)
+    };
     let Some(label) = label else {
         return rsx! {};
     };
@@ -230,6 +219,9 @@ pub fn ProfilePicker(
                     event.stop_propagation();
                     on_toggle.call(());
                 },
+                if let Some(harness) = logo {
+                    HarnessTile { harness }
+                }
                 ProfileDot { color: label.color }
                 span { class: "menu-button-label", "{label.name}" }
                 Icon { kind: IconKind::ChevronDown, size: 12 }
@@ -254,13 +246,20 @@ fn ProfileMenu(
     let Clock(clock) = use_context::<Clock>();
     let now = *clock.peek();
     let choices = profiles::choices(&cockpit.state.read(), machine, now);
+    let groups = profiles::by_program(choices, |choice| choice.harness);
+    let several_programs = groups.len() > 1;
     rsx! {
         div {
             class: "popover menu form-menu profile-menu",
             onclick: move |event| event.stop_propagation(),
             span { class: "menu-title", "{title}" }
-            for choice in choices {
-                ProfileItem { key: "{choice.label.id.get()}", chosen: choice.label.id == profile, choice, on_pick }
+            for (harness, choices) in groups {
+                if several_programs {
+                    ProgramHead { key: "{harnesses::name(harness)}", harness }
+                }
+                for choice in choices {
+                    ProfileItem { key: "{choice.label.id.get()}", chosen: choice.label.id == profile, choice, on_pick }
+                }
             }
             if manage {
                 div { class: "menu-divider" }
@@ -269,6 +268,43 @@ fn ProfileMenu(
                     onclick: move |_| cockpit.update(|state| profiles::open_profiles(state, None)),
                     Icon { kind: IconKind::Person, size: 14 }
                     "Manage profiles"
+                }
+            }
+        }
+    }
+}
+
+/// A program above its profiles.
+#[component]
+fn ProgramHead(harness: HarnessKind) -> Element {
+    rsx! {
+        span { class: "program-head",
+            HarnessTile { harness }
+            "{harnesses::name(harness)}"
+        }
+    }
+}
+
+/// The choice of a program, for a new profile.
+#[component]
+fn ProgramChoice(
+    programs: Vec<HarnessKind>,
+    chosen: HarnessKind,
+    on_pick: EventHandler<HarnessKind>,
+) -> Element {
+    rsx! {
+        div { class: "field-group",
+            span { class: "field-label", "Program" }
+            div { class: "segmented program-choice", role: "group", aria_label: "Program",
+                for program in programs {
+                    button {
+                        key: "{harnesses::name(program)}",
+                        class: if program == chosen { "segment chosen" } else { "segment" },
+                        aria_pressed: program == chosen,
+                        onclick: move |_| on_pick.call(program),
+                        HarnessTile { harness: program }
+                        "{harnesses::name(program)}"
+                    }
                 }
             }
         }
@@ -291,7 +327,7 @@ fn ProfileItem(choice: ProfileChoice, chosen: bool, on_pick: EventHandler<Profil
                         span { class: "default-word", "default" }
                     }
                 }
-                span { class: "acct-item-detail", {choice_detail(choice.detail)} }
+                span { class: "acct-item-detail", {choice_detail(choice.harness, choice.detail)} }
             }
             if chosen {
                 Icon { kind: IconKind::Check, size: 14 }
@@ -304,9 +340,12 @@ fn percent_text(percent: Option<u8>) -> String {
     percent.map_or_else(|| "?".to_owned(), |percent| format!("{percent}%"))
 }
 
-fn choice_detail(detail: ChoiceDetail) -> Element {
+fn choice_detail(harness: HarnessKind, detail: ChoiceDetail) -> Element {
     match detail {
-        ChoiceDetail::Console => rsx! { "API billing (Console), billed per token" },
+        ChoiceDetail::Console => match harness {
+            HarnessKind::ClaudeCode => rsx! { "API billing (Console), billed per token" },
+            HarnessKind::Codex => rsx! { "API key, billed per token" },
+        },
         ChoiceDetail::Environment => {
             rsx! { "API key or token from the environment, no plan limits" }
         }
@@ -400,13 +439,15 @@ pub fn plan_windows(
 fn PlanProfile(machine: MachineId, profile: ProfileId, current: bool) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
-    let (label, billing, windows) = {
+    let (label, billing, harness, windows) = {
         let state = cockpit.state.read();
         let Some(label) = profiles::label_of(&state, machine, profile) else {
             return rsx! {};
         };
         let billing = profiles::billing(&state, machine, profile);
-        (label, billing, plan_windows(&state, machine, profile))
+        let harness = profiles::harness(&state, machine, profile);
+        let windows = plan_windows(&state, machine, profile);
+        (label, billing, harness, windows)
     };
     let now = now();
     rsx! {
@@ -432,7 +473,7 @@ fn PlanProfile(machine: MachineId, profile: ProfileId, current: bool) -> Element
             match billing {
                 Billing::Console => rsx! { SpendLines { machine, profile } },
                 Billing::Environment => rsx! {
-                    span { class: "muted small", "No plan limits: Claude bills the API key or token per token." }
+                    span { class: "muted small", "No plan limits: the API key or token is billed per token." }
                 },
                 Billing::Provider(_) => rsx! {
                     span { class: "muted small", "No plan limits: the provider bills its use. The profile's settings.json chooses it." }
@@ -450,7 +491,7 @@ fn PlanProfile(machine: MachineId, profile: ProfileId, current: bool) -> Element
                 Billing::Plan => rsx! {
                     RefreshFailure { machine, profile }
                     if windows.is_empty() {
-                        span { class: "muted small", "{UNREPORTED_PLAN}" }
+                        span { class: "muted small", "{unreported_plan(harness)}" }
                     } else {
                         div { class: "plan-windows",
                             for (window, usage) in windows {
@@ -464,22 +505,28 @@ fn PlanProfile(machine: MachineId, profile: ProfileId, current: bool) -> Element
     }
 }
 
-/// What a plan says before Claude Code reported its usage.
-const UNREPORTED_PLAN: &str = "Claude Code has not reported this plan's usage yet.";
+/// What a plan says before its program reported its usage.
+fn unreported_plan(harness: HarnessKind) -> String {
+    format!(
+        "{} has not reported this plan's usage yet.",
+        harnesses::name(harness)
+    )
+}
 
-/// A plan's refresh, which says when Claude Code last reported its usage: "Updated 34 min ago".
+/// A plan's refresh, which says when its program last reported its usage: "Updated 34 min ago".
 /// While the refresh runs, it shows a spinner and "Refreshing".
 #[component]
 pub fn RefreshChip(machine: MachineId, profile: ProfileId) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
-    let (running, updated_at) = {
+    let (running, updated_at, program) = {
         let state = cockpit.state.read();
+        let program = harnesses::name(profiles::harness(&state, machine, profile));
         let running =
             profile_usage::refresh_state(&state, machine, profile) == Some(&UsageRefresh::Running);
         let updated_at =
             profiles::plan_usage(&state, machine, profile).and_then(profiles::updated_at);
-        (running, updated_at)
+        (running, updated_at, program)
     };
     let updated = updated_at.map_or_else(
         || "Not updated yet".to_owned(),
@@ -489,7 +536,7 @@ pub fn RefreshChip(machine: MachineId, profile: ProfileId) -> Element {
         button {
             class: "outline-chip",
             aria_busy: running,
-            title: if running { "Reading this plan's usage from Claude Code" } else { "Refresh this plan's usage" },
+            title: if running { format!("Reading this plan's usage from {program}") } else { "Refresh this plan's usage".to_owned() },
             onclick: move |_| {
                 if !running {
                     cockpit.change(|state| profile_usage::refresh(state, machine, profile));
@@ -636,6 +683,8 @@ enum SignInCommands {
     Unknown,
     /// An older daemon's, which gives the subscription's alone.
     Subscription(String),
+    /// Codex's one command, whatever the login.
+    Codex(String),
     /// A command for each kind of login, in the order of the choice.
     Each(Vec<(LoginKind, String)>),
 }
@@ -644,6 +693,11 @@ fn sign_in_commands(sign_ins: Option<&SignIns>, profile: ProfileId) -> SignInCom
     let Some(sign_ins) = sign_ins else {
         return SignInCommands::Unknown;
     };
+    if let Some(state) = sign_ins.states.get(&profile)
+        && state.profile.harness == HarnessKind::Codex
+    {
+        return SignInCommands::Codex(state.sign_in_command.clone());
+    }
     let each: Option<Vec<(LoginKind, String)>> = LoginKind::VARIANTS
         .iter()
         .map(|&kind| Some((kind, sign_ins.command(profile, kind)?.to_owned())))
@@ -665,6 +719,9 @@ fn SignInCommand(
     profile: ProfileId,
     picked: Option<LoginKind>,
     onpick: EventHandler<LoginKind>,
+    /// The profile still waits for its first sign-in: a code's button stands out.
+    #[props(default)]
+    primary: bool,
 ) -> Element {
     let cockpit: Cockpit = use_context();
     let (commands, login) = {
@@ -680,6 +737,13 @@ fn SignInCommand(
     };
     match commands {
         SignInCommands::Unknown => rsx! {},
+        SignInCommands::Codex(command) => {
+            if code_sign_in::offered(&cockpit.state.read(), machine, profile) {
+                rsx! { CodeOrCommand { machine, profile, command: Some(command), primary } }
+            } else {
+                rsx! { CommandBox { command } }
+            }
+        }
         SignInCommands::Subscription(command) => rsx! {
             CommandBox { command }
             span { class: "hint",
@@ -714,10 +778,32 @@ fn SignInCommand(
     }
 }
 
+/// The variable that gives Codex its folder.
+const CODEX_HOME_ENV: &str = "CODEX_HOME";
+/// The variables the daemon removes from the environment of a Codex agent that signs in.
+const CODEX_CREDENTIALS_ENV: [&str; 3] = ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
+
+/// The variables that hold a key or a token for the program.
+fn credential_names(harness: HarnessKind) -> &'static [&'static str] {
+    match harness {
+        HarnessKind::ClaudeCode => &[API_KEY_ENV, AUTH_TOKEN_ENV],
+        HarnessKind::Codex => &CODEX_CREDENTIALS_ENV,
+    }
+}
+
+/// "A or B", "A, B or C".
+fn any_credential(harness: HarnessKind) -> String {
+    match credential_names(harness) {
+        [others @ .., last] if !others.is_empty() => format!("{} or {last}", others.join(", ")),
+        names => names.concat(),
+    }
+}
+
 /// Whether the profile takes its credentials from the daemon's environment, and what it means:
 /// under the box, or in the line's tooltip behind a "?" when `note_in_tooltip`.
 #[component]
 fn EnvironmentChoice(
+    harness: HarnessKind,
     uses: bool,
     note: String,
     onchange: EventHandler<bool>,
@@ -733,9 +819,10 @@ fn EnvironmentChoice(
             span { class: "check-text",
                 span {
                     "Use the API key or token from my environment ("
-                    code { "{API_KEY_ENV}" }
-                    ", "
-                    code { "{AUTH_TOKEN_ENV}" }
+                    for (at, name) in credential_names(harness).iter().enumerate() {
+                        if at > 0 { ", " }
+                        code { "{name}" }
+                    }
                     ")"
                     if note_in_tooltip {
                         HelpMark {}
@@ -765,11 +852,16 @@ pub fn ProfilesListPage(view: ProfilesView) -> Element {
         (ids, machine_picker::all_options(&state))
     };
     let intro = if ids.len() < 2 {
-        "Each profile has its own sign-in, Claude Code settings and plan limits. An agent keeps the profile it started with. Add a second profile to pick one for each agent."
+        "Each profile has its own program, sign-in, settings and plan limits. An agent keeps the profile it started with. Add a second profile to pick one for each agent."
     } else {
-        "Each profile has its own sign-in, Claude Code settings and plan limits. An agent keeps the profile it started with. Drag a profile, or press Alt+Up or Alt+Down on it, to change its place: the plan card and the profile menus follow this order."
+        "Each profile has its own program, sign-in, settings and plan limits. An agent keeps the profile it started with. Drag a profile, or press Alt+Up or Alt+Down on it, to change its place: the plan card and the profile menus follow this order."
     };
     let older_daemon = ids.is_empty();
+    let groups = {
+        let state = cockpit.state.read();
+        profiles::by_program(ids, |&id| profiles::harness(&state, machine, id))
+    };
+    let several_programs = groups.len() > 1;
     let other_machines = !machines.is_empty();
     let menu_open = view.machine_menu;
     let close = move |_| cockpit.update(|state| pages::close(state, PageKey::Profiles));
@@ -815,8 +907,13 @@ pub fn ProfilesListPage(view: ProfilesView) -> Element {
                     span { class: "page-note", "This daemon is older than profiles: it runs every agent with its own login." }
                 }
                 div { id: PROFILES_LIST_ID, class: "acct-list",
-                    for id in ids {
-                        ProfileCard { key: "{id.get()}", machine, profile: id, open: view.expanded == Some(id), picked: view.login }
+                    for (harness, ids) in groups {
+                        if several_programs {
+                            ProgramHead { key: "{harnesses::name(harness)}", harness }
+                        }
+                        for id in ids {
+                            ProfileCard { key: "{id.get()}", machine, profile: id, open: view.expanded == Some(id), picked: view.login }
+                        }
                     }
                 }
             }
@@ -847,6 +944,7 @@ pub fn ProfilesListPage(view: ProfilesView) -> Element {
 #[derive(Debug, Clone, PartialEq)]
 struct CardData {
     label: ProfileLabel,
+    harness: HarnessKind,
     folder: String,
     uses_environment: bool,
     billing: Billing,
@@ -868,6 +966,7 @@ fn card_data(
     let profile = profiles::profile(state, machine, id)?;
     Some(CardData {
         label: profiles::label_of(state, machine, id)?,
+        harness: profile.harness,
         folder: path_style::shown(&profile.folder),
         uses_environment: profile.credentials == CredentialSource::Environment,
         billing: profiles::billing(state, machine, id),
@@ -888,6 +987,9 @@ fn ProfileCard(
 ) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
+    // The field keeps the text typed, even when the letters stay as they were: a new key mounts it
+    // afresh, on the letters kept.
+    let mut letters_typed = use_signal(|| 0_u32);
     let Some(data) = card_data(&cockpit.state.read(), machine, profile, now()) else {
         return rsx! {};
     };
@@ -973,6 +1075,24 @@ fn ProfileCard(
                                 },
                             }
                         }
+                        div { class: "field-group letters-field",
+                            label { class: "field-label", title: LETTERS_HELP, "Letters" }
+                            input {
+                                key: "{data.label.letters.as_str()} {letters_typed}",
+                                class: "text-input",
+                                r#type: "text",
+                                spellcheck: false,
+                                maxlength: "{MAX_PROFILE_LETTERS}",
+                                title: LETTERS_HELP,
+                                aria_label: "Letters of the profile",
+                                initial_value: "{data.label.letters.as_str()}",
+                                onchange: move |event: FormEvent| {
+                                    let typed = event.value();
+                                    cockpit.update(|state| profiles::set_letters(state, machine, profile, &typed));
+                                    letters_typed += 1;
+                                },
+                            }
+                        }
                         div { class: "field-group",
                             span { class: "field-label", "Color" }
                             Swatches {
@@ -982,12 +1102,13 @@ fn ProfileCard(
                         }
                     }
                     EnvironmentChoice {
+                        harness: data.harness,
                         uses: data.uses_environment,
                         note_in_tooltip: true,
                         note: if data.uses_environment {
                             "On: its agents bill the API key or token per token. A change applies to the agents it starts from now on.".to_owned()
                         } else {
-                            format!("Off: its agents use its sign-in, without {API_KEY_ENV} or {AUTH_TOKEN_ENV}. A change applies to the agents it starts from now on.")
+                            format!("Off: its agents use its sign-in, without {}. A change applies to the agents it starts from now on.", any_credential(data.harness))
                         },
                         onchange: move |uses| cockpit.change(|_| profiles::set_environment_credentials(machine, profile, uses)),
                     }
@@ -998,7 +1119,13 @@ fn ProfileCard(
                     }
                     if !data.uses_environment {
                         div { class: "field-group",
-                            span { class: "field-label", "Sign in again, or to another login, in a terminal on {data.machine}" }
+                            span { class: "field-label",
+                                if data.harness == HarnessKind::ClaudeCode {
+                                    "Sign in again, or to another login, in a terminal on {data.machine}"
+                                } else {
+                                    "Sign in again, or to another login"
+                                }
+                            }
                             SignInCommand {
                                 machine,
                                 profile,
@@ -1034,6 +1161,8 @@ fn ProfileCard(
         }
     }
 }
+
+const LETTERS_HELP: &str = "Up to three letters for the badge of its agents, when Settings show letters. Empty takes them from the name.";
 
 /// The note on an open Console card's usage, in its title's tooltip.
 const SPEND_HELP: &str = "At API prices, from each turn's cost. Use outside Yetack, such as direct API calls, is not counted.";
@@ -1077,7 +1206,11 @@ fn CardSpend(machine: MachineId, profile: ProfileId) -> Element {
 fn CardPlan(machine: MachineId, profile: ProfileId) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
-    let windows = plan_windows(&cockpit.state.read(), machine, profile);
+    let (windows, harness) = {
+        let state = cockpit.state.read();
+        let harness = profiles::harness(&state, machine, profile);
+        (plan_windows(&state, machine, profile), harness)
+    };
     let now = now();
     rsx! {
         div { class: "field-group",
@@ -1088,7 +1221,7 @@ fn CardPlan(machine: MachineId, profile: ProfileId) -> Element {
             RefreshFailure { machine, profile }
             div { class: "usage-box",
                 if windows.is_empty() {
-                    span { class: "hint", "{UNREPORTED_PLAN}" }
+                    span { class: "hint", "{unreported_plan(harness)}" }
                 } else {
                     div { class: "plan-windows",
                         for (window, usage) in windows {
@@ -1114,27 +1247,32 @@ pub fn AddProfilePage(form: AddProfileForm) -> Element {
     // The fields start from the drafts, then follow the keyboard alone.
     let name_seed = use_hook(|| name.clone());
     let folder_seed = use_hook(|| folder.clone());
-    let (machine, key_is_set, added, windows, proposes) = {
+    let harness = form.harness;
+    let program = harnesses::name(harness);
+    let keys = any_credential(harness);
+    let (machine, added, proposes, programs) = {
         let state = cockpit.state.read();
-        let added = form.added.and_then(|id| {
-            card_data(&state, form.machine, id, SystemTime::now()).map(|data| (id, data))
-        });
+        let added = form
+            .added
+            .and_then(|id| card_data(&state, form.machine, id, SystemTime::now()));
         let known = state
             .machines
             .get(form.machine)
             .unwrap_or(local::this(&state));
         (
             known.daemon.machine.clone(),
-            known.sign_ins.environment_credentials == EnvironmentCredentials::Set,
             added,
-            known.daemon.path_style() == PathStyle::Windows,
-            profiles::proposed_folder(&state, form.machine, "").is_some(),
+            profiles::proposed_folder(&state, form.machine, "", harness).is_some(),
+            profiles::programs(&state, form.machine),
         )
     };
     let folder_placeholder = if proposes {
         "The profile's folder"
     } else {
-        "Leave empty for .claude-<name> in the home folder"
+        match harness {
+            HarnessKind::ClaudeCode => "Leave empty for .claude-<name> in the home folder",
+            HarnessKind::Codex => "Leave empty for .codex-<name> in the home folder",
+        }
     };
     let can_add = !name.trim().is_empty() && !form.adding && form.added.is_none();
     let add =
@@ -1149,14 +1287,13 @@ pub fn AddProfilePage(form: AddProfileForm) -> Element {
     let uses_environment = form.use_environment;
     let key_note = if uses_environment {
         format!(
-            "On: this profile's agents get {API_KEY_ENV} and {AUTH_TOKEN_ENV} from the daemon's environment, and Claude bills the key or token per token. No sign-in is needed."
+            "On: this profile's agents get {keys} from the daemon's environment, and the key or token is billed per token. No sign-in is needed."
         )
     } else {
         format!(
-            "Off: this profile's agents use its sign-in. The app removes {API_KEY_ENV} and {AUTH_TOKEN_ENV} from their environment, so a subscription is never billed to an API key or token by accident."
+            "Off: this profile's agents use its sign-in. Their environment has no {keys}, so a subscription is never billed to an API key or token by accident."
         )
     };
-    let shell = if windows { "PowerShell" } else { "a terminal" };
     rsx! {
         div {
             class: "page-form add-profile",
@@ -1167,7 +1304,7 @@ pub fn AddProfilePage(form: AddProfileForm) -> Element {
             }
             div { class: "page-body",
                 div { class: "step-title", span { class: "step-number", "1" } "The profile" }
-                if let Some((_, data)) = &added {
+                if let Some(data) = &added {
                     div { class: "added-profile", style: color_style(data.label.color),
                         span { class: "acct-swatch", aria_hidden: true }
                         span { class: "acct-card-name",
@@ -1180,6 +1317,21 @@ pub fn AddProfilePage(form: AddProfileForm) -> Element {
                         }
                     }
                 } else {
+                    if programs.len() > 1 {
+                        ProgramChoice {
+                            programs,
+                            chosen: harness,
+                            on_pick: move |picked| {
+                                let mut folder = None;
+                                cockpit.update_with_drafts(|state, drafts| {
+                                    folder = profiles::pick_profile_harness(state, drafts, picked);
+                                });
+                                if let Some(folder) = folder {
+                                    bridge::set_field_text(ADD_FOLDER_FIELD_ID, folder);
+                                }
+                            },
+                        }
+                    }
                     div { class: "form-row",
                         div { class: "field-group",
                             label { class: "field-label", r#for: ADD_NAME_FIELD_ID, "Name" }
@@ -1227,12 +1379,24 @@ pub fn AddProfilePage(form: AddProfileForm) -> Element {
                             }
                         }
                         span { class: "hint",
-                            "Claude Code keeps this profile's sign-in, settings and sessions here ("
-                            span { class: "mono", "{CLAUDE_CONFIG_DIR_ENV}" }
-                            "). A folder you already use keeps its sign-in."
+                            "{program} keeps this profile's sign-in, settings and sessions here ("
+                            span { class: "mono",
+                                match harness {
+                                    HarnessKind::ClaudeCode => CLAUDE_CONFIG_DIR_ENV,
+                                    HarnessKind::Codex => CODEX_HOME_ENV,
+                                }
+                            }
+                            "). A folder you already use"
+                            if harness == HarnessKind::Codex {
+                                ", such as "
+                                span { class: "mono", "~/.codex" }
+                                ","
+                            }
+                            " keeps its sign-in."
                         }
                     }
                     EnvironmentChoice {
+                        harness,
                         uses: uses_environment,
                         note: key_note,
                         onchange: move |uses| cockpit.update(|state| profiles::with_add_form(state, |form| form.use_environment = uses)),
@@ -1243,43 +1407,13 @@ pub fn AddProfilePage(form: AddProfileForm) -> Element {
                 }
                 div { class: "sep" }
                 if uses_environment {
-                    div { class: "step-title", span { class: "step-number", "2" } "API key or token" }
-                    div { class: if key_is_set { "signin-status signed ok" } else { "signin-status missing" },
-                        span { class: "status-dot", aria_hidden: true }
-                        span { class: "signin-state",
-                            if key_is_set {
-                                "{API_KEY_ENV} or {AUTH_TOKEN_ENV} is set on {machine}"
-                            } else {
-                                "Neither {API_KEY_ENV} nor {AUTH_TOKEN_ENV} is set on {machine}"
-                            }
-                        }
-                        span { class: "spacer" }
-                        CheckAgain {
-                            machine: form.machine,
-                            checking: cockpit.state.read().machines.get(form.machine).is_some_and(|known| known.sign_ins.checking),
-                        }
-                    }
-                    span { class: "hint",
-                        "The app only checks whether the variables are set in the daemon's environment. It never reads, shows or stores the key or token."
-                    }
+                    KeyStep { machine: form.machine, harness }
                 } else {
-                    div { class: "step-title", span { class: "step-number", "2" } "Sign in" }
-                    if let Some((id, _)) = added {
-                        span { class: "page-note",
-                            "Run this in {shell} on "
-                            b { "{machine}" }
-                            ". Claude Code opens the sign-in page, and exits once you are signed in."
-                        }
-                        SignInCommand {
-                            machine: form.machine,
-                            profile: id,
-                            picked: form.login,
-                            onpick: move |kind| cockpit.update(|state| profiles::with_add_form(state, |form| form.login = Some(kind))),
-                        }
-                        span { class: "hint", "The sign-in stays in the profile's folder: the app never sees or stores a key." }
-                        SignInStatus { machine: form.machine, profile: id }
-                    } else {
-                        span { class: "hint", "The command that signs in shows here once the profile is added." }
+                    SignInStep {
+                        machine: form.machine,
+                        harness,
+                        added: added.map(|data| data.label.id),
+                        picked: form.login,
                     }
                 }
             }
@@ -1313,6 +1447,95 @@ pub fn AddProfilePage(form: AddProfileForm) -> Element {
     }
 }
 
+/// The second step of a new profile that takes a key or token from the daemon's environment. The
+/// daemon tells only of Claude Code's variables whether they are set.
+#[component]
+fn KeyStep(machine: MachineId, harness: HarnessKind) -> Element {
+    let cockpit: Cockpit = use_context();
+    let (name, is_set, checking) = {
+        let state = cockpit.state.read();
+        let known = state.machines.get(machine).unwrap_or(local::this(&state));
+        (
+            known.daemon.machine.clone(),
+            known.sign_ins.environment_credentials == EnvironmentCredentials::Set,
+            known.sign_ins.checking,
+        )
+    };
+    rsx! {
+        div { class: "step-title", span { class: "step-number", "2" } "API key or token" }
+        if harness == HarnessKind::ClaudeCode {
+            div { class: if is_set { "signin-status signed ok" } else { "signin-status missing" },
+                span { class: "status-dot", aria_hidden: true }
+                span { class: "signin-state",
+                    if is_set {
+                        "{API_KEY_ENV} or {AUTH_TOKEN_ENV} is set on {name}"
+                    } else {
+                        "Neither {API_KEY_ENV} nor {AUTH_TOKEN_ENV} is set on {name}"
+                    }
+                }
+                span { class: "spacer" }
+                CheckAgain { machine, checking }
+            }
+            span { class: "hint",
+                "The app only checks whether the variables are set in the daemon's environment. It never reads, shows or stores the key or token."
+            }
+        } else {
+            span { class: "hint",
+                "Set {any_credential(harness)} in the daemon's environment. The app never reads, shows or stores the key or token."
+            }
+        }
+    }
+}
+
+/// The second step of a new profile that signs in: how to, once the daemon `added` it.
+#[component]
+fn SignInStep(
+    machine: MachineId,
+    harness: HarnessKind,
+    added: Option<ProfileId>,
+    picked: Option<LoginKind>,
+) -> Element {
+    let cockpit: Cockpit = use_context();
+    let (name, shell) = {
+        let state = cockpit.state.read();
+        let known = state.machines.get(machine).unwrap_or(local::this(&state));
+        let shell = match known.daemon.path_style() {
+            PathStyle::Windows => "PowerShell",
+            PathStyle::Unix => "a terminal",
+        };
+        (known.daemon.machine.clone(), shell)
+    };
+    rsx! {
+        div { class: "step-title", span { class: "step-number", "2" } "Sign in" }
+        if let Some(profile) = added {
+            if harness == HarnessKind::ClaudeCode {
+                span { class: "page-note",
+                    "Run this in {shell} on "
+                    b { "{name}" }
+                    ". Claude Code opens the sign-in page, and exits once you are signed in."
+                }
+            }
+            SignInCommand {
+                machine,
+                profile,
+                picked,
+                primary: true,
+                onpick: move |kind| cockpit.update(|state| profiles::with_add_form(state, |form| form.login = Some(kind))),
+            }
+            span { class: "hint", "The sign-in stays in the profile's folder: the app never sees or stores a key." }
+            SignInStatus { machine, profile }
+        } else {
+            span { class: "hint",
+                if harness == HarnessKind::ClaudeCode {
+                    "The command that signs in shows here once the profile is added."
+                } else {
+                    "The sign-in shows here once the profile is added."
+                }
+            }
+        }
+    }
+}
+
 /// The card in the chat of an agent whose profile found no login: how to sign in, whether it is
 /// signed in now, and the message to send again.
 #[component]
@@ -1330,7 +1553,9 @@ pub fn SignInCard(agent: AgentId) -> Element {
             }
             span { class: "card-note", TextParts { parts: card.intro() } }
             span { class: "card-note", TextParts { parts: card.how_to() } }
-            if !card.refused && let Some(command) = card.command.clone() {
+            if card.waits && card.by_code {
+                CodeOrCommand { machine: card.machine, profile: card.profile, command: card.command.clone(), primary: true }
+            } else if let Some(command) = card.command_alone() {
                 CommandBox { command }
             }
             if card.waits {
@@ -1394,25 +1619,32 @@ mod tests {
     use std::path::PathBuf;
 
     use cockpit_app::state::fixtures::{MACHINE, the_machine_mut};
-    use cockpit_protocol::{ClaudeRoute, HarnessKind, Profile, ProfileState};
+    use cockpit_protocol::{ClaudeRoute, Profile, ProfileState};
     use dioxus::dioxus_core::Mutation;
 
     use super::*;
 
     #[test]
-    fn a_profiles_letter_is_its_first_one_in_capitals() {
-        let letters: Vec<String> = ["work", "Élan", "ßeta", ""]
-            .into_iter()
-            .map(first_letter)
-            .collect();
-
-        assert_eq!(letters, ["W", "É", "SS", ""]);
-    }
-
-    #[test]
     fn the_shared_help_names_the_daemons_variables() {
         assert!(sign_in_card::REFUSED_HELP.contains(API_KEY_ENV));
         assert!(sign_in_card::REFUSED_HELP.contains(AUTH_TOKEN_ENV));
+    }
+
+    #[test]
+    fn a_plan_without_numbers_names_the_program_that_reports_them() {
+        assert_eq!(
+            unreported_plan(HarnessKind::Codex),
+            "Codex has not reported this plan's usage yet."
+        );
+    }
+
+    #[test]
+    fn the_variables_of_a_key_read_as_a_sentence() {
+        let claude = any_credential(HarnessKind::ClaudeCode);
+        let codex = any_credential(HarnessKind::Codex);
+
+        assert_eq!(claude, "ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN");
+        assert_eq!(codex, "OPENAI_API_KEY, CODEX_API_KEY or CODEX_ACCESS_TOKEN");
     }
 
     const SUBSCRIPTION_COMMAND: &str =
@@ -1483,6 +1715,20 @@ mod tests {
 
         assert!(texts.iter().any(|text| text == SUBSCRIPTION_COMMAND));
         assert!(texts.iter().any(|text| text == CONSOLE_COMMAND));
+    }
+
+    /// `codex login` has no `--console`: the step gives no hint about adding it.
+    #[test]
+    fn a_codex_profiles_command_shows_without_the_console_hint() {
+        let mut codex = work_state(None);
+        codex.profile.harness = HarnessKind::Codex;
+        codex.sign_in_command = "CODEX_HOME='/home/sam/.codex-work' codex login".to_owned();
+        let mut sign_ins = SignIns::default();
+        sign_ins.states.insert(work(), codex.clone());
+
+        let commands = sign_in_commands(Some(&sign_ins), work());
+
+        assert_eq!(commands, SignInCommands::Codex(codex.sign_in_command));
     }
 
     /// Before the daemon tells a profile's commands, as after a connection, the step shows no

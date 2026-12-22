@@ -6,12 +6,17 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-# The two binaries serve the integration tests only: a fake `claude`, and a daemon in its own
-# process, since the peer check refuses a client inside the daemon's process. The product's
+# These binaries serve the integration tests only: a fake `claude`, a fake `codex`, and a daemon in
+# its own process, since the peer check refuses a client inside the daemon's process. The product's
 # binary is `yetack`, in the `yetack` crate.
 [[bin]]
 name = "fake-claude"
 path = "src/bin/fake_claude.rs"
+test = false
+
+[[bin]]
+name = "fake-codex"
+path = "src/bin/fake_codex.rs"
 test = false
 
 [[bin]]
@@ -27,9 +32,11 @@ portable-pty = "0.9"
 # What changed in a terminal's text since an agent read it.
 similar = "3.2.1"
 claude_protocol.workspace = true
+codex_protocol.workspace = true
 cockpit_protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+shell-words.workspace = true
 strum.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

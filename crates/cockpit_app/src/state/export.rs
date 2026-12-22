@@ -1,15 +1,16 @@
 //! An agent's conversation as Markdown, for the palette's Export entry: the user's messages,
-//! Claude's answers, one line per tool call, and one line per answered approval or plan and per
+//! the agent's answers, one line per tool call, and one line per answered approval or plan and per
 //! failed or stopped turn.
 
 use std::collections::BTreeSet;
 
 use cockpit_protocol::{
-    AnswerState, Approval, ApprovalDecision, ItemBody, ItemId, NoticeKind, Plan, PlanDecision,
-    Question, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome,
+    AnswerState, Approval, ApprovalDecision, HarnessKind, ItemBody, ItemId, NoticeKind, Plan,
+    PlanDecision, Question, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome,
 };
 
 use super::app_state::AgentEntry;
+use super::harnesses;
 use super::transcript::{self, HistoryState};
 use crate::format;
 
@@ -20,14 +21,14 @@ const MIN_FENCE: usize = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Speaker {
     You,
-    Claude,
+    Agent(HarnessKind),
 }
 
 impl Speaker {
-    fn heading(self) -> &'static str {
+    fn heading(self) -> String {
         match self {
-            Self::You => "## You",
-            Self::Claude => "## Claude",
+            Self::You => "## You".to_owned(),
+            Self::Agent(harness) => format!("## {}", harnesses::speaker(harness)),
         }
     }
 }
@@ -47,11 +48,13 @@ pub fn is_complete(entry: &AgentEntry) -> bool {
 /// stands for them.
 pub fn conversation_markdown(entry: &AgentEntry) -> String {
     let mut parts = vec![Part::Paragraph(format!("# {}", entry.summary.title))];
+    let harness = entry.summary.harness;
+    let answers = Speaker::Agent(harness);
     let mut speaker = None;
     let mut say = |parts: &mut Vec<Part>, from: Speaker, part: Part| {
         if speaker != Some(from) {
             speaker = Some(from);
-            parts.push(Part::Paragraph(from.heading().to_owned()));
+            parts.push(Part::Paragraph(from.heading()));
         }
         parts.push(part);
     };
@@ -75,46 +78,34 @@ pub fn conversation_markdown(entry: &AgentEntry) -> String {
                 }
             }
             ItemBody::AssistantText { markdown, .. } => {
-                say(
-                    &mut parts,
-                    Speaker::Claude,
-                    Part::Paragraph(markdown.clone()),
-                );
+                say(&mut parts, answers, Part::Paragraph(markdown.clone()));
             }
             ItemBody::ToolCall(call) => {
                 let line = tool_line(call, awaiting.contains(&item.id));
-                say(&mut parts, Speaker::Claude, Part::ListLine(line));
+                say(&mut parts, answers, Part::ListLine(line));
             }
             ItemBody::Subagent(call) => {
-                say(
-                    &mut parts,
-                    Speaker::Claude,
-                    Part::ListLine(tool_line(call, false)),
-                );
+                say(&mut parts, answers, Part::ListLine(tool_line(call, false)));
             }
             ItemBody::Approval(approval) => {
                 if let Some(line) = approval_line(approval) {
-                    say(&mut parts, Speaker::Claude, Part::ListLine(line));
+                    say(&mut parts, answers, Part::ListLine(line));
                 }
             }
             ItemBody::Question(question) => {
                 for line in question_lines(question) {
-                    say(&mut parts, Speaker::Claude, Part::ListLine(line));
+                    say(&mut parts, answers, Part::ListLine(line));
                 }
             }
             ItemBody::Plan(plan) => {
-                say(
-                    &mut parts,
-                    Speaker::Claude,
-                    Part::Paragraph(plan.markdown.clone()),
-                );
-                if let Some(line) = plan_line(plan) {
-                    say(&mut parts, Speaker::Claude, Part::ListLine(line));
+                say(&mut parts, answers, Part::Paragraph(plan.markdown.clone()));
+                if let Some(line) = plan_line(harness, plan) {
+                    say(&mut parts, answers, Part::ListLine(line));
                 }
             }
             ItemBody::TurnEnd(end) => {
                 if let Some(line) = turn_end_line(end) {
-                    say(&mut parts, Speaker::Claude, Part::ListLine(line));
+                    say(&mut parts, answers, Part::ListLine(line));
                 }
             }
             ItemBody::Notice {
@@ -166,15 +157,16 @@ fn approval_line(approval: &Approval) -> Option<String> {
 }
 
 /// "- Plan approved, Claude asks before each edit". `None` while it waits.
-fn plan_line(plan: &Plan) -> Option<String> {
+fn plan_line(harness: HarnessKind, plan: &Plan) -> Option<String> {
+    let speaker = harnesses::speaker(harness);
     let outcome = match &plan.answer {
         AnswerState::Waiting => return None,
         AnswerState::Answered(answer) => match (answer.decision, &answer.message) {
             (PlanDecision::AcceptEdits, _) => {
-                "approved, Claude edits files without asking".to_owned()
+                format!("approved, {speaker} edits files without asking")
             }
             (PlanDecision::AskBeforeEdits, _) => {
-                "approved, Claude asks before each edit".to_owned()
+                format!("approved, {speaker} asks before each edit")
             }
             (PlanDecision::KeepPlanning, Some(message)) => {
                 format!("sent back to keep planning: {}", one_line(message))
@@ -437,6 +429,26 @@ Thanks
 "
         );
         assert!(is_complete(&entry));
+    }
+
+    #[test]
+    fn an_export_of_a_codex_agent_names_codex() {
+        let accepted = AnswerState::Answered(PlanAnswer {
+            decision: PlanDecision::AcceptEdits,
+            message: None,
+        });
+        let plan = ItemBody::Plan(Plan {
+            pending: PendingId::new("request-9".to_owned()),
+            markdown: "1. Rename the module".to_owned(),
+            answer: accepted,
+        });
+        let mut entry = entry_with(vec![(None, plan)], OlderItems::None);
+        entry.summary.harness = HarnessKind::Codex;
+
+        assert_eq!(
+            conversation_markdown(&entry),
+            "# Agent 1\n\n## Codex\n\n1. Rename the module\n\n- Plan approved, Codex edits files without asking\n"
+        );
     }
 
     #[test]

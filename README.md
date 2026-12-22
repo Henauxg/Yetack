@@ -7,6 +7,7 @@ Orchestrator to control multiple agents over multiple machines and accounts.
 Features:
 
 - Multiple machines (local & remotes)
+- Claude Code and Codex agents side by side
 - Multiple accounts
 - Multiple apps on one daemon
 - Persistent sessions via daemons
@@ -28,7 +29,7 @@ Features:
 
 ## Install
 
-Each machine that runs agents needs [Claude Code](https://claude.com/claude-code) installed.
+Each machine that runs agents needs [Claude Code](https://claude.com/claude-code) or [Codex](https://github.com/openai/codex) installed.
 
 Download the app from the [releases page](https://github.com/Henauxg/yetack/releases):
 
@@ -52,9 +53,16 @@ The app asks where local agents run:
 
 You can change it later in Settings › Local.
 
+## Codex
+
+Install Codex, then open **Profiles** at the bottom left and click **Add a profile**.
+Pick Codex, and give the folder `~/.codex` to use the sign-in you already have, or leave it empty for a new one.
+**Sign in with a code** signs a new profile in from any browser.
+An agent runs in the program of the profile you pick for it.
+
 ## Add a server
 
-A server needs Linux on x86_64 or ARM, SSH access with a key, and Claude Code installed.
+A server needs Linux on x86_64 or ARM, SSH access with a key, and Claude Code or Codex installed.
 
 1. In the app, open **Machines** at the bottom left, and click **Add a server**.
 2. Type the **SSH host**, as you type it after `ssh`, and leave **Path of yetack on the server** empty.
@@ -70,6 +78,7 @@ When a daemon is older than the app, its row in the sidebar offers **Update**. [
 ## How it works
 
 The daemon runs the official `claude` program without its terminal interface: the daemon writes JSON messages to the program's standard input and reads JSON messages from its standard output. Claude Code runs unmodified and signs in with your own account. The app never sees your credentials.
+Codex runs the same way, through its `codex app-server`.
 
 The app reaches a server with your SSH key, and the daemon opens no network port.
 

@@ -25,6 +25,15 @@ pub(crate) enum FromEnvironment {
     Remove,
 }
 
+impl From<CredentialSource> for FromEnvironment {
+    fn from(credentials: CredentialSource) -> Self {
+        match credentials {
+            CredentialSource::Environment => Self::Keep,
+            CredentialSource::SignIn => Self::Remove,
+        }
+    }
+}
+
 /// What an agent's `claude` gets from its profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClaudeEnv {
@@ -38,10 +47,7 @@ impl ClaudeEnv {
     pub(crate) fn new(profile: &Profile) -> Self {
         Self {
             config_dir: (!profile.id.is_default()).then(|| profile.folder.clone()),
-            credentials: match profile.credentials {
-                CredentialSource::Environment => FromEnvironment::Keep,
-                CredentialSource::SignIn => FromEnvironment::Remove,
-            },
+            credentials: profile.credentials.into(),
         }
     }
 

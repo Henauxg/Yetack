@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use cockpit_client::{SessionUpdate, Welcome};
 use cockpit_protocol::{
-    AgentId, AgentStatus, AgentSummary, BuildCommit, Catchup, CostUsd, DaemonId, EffortSource,
-    HarnessKind, Mark, PermissionMode, Position, ProfileId, ReleaseVersion, SessionUse, SignInWait,
-    Timestamp,
+    AgentId, AgentStatus, AgentSummary, BuildCommit, Capability, Catchup, CostUsd,
+    CredentialSource, DaemonId, EffortSource, HarnessInfo, HarnessKind, Mark, PermissionMode,
+    Position, Profile, ProfileId, ReleaseVersion, SessionUse, SignInWait, Timestamp,
 };
 
 use super::app_state::{AgentEntry, AppState, MachineState};
@@ -50,6 +50,17 @@ pub fn summary(id: u32, status: AgentStatus) -> AgentSummary {
     }
 }
 
+/// A profile of `harness`, which signs in.
+pub fn profile_of(harness: HarnessKind, id: u32, name: &str) -> Profile {
+    Profile {
+        id: ProfileId::new(id),
+        name: name.to_owned(),
+        folder: PathBuf::from(format!("/home/sam/.config-{id}")),
+        credentials: CredentialSource::SignIn,
+        harness,
+    }
+}
+
 /// The app with `summaries`, built as the daemon of `connected_update`, so that a connection
 /// finds nothing to update.
 pub fn state_with(summaries: Vec<AgentSummary>) -> AppState {
@@ -61,6 +72,24 @@ pub fn state_with(summaries: Vec<AgentSummary>) -> AppState {
     for summary in summaries {
         state.agents.insert(summary.id, AgentEntry::new(summary));
     }
+    state
+}
+
+/// As `state_with`, every agent in Codex, on a daemon that says what Codex has.
+pub fn codex_state(summaries: Vec<AgentSummary>) -> AppState {
+    let codex = summaries.into_iter().map(|summary| AgentSummary {
+        harness: HarnessKind::Codex,
+        ..summary
+    });
+    let mut state = state_with(codex.collect());
+    the_machine_mut(&mut state).harnesses = vec![HarnessInfo {
+        kind: HarnessKind::Codex,
+        capabilities: vec![
+            Capability::PlanUsage,
+            Capability::CodeSignIn,
+            Capability::ModelList,
+        ],
+    }];
     state
 }
 

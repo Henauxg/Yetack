@@ -6,26 +6,25 @@ use claude_protocol::{
 };
 
 use crate::harness::claude::control_request;
-use crate::harness::{HarnessRequest, Line, Message, Received, RequestId, RequestLine};
+use crate::harness::{
+    HarnessRequest, Message, Outgoing, Received, RequestId, Requested, UNHANDLED_REQUEST,
+};
 
 const CONTROL_ID_PREFIX: &str = "cockpit-";
-/// What a control request the daemon cannot handle gets as an answer.
-const UNHANDLED_REQUEST: &str = "Yetack does not handle this request";
 
-pub(crate) fn read_line(line: &str) -> Received {
+pub(crate) fn receive(line: &str, out: &mut Vec<Outgoing>) -> Received {
     let parsed: OutputLine = match line.parse() {
         Ok(parsed) => parsed,
         Err(error) => {
-            let refusal = match &error {
-                ParseError::MalformedLine {
-                    request_id: Some(id),
-                    ..
-                } => Some(refusal(id.clone())),
-                _ => None,
-            };
+            if let ParseError::MalformedLine {
+                request_id: Some(id),
+                ..
+            } = &error
+            {
+                out.push(refusal(id.clone()));
+            }
             return Received::Unreadable {
                 error: error.to_string(),
-                refusal,
             };
         }
     };
@@ -49,41 +48,44 @@ pub(crate) fn read_line(line: &str) -> Received {
         OutputLine::ControlRequest(request)
             if matches!(request.request, IncomingRequest::Other(_)) =>
         {
-            Received::Unhandled {
-                refusal: refusal(request.request_id),
-            }
+            let what = request.request_id.as_str().to_owned();
+            out.push(refusal(request.request_id));
+            Received::Refused { what }
         }
         line => Received::Message(Message::Claude(Box::new(line))),
     }
 }
 
-/// The daemon's request number `number`, with the id its answer comes back under.
-pub(crate) fn request_line(number: u64, request: HarnessRequest) -> RequestLine {
-    let id = format!("{CONTROL_ID_PREFIX}{number}");
-    let line =
-        InputLine::control_request(ControlRequestId::new(id.clone()), control_request(request));
-    RequestLine {
-        id: RequestId::new(id),
-        line: Line::Claude(line),
+/// The daemon's side of Claude Code's control protocol: it numbers its requests to one process.
+#[derive(Debug, Default)]
+pub(crate) struct Wire {
+    requests: u64,
+}
+
+impl Wire {
+    pub(crate) fn request(
+        &mut self,
+        request: HarnessRequest,
+        out: &mut Vec<Outgoing>,
+    ) -> Requested {
+        self.requests = self.requests.saturating_add(1);
+        let id = format!("{CONTROL_ID_PREFIX}{}", self.requests);
+        let line =
+            InputLine::control_request(ControlRequestId::new(id.clone()), control_request(request));
+        out.push(outgoing(&line));
+        Requested::Waits(RequestId::new(id))
     }
 }
 
-pub(crate) fn encode(line: &InputLine) -> Result<String, String> {
-    line.to_line().map_err(|error| error.to_string())
-}
-
-/// The line as the raw log keeps it, `None` when it keeps the line itself.
-pub(crate) fn redacted(line: &InputLine) -> Option<Result<String, String>> {
-    line.redacted()
-        .map(|redacted| redacted.to_line().map_err(|error| error.to_string()))
+pub(crate) fn outgoing(line: &InputLine) -> Outgoing {
+    let text = |line: &InputLine| line.to_line().map_err(|error| error.to_string());
+    Outgoing {
+        text: text(line),
+        redacted: line.redacted().as_ref().map(text),
+    }
 }
 
 /// Answers a control request the daemon cannot handle, so Claude Code does not wait forever.
-fn refusal(id: ControlRequestId) -> RequestLine {
-    let request = RequestId::new(id.as_str().to_owned());
-    let line = InputLine::control_error(id, UNHANDLED_REQUEST.to_owned());
-    RequestLine {
-        id: request,
-        line: Line::Claude(line),
-    }
+fn refusal(id: ControlRequestId) -> Outgoing {
+    outgoing(&InputLine::control_error(id, UNHANDLED_REQUEST.to_owned()))
 }

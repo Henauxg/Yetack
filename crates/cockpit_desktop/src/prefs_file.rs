@@ -170,7 +170,8 @@ mod tests {
     use std::os::unix::fs::MetadataExt;
 
     use cockpit_app::prefs::{
-        FileViewPrefs, FilesPanePrefs, FirstMark, GroupBy, PaneState, ProjectSplit, SidebarPrefs,
+        BadgeContent, FileViewPrefs, FilesPanePrefs, FirstMark, GroupBy, PaneState, ProjectSplit,
+        SidebarPrefs,
     };
     use cockpit_protocol::AgentStatus;
 
@@ -250,6 +251,7 @@ mod tests {
                     group_by: GroupBy::None,
                     project_split: ProjectSplit::OneList,
                     first_mark: FirstMark::Kept,
+                    badge: BadgeContent::Logo,
                 },
                 terminal: TerminalPrefs::default(),
                 files_pane: FilesPanePrefs {
@@ -314,6 +316,7 @@ mod tests {
                     group_by: GroupBy::None,
                     project_split: ProjectSplit::OneList,
                     first_mark: FirstMark::Kept,
+                    badge: BadgeContent::Logo,
                 },
                 files_pane: FilesPanePrefs {
                     new_agents: PaneState::Open,

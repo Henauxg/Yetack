@@ -7,8 +7,9 @@
 use std::path::{Path, PathBuf};
 
 use cockpit_protocol::{
-    AgentId, AgentStatus, Completeness, ConversationParams, ConversationPlace, ConversationSize,
-    MemoryCopy, Notes, PermissionMode, PlaceParams, ProfileId, Request, ResponseBody, SessionUse,
+    AgentId, AgentStatus, AgentSummary, Capability, Completeness, ConversationParams,
+    ConversationPlace, ConversationSize, HarnessKind, MemoryCopy, Notes, PermissionMode,
+    PlaceParams, ProfileId, Request, ResponseBody, SessionUse,
 };
 
 use super::app_state::{AppState, Loadable};
@@ -22,7 +23,7 @@ use super::profiles::{self, Billing, ProfileLabel};
 use super::requests::{Outgoing, Purpose};
 use super::transfer::{self, TransferRun};
 use super::ui_state::{Popover, RelocateAction, RelocateForm, RelocateMenu};
-use super::{actions, folder_field, git, projects};
+use super::{actions, folder_field, git, harnesses, projects};
 use crate::format;
 use crate::machine::MachineId;
 use crate::path_style::{self, PathStyle};
@@ -79,11 +80,21 @@ pub struct WhatHappens {
     pub memory: Option<&'static str>,
 }
 
+/// Whether the agent's program can fork its conversation, or move it: the action does not show
+/// otherwise.
+pub fn offered(state: &AppState, agent: AgentId, action: RelocateAction) -> bool {
+    let needs = match action {
+        RelocateAction::Fork => Capability::Fork,
+        RelocateAction::Move => Capability::ChangeFolder,
+    };
+    !harnesses::agent_lacks(state, agent, needs)
+}
+
 /// Why the action cannot run now, for its menu item's tooltip; `None` when it can.
 pub fn blocked(state: &AppState, agent: AgentId, action: RelocateAction) -> Option<&'static str> {
     let summary = &state.agents.get(&agent)?.summary;
     if summary.session.is_none() {
-        return Some("The agent has no Claude session yet");
+        return Some("The agent has no session yet");
     }
     if action == RelocateAction::Fork {
         return None;
@@ -114,7 +125,7 @@ pub fn open(state: &mut AppState, drafts: &mut Drafts, agent: AgentId, action: R
         move_progress::reopen(state, drafts, agent);
         return;
     }
-    if blocked(state, agent, action).is_some() {
+    if !offered(state, agent, action) || blocked(state, agent, action).is_some() {
         return;
     }
     let folder = entry.summary.folder.to_string_lossy().into_owned();
@@ -224,14 +235,21 @@ pub fn machines(state: &AppState, agent: AgentId) -> Vec<MachineOption> {
     options
 }
 
-/// The profiles of the machine chosen.
+/// The profiles of the machine chosen. A conversation stays in its harness.
 pub fn profile_choices(state: &AppState, form: &RelocateForm) -> Vec<ProfileChoice> {
-    let own = own_profile(state, form);
+    let summary = state.agents.get(&form.agent).map(|entry| &entry.summary);
+    let own = summary.map(|summary| summary.profile);
+    let harness = summary.map(|summary| summary.harness);
     let same_machine = form.machine == MachineId::of(form.agent);
     let choices = profiles::labels(state, form.machine)
         .into_iter()
         .map(|label| {
+            let runs = profiles::harness(state, form.machine, label.id);
             let blocked = match profiles::billing(state, form.machine, label.id) {
+                _ if harness.is_some_and(|harness| harness != runs) => Some(match runs {
+                    HarnessKind::ClaudeCode => "runs Claude Code",
+                    HarnessKind::Codex => "runs Codex",
+                }),
                 Billing::NotSignedIn => Some("not signed in"),
                 Billing::Plan | Billing::Console | Billing::Environment | Billing::Provider(_) => {
                     None
@@ -244,10 +262,6 @@ pub fn profile_choices(state: &AppState, form: &RelocateForm) -> Vec<ProfileChoi
             }
         });
     choices.collect()
-}
-
-fn own_profile(state: &AppState, form: &RelocateForm) -> Option<ProfileId> {
-    Some(state.agents.get(&form.agent)?.summary.profile)
 }
 
 /// Picks the machine the conversation goes to. Each machine has its own profiles and folders, so
@@ -275,7 +289,7 @@ pub fn pick_machine(
     let profile = if own {
         Some(summary.profile)
     } else {
-        matching_profile(state, MachineId::of(agent), summary.profile, machine)
+        matching_profile(state, summary, machine)
     };
     let (folder, suggested) = if own {
         (Some(summary.folder.clone()), false)
@@ -302,16 +316,13 @@ pub fn pick_machine(
     Some(text)
 }
 
-/// The profile of `to` named as `profile` is on `from`, whatever its case, else the default one.
-/// One that cannot be picked gives way to none.
-fn matching_profile(
-    state: &AppState,
-    from: MachineId,
-    profile: ProfileId,
-    to: MachineId,
-) -> Option<ProfileId> {
-    let name = profiles::profile(state, from, profile).map(|profile| profile.name.to_lowercase());
-    let labels = profiles::labels(state, to);
+/// The profile of `to` named as the agent's is on its machine, whatever its case, else the default
+/// one, among those of the agent's harness. One that is not signed in gives way to none.
+fn matching_profile(state: &AppState, agent: &AgentSummary, to: MachineId) -> Option<ProfileId> {
+    let name = profiles::profile(state, MachineId::of(agent.id), agent.profile)
+        .map(|profile| profile.name.to_lowercase());
+    let mut labels = profiles::labels(state, to);
+    labels.retain(|label| profiles::harness(state, to, label.id) == agent.harness);
     let found = labels
         .iter()
         .find(|label| Some(label.name.to_lowercase()) == name)
@@ -953,16 +964,18 @@ pub fn short_folder(folder: &Path) -> String {
 mod tests {
     use cockpit_protocol::{
         AgentDetails, BranchState, CheckoutKind, CheckoutState, ClaudeRoute, CommitHash,
-        CredentialSource, Event, EventRecord, FileChange, FileStatus, GitStatus, HarnessKind,
-        Profile, ProfileState, Remote, Repository, ScheduledPrompt, ScheduledPromptId, SendTrigger,
-        Seq, SessionId, SignIn, Timestamp, Upstream,
+        CredentialSource, Event, EventRecord, FileChange, FileStatus, GitStatus, Profile,
+        ProfileState, Remote, Repository, ScheduledPrompt, ScheduledPromptId, SendTrigger, Seq,
+        SessionId, SignIn, Timestamp, Upstream,
     };
 
     use super::*;
     use crate::daemon_label::DaemonLabel;
     use crate::state::app_state::{AgentEntry, MachineState};
     use crate::state::docks::Dock;
-    use crate::state::fixtures::{MACHINE, state_with, summary, the_machine_mut};
+    use crate::state::fixtures::{
+        MACHINE, codex_state, profile_of, state_with, summary, the_machine_mut,
+    };
     use crate::state::requests::needed_requests;
     use crate::state::{ConnectionState, apply};
 
@@ -1002,6 +1015,25 @@ mod tests {
                 (profile.id, state)
             })
             .collect();
+    }
+
+    #[test]
+    fn an_agent_whose_program_cannot_fork_or_move_gets_no_page() {
+        let with_session = || {
+            let mut idle = summary(1, AgentStatus::Idle);
+            idle.session = Some(SessionId::new("s-1".to_owned()));
+            vec![idle]
+        };
+        let opens = |mut state: AppState, action| {
+            let offered = offered(&state, agent(), action);
+            open(&mut state, &mut Drafts::default(), agent(), action);
+            (offered, state.ui.pages.relocate(agent()).is_some())
+        };
+
+        for action in [RelocateAction::Fork, RelocateAction::Move] {
+            assert_eq!(opens(state_with(with_session()), action), (true, true));
+            assert_eq!(opens(codex_state(with_session()), action), (false, false));
+        }
     }
 
     /// An idle agent in `/work/shop`, with a session, on a machine with two profiles.
@@ -1259,6 +1291,34 @@ mod tests {
         let blocked: Vec<_> = choices.iter().map(|choice| choice.blocked).collect();
         assert_eq!(blocked, [None, None, Some("not signed in")]);
         assert!(choices[0].own && !choices[1].own);
+        assert_eq!(form(&state).profile, Some(ProfileId::DEFAULT));
+    }
+
+    /// A move to another machine stops the agent before that machine's daemon refuses it.
+    #[test]
+    fn a_conversation_goes_only_to_a_profile_of_its_harness() {
+        let mut state = with_server();
+        let known = state.machines.get_mut(SERVER).unwrap();
+        set_profiles(
+            known,
+            &[
+                (profile(0, "Main"), SignIn::SignedIn),
+                (
+                    profile_of(HarnessKind::Codex, 5, "personal"),
+                    SignIn::SignedIn,
+                ),
+            ],
+        );
+        let mut drafts = opened(&mut state, RelocateAction::Move);
+
+        pick_machine(&mut state, &mut drafts, SERVER, agent());
+        let taken = form(&state).profile;
+        let choices = profile_choices(&state, &form(&state));
+        pick_profile(&mut state, ProfileId::new(5), agent());
+
+        let blocked: Vec<_> = choices.iter().map(|choice| choice.blocked).collect();
+        assert_eq!(taken, Some(ProfileId::DEFAULT));
+        assert_eq!(blocked, [None, Some("runs Codex")]);
         assert_eq!(form(&state).profile, Some(ProfileId::DEFAULT));
     }
 

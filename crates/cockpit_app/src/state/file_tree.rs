@@ -17,13 +17,13 @@ use cockpit_protocol::{
     AgentId, ChangedFile, Completeness, DirListing, EntryKind, FileChange, FileNow, GitIgnore,
     ItemBody, ItemId, ToolCallStatus, TranscriptItem,
 };
-use serde_json::Value;
 
 use super::actions::{self, Direction};
 use super::app_state::{AgentEntry, AppState, Loadable};
 use super::drafts::Drafts;
-use super::file_edits::{self, BASH_TOOL, FILE_FIELDS, READ_TOOL};
+use super::file_edits;
 use super::git::{self, Step};
+use super::tool_shape::{self, ToolAction};
 use super::ui_state::{FileSearch, Popover, ViewMode};
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
@@ -347,17 +347,12 @@ fn touched_roots<'items>(
         if call.status == ToolCallStatus::Running {
             continue;
         }
-        let path = FILE_FIELDS
-            .iter()
-            .find_map(|field| match call.input.get(field) {
-                Some(Value::String(path)) => Some(path),
-                _ => None,
-            });
-        if let Some(path) = path
-            && style.is_absolute(path)
-            && style.strip_prefix(path, &folder_text).is_none()
-        {
-            let root = outside_root(folder, Path::new(path));
+        let Some(path) = tool_shape::file_path(call) else {
+            continue;
+        };
+        let text = path.to_string_lossy();
+        if style.is_absolute(&text) && style.strip_prefix(&text, &folder_text).is_none() {
+            let root = outside_root(folder, &path);
             // The items come in order: the last one stays.
             roots.insert(style.key(&root.to_string_lossy()), item.id);
         }
@@ -449,7 +444,7 @@ fn counts(file: &ChangedFile) -> LineCounts {
     }
 }
 
-/// The files of the finished `Read` calls, subagents' included. Claude Code reads by absolute
+/// The files of the finished reads, subagents' included. The programs name a file by its absolute
 /// path: another path is left out.
 fn read_files<'items>(items: impl Iterator<Item = &'items TranscriptItem>) -> BTreeSet<PathBuf> {
     let mut read = BTreeSet::new();
@@ -457,19 +452,13 @@ fn read_files<'items>(items: impl Iterator<Item = &'items TranscriptItem>) -> BT
         let (ItemBody::ToolCall(call) | ItemBody::Subagent(call)) = &item.body else {
             continue;
         };
-        if call.tool != READ_TOOL || call.status != ToolCallStatus::Done {
+        if ToolAction::of(call) != ToolAction::Read || call.status != ToolCallStatus::Done {
             continue;
         }
-        let path = FILE_FIELDS
-            .iter()
-            .find_map(|field| match call.input.get(field) {
-                Some(Value::String(path)) => Some(path),
-                _ => None,
-            });
-        if let Some(path) = path
-            && PathStyle::of(Path::new(path)).is_absolute(path)
+        if let Some(path) = tool_shape::file_path(call)
+            && PathStyle::of(&path).is_absolute(&path.to_string_lossy())
         {
-            read.insert(PathBuf::from(path));
+            read.insert(path);
         }
     }
     read
@@ -1313,18 +1302,18 @@ pub fn item_finished(state: &mut AppState, agent: AgentId, item: &TranscriptItem
     let (ItemBody::ToolCall(call) | ItemBody::Subagent(call)) = &item.body else {
         return;
     };
-    let bash = call.tool == BASH_TOOL;
+    let command = ToolAction::of(call) == ToolAction::Command;
     let Some(entry) = state.agents.get_mut(&agent) else {
         return;
     };
     match call.status {
-        ToolCallStatus::Done if call.edit.is_some() || bash => {
+        ToolCallStatus::Done if call.edit.is_some() || command => {
             list_again(&mut entry.tree);
-            let step = if bash { Step::Command } else { Step::Edit };
+            let step = if command { Step::Command } else { Step::Edit };
             git::step_finished(entry, step);
         }
         // A command that fails may have committed first, as `git commit && cargo test` does.
-        ToolCallStatus::Failed if bash => git::step_finished(entry, Step::Command),
+        ToolCallStatus::Failed if command => git::step_finished(entry, Step::Command),
         ToolCallStatus::Done | ToolCallStatus::Failed | ToolCallStatus::Running => {}
     }
 }
@@ -1740,7 +1729,7 @@ mod tests {
     use cockpit_client::RequestError;
     use cockpit_protocol::{
         AgentDetails, AgentStatus, Catchup, CheckoutKind, DirEntry, EntryLink, ErrorBody,
-        ErrorCode, FileLocation, ItemId, Method, ResponseBody, ToolCall,
+        ErrorCode, FileLocation, ItemId, Method, ResponseBody, ToolCall, ToolKind,
     };
     use serde_json::json;
 
@@ -2502,7 +2491,7 @@ mod tests {
             id: ItemId::new(1),
             parent: None,
             body: ItemBody::ToolCall(ToolCall {
-                tool: READ_TOOL.to_owned(),
+                tool: "Read".to_owned(),
                 summary: path.to_owned(),
                 kind: None,
                 input: json!({ "file_path": path }),
@@ -2523,6 +2512,24 @@ mod tests {
         assert_eq!(
             files.into_iter().collect::<Vec<_>>(),
             [PathBuf::from("/work/app/src/lib.rs")]
+        );
+    }
+
+    #[test]
+    fn a_command_that_reads_a_file_counts_as_its_read() {
+        let mut item = command_item(1);
+        if let ItemBody::ToolCall(call) = &mut item.body {
+            call.tool = "Shell".to_owned();
+            call.kind = Some(ToolKind::FileRead {
+                path: PathBuf::from("/work/app/../lib/a.rs"),
+            });
+        }
+
+        let files = read_files(std::iter::once(&item));
+
+        assert_eq!(
+            files.into_iter().collect::<Vec<_>>(),
+            [PathBuf::from("/work/lib/a.rs")]
         );
     }
 
@@ -3335,7 +3342,7 @@ mod tests {
             id: ItemId::new(id),
             parent: None,
             body: ItemBody::ToolCall(ToolCall {
-                tool: READ_TOOL.to_owned(),
+                tool: "Read".to_owned(),
                 summary: path.to_owned(),
                 kind: None,
                 input: json!({ "file_path": path }),
@@ -3353,7 +3360,7 @@ mod tests {
             id: ItemId::new(id),
             parent: None,
             body: ItemBody::ToolCall(ToolCall {
-                tool: BASH_TOOL.to_owned(),
+                tool: "Bash".to_owned(),
                 summary: "cargo fmt".to_owned(),
                 kind: None,
                 input: json!({ "command": "cargo fmt" }),
@@ -3581,7 +3588,12 @@ mod tests {
         list_failed(&mut state, agent, &out, ErrorCode::NotFound);
 
         // A build makes the folder again.
-        item_finished(&mut state, agent, &command_item(1));
+        let mut shell = command_item(1);
+        if let ItemBody::ToolCall(call) = &mut shell.body {
+            call.tool = "Shell".to_owned();
+            call.kind = Some(ToolKind::Command);
+        }
+        item_finished(&mut state, agent, &shell);
         let asked_after_step = tree_listings(&mut state);
 
         assert!(asked.contains(&out), "{asked:?}");

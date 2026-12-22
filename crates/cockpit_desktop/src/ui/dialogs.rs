@@ -7,7 +7,7 @@ use cockpit_app::prefs::EscStop;
 use cockpit_app::state::actions::{self, Direction};
 use cockpit_app::state::folder_field::FieldOwner;
 use cockpit_app::state::machines::MachineName;
-use cockpit_app::state::{Dialog, TerminalFolderForm, terminal_folder};
+use cockpit_app::state::{Dialog, TerminalFolderForm, harnesses, terminal_folder};
 use cockpit_app::{format, path_style};
 use cockpit_protocol::{AgentId, AgentStatus};
 use dioxus::html::geometry::ScreenPoint;
@@ -183,16 +183,17 @@ fn shared_dialog(dialog: Dialog) -> Element {
 #[component]
 fn CloseAgentDialog(agent: AgentId) -> Element {
     let cockpit: Cockpit = use_context();
-    let question = {
+    let (question, can_reopen) = {
         let state = cockpit.state.read();
         let drafts = cockpit.drafts.read();
         let Some(entry) = state.agents.get(&agent) else {
             return rsx! {};
         };
-        match actions::close_warning(entry, &drafts) {
+        let question = match actions::close_warning(&state, entry, &drafts) {
             Some(warning) => format!("{warning} Close it?"),
             None => format!("Close {}?", entry.summary.title),
-        }
+        };
+        (question, actions::can_reopen(&state, &entry.summary))
     };
     // The shortcut that asked confirms too.
     let close_keys = cockpit
@@ -214,8 +215,10 @@ fn CloseAgentDialog(agent: AgentId) -> Element {
                 span { class: "key-hint", "{close_keys}" }
             }
             p { class: "dialog-text",
-                "{question} "
-                "Its session stays in Resume a session."
+                "{question}"
+                if can_reopen {
+                    " Its session stays in Resume a session."
+                }
             }
             div { class: "dialog-actions",
                 button {
@@ -259,6 +262,7 @@ fn StopAgentDialog(agent: AgentId) -> Element {
         };
         entry.summary.title.clone()
     };
+    let speaker = harnesses::speaker(cockpit.harness(agent));
     let written = cockpit
         .drafts
         .read()
@@ -308,7 +312,7 @@ fn StopAgentDialog(agent: AgentId) -> Element {
                 span { class: "key-hint", "Enter" }
             }
             p { class: "dialog-text",
-                "Stop \u{201c}{title}\u{201d}? Claude stops its current turn."
+                "Stop \u{201c}{title}\u{201d}? {speaker} stops its current turn."
                 if written {
                     " Your message stays in the composer."
                 }

@@ -14,7 +14,7 @@ use cockpit_app::state::field_palette::{self, Field, KeyResult, PaletteKey, Sour
 use cockpit_app::state::prompt_box::PromptField;
 use cockpit_app::state::reload::Reload;
 use cockpit_app::state::tasks::{self, Place};
-use cockpit_app::state::{AgentEntry, Drafts, PaletteOrigin, Utf16Offset};
+use cockpit_app::state::{AgentEntry, AppState, Drafts, PaletteOrigin, Utf16Offset};
 use cockpit_protocol::{AgentId, AgentStatus, CommandKind, SlashCommand};
 use dioxus::prelude::*;
 
@@ -57,6 +57,8 @@ enum Row {
         index: usize,
         action: MenuAction,
         choices: Vec<SettingChoice>,
+        /// Why it has none.
+        note: Option<String>,
     },
     Command {
         index: usize,
@@ -70,10 +72,15 @@ enum Row {
 }
 
 /// The palette's rows. The one the slash button opens puts a title over each section.
-fn rows(entry: &AgentEntry, query: &str, how: CommandMatch, origin: PaletteOrigin) -> Vec<Row> {
-    let commands = entry.commands.as_slice();
+fn rows(
+    state: &AppState,
+    entry: &AgentEntry,
+    query: &str,
+    how: CommandMatch,
+    origin: PaletteOrigin,
+) -> Vec<Row> {
     let exited = entry.summary.status == AgentStatus::Exited;
-    let entries = actions::palette_entries(commands, query, how, origin);
+    let entries = actions::palette_entries(state, entry, query, how, origin);
     let mut rows = Vec::with_capacity(entries.len() + 3);
     let mut section = None;
     for (index, palette_entry) in entries.into_iter().enumerate() {
@@ -94,7 +101,8 @@ fn rows(entry: &AgentEntry, query: &str, how: CommandMatch, origin: PaletteOrigi
             PaletteEntry::Action(action) if action.is_setting() => Row::Setting {
                 index,
                 action,
-                choices: actions::setting_choices(&entry.summary, action),
+                choices: actions::setting_choices(state, &entry.summary, action),
+                note: actions::setting_note(state, &entry.summary, action),
             },
             PaletteEntry::Action(action) => Row::Action {
                 index,
@@ -273,7 +281,7 @@ pub fn Palette(agent: AgentId, origin: PaletteOrigin) -> Element {
             bridge::reveal(HIGHLIGHTED_ENTRY_ID);
         }
     });
-    let (rows, query) = {
+    let (rows, query, commands) = {
         let state = cockpit.state.read();
         let drafts = cockpit.drafts.read();
         let Some(entry) = state.agents.get(&agent) else {
@@ -281,7 +289,8 @@ pub fn Palette(agent: AgentId, origin: PaletteOrigin) -> Element {
         };
         let query = drafts.palette.query.clone();
         let how = actions::command_match(&drafts.palette);
-        (rows(entry, &query, how, origin), query)
+        let rows = rows(&state, entry, &query, how, origin);
+        (rows, query, actions::has_commands(&state, agent))
     };
     let highlighted = highlighted();
     let menu = origin == PaletteOrigin::Button;
@@ -292,11 +301,11 @@ pub fn Palette(agent: AgentId, origin: PaletteOrigin) -> Element {
         div {
             class: if menu { "popover palette palette-menu" } else { "popover palette" },
             role: "dialog",
-            aria_label: if menu { actions::MENU_NAME } else { MenuSection::Commands.title() },
+            aria_label: if menu { actions::menu_name(commands) } else { MenuSection::Commands.title() },
             div { class: "palette-head",
                 if menu {
                     Icon { kind: IconKind::Search, size: 14 }
-                    MenuFilter { agent }
+                    MenuFilter { agent, commands }
                 } else {
                     span { class: "mono muted", "/" }
                     TypedFilter { query, field: COMPOSER_ID.to_owned() }
@@ -319,8 +328,8 @@ pub fn Palette(agent: AgentId, origin: PaletteOrigin) -> Element {
                         Row::Action { index, action, disabled } => rsx! {
                             ActionRow { key: "{index}", agent, index, action, disabled, highlighted: index == highlighted }
                         },
-                        Row::Setting { index, action, choices } => rsx! {
-                            SettingRow { key: "{index}", agent, index, action, choices, highlighted: index == highlighted }
+                        Row::Setting { index, action, choices, note } => rsx! {
+                            SettingRow { key: "{index}", agent, index, action, choices, note, highlighted: index == highlighted }
                         },
                         // Keyed by position: Claude Code may list two commands under one name.
                         Row::Command { index, command } => rsx! {
@@ -366,14 +375,14 @@ fn TypedFilter(query: String, field: String) -> Element {
 
 /// The menu's own filter, which takes the focus when the menu opens.
 #[component]
-fn MenuFilter(agent: AgentId) -> Element {
+fn MenuFilter(agent: AgentId, commands: bool) -> Element {
     let cockpit: Cockpit = use_context();
     rsx! {
         input {
             id: PALETTE_FILTER_ID,
             class: "palette-input",
             r#type: "text",
-            aria_label: actions::MENU_FILTER_NAME,
+            aria_label: actions::menu_filter_name(commands),
             placeholder: actions::MENU_FILTER_PLACEHOLDER,
             // Follows the keyboard alone: a render that lags behind typing would put an older
             // filter back.
@@ -438,6 +447,7 @@ fn SettingRow(
     index: usize,
     action: MenuAction,
     choices: Vec<SettingChoice>,
+    note: Option<String>,
     highlighted: bool,
 ) -> Element {
     let cockpit: Cockpit = use_context();
@@ -448,22 +458,26 @@ fn SettingRow(
             class: if highlighted { "palette-setting {HIGHLIGHTED_CLASS}" } else { "palette-setting" },
             onmousemove: move |event: MouseEvent| pointer.point(cockpit, PaletteHost::Agent(agent), index, &event),
             span { "{action.label()}" }
-            div { class: "segmented", role: "group", aria_label: action.label(),
-                for (choice_index, choice) in choices.into_iter().enumerate() {
-                    button {
-                        key: "{choice_index}",
-                        class: if choice.chosen { "segment chosen" } else { "segment" },
-                        aria_pressed: choice.chosen,
-                        title: choice.title,
-                        onclick: move |_| {
-                            cockpit.change_with_drafts(|state, drafts| {
-                                drafts.palette.highlighted = index;
-                                actions::choose_setting(state, agent, action, choice_index)
-                            });
-                            // The button took the focus: the keys go back to the filter.
-                            bridge::focus_field(PALETTE_FILTER_ID);
-                        },
-                        "{choice.label}"
+            if let Some(note) = note {
+                span { class: "palette-note", title: "{note}", "{note}" }
+            } else {
+                div { class: "segmented", role: "group", aria_label: action.label(),
+                    for (choice_index, choice) in choices.into_iter().enumerate() {
+                        button {
+                            key: "{choice_index}",
+                            class: if choice.chosen { "segment chosen" } else { "segment" },
+                            aria_pressed: choice.chosen,
+                            title: choice.title,
+                            onclick: move |_| {
+                                cockpit.change_with_drafts(|state, drafts| {
+                                    drafts.palette.highlighted = index;
+                                    actions::choose_setting(state, agent, action, choice_index)
+                                });
+                                // The button took the focus: the keys go back to the filter.
+                                bridge::focus_field(PALETTE_FILTER_ID);
+                            },
+                            "{choice.label}"
+                        }
                     }
                 }
             }
@@ -662,6 +676,7 @@ impl BorrowedFrom {
 
 #[cfg(test)]
 mod tests {
+    use cockpit_app::state::fixtures::codex_state;
     use cockpit_app::state::{Loadable, summary};
     use cockpit_protocol::AgentDetails;
 
@@ -669,6 +684,7 @@ mod tests {
 
     #[test]
     fn only_the_menu_has_sections_and_loading_rows_come_last() {
+        let state = AppState::new();
         let mut entry = AgentEntry::new(summary(1, AgentStatus::Idle));
         entry.details = Loadable::Loaded(AgentDetails::default());
         entry.commands = vec![SlashCommand {
@@ -685,10 +701,28 @@ mod tests {
                 .collect()
         };
 
-        let typed = rows(&entry, "", CommandMatch::Anywhere, PaletteOrigin::Typed);
-        let menu = rows(&entry, "", CommandMatch::Anywhere, PaletteOrigin::Button);
+        let typed = rows(
+            &state,
+            &entry,
+            "",
+            CommandMatch::Anywhere,
+            PaletteOrigin::Typed,
+        );
+        let menu = rows(
+            &state,
+            &entry,
+            "",
+            CommandMatch::Anywhere,
+            PaletteOrigin::Button,
+        );
         entry.commands_requested = true;
-        let reloading = rows(&entry, "", CommandMatch::Anywhere, PaletteOrigin::Button);
+        let reloading = rows(
+            &state,
+            &entry,
+            "",
+            CommandMatch::Anywhere,
+            PaletteOrigin::Button,
+        );
 
         assert!(matches!(
             typed.as_slice(),
@@ -712,10 +746,12 @@ mod tests {
 
     #[test]
     fn an_exited_agent_lists_the_reloads_turned_off() {
+        let state = AppState::new();
         let running = AgentEntry::new(summary(1, AgentStatus::Idle));
         let exited = AgentEntry::new(summary(2, AgentStatus::Exited));
         let disabled = |entry: &AgentEntry| -> Vec<bool> {
             rows(
+                &state,
                 entry,
                 "reload",
                 CommandMatch::Anywhere,
@@ -731,5 +767,34 @@ mod tests {
 
         assert_eq!(disabled(&running), [false, false]);
         assert_eq!(disabled(&exited), [true, true]);
+    }
+
+    #[test]
+    fn a_program_without_commands_has_a_menu_of_actions_alone() {
+        let state = codex_state(vec![summary(1, AgentStatus::Idle)]);
+        let entry = state.agents.values().next().unwrap();
+
+        let menu = rows(
+            &state,
+            entry,
+            "",
+            CommandMatch::Anywhere,
+            PaletteOrigin::Button,
+        );
+
+        assert!(menu.iter().all(|row| matches!(
+            row,
+            Row::Action { .. }
+                | Row::Setting { .. }
+                | Row::Section(MenuSection::Context | MenuSection::Model)
+        )));
+        assert!(menu.iter().any(|row| matches!(
+            row,
+            Row::Action {
+                action: MenuAction::ClearConversation,
+                disabled: false,
+                ..
+            }
+        )));
     }
 }

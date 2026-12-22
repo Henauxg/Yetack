@@ -317,8 +317,8 @@
   transform-origin: top left;
 }
 
-/* The profile letter and the machine's tag of an agent whose machine nothing above it says, in
-   one chip. The machine's whole name shows on hover. */
+/* The badge and the machine's tag of an agent whose machine nothing above it says, in one chip.
+   The machine's whole name shows on hover. */
 .row-chip {
   flex: none;
   max-width: 45%;
@@ -331,7 +331,7 @@
   overflow: hidden;
 }
 
-.row-chip .acct-letter {
+.row-chip .agent-badge {
   height: auto;
   margin: 0;
   border-radius: 0;

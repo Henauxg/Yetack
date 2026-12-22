@@ -9,7 +9,7 @@ use cockpit_app::format;
 use cockpit_app::keymap::Command;
 use cockpit_app::state::agent_map::{self, MapRow, MapTab, MapView, OutlineRow, RowKind, StopKind};
 use cockpit_app::state::call_stage::CallStage;
-use cockpit_app::state::{self, actions, chat_rows, subagent_menu};
+use cockpit_app::state::{self, actions, chat_rows, harnesses, subagent_menu};
 use cockpit_protocol::{
     AgentId, AgentStatus, ItemBody, ItemId, Subagent, SubagentRun, SubagentStatus, Timestamp,
     ToolCall, TranscriptItem,
@@ -800,7 +800,8 @@ fn SubagentDetails(
         .as_ref()
         .and_then(subagent_menu::prompt)
         .map(str::to_owned);
-    let stop = agent_map::stop_kind(&subagent);
+    let stop = agent_map::stop_kind(&cockpit.state.peek(), agent, &subagent);
+    let program = harnesses::name(cockpit.harness(agent));
     let loaded = call.is_some();
     let waits_for_child = started_subagents
         .iter()
@@ -990,7 +991,7 @@ fn SubagentDetails(
                         span { class: "map-fact-value", "{tokens}" }
                     },
                     None => rsx! {
-                        span { class: "map-fact-value unknown", title: "Claude Code reported no usage for this subagent", "Not reported" }
+                        span { class: "map-fact-value unknown", title: "{program} reported no usage for this subagent", "Not reported" }
                     },
                 }
             }

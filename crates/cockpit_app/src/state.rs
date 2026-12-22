@@ -2,6 +2,7 @@
 //! keys. None of them needs a window, so they are tested on their own.
 
 pub mod actions;
+pub mod agent_badge;
 pub mod agent_map;
 pub mod agent_schedules;
 mod app_state;
@@ -16,6 +17,7 @@ pub mod chat_rows;
 pub mod claude_code_version;
 pub mod claude_command;
 pub mod claude_defaults;
+pub mod code_sign_in;
 pub mod composer;
 pub mod daemon_probe;
 pub mod daemon_start;
@@ -53,6 +55,7 @@ pub mod mcp_sign_in;
 pub mod mcp_sign_in_box;
 pub mod menu_keys;
 pub mod message_origin;
+pub mod model_menu;
 pub mod move_progress;
 pub mod notes;
 pub mod notification_ledger;
@@ -100,6 +103,7 @@ pub mod to_handle;
 pub mod tool_shape;
 mod transcript;
 pub mod transfer;
+pub mod turn_end;
 mod ui_state;
 pub mod unread;
 pub mod update_offer;

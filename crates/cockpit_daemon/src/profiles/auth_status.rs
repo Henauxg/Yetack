@@ -10,7 +10,7 @@ use cockpit_protocol::LoginKind;
 use serde::Deserialize;
 
 use crate::process::one_off;
-use crate::process::program::ClaudeProgram;
+use crate::process::program::HarnessProgram;
 use crate::profiles::ClaudeEnv;
 
 const AUTH_SUBCOMMAND: &str = "auth";
@@ -58,7 +58,7 @@ struct StatusAnswer {
 /// What `claude auth status` says of the login `env` names, run in `folder`. `None` when it does
 /// not run, does not answer within [`TIMEOUT`], or answers what the daemon cannot read.
 pub(crate) async fn auth_status(
-    program: &ClaudeProgram,
+    program: &HarnessProgram,
     env: &ClaudeEnv,
     folder: Option<&Path>,
 ) -> Option<AuthStatus> {
@@ -66,7 +66,7 @@ pub(crate) async fn auth_status(
 }
 
 async fn auth_status_within(
-    program: &ClaudeProgram,
+    program: &HarnessProgram,
     env: &ClaudeEnv,
     folder: Option<&Path>,
     timeout: Duration,

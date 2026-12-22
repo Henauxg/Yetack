@@ -1,13 +1,15 @@
 //! The programs each machine runs agents in, such as Claude Code: their versions, their updates,
 //! and the restart of the idle agents that still run an older version. The Machines page marks a
-//! machine with an update, and the machine's own page has a line per program.
+//! machine with an update, and the machine's own page has a line per program. Also what each
+//! program is called and can do.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use cockpit_protocol::{
-    AgentId, AgentParams, AgentStatus, AgentSummary, HarnessInstall, HarnessKind, HarnessParams,
-    HarnessUpdate, HarnessVersion, MachineHarness, Request,
+    AgentId, AgentParams, AgentStatus, AgentSummary, Capability, HarnessInfo, HarnessInstall,
+    HarnessKind, HarnessParams, HarnessUpdate, HarnessVersion, MachineHarness, PermissionMode,
+    Request,
 };
 
 use super::app_state::{AppState, MachineState};
@@ -15,6 +17,9 @@ use super::claude_code_version::TESTED_VERSION;
 use super::requests::{Outgoing, Purpose};
 use crate::machine::MachineId;
 use crate::{format, version_order};
+
+const CLAUDE_LOGO: &str = include_str!("harnesses_claude_code_logo.svgpath");
+const CODEX_LOGO: &str = include_str!("harnesses_codex_logo.svgpath");
 
 /// The newest version each program's maker published, as the app's daily check found it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -26,6 +31,7 @@ impl PublishedVersions {
     fn of(&self, harness: HarnessKind) -> Option<&HarnessVersion> {
         match harness {
             HarnessKind::ClaudeCode => self.claude_code.as_ref(),
+            HarnessKind::Codex => None,
         }
     }
 }
@@ -193,22 +199,27 @@ pub(super) fn update_refused(state: &mut AppState, machine: MachineId, reason: O
     }
 }
 
-/// The agents of `machine`, which all run in its one program.
-fn agents_on(state: &AppState, machine: MachineId) -> impl Iterator<Item = &AgentSummary> {
+/// The agents of `machine` that run in `harness`.
+fn agents_on(
+    state: &AppState,
+    machine: MachineId,
+    harness: HarnessKind,
+) -> impl Iterator<Item = &AgentSummary> {
     state
         .agents
         .values()
         .map(|entry| &entry.summary)
-        .filter(move |summary| MachineId::of(summary.id) == machine)
+        .filter(move |summary| MachineId::of(summary.id) == machine && summary.harness == harness)
 }
 
-/// The agents whose process runs a version older than `installed`.
+/// The agents of `harness` whose process runs a version older than `installed`.
 fn behind<'state>(
     state: &'state AppState,
     machine: MachineId,
+    harness: HarnessKind,
     installed: &HarnessVersion,
 ) -> Vec<&'state AgentSummary> {
-    agents_on(state, machine)
+    agents_on(state, machine, harness)
         .filter(|summary| summary.status != AgentStatus::Exited)
         .filter(|summary| {
             summary
@@ -231,7 +242,7 @@ pub fn restart_idle(state: &mut AppState, machine: MachineId) -> Vec<Outgoing> {
     let agents: Vec<AgentId> = known
         .installed_harnesses
         .installed()
-        .map(|installed| restartable(known, &behind(state, machine, installed)))
+        .map(|(harness, installed)| restartable(known, &behind(state, machine, harness, installed)))
         .unwrap_or_default();
     if let Some(known) = state.machines.get_mut(machine) {
         known.installed_harnesses.restarts.under_way.extend(&agents);
@@ -311,8 +322,70 @@ impl InstalledHarnesses {
         }
     }
 
-    fn installed(&self) -> Option<&HarnessVersion> {
-        self.listed()?.first()?.install.version()
+    fn installed(&self) -> Option<(HarnessKind, &HarnessVersion)> {
+        let first = self.listed()?.first()?;
+        Some((first.kind, first.install.version()?))
+    }
+}
+
+/// What the machine's daemon lists of `harness`, `None` when it lists no such program.
+fn info(state: &AppState, machine: MachineId, harness: HarnessKind) -> Option<&HarnessInfo> {
+    let known = state.machines.get(machine)?;
+    known.harnesses.iter().find(|info| info.kind == harness)
+}
+
+/// Whether the machine's daemon lists `harness` with `capability`.
+pub(super) fn offers(
+    state: &AppState,
+    machine: MachineId,
+    harness: HarnessKind,
+    capability: Capability,
+) -> bool {
+    info(state, machine, harness).is_some_and(|info| info.offers(capability))
+}
+
+/// Whether the machine's daemon lists `harness` without `capability`.
+pub(super) fn lacks(
+    state: &AppState,
+    machine: MachineId,
+    harness: HarnessKind,
+    capability: Capability,
+) -> bool {
+    info(state, machine, harness).is_some_and(|info| !info.offers(capability))
+}
+
+/// The program `agent` runs in: Claude Code for an agent the app does not know.
+pub fn of_agent(state: &AppState, agent: AgentId) -> HarnessKind {
+    state
+        .agents
+        .get(&agent)
+        .map_or_else(HarnessKind::default, |entry| entry.summary.harness)
+}
+
+/// Whether the program `agent` runs in lacks `capability`, as its machine's daemon says: what
+/// needs it does not show.
+pub fn agent_lacks(state: &AppState, agent: AgentId, capability: Capability) -> bool {
+    state.agents.get(&agent).is_some_and(|entry| {
+        lacks(
+            state,
+            MachineId::of(agent),
+            entry.summary.harness,
+            capability,
+        )
+    })
+}
+
+/// `mode` for an agent of `harness`. Codex lacks two of the modes: it asks first in their place,
+/// which gives it no right the user did not choose.
+pub(super) fn accepted_mode(
+    harness: HarnessKind,
+    mode: Option<PermissionMode>,
+) -> Option<PermissionMode> {
+    match (harness, mode) {
+        (HarnessKind::Codex, Some(PermissionMode::Plan | PermissionMode::DontAsk)) => {
+            Some(PermissionMode::Default)
+        }
+        (HarnessKind::ClaudeCode | HarnessKind::Codex, mode) => mode,
     }
 }
 
@@ -320,13 +393,49 @@ impl InstalledHarnesses {
 pub fn name(harness: HarnessKind) -> &'static str {
     match harness {
         HarnessKind::ClaudeCode => "Claude Code",
+        HarnessKind::Codex => "Codex",
     }
 }
 
-/// The letters of a program's tile.
-pub fn letters(harness: HarnessKind) -> &'static str {
+/// Who speaks in the chat of an agent of `harness`: "Claude asks to run a command".
+pub fn speaker(harness: HarnessKind) -> &'static str {
     match harness {
-        HarnessKind::ClaudeCode => "CC",
+        HarnessKind::ClaudeCode => "Claude",
+        HarnessKind::Codex => "Codex",
+    }
+}
+
+/// The program's process, as the interface names it.
+pub fn process(harness: HarnessKind) -> &'static str {
+    match harness {
+        HarnessKind::ClaudeCode => "claude",
+        HarnessKind::Codex => "codex",
+    }
+}
+
+/// Whether the program tells when its prompt cache expires, which the composer counts down to.
+pub fn has_cache_timer(harness: HarnessKind) -> bool {
+    match harness {
+        HarnessKind::ClaudeCode => true,
+        HarnessKind::Codex => false,
+    }
+}
+
+/// When a busy agent of `harness` reads a message sent to it: "Claude reads it at its next step".
+/// Codex takes the message into its turn even while a command runs.
+pub fn read_moment(harness: HarnessKind) -> &'static str {
+    match harness {
+        HarnessKind::ClaudeCode => "at its next step",
+        HarnessKind::Codex => "at once",
+    }
+}
+
+/// The program's logo, as the path of a drawing 24 by 24, from Lobe Icons (MIT license,
+/// copyright 2023 LobeHub).
+pub fn logo_path(harness: HarnessKind) -> &'static str {
+    match harness {
+        HarnessKind::ClaudeCode => CLAUDE_LOGO,
+        HarnessKind::Codex => CODEX_LOGO,
     }
 }
 
@@ -513,10 +622,10 @@ fn line(
             ..blank
         };
     }
-    let behind = behind(state, machine, version);
+    let behind = behind(state, machine, harness.kind, version);
     let restarting = known.installed_harnesses.restarts.under_way.len();
     let idle = restartable(known, &behind).len();
-    let mut text = agents_text(agents_on(state, machine).count(), &behind);
+    let mut text = agents_text(agents_on(state, machine, harness.kind).count(), &behind);
     let kept = matches!(harness.update, HarnessUpdate::Unchanged { .. });
     match (newer, state.published.of(harness.kind)) {
         (Some(_), _) if kept => text.push_str(" · the last update changed nothing"),
@@ -776,6 +885,27 @@ mod tests {
             agent(7, AgentStatus::Idle, NEW),
         ];
         connected_with(agents, claude(NEW, HarnessUpdate::Updated))
+    }
+
+    /// Codex numbers its versions its own way, all below Claude Code's.
+    #[test]
+    fn claude_codes_line_leaves_out_the_agents_of_codex() {
+        let codex = AgentSummary {
+            harness: HarnessKind::Codex,
+            ..agent(1, AgentStatus::Idle, "0.9.1")
+        };
+        let agents = vec![codex, agent(2, AgentStatus::Idle, NEW)];
+        let mut state = connected_with(agents, claude(NEW, HarnessUpdate::Updated));
+
+        let line = line_of(&state);
+        let restarted = restart_idle(&mut state, MACHINE);
+
+        assert_eq!(
+            line.state,
+            LineState::Text("1 agent · up to date".to_owned())
+        );
+        assert_eq!(line.restart, None);
+        assert_eq!(restarted, []);
     }
 
     #[test]

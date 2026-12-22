@@ -9,11 +9,11 @@ use std::time::{Instant, SystemTime};
 use cockpit_client::RequestError;
 use cockpit_protocol::{
     AgentId, AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState,
-    ApprovalAnswer, ApprovalDecision, BackgroundTaskId, COMMAND_PREFIX, CommandKind, Effort,
-    EffortSource, IgnoredSearch, Image, ItemBody, ItemId, MAX_PROMPT_IMAGE_BYTES,
-    MAX_PROMPT_IMAGES_BYTES, McpRemoveParams, McpScope, McpToggleAction, McpToggleParams,
-    MoveParams, PastSession, PathOrigin, PendingId, PermissionMode, Placed, PlanAnswer,
-    PlanDecision, ProfileId, Prompt, PromptDelivery, PromptId, PromptParams, Question,
+    ApprovalAnswer, ApprovalDecision, BackgroundTaskId, COMMAND_PREFIX, Capability, CommandKind,
+    Effort, EffortSource, HarnessKind, IgnoredSearch, Image, ItemBody, ItemId,
+    MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES_BYTES, McpRemoveParams, McpScope, McpToggleAction,
+    McpToggleParams, MoveParams, PastSession, PathOrigin, PendingId, PermissionMode, Placed,
+    PlanAnswer, PlanDecision, ProfileId, Prompt, PromptDelivery, PromptId, PromptParams, Question,
     QuestionAnswer, QueuedPromptParams, ReadFileParams, RenameParams, Request, Selection,
     SessionId, SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams, SlashCommand,
     StartParams, StopTaskParams, Timestamp, TranscriptItem,
@@ -29,6 +29,7 @@ use super::drafts::{
     Drafts, FolderDraft, NewAgentDraft, Palette, QuestionDraft, SlashWord, SwitcherDraft,
 };
 use super::folder_field::FieldOwner;
+use super::model_menu::{self, ModelMenu};
 use super::pages::{self, Page, PageKey};
 use super::projects::ProjectKey;
 use super::reload::{self, Reload};
@@ -42,15 +43,15 @@ use super::ui_state::{
 use super::utf16_offset::Utf16Offset;
 use super::{
     blocks_view, claude_defaults, docks, export, file_edits, file_reread, file_tree, folder_field,
-    grouping, list_search, machine_sources, open_file, past_sessions, profiles, projects, quotes,
-    reopen_files, send_later, sending, stop_session, terminals, title_emoji,
+    grouping, harnesses, list_search, machine_sources, open_file, past_sessions, profiles,
+    projects, quotes, reopen_files, send_later, sending, stop_session, terminals, title_emoji,
 };
-use crate::format::{self, MODE_CHOICES, MODEL_CHOICES};
+use crate::format::{self, EFFORT_CHOICES, MODEL_CHOICES};
 use crate::machine::MachineId;
 use crate::path_style;
 use crate::prefs::{self, EscStop, GroupBy, HiddenStatuses};
 
-/// The commands the palette's Clear and Compact entries send to Claude as prompts.
+/// The commands the palette's Clear and Compact entries send to the agent as prompts.
 const CLEAR_COMMAND: &str = "clear";
 const COMPACT_COMMAND: &str = "compact";
 
@@ -72,8 +73,8 @@ const MAX_IMAGES_MEGABYTES: usize = MAX_PROMPT_IMAGES_BYTES / MEGABYTE;
 /// An image a prompt refuses for its size, which the draft does not take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ImageTooLarge {
-    /// The image file is over the size Claude reads.
-    #[error("it is {} MB, and Claude reads images up to {MAX_IMAGE_MEGABYTES} MB", megabytes(*.bytes))]
+    /// The image file is over the size a prompt takes.
+    #[error("it is {} MB, and an image can be up to {MAX_IMAGE_MEGABYTES} MB", megabytes(*.bytes))]
     Alone { bytes: usize },
     /// With it, the prompt's images would come to `bytes` of base64, over what a request carries.
     #[error(
@@ -257,9 +258,9 @@ pub enum PaletteChange {
 /// The composer's text changed, with the caret at `caret`. The "/" word the caret is in filters
 /// the palette, and opens it, unless Esc closed it on that word; anywhere else, the caret closes
 /// a palette opened by typing. A palette opened by the slash button has a filter field of its
-/// own, so the composer's text leaves it as it is. Only the drafts change: the caller applies the
-/// returned change with `change_palette`, so that a keystroke that leaves the palette as it is
-/// leaves the rest of the state alone.
+/// own, so the composer's text leaves it as it is. A program without slash commands has no palette
+/// to open. Only the drafts change: the caller applies the returned change with `change_palette`,
+/// so that a keystroke that leaves the palette as it is leaves the rest of the state alone.
 pub fn composer_input(
     state: &AppState,
     drafts: &mut Drafts,
@@ -268,7 +269,7 @@ pub fn composer_input(
     caret: Utf16Offset,
 ) -> Option<PaletteChange> {
     let caret = caret.byte_offset(&text);
-    let word = slash_word_at(&text, caret);
+    let word = slash_word_at(&text, caret).filter(|_| has_commands(state, agent));
     let dismissed = drafts.palette_dismissed.get(&agent).copied();
     if dismissed != word.map(|word| word.start) {
         drafts.palette_dismissed.remove(&agent);
@@ -366,9 +367,10 @@ pub fn toggle_palette(state: &mut AppState, drafts: &mut Drafts, agent: AgentId)
 }
 
 /// A menu of the slash button opens: its filter starts empty, and the agent is asked for its
-/// commands when it reported none yet.
+/// commands when it reported none yet, and its program for the models it did not list.
 pub fn start_menu(state: &mut AppState, drafts: &mut Drafts, agent: AgentId) -> Vec<Outgoing> {
     drafts.palette = Palette::default();
+    model_menu::opened(state, MachineId::of(agent));
     commands_request(state, agent).into_iter().collect()
 }
 
@@ -378,8 +380,16 @@ fn open_palette(state: &mut AppState, agent: AgentId, origin: PaletteOrigin) -> 
     commands_request(state, agent).into_iter().collect()
 }
 
+/// Whether the agent's program has slash commands and skills to list.
+pub fn has_commands(state: &AppState, agent: AgentId) -> bool {
+    !harnesses::agent_lacks(state, agent, Capability::SlashCommands)
+}
+
 /// An agent whose commands the app has not seen yet is asked for them.
 pub(super) fn commands_request(state: &mut AppState, agent: AgentId) -> Option<Outgoing> {
+    if !has_commands(state, agent) {
+        return None;
+    }
     let entry = state.agents.get_mut(&agent)?;
     if !entry.commands.is_empty() || entry.commands_requested {
         return None;
@@ -485,13 +495,6 @@ fn ranked_commands<'command>(
     })
 }
 
-fn agent_commands(state: &AppState, agent: AgentId) -> &[SlashCommand] {
-    state
-        .agents
-        .get(&agent)
-        .map_or(&[], |entry| entry.commands.as_slice())
-}
-
 /// An entry of the palette opened by the slash button, other than a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray)]
 pub enum MenuAction {
@@ -524,10 +527,25 @@ pub enum MenuSection {
     Commands,
 }
 
-/// The slash button's menu, as a screen reader names it.
-pub const MENU_NAME: &str = "Actions, commands and skills";
+/// The slash button's menu, as a screen reader names it. `commands`: it lists the agent's commands
+/// too, as [`has_commands`] says.
+pub fn menu_name(commands: bool) -> &'static str {
+    if commands {
+        "Actions, commands and skills"
+    } else {
+        "Actions"
+    }
+}
+
 /// The menu's filter, as a screen reader names it.
-pub const MENU_FILTER_NAME: &str = "Filter actions, commands and skills";
+pub fn menu_filter_name(commands: bool) -> &'static str {
+    if commands {
+        "Filter actions, commands and skills"
+    } else {
+        "Filter actions"
+    }
+}
+
 /// The filter of the slash button's menu, before anything is typed.
 pub const MENU_FILTER_PLACEHOLDER: &str = "Filter actions…";
 /// The commands section while the agent's commands are on their way.
@@ -592,7 +610,7 @@ impl MenuAction {
         self.section() == MenuSection::Model
     }
 
-    /// The prompt Clear and Compact send to Claude, the way `/effort` changes the effort.
+    /// The prompt Clear and Compact send to the agent, the way `/effort` changes the effort.
     pub fn prompt(self) -> Option<String> {
         let command = match self {
             Self::ClearConversation => CLEAR_COMMAND,
@@ -619,11 +637,14 @@ impl MenuAction {
         self.prompt().is_some()
     }
 
-    /// Whether the label, or for a setting the label of a choice, holds the lowercase `query`.
-    fn matches(self, query: &str) -> bool {
+    /// Whether the label, or for a setting the label of a choice an agent of `harness` has, holds
+    /// the lowercase `query`. The names of the models only the program knows are left out.
+    fn matches(self, harness: HarnessKind, query: &str) -> bool {
         let words: Vec<&str> = match self {
-            Self::Model => MODEL_CHOICES.iter().map(|choice| choice.label).collect(),
-            Self::Effort => Effort::VARIANTS
+            Self::Model if harness == HarnessKind::ClaudeCode => {
+                MODEL_CHOICES.iter().map(|choice| choice.label).collect()
+            }
+            Self::Effort => effort_words(harness)
                 .iter()
                 .flat_map(|&effort| {
                     [
@@ -632,11 +653,12 @@ impl MenuAction {
                     ]
                 })
                 .collect(),
-            Self::Mode => MODE_CHOICES
+            Self::Mode => format::mode_choices(harness)
                 .iter()
-                .map(|&mode| format::mode_label(mode))
+                .map(|&mode| format::mode_label(harness, mode))
                 .collect(),
-            Self::AttachImage
+            Self::Model
+            | Self::AttachImage
             | Self::ClearConversation
             | Self::CompactConversation
             | Self::ExportConversation
@@ -671,31 +693,35 @@ impl PaletteEntry<'_> {
 
 /// The palette's entries, in order. Opened by typing `/`, it lists the matching commands alone;
 /// opened by the slash button, the matching actions first. The commands come best match first,
-/// each rank in the list's order, and the reloads last in their rank.
-pub fn palette_entries<'command>(
-    commands: &'command [SlashCommand],
+/// each rank in the list's order, and the reloads the agent's program has last in their rank.
+pub fn palette_entries<'entry>(
+    state: &AppState,
+    entry: &'entry AgentEntry,
     query: &str,
     how: CommandMatch,
     origin: PaletteOrigin,
-) -> Vec<PaletteEntry<'command>> {
+) -> Vec<PaletteEntry<'entry>> {
     let mut entries = Vec::new();
     if origin == PaletteOrigin::Button {
-        entries.extend(matching_actions(MenuAction::VARIANTS, query));
+        let harness = entry.summary.harness;
+        entries.extend(matching_actions(MenuAction::VARIANTS, harness, query));
     }
-    entries.extend(command_entries(commands, query, how));
+    let reloads = reload::offered(state, entry.id());
+    entries.extend(command_entries(&entry.commands, &reloads, query, how));
     entries
 }
 
 /// The actions among `actions` that match the menu's `query`, in their order.
 pub fn matching_actions<'command>(
     actions: &[MenuAction],
+    harness: HarnessKind,
     query: &str,
 ) -> Vec<PaletteEntry<'command>> {
     let query = query.trim().to_lowercase();
     actions
         .iter()
         .copied()
-        .filter(|action| action.matches(&query))
+        .filter(|action| action.matches(harness, &query))
         .map(PaletteEntry::Action)
         .collect()
 }
@@ -704,6 +730,7 @@ pub fn matching_actions<'command>(
 /// and the reloads last in their rank.
 pub fn command_entries<'command>(
     commands: &'command [SlashCommand],
+    reloads: &[Reload],
     query: &str,
     how: CommandMatch,
 ) -> Vec<PaletteEntry<'command>> {
@@ -713,7 +740,7 @@ pub fn command_entries<'command>(
         .filter(|(_, command)| command.name.parse::<Reload>().is_err())
         .map(|(rank, command)| (rank, PaletteEntry::Command(command)))
         .collect();
-    let reloads = Reload::VARIANTS.iter().filter_map(|&reload| {
+    let reloads = reloads.iter().filter_map(|&reload| {
         // By its name alone: its description would match most queries.
         let rank = command_rank(reload.name(), "", &query, how)?;
         Some((rank, PaletteEntry::Reload(reload)))
@@ -729,16 +756,13 @@ fn open_palette_entries<'state>(
     drafts: &Drafts,
     agent: AgentId,
 ) -> Vec<PaletteEntry<'state>> {
-    let Some(Popover::Palette(origin)) = state.ui.popover else {
+    let (Some(Popover::Palette(origin)), Some(entry)) =
+        (state.ui.popover, state.agents.get(&agent))
+    else {
         return Vec::new();
     };
     let how = command_match(&drafts.palette);
-    palette_entries(
-        agent_commands(state, agent),
-        &drafts.palette.query,
-        how,
-        origin,
-    )
+    palette_entries(state, entry, &drafts.palette.query, how, origin)
 }
 
 /// Whether the open palette lists any entry.
@@ -1131,54 +1155,78 @@ fn prompt_request(agent: AgentId, text: String) -> Outgoing {
     )
 }
 
+/// The levels the menu's filter finds the effort by.
+fn effort_words(harness: HarnessKind) -> &'static [Effort] {
+    match harness {
+        HarnessKind::ClaudeCode => &EFFORT_CHOICES,
+        HarnessKind::Codex => Effort::VARIANTS,
+    }
+}
+
 /// A choice of a setting row of the palette.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingChoice {
-    pub label: &'static str,
+    pub label: String,
     /// The longer label, or what the mode does.
-    pub title: &'static str,
+    pub title: String,
     pub chosen: bool,
 }
 
-/// The modes the palette offers: the mode menu's, and the agent's own when it is another.
-fn mode_choices(current: PermissionMode) -> Vec<PermissionMode> {
-    let mut modes = MODE_CHOICES.to_vec();
-    if !modes.contains(&current) {
-        modes.push(current);
+/// What a setting row says in place of its choices, `None` when it has some.
+pub fn setting_note(
+    state: &AppState,
+    summary: &AgentSummary,
+    action: MenuAction,
+) -> Option<String> {
+    if !action.is_setting() || !setting_choices(state, summary, action).is_empty() {
+        return None;
     }
-    modes
+    let note = ModelMenu::of_agent(state, summary).listing_note();
+    Some(note.unwrap_or_else(|| {
+        if action == MenuAction::Effort {
+            "This model has no levels".to_owned()
+        } else {
+            format!("{} lists no model", harnesses::name(summary.harness))
+        }
+    }))
 }
 
 /// The choices of a setting row, for the agent of `summary`. Empty for an action.
-pub fn setting_choices(summary: &AgentSummary, action: MenuAction) -> Vec<SettingChoice> {
+pub fn setting_choices(
+    state: &AppState,
+    summary: &AgentSummary,
+    action: MenuAction,
+) -> Vec<SettingChoice> {
     match action {
         MenuAction::Model => {
+            let menu = ModelMenu::of_agent(state, summary);
             let current = summary
                 .model
                 .as_deref()
-                .map(format::model_label)
-                .unwrap_or_default();
-            let choices = MODEL_CHOICES.iter().map(|choice| SettingChoice {
-                label: choice.label,
-                title: choice.label,
-                chosen: current.starts_with(choice.label),
+                .and_then(|model| menu.chosen(model));
+            let choices = menu.models.iter().map(|choice| SettingChoice {
+                label: choice.label.clone(),
+                title: choice.label.clone(),
+                chosen: current == Some(choice),
             });
             choices.collect()
         }
         MenuAction::Effort => {
-            let choices = Effort::VARIANTS.iter().map(|&effort| SettingChoice {
-                label: format::effort_short_label(effort),
-                title: format::effort_label(effort),
+            let menu = ModelMenu::of_agent(state, summary);
+            let efforts = menu.efforts(summary.model.as_deref());
+            let choices = efforts.into_iter().map(|effort| SettingChoice {
+                label: format::effort_short_label(effort).to_owned(),
+                title: format::effort_label(effort).to_owned(),
                 chosen: summary.effort == Some(effort),
             });
             choices.collect()
         }
         MenuAction::Mode => {
-            let choices = mode_choices(summary.mode)
+            let choices = model_menu::modes(summary.harness, Some(summary.mode))
                 .into_iter()
                 .map(|mode| SettingChoice {
-                    label: format::mode_label(mode),
-                    title: format::mode_description(mode),
+                    label: format::mode_label(summary.harness, mode).to_owned(),
+                    title: format::mode_description(summary.harness, mode).to_owned(),
                     chosen: summary.mode == mode,
                 });
             choices.collect()
@@ -1206,14 +1254,17 @@ pub fn choose_setting(
     let Some(entry) = state.agents.get(&agent) else {
         return Vec::new();
     };
+    let summary = &entry.summary;
     let requests = match action {
-        MenuAction::Model => MODEL_CHOICES
+        MenuAction::Model => ModelMenu::of_agent(state, summary)
+            .models
             .get(index)
-            .map(|choice| set_model(agent, choice.alias.to_owned())),
-        MenuAction::Effort => Effort::VARIANTS
+            .map(|choice| set_model(agent, choice.model.clone())),
+        MenuAction::Effort => ModelMenu::of_agent(state, summary)
+            .efforts(summary.model.as_deref())
             .get(index)
             .map(|&effort| set_effort(agent, effort)),
-        MenuAction::Mode => mode_choices(entry.summary.mode)
+        MenuAction::Mode => model_menu::modes(summary.harness, Some(summary.mode))
             .get(index)
             .map(|&mode| set_mode(agent, mode)),
         MenuAction::AttachImage
@@ -1231,9 +1282,9 @@ pub fn choose_setting(
 }
 
 /// Left and Right on the highlighted setting, once Up or Down moved the highlight to it: its
-/// previous or next choice. An unknown effort counts from the default level. Nothing moves past
-/// the first or the last. `None` when the keys are not the setting's: they move the filter's
-/// caret then.
+/// previous or next choice. An unknown effort counts from the default level, and one the menu
+/// lacks from above the last. Nothing moves past the first or the last. `None` when the keys are
+/// not the setting's: they move the filter's caret then.
 pub fn palette_step(
     state: &AppState,
     drafts: &Drafts,
@@ -1253,7 +1304,7 @@ pub fn palette_step(
     if !action.is_setting() {
         return None;
     }
-    let choices = setting_choices(&entry.summary, action);
+    let choices = setting_choices(state, &entry.summary, action);
     let direction = match step {
         Step::Previous => Direction::Up,
         Step::Next => Direction::Down,
@@ -1261,8 +1312,9 @@ pub fn palette_step(
     let current = choices
         .iter()
         .position(|choice| choice.chosen)
-        .or_else(|| unknown_value_choice(action));
+        .or_else(|| unlisted_value_choice(state, &entry.summary, action));
     let next = match current {
+        Some(above) if above >= choices.len() && direction == Direction::Down => above,
         Some(current) => moved(current, choices.len(), direction),
         None => 0,
     };
@@ -1272,13 +1324,23 @@ pub fn palette_step(
     Some(choose_setting(state, agent, action, next))
 }
 
-/// The choice a setting counts from when the agent's value is unknown: the default effort level.
-/// A model counts from its first choice, and a mode is always known.
-fn unknown_value_choice(action: MenuAction) -> Option<usize> {
+/// The choice a setting counts from when the agent's value is none of the choices: the default
+/// level for an unknown effort, and the place after the last for a level above those of the menu. A
+/// model counts from its first choice, and a mode is always one of the choices.
+fn unlisted_value_choice(
+    state: &AppState,
+    summary: &AgentSummary,
+    action: MenuAction,
+) -> Option<usize> {
     match action {
-        MenuAction::Effort => Effort::VARIANTS
-            .iter()
-            .position(|&effort| effort == DEFAULT_EFFORT),
+        MenuAction::Effort => {
+            let menu = ModelMenu::of_agent(state, summary);
+            let efforts = menu.efforts(summary.model.as_deref());
+            if summary.effort > efforts.last().copied() {
+                return Some(efforts.len());
+            }
+            efforts.iter().position(|&effort| effort == DEFAULT_EFFORT)
+        }
         MenuAction::Model
         | MenuAction::Mode
         | MenuAction::AttachImage
@@ -1312,7 +1374,7 @@ pub(super) fn moved(index: usize, count: usize, direction: Direction) -> usize {
     }
 }
 
-/// Adds the image to the draft, unless Claude would refuse it for its size.
+/// Adds the image to the draft, unless it is over the size a prompt takes.
 pub fn add_image(drafts: &mut Drafts, agent: AgentId, image: Image) -> Result<(), ImageTooLarge> {
     let images = drafts
         .draft(agent)
@@ -1343,7 +1405,10 @@ pub fn send_prompt(
     let text = typed
         .as_deref()
         .or_else(|| drafts.draft(agent).map(|draft| draft.text.as_str()));
-    if let Some(reload) = text.and_then(reload::typed) {
+    let reload = text
+        .and_then(reload::typed)
+        .filter(|reload| reload::offered(state, agent).contains(reload));
+    if let Some(reload) = reload {
         let Some(request) = reload::start(state, agent, reload) else {
             return Vec::new();
         };
@@ -2738,8 +2803,12 @@ pub fn step_block(state: &mut AppState, block: Block, direction: Direction, show
 }
 
 /// Folds or unfolds a floating block, or opens its badge's popover while the blocks show as
-/// badges. Opening the MCP servers asks Claude Code for their status.
+/// badges. Opening the MCP servers asks Claude Code for their status. A block the agent's program
+/// has no use for does nothing.
 pub fn toggle_block(state: &mut AppState, agent: AgentId, block: Block) -> Vec<Outgoing> {
+    if !blocks_view::has_block(state, agent, block) {
+        return Vec::new();
+    }
     let opening = if blocks_view::shows_badges(state, agent) {
         let opening = state.ui.badge != Some(block);
         state.ui.badge = opening.then_some(block);
@@ -2775,7 +2844,8 @@ pub fn ask_mcp_status(state: &AppState, agent: AgentId) -> Vec<Outgoing> {
     }]
 }
 
-/// Opens or closes the usage card. Opening it asks Claude Code for the context usage now.
+/// Opens or closes the usage card. Opening it asks Claude Code for the context usage now. Codex
+/// tells it by itself, and refuses the request.
 pub fn toggle_usage(state: &mut AppState, agent: AgentId) -> Vec<Outgoing> {
     state.ui.toggle_popover(Popover::Usage);
     let opened = state.ui.popover == Some(Popover::Usage);
@@ -2783,6 +2853,7 @@ pub fn toggle_usage(state: &mut AppState, agent: AgentId) -> Vec<Outgoing> {
         .agents
         .get_mut(&agent)
         .filter(|entry| opened && entry.summary.status != AgentStatus::Exited)
+        .filter(|entry| entry.summary.harness == HarnessKind::ClaudeCode)
     else {
         return Vec::new();
     };
@@ -2795,6 +2866,16 @@ pub fn toggle_usage(state: &mut AppState, agent: AgentId) -> Vec<Outgoing> {
         },
         to: MachineId::of(agent),
     }]
+}
+
+/// The task that stops the running call `item` of `agent`. `None` when the agent's program cannot
+/// stop one call.
+pub fn call_task(state: &AppState, agent: AgentId, item: ItemId) -> Option<BackgroundTaskId> {
+    if harnesses::agent_lacks(state, agent, Capability::StopTask) {
+        return None;
+    }
+    let task = state.agents.get(&agent)?.call_task(item)?;
+    Some(task.id.clone())
 }
 
 pub fn stop_task(agent: AgentId, task: BackgroundTaskId) -> Vec<Outgoing> {
@@ -3093,9 +3174,15 @@ pub fn show_all_agents(state: &mut AppState) {
         .take_if(|popover| *popover == Popover::ShownStatuses);
 }
 
+/// Whether a closed agent's conversation can be opened again: its harness keeps past sessions.
+pub fn can_reopen(state: &AppState, summary: &AgentSummary) -> bool {
+    let machine = MachineId::of(summary.id);
+    !harnesses::lacks(state, machine, summary.harness, Capability::PastSessions)
+}
+
 /// What closing the agent would lose, as the confirmation says it, or `None` when nothing would
 /// be lost and the agent closes at once.
-pub fn close_warning(entry: &AgentEntry, drafts: &Drafts) -> Option<String> {
+pub fn close_warning(state: &AppState, entry: &AgentEntry, drafts: &Drafts) -> Option<String> {
     let mut losses = Vec::new();
     match profiles::turn_status(&entry.summary) {
         AgentStatus::Working => losses.push("is working"),
@@ -3108,6 +3195,9 @@ pub fn close_warning(entry: &AgentEntry, drafts: &Drafts) -> Option<String> {
     {
         losses.push("holds a message you have not sent");
     }
+    if entry.summary.turns > 0 && !can_reopen(state, &entry.summary) {
+        losses.push("cannot be opened again once closed");
+    }
     if losses.is_empty() {
         return None;
     }
@@ -3119,7 +3209,7 @@ pub fn request_close(state: &mut AppState, drafts: &mut Drafts, agent: AgentId) 
     let Some(entry) = state.agents.get(&agent) else {
         return Vec::new();
     };
-    if close_warning(entry, drafts).is_some() {
+    if close_warning(state, entry, drafts).is_some() {
         state.ui.popover = None;
         state.ui.dialog = Some(Dialog::CloseAgent(agent));
         return Vec::new();
@@ -3146,6 +3236,11 @@ pub fn close_agent(state: &mut AppState, drafts: &mut Drafts, agent: AgentId) ->
     };
     state.ui.closing.insert(agent);
     state.ui.note_closed(&entry.summary, before, project);
+    if !can_reopen(state, &entry.summary)
+        && let Some(closed) = &mut state.ui.closed
+    {
+        closed.session = None;
+    }
     if state.ui.selected == Some(agent) {
         match neighbour.filter(|_| state.ui.selection == SelectionRule::FirstRow) {
             Some(next) => select_agent(state, next),
@@ -3265,14 +3360,22 @@ const NEW_AGENT_MODEL: &str = format::OPUS.alias;
 /// one the page carries over.
 const NEW_AGENT_MODE: PermissionMode = PermissionMode::Auto;
 
+/// The model a new agent of `harness` starts with when it copies none. Codex takes the one of its
+/// own settings.
+fn starting_model(harness: HarnessKind) -> Option<String> {
+    match harness {
+        HarnessKind::ClaudeCode => Some(NEW_AGENT_MODEL.to_owned()),
+        HarnessKind::Codex => None,
+    }
+}
+
 /// Opens the new agent page as a copy of the selected agent, else of the last agent started
 /// (`AppState::copied_agent`): on its machine, its project when it was picked by hand, its
-/// model, effort and permission mode. The selected agent's folder and profile follow too
-/// (`opening_folder`, `profiles::new_agent_profile`). A machine that does not answer gives way
-/// to this computer and its last used folder. Without an agent, the model and mode are Opus and
-/// Auto. A mode the mode menu does not offer, or Plan, which is usually for a while, is not
-/// carried over. The past sessions are listed again, since sessions end and start while the app
-/// runs. A new agent page already open shows, with what its fields hold.
+/// model, effort and permission mode (`copy_choices`). The selected agent's folder and profile
+/// follow too (`opening_folder`, `profiles::new_agent_profile`). A machine that does not answer
+/// gives way to this computer and its last used folder. The past sessions are listed again, since
+/// sessions end and start while the app runs. A new agent page already open shows, with what its
+/// fields hold.
 pub fn open_new_agent(state: &mut AppState, drafts: &mut Drafts) {
     if state.ui.pages.new_agent().is_some() {
         pages::show(state, PageKey::NewAgent);
@@ -3298,18 +3401,14 @@ pub fn open_new_agent(state: &mut AppState, drafts: &mut Drafts) {
     let project = copied
         .filter(|summary| MachineId::of(summary.id) == machine)
         .and_then(|summary| projects::moved_to(state, summary.id));
-    let model = copied
-        .and_then(|summary| summary.model.as_deref())
-        .and_then(format::model_alias)
-        .unwrap_or(NEW_AGENT_MODEL)
-        .to_owned();
-    let effort = copied
-        .filter(|summary| summary.effort_source == EffortSource::Chosen)
-        .and_then(|summary| summary.effort);
-    let mode = copied
-        .map(|summary| summary.mode)
-        .filter(|mode| MODE_CHOICES.contains(mode) && *mode != PermissionMode::Plan)
-        .unwrap_or(NEW_AGENT_MODE);
+    let mut form = NewAgentForm {
+        machine,
+        selected,
+        project,
+        defaults_folder: PathBuf::from(folder.trim()),
+        ..NewAgentForm::default()
+    };
+    copy_choices(state, copied, &mut form);
     if let Some(known) = state.machines.get_mut(machine) {
         if known.sessions != Loadable::Loading {
             known.sessions = Loadable::NotRequested;
@@ -3317,24 +3416,43 @@ pub fn open_new_agent(state: &mut AppState, drafts: &mut Drafts) {
         known.sign_ins.refresh();
         claude_defaults::forget_failures(known);
     }
-    pages::open(
-        state,
-        Page::NewAgent(NewAgentForm {
-            machine,
-            model: Some(model),
-            effort,
-            mode: Some(mode),
-            selected,
-            project,
-            defaults_folder: PathBuf::from(folder.trim()),
-            ..NewAgentForm::default()
-        }),
-    );
+    pages::open(state, Page::NewAgent(form));
     drafts.new_agent = NewAgentDraft::default();
     *drafts.folder_mut(FieldOwner::NewAgent) = FolderDraft {
         text: folder,
         highlighted: None,
     };
+}
+
+/// Gives `form` the model, the effort and the permission mode of the agent it copies. The model and
+/// the effort come only from an agent of the same program, and for Codex of the same profile, since
+/// another login may have other models. A mode Claude Code's menu does not offer is left out, and
+/// so is Plan, which is usually for a while.
+fn copy_choices(state: &AppState, copied: Option<&AgentSummary>, form: &mut NewAgentForm) {
+    let profile = profiles::new_agent_profile(state, form);
+    let harness = profiles::harness(state, form.machine, profile);
+    let same_models = copied.filter(|summary| match harness {
+        HarnessKind::ClaudeCode => summary.harness == harness,
+        HarnessKind::Codex => {
+            MachineId::of(summary.id) == form.machine && summary.profile == profile
+        }
+    });
+    form.model = same_models
+        .and_then(|summary| summary.model.as_deref())
+        .and_then(|model| match harness {
+            HarnessKind::ClaudeCode => format::model_alias(model),
+            HarnessKind::Codex => Some(model),
+        })
+        .map(str::to_owned)
+        .or_else(|| starting_model(harness));
+    form.effort = same_models
+        .filter(|summary| summary.effort_source == EffortSource::Chosen)
+        .and_then(|summary| summary.effort);
+    let mode = copied.map(|summary| summary.mode).filter(|mode| {
+        let offered = format::mode_choices(HarnessKind::ClaudeCode).contains(mode);
+        offered && *mode != PermissionMode::Plan
+    });
+    form.mode = Some(mode.unwrap_or(NEW_AGENT_MODE));
 }
 
 /// A field of the new agent page's "Start in a folder" tab.
@@ -3358,6 +3476,38 @@ pub fn with_new_agent_form(state: &mut AppState, change: impl FnOnce(&mut NewAge
     if let Some(form) = state.ui.pages.new_agent_mut() {
         change(form);
     }
+}
+
+/// Changes the page's profile, or the machine it follows. A model or an effort of one harness
+/// means nothing to another: both start again when the change ends in another harness. A profile of
+/// the same harness keeps those it has too.
+pub(super) fn change_new_agent_profile(
+    state: &mut AppState,
+    change: impl FnOnce(&mut NewAgentForm),
+) {
+    let runs = |state: &AppState| {
+        let form = state.ui.pages.new_agent()?;
+        let profile = profiles::new_agent_profile(state, form);
+        let harness = profiles::harness(state, form.machine, profile);
+        Some((form.machine, profile, harness))
+    };
+    let before = runs(state);
+    with_new_agent_form(state, change);
+    let after = runs(state);
+    let Some((machine, profile, harness)) = after.filter(|_| after != before) else {
+        return;
+    };
+    let same_harness = before.is_some_and(|(.., before)| before == harness);
+    let menu = ModelMenu::of(state, machine, profile);
+    with_new_agent_form(state, |form| {
+        if same_harness {
+            (form.model, form.effort) = menu.kept(form.model.take(), form.effort);
+        } else {
+            form.model = starting_model(harness);
+            form.effort = None;
+            form.mode = harnesses::accepted_mode(harness, form.mode);
+        }
+    });
 }
 
 pub fn start_agent(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
@@ -3481,7 +3631,7 @@ pub fn pick_new_agent_machine(
         draft.text.clone_from(text);
         draft.highlighted = None;
     }
-    with_new_agent_form(state, |form| {
+    change_new_agent_profile(state, |form| {
         form.machine = machine;
         form.folders = None;
         form.profile = None;
@@ -3525,11 +3675,18 @@ pub fn pick_new_agent_project(
     new_folder
 }
 
-/// Picks the new agent's model, `None` for Claude Code's default, and closes the menu. The
-/// page asks for its defaults in the folder the field names now.
+/// Picks the new agent's model, `None` for the default one, and closes the menu. The page asks for
+/// the defaults of the folder the field names now.
 pub fn pick_new_agent_model(state: &mut AppState, drafts: &Drafts, model: Option<String>) {
+    let Some(form) = state.ui.pages.new_agent() else {
+        return;
+    };
+    let profile = profiles::new_agent_profile(state, form);
+    let efforts = ModelMenu::of(state, form.machine, profile).efforts(model.as_deref());
     with_new_agent_form(state, |form| {
         form.model = model;
+        // The model may lack the effort picked for another.
+        form.effort = form.effort.filter(|effort| efforts.contains(effort));
         form.menu = None;
     });
     claude_defaults::take_folder(state, drafts);
@@ -3675,7 +3832,7 @@ mod tests {
     use cockpit_client::RequestError;
     use cockpit_protocol::{
         AgentDetails, AskedQuestion, Base64, ChangedFile, CommandKind, CommitHash,
-        CredentialSource, EditTexts, ErrorBody, ErrorCode, FileEdit, HarnessKind, HistoryPage,
+        CredentialSource, EditTexts, ErrorBody, ErrorCode, FileEdit, HarnessInfo, HistoryPage,
         ImageMediaType, Method, NoticeKind, OlderItems, Position, Profile, QuestionOption,
         Repository, ResponseBody, SessionUse, Timestamp, ToolCall, ToolCallStatus, TranscriptItem,
         UserMessage,
@@ -3686,7 +3843,8 @@ mod tests {
     use crate::prefs::{CommentPlacement, ProjectSplit};
     use crate::state::app_state::ConnectionState;
     use crate::state::fixtures::{
-        MACHINE, ids, placed, state_with, summary, the_machine, the_machine_mut,
+        MACHINE, codex_state, ids, placed, profile_of, state_with, summary, the_machine,
+        the_machine_mut,
     };
     use crate::state::grouping::GroupKey;
     use crate::state::requests::{apply_response, needed_requests};
@@ -3882,7 +4040,7 @@ mod tests {
         );
         // The palette opened again while the request was on its way asks nothing more.
         assert_eq!((first.len(), second.len()), (1, 0));
-        assert_eq!(agent_commands(&state, agent()).len(), 1);
+        assert_eq!(state.agents[&agent()].commands.len(), 1);
     }
 
     /// Appends a notice with the id `id` to the agent's transcript.
@@ -4427,6 +4585,83 @@ mod tests {
         assert_eq!(pick_on("").as_deref(), Some("/review "));
     }
 
+    #[test]
+    fn a_running_call_stops_alone_only_where_the_program_can_stop_a_task() {
+        use cockpit_protocol::{BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus};
+
+        let call = ItemId::new(1);
+        let stops = |mut state: AppState| {
+            let entry = state.agents.get_mut(&agent()).unwrap();
+            entry.transcript.append(TranscriptItem {
+                id: call,
+                parent: None,
+                body: ItemBody::ToolCall(ToolCall {
+                    tool: "Shell".to_owned(),
+                    summary: "cargo test".to_owned(),
+                    kind: None,
+                    input: serde_json::Value::Null,
+                    status: ToolCallStatus::Running,
+                    output: None,
+                    exit_code: None,
+                    edit: None,
+                }),
+            });
+            entry.details = Loadable::Loaded(AgentDetails {
+                background_tasks: vec![BackgroundTask {
+                    id: BackgroundTaskId::new("task-1".to_owned()),
+                    kind: BackgroundTaskKind::Command,
+                    description: "cargo test".to_owned(),
+                    status: BackgroundTaskStatus::Running,
+                    started_at: Timestamp::from_unix_millis(0),
+                    ended_at: None,
+                    tool_calls: 0,
+                    call: Some(call),
+                }],
+                ..AgentDetails::default()
+            });
+            call_task(&state, agent(), call).is_some()
+        };
+        let working = || vec![summary(1, AgentStatus::Working)];
+
+        assert!(stops(state_with(working())));
+        assert!(!stops(codex_state(working())));
+    }
+
+    #[test]
+    fn a_program_without_commands_opens_its_menu_on_the_actions_alone() {
+        let mut state = codex_state(vec![summary(1, AgentStatus::Idle)]);
+        state.ui.selected = Some(agent());
+        let mut drafts = Drafts::default();
+        let slash = "/reload-skills".to_owned();
+        let caret = Utf16Offset::end_of(&slash);
+
+        let typed = composer_input(&state, &mut drafts, agent(), slash, caret);
+        let sent = send_prompt(
+            &mut state,
+            &mut drafts,
+            agent(),
+            None,
+            PromptDelivery::Steer,
+        );
+        let asked = toggle_palette(&mut state, &mut drafts, agent());
+        let entries = open_palette_entries(&state, &drafts, agent());
+
+        assert_eq!(typed, None);
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [Outgoing {
+                    request: Request::AgentPrompt(_),
+                    ..
+                }]
+            ),
+            "Codex gets it as text"
+        );
+        assert!(asked.is_empty());
+        assert_eq!(entries.len(), MenuAction::VARIANTS.len());
+        assert!(entries.contains(&PaletteEntry::Action(MenuAction::CompactConversation)));
+    }
+
     /// Opens the palette with the slash button, filtered by `query` as if typed in its field.
     fn open_menu(state: &mut AppState, drafts: &mut Drafts, query: &str) {
         if state.ui.popover != Some(Popover::Palette(PaletteOrigin::Button)) {
@@ -4437,7 +4672,10 @@ mod tests {
 
     /// The entries as the palette names them.
     fn entry_names(commands: &[SlashCommand], query: &str, origin: PaletteOrigin) -> Vec<String> {
-        let entries = palette_entries(commands, query, CommandMatch::Anywhere, origin);
+        let mut entry = AgentEntry::new(summary(1, AgentStatus::Idle));
+        entry.commands = commands.to_vec();
+        let state = AppState::new();
+        let entries = palette_entries(&state, &entry, query, CommandMatch::Anywhere, origin);
         let names = entries.into_iter().map(|entry| match entry {
             PaletteEntry::Action(action) => action.label().to_owned(),
             PaletteEntry::Command(command) => format!("/{}", command.name),
@@ -4452,7 +4690,7 @@ mod tests {
         query: &str,
         how: CommandMatch,
     ) -> Vec<&'command SlashCommand> {
-        let entries = palette_entries(commands, query, how, PaletteOrigin::Typed);
+        let entries = command_entries(commands, Reload::VARIANTS, query, how);
         let commands = entries.into_iter().filter_map(|entry| match entry {
             PaletteEntry::Command(command) => Some(command),
             PaletteEntry::Action(_) | PaletteEntry::Reload(_) => None,
@@ -4560,7 +4798,7 @@ mod tests {
         let mut drafts = Drafts::default();
         drafts.draft_mut(AgentId::new(3)).text = "One more thing".to_owned();
         let warning = |state: &AppState, drafts: &Drafts, agent: u32| {
-            close_warning(&state.agents[&AgentId::new(agent)], drafts)
+            close_warning(state, &state.agents[&AgentId::new(agent)], drafts)
         };
 
         let working = warning(&state, &drafts, 2);
@@ -5690,7 +5928,7 @@ mod tests {
             })]
         );
         assert!(
-            setting_choices(summary, MenuAction::Effort)
+            setting_choices(&state, summary, MenuAction::Effort)
                 .iter()
                 .all(|choice| !choice.chosen)
         );
@@ -5698,6 +5936,62 @@ mod tests {
             state.ui.popover,
             Some(Popover::Palette(PaletteOrigin::Button))
         );
+    }
+
+    /// Codex has levels above those of the menu, and a client can set them.
+    #[test]
+    fn a_level_the_menu_lacks_counts_above_its_last() {
+        for level in [Effort::Ultra, Effort::Persistent] {
+            let mut state = state(AgentStatus::Idle);
+            let mut drafts = Drafts::default();
+            if let Some(entry) = state.agents.get_mut(&agent()) {
+                entry.summary.effort = Some(level);
+            }
+            open_menu(&mut state, &mut drafts, "effort");
+            palette_move(&state, &mut drafts, agent(), Direction::Up);
+
+            let lower = palette_step(&state, &drafts, agent(), Step::Previous).unwrap_or_default();
+            let higher = palette_step(&state, &drafts, agent(), Step::Next);
+
+            assert_eq!(
+                sent(&lower),
+                [&Request::AgentSetEffort(SetEffortParams {
+                    agent: agent(),
+                    effort: Effort::Max,
+                })]
+            );
+            assert_eq!(higher, Some(Vec::new()), "{level:?} stays");
+        }
+    }
+
+    #[test]
+    fn the_menus_filter_finds_a_level_that_codex_alone_has() {
+        let shows_effort = |harness| {
+            let entries = matching_actions(MenuAction::VARIANTS, harness, "ultra");
+            entries.contains(&PaletteEntry::Action(MenuAction::Effort))
+        };
+
+        assert!(shows_effort(HarnessKind::Codex));
+        assert!(!shows_effort(HarnessKind::ClaudeCode));
+    }
+
+    /// The app does not know this agent's models, and Codex would fail each turn on one of Claude.
+    #[test]
+    fn the_arrow_keys_give_a_codex_agent_no_claude_model() {
+        let mut state = state(AgentStatus::Idle);
+        let mut drafts = Drafts::default();
+        if let Some(entry) = state.agents.get_mut(&agent()) {
+            entry.summary.harness = HarnessKind::Codex;
+            entry.summary.model = Some("gpt-example".to_owned());
+        }
+        open_menu(&mut state, &mut drafts, "model");
+        palette_move(&state, &mut drafts, agent(), Direction::Up);
+
+        for step in [Step::Previous, Step::Next] {
+            let requests = palette_step(&state, &drafts, agent(), step);
+
+            assert_eq!(requests, Some(Vec::new()));
+        }
     }
 
     /// Typing "eff" highlights Effort: Left to fix a typo must move the caret, not send
@@ -5871,7 +6165,7 @@ mod tests {
         assert_eq!(
             ImageTooLarge::check(7_654_321).map_err(|too_large| too_large.note("shot.png")),
             Err(
-                "shot.png was not attached: it is 7.3 MB, and Claude reads images up to 5 MB."
+                "shot.png was not attached: it is 7.3 MB, and an image can be up to 5 MB."
                     .to_owned()
             )
         );
@@ -8115,6 +8409,166 @@ mod tests {
                 Some(PermissionMode::Default)
             )
         );
+    }
+
+    /// A Codex agent of the profile Side selected, beside the Claude Code profile Main.
+    fn with_codex_agent() -> AppState {
+        let mut codex = summary(1, AgentStatus::Idle);
+        codex.harness = HarnessKind::Codex;
+        codex.profile = ProfileId::new(1);
+        codex.model = Some("gpt-example".to_owned());
+        codex.effort = Some(Effort::Ultra);
+        codex.mode = PermissionMode::Auto;
+        codex.session = Some(SessionId::new("thread-1".to_owned()));
+        let mut state = state_with(vec![codex]);
+        let known = the_machine_mut(&mut state);
+        known.connection = ConnectionState::Connected;
+        known.profiles = vec![
+            profile_of(HarnessKind::ClaudeCode, 0, "Main"),
+            profile_of(HarnessKind::Codex, 1, "Side"),
+        ];
+        state.ui.selected = Some(AgentId::new(1));
+        state
+    }
+
+    fn form_choices(state: &AppState) -> (Option<String>, Option<Effort>, Option<PermissionMode>) {
+        match state.ui.pages.new_agent() {
+            Some(form) => (form.model.clone(), form.effort, form.mode),
+            None => panic!("expected the new agent page"),
+        }
+    }
+
+    /// A Codex agent on "opus" fails its first turn, and Claude Code refuses "ultra". Codex has no
+    /// plan mode.
+    #[test]
+    fn the_new_agent_form_gives_each_harness_choices_it_takes() {
+        let mut state = with_codex_agent();
+        let mut drafts = Drafts::default();
+        open_new_agent(&mut state, &mut drafts);
+        let copied = form_choices(&state);
+
+        profiles::pick_new_agent_profile(&mut state, &mut drafts, ProfileId::DEFAULT);
+        let claude = form_choices(&state);
+        with_new_agent_form(&mut state, |form| {
+            form.effort = Some(Effort::Max);
+            form.mode = Some(PermissionMode::Plan);
+        });
+        profiles::pick_new_agent_profile(&mut state, &mut drafts, ProfileId::DEFAULT);
+        let same = form_choices(&state);
+        profiles::pick_new_agent_profile(&mut state, &mut drafts, ProfileId::new(1));
+        let codex = form_choices(&state);
+
+        let auto = Some(PermissionMode::Auto);
+        let opus = Some("opus".to_owned());
+        let model = Some("gpt-example".to_owned());
+        assert_eq!(copied, (model, Some(Effort::Ultra), auto));
+        assert_eq!(claude, (opus.clone(), None, auto));
+        assert_eq!(same, (opus, Some(Effort::Max), Some(PermissionMode::Plan)));
+        assert_eq!(codex, (None, None, Some(PermissionMode::Default)));
+    }
+
+    /// Two logins to Codex may have other models, and a model may lack a level another has.
+    #[test]
+    fn the_new_agent_form_keeps_a_model_only_for_a_profile_that_has_it() {
+        let mut state = model_menu::tests::listed_state();
+        if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
+            entry.summary.effort = Some(Effort::Ultra);
+            entry.summary.effort_source = EffortSource::Chosen;
+        }
+        let lab = profile_of(HarnessKind::Codex, 2, "Lab");
+        the_machine_mut(&mut state).profiles.push(lab);
+        let mut drafts = Drafts::default();
+        open_new_agent(&mut state, &mut drafts);
+        let copied = form_choices(&state);
+
+        profiles::pick_new_agent_profile(&mut state, &mut drafts, ProfileId::new(1));
+        let same = form_choices(&state);
+        profiles::pick_new_agent_profile(&mut state, &mut drafts, ProfileId::new(2));
+        let other = form_choices(&state);
+
+        let mode = Some(PermissionMode::Default);
+        let large = Some("model-large".to_owned());
+        assert_eq!(copied, (large, Some(Effort::Ultra), mode));
+        assert_eq!(same, copied);
+        assert_eq!(other, (None, None, mode));
+    }
+
+    #[test]
+    fn a_machine_whose_profile_has_another_harness_takes_its_own_choices() {
+        let mut state = with_codex_agent();
+        let devbox = MachineId::new(1);
+        let mut known = MachineState::new(DaemonLabel::ssh("devbox".to_owned()));
+        known.connection = ConnectionState::Connected;
+        known.profiles = vec![profile_of(HarnessKind::ClaudeCode, 0, "Main")];
+        state.machines.insert(devbox, known);
+        let mut drafts = Drafts::default();
+        open_new_agent(&mut state, &mut drafts);
+
+        pick_new_agent_machine(&mut state, &mut drafts, devbox);
+
+        assert_eq!(
+            form_choices(&state),
+            (Some("opus".to_owned()), None, Some(PermissionMode::Auto))
+        );
+    }
+
+    /// The daemon lists no past session of Codex, so nothing brings the conversation back.
+    #[test]
+    fn closing_an_agent_that_cannot_come_back_asks_first_and_offers_no_undo() {
+        let mut state = with_codex_agent();
+        let mut drafts = Drafts::default();
+        the_machine_mut(&mut state).harnesses = vec![HarnessInfo {
+            kind: HarnessKind::Codex,
+            capabilities: vec![Capability::PlanUsage],
+        }];
+        if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
+            entry.summary.turns = 3;
+        }
+
+        let asked = request_close(&mut state, &mut drafts, AgentId::new(1));
+        let dialog = state.ui.dialog.clone();
+        close_agent(&mut state, &mut drafts, AgentId::new(1));
+
+        assert!(asked.is_empty());
+        assert_eq!(dialog, Some(Dialog::CloseAgent(AgentId::new(1))));
+        assert_eq!(state.ui.closed.map(|closed| closed.session), Some(None));
+    }
+
+    #[test]
+    fn a_harness_with_past_sessions_and_an_agent_without_a_turn_close_at_once() {
+        let mut past_sessions = with_codex_agent();
+        the_machine_mut(&mut past_sessions).harnesses = vec![HarnessInfo {
+            kind: HarnessKind::Codex,
+            capabilities: vec![Capability::PastSessions],
+        }];
+        if let Some(entry) = past_sessions.agents.get_mut(&AgentId::new(1)) {
+            entry.summary.turns = 3;
+        }
+        let mut no_turn = with_codex_agent();
+        the_machine_mut(&mut no_turn).harnesses = vec![HarnessInfo {
+            kind: HarnessKind::Codex,
+            capabilities: Vec::new(),
+        }];
+
+        for state in [&mut past_sessions, &mut no_turn] {
+            let requests = request_close(state, &mut Drafts::default(), AgentId::new(1));
+
+            assert_eq!(sent_close(&requests), Some(AgentId::new(1)));
+        }
+        let undo = past_sessions.ui.closed.and_then(|closed| closed.session);
+        assert_eq!(undo, Some(SessionId::new("thread-1".to_owned())));
+    }
+
+    /// Codex tells its context by itself, and refuses the request with an error.
+    #[test]
+    fn the_usage_card_of_a_codex_agent_asks_nothing() {
+        let mut state = with_codex_agent();
+
+        let requests = toggle_usage(&mut state, AgentId::new(1));
+
+        assert!(requests.is_empty(), "{requests:?}");
+        assert_eq!(state.ui.popover, Some(Popover::Usage));
+        assert!(!state.agents[&AgentId::new(1)].context_loading);
     }
 
     #[test]

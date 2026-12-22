@@ -5,21 +5,22 @@ use std::io;
 use std::path::PathBuf;
 
 use anyhow::bail;
+use clap::ValueEnum;
 #[cfg(unix)]
 use cockpit_client::BRIDGE_SUBCOMMAND;
 use cockpit_client::{Backoff, Connection, Session, SessionUpdate, Transport, Welcome};
 use cockpit_protocol::{
     AgentId, AgentParams, Answer, AnswerParams, ApprovalAnswer, ApprovalDecision, Catchup,
-    CredentialSource, Effort, Event, MoveParams, PermissionMode, PlanAnswer, PlanDecision,
-    ProfileAddParams, ProfileChangeParams, ProfileParams, ProfileState, Prompt, PromptDelivery,
-    PromptParams, QuestionAnswer, RenameParams, Request, ResponseBody, StartParams,
+    CredentialSource, Effort, Event, HarnessKind, MoveParams, PermissionMode, PlanAnswer,
+    PlanDecision, ProfileAddParams, ProfileChangeParams, ProfileParams, ProfileState, Prompt,
+    PromptDelivery, PromptParams, QuestionAnswer, RenameParams, Request, ResponseBody, StartParams,
 };
 use serde::Serialize;
 use serde_json::Value;
 
 #[cfg(unix)]
 use crate::cli::SERVE_SUBCOMMAND;
-use crate::cli::{AnswerCommand, Command, PROGRAM, ProfileCommand, SSH_FLAG, Target};
+use crate::cli::{AnswerCommand, Command, HarnessArg, PROGRAM, ProfileCommand, SSH_FLAG, Target};
 use cockpit_daemon::MCP_SUBCOMMAND;
 
 /// The argument that makes a command read its text from stdin.
@@ -164,12 +165,14 @@ async fn profile(transport: &Transport, command: ProfileCommand) -> anyhow::Resu
         ProfileCommand::List => Request::ProfilesList,
         ProfileCommand::Add {
             name,
+            harness,
             folder,
             use_environment_credentials,
         } => Request::ProfilesAdd(ProfileAddParams {
             name,
             folder,
             credentials: credentials(use_environment_credentials),
+            harness: harness.into(),
         }),
         ProfileCommand::Change {
             profile,
@@ -190,8 +193,8 @@ async fn profile(transport: &Transport, command: ProfileCommand) -> anyhow::Resu
         other => bail!("unexpected answer: {}", serde_json::to_string(&other)?),
     };
     let header = format!(
-        "{:<4} {:<13} {:<7} {:<20} FOLDER",
-        "ID", "SIGN-IN", "ENV KEY", "NAME"
+        "{:<4} {:<11} {:<13} {:<7} {:<20} FOLDER",
+        "ID", "HARNESS", "SIGN-IN", "ENV KEY", "NAME"
     );
     if print_line(&header)? == Stdout::Closed {
         return Ok(());
@@ -229,13 +232,21 @@ fn profile_row(state: &ProfileState) -> anyhow::Result<String> {
         CredentialSource::SignIn => "-",
     };
     Ok(format!(
-        "{:<4} {:<13} {:<7} {:<20} {}",
+        "{:<4} {:<11} {:<13} {:<7} {:<20} {}",
         profile.id.get(),
+        harness_word(profile.harness),
         word(state.sign_in)?,
         from_environment,
         shorten(&printable(&profile.name), 20),
         printable(&profile.folder.display().to_string())
     ))
+}
+
+/// A harness as `--harness` takes it: "claude-code".
+fn harness_word(harness: HarnessKind) -> String {
+    HarnessArg::from(harness)
+        .to_possible_value()
+        .map_or_else(String::new, |value| value.get_name().to_owned())
 }
 
 /// Prints events as JSON lines until interrupted or stdout closes, reconnecting after a drop.
@@ -280,6 +291,7 @@ fn event_agent(event: &Event) -> Option<AgentId> {
         | Event::SettingsChanged(_)
         | Event::ProfilePlanUsageChanged(_)
         | Event::ProfileSpendChanged { .. }
+        | Event::ProfileSignInEnded { .. }
         | Event::ProfilesChanged { .. }
         | Event::ClaudeCommandChanged { .. } => None,
     }
@@ -389,5 +401,50 @@ fn print_line(line: &str) -> anyhow::Result<Stdout> {
         Ok(()) => Ok(Stdout::Open),
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(Stdout::Closed),
         Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cockpit_protocol::{ClaudeRoute, Profile, ProfileId, SignIn};
+
+    use super::*;
+
+    #[test]
+    fn a_profiles_row_says_its_program_as_the_harness_flag_takes_it() {
+        let row = |harness| {
+            let row = profile_row(&ProfileState {
+                profile: Profile {
+                    id: ProfileId::new(2),
+                    name: "Work".to_owned(),
+                    folder: "/home/dev/.codex-work".into(),
+                    credentials: CredentialSource::SignIn,
+                    harness,
+                },
+                sign_in: SignIn::SignedIn,
+                sign_in_command: String::new(),
+                console_sign_in_command: None,
+                login: None,
+                spend: None,
+                route: ClaudeRoute::Anthropic,
+            });
+            let row = row.unwrap();
+            row.split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            row(HarnessKind::Codex),
+            [
+                "2",
+                "codex",
+                "signed_in",
+                "-",
+                "Work",
+                "/home/dev/.codex-work"
+            ]
+        );
+        assert_eq!(row(HarnessKind::ClaudeCode)[1], "claude-code");
     }
 }

@@ -304,7 +304,9 @@ mod tests {
     use tokio::sync::mpsc;
 
     #[cfg(unix)]
-    use crate::hub::agents::STOPPED_WHILE_STARTING;
+    use crate::harness::HarnessKind;
+    #[cfg(unix)]
+    use crate::hub::agents::stopped_while_starting;
     use crate::hub::folders::{MoveStage, PendingMove};
     #[cfg(unix)]
     use crate::hub::input::HubInput;
@@ -380,6 +382,7 @@ mod tests {
                 mark: Mark::Unmarked,
                 resume_as: ResumeAs::Same,
                 task: None,
+                named: false,
             }],
         }
         .save(&state.agents_file())
@@ -815,7 +818,7 @@ mod tests {
         let starting_again = hub.agents[&agent].starting;
         process_started(&mut hub, &mut inputs).await;
 
-        let failed = [Some(STOPPED_WHILE_STARTING.to_owned())];
+        let failed = [Some(stopped_while_starting(HarnessKind::Claude))];
         assert_eq!(after_stop, failed);
         assert!(!starting_again, "the tick left the stopped agent");
         assert_eq!(failures(&hub, agent), failed);

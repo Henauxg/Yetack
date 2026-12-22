@@ -52,6 +52,7 @@ async fn an_agent_runs_and_is_still_there_after_the_app_runs_agents_again() {
     let config = DaemonConfig {
         state_dir: temp.path().join("state"),
         claude_program: env!("CARGO_BIN_EXE_fake-claude").into(),
+        codex_program: env!("CARGO_BIN_EXE_fake-codex").into(),
         claude_config_dir: temp.path().join("claude"),
         claude_config_source: ClaudeConfigSource::Home,
     };

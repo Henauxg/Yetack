@@ -54,6 +54,10 @@ pub enum Effort {
     High,
     Xhigh,
     Max,
+    /// Codex only.
+    Ultra,
+    /// Codex only.
+    Persistent,
 }
 
 /// The task list's progress, shown as "3/5".

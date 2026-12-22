@@ -1,0 +1,14 @@
+{
+  "method": "turn/completed",
+  "params": {
+    "threadId": "thread-1",
+    "turn": {
+      "id": "turn-1",
+      "items": [],
+      "status": "completed",
+      "startedAt": 1700000000,
+      "completedAt": 1700000005,
+      "durationMs": 5200
+    }
+  }
+}

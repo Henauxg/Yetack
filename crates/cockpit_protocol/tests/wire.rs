@@ -27,17 +27,17 @@ use cockpit_protocol::{
     ExportOutcome, ExportReadParams, ExportStartParams, FileChange, FileEdit, FileLocation,
     FileNow, FileStatus, FindFilesParams, FoldersListParams, FoundFile, GitBlame, GitCommitFile,
     GitFile, GitFileParams, GitIgnore, GitShowParams, GitStatus, HarnessInfo, HarnessInstall,
-    HarnessKind, HarnessLoad, HarnessParams, HarnessUpdate, HarnessVersion, HistoryPage,
-    HistoryParams, IgnoredSearch, IgnoredSearched, Image, ImageMediaType, ImportStartParams,
-    ImportWriteParams, ItemBody, ItemId, KeepRuns, LastRunWorks, LineCounts, ListDirParams,
-    LoadAverage, LoadHistory, LocateFilesParams, LogEntry, LoginKind, MachineHarness, MachineLoad,
-    MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams, MatchedLine,
-    McpCallbackParams, McpRemoveParams, McpScope, McpServer, McpServerParams, McpServerStatus,
-    McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpToolId, McpTransport, MemoryCopy,
-    MessageOrigin, Method, MissedRun, MoveParams, MoveProgress, MoveStep, Notes, NoticeKind,
-    OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PathOrigin, PendingId, PermissionMode,
-    PlaceParams, Plan, PlanAnswer, PlanDecision, PlanUsage, Position, ProcessId, Profile,
-    ProfileAddParams, ProfileChangeParams, ProfileId, ProfileParams, ProfilePlanUsage,
+    HarnessKind, HarnessLoad, HarnessModel, HarnessModels, HarnessParams, HarnessUpdate,
+    HarnessVersion, HistoryPage, HistoryParams, IgnoredSearch, IgnoredSearched, Image,
+    ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody, ItemId, KeepRuns, LastRunWorks,
+    LineCounts, ListDirParams, LoadAverage, LoadHistory, LocateFilesParams, LogEntry, LoginKind,
+    MachineHarness, MachineLoad, MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams,
+    MatchedLine, McpCallbackParams, McpRemoveParams, McpScope, McpServer, McpServerParams,
+    McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpToolId, McpTransport,
+    MemoryCopy, MessageOrigin, Method, MissedRun, MoveParams, MoveProgress, MoveStep, Notes,
+    NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PathOrigin, PendingId,
+    PermissionMode, PlaceParams, Plan, PlanAnswer, PlanDecision, PlanUsage, Position, ProcessId,
+    Profile, ProfileAddParams, ProfileChangeParams, ProfileId, ProfileParams, ProfilePlanUsage,
     ProfileSpend, ProfileState, Prompt, PromptDelivery, PromptId, PromptParams, Question,
     QuestionAnswer, QuestionOption, QueuedPromptParams, RateLimitStatus, ReadFileParams,
     ReleaseVersion, Remote, RenameParams, Repository, Request, RequestId, ResourceUse,
@@ -1025,6 +1025,7 @@ fn requests() -> Vec<Request> {
             name: "Work".to_owned(),
             folder: None,
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
         }),
         Request::ProfilesChange(ProfileChangeParams {
             profile: work_profile().id,
@@ -1038,6 +1039,15 @@ fn requests() -> Vec<Request> {
             profile: work_profile().id,
         }),
         Request::ProfilesResetSpend(ProfileParams {
+            profile: work_profile().id,
+        }),
+        Request::ProfilesModels(ProfileParams {
+            profile: ProfileId::new(2),
+        }),
+        Request::ProfilesSignIn(ProfileParams {
+            profile: work_profile().id,
+        }),
+        Request::ProfilesSignInCancel(ProfileParams {
             profile: work_profile().id,
         }),
         Request::TasksList,
@@ -1412,6 +1422,20 @@ fn response_bodies() -> Vec<ResponseBody> {
             servers: mcp_servers(),
         },
         ResponseBody::McpSignIn(McpSignIn::NotNeeded),
+        ResponseBody::CodeSignIn {
+            url: "https://example.com/device".to_owned(),
+            code: "ABCD-1234".to_owned(),
+        },
+        ResponseBody::Models(HarnessModels {
+            models: vec![HarnessModel {
+                model: "model-large".to_owned(),
+                name: "Model Large".to_owned(),
+                efforts: vec![Effort::Low, Effort::Ultra],
+                default_effort: Some(Effort::Low),
+            }],
+            default_model: Some("model-large".to_owned()),
+            default_effort: None,
+        }),
         ResponseBody::McpSignIn(McpSignIn::InBrowser {
             url: "https://claude.example/connect".to_owned(),
         }),
@@ -1727,6 +1751,10 @@ fn events() -> Vec<Event> {
             profile: work_profile().id,
             usage: plan_usage(),
         }),
+        Event::ProfileSignInEnded {
+            profile: work_profile().id,
+            error: Some("The code expired".to_owned()),
+        },
         Event::ProfileSpendChanged {
             profile: work_profile().id,
             spend: work_spend(),
@@ -2056,6 +2084,9 @@ fn method_names_are_pinned() {
             "profiles.remove",
             "profiles.refresh_usage",
             "profiles.reset_spend",
+            "profiles.models",
+            "profiles.sign_in",
+            "profiles.sign_in_cancel",
             "tasks.list",
             "tasks.save",
             "tasks.remove",
@@ -2127,6 +2158,8 @@ fn message_and_body_tags_are_pinned() {
             "context_usage",
             "mcp_servers",
             "mcp_sign_in",
+            "code_sign_in",
+            "models",
             "commands",
             "skills_reloaded",
             "plugins_reloaded",
@@ -2176,6 +2209,7 @@ fn message_and_body_tags_are_pinned() {
             "plan_usage_changed",
             "settings_changed",
             "profile_plan_usage_changed",
+            "profile_sign_in_ended",
             "profile_spend_changed",
             "profiles_changed",
             "claude_command_changed",
@@ -2258,7 +2292,7 @@ fn message_and_body_tags_are_pinned() {
 
 #[test]
 fn words_are_pinned() {
-    assert_eq!(words::<HarnessKind>(), ["claude_code"]);
+    assert_eq!(words::<HarnessKind>(), ["claude_code", "codex"]);
     assert_eq!(
         words::<Capability>(),
         [
@@ -2277,7 +2311,9 @@ fn words_are_pinned() {
             "defaults",
             "slash_commands",
             "stop_task",
-            "cost"
+            "cost",
+            "code_sign_in",
+            "model_list"
         ]
     );
     assert_eq!(words::<SearchScope>(), ["prompts", "prompts_and_answers"]);
@@ -2297,7 +2333,18 @@ fn words_are_pinned() {
             "bypassPermissions"
         ]
     );
-    assert_eq!(words::<Effort>(), ["low", "medium", "high", "xhigh", "max"]);
+    assert_eq!(
+        words::<Effort>(),
+        [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent"
+        ]
+    );
     assert_eq!(
         words::<ImageMediaType>(),
         ["image/png", "image/jpeg", "image/gif", "image/webp"]
@@ -5045,6 +5092,7 @@ fn profile_requests_on_the_wire() {
         name: "Work".to_owned(),
         folder: Some(PathBuf::from("/home/sam/.claude-work")),
         credentials: CredentialSource::Environment,
+        harness: HarnessKind::ClaudeCode,
     });
     let change = Request::ProfilesChange(ProfileChangeParams {
         profile: ProfileId::new(2),
@@ -5068,6 +5116,7 @@ fn profile_requests_on_the_wire() {
             "name": "Work",
             "folder": "/home/sam/.claude-work",
             "credentials": "environment",
+            "harness": "claude_code",
         }}),
     );
     assert_wire(
@@ -5104,6 +5153,7 @@ fn a_profile_added_with_only_a_name_takes_the_proposed_folder_and_no_api_key() {
             name: "Work".to_owned(),
             folder: None,
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
         })
     );
 }
@@ -5189,6 +5239,68 @@ fn profile_events_on_the_wire() {
             "harness": "claude_code",
         }]}),
     );
+}
+
+#[test]
+fn a_sign_in_by_a_code_and_the_models_on_the_wire() {
+    let profile = work_profile().id;
+
+    assert_wire(
+        &Request::ProfilesSignIn(ProfileParams { profile }),
+        json!({"method": "profiles.sign_in", "params": {"profile": 2}}),
+    );
+    assert_wire(
+        &Request::ProfilesSignInCancel(ProfileParams { profile }),
+        json!({"method": "profiles.sign_in_cancel", "params": {"profile": 2}}),
+    );
+    assert_wire(
+        &Request::ProfilesModels(ProfileParams { profile }),
+        json!({"method": "profiles.models", "params": {"profile": 2}}),
+    );
+    assert_wire(
+        &ResponseBody::Models(HarnessModels {
+            models: vec![HarnessModel {
+                model: "model-small".to_owned(),
+                name: "Model Small".to_owned(),
+                efforts: Vec::new(),
+                default_effort: None,
+            }],
+            default_model: None,
+            default_effort: Some(Effort::High),
+        }),
+        json!({"type": "models", "default_effort": "high",
+            "models": [{"model": "model-small", "name": "Model Small", "efforts": []}]}),
+    );
+    assert_wire(
+        &ResponseBody::CodeSignIn {
+            url: "https://example.com/device".to_owned(),
+            code: "ABCD-1234".to_owned(),
+        },
+        json!({"type": "code_sign_in", "url": "https://example.com/device", "code": "ABCD-1234"}),
+    );
+    assert_wire(
+        &Event::ProfileSignInEnded {
+            profile,
+            error: None,
+        },
+        json!({"type": "profile_sign_in_ended", "profile": 2}),
+    );
+    assert_wire(
+        &Event::ProfileSignInEnded {
+            profile,
+            error: Some("The code expired".to_owned()),
+        },
+        json!({"type": "profile_sign_in_ended", "profile": 2, "error": "The code expired"}),
+    );
+}
+
+/// An app that predates harnesses adds Claude Code profiles.
+#[test]
+fn a_profile_added_without_a_harness_is_claude_codes() {
+    let params: ProfileAddParams =
+        serde_json::from_value(json!({"name": "Work", "folder": null})).unwrap();
+
+    assert_eq!(params.harness, HarnessKind::ClaudeCode);
 }
 
 /// The event logs and `tasks.json` of a daemon from before profiles call them accounts.

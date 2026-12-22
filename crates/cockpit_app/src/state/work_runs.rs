@@ -13,9 +13,9 @@ use cockpit_protocol::{ItemBody, ItemId, NoticeKind, ToolCall, TranscriptItem};
 
 use super::call_stage::CallStage;
 use super::chat_rows::Row;
-use super::{AgentEntry, AppState, actions, file_edits};
+use super::tool_shape::{self, ToolAction};
+use super::{AgentEntry, AppState, actions};
 use crate::format;
-use crate::render::SearchTool;
 
 /// A run shorter than this shows its rows as they are.
 const MIN_RUN: usize = 2;
@@ -174,7 +174,7 @@ pub fn opens_by_default(
 pub struct WorkSummary {
     commands: usize,
     /// The files read, each once.
-    files_read: BTreeSet<String>,
+    files_read: BTreeSet<PathBuf>,
     searches: usize,
     /// The files edited, each once.
     files_edited: BTreeSet<PathBuf>,
@@ -203,15 +203,13 @@ enum CallKind {
 impl CallKind {
     fn of(call: &ToolCall) -> Self {
         if call.edit.is_some() {
-            Self::Edit
-        } else if call.tool == file_edits::BASH_TOOL {
-            Self::Command
-        } else if call.tool == file_edits::READ_TOOL {
-            Self::Read
-        } else if call.tool.parse::<SearchTool>().is_ok() {
-            Self::Search
-        } else {
-            Self::Other
+            return Self::Edit;
+        }
+        match ToolAction::of(call) {
+            ToolAction::Command => Self::Command,
+            ToolAction::Read => Self::Read,
+            ToolAction::Search => Self::Search,
+            ToolAction::Skill | ToolAction::Other => Self::Other,
         }
     }
 
@@ -288,7 +286,7 @@ impl WorkSummary {
             }
             CallKind::Command => self.commands += 1,
             CallKind::Read => {
-                self.files_read.insert(call.summary.clone());
+                self.files_read.insert(tool_shape::read_file(call));
             }
             CallKind::Search => self.searches += 1,
             CallKind::Other => self.other_calls += 1,
@@ -363,7 +361,7 @@ fn capitalized(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{EditTexts, FileEdit, ToolCallStatus};
+    use cockpit_protocol::{EditTexts, FileEdit, ToolCallStatus, ToolKind};
     use serde_json::json;
 
     use crate::state::chat_rows;
@@ -664,6 +662,32 @@ mod tests {
         );
         assert_eq!(summary.failed, 1);
         assert!(!summary.running);
+    }
+
+    #[test]
+    fn a_run_counts_shell_commands_by_what_they_do() {
+        let shell = |id: u32, command: &str, kind: ToolKind| {
+            let mut item = call(id, "Shell", command, ToolCallStatus::Done);
+            if let ItemBody::ToolCall(call) = &mut item.body {
+                call.kind = Some(kind);
+            }
+            item
+        };
+        let read = || ToolKind::FileRead {
+            path: PathBuf::from("/work/app/a.rs"),
+        };
+        let items = [
+            shell(1, "cargo test", ToolKind::Command),
+            shell(2, "cat a.rs", read()),
+            shell(3, "sed -n 1,20p a.rs", read()),
+            shell(4, "rg total", ToolKind::Search),
+        ];
+        let rows: Vec<Row<'_>> = items.iter().map(Row::Item).collect();
+
+        assert_eq!(
+            WorkSummary::of(&rows).words(),
+            "Ran 1 command, read 1 file, searched once"
+        );
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! project, then a folder to start in or a session to resume.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use cockpit_app::daemon_label::DaemonPlace;
 use cockpit_app::format;
@@ -10,6 +11,7 @@ use cockpit_app::path_style::{self, PathStyle};
 use cockpit_app::prefs::ProfileColor;
 use cockpit_app::state::actions::{self, StartField};
 use cockpit_app::state::folder_field::{self, FieldOwner};
+use cockpit_app::state::model_menu::{self, ModelMenu};
 use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::profiles::{self, ProfileLabel};
 use cockpit_app::state::projects::{self, ProjectKey};
@@ -365,7 +367,11 @@ fn StartForm(form: NewAgentForm) -> Element {
     };
     // Hooks keep the menus' handlers: a callback made in each render, as the clock ticks, stays
     // allocated until the page closes.
-    let toggle_model = use_callback(move |()| toggle_menu(FormMenu::Model));
+    let machine_id = form.machine;
+    let toggle_model = use_callback(move |()| {
+        cockpit.update(|state| model_menu::opened(state, machine_id));
+        toggle_menu(FormMenu::Model);
+    });
     let pick_model = use_callback(move |model| {
         cockpit.update(|state| actions::pick_new_agent_model(state, &cockpit.drafts.peek(), model));
     });
@@ -377,7 +383,13 @@ fn StartForm(form: NewAgentForm) -> Element {
             form.menu = None;
         });
     });
-    let defaults = claude_defaults::shown(&cockpit.state.read(), &form);
+    let (defaults, menu) = {
+        let state = cockpit.state.read();
+        let profile = profiles::new_agent_profile(&state, &form);
+        let menu = ModelMenu::of(&state, form.machine, profile);
+        (claude_defaults::shown(&state, &form), menu)
+    };
+    let harness = menu.harness;
     rsx! {
         div { class: "page-body",
             div { class: "field-group",
@@ -545,6 +557,7 @@ fn StartForm(form: NewAgentForm) -> Element {
                 attach_busy: form.starting,
                 on_submit: submit,
                 model: ModelPick::Form {
+                    menu: Rc::new(menu),
                     model: form.model.clone(),
                     effort: form.effort,
                     defaults,
@@ -554,6 +567,7 @@ fn StartForm(form: NewAgentForm) -> Element {
                     on_effort: pick_effort,
                 },
                 mode: ModePick::Form {
+                    harness,
                     mode: form.mode,
                     open: form.menu == Some(FormMenu::Mode),
                     on_toggle: toggle_mode,

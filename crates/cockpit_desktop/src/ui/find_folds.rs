@@ -13,12 +13,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
-use cockpit_app::render::{self, DiffRow, SearchTool};
+use cockpit_app::render::{self, DiffRow};
 use cockpit_app::state::call_stage::CallStage;
 use cockpit_app::state::cards::RequestDetail;
 use cockpit_app::state::chat_rows::{self, Row, top_items, waits_for_answer};
 use cockpit_app::state::find::{FindPane, Needle};
-use cockpit_app::state::tool_shape::ToolShape;
+use cockpit_app::state::tool_shape::{self, ToolShape};
 use cockpit_app::state::work_runs::{self, Unit};
 use cockpit_app::state::{AgentEntry, Revision, actions, awaiting_approval, profiles};
 use cockpit_protocol::{
@@ -399,9 +399,9 @@ impl Gatherer<'_, '_> {
         self.previews.insert(id, Preview { texts_hash, lines });
     }
 
-    /// A search's line in a subagent or a run of reads opens on what it found.
+    /// A line in a subagent or a run of reads opens on what the call found or read.
     fn found_output(&mut self, call: &ToolCall) {
-        if call.tool.parse::<SearchTool>().is_ok() {
+        if tool_shape::opens_on_output(call) {
             self.add(call.output.as_deref().unwrap_or_default());
         }
     }

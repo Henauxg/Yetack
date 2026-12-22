@@ -1,0 +1,29 @@
+{
+  "id": 1,
+  "method": "turn/start",
+  "params": {
+    "threadId": "thread-1",
+    "input": [
+      {
+        "type": "text",
+        "text": "Fix the cart"
+      },
+      {
+        "type": "image",
+        "url": "data:image/png;base64,iVBORw0KGgo="
+      },
+      {
+        "type": "localImage",
+        "path": "/tmp/cart.png"
+      }
+    ],
+    "clientUserMessageId": "prompt-1",
+    "model": "gpt-example",
+    "effort": "minimal",
+    "approvalPolicy": "never",
+    "approvalsReviewer": "user",
+    "sandboxPolicy": {
+      "type": "dangerFullAccess"
+    }
+  }
+}

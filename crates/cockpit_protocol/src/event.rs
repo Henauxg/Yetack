@@ -67,6 +67,13 @@ pub enum Event {
         #[serde(alias = "accounts")]
         profiles: Vec<Profile>,
     },
+    /// A sign-in that `profiles.sign_in` started ended by itself: `error` says why it failed. A
+    /// sign-in given up tells nothing.
+    ProfileSignInEnded {
+        profile: ProfileId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// The Claude command the daemon runs `claude` with, `None` once unset. An app of this
     /// protocol that predates it skips it, as any message that does not decode.
     ClaudeCommandChanged {

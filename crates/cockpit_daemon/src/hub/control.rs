@@ -5,7 +5,7 @@ use cockpit_protocol::{
 };
 use serde_json::Value;
 
-use crate::harness::{HarnessRequest, PluginsReloaded, SkillsReloaded};
+use crate::harness::{HarnessKind, HarnessRequest, PluginsReloaded, SkillsReloaded};
 use crate::hub::input::{ControlPurpose, Reply};
 use crate::hub::state::Hub;
 use crate::hub::{agents, errors};
@@ -71,6 +71,7 @@ impl Hub {
             purpose.fail(errors::agent_not_found(id));
             return;
         };
+        let kind = agent.harness.kind();
         let harness = &mut agent.harness;
         let view = &mut agent.view;
         let mut record_changed = false;
@@ -87,13 +88,27 @@ impl Hub {
                     Ok(_) => Some(Ok(())),
                     // The exit that follows takes a moving agent back.
                     Err(ControlFailure::Exited) => None,
-                    Err(failure) => Some(Err(errors::control_failed(id, failure.clone()))),
+                    Err(failure) => Some(Err(errors::control_failed(id, kind, failure.clone()))),
                 };
                 rename_session = harness.opened(view);
                 refresh_effort = agent.record.effort.is_none();
+                // The process's exit tells its own notice.
+                let exited = matches!(result, Err(ControlFailure::Exited));
+                let late = matches!(result, Err(ControlFailure::TimedOut));
                 if let Err(error) = parse(result, |body| harness.read_opened(view, body)) {
                     tracing::warn!(agent = id.get(), error, "initialize failed");
+                    if harness.must_open() && !exited {
+                        view.add_notice(if late {
+                            format!("{} did not answer in time", harness.kind().name())
+                        } else {
+                            error
+                        });
+                        if let Some(process) = &agent.process {
+                            process.stop();
+                        }
+                    }
                 }
+                record_changed = agents::record_session(agent);
                 // Claude Code answers both before the first prompt.
                 refresh_mcp = true;
                 refresh_context = true;
@@ -117,7 +132,7 @@ impl Hub {
             ControlPurpose::Done(reply) => {
                 let result = result
                     .map(|_| ResponseBody::Done)
-                    .map_err(|failure| errors::control_failed(id, failure));
+                    .map_err(|failure| errors::control_failed(id, kind, failure));
                 agents::respond(reply, result);
             }
             ControlPurpose::Interrupt(reply) => {
@@ -129,7 +144,7 @@ impl Hub {
                 send_queued = holds_none && view.release_unheld_prompts();
                 let result = result
                     .map(|_| ResponseBody::Done)
-                    .map_err(|failure| errors::control_failed(id, failure));
+                    .map_err(|failure| errors::control_failed(id, kind, failure));
                 agents::respond(reply, result);
             }
             ControlPurpose::SetModel { model, reply } => match result {
@@ -141,7 +156,9 @@ impl Hub {
                     refresh_effort = agent.record.effort.is_none();
                     agents::respond(reply, Ok(ResponseBody::Done));
                 }
-                Err(failure) => agents::respond(reply, Err(errors::control_failed(id, failure))),
+                Err(failure) => {
+                    agents::respond(reply, Err(errors::control_failed(id, kind, failure)))
+                }
             },
             ControlPurpose::SetMode { mode, reply } => {
                 let result = match result {
@@ -151,7 +168,7 @@ impl Hub {
                         record_changed = true;
                         Ok(ResponseBody::Done)
                     }
-                    Err(failure) => Err(errors::control_failed(id, failure)),
+                    Err(failure) => Err(errors::control_failed(id, kind, failure)),
                 };
                 match reply {
                     Some(reply) => agents::respond(reply, result),
@@ -163,13 +180,14 @@ impl Hub {
                 }
             }
             ControlPurpose::ContextUsage(reply) => {
-                let result = parse_for_client(id, result, |body| harness.read_context(view, body))
-                    .map(ResponseBody::ContextUsage);
+                let result =
+                    parse_for_client(id, kind, result, |body| harness.read_context(view, body))
+                        .map(ResponseBody::ContextUsage);
                 agents::respond(reply, result);
             }
             ControlPurpose::McpStatus(reply) => {
                 let result =
-                    parse_for_client(id, result, |body| harness.read_mcp_status(view, body))
+                    parse_for_client(id, kind, result, |body| harness.read_mcp_status(view, body))
                         .map(|servers| ResponseBody::McpServers { servers });
                 match reply {
                     Some(reply) => agents::respond(reply, result),
@@ -184,17 +202,20 @@ impl Hub {
                 refresh_mcp = result.is_ok();
                 let result = result
                     .map(|_| ResponseBody::Done)
-                    .map_err(|failure| errors::control_failed(id, failure));
+                    .map_err(|failure| errors::control_failed(id, kind, failure));
                 agents::respond(reply, result);
             }
             ControlPurpose::McpSignIn(reply) => {
-                let result = parse_for_client(id, result, |body| harness.read_mcp_sign_in(body))
-                    .map(ResponseBody::McpSignIn);
+                let result =
+                    parse_for_client(id, kind, result, |body| harness.read_mcp_sign_in(body))
+                        .map(ResponseBody::McpSignIn);
                 agents::respond(reply, result);
             }
             ControlPurpose::McpSignInFinished { server, reply } => match result {
                 Ok(_) => reconnect_after_sign_in = Some((server, reply)),
-                Err(failure) => agents::respond(reply, Err(errors::control_failed(id, failure))),
+                Err(failure) => {
+                    agents::respond(reply, Err(errors::control_failed(id, kind, failure)))
+                }
             },
             ControlPurpose::McpSignInReconnect(reply) => {
                 if let Err(failure) = result {
@@ -204,7 +225,7 @@ impl Hub {
                 agents::respond(reply, Ok(ResponseBody::Done));
             }
             ControlPurpose::ReloadSkills { reply, before } => {
-                let result = parse_for_client(id, result, |body| {
+                let result = parse_for_client(id, kind, result, |body| {
                     harness.read_skills_reload(view, body, &before)
                 })
                 .map(|SkillsReloaded { skills, changes }| {
@@ -213,7 +234,7 @@ impl Hub {
                 agents::respond(reply, result);
             }
             ControlPurpose::ReloadPlugins { reply, before } => {
-                let result = parse_for_client(id, result, |body| {
+                let result = parse_for_client(id, kind, result, |body| {
                     harness.read_plugins_reload(view, body, &before)
                 })
                 .map(|reloaded: PluginsReloaded| ResponseBody::PluginsReloaded {
@@ -320,6 +341,10 @@ impl Hub {
             self.control(id, request, purpose);
             return;
         }
+        let harness = agent.harness.kind();
+        if !harness.has_mode(params.mode) {
+            return agents::respond(reply, Err(errors::no_mode(harness, params.mode)));
+        }
         agent.view.set_mode(params.mode);
         agent.record.mode = Some(params.mode);
         self.save_agents();
@@ -333,15 +358,19 @@ fn parse<T>(
     result: Result<Value, ControlFailure>,
     read: impl FnOnce(&Value) -> Result<T, String>,
 ) -> Result<T, String> {
-    let body = result.map_err(|failure| format!("{failure:?}"))?;
+    let body = result.map_err(|failure| match failure {
+        ControlFailure::Refused(error) => error,
+        ControlFailure::TimedOut | ControlFailure::Exited => format!("{failure:?}"),
+    })?;
     read(&body)
 }
 
 fn parse_for_client<T>(
     id: AgentId,
+    kind: HarnessKind,
     result: Result<Value, ControlFailure>,
     read: impl FnOnce(&Value) -> Result<T, String>,
 ) -> Result<T, ErrorBody> {
-    let body = result.map_err(|failure| errors::control_failed(id, failure))?;
+    let body = result.map_err(|failure| errors::control_failed(id, kind, failure))?;
     read(&body).map_err(|error| ErrorBody::new(ErrorCode::HarnessFailed, error))
 }

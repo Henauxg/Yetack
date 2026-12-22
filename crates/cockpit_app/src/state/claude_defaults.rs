@@ -11,12 +11,13 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use cockpit_protocol::{
-    ClaudeDefaults, ClaudeDefaultsParams, Effort, ProfileId, ProfileState, Request,
+    ClaudeDefaults, ClaudeDefaultsParams, Effort, HarnessKind, ProfileId, ProfileState, Request,
 };
 
 use super::app_state::{AppState, MachineState};
 use super::drafts::Drafts;
 use super::folder_field::FieldOwner;
+use super::model_menu::{Listing, ModelMenu};
 use super::profiles;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::{FormMenu, NewAgentForm};
@@ -105,6 +106,24 @@ pub struct PageDefaults {
     pub model: Option<String>,
 }
 
+impl PageDefaults {
+    /// Those a program tells with its models, for an agent on `model`.
+    pub fn of_menu(menu: &ModelMenu, model: Option<&str>) -> Self {
+        let effort = match (&menu.listing, menu.effort_without_choice(model)) {
+            (Listing::Asking, _) => Lookup::Asking,
+            (_, Some((effort, model))) => Lookup::Known(DefaultEffort {
+                effort,
+                model: Some(model),
+            }),
+            (_, None) => Lookup::Nothing,
+        };
+        Self {
+            effort,
+            model: menu.default_label(),
+        }
+    }
+}
+
 /// The page asks for the defaults of the folder its field names now.
 pub(super) fn take_folder(state: &mut AppState, drafts: &Drafts) {
     if let Some(form) = state.ui.pages.new_agent_mut() {
@@ -132,6 +151,9 @@ pub(super) fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
         return Vec::new();
     };
     let machine = form.machine;
+    if form_harness(state, form) != HarnessKind::ClaudeCode {
+        return Vec::new();
+    }
     let mut keys = vec![key(state, form, form.model.clone())];
     if form.menu == Some(FormMenu::Model) && form.model.is_some() {
         keys.push(key(state, form, None));
@@ -192,8 +214,18 @@ pub(super) fn answered(
     }
 }
 
-/// What the page shows for `form`.
+fn form_harness(state: &AppState, form: &NewAgentForm) -> HarnessKind {
+    let profile = profiles::new_agent_profile(state, form);
+    profiles::harness(state, form.machine, profile)
+}
+
+/// What the page shows for `form`. Another program tells its defaults with its models.
 pub fn shown(state: &AppState, form: &NewAgentForm) -> PageDefaults {
+    if form_harness(state, form) != HarnessKind::ClaudeCode {
+        let profile = profiles::new_agent_profile(state, form);
+        let menu = ModelMenu::of(state, form.machine, profile);
+        return PageDefaults::of_menu(&menu, form.model.as_deref());
+    }
     let answers = state
         .machines
         .get(form.machine)
@@ -247,6 +279,19 @@ mod tests {
         ConnectionState, actions, apply_response, apply_update, claude_command, folder_field,
         needed_requests as all_needed,
     };
+
+    /// The daemon tells Claude Code's defaults apart from its models: a task's page asks for none.
+    #[test]
+    fn claude_codes_models_tell_no_defaults() {
+        let menu = ModelMenu::of(&state_with(Vec::new()), MACHINE, ProfileId::DEFAULT);
+
+        for model in [None, Some("opus")] {
+            let defaults = PageDefaults::of_menu(&menu, model);
+
+            assert_eq!(defaults.effort, Lookup::Nothing);
+            assert_eq!(defaults.model, None);
+        }
+    }
 
     fn connect(state: &mut AppState) {
         let update = connected_update(Catchup::Replay);

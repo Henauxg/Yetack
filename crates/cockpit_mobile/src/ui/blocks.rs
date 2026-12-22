@@ -5,10 +5,10 @@ use cockpit_app::format;
 use cockpit_app::state::background_tasks::{self, BackgroundRows};
 use cockpit_app::state::sent_messages::{self, SentRow};
 use cockpit_app::state::task_list::{self, TaskCount};
-use cockpit_app::state::{AppState, Block};
+use cockpit_app::state::{AppState, Block, harnesses};
 use cockpit_protocol::{
     AgentDetails, AgentId, BackgroundTask, BackgroundTaskId, BackgroundTaskKind,
-    BackgroundTaskStatus, ItemId, TaskListItem, TaskStatus,
+    BackgroundTaskStatus, Capability, ItemId, TaskListItem, TaskStatus,
 };
 use dioxus::prelude::*;
 use serde::Serialize;
@@ -318,6 +318,9 @@ fn WorkRows(agent: AgentId, tasks: Vec<BackgroundTask>) -> Element {
 /// A subagent or a command that runs, or ran, in the background.
 #[component]
 fn WorkRow(agent: AgentId, task: Option<BackgroundTask>, instant: bool) -> Element {
+    let phone: Phone = use_context();
+    let can_stop =
+        use_memo(move || !harnesses::agent_lacks(&phone.state.read(), agent, Capability::StopTask));
     let instant = use_hook(|| instant);
     let Some(shown) = use_presence(task) else {
         return rsx! {};
@@ -342,7 +345,7 @@ fn WorkRow(agent: AgentId, task: Option<BackgroundTask>, instant: bool) -> Eleme
                             WorkMeta { task: task.clone() }
                         }
                     }
-                    if running {
+                    if running && can_stop() {
                         StopWork { agent, id: task.id.clone(), label: background_tasks::stop_label(&task) }
                     }
                 }

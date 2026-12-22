@@ -7,6 +7,7 @@ use cockpit_protocol::{
     HarnessVersion, MachineHarness, ResponseBody, ServerMessage,
 };
 
+use crate::harness::HarnessKind as AgentHarness;
 use crate::harness::claude::install::Installed;
 use crate::hub::agents::respond;
 use crate::hub::errors;
@@ -122,6 +123,13 @@ impl Hub {
                 respond(reply, Ok(ResponseBody::Done));
             }
             HarnessKind::ClaudeCode => self.read_version(AfterVersion::Update(reply)),
+            HarnessKind::Codex => respond(
+                reply,
+                Err(ErrorBody::new(
+                    ErrorCode::Unsupported,
+                    "the daemon does not update Codex yet".to_owned(),
+                )),
+            ),
         }
     }
 
@@ -168,7 +176,9 @@ impl Hub {
         let running: Vec<_> = self
             .agents
             .iter()
-            .filter(|(_, agent)| agent.process.is_some())
+            .filter(|(_, agent)| {
+                agent.process.is_some() && agent.harness.kind() == AgentHarness::Claude
+            })
             .map(|(id, _)| *id)
             .collect();
         for id in running {

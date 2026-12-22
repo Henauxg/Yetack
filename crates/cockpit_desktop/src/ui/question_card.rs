@@ -1,4 +1,4 @@
-//! The card of a question Claude asks. While it waits, it shows one question at a time behind
+//! The card of a question the agent asks. While it waits, it shows one question at a time behind
 //! tabs. Once answered or withdrawn, it folds to one line, and a click on the line shows every
 //! question with its answer.
 
@@ -129,7 +129,7 @@ fn WaitingQuestion(
         live_sent
     };
     let answered = (0..count).filter(|&asked| draft.has_answer(asked)).count();
-    let title = cards::question_heading(&question);
+    let title = cards::question_heading(cockpit.harness(agent), &question);
     let next = question
         .questions
         .get(shown + 1)

@@ -732,19 +732,54 @@ b {
   animation: fade-in var(--motion-in) var(--ease-out) backwards;
 }
 
-.acct-letter {
+/* What stands for an agent's program and profile, where their names have no room. It is grey on a
+   machine with one profile. */
+.agent-badge {
+  --badge-color: var(--acct, #888888);
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 17px;
-  height: 17px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--acct) 18%, transparent);
-  color: color-mix(in srgb, var(--acct) 85%, var(--text-bright));
-  font-size: 10.5px;
+  gap: 3px;
+  min-width: 18px;
+  height: 18px;
+  margin-left: -2px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--badge-color) 38%, transparent);
+  color: var(--text-bright);
+  font-size: 10px;
   font-weight: 700;
   line-height: 1;
+}
+
+/* One letter, without the logos. */
+.agent-badge.letters-alone:not(.with-letters) {
+  min-width: 17px;
+  height: 17px;
+  margin-left: 0;
+  border-radius: 4px;
+  font-size: 10.5px;
+}
+
+.agent-badge.with-letters {
+  padding: 0 4px;
+}
+
+/* Letters alone are in the profile's color. */
+.agent-badge.letters-alone {
+  background: color-mix(in srgb, var(--badge-color) 18%, transparent);
+  color: color-mix(in srgb, var(--badge-color) 85%, var(--text-bright));
+}
+
+.agent-badge .harness-logo {
+  width: 13px;
+  height: 13px;
+}
+
+.harness-logo {
+  flex: none;
+  width: 1em;
+  height: 1em;
 }
 
 .list-empty {
@@ -2351,6 +2386,11 @@ button.path-link:active {
   margin: 4px 16px 12px;
   border: none;
 }
+
+.effort-row.two-rows {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
 .choice-text {
   flex: 1 1 auto;
   min-width: 0;
@@ -2814,6 +2854,12 @@ button.option-row:enabled:active {
   width: 8px;
   height: 8px;
   border-width: 0;
+}
+/* The page and the code of a sign-in. */
+.code-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 .signin-words {
   flex: 1 1 auto;

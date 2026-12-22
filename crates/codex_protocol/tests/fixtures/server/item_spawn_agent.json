@@ -1,0 +1,24 @@
+{
+  "method": "item/completed",
+  "params": {
+    "threadId": "thread-1",
+    "turnId": "turn-1",
+    "completedAtMs": 1700000001500,
+    "item": {
+      "type": "collabAgentToolCall",
+      "id": "item-8",
+      "tool": "spawnAgent",
+      "status": "completed",
+      "senderThreadId": "thread-1",
+      "receiverThreadIds": [
+        "thread-2"
+      ],
+      "agentsStates": {
+        "thread-2": {
+          "status": "running"
+        }
+      },
+      "prompt": "Find the callers of total"
+    }
+  }
+}

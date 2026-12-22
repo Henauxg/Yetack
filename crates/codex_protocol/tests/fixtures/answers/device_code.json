@@ -1,0 +1,6 @@
+{
+  "type": "chatgptDeviceCode",
+  "loginId": "login-1",
+  "verificationUrl": "https://example.com/device",
+  "userCode": "ABCD-1234"
+}

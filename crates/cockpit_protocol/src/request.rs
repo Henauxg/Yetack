@@ -13,7 +13,7 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use crate::agent::{Effort, Mark, PermissionMode};
 use crate::details::{McpScope, SendTrigger};
 use crate::git::{GitFileParams, GitShowParams};
-use crate::harness::HarnessParams;
+use crate::harness::{HarnessKind, HarnessParams};
 use crate::ids::{
     AgentId, BackgroundTaskId, ItemId, PendingId, ProcessId, ProfileId, PromptId,
     ScheduledPromptId, SessionId,
@@ -276,6 +276,14 @@ pub enum Request {
     /// Starts the profile's spend count again from zero, now. Answered by `Done`, and a
     /// `ProfileSpendChanged` event.
     ProfilesResetSpend(ProfileParams),
+    /// The models of a profile whose harness offers `ModelList`. Answered by `Models`.
+    ProfilesModels(ProfileParams),
+    /// Starts a sign-in to a profile whose harness offers `CodeSignIn`, in place of the one that
+    /// waits, if any. Answered by `CodeSignIn`. A `ProfileSignInEnded` event then tells how it
+    /// went.
+    ProfilesSignIn(ProfileParams),
+    /// Gives up the sign-in of a profile, if one waits. Answered by `Done`.
+    ProfilesSignInCancel(ProfileParams),
     /// Every scheduled task. Answered by `Tasks`.
     TasksList,
     /// Adds a task, or replaces one, and computes its next run. Answered by `Task`, and a
@@ -471,6 +479,12 @@ pub enum Method {
     ProfilesRefreshUsage,
     #[strum(serialize = "profiles.reset_spend")]
     ProfilesResetSpend,
+    #[strum(serialize = "profiles.models")]
+    ProfilesModels,
+    #[strum(serialize = "profiles.sign_in")]
+    ProfilesSignIn,
+    #[strum(serialize = "profiles.sign_in_cancel")]
+    ProfilesSignInCancel,
     #[strum(serialize = "tasks.list")]
     TasksList,
     #[strum(serialize = "tasks.save")]
@@ -877,11 +891,15 @@ pub struct ClaudeDefaultsParams {
 pub struct ProfileAddParams {
     pub name: String,
     /// Absolute, on the daemon's machine, and no other profile's. `None` takes the one the daemon
-    /// proposes: `.claude-<name>` in the home folder, with the name made safe for a folder name.
+    /// proposes: `.claude-<name>` or `.codex-<name>` in the home folder, with the name made safe
+    /// for a folder name.
     pub folder: Option<PathBuf>,
     /// `SignIn` when missing.
     #[serde(default)]
     pub credentials: CredentialSource,
+    /// The program its agents run in. Claude Code when missing.
+    #[serde(default)]
+    pub harness: HarnessKind,
 }
 
 /// `None` leaves that setting as it is.
@@ -1001,6 +1019,9 @@ impl Request {
             Self::ProfilesRemove(_) => Method::ProfilesRemove,
             Self::ProfilesRefreshUsage(_) => Method::ProfilesRefreshUsage,
             Self::ProfilesResetSpend(_) => Method::ProfilesResetSpend,
+            Self::ProfilesModels(_) => Method::ProfilesModels,
+            Self::ProfilesSignIn(_) => Method::ProfilesSignIn,
+            Self::ProfilesSignInCancel(_) => Method::ProfilesSignInCancel,
             Self::TasksList => Method::TasksList,
             Self::TasksSave(_) => Method::TasksSave,
             Self::TasksRemove(_) => Method::TasksRemove,
@@ -1120,9 +1141,11 @@ impl Serialize for Request {
             Self::ProfilesAdd(params) => tagged(method, params, serializer),
             Self::ProfilesChange(params) => tagged(method, params, serializer),
             Self::ProfilesRemove(params) => tagged(method, params, serializer),
-            Self::ProfilesRefreshUsage(params) | Self::ProfilesResetSpend(params) => {
-                tagged(method, params, serializer)
-            }
+            Self::ProfilesRefreshUsage(params)
+            | Self::ProfilesResetSpend(params)
+            | Self::ProfilesModels(params)
+            | Self::ProfilesSignIn(params)
+            | Self::ProfilesSignInCancel(params) => tagged(method, params, serializer),
             Self::TasksSave(params) => tagged(method, params, serializer),
             Self::TasksRemove(params) | Self::TasksRunNow(params) | Self::TasksImages(params) => {
                 tagged(method, params, serializer)
@@ -1231,6 +1254,9 @@ impl<'de> Deserialize<'de> for Request {
             Method::ProfilesRemove => Self::ProfilesRemove(params(raw)?),
             Method::ProfilesRefreshUsage => Self::ProfilesRefreshUsage(params(raw)?),
             Method::ProfilesResetSpend => Self::ProfilesResetSpend(params(raw)?),
+            Method::ProfilesModels => Self::ProfilesModels(params(raw)?),
+            Method::ProfilesSignIn => Self::ProfilesSignIn(params(raw)?),
+            Method::ProfilesSignInCancel => Self::ProfilesSignInCancel(params(raw)?),
             Method::TasksList => Self::TasksList,
             Method::TasksSave => Self::TasksSave(params(raw)?),
             Method::TasksRemove => Self::TasksRemove(params(raw)?),

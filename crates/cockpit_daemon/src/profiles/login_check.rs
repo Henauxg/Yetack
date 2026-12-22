@@ -6,16 +6,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use cockpit_protocol::{CredentialSource, LoginKind, Profile, ProfileId, SignIn, Timestamp};
+use cockpit_protocol::{
+    CredentialSource, HarnessKind, LoginKind, Profile, ProfileId, SignIn, Timestamp,
+};
 use tokio::task::JoinSet;
 
 use crate::daemon_config::ClaudeConfigSource;
-use crate::process::program::{self, ClaudeLauncher, ClaudeProgram};
-use crate::profiles::ClaudeEnv;
+use crate::harness::codex::{CodexEnv, CodexServer, helper};
+use crate::process::program::{self, ClaudeLauncher, HarnessProgram};
 use crate::profiles::auth_status::{AuthStatus, auth_status};
+use crate::profiles::{ClaudeEnv, FromEnvironment};
 
 /// Where Claude Code keeps a subscription's login in its folder, outside the macOS Keychain.
 const CREDENTIALS_FILE: &str = ".credentials.json";
+/// Codex's credentials file. Its settings can choose the system's key store instead.
+const CODEX_CREDENTIALS_FILE: &str = "auth.json";
 /// Claude Code's own file, which holds an Anthropic Console account's key outside the macOS
 /// Keychain. The default profile's is in the home folder, unless `CLAUDE_CONFIG_DIR` names it.
 const CONFIG_FILE: &str = ".claude.json";
@@ -131,7 +136,7 @@ pub(crate) struct KnownLogin {
     credentials: Option<FileStamp>,
     config: Option<FileStamp>,
     status: Option<AuthStatus>,
-    program: ClaudeProgram,
+    program: HarnessProgram,
 }
 
 impl KnownLogin {
@@ -147,7 +152,7 @@ impl KnownLogin {
             credentials: None,
             config: None,
             status: Some(status),
-            program: ClaudeProgram {
+            program: HarnessProgram {
                 path: PathBuf::from("claude"),
                 name: program::TerminalName::Plain,
                 leading: Vec::new(),
@@ -187,9 +192,41 @@ impl CheckedLogin {
     }
 }
 
-/// The logins a check found, and the program it ran as `claude`.
+/// The programs the daemon asks about the profiles' logins, by harness.
+#[derive(Debug, Clone)]
+pub(crate) struct Programs {
+    pub(crate) claude: ClaudeLauncher,
+    /// `codex`, or the path of another program.
+    pub(crate) codex: PathBuf,
+}
+
+/// The programs a check ran.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedPrograms {
+    claude: HarnessProgram,
+    codex: HarnessProgram,
+}
+
+impl ResolvedPrograms {
+    /// Looks for files on Windows: it blocks.
+    pub(crate) fn resolve(programs: &Programs) -> Self {
+        Self {
+            claude: program::resolve(&programs.claude),
+            codex: program::resolve_codex(&programs.codex),
+        }
+    }
+
+    pub(crate) fn of(&self, harness: HarnessKind) -> &HarnessProgram {
+        match harness {
+            HarnessKind::ClaudeCode => &self.claude,
+            HarnessKind::Codex => &self.codex,
+        }
+    }
+}
+
+/// The logins a check found, and the programs it ran.
 pub(crate) struct LoginsChecked {
-    pub(crate) program: ClaudeProgram,
+    pub(crate) programs: ResolvedPrograms,
     pub(crate) logins: Vec<CheckedLogin>,
 }
 
@@ -205,9 +242,13 @@ struct FolderFiles {
 impl FolderFiles {
     /// Reads the metadata of the profile's files: it blocks.
     fn read(profile: Profile, source: ClaudeConfigSource, home: Option<&Path>) -> Self {
-        let config = config_file(&profile, source, home).and_then(|path| FileStamp::of(&path));
+        let (credentials, config) = match profile.harness {
+            HarnessKind::ClaudeCode => (CREDENTIALS_FILE, config_file(&profile, source, home)),
+            HarnessKind::Codex => (CODEX_CREDENTIALS_FILE, None),
+        };
+        let config = config.and_then(|path| FileStamp::of(&path));
         Self {
-            credentials: FileStamp::of(&profile.folder.join(CREDENTIALS_FILE)),
+            credentials: FileStamp::of(&profile.folder.join(credentials)),
             config,
             exists: profile.id.is_default() || profile.folder.is_dir(),
             profile,
@@ -220,7 +261,7 @@ impl FolderFiles {
 
     /// Whether `known` saw the files as they are, through `program`. `.claude.json` counts only
     /// for a profile not `at_work`.
-    fn unchanged_since(&self, known: &KnownLogin, program: &ClaudeProgram, at_work: bool) -> bool {
+    fn unchanged_since(&self, known: &KnownLogin, program: &HarnessProgram, at_work: bool) -> bool {
         known.credentials == self.credentials
             && (at_work || known.config == self.config)
             && known.program == *program
@@ -246,45 +287,63 @@ fn config_file(
     }
 }
 
-/// Checks each profile's login. Claude Code is asked again for a profile whose files changed
-/// since `known` saw them, or that `known` does not hold. Its `claude` runs in `home`.
+/// Checks each profile's login. Its harness is asked again for a profile whose files changed
+/// since `known` saw them, or that `known` does not hold. The program runs in `home`.
 ///
 /// The agents of a profile `at_work` rewrite its `.claude.json` all the time, and their turns
 /// tell whether its login works: a change of that file alone asks nothing then, and stays to
 /// ask about once the profile rests.
 pub(crate) async fn check_logins(
     profiles: Vec<Profile>,
-    launcher: ClaudeLauncher,
+    programs: Programs,
     source: ClaudeConfigSource,
     home: Option<PathBuf>,
     known: BTreeMap<ProfileId, KnownLogin>,
     at_work: BTreeSet<ProfileId>,
 ) -> Result<LoginsChecked, String> {
     let read_home = home.clone();
-    let (program, folders) = tokio::task::spawn_blocking(move || {
-        let program = program::resolve(&launcher);
+    let codex_program = programs.codex.clone();
+    let (programs, folders) = tokio::task::spawn_blocking(move || {
+        let programs = ResolvedPrograms::resolve(&programs);
         let folders: Vec<FolderFiles> = profiles
             .into_iter()
             .map(|profile| FolderFiles::read(profile, source, read_home.as_deref()))
             .collect();
-        (program, folders)
+        (programs, folders)
     })
     .await
     .map_err(|error| error.to_string())?;
     let mut asked = JoinSet::new();
     for folder in &folders {
         let id = folder.profile.id;
+        let program = programs.of(folder.profile.harness);
         if !folder.exists
             || known
                 .get(&id)
-                .is_some_and(|known| folder.unchanged_since(known, &program, at_work.contains(&id)))
+                .is_some_and(|known| folder.unchanged_since(known, program, at_work.contains(&id)))
         {
             continue;
         }
-        let program = program.clone();
         let home = home.clone();
-        let env = signed_in_env(&folder.profile);
-        asked.spawn(async move { (id, auth_status(&program, &env, home.as_deref()).await) });
+        match folder.profile.harness {
+            HarnessKind::ClaudeCode => {
+                let program = program.clone();
+                let env = signed_in_env(&folder.profile);
+                asked
+                    .spawn(async move { (id, auth_status(&program, &env, home.as_deref()).await) });
+            }
+            HarnessKind::Codex => {
+                let server = CodexServer {
+                    program: codex_program.clone(),
+                    env: CodexEnv {
+                        home: folder.profile.folder.clone(),
+                        // Whether the folder has a login, whatever the environment holds.
+                        credentials: FromEnvironment::Remove,
+                    },
+                };
+                asked.spawn(async move { (id, codex_login(&server, home.as_deref()).await) });
+            }
+        }
     }
     let mut statuses = BTreeMap::new();
     while let Some(answer) = asked.join_next().await {
@@ -303,7 +362,8 @@ pub(crate) async fn check_logins(
                 None if !folder.exists => (Some(AuthStatus::SignedOut), None),
                 None => (previous.and_then(|known| known.status), previous),
             };
-            let mut checked = checked(&folder, status, &program);
+            let program = programs.of(folder.profile.harness);
+            let mut checked = checked(&folder, status, program);
             // The answer kept stays tied to the stamp it was given on, so that a change it did
             // not ask about asks once the profile rests.
             if let Some(previous) = kept {
@@ -312,13 +372,21 @@ pub(crate) async fn check_logins(
             checked
         })
         .collect();
-    Ok(LoginsChecked { program, logins })
+    Ok(LoginsChecked { programs, logins })
+}
+
+/// `None` when Codex does not tell the login.
+async fn codex_login(server: &CodexServer, home: Option<&Path>) -> Option<AuthStatus> {
+    helper::login(server, home)
+        .await
+        .inspect_err(|error| tracing::debug!(%error, "codex did not tell its login"))
+        .ok()
 }
 
 fn checked(
     folder: &FolderFiles,
     status: Option<AuthStatus>,
-    program: &ClaudeProgram,
+    program: &HarnessProgram,
 ) -> CheckedLogin {
     // A file Claude Code finds no login in, as one that holds only MCP servers' tokens, is no
     // sign-in, whatever its size.
@@ -363,6 +431,14 @@ mod tests {
             folder,
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
+        }
+    }
+
+    /// The programs of a check that asks `claude` alone.
+    fn asking(claude: ClaudeLauncher) -> Programs {
+        Programs {
+            claude,
+            codex: PathBuf::from("no-codex"),
         }
     }
 
@@ -418,7 +494,7 @@ mod tests {
         let check = || {
             check_logins(
                 vec![profile.clone()],
-                absent(temp.path()),
+                asking(absent(temp.path())),
                 HOME,
                 None,
                 BTreeMap::new(),
@@ -451,7 +527,7 @@ mod tests {
 
         let checked = check_logins(
             vec![profile],
-            absent(temp.path()),
+            asking(absent(temp.path())),
             HOME,
             None,
             BTreeMap::new(),
@@ -529,7 +605,7 @@ mod tests {
             };
             check_logins(
                 vec![profile.clone()],
-                launcher.clone(),
+                asking(launcher.clone()),
                 HOME,
                 None,
                 known,
@@ -583,7 +659,7 @@ mod tests {
         let check = |known: BTreeMap<ProfileId, KnownLogin>| {
             check_logins(
                 vec![profile.clone(), missing.clone()],
-                launcher.clone(),
+                asking(launcher.clone()),
                 HOME,
                 None,
                 known,
@@ -639,7 +715,7 @@ mod tests {
         let check = |known: BTreeMap<ProfileId, KnownLogin>| {
             check_logins(
                 vec![profile.clone()],
-                launcher.clone(),
+                asking(launcher.clone()),
                 HOME,
                 None,
                 known,
@@ -683,7 +759,7 @@ mod tests {
         let check = |launcher: ClaudeLauncher, known| {
             check_logins(
                 vec![profile.clone()],
-                launcher,
+                asking(launcher),
                 HOME,
                 None,
                 known,

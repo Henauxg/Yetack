@@ -1,11 +1,15 @@
-//! `profiles.refresh_usage`: a profile's plan usage, as a `claude` started for that question
-//! alone answers `get_usage` (module `claude_probe`), without spending tokens.
+//! `profiles.refresh_usage`: a profile's plan usage, read without spending tokens. A `claude`
+//! started for that question alone answers `get_usage` (module `claude_probe`), and a `codex`
+//! started for it asks OpenAI (module `harness::codex::helper`).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use cockpit_protocol::{ErrorBody, ErrorCode, ProfileId, ResponseBody};
+use cockpit_protocol::{ErrorBody, ErrorCode, Profile, ProfileId, ResponseBody};
 use serde_json::Value;
+use tokio::sync::mpsc;
 
+use crate::harness::codex::helper;
 use crate::harness::{HarnessKind, HarnessRequest, PlanUsageRead};
 use crate::hub::agents::respond;
 use crate::hub::errors;
@@ -13,10 +17,45 @@ use crate::hub::input::{HubInput, Reply};
 use crate::hub::state::Hub;
 
 impl Hub {
-    /// Asks a `claude` of the profile, in the home folder, for the plan usage. The hub applies
-    /// the answer once it comes, and answers then. A profile whose folder does not exist is not
-    /// asked: `claude` would make the folder, and it holds no login.
+    /// Asks the profile's harness, in the home folder, for the plan usage. The hub applies the
+    /// answer once it comes, and answers then. A profile whose folder does not exist holds no
+    /// login: its harness is not asked, since `claude` would make the folder.
     pub(super) fn profiles_refresh_usage(&self, profile: ProfileId, reply: Reply) {
+        match self.profile(profile) {
+            Ok(found) if found.harness == cockpit_protocol::HarnessKind::Codex => {
+                self.refresh_codex_usage(&found, reply);
+            }
+            Ok(_) => self.refresh_claude_usage(profile, reply),
+            Err(error) => respond(reply, Err(error)),
+        }
+    }
+
+    fn refresh_codex_usage(&self, profile: &Profile, reply: Reply) {
+        let id = profile.id;
+        let folder = profile.folder.clone();
+        let server = self.codex_server(profile);
+        let (home, inputs) = (self.home.clone(), self.inputs.clone());
+        let probes = Arc::clone(&self.harness_probes);
+        tokio::spawn(async move {
+            if !folder_exists(folder).await {
+                return respond(reply, Err(no_folder()));
+            }
+            let Ok(_permit) = probes.acquire_owned().await else {
+                return respond(reply, Err(errors::stopping()));
+            };
+            let read = match helper::plan_limits(&server, home.as_deref()).await {
+                Ok(Some(limits)) => Ok(PlanUsageRead::Codex(limits)),
+                Ok(None) => Err(ErrorBody::new(
+                    ErrorCode::Unsupported,
+                    "Codex reports no plan usage for this profile's login".to_owned(),
+                )),
+                Err(error) => Err(ErrorBody::new(ErrorCode::HarnessFailed, error.to_string())),
+            };
+            send_read(&inputs, id, read, reply).await;
+        });
+    }
+
+    fn refresh_claude_usage(&self, profile: ProfileId, reply: Reply) {
         let probe = self
             .home
             .clone()
@@ -43,24 +82,13 @@ impl Hub {
                 .ask(
                     HarnessRequest::PlanUsage,
                     usage_limits,
-                    move |read| async move {
-                        let input = HubInput::UsageRead {
-                            profile,
-                            read,
-                            reply,
-                        };
-                        if let Err(unsent) = inputs.send(input).await
-                            && let HubInput::UsageRead { reply, .. } = unsent.0
-                        {
-                            respond(reply, Err(errors::stopping()));
-                        }
-                    },
+                    move |read| async move { send_read(&inputs, profile, read, reply).await },
                 )
                 .await;
         });
     }
 
-    /// Applies the plan usage `get_usage` gave, and tells the clients even when it did not
+    /// Applies the plan usage a harness gave, and tells the clients even when it did not
     /// change, since the time it was read did. A profile removed meanwhile keeps none.
     pub(super) fn usage_read(
         &mut self,
@@ -74,6 +102,25 @@ impl Hub {
             Ok(ResponseBody::Done)
         });
         respond(reply, applied);
+    }
+}
+
+/// Hands what a harness gave to the hub, which answers `reply`.
+async fn send_read(
+    inputs: &mpsc::Sender<HubInput>,
+    profile: ProfileId,
+    read: Result<PlanUsageRead, ErrorBody>,
+    reply: Reply,
+) {
+    let input = HubInput::UsageRead {
+        profile,
+        read,
+        reply,
+    };
+    if let Err(unsent) = inputs.send(input).await
+        && let HubInput::UsageRead { reply, .. } = unsent.0
+    {
+        respond(reply, Err(errors::stopping()));
     }
 }
 
@@ -110,7 +157,7 @@ fn usage_limits(body: Value) -> Result<PlanUsageRead, ErrorBody> {
 mod tests {
     use cockpit_protocol::{Frame, UsageWindow};
     use serde_json::json;
-    use tokio::sync::{mpsc, oneshot};
+    use tokio::sync::oneshot;
 
     use super::*;
 

@@ -48,6 +48,7 @@ use crate::hub::input::{HubInput, Reply};
 use crate::hub::shells::{self, Shell};
 use crate::hub::state::{CLIENT_QUEUE, Hub};
 use crate::hub::{errors, start, terminal_text};
+use crate::process::program::NESTED_SESSION_ENV;
 #[cfg(windows)]
 use crate::windows_path;
 
@@ -607,7 +608,7 @@ fn spawn(
     #[cfg(unix)]
     command.env(shells::USER_SHELL_ENV, program);
     // The shell is the user's, not one Claude Code runs.
-    command.env_remove("CLAUDECODE");
+    command.env_remove(NESTED_SESSION_ENV);
     let child = pair
         .slave
         .spawn_command(command)
@@ -1272,6 +1273,7 @@ mod tests {
                 mark: Mark::Unmarked,
                 resume_as: ResumeAs::Same,
                 task: None,
+                named: false,
             }],
         }
         .save(&state.agents_file())

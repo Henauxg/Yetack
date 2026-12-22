@@ -331,7 +331,7 @@ fn heading(action: RelocateAction, mode: Mode) -> &'static str {
     }
 }
 
-/// "Esc gives the move up until Claude Code starts.", while it can.
+/// "Esc gives the move up until the agent starts there.", while it can.
 #[component]
 fn GiveUpHint(open: bool, action: RelocateAction) -> Element {
     let Some(shown) = use_presence(open.then_some(())) else {
@@ -340,7 +340,7 @@ fn GiveUpHint(open: bool, action: RelocateAction) -> Element {
     let noun = move_progress::noun(action);
     rsx! {
         span { class: if shown.leaving { "relocate-esc leaving" } else { "relocate-esc" },
-            "Esc gives the {noun} up until Claude Code starts."
+            "Esc gives the {noun} up until the agent starts there."
         }
     }
 }

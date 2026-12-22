@@ -246,6 +246,7 @@ mod tests {
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task: None,
+            named: false,
         };
         AgentsFile {
             next_agent: AgentId::new(4),

@@ -23,11 +23,13 @@ use crate::daemon_config::DaemonConfig;
 use crate::harness::{Harness, Line};
 use crate::hub::clients::{Clients, OutputOf};
 use crate::hub::closed_choices::ClosedChoices;
+use crate::hub::code_sign_in::CodeSignIn;
 use crate::hub::folders::{Clearing, ForkCopy, PendingMove};
 use crate::hub::harnesses::ClaudeCodeStatus;
 #[cfg(unix)]
 use crate::hub::input::AgentSession;
-use crate::hub::input::{ControlPurpose, HubInput, Joined, Registration, Reply};
+use crate::hub::input::{ControlPurpose, HubInput, Joined, Registration};
+use crate::hub::restart::Restart;
 use crate::hub::restore::{Restored, RestoredAgent};
 use crate::hub::start::StartingAgent;
 use crate::hub::terminals::{self, Terminals};
@@ -90,6 +92,8 @@ pub(crate) struct Hub {
     pub(super) known_logins: BTreeMap<ProfileId, KnownLogin>,
     /// A periodic check of the profiles' logins runs.
     pub(super) checking_sign_ins: bool,
+    /// The profiles that signed in since the check that runs began.
+    pub(super) signed_in_now: BTreeSet<ProfileId>,
     pub(super) terminals: Terminals,
     /// Where a terminal of the machine starts when the client names no folder.
     pub(super) home: Option<PathBuf>,
@@ -105,8 +109,12 @@ pub(crate) struct Hub {
     /// The places a task takes a session out of.
     pub(super) clearing: Vec<Clearing>,
     pub(super) transfers: Transfers,
-    /// The `claude` processes of `claude.defaults` that may run at once.
-    pub(super) claude_probes: Arc<Semaphore>,
+    /// The places of the `claude` and `codex` processes started for one question each.
+    pub(super) harness_probes: Arc<Semaphore>,
+    /// The sign-ins from the app that wait for the user.
+    pub(super) code_sign_ins: BTreeMap<ProfileId, CodeSignIn>,
+    /// Numbers them, so that the end of an earlier one ends no later one.
+    pub(super) code_sign_ins_started: u64,
     /// The version of Claude Code on the machine, and its update.
     pub(super) claude_code: ClaudeCodeStatus,
     /// The scheduled tasks, as `tasks.json` keeps them.
@@ -133,8 +141,8 @@ pub(super) struct Agent {
     pub(super) queue: VecDeque<QueuedPrompt>,
     /// The move `agent.change_folder` asked for, until the agent runs in its new place.
     pub(super) moving: Option<PendingMove>,
-    /// The `agent.restart` that waits for the agent's process to end.
-    pub(super) restarting: Option<Reply>,
+    /// The restart that waits for the agent's process to end.
+    pub(super) restarting: Option<Restart>,
     pub(super) details_out: DetailsOut,
     /// The prompts the daemon sends at a set time, which outlive `claude`, as its file keeps them.
     pub(super) scheduled: ScheduledFile,
@@ -321,6 +329,7 @@ impl Hub {
             sign_ins: BTreeMap::new(),
             known_logins: BTreeMap::new(),
             checking_sign_ins: false,
+            signed_in_now: BTreeSet::new(),
             terminals: Terminals::default(),
             home: terminals::home_folder(),
             closed_choices,
@@ -329,7 +338,9 @@ impl Hub {
             fork_copies: Vec::new(),
             clearing: Vec::new(),
             transfers: Transfers::default(),
-            claude_probes: Arc::new(Semaphore::new(claude_probe::MAX_PROBES)),
+            harness_probes: Arc::new(Semaphore::new(claude_probe::MAX_PROBES)),
+            code_sign_ins: BTreeMap::new(),
+            code_sign_ins_started: 0,
             claude_code: ClaudeCodeStatus::default(),
             tasks,
             task_runs_starting: BTreeSet::new(),
@@ -505,6 +516,11 @@ impl Hub {
                 read,
                 reply,
             } => self.usage_read(profile, read, reply),
+            HubInput::CodeSignInEnded {
+                profile,
+                serial,
+                error,
+            } => self.code_sign_in_ended(profile, serial, error),
             HubInput::VersionRead { version, then } => self.version_read(version, then),
             HubInput::HarnessUpdated { ran, version } => self.harness_updated(ran, version),
             HubInput::RestartChecked { checked, reply } => self.restart_checked(checked, reply),
@@ -783,6 +799,7 @@ impl Hub {
         let config = DaemonConfig {
             state_dir: folder.to_owned(),
             claude_program: folder.join("no-claude"),
+            codex_program: folder.join("no-codex"),
             claude_config_dir: folder.join("claude"),
             claude_config_source: crate::daemon_config::ClaudeConfigSource::Home,
         };
@@ -899,6 +916,7 @@ mod tests {
                 mark: Mark::Unmarked,
                 resume_as: ResumeAs::Same,
                 task: None,
+                named: false,
             }],
         }
         .save(&state.agents_file())

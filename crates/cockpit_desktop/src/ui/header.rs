@@ -11,8 +11,8 @@ use cockpit_app::state::file_tree::LineTotals;
 use cockpit_app::state::profiles::{self, Billing, PlanChip};
 use cockpit_app::state::usage_words::{self, PlanWords};
 use cockpit_app::state::{
-    Loadable, MachineState, Popover, TitlePlace, actions, claude_code_version, file_tree, git,
-    terminals, title_emoji,
+    Loadable, MachineState, Popover, TitlePlace, actions, agent_badge, claude_code_version,
+    file_tree, git, harnesses, terminals, title_emoji, turn_end,
 };
 use cockpit_app::{format, path_style};
 use cockpit_protocol::{
@@ -26,6 +26,7 @@ use crate::connection::{Clock, Cockpit};
 use crate::ui::agent_schedules::{RunOfChip, SchedulesChip};
 use crate::ui::branch_card::CardHover;
 use crate::ui::emoji_picker::EmojiPicker;
+use crate::ui::harness_tile::HarnessTile;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::load_card::{LoadCard, LoadChip};
 use crate::ui::notification_levels::AgentNotificationTag;
@@ -48,8 +49,8 @@ enum WindowLevel {
 }
 
 impl WindowLevel {
-    /// From 80 %, or when Claude Code warns, the window is close to its limit; at 100 %, or when
-    /// Claude Code refuses, it is at its limit. A window that [`profiles::has_reset`] is neither.
+    /// From 80 %, or when the program warns, the window is close to its limit; at 100 %, or when
+    /// the program refuses, it is at its limit. A window that [`profiles::has_reset`] is neither.
     fn new(usage: &WindowUsage, now: SystemTime) -> Self {
         if profiles::has_reset(usage, now) {
             return Self::Normal;
@@ -166,6 +167,7 @@ pub fn Header() -> Element {
     let profile = summary.profile;
     let machine = MachineId::of(agent);
     let profile_label = profiles::label(&state, machine, profile);
+    let logo = agent_badge::shows_logos(&state).then_some(summary.harness);
     let chip = profiles::plan_chip(&state, machine, profile, now);
     let plan = match chip {
         PlanChip::Percent(percent) => percent,
@@ -292,6 +294,12 @@ pub fn Header() -> Element {
                     span { class: "status-pill {status_class}", title: "{status_label}",
                         span { class: "status-dot", aria_hidden: true }
                         span { class: "pill-label", "{status_label}" }
+                    }
+                    if let Some(harness) = logo {
+                        span { class: "header-program", title: "{harnesses::name(harness)}",
+                            HarnessTile { harness }
+                            span { class: "visually-hidden", "{harnesses::name(harness)}" }
+                        }
                     }
                     if let Some(label) = profile_label.clone() {
                         ProfileTag { label }
@@ -465,6 +473,9 @@ fn UsageCard() -> Element {
     let (cache_text, cache_low) = cache_left(summary.cache_expires_at, now);
     let cost = format::cost(summary.cost);
     let turns = summary.turns;
+    let program = harnesses::name(summary.harness);
+    let cache_timer = harnesses::has_cache_timer(summary.harness);
+    let shows_cost = turn_end::shows_cost(&state, entry.id());
     rsx! {
         div { class: if several { "popover usage-card profiles-card" } else { "popover usage-card" },
             if several {
@@ -496,7 +507,7 @@ fn UsageCard() -> Element {
                             span { class: "skeleton", style: "height: 6px", aria_hidden: true }
                         }
                     } else if windows.is_empty() {
-                        span { class: "muted small", "Claude Code has not reported the plan usage yet." }
+                        span { class: "muted small", "{program} has not reported the plan usage yet." }
                     }
                     for (window, usage) in windows {
                         WindowRow { window, usage, now }
@@ -524,13 +535,17 @@ fn UsageCard() -> Element {
                 } else if context_unknown {
                     span { class: "skeleton", style: "height: 8px", aria_hidden: true }
                 }
-                div { class: "card-row",
-                    span { "Prompt cache" }
-                    span { class: if cache_low { "warning" } else { "" }, "{cache_text}" }
+                if cache_timer {
+                    div { class: "card-row",
+                        span { "Prompt cache" }
+                        span { class: if cache_low { "warning" } else { "" }, "{cache_text}" }
+                    }
                 }
                 div { class: "card-row", span { "Turns" } span { "{turns}" } }
-                div { class: "card-row", span { "Cost at API prices" } span { "{cost}" } }
-                span { class: "muted small", "{cost_note(billing)}" }
+                if shows_cost {
+                    div { class: "card-row", span { "Cost at API prices" } span { "{cost}" } }
+                    span { class: "muted small", "{cost_note(billing)}" }
+                }
             }
         }
     }
@@ -584,21 +599,26 @@ struct BarPart {
     label: String,
 }
 
-#[component]
-fn ContextBar(context: ContextUsage) -> Element {
-    let parts: Vec<BarPart> = context
+/// The parts the program names, or one part for the whole when it names none, as Codex does.
+fn bar_parts(context: &ContextUsage) -> Vec<BarPart> {
+    let part = |class, name: &str, tokens: u32| BarPart {
+        class,
+        tokens,
+        label: format!("{name} {}", format::tokens(u64::from(tokens))),
+    };
+    if context.categories.is_empty() {
+        return vec![part(ContextPart::Messages.class(), "Used", context.tokens)];
+    }
+    let parts = context
         .categories
         .iter()
-        .map(|category| BarPart {
-            class: part_class(&category.name),
-            tokens: category.tokens,
-            label: format!(
-                "{} {}",
-                category.name,
-                format::tokens(u64::from(category.tokens))
-            ),
-        })
-        .collect();
+        .map(|category| part(part_class(&category.name), &category.name, category.tokens));
+    parts.collect()
+}
+
+#[component]
+fn ContextBar(context: ContextUsage) -> Element {
+    let parts = bar_parts(&context);
     let reported: u64 = parts.iter().map(|part| u64::from(part.tokens)).sum();
     // Room the parts leave in the window, when Claude Code does not report the free space.
     let rest = u64::from(context.max_tokens).saturating_sub(reported);
@@ -631,6 +651,23 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_context_without_parts_shows_what_it_uses() {
+        let context = ContextUsage {
+            tokens: 88_000,
+            max_tokens: 400_000,
+            percent: 22,
+            categories: Vec::new(),
+        };
+
+        let labels: Vec<(u32, String)> = bar_parts(&context)
+            .into_iter()
+            .map(|part| (part.tokens, part.label))
+            .collect();
+
+        assert_eq!(labels, [(88_000, "Used 88k".to_owned())]);
+    }
 
     /// Claude Code writes these names: a rename here would leave a part grey.
     #[test]

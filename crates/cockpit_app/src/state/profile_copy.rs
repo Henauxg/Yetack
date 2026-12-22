@@ -5,8 +5,8 @@
 use std::collections::BTreeSet;
 
 use cockpit_protocol::{
-    ClaudeRoute, CredentialSource, EnvironmentCredentials, ProfileAddParams, ProfileChangeParams,
-    ProfileId, Request, ResponseBody,
+    ClaudeRoute, CredentialSource, EnvironmentCredentials, HarnessKind, ProfileAddParams,
+    ProfileChangeParams, ProfileId, Request, ResponseBody,
 };
 
 use super::app_state::AppState;
@@ -311,10 +311,12 @@ fn what_for(
             provider,
         };
     }
+    let harness = profiles::harness(state, from, label.id);
     CopyWhat::New {
-        folder: profiles::proposed_folder_after(state, to, &label.name, added),
+        folder: profiles::proposed_folder_after(state, to, &label.name, harness, added),
         environment,
-        no_key: environment && lacks_key(state, to),
+        // The daemon does not say whether it has a key for Codex.
+        no_key: environment && harness == HarnessKind::ClaudeCode && lacks_key(state, to),
         provider,
     }
 }
@@ -372,6 +374,7 @@ pub fn copy(state: &mut AppState) -> Vec<Outgoing> {
                 name: name.clone(),
                 folder: None,
                 credentials,
+                harness: profiles::harness(state, from, row.label.id),
             }),
             CopyWhat::NameDefault { .. } => Request::ProfilesChange(ProfileChangeParams {
                 profile: ProfileId::DEFAULT,
@@ -604,6 +607,42 @@ mod tests {
         );
     }
 
+    /// The daemon says whether it has Anthropic's key, and nothing of OpenAI's.
+    #[test]
+    fn a_codex_profile_is_not_said_to_lack_anthropics_key() {
+        let (mut state, devbox) = two_machines();
+        let mut codex = profile(4, "Side", "/home/sam/.codex", CredentialSource::Environment);
+        codex.harness = HarnessKind::Codex;
+        the_machine_mut(&mut state).profiles.push(codex);
+        open(&mut state);
+        let known = state.machines.get_mut(devbox).unwrap();
+        known.sign_ins.environment_credentials = EnvironmentCredentials::Unset;
+        known.sign_ins.checked_at = Some(std::time::SystemTime::UNIX_EPOCH);
+
+        let rows = rows(&state, &form(&state));
+        let sent = copy(&mut state);
+
+        let what = |name: &str| {
+            let row = rows.iter().find(|row| row.label.name == name);
+            row.map(|row| row.what.clone())
+        };
+        let new = |folder: &str, no_key| {
+            Some(CopyWhat::New {
+                folder: Some(folder.to_owned()),
+                environment: true,
+                no_key,
+                provider: None,
+            })
+        };
+        assert_eq!(what("Lab"), new("/home/dev/.claude-lab", true));
+        assert_eq!(what("Side"), new("/home/dev/.codex-side", false));
+        assert!(sent.iter().any(|outgoing| matches!(
+            &outgoing.request,
+            Request::ProfilesAdd(params)
+                if params.name == "Side" && params.harness == HarnessKind::Codex
+        )));
+    }
+
     #[test]
     fn each_copied_row_says_that_its_provider_stays_behind() {
         let (mut state, _) = two_machines();
@@ -788,6 +827,7 @@ mod tests {
                         name: "Lab".to_owned(),
                         folder: None,
                         credentials: CredentialSource::Environment,
+                        harness: HarnessKind::ClaudeCode,
                     }),
                     devbox
                 ),
@@ -796,6 +836,7 @@ mod tests {
                         name: "Client".to_owned(),
                         folder: None,
                         credentials: CredentialSource::SignIn,
+                        harness: HarnessKind::ClaudeCode,
                     }),
                     devbox
                 ),

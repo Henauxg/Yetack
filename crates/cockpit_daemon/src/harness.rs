@@ -3,13 +3,22 @@
 
 mod agent_harness;
 pub(crate) mod claude;
+pub(crate) mod codex;
+mod command;
 mod harness_kind;
 mod lines;
 mod reports;
+mod window_reading;
+mod wire;
 
 pub(crate) use agent_harness::{Harness, ProcessSession};
+pub(crate) use command::AgentCommand;
 pub(crate) use harness_kind::HarnessKind;
-pub(crate) use lines::{Answered, HarnessRequest, Line, Message, Received, RequestId, RequestLine};
+pub(crate) use lines::{
+    Answered, HarnessRequest, HiddenPrompt, Line, Message, Outgoing, Received, RequestId,
+    Requested, UNHANDLED_REQUEST,
+};
 pub(crate) use reports::{
     AppliedSettings, PlanUsageRead, PlanUsageReport, PluginsReloaded, SkillsReloaded,
 };
+pub(crate) use wire::Wire;

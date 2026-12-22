@@ -11,18 +11,21 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use cockpit_protocol::{
-    AgentId, ErrorBody, ErrorCode, ImportStartParams, MessageOrigin, ProfileId, Prompt,
+    AgentId, ErrorBody, ErrorCode, ImportStartParams, MessageOrigin, Profile, ProfileId, Prompt,
     ResponseBody, ScheduledPromptId, StartParams, TranscriptItem,
 };
+use codex_protocol::{ThreadId, ThreadOptions};
 use tokio::sync::mpsc;
 use tokio::time;
 
 use crate::blocking::{self, BlockingError, Scope};
 use crate::harness::claude::{ClaudeCommand, InterruptedTurn, UserSetup, words};
-use crate::harness::{HarnessRequest, ProcessSession};
-use crate::hub::agents::{STOPPED_WHILE_STARTING, respond};
+use crate::harness::codex::{self, CodexCommand, CodexEnv, CodexServer, Permissions};
+use crate::harness::{AgentCommand, HarnessKind, HarnessRequest, ProcessSession};
+use crate::hub::agents::{cannot_start, respond, stopped_while_starting};
 use crate::hub::folders::{PlacedCopy, Target};
 use crate::hub::input::{ControlPurpose, HubInput, Reply};
+use crate::hub::restart::Restart;
 use crate::hub::state::{Agent, Hub};
 use crate::hub::tasks::{TaskSave, TaskStart};
 use crate::hub::transfers::{self, Arrival};
@@ -69,8 +72,8 @@ pub(crate) enum AfterStart {
     /// The daemon resumes an agent that ran when it stopped. A failed start shows in the
     /// transcript.
     Restored,
-    /// `agent.restart`: the agent's process ended for it.
-    Restarted { reply: Reply },
+    /// The agent's process ended to start again.
+    Restarted(Restart),
     /// `agent.resume`, or `sessions.resume` of an agent that has the session: `answer` once
     /// `claude` runs.
     Resume { answer: ResponseBody, reply: Reply },
@@ -123,7 +126,8 @@ impl AfterStart {
     fn stopping(self) {
         match self {
             Self::New(new) => respond(new.reply, Err(errors::stopping())),
-            Self::Restarted { reply } | Self::Resume { reply, .. } | Self::Back { reply, .. } => {
+            Self::Restarted(restart) => restart.answer(Err(errors::stopping())),
+            Self::Resume { reply, .. } | Self::Back { reply, .. } => {
                 respond(reply, Err(errors::stopping()));
             }
             Self::Restored | Self::Arrive | Self::Scheduled { .. } => {}
@@ -192,7 +196,7 @@ impl Hub {
         };
         // Taken now, so that another new agent cannot get it meanwhile.
         self.next_agent = next;
-        let command = self.claude_command(&record, InterruptedTurn::Leave);
+        let command = self.agent_command(&record, InterruptedTurn::Leave);
         let starting = StartingAgent {
             record,
             also_waiting: Vec::new(),
@@ -224,7 +228,7 @@ impl Hub {
     ) {
         let command = self
             .agent(id)
-            .and_then(|agent| self.claude_command(&agent.record, interrupted_turn));
+            .and_then(|agent| self.agent_command(&agent.record, interrupted_turn));
         let Some(agent) = self.agents.get_mut(&id) else {
             let start = Start {
                 agent: id,
@@ -246,26 +250,92 @@ impl Hub {
         }
     }
 
-    /// How to start `claude` for the agent of `record`. Fails with `HarnessFailed` when its
+    /// How to start the process of the agent of `record`. Fails with `HarnessFailed` when its
     /// profile is gone.
-    fn claude_command(
+    fn agent_command(
         &self,
         record: &AgentRecord,
         interrupted_turn: InterruptedTurn,
-    ) -> Result<ClaudeCommand, ErrorBody> {
+    ) -> Result<AgentCommand, ErrorBody> {
         let profile = self
             .profile(record.profile)
             .map_err(|_| profile_gone(record.profile))?;
+        match HarnessKind::from(record.harness) {
+            HarnessKind::Claude => self
+                .claude_command(record, &profile, interrupted_turn)
+                .map(AgentCommand::Claude),
+            HarnessKind::Codex => self
+                .codex_command(record, &profile)
+                .map(AgentCommand::Codex),
+        }
+    }
+
+    pub(super) fn codex_server(&self, profile: &Profile) -> CodexServer {
+        CodexServer {
+            program: self.config.codex_program.clone(),
+            env: CodexEnv {
+                home: profile.folder.clone(),
+                credentials: profile.credentials.into(),
+            },
+        }
+    }
+
+    fn codex_command(
+        &self,
+        record: &AgentRecord,
+        profile: &Profile,
+    ) -> Result<CodexCommand, ErrorBody> {
+        let mode = record.mode.unwrap_or(codex::DEFAULT_MODE);
+        let permissions =
+            Permissions::of(mode).ok_or_else(|| errors::no_mode(HarnessKind::Codex, mode))?;
+        let mut options = ThreadOptions {
+            cwd: Some(record.folder.clone()),
+            model: record.model.clone(),
+            ..ThreadOptions::default()
+        };
+        permissions.set_in(&mut options);
+        let thread = record
+            .session
+            .as_ref()
+            .map(|session| ThreadId::new(session.as_str().to_owned()));
+        Ok(CodexCommand {
+            server: self.codex_server(profile),
+            folder: record.folder.clone(),
+            agent_tools: self
+                .agent_tools
+                .as_ref()
+                .map(|tools| tools.codex_args(record.id))
+                .unwrap_or_default(),
+            opening: codex::Opening {
+                thread,
+                options,
+                mode,
+                effort: record.effort,
+                name: record.named.then(|| record.title.clone()),
+            },
+        })
+    }
+
+    fn claude_command(
+        &self,
+        record: &AgentRecord,
+        profile: &Profile,
+        interrupted_turn: InterruptedTurn,
+    ) -> Result<ClaudeCommand, ErrorBody> {
+        let effort = record
+            .effort
+            .map(|effort| words::effort_word(effort).ok_or_else(|| errors::no_effort(effort)))
+            .transpose()?;
         Ok(ClaudeCommand {
             launcher: self.claude_launcher(),
             folder: record.folder.clone(),
             model: record.model.clone(),
             mode: record.mode.map(words::mode_to_claude),
-            effort: record.effort.and_then(words::effort_word),
+            effort: effort.map(str::to_owned),
             resume: record.session.clone(),
             resume_as: record.resume_as,
             interrupted_turn,
-            env: ClaudeEnv::new(&profile),
+            env: ClaudeEnv::new(profile),
             agent_tools: self
                 .agent_tools
                 .as_ref()
@@ -278,7 +348,7 @@ impl Hub {
     /// Checks the agent's folder and starts `claude` in it, in a task with [`FOLDER_TIME`], then
     /// hands the process to the hub. No event of the process reaches the hub before it runs the
     /// process's task.
-    fn spawn_start(&self, start: Start, command: ClaudeCommand) {
+    fn spawn_start(&self, start: Start, command: AgentCommand) {
         let raw_log = RawLog::open(&self.raw_log_path(start.agent))
             .inspect_err(|error| {
                 tracing::warn!(error = %errors::chain(error), "cannot open the raw log");
@@ -288,7 +358,7 @@ impl Hub {
         tokio::spawn(async move {
             let (agent, generation) = (start.agent, start.generation);
             let events = inputs.clone();
-            let folder = command.folder.clone();
+            let folder = command.folder().to_owned();
             let deadline = time::Instant::now() + FOLDER_TIME;
             let spawned = blocking::run(deadline, Scope::Folder(&folder), move || {
                 spawn_in_folder(&command, raw_log, events, agent, generation)
@@ -335,7 +405,7 @@ impl Hub {
                     self.publish(id);
                 }
             }
-            AfterStart::Restarted { reply } => {
+            AfterStart::Restarted(restart) => {
                 let result = self.finish_start(id, current, started);
                 if current {
                     if let Err(error) = &result {
@@ -344,7 +414,7 @@ impl Hub {
                     self.publish(id);
                 }
                 let answer = result.map(|()| ResponseBody::Done);
-                respond(reply, self.unless_gone(id, answer));
+                restart.answer(self.unless_gone(id, answer));
             }
             AfterStart::Resume { answer, reply } => {
                 let result = self.finish_start(id, current, started);
@@ -363,7 +433,10 @@ impl Hub {
             AfterStart::Scheduled { prompts } => {
                 let result = self.finish_start(id, current, started);
                 if !current {
-                    self.scheduled_failed(id, &prompts, STOPPED_WHILE_STARTING);
+                    if let Some(agent) = self.agents.get(&id) {
+                        let reason = stopped_while_starting(agent.harness.kind());
+                        self.scheduled_failed(id, &prompts, &reason);
+                    }
                     return;
                 }
                 match result {
@@ -377,8 +450,10 @@ impl Hub {
                     }
                     Err(error) => {
                         self.exited_at_start(id, &error.message);
-                        let reason = format!("cannot start claude: {}", error.message);
-                        self.scheduled_failed(id, &prompts, &reason);
+                        if let Some(agent) = self.agents.get(&id) {
+                            let reason = cannot_start(agent, &error.message);
+                            self.scheduled_failed(id, &prompts, &reason);
+                        }
                     }
                 }
                 self.publish(id);
@@ -462,11 +537,13 @@ impl Hub {
         let generation = agent.generation;
         let session = process_session(&agent.record);
         agent.harness.process_started(&mut agent.view, session);
-        if let Some(version) = self.claude_code.version() {
-            agent.view.assume_harness_version(version);
-        }
-        if let (Some(session), Ok(folder)) = (agent.record.session.clone(), profile_folder) {
-            self.read_restored_cost(id, generation, folder, session);
+        if agent.harness.kind() == HarnessKind::Claude {
+            if let Some(version) = self.claude_code.version() {
+                agent.view.assume_harness_version(version);
+            }
+            if let (Some(session), Ok(folder)) = (agent.record.session.clone(), profile_folder) {
+                self.read_restored_cost(id, generation, folder, session);
+            }
         }
         self.send_next_queued(id);
         self.save_agents();
@@ -603,19 +680,20 @@ fn agent_folder(folder: &Path) -> Result<PathBuf, ErrorBody> {
 /// Checks the agent's folder, then starts `claude` in it. Its events reach the hub as those of
 /// the agent's process `generation`.
 fn spawn_in_folder(
-    command: &ClaudeCommand,
+    command: &AgentCommand,
     raw_log: Option<RawLog>,
     inputs: mpsc::Sender<HubInput>,
     agent: AgentId,
     generation: u32,
 ) -> Result<Spawned<ControlPurpose>, ErrorBody> {
-    check_folder(&command.folder)?;
+    check_folder(command.folder())?;
     let wrap = move |event| HubInput::Process {
         agent,
         generation,
         event,
     };
-    crate::harness::claude::spawn(command, raw_log, inputs, wrap)
+    command
+        .spawn(raw_log, inputs, wrap)
         .map_err(|error| ErrorBody::new(ErrorCode::HarnessFailed, errors::chain(&error)))
 }
 
@@ -701,7 +779,7 @@ mod tests {
             &claude,
             "#!/bin/sh\n[ $# -gt 0 ] || exit 0\necho $$ > claude.pid\nexec sleep 600\n",
         );
-        let command = ClaudeCommand {
+        let command = AgentCommand::Claude(ClaudeCommand {
             launcher: ClaudeLauncher::Program(claude),
             folder: folder.clone(),
             model: None,
@@ -713,7 +791,7 @@ mod tests {
             env: ClaudeEnv::for_tests(),
             agent_tools: Vec::new(),
             setup: UserSetup::Full,
-        };
+        });
         let (inputs, _received) = mpsc::channel(16);
         let pid_file = folder.join("claude.pid");
         let (answer, answered) = std::sync::mpsc::channel::<()>();

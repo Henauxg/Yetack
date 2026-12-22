@@ -1,11 +1,12 @@
-//! `agent.restart`: an idle agent's `claude` ends and starts again on the same session, as after
-//! an update of Claude Code. The daemon does both, so that no agent stays stopped when the client
-//! leaves in between.
+//! An idle agent's process ends and starts again on the same session: at `agent.restart`, as after
+//! an update of Claude Code, and once a Codex agent's profile signed in. The daemon does both, so
+//! that no agent stays stopped when the client leaves in between.
 
 use std::time::SystemTime;
 
-use cockpit_protocol::{AgentId, ErrorBody, ErrorCode, HarnessVersion};
+use cockpit_protocol::{AgentId, ErrorBody, ErrorCode, HarnessVersion, ResponseBody};
 
+use crate::harness::HarnessKind;
 use crate::harness::claude::InterruptedTurn;
 use crate::hub::agents::respond;
 use crate::hub::errors;
@@ -14,6 +15,32 @@ use crate::hub::start::AfterStart;
 use crate::hub::state::{self, Hub};
 use crate::scheduled_jobs;
 
+/// A restart under way, by what asked for it.
+pub(crate) enum Restart {
+    /// `agent.restart`.
+    Asked(Reply),
+    /// The agent's profile signed in, and its process may have read the login before.
+    SignedIn,
+}
+
+impl Restart {
+    /// Answers the request that waits, if any.
+    pub(super) fn answer(self, result: Result<ResponseBody, ErrorBody>) {
+        match self {
+            Self::Asked(reply) => respond(reply, result),
+            Self::SignedIn => {}
+        }
+    }
+
+    fn notice(&self, harness: HarnessKind) -> String {
+        let name = harness.name();
+        match self {
+            Self::Asked(_) => format!("{name} restarted"),
+            Self::SignedIn => format!("Signed in: {name} restarted with the new login"),
+        }
+    }
+}
+
 /// What a task found before a restart.
 pub(crate) struct RestartChecked {
     agent: AgentId,
@@ -21,8 +48,8 @@ pub(crate) struct RestartChecked {
     generation: u32,
     /// Whether the agent may hold a scheduled job, which Claude Code keeps in its process.
     holds_job: Result<bool, String>,
-    /// The version the new process runs.
-    version: Result<HarnessVersion, String>,
+    /// The version of Claude Code the new process runs, `None` for another harness.
+    version: Option<Result<HarnessVersion, String>>,
 }
 
 impl Hub {
@@ -33,7 +60,10 @@ impl Hub {
             Ok(process) => process,
             Err(error) => return respond(reply, Err(error)),
         };
-        let claude = self.installed_claude();
+        let claude = self
+            .agent(id)
+            .is_ok_and(|agent| agent.harness.kind() == HarnessKind::Claude)
+            .then(|| self.installed_claude());
         let state_dir = self.config.state_dir.clone();
         let inputs = self.inputs.clone();
         tokio::spawn(async move {
@@ -45,11 +75,15 @@ impl Hub {
                 Ok(Err(error)) => Err(error.to_string()),
                 Err(error) => Err(error.to_string()),
             };
+            let version = match claude {
+                Some(claude) => Some(claude.version().await),
+                None => None,
+            };
             let checked = RestartChecked {
                 agent: id,
                 generation,
                 holds_job,
-                version: claude.version().await,
+                version,
             };
             let input = HubInput::RestartChecked { checked, reply };
             if let Err(unsent) = inputs.send(input).await
@@ -64,7 +98,8 @@ impl Hub {
     /// nothing short.
     fn can_restart(&self, id: AgentId) -> Result<(u32, SystemTime), ErrorBody> {
         let agent = self.agent(id)?;
-        if self.claude_code.updates() {
+        let harness = agent.harness.kind();
+        if harness == HarnessKind::Claude && self.claude_code.updates() {
             return Err(ErrorBody::new(
                 ErrorCode::AgentRunning,
                 "Claude Code updates: wait for the update to end".to_owned(),
@@ -79,7 +114,9 @@ impl Hub {
         let rests = agent.view.summary().can_restart()
             && !agent.view.is_busy()
             && agent.queue.is_empty()
-            && !agent.view.has_unread_prompts();
+            && !agent.view.has_unread_prompts()
+            // Codex's subagents are no background tasks, which the summary counts.
+            && !(harness == HarnessKind::Codex && agent.view.has_running_subagents());
         if !rests {
             return Err(errors::agent_working(id));
         }
@@ -103,7 +140,7 @@ impl Hub {
                 return Err(errors::agent_working(id));
             }
             // The new process could not start.
-            if let Err(error) = &version {
+            if let Some(Err(error)) = &version {
                 return Err(ErrorBody::new(ErrorCode::HarnessFailed, error.clone()));
             }
             match holds_job {
@@ -120,29 +157,49 @@ impl Hub {
         if let Err(error) = ready {
             return respond(reply, Err(error));
         }
-        self.claude_code_is(version);
+        if let Some(version) = version {
+            self.claude_code_is(version);
+        }
+        self.begin_restart(id, Restart::Asked(reply));
+    }
+
+    fn begin_restart(&mut self, id: AgentId, restart: Restart) {
         if let Some(agent) = self.agents.get_mut(&id)
             && let Some(process) = &agent.process
         {
             process.stop();
-            agent.restarting = Some(reply);
+            agent.restarting = Some(restart);
+        }
+    }
+
+    /// Restarts the Codex agents among `agents`, whose profile signed in: a Codex that started
+    /// without a login may not look for one again. One that works stays as it is.
+    pub(super) fn restart_signed_in(&mut self, agents: &[AgentId]) {
+        for &id in agents {
+            let is_codex = self
+                .agent(id)
+                .is_ok_and(|agent| agent.harness.kind() == HarnessKind::Codex);
+            if is_codex && self.can_restart(id).is_ok() {
+                self.begin_restart(id, Restart::SignedIn);
+            }
         }
     }
 
     /// The process of an agent that restarts ended. A stop that came meanwhile leaves the agent
     /// stopped.
-    pub(super) fn restart_exited(&mut self, id: AgentId, reply: Reply, notice: String) {
+    pub(super) fn restart_exited(&mut self, id: AgentId, restart: Restart, notice: String) {
         let Some(agent) = self.agents.get_mut(&id) else {
-            return respond(reply, Err(errors::agent_not_found(id)));
+            return restart.answer(Err(errors::agent_not_found(id)));
         };
         if !agent.record.running {
             agent.view.process_exited(notice, state::now());
             self.publish(id);
-            return respond(reply, Err(errors::agent_exited(id)));
+            return restart.answer(Err(errors::agent_exited(id)));
         }
-        agent.view.process_restarts(state::now());
+        let notice = restart.notice(agent.harness.kind());
+        agent.view.process_restarts(notice, state::now());
         self.publish(id);
-        self.start_process(id, InterruptedTurn::Leave, AfterStart::Restarted { reply });
+        self.start_process(id, InterruptedTurn::Leave, AfterStart::Restarted(restart));
     }
 }
 

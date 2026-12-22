@@ -11,10 +11,10 @@ use cockpit_app::state::background_tasks::{self, BackgroundHead, BackgroundRows}
 use cockpit_app::state::blocks_view::{self, BlocksView, ChatRoom};
 use cockpit_app::state::mcp_servers::ServersSummary;
 use cockpit_app::state::task_list::{self, TaskCount};
-use cockpit_app::state::{Block, agent_map, sent_messages, subagent_menu};
+use cockpit_app::state::{Block, agent_map, harnesses, sent_messages, subagent_menu};
 use cockpit_protocol::{
     AgentId, AgentStatus, BackgroundTask, BackgroundTaskId, BackgroundTaskKind,
-    BackgroundTaskStatus, ItemId, TaskListItem, TaskStatus,
+    BackgroundTaskStatus, Capability, ItemId, TaskListItem, TaskStatus,
 };
 use dioxus::prelude::*;
 use serde::Serialize;
@@ -233,7 +233,7 @@ pub fn FloatingBlocks(in_view: Signal<Option<InView>>) -> Element {
         .blocks
         .order()
         .into_iter()
-        .filter(|block| blocks_view::has_content(entry, *block))
+        .filter(|block| blocks_view::has_content(&state, entry, *block))
         .collect();
     let mut boxes = Vec::new();
     if let Some(column) = column {
@@ -620,7 +620,13 @@ fn RunningBody(
     let fold_label = rows.fold_label(finished_shown);
     let finished = rows.finished.into_iter().filter(|_| finished_shown);
     let tasks: Vec<BackgroundTask> = rows.running.into_iter().chain(finished).collect();
-    let map_keys = cockpit.state.read().prefs.keys.shown(Command::AgentMap);
+    let (map_keys, can_stop) = {
+        let state = cockpit.state.read();
+        (
+            state.prefs.keys.shown(Command::AgentMap),
+            !harnesses::agent_lacks(&state, agent, Capability::StopTask),
+        )
+    };
     rsx! {
         div { class: "running-list scroll", "data-kept-rows": KEPT_ROWS,
             for task in tasks {
@@ -682,7 +688,7 @@ fn RunningBody(
                                     "{meta}"
                                 }
                             }
-                            if running {
+                            if running && can_stop {
                                 StopButton {
                                     title: "{stop_label}",
                                     onclick: move |event: MouseEvent| {

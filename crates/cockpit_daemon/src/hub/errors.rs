@@ -1,7 +1,8 @@
 //! The error answers the hub gives.
 
-use cockpit_protocol::{AgentId, ErrorBody, ErrorCode};
+use cockpit_protocol::{AgentId, Effort, ErrorBody, ErrorCode, PermissionMode};
 
+use crate::harness::HarnessKind;
 use crate::process::ControlFailure;
 
 pub(super) fn agent_not_found(agent: AgentId) -> ErrorBody {
@@ -54,6 +55,16 @@ pub(super) fn no_session(agent: AgentId) -> ErrorBody {
     invalid(format!("agent {} has no Claude session yet", agent.get()))
 }
 
+/// Codex has every level of the protocol, so only Claude Code lacks one.
+pub(super) fn no_effort(effort: Effort) -> ErrorBody {
+    invalid(format!("Claude Code has no effort level {effort:?}"))
+}
+
+pub(super) fn no_mode(harness: HarnessKind, mode: PermissionMode) -> ErrorBody {
+    let name = harness.name();
+    invalid(format!("{name} has no permission mode {mode:?}"))
+}
+
 pub(super) fn invalid(message: String) -> ErrorBody {
     ErrorBody::new(ErrorCode::InvalidRequest, message)
 }
@@ -67,12 +78,20 @@ pub(super) fn stopping() -> ErrorBody {
     internal("the daemon is stopping".to_owned())
 }
 
-pub(super) fn control_failed(agent: AgentId, failure: ControlFailure) -> ErrorBody {
+pub(super) fn control_failed(
+    agent: AgentId,
+    harness: HarnessKind,
+    failure: ControlFailure,
+) -> ErrorBody {
     match failure {
         ControlFailure::Refused(message) => ErrorBody::new(ErrorCode::HarnessFailed, message),
         ControlFailure::TimedOut => ErrorBody::new(
             ErrorCode::Timeout,
-            format!("agent {}'s claude did not answer in time", agent.get()),
+            format!(
+                "agent {}'s {} did not answer in time",
+                agent.get(),
+                harness.program()
+            ),
         ),
         ControlFailure::Exited => agent_exited(agent),
     }

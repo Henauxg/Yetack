@@ -10,8 +10,8 @@ pub(crate) mod tools;
 #[cfg(test)]
 pub(crate) use agent_view::UNREAD_PROMPT_NOTICE;
 pub(crate) use agent_view::{
-    ANSWER_KIND_MISMATCH, AgentView, AnswerError, Asked, FollowUp, LAST_PAST_ID, SubagentStart,
-    TurnEnding, user_message,
+    ANSWER_KIND_MISMATCH, AgentView, AnswerError, Asked, CLEARED_NOTICE, COMPACTED_NOTICE,
+    FollowUp, LAST_PAST_ID, SubagentStart, TurnEnding, user_message,
 };
 pub(crate) use subagents::TaskCounts;
 pub(crate) use tools::finished_edits;

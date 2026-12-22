@@ -1,0 +1,11 @@
+{
+  "id": "request-8",
+  "method": "item/fileChange/requestApproval",
+  "params": {
+    "threadId": "thread-1",
+    "turnId": "turn-1",
+    "itemId": "item-5",
+    "startedAtMs": 1700000001000,
+    "reason": null
+  }
+}

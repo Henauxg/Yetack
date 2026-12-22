@@ -7,16 +7,17 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_protocol::{
     AgentDetails, AgentId, AgentStatus, AgentSummary, AnswerState, BackgroundTask,
-    BackgroundTaskStatus, BuildCommit, DaemonId, FileEdit, FoundFile, HarnessInfo, IgnoredSearch,
-    IgnoredSearched, Image, ItemBody, ItemId, PastSession, PathOrigin, PendingId, PlanUsage,
-    Profile, ProfileId, ReleaseVersion, ScheduledPrompt, Seq, SessionId, SessionSearchId,
-    SessionUse, Settings, SlashCommand, Timestamp, ToolCallStatus, TranscriptItem, WaitingPrompt,
-    list_order,
+    BackgroundTaskStatus, BuildCommit, DaemonId, FileEdit, FoundFile, HarnessInfo, HarnessKind,
+    IgnoredSearch, IgnoredSearched, Image, ItemBody, ItemId, PastSession, PathOrigin, PendingId,
+    PlanUsage, Profile, ProfileId, ReleaseVersion, ScheduledPrompt, Seq, SessionId,
+    SessionSearchId, SessionUse, Settings, SlashCommand, Timestamp, ToolCallStatus, TranscriptItem,
+    WaitingPrompt, list_order,
 };
 
 use super::chat_images::KeptImage;
 use super::claude_command::ClaudeCommandToSend;
 use super::claude_defaults::KnownDefaults;
+use super::code_sign_in::CodeSignIns;
 use super::daemon_probe::DaemonProbe;
 use super::daemon_start::DaemonStart;
 use super::daemon_update::DaemonUpdate;
@@ -27,6 +28,7 @@ use super::grouping::GroupKey;
 use super::harnesses::{InstalledHarnesses, PublishedVersions};
 use super::machine_sources::{SourceMachine, SourceState};
 use super::machine_terminals::MachineTerminals;
+use super::model_menu::KnownModels;
 use super::move_progress::{FailedRun, LocalRun};
 use super::page_copy::PageCopies;
 use super::past_sessions::{ConversationSearch, OlderSessions, SessionCounts};
@@ -44,7 +46,7 @@ use super::transfer::{RunId, TransferRun};
 use super::ui_state::{Popover, SelectionRule, UiState};
 use super::update_offer::{ProgramBuild, VersionGap};
 use super::update_plan::UpdatePlan;
-use super::{file_edits, grouping, machine_status, projects};
+use super::{file_edits, grouping, machine_status, projects, tool_shape};
 use crate::daemon_label::DaemonLabel;
 use crate::format;
 use crate::machine::MachineId;
@@ -351,7 +353,7 @@ pub enum Arrival {
     Replayed,
 }
 
-/// What holds a message Claude has: Claude reads it at its next step, once these end.
+/// What holds a message the agent has: it reads the message at its next step, once these end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MessageHold {
     /// An approval, a question or a plan waits for the user's answer.
@@ -364,8 +366,8 @@ pub enum MessageHold {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockingCall {
     pub item: ItemId,
-    /// Claude Code's tool name, such as `Bash`.
-    pub tool: String,
+    /// Its name as the chat says it, such as `Bash`.
+    pub name: String,
     /// When the app saw it start, `None` for a call already running when the app connected.
     pub since: Option<Instant>,
     /// The step's other running calls.
@@ -382,8 +384,12 @@ pub fn own_session(summary: &AgentSummary) -> Option<&SessionId> {
 }
 
 impl AgentEntry {
-    /// What Claude's next step waits for, `None` when nothing does.
+    /// What the agent's next step waits for, `None` when nothing does. Codex reads a message
+    /// without waiting for its next step.
     pub fn message_hold(&self) -> Option<MessageHold> {
+        if self.summary.harness == HarnessKind::Codex {
+            return None;
+        }
         let running: Vec<_> = self.transcript.running_calls().collect();
         let calls: Vec<ItemId> = running.iter().map(|(item, _)| *item).collect();
         if let Some(waiting) = self.transcript.waiting_in_step(&calls) {
@@ -392,7 +398,7 @@ impl AgentEntry {
         let (others, (item, call)) = (running.len().checked_sub(1)?, running.last()?);
         Some(MessageHold::Calls(BlockingCall {
             item: *item,
-            tool: call.tool.clone(),
+            name: tool_shape::call_name(call),
             since: self.calls_running_since.get(item).copied(),
             others,
         }))
@@ -612,6 +618,9 @@ pub struct MachineState {
     pub folders_unknown: bool,
     /// What Claude Code gives a new agent, for the new agent page.
     pub claude_defaults: KnownDefaults,
+    /// The models of the profiles whose program lists them.
+    pub models: KnownModels,
+    pub code_sign_ins: CodeSignIns,
     /// How the daemon stands against this app, when it does not run this app's build: from the
     /// protocol of a refusal, or from the build a connection told.
     pub version_gap: Option<VersionGap>,
@@ -690,6 +699,8 @@ impl MachineState {
             next_search: SessionSearchId::new(1),
             folders_unknown: false,
             claude_defaults: KnownDefaults::default(),
+            models: KnownModels::default(),
+            code_sign_ins: CodeSignIns::default(),
             version_gap: None,
             update_plan: None,
             daemon_probe: DaemonProbe::Unknown,
@@ -1237,11 +1248,14 @@ mod tests {
             entry.message_hold(),
             Some(MessageHold::Calls(BlockingCall {
                 item: ItemId::new(CALL),
-                tool: "Bash".to_owned(),
+                name: "Bash".to_owned(),
                 since: Some(start),
                 others: 0,
             }))
         );
+        entry.summary.harness = HarnessKind::Codex;
+        assert_eq!(entry.message_hold(), None, "Codex reads it at once");
+        entry.summary.harness = HarnessKind::ClaudeCode;
         assert_eq!(
             entry.call_task(ItemId::new(CALL)).map(|task| task.status),
             Some(BackgroundTaskStatus::Running)

@@ -748,12 +748,14 @@ dependencies = [
  "claude_protocol",
  "cockpit_client",
  "cockpit_protocol",
+ "codex_protocol",
  "jiff",
  "nix 0.28.0",
  "portable-pty",
  "rustix",
  "serde",
  "serde_json",
+ "shell-words",
  "similar",
  "strum",
  "tempfile",
@@ -908,6 +910,16 @@ dependencies = [
  "core-foundation",
  "core-graphics-types",
  "objc",
+]
+
+[[package]]
+name = "codex_protocol"
+version = "0.6.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "strum",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

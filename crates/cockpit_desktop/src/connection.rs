@@ -26,13 +26,13 @@ use cockpit_app::state::update_plan::{
 };
 use cockpit_app::state::{
     self, AgentEntry, Alert, AppState, ConnectionState, Drafts, LastError, MachineState, Outgoing,
-    Purpose, TitlePlace, Utf16Offset, actions, field_palette, file_reread, notification_levels,
-    past_sessions, terminals,
+    Purpose, TitlePlace, Utf16Offset, actions, field_palette, file_reread, harnesses,
+    notification_levels, past_sessions, terminals,
 };
 use cockpit_app::{format, sample};
 use cockpit_client::{Backoff, RequestError, SessionError, Transport};
 use cockpit_link::{Ended, Link, LinkMessage, Router, Shell, TerminalOutput, ToLink};
-use cockpit_protocol::{AgentId, PROGRAM, Request};
+use cockpit_protocol::{AgentId, HarnessKind, PROGRAM, Request};
 use dioxus::desktop::DesktopContext;
 use dioxus::dioxus_core::spawn_forever;
 use dioxus::prelude::*;
@@ -155,6 +155,11 @@ impl Cockpit {
     pub fn change(&self, change: impl FnOnce(&mut AppState) -> Vec<Outgoing>) {
         cockpit_link::change(self.state, change, self.sender());
         follow_shared_state(self.state, self.desktop);
+    }
+
+    /// The program `agent` runs in, without following the state: an agent keeps its program.
+    pub fn harness(&self, agent: AgentId) -> HarnessKind {
+        harnesses::of_agent(&self.state.peek(), agent)
     }
 
     /// Takes a request to its machine's task, for a task of `cockpit_link` that changes the state

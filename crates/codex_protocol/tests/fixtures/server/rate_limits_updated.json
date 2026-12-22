@@ -1,0 +1,13 @@
+{
+  "method": "account/rateLimits/updated",
+  "params": {
+    "rateLimits": {
+      "primary": {
+        "usedPercent": 42,
+        "windowDurationMins": 300,
+        "resetsAt": 1700003600
+      },
+      "secondary": null
+    }
+  }
+}

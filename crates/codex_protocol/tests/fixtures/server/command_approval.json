@@ -1,0 +1,13 @@
+{
+  "id": 7,
+  "method": "item/commandExecution/requestApproval",
+  "params": {
+    "threadId": "thread-1",
+    "turnId": "turn-1",
+    "itemId": "item-4",
+    "startedAtMs": 1700000001000,
+    "command": "rm -rf target",
+    "cwd": "/srv/shop",
+    "reason": "It deletes files"
+  }
+}

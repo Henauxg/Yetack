@@ -17,11 +17,11 @@ use cockpit_app::state::chat_rows::{self, CardLeaves, Row, TopItems, waits_for_a
 use cockpit_app::state::message_origin::OriginLine;
 use cockpit_app::state::send_later::LimitStop;
 use cockpit_app::state::sending::{SendingPlace, SendingPrompt};
-use cockpit_app::state::tool_shape::ToolShape;
+use cockpit_app::state::tool_shape::{self, ToolAction, ToolShape};
 use cockpit_app::state::work_runs::{self, Unit, WorkSummary};
 use cockpit_app::state::{
     self, AgentEntry, AppState, CARD_EXIT, ChatReveal, HistoryState, Revision, TurnStart, actions,
-    chat_images, file_edits, message_origin, profiles, send_later,
+    chat_images, file_edits, harnesses, message_origin, profiles, send_later, turn_end,
 };
 use cockpit_app::{format, path_style};
 use cockpit_protocol::{
@@ -997,7 +997,7 @@ enum RowView {
         item: TranscriptItem,
         nested: Vec<TranscriptItem>,
         awaits_approval: bool,
-        /// The item is a call you allowed when Claude Code asked: its line says so.
+        /// The item is a call you allowed when asked: its line says so.
         allowed: bool,
         /// The item is a request answered a moment ago, whose card is leaving.
         leaving: Option<CardLeaves>,
@@ -1510,7 +1510,7 @@ pub fn ItemView(
     nested: Vec<TranscriptItem>,
     /// Whether the item is a running tool call whose approval card waits for an answer.
     awaits_approval: bool,
-    /// Whether the item is a call you allowed when Claude Code asked.
+    /// Whether the item is a call you allowed when asked.
     #[props(default)]
     allowed: bool,
     /// For a request answered a moment ago, whose card is leaving: what takes its place.
@@ -1578,7 +1578,7 @@ pub fn ItemView(
             PlanCard { agent, folder, plan, item: Some(id) }
         },
         ItemBody::TurnEnd(end) => rsx! {
-            TurnEndView { end }
+            TurnEndView { agent, end }
         },
         ItemBody::Notice {
             text,
@@ -1960,15 +1960,16 @@ fn tool_title(
 }
 
 /// A grey word on a call's line, after a green check or a red cross: whether you allowed or denied
-/// what Claude Code asked.
+/// what the agent's program asked.
 #[component]
-fn AnswerTag(answer: RequestAnswer) -> Element {
+fn AnswerTag(agent: AgentId, answer: RequestAnswer) -> Element {
+    let cockpit: Cockpit = use_context();
     let (class, sign) = match answer {
         RequestAnswer::Allowed => ("answer-tag allowed", Some(IconKind::Check)),
         RequestAnswer::Denied => ("answer-tag denied", Some(IconKind::Close)),
         RequestAnswer::Withdrawn => ("answer-tag", None),
     };
-    let (text, title) = (answer.word(), answer.title());
+    let (text, title) = (answer.word(), answer.title(cockpit.harness(agent)));
     rsx! {
         span { class, title,
             if let Some(sign) = sign {
@@ -1979,7 +1980,7 @@ fn AnswerTag(answer: RequestAnswer) -> Element {
     }
 }
 
-/// A request Claude Code no longer waits on, whose call does not show its answer: one line with
+/// A request the agent no longer waits on, whose call does not show its answer: one line with
 /// the tool, the answer and what it asked about. A click shows the whole request.
 #[component]
 fn ApprovalLine(agent: AgentId, id: ItemId, folder: PathBuf, approval: Approval) -> Element {
@@ -2004,7 +2005,7 @@ fn ApprovalLine(agent: AgentId, id: ItemId, folder: PathBuf, approval: Approval)
                     }
                 },
                 span { class: "tool-name", "{approval.tool}" }
-                AnswerTag { answer }
+                AnswerTag { agent, answer }
                 code { class: "tool-summary approval-asked", "{line}" }
                 if foldable && !open {
                     FoldChip { fold: FoldKey::Item(id) }
@@ -2265,17 +2266,15 @@ pub(crate) fn StatusMark(agent: AgentId, calls: Vec<ItemId>, dot_class: &'static
     // The task comes and goes with the agent's details.
     let task = use_memo(use_reactive((&agent, &calls), move |(agent, calls)| {
         let state = cockpit.state.read();
-        let entry = state.agents.get(&agent)?;
         calls
             .iter()
-            .find_map(|call| entry.call_task(*call))
-            .map(|task| task.id.clone())
+            .find_map(|call| actions::call_task(&state, agent, *call))
     }));
     match task() {
         Some(task) => rsx! {
             StopButton {
                 aria_label: "Stop this call",
-                title: "Stop this call: Claude gets it as stopped, goes on, and reads the messages it has",
+                title: "Stop this call: {harnesses::speaker(cockpit.harness(agent))} gets it as stopped, goes on, and reads the messages it has",
                 place: StopPlace::Dot,
                 extra_class: SKIP_CLASS,
                 onclick: move |event: MouseEvent| {
@@ -2297,7 +2296,7 @@ pub(crate) fn tool_meta(call: &ToolCall, stage: CallStage) -> String {
         (CallStage::Running, _) => RUNNING_WORD.to_owned(),
         (_, Some(code)) => format!("exit {code}"),
         (CallStage::Failed, None)
-            if call.tool == file_edits::READ_TOOL || chat_rows::is_skill(call) =>
+            if matches!(ToolAction::of(call), ToolAction::Read | ToolAction::Skill) =>
         {
             call.output
                 .as_deref()
@@ -2312,7 +2311,7 @@ pub(crate) fn tool_meta(call: &ToolCall, stage: CallStage) -> String {
 /// What a finished `Read`, `Grep` or `Glob` returned, in a few words.
 fn done_meta(call: &ToolCall) -> Option<String> {
     let output = call.output.as_deref()?;
-    if call.tool == file_edits::READ_TOOL {
+    if tool_shape::reads_in_file_view(call) {
         let lines = render::read_lines(output)?;
         return Some(if lines.first == lines.last {
             format!("line {}", lines.first)
@@ -2342,7 +2341,7 @@ fn error_line(output: &str) -> Option<String> {
 
 /// A tool whose output the chat leaves out once it ran: the file view shows what a `Read` read.
 pub(super) fn hides_output(call: &ToolCall, stage: CallStage) -> bool {
-    call.tool == file_edits::READ_TOOL && matches!(stage, CallStage::Done | CallStage::Failed)
+    tool_shape::reads_in_file_view(call) && matches!(stage, CallStage::Done | CallStage::Failed)
 }
 
 /// The end of an edit's line: what the edit did once it ran, where it stands before that.
@@ -2446,7 +2445,7 @@ fn ToolView(
     folder: PathBuf,
     call: ToolCall,
     stage: CallStage,
-    /// You allowed the call when Claude Code asked.
+    /// You allowed the call when asked.
     #[props(default)]
     allowed: bool,
 ) -> Element {
@@ -2482,7 +2481,7 @@ fn ToolView(
                 },
                 {tool_title(agent, &folder, &call, &shape, layout)}
                 if allowed {
-                    AnswerTag { answer: RequestAnswer::Allowed }
+                    AnswerTag { agent, answer: RequestAnswer::Allowed }
                 }
                 if stage == CallStage::Running {
                     RunningMeta { agent, item: id }
@@ -2517,7 +2516,7 @@ fn EditView(
     folder: PathBuf,
     call: ToolCall,
     stage: CallStage,
-    /// You allowed the edit when Claude Code asked.
+    /// You allowed the edit when asked.
     #[props(default)]
     allowed: bool,
 ) -> Element {
@@ -2583,7 +2582,7 @@ fn EditView(
                 button { class: "path-link mono", onclick: open_file, "{shown.name}" }
                 {call_folder(&shown.folder, &edit.path)}
                 if allowed {
-                    AnswerTag { answer: RequestAnswer::Allowed }
+                    AnswerTag { agent, answer: RequestAnswer::Allowed }
                 }
                 match meta {
                     EditMeta::Stage(words) => rsx! {
@@ -2751,7 +2750,7 @@ pub(crate) fn CompactItem(
             let found = call
                 .output
                 .clone()
-                .filter(|output| !output.is_empty() && call.tool.parse::<SearchTool>().is_ok());
+                .filter(|output| !output.is_empty() && tool_shape::opens_on_output(call));
             if let Some(output) = found {
                 let open = decided.decided().unwrap_or(false);
                 let title = tool_title(
@@ -2821,12 +2820,15 @@ pub(crate) fn CompactItem(
 }
 
 #[component]
-fn TurnEndView(end: TurnEnd) -> Element {
+fn TurnEndView(agent: AgentId, end: TurnEnd) -> Element {
+    let cockpit: Cockpit = use_context();
+    // `peek`: the daemon tells what a program reports before any of its items.
+    let shows_cost = turn_end::shows_cost(&cockpit.state.peek(), agent);
     let Today(today) = use_context::<Today>();
     let ended = end
         .ended_at
         .and_then(|ended_at| format::moment_in_sentence(ended_at, today()));
-    let text = format::turn_end_text(&end, ended.as_deref());
+    let text = turn_end::text(&end, ended.as_deref(), shows_cost);
     let class = match end.outcome {
         TurnOutcome::Failed | TurnOutcome::NotSignedIn => "turn-end failed",
         TurnOutcome::Stopped | TurnOutcome::Completed => "turn-end",

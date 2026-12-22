@@ -1,4 +1,4 @@
-//! The prompts Claude has not read yet, pinned above the composer so they stay in view.
+//! The prompts the agent has not read yet, pinned above the composer so they stay in view.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -20,8 +20,8 @@ use crate::ui::transcript;
 
 /// `sending` are the messages on their way that the daemon will most likely add here, and
 /// `scheduled` those the daemon sends later.
-/// `hold` is what a message Claude has waits for. `images` are the images of the waiting messages
-/// this window sent.
+/// `hold` is what a message the agent has waits for. `images` are the images of the waiting
+/// messages this window sent.
 #[component]
 pub fn WaitingPrompts(
     agent: AgentId,
@@ -31,11 +31,12 @@ pub fn WaitingPrompts(
     hold: Option<MessageHold>,
     images: BTreeMap<PromptId, Vec<Arc<Image>>>,
 ) -> Element {
+    let cockpit: Cockpit = use_context();
     if prompts.is_empty() && sending.is_empty() && scheduled.is_empty() {
         return rsx! {};
     }
     rsx! {
-        div { class: "waiting-prompts", role: "list", aria_label: waiting_messages::LIST_NAME,
+        div { class: "waiting-prompts", role: "list", aria_label: waiting_messages::list_name(cockpit.harness(agent)),
             for prompt in prompts {
                 WaitingRow { key: "{prompt.id.get()}", agent, images: images.get(&prompt.id).cloned(), prompt, hold: hold.clone() }
             }
@@ -109,7 +110,8 @@ fn WaitingRow(
         &cockpit.state.read(),
         send_later::Pending::Queued { agent, prompt: id },
     );
-    let WaitingWords { label, title } = WaitingWords::of(prompt.state, hold.as_ref());
+    let harness = cockpit.harness(agent);
+    let WaitingWords { label, title } = WaitingWords::of(harness, prompt.state, hold.as_ref());
     let held_by = HeldBy::of(prompt.state, hold.as_ref());
     let class = match (prompt.state, &held_by) {
         (WaitingState::Sent, Some(_)) => "waiting-row sent blocked",
@@ -162,7 +164,7 @@ fn WaitingRow(
                 button {
                     class: "icon-button tiny",
                     aria_label: waiting_messages::SEND_NOW,
-                    title: "Send now: Claude reads it at its next step",
+                    title: waiting_messages::send_now_title(harness),
                     aria_busy: busy,
                     aria_disabled: busy,
                     onclick: move |_| cockpit.change(|state| actions::send_queued(state, agent, id)),

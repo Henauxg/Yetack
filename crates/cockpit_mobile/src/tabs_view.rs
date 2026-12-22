@@ -144,7 +144,7 @@ fn text_of<'entry>(entry: &'entry AgentEntry, path: &Path) -> Option<&'entry str
 pub struct TabsView {
     /// The agent's title.
     pub title: String,
-    /// Claude's last words, empty before the first.
+    /// The agent's last words, empty before the first.
     pub words: String,
     /// What the agent does now, while it works or waits for you.
     pub activity: Option<String>,
@@ -287,7 +287,7 @@ fn file_key(entry: &AgentEntry, path: &Path) -> String {
     PathStyle::of(folder).key(&relative.to_string_lossy())
 }
 
-/// Claude's last words, as one line of plain text.
+/// The agent's last words, as one line of plain text.
 fn last_words(entry: &AgentEntry) -> String {
     let said = entry
         .transcript

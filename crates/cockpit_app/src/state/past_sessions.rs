@@ -13,9 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use cockpit_protocol::{
-    MIN_SEARCH_QUERY_CHARS, MatchedLine, PastSession, ProfileId, Request, SearchOutcome,
-    SearchScope, SessionCount, SessionCursor, SessionId, SessionLookupParams, SessionMatch,
-    SessionSearchEnd, SessionSearchId, SessionSearchParams, SessionSearchProgress,
+    Capability, HarnessKind, MIN_SEARCH_QUERY_CHARS, MatchedLine, PastSession, ProfileId, Request,
+    SearchOutcome, SearchScope, SessionCount, SessionCursor, SessionId, SessionLookupParams,
+    SessionMatch, SessionSearchEnd, SessionSearchId, SessionSearchParams, SessionSearchProgress,
     SessionsOlderParams, Speaker,
 };
 
@@ -23,7 +23,7 @@ use super::app_state::{self, AppState, Loadable, MachineState};
 use super::drafts::Drafts;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::{NewAgentForm, NewAgentTab};
-use super::{actions, profiles};
+use super::{actions, harnesses, profiles};
 use crate::daemon_label::DaemonPlace;
 use crate::format;
 use crate::machine::MachineId;
@@ -34,7 +34,7 @@ pub const SEARCH_PAUSE: Duration = Duration::from_millis(500);
 /// What the "Resume a session" tab keeps of its search and lookup, on the new agent form.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ResumeForm {
-    /// "Include Claude's answers" is ticked.
+    /// The box "Include Claude's answers" is ticked.
     pub include_answers: bool,
     /// The query once the field stayed still for [`SEARCH_PAUSE`], trimmed: the search inside the
     /// conversations it wants. `None` while the user types, and for a query too short or an id.
@@ -211,6 +211,27 @@ fn form(state: &AppState) -> Option<&NewAgentForm> {
     state.ui.pages.new_agent()
 }
 
+/// The program of the page's profile.
+pub fn harness(state: &AppState) -> HarnessKind {
+    form(state).map_or_else(HarnessKind::default, |form| {
+        let profile = profiles::new_agent_profile(state, form);
+        profiles::harness(state, form.machine, profile)
+    })
+}
+
+/// Why the tab lists nothing for the page's profile: its program keeps no sessions the daemon can
+/// list.
+pub fn unavailable(state: &AppState) -> Option<String> {
+    let machine = form(state)?.machine;
+    let harness = harness(state);
+    harnesses::lacks(state, machine, harness, Capability::PastSessions).then(|| {
+        format!(
+            "Yetack does not list the past sessions of {}.",
+            harnesses::name(harness)
+        )
+    })
+}
+
 fn form_mut(state: &mut AppState) -> Option<&mut NewAgentForm> {
     state.ui.pages.new_agent_mut()
 }
@@ -312,7 +333,7 @@ fn search_failed(state: &AppState, machine: MachineId) -> bool {
         .is_some_and(|search| matches!(search.run, SearchRun::Failed(_)))
 }
 
-/// "Include Claude's answers" was ticked or unticked: the search runs again at once.
+/// The box of the agent's answers was ticked or unticked: the search runs again at once.
 pub fn toggle_answers(state: &mut AppState, drafts: &Drafts) {
     let query = searchable(&drafts.new_agent.sessions.query).map(str::to_owned);
     if let Some(form) = form_mut(state) {
@@ -381,6 +402,9 @@ impl SearchKey {
 /// to have it.
 fn wanted_search(state: &AppState) -> Option<(MachineId, SearchKey)> {
     let form = form(state).filter(|form| form.tab == NewAgentTab::Resume)?;
+    if unavailable(state).is_some() {
+        return None;
+    }
     let query = form.resume.settled.clone()?;
     let known = state.machines.get(form.machine)?;
     if !known.is_connected() || supports(known) != Some(true) {
@@ -429,6 +453,9 @@ fn start_search(known: &mut MachineState, machine: MachineId, key: SearchKey) ->
 }
 
 fn lookup_request(state: &mut AppState) -> Option<Outgoing> {
+    if unavailable(state).is_some() {
+        return None;
+    }
     let form = form(state)?;
     let machine = form.machine;
     let supported = state
@@ -842,20 +869,20 @@ pub fn foot(state: &AppState, view: &ResumeView) -> Option<Foot> {
 pub type SessionCounts = BTreeMap<ProfileId, u32>;
 
 /// The matched line as one text, for a tooltip: "Claude: …the login form keeps…".
-pub fn matched_text(line: &MatchedLine) -> String {
+pub fn matched_text(harness: HarnessKind, line: &MatchedLine) -> String {
     format!(
         "{}: {}{}{}",
-        speaker_label(line),
+        speaker_label(harness, line),
         line.before,
         line.matched,
         line.after
     )
 }
 
-pub fn speaker_label(line: &MatchedLine) -> &'static str {
+pub fn speaker_label(harness: HarnessKind, line: &MatchedLine) -> &'static str {
     match line.speaker {
         Speaker::User => "You",
-        Speaker::Agent => "Claude",
+        Speaker::Agent => harnesses::speaker(harness),
     }
 }
 
@@ -883,7 +910,7 @@ mod tests {
     use crate::state::AgentEntry;
     use crate::state::app_state::ConnectionState;
     use crate::state::fixtures::{
-        MACHINE, here, state_with, summary, the_machine, the_machine_mut,
+        MACHINE, codex_state, here, profile_of, state_with, summary, the_machine, the_machine_mut,
     };
     use crate::state::pages::PageKey;
 
@@ -996,6 +1023,26 @@ mod tests {
             .iter()
             .map(|session| session.id.as_str().to_owned())
             .collect()
+    }
+
+    #[test]
+    fn a_program_without_past_sessions_searches_and_looks_up_nothing() {
+        let (mut state, mut drafts) = resume_tab(Vec::new());
+        the_machine_mut(&mut state).harnesses =
+            the_machine(&codex_state(Vec::new())).harnesses.clone();
+        let mut asked = |state: &mut AppState, query: &str| {
+            type_in(state, &mut drafts, query, Instant::now()).len()
+        };
+
+        assert_eq!(unavailable(&state), None);
+        assert_eq!(asked(&mut state, LOOKED_UP), 1);
+        the_machine_mut(&mut state).profiles = vec![profile_of(HarnessKind::Codex, 0, "Main")];
+        asked(&mut state, "");
+        assert_eq!(asked(&mut state, LOOKED_UP), 0);
+        assert_eq!(
+            unavailable(&state).as_deref(),
+            Some("Yetack does not list the past sessions of Codex.")
+        );
     }
 
     #[test]

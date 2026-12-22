@@ -174,6 +174,12 @@ pub(crate) enum HubInput {
         read: Result<PlanUsageRead, ErrorBody>,
         reply: Reply,
     },
+    /// A sign-in from the app ended by itself, `error` saying why it failed.
+    CodeSignInEnded {
+        profile: ProfileId,
+        serial: u64,
+        error: Option<String>,
+    },
     /// A task asked `claude` for its version.
     VersionRead {
         version: Result<HarnessVersion, String>,

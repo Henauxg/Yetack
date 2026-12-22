@@ -1,72 +1,58 @@
-//! The tile that stands for a program agents run in, such as Claude Code: its letters on a color
-//! of its own. The makers' logos need their permission.
+//! The logo of a program agents run in, alone, on a tile, or on an agent's badge.
 
+use cockpit_app::state::agent_badge::AgentBadge;
 use cockpit_app::state::harnesses;
 use cockpit_protocol::HarnessKind;
 use dioxus::prelude::*;
 
-/// The class that gives a program's tile its color.
-fn color_class(harness: HarnessKind) -> &'static str {
-    match harness {
-        HarnessKind::ClaudeCode => "claude-code",
-    }
-}
+use crate::ui::profiles::color_style;
 
-/// A screen reader skips it: the program's name goes beside it, or in its place's label.
+/// As high as the text around it. A screen reader skips it: the program's name goes beside it, or
+/// in the label of its place.
 #[component]
-pub fn HarnessTile(harness: HarnessKind) -> Element {
+pub fn HarnessLogo(harness: HarnessKind) -> Element {
     rsx! {
-        span { class: "harness-tile {color_class(harness)}", aria_hidden: true,
-            "{harnesses::letters(harness)}"
+        svg {
+            class: "harness-logo",
+            view_box: "0 0 24 24",
+            fill: "currentColor",
+            fill_rule: "evenodd",
+            clip_rule: "evenodd",
+            "aria-hidden": "true",
+            path { d: harnesses::logo_path(harness) }
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use strum::VariantArray;
-
-    use super::*;
-    use crate::style::STYLESHEET;
-
-    /// WCAG's least contrast for a small text.
-    const MIN_CONTRAST: f64 = 4.5;
-
-    /// The relative luminance of the color `#rrggbb` that the token holds.
-    fn luminance(token: &str) -> f64 {
-        let color = STYLESHEET
-            .split_once(&format!("  {token}: #"))
-            .and_then(|(_, rest)| rest.get(..6))
-            .unwrap_or_else(|| panic!("no color {token}"));
-        let channel = |from: usize| {
-            let value = u8::from_str_radix(&color[from..from + 2], 16).unwrap();
-            let share = f64::from(value) / 255.0;
-            if share <= 0.04045 {
-                share / 12.92
-            } else {
-                ((share + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4)
+#[component]
+pub fn HarnessTile(harness: HarnessKind) -> Element {
+    rsx! {
+        span { class: "harness-tile", aria_hidden: true, HarnessLogo { harness } }
     }
+}
 
-    #[test]
-    fn the_letters_of_each_tile_are_readable() {
-        // Git may check the style sheet out with Windows line endings.
-        let stylesheet = STYLESHEET.replace("\r\n", "\n");
-        for harness in HarnessKind::VARIANTS {
-            let class = color_class(*harness);
-            let rule = format!(".harness-tile.{class} {{\n  background: var(--harness-{class});");
-
-            let letters = luminance("--text") + 0.05;
-            let tile = luminance(&format!("--harness-{class}")) + 0.05;
-
-            assert!(stylesheet.contains(&rule), "{class} has no color");
-            assert!(
-                letters / tile >= MIN_CONTRAST,
-                "{class}: {}",
-                letters / tile
-            );
+/// What stands for an agent's program and profile, where a line has no room for their names.
+#[component]
+pub fn AgentBadgeView(badge: AgentBadge) -> Element {
+    let class = badge.class();
+    let AgentBadge {
+        logo,
+        letters,
+        color,
+        title,
+    } = badge;
+    rsx! {
+        span {
+            class,
+            style: color.map(color_style),
+            title: "{title}",
+            if let Some(harness) = logo {
+                HarnessLogo { harness }
+            }
+            if let Some(letters) = letters {
+                span { aria_hidden: true, "{letters}" }
+            }
+            span { class: "visually-hidden", "{title}" }
         }
     }
 }

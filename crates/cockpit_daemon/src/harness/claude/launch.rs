@@ -8,8 +8,11 @@ use cockpit_protocol::SessionId;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use crate::harness::HarnessKind;
-use crate::process::program::{self, ClaudeLauncher, ClaudeProgram};
+use crate::harness::Wire;
+use crate::harness::claude::wire::Wire as ClaudeWire;
+use crate::process::program::{
+    self, ClaudeLauncher, HarnessProgram, NESTED_SESSION_ENV, WORKING_FOLDER_ENV,
+};
 use crate::process::{self, ProcessError, ProcessEvent, Spawned};
 use crate::profiles::ClaudeEnv;
 use crate::store::{RawLog, ResumeAs};
@@ -36,10 +39,6 @@ const STRICT_MCP_CONFIG_FLAG: &str = "--strict-mcp-config";
 /// Settings on top of the user's, from a file or a JSON text.
 const SETTINGS_FLAG: &str = "--settings";
 
-/// Set by a Claude Code session for the commands it runs: a `claude` that sees it thinks it runs
-/// inside another session.
-const NESTED_SESSION_ENV: &str = "CLAUDECODE";
-const WORKING_FOLDER_ENV: &str = "PWD";
 /// Makes a resumed session carry on with a turn the daemon's restart cut off.
 const RESUME_INTERRUPTED_TURN_ENV: &str = "CLAUDE_CODE_RESUME_INTERRUPTED_TURN";
 const ENABLED: &str = "1";
@@ -122,7 +121,7 @@ impl ClaudeCommand {
     /// On Unix, `claude` leads a process group of its own, so that killing the group also ends
     /// its MCP servers and the commands it started.
     /// `program` is the one `self.launcher` names, from [`program::resolve`].
-    pub(crate) fn to_command(&self, program: &ClaudeProgram) -> io::Result<Command> {
+    pub(crate) fn to_command(&self, program: &HarnessProgram) -> io::Result<Command> {
         let mut command = program::resolved_command(program, &self.args())?;
         command
             .current_dir(&self.folder)
@@ -171,7 +170,7 @@ where
     process::start(
         child,
         &program.path,
-        HarnessKind::Claude,
+        Wire::Claude(ClaudeWire::default()),
         raw_log,
         events,
         wrap,

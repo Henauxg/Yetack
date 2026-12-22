@@ -375,8 +375,22 @@
   width: 340px;
 }
 
+/* The name of a model can be any length. */
+.prompt-tools .menu-anchor {
+  min-width: 0;
+}
+
+.prompt-tools .menu-anchor > .menu-button {
+  max-width: min(100%, 280px);
+}
+
 .effort-row.with-default {
   grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+/* More levels than one row holds. */
+.effort-row.two-rows {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .dialog-actions,
@@ -706,21 +720,47 @@
   color: var(--amber);
 }
 
-/* The profile's first letter, where its name has no room. */
-.acct-letter {
+/* What stands for an agent's program and profile, where their names have no room. It is grey on a
+   machine with one profile. */
+.agent-badge {
+  --badge-color: var(--acct, #888888);
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
+  gap: 3px;
+  min-width: 18px;
+  height: 18px;
   margin-left: -2px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--acct) 18%, transparent);
-  color: color-mix(in srgb, var(--acct) 85%, #ffffff);
-  font-size: 10.5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--badge-color) 38%, transparent);
+  color: var(--text-bright);
+  font-size: 10px;
   font-weight: 700;
   line-height: 1;
+}
+
+/* One letter, without the logos: `:where` lets the chip of a row still size it. */
+.agent-badge:where(.letters-alone:not(.with-letters)) {
+  min-width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 10.5px;
+}
+
+.agent-badge.with-letters {
+  padding: 0 4px;
+}
+
+/* Letters alone are in the profile's color. */
+.agent-badge.letters-alone {
+  background: color-mix(in srgb, var(--badge-color) 18%, transparent);
+  color: color-mix(in srgb, var(--badge-color) 85%, var(--text-bright));
+}
+
+.agent-badge .harness-logo {
+  width: 13px;
+  height: 13px;
 }
 
 .acct-dot {
@@ -770,6 +810,8 @@
 .form-menu.profile-menu {
   left: 0;
   width: 320px;
+  max-height: min(620px, calc(100vh - 230px));
+  overflow-y: auto;
 }
 
 .acct-item {
@@ -848,6 +890,10 @@
   grid-template-columns: 1fr auto;
   gap: 16px;
   align-items: end;
+}
+
+.form-row:has(> .letters-field) {
+  grid-template-columns: 1fr 74px auto;
 }
 
 .text-input {
@@ -955,10 +1001,15 @@
   color: var(--text-soft);
 }
 
-.command-box .copy-button {
+.command-box .copy-button,
+.code-step .copy-button {
   position: static;
   flex: none;
   align-self: flex-start;
+}
+
+.code-step .copy-button {
+  align-self: center;
 }
 
 /* The choice of the login a sign-in command makes, above the command. */
@@ -1021,6 +1072,102 @@
 .signin-status.ok {
   --status: var(--green);
   --status-fill: var(--green);
+}
+
+/* A program above its profiles, in a menu and on the Profiles page. */
+.program-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-soft);
+}
+
+.acct-list > .program-head {
+  padding: 6px 2px 0;
+}
+
+.program-head .harness-tile,
+.program-choice .harness-tile,
+.acct-button .harness-tile,
+.header-program .harness-tile {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  font-size: 14px;
+}
+
+.program-choice {
+  align-self: flex-start;
+}
+
+.program-choice .segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.code-start,
+.other-way {
+  align-self: flex-start;
+}
+
+.code-or-command,
+.code-sign-in,
+.code-fold-clip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* The page and the code of a sign-in, or its command, unfold and fold away. */
+.code-fold {
+  --fold-gap: 8px;
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: line-fold-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.code-fold.leaving,
+.presence.leaving > .code-fold {
+  animation: line-fold-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.code-fold-clip {
+  overflow: hidden;
+}
+
+.code-step {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 6px 8px 6px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--well);
+}
+
+.code-label {
+  font-size: 13px;
+  color: var(--text-soft);
+}
+
+.code-value {
+  overflow-wrap: anywhere;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  user-select: text;
+}
+
+.code-failure {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .signin-state {

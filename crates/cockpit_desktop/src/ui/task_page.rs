@@ -3,10 +3,13 @@
 //! in one grid. Runs lists its last runs. The prompt is the shared prompt box, and the pickers are
 //! the new agent page's.
 
+use std::rc::Rc;
+
 use cockpit_app::format;
-use cockpit_app::state::claude_defaults::{Lookup, PageDefaults};
+use cockpit_app::state::claude_defaults::PageDefaults;
 use cockpit_app::state::folder_field::FieldOwner;
 use cockpit_app::state::machines::MachineName;
+use cockpit_app::state::model_menu::{self, ModelMenu};
 use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::profiles;
 use cockpit_app::state::prompt_box::PromptField;
@@ -65,7 +68,7 @@ pub fn TaskPage(form: TaskForm) -> Element {
     } else {
         "New scheduled task"
     };
-    let (machines, profile, machine_name, preview, choices, head) = {
+    let (machines, profile, machine_name, preview, choices, head, menu) = {
         let state = cockpit.state.read();
         let profile = profiles::shows_labels(&state, form.machine)
             .then(|| tasks::form_profile(&state, &form));
@@ -76,8 +79,12 @@ pub fn TaskPage(form: TaskForm) -> Element {
             tasks::preview(&state, &form, now()),
             tasks::agent_choices(&state, form.machine),
             task_runs::head(&state, &form),
+            ModelMenu::of(&state, form.machine, form.profile),
         )
     };
+    let harness = menu.harness;
+    let defaults = PageDefaults::of_menu(&menu, form.model.as_deref());
+    let machine = form.machine;
     let picked = form
         .agent
         .and_then(|agent| choices.iter().find(|choice| choice.agent == agent).cloned());
@@ -94,10 +101,13 @@ pub fn TaskPage(form: TaskForm) -> Element {
     // Hooks keep the menus' handlers: a callback made in each render, as the clock ticks, stays
     // allocated until the page closes.
     let toggle_model = use_callback(move |()| {
-        cockpit.update(|state| tasks::toggle_menu(state, tab, TaskMenu::Model));
+        cockpit.update(|state| {
+            model_menu::opened(state, machine);
+            tasks::toggle_menu(state, tab, TaskMenu::Model);
+        });
     });
     let pick_model = use_callback(move |model| {
-        cockpit.update(|state| tasks::with_form(state, tab, |form| form.model = model));
+        cockpit.update(|state| tasks::pick_model(state, tab, model));
     });
     let pick_effort = use_callback(move |effort| {
         cockpit.update(|state| tasks::with_form(state, tab, |form| form.effort = effort));
@@ -182,15 +192,17 @@ pub fn TaskPage(form: TaskForm) -> Element {
                                     numbered_after: usize::try_from(unloaded_images(&form.images)).unwrap_or_default(),
                                     head: rsx! { TaskImages { images: form.images.clone(), tab } },
                                     model: ModelPick::Form {
+                                        menu: Rc::new(menu),
                                         model: form.model.clone(),
                                         effort: form.effort,
-                                        defaults: PageDefaults { effort: Lookup::Nothing, model: None },
+                                        defaults,
                                         open: form.menu == Some(TaskMenu::Model),
                                         on_toggle: toggle_model,
                                         on_model: pick_model,
                                         on_effort: pick_effort,
                                     },
                                     mode: ModePick::Form {
+                                        harness,
                                         mode: form.mode,
                                         open: form.menu == Some(TaskMenu::Mode),
                                         on_toggle: toggle_mode,

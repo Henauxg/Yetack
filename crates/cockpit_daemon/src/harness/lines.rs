@@ -4,10 +4,15 @@ use claude_protocol::{InputLine, OutputLine};
 use cockpit_protocol::{BackgroundTaskId, PermissionMode};
 use serde_json::Value;
 
+use crate::harness::codex::{CodexLine, CodexMessage};
+
+/// What the agent's process gets for a request the daemon does not handle.
+pub(crate) const UNHANDLED_REQUEST: &str = "Yetack does not handle this request";
+
 /// The answer to a pending item, ready to send.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Answered {
-    pub(crate) line: Line,
+    pub(crate) lines: Vec<Line>,
     /// The mode to switch to once the harness has the answer, after an approved plan.
     pub(crate) then_mode: Option<PermissionMode>,
 }
@@ -16,7 +21,8 @@ pub(crate) struct Answered {
 /// to the hub as a JSON body, which the harness reads with the `read_` method of the request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HarnessRequest {
-    /// The first request to a new process: its answer lists the agent's commands.
+    /// The first request to a new process: its answer lists the agent's commands, or names the
+    /// session.
     Open,
     Interrupt,
     SetMode(PermissionMode),
@@ -51,6 +57,43 @@ pub(crate) enum HarnessRequest {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Line {
     Claude(InputLine),
+    Codex(CodexLine),
+}
+
+/// A line that changes a setting, which the transcript shows only when the harness answers it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct HiddenPrompt {
+    pub(crate) line: Line,
+    /// What the harness repeats once it read the line, empty for one that repeats nothing.
+    pub(crate) text: String,
+}
+
+/// The text of a line, ready for the process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Outgoing {
+    /// Why it cannot be written, for one the harness cannot encode.
+    pub(crate) text: Result<String, String>,
+    /// The line as the raw log keeps it, `None` when it keeps the line itself.
+    pub(crate) redacted: Option<Result<String, String>>,
+}
+
+impl Outgoing {
+    /// A line the raw log keeps as it is.
+    pub(crate) fn whole(text: Result<String, String>) -> Self {
+        Self {
+            text,
+            redacted: None,
+        }
+    }
+}
+
+/// What becomes of a request to the process.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Requested {
+    /// The answer comes back under this id.
+    Waits(RequestId),
+    /// The harness has the answer already, or why there is none.
+    Answered(Result<Value, String>),
 }
 
 /// The id of a request between the daemon and an agent's process, whichever of them asks.
@@ -61,23 +104,19 @@ impl RequestId {
     pub(crate) fn new(id: String) -> Self {
         Self(id)
     }
-
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-/// A line that makes or refuses a request, with the request's id.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct RequestLine {
-    pub(crate) id: RequestId,
-    pub(crate) line: Line,
 }
 
 /// A line from an agent's process that answers none of the daemon's requests.
 #[derive(Debug)]
 pub(crate) enum Message {
     Claude(Box<OutputLine>),
+    Codex(Box<CodexMessage>),
+}
+
+impl From<CodexMessage> for Message {
+    fn from(message: CodexMessage) -> Self {
+        Self::Codex(Box::new(message))
+    }
 }
 
 /// What a line from an agent's process is, as its harness reads it.
@@ -89,14 +128,13 @@ pub(crate) enum Received {
         result: Result<Value, String>,
     },
     Message(Message),
-    /// A request the daemon does not handle: `refusal` answers it, so the process does not wait.
-    Unhandled {
-        refusal: RequestLine,
+    /// A request the daemon does not handle, which it refused so that the process does not wait.
+    Refused {
+        what: String,
     },
-    /// A line the daemon cannot read. A request among them still gets its refusal, with its id.
+    /// A line the daemon cannot read. A request among them still got its refusal.
     Unreadable {
         error: String,
-        refusal: Option<RequestLine>,
     },
     /// A line the daemon has no use for.
     Ignored,

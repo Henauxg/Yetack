@@ -72,7 +72,7 @@ pub fn ApprovalCard(
     } else {
         (waiting, sent)
     };
-    let heading = cards::approval_heading(&approval, &folder);
+    let heading = cards::approval_heading(cockpit.harness(agent), &approval, &folder);
     let diff: Diff = approval
         .edit
         .as_ref()
@@ -178,7 +178,9 @@ pub fn PlanCard(agent: AgentId, folder: PathBuf, plan: Plan, item: Option<ItemId
     let cockpit: Cockpit = use_context();
     let waiting = plan.answer == AnswerState::Waiting;
     let sent = use_answer_sent(agent, &plan.pending, waiting);
-    let outcome = cards::plan_outcome(&plan.answer);
+    let harness = cockpit.harness(agent);
+    let heading = cards::plan_heading(harness);
+    let outcome = cards::plan_outcome(harness, &plan.answer);
     let decide = move |decision: PlanDecision| {
         let pending = plan.pending.clone();
         move |_: MouseEvent| {
@@ -190,7 +192,7 @@ pub fn PlanCard(agent: AgentId, folder: PathBuf, plan: Plan, item: Option<ItemId
         div { class: card_class(waiting, "plan-card"),
             div { class: "card-head",
                 Icon { kind: IconKind::List, size: 16 }
-                span { "{cards::PLAN_HEADING}" }
+                span { "{heading}" }
                 WaitingPill { waiting: waiting && !sent }
             }
             MarkdownView { agent, folder, markdown: plan.markdown.clone(), item }

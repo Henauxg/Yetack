@@ -1,23 +1,27 @@
-//! The cards that wait for your answer in the chat: an approval, a plan, Claude's questions and
+//! The cards that wait for your answer in the chat: an approval, a plan, the agent's questions and
 //! the sign-in of a profile, and the line of a request once answered.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
+use cockpit_app::machine::MachineId;
 use cockpit_app::render::{self, DiffRow, LineKind};
 use cockpit_app::state::cards::{self, RequestAnswer};
+use cockpit_app::state::code_sign_in::{self, CodeSignIn};
 use cockpit_app::state::sign_in_card::{self, Emphasis, StatusTone, TextPart};
 use cockpit_app::state::{QuestionDraft, actions, profiles};
 use cockpit_protocol::{
-    AgentId, AnswerState, ApprovalDecision, ItemId, PlanDecision, Question, Selection,
+    AgentId, AnswerState, ApprovalDecision, ItemId, PlanDecision, ProfileId, Question, Selection,
 };
 use dioxus::prelude::*;
 
 use super::icons::{Icon, IconKind};
 use super::markdown::Markdown;
-use super::parts::{CommandBox, FileNameLink, Fold};
+use super::parts::{self, CommandBox, FileNameLink, Fold};
+use super::presence::use_presence;
 use crate::chat_view::{ApprovalStep, ApprovalView, CardState, EditDiff, PlanView, RequestLine};
 use crate::phone::{Clock, Phone};
+use crate::platform::Platform;
 
 /// For this long after a pick shows the next question, the options take no tap: a quick second
 /// tap would land on an option of a question not yet read. The panel's fade lasts about as long.
@@ -153,7 +157,7 @@ pub fn ApprovalStepView(agent: AgentId, step: ApprovalStep, linked: &'static str
             }
         }
         if let Some(request) = line {
-            RequestLineView { request, linked, arriving: drawn_with_card }
+            RequestLineView { agent, request, linked, arriving: drawn_with_card }
         }
     }
 }
@@ -189,10 +193,16 @@ fn DiffRowView(row: DiffRow) -> Element {
     }
 }
 
-/// A request Claude Code no longer waits on: its tool, what became of it, and what it asked, which
+/// A request the agent no longer waits on: its tool, what became of it, and what it asked, which
 /// a tap shows whole. `arriving`: it takes the place of a card answered a moment ago.
 #[component]
-fn RequestLineView(request: RequestLine, linked: &'static str, arriving: bool) -> Element {
+fn RequestLineView(
+    agent: AgentId,
+    request: RequestLine,
+    linked: &'static str,
+    arriving: bool,
+) -> Element {
+    let phone: Phone = use_context();
     let mut open = use_signal(|| false);
     let RequestLine {
         tool,
@@ -216,7 +226,7 @@ fn RequestLineView(request: RequestLine, linked: &'static str, arriving: bool) -
                 aria_expanded: foldable.then_some(shown),
                 onclick: move |_| open.toggle(),
                 span { class: "tool-name", title: "{tool}", "{tool}" }
-                span { class: "answer-tag", title: answer.title(),
+                span { class: "answer-tag", title: answer.title(phone.harness(agent)),
                     if let Some(sign) = sign {
                         Icon { kind: sign, size: 13 }
                     }
@@ -275,7 +285,7 @@ pub fn PlanCard(agent: AgentId, item: ItemId, plan: PlanView) -> Element {
         div { class: card_class("plan-card", waiting),
             div { class: "card-head",
                 Icon { kind: IconKind::List, size: 16 }
-                span { class: "card-title", "{cards::PLAN_HEADING}" }
+                span { class: "card-title", "{cards::plan_heading(phone.harness(agent))}" }
                 WaitingPill { shown: waiting && !sent }
             }
             div { class: "quotable", "data-quote-item": "{item.get()}",
@@ -362,7 +372,7 @@ fn WaitingQuestion(agent: AgentId, item: ItemId, question: Question, sent: bool)
         div { class: "card question-card waiting",
             div { class: "card-head",
                 Icon { kind: IconKind::Info, size: 16 }
-                span { class: "card-title", "{cards::question_heading(&question)}" }
+                span { class: "card-title", "{cards::question_heading(phone.harness(agent), &question)}" }
                 if count > 1 {
                     span { class: "question-count", "{answered} of {count} answered" }
                 }
@@ -583,6 +593,72 @@ fn EndedQuestion(question: Question) -> Element {
     }
 }
 
+/// A sign-in by a code: a button, then the page and the code, or why it failed.
+#[component]
+fn CodeSignInBox(machine: MachineId, profile: ProfileId) -> Element {
+    let phone: Phone = use_context();
+    let sign_in = code_sign_in::shown(&phone.state.read(), machine, profile);
+    let start = move |_| phone.change(|state, _| code_sign_in::start(state, machine, profile));
+    let cancel = move |_| phone.change(|state, _| code_sign_in::cancel(state, machine, profile));
+    let steps = use_presence(sign_in.as_ref().and_then(CodeSignIn::code).cloned());
+    let words = sign_in.as_ref().map(CodeSignIn::words).unwrap_or_default();
+    rsx! {
+        if let Some(shown) = &steps {
+            div { class: parts::fold_class(shown, false), inert: shown.leaving.then_some(true),
+                div { class: "fold-clip",
+                    div { class: "code-steps",
+                        span { class: "card-note", "Open this page and sign in, here or on another device. Type this code there." }
+                        CommandBox { command: shown.value.code.clone() }
+                        CodePageButton { url: shown.value.url.clone() }
+                    }
+                }
+            }
+        }
+        match sign_in {
+            None => rsx! {
+                button { class: "button primary", r#type: "button", onclick: start, "{code_sign_in::START}" }
+            },
+            Some(CodeSignIn::Starting | CodeSignIn::Waiting(_)) => rsx! {
+                div { class: "signin-status", role: "status",
+                    span { class: "spinner", aria_hidden: true }
+                    span { class: "signin-words", span { class: "signin-state", "{words}" } }
+                    button { class: "button", r#type: "button", onclick: cancel, "Cancel" }
+                }
+            },
+            Some(CodeSignIn::Failed(reason)) => rsx! {
+                div { class: "signin-status missing", role: "alert",
+                    span { class: "status-dot", aria_hidden: true }
+                    span { class: "signin-words",
+                        span { class: "signin-state", "{words}" }
+                        span { class: "signin-detail", "{reason}" }
+                    }
+                    button { class: "button", r#type: "button", onclick: start, "Try again" }
+                }
+            },
+        }
+    }
+}
+
+/// Opens the page of a sign-in in the browser, or shows its address when it cannot.
+#[component]
+fn CodePageButton(url: String) -> Element {
+    let platform: Platform = use_context();
+    let mut refused = use_signal(|| false);
+    let address = url.clone();
+    let open = move |_| {
+        if let Err(error) = platform.open_url(&url) {
+            tracing::warn!("cannot open the sign-in page: {error}");
+            refused.set(true);
+        }
+    };
+    rsx! {
+        button { class: "button primary", r#type: "button", onclick: open, "Open the page" }
+        if refused() {
+            CommandBox { command: address }
+        }
+    }
+}
+
 /// The card of an agent whose turn found no login: how to sign in, whether the profile is signed
 /// in now, and the message to send again.
 #[component]
@@ -607,7 +683,9 @@ pub fn SignInCard(agent: AgentId) -> Element {
             }
             span { class: "card-note", TextParts { parts: card.intro() } }
             span { class: "card-note", TextParts { parts: card.how_to() } }
-            if !card.refused && let Some(command) = card.command.clone() {
+            if card.waits && card.by_code {
+                CodeSignInBox { machine, profile: card.profile }
+            } else if let Some(command) = card.command_alone() {
                 CommandBox { command }
             }
             if card.waits {

@@ -9,11 +9,13 @@ use cockpit_app::sample::terminals::{Answered, SampleTerminals};
 use cockpit_app::sample::{self, SampleAgent, agent_changes};
 use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::terminals::{self, DockedTerminal};
-use cockpit_app::state::{self, AppState, ConnectionState, Drafts, Outgoing, Purpose};
+use cockpit_app::state::{self, AppState, ConnectionState, Drafts, Outgoing, Purpose, harnesses};
 use cockpit_client::ssh_key::{HashAlg, PublicKey};
 use cockpit_client::{Backoff, Transport};
 use cockpit_link::{Link, Router};
-use cockpit_protocol::{AgentId, Image, Request, TerminalChange, TerminalUpdate, Timestamp};
+use cockpit_protocol::{
+    AgentId, HarnessKind, Image, Request, TerminalChange, TerminalUpdate, Timestamp,
+};
 use dioxus::prelude::*;
 use tokio::sync::mpsc;
 
@@ -63,6 +65,11 @@ pub struct Phone {
 }
 
 impl Phone {
+    /// The program `agent` runs in, without following the state: an agent keeps its program.
+    pub fn harness(&self, agent: AgentId) -> HarnessKind {
+        harnesses::of_agent(&self.state.peek(), agent)
+    }
+
     /// Changes the state, then sends the requests the change returns and the ones the open views
     /// now need.
     pub fn change(&self, change: impl FnOnce(&mut AppState, &mut PhoneState) -> Vec<Outgoing>) {

@@ -23,6 +23,11 @@ pub const READ_TERMINAL_TOOL: &str = "read_terminal";
 
 const MCP_CONFIG_FLAG: &str = "--mcp-config";
 const ALLOWED_TOOLS_FLAG: &str = "--allowedTools";
+/// Sets a value of Codex's settings for one process, as TOML.
+const CODEX_SETTING_FLAG: &str = "-c";
+/// What a TOML literal string cannot hold, and what `cmd.exe`, which runs an npm `codex.cmd`,
+/// refuses in an argument.
+const NOT_IN_A_LITERAL: [char; 2] = ['\'', '"'];
 
 /// The command that runs the daemon's MCP server, such as `yetack --state-dir <folder> mcp`. The
 /// server must reach this daemon. It holds no secret, since other users can read a command line.
@@ -75,6 +80,31 @@ impl AgentTools {
             OsString::from(format!("{ALLOWED_TOOLS_FLAG}={tools}")),
         ]
     }
+
+    /// The arguments that give `agent`'s `codex` the server. Its tools ask for an approval, which
+    /// the daemon gives (module `harness::codex`). Empty when a word of the command cannot
+    /// be written.
+    pub(crate) fn codex_args(&self, agent: AgentId) -> Vec<OsString> {
+        let literal = |word: &str| {
+            (!word.contains(NOT_IN_A_LITERAL) && !word.contains(char::is_control))
+                .then(|| format!("'{word}'"))
+        };
+        let program = literal(&self.program);
+        let args: Option<Vec<String>> = self.args.iter().map(|arg| literal(arg)).collect();
+        let (Some(program), Some(args)) = (program, args) else {
+            tracing::warn!("codex cannot take the MCP server's command: it cannot read terminals");
+            return Vec::new();
+        };
+        let server = format!("mcp_servers.{MCP_SERVER_NAME}");
+        [
+            format!("{server}.command={program}"),
+            format!("{server}.args=[{}]", args.join(",")),
+            format!("{server}.env.{AGENT_ENV}='{}'", agent.get()),
+        ]
+        .into_iter()
+        .flat_map(|setting| [OsString::from(CODEX_SETTING_FLAG), OsString::from(setting)])
+        .collect()
+    }
 }
 
 // Only a daemon behind a socket gives its agents the server, and only on Unix.
@@ -120,6 +150,32 @@ mod tests {
             *allowed,
             "--allowedTools=mcp__yetack__list_terminals,mcp__yetack__read_terminal"
         );
+    }
+
+    #[test]
+    fn codex_gets_the_server_with_the_agent() {
+        let command = |arg: &str| {
+            let command = McpCommand {
+                program: PathBuf::from("/opt/yetack/bin/yetack"),
+                args: vec![OsString::from(arg), OsString::from("mcp")],
+            };
+            AgentTools::new(command).unwrap()
+        };
+
+        let args = command("--verbose").codex_args(AgentId::new(7));
+
+        assert_eq!(
+            args,
+            [
+                "-c",
+                "mcp_servers.yetack.command='/opt/yetack/bin/yetack'",
+                "-c",
+                "mcp_servers.yetack.args=['--verbose','mcp']",
+                "-c",
+                "mcp_servers.yetack.env.YETACK_AGENT='7'",
+            ]
+        );
+        assert!(command("it's").codex_args(AgentId::new(7)).is_empty());
     }
 
     #[test]

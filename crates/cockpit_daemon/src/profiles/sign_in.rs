@@ -1,8 +1,13 @@
 use std::path::Path;
 
-use cockpit_protocol::{CONSOLE_LOGIN_FLAG, LoginKind, Profile, ProfileState, SignIn};
+use cockpit_protocol::{
+    CONSOLE_LOGIN_FLAG, ClaudeRoute, HarnessKind, LoginKind, Profile, ProfileState, SignIn,
+};
 
-use crate::daemon_config::{CLAUDE_CONFIG_DIR_ENV, ClaudeConfigSource, DEFAULT_CLAUDE_PROGRAM};
+use crate::daemon_config::{
+    CLAUDE_CONFIG_DIR_ENV, ClaudeConfigSource, DEFAULT_CLAUDE_PROGRAM, DEFAULT_CODEX_PROGRAM,
+};
+use crate::harness::codex::CODEX_HOME_ENV;
 use crate::process::program::TerminalName;
 use crate::profiles::route;
 
@@ -12,6 +17,8 @@ const SINGLE_QUOTE: char = '\'';
 const POWERSHELL_QUOTES: [char; 5] = [SINGLE_QUOTE, '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
 /// Claude Code's command that signs in and exits, after `claude`.
 const AUTH_LOGIN: &str = "auth login";
+/// Codex's, after `codex`: by a code, since a browser may run on another machine.
+const CODEX_LOGIN: &str = "login --device-auth";
 /// The characters besides ASCII letters and digits that a word of the Claude command may hold
 /// unquoted in a sign-in command: neither shell gives them a meaning inside a word.
 const PLAIN_PUNCTUATION: [char; 5] = ['-', '_', '.', '/', ':'];
@@ -46,8 +53,27 @@ impl SignInShell {
         program: &TerminalName,
         kind: LoginKind,
     ) -> String {
-        let program = match program {
-            TerminalName::Plain => DEFAULT_CLAUDE_PROGRAM.to_owned(),
+        let program = self.program(program, DEFAULT_CLAUDE_PROGRAM);
+        let login = match kind {
+            LoginKind::Subscription => format!("{program} {AUTH_LOGIN}"),
+            LoginKind::Console => format!("{program} {AUTH_LOGIN} {CONSOLE_LOGIN_FLAG}"),
+        };
+        match folder {
+            Some(folder) => self.with_folder(CLAUDE_CONFIG_DIR_ENV, folder, &login),
+            None => login,
+        }
+    }
+
+    /// The command that signs in to Codex by a code, with `folder` as its config folder.
+    fn codex_command(self, folder: &Path, program: &TerminalName) -> String {
+        let program = self.program(program, DEFAULT_CODEX_PROGRAM);
+        self.with_folder(CODEX_HOME_ENV, folder, &format!("{program} {CODEX_LOGIN}"))
+    }
+
+    /// What runs `program`, whose plain name is `plain`.
+    fn program(self, program: &TerminalName, plain: &str) -> String {
+        match program {
+            TerminalName::Plain => plain.to_owned(),
             TerminalName::Path(path) => {
                 let quoted = self.quoted(&path.to_string_lossy());
                 match self {
@@ -70,20 +96,17 @@ impl SignInShell {
                     Self::Posix | Self::PowerShell => line,
                 }
             }
-        };
-        let login = match kind {
-            LoginKind::Subscription => format!("{program} {AUTH_LOGIN}"),
-            LoginKind::Console => format!("{program} {AUTH_LOGIN} {CONSOLE_LOGIN_FLAG}"),
-        };
-        let Some(folder) = folder else {
-            return login;
-        };
+        }
+    }
+
+    /// `command` with `variable` set to `folder` for it alone.
+    fn with_folder(self, variable: &str, folder: &Path, command: &str) -> String {
         let folder = self.quoted(&folder.to_string_lossy());
         match self {
-            Self::Posix => format!("{CLAUDE_CONFIG_DIR_ENV}={folder} {login}"),
-            Self::PowerShell => format!(
-                "$env:{CLAUDE_CONFIG_DIR_ENV} = {folder}; {login}; Remove-Item Env:{CLAUDE_CONFIG_DIR_ENV}"
-            ),
+            Self::Posix => format!("{variable}={folder} {command}"),
+            Self::PowerShell => {
+                format!("$env:{variable} = {folder}; {command}; Remove-Item Env:{variable}")
+            }
         }
     }
 
@@ -123,9 +146,11 @@ impl SignInShell {
     }
 }
 
-/// The command that signs in to the profile with `program`, the `claude` the daemon runs, to a
-/// login of `kind`. The default profile's `claude` gets the daemon's own `CLAUDE_CONFIG_DIR`, so
-/// its command sets the variable only when the daemon's environment does (`source`).
+/// The command that signs in to the profile with `program`, the harness's program the daemon runs.
+///
+/// `source` and `kind` count for Claude Code alone. The default profile's `claude` gets the
+/// daemon's own `CLAUDE_CONFIG_DIR`, so its command sets the variable only when the daemon's
+/// environment does (`source`). `kind` is the kind of login to sign in to.
 pub(crate) fn sign_in_command(
     profile: &Profile,
     shell: SignInShell,
@@ -133,6 +158,9 @@ pub(crate) fn sign_in_command(
     source: ClaudeConfigSource,
     kind: LoginKind,
 ) -> String {
+    if profile.harness == HarnessKind::Codex {
+        return shell.codex_command(&profile.folder, program);
+    }
     let variable = if profile.id.is_default() && source == ClaudeConfigSource::Home {
         None
     } else {
@@ -155,10 +183,15 @@ pub(crate) fn profile_state(
     ProfileState {
         sign_in,
         sign_in_command: command(LoginKind::Subscription),
-        console_sign_in_command: Some(command(LoginKind::Console)),
+        console_sign_in_command: (profile.harness == HarnessKind::ClaudeCode)
+            .then(|| command(LoginKind::Console)),
         login,
         spend: None,
-        route: route(&profile),
+        route: match profile.harness {
+            HarnessKind::ClaudeCode => route(&profile),
+            // The app names no route of Codex's.
+            HarnessKind::Codex => ClaudeRoute::default(),
+        },
         profile,
     }
 }
@@ -177,6 +210,31 @@ mod tests {
 
     fn path(text: &str) -> TerminalName {
         TerminalName::Path(PathBuf::from(text))
+    }
+
+    #[test]
+    fn a_codex_profile_signs_in_by_a_code() {
+        let profile = Profile {
+            id: ProfileId::new(3),
+            name: "Work".to_owned(),
+            folder: PathBuf::from("/home/sam/.codex-work"),
+            credentials: CredentialSource::SignIn,
+            harness: HarnessKind::Codex,
+        };
+        let command = |shell| {
+            let kind = LoginKind::Subscription;
+            let source = ClaudeConfigSource::Home;
+            sign_in_command(&profile, shell, &TerminalName::Plain, source, kind)
+        };
+
+        assert_eq!(
+            command(SignInShell::Posix),
+            "CODEX_HOME='/home/sam/.codex-work' codex login --device-auth"
+        );
+        assert_eq!(
+            command(SignInShell::PowerShell),
+            "$env:CODEX_HOME = '/home/sam/.codex-work'; codex login --device-auth; Remove-Item Env:CODEX_HOME"
+        );
     }
 
     #[test]

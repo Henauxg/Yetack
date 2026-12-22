@@ -288,8 +288,16 @@ pub fn PromptBox(
             }
         },
         PromptTarget::Field(field) => {
-            let palette_open =
-                features.palette && cockpit.drafts.read().prompt(field).palette.is_some();
+            let (palette_open, slash_button) = {
+                let drafts = cockpit.drafts.read();
+                let open = features.palette && drafts.prompt(field).palette.is_some();
+                let lacks = field_palette::lacks_commands(
+                    &cockpit.state.read(),
+                    &drafts,
+                    Field::Prompt(field),
+                );
+                (open, features.slash_button && !lacks)
+            };
             rsx! {
                 div { class: "prompt-box",
                     {head}
@@ -305,7 +313,7 @@ pub fn PromptBox(
                     }
                     div { class: "prompt-tools",
                         {attach}
-                        if features.slash_button {
+                        if slash_button {
                             button {
                                 class: if palette_open { "icon-button small active" } else { "icon-button small" },
                                 aria_label: "Commands and skills",

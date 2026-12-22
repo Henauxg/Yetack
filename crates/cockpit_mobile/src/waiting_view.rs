@@ -1,4 +1,4 @@
-//! The messages Claude has not read yet, as the agent's page draws them: the rows above the
+//! The messages the agent has not read yet, as the agent's page draws them: the rows above the
 //! composer, and the messages on their way at the end of the chat.
 
 use std::path::PathBuf;
@@ -16,7 +16,7 @@ use crate::left_keys::keep_left;
 pub enum WaitingKey {
     /// On its way to the daemon.
     Sending(SendingId),
-    /// The daemon or Claude has it.
+    /// The daemon or the agent has it.
     Waiting(PromptId),
     /// The daemon sends it at its time.
     Scheduled(ScheduledPromptId),
@@ -25,7 +25,7 @@ pub enum WaitingKey {
 /// The color of a row's state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
-    /// Claude reads it soon.
+    /// The agent reads it soon.
     Soon,
     /// It waits for its time, or for the turn's end.
     Later,
@@ -58,7 +58,7 @@ pub fn rows(state: &AppState, agent: AgentId, now: SystemTime) -> Vec<WaitingRow
     };
     let hold = entry.message_hold();
     let waiting = entry.waiting_prompts().iter().map(|prompt| {
-        let words = WaitingWords::of(prompt.state, hold.as_ref());
+        let words = WaitingWords::of(entry.summary.harness, prompt.state, hold.as_ref());
         let held_by = HeldBy::of(prompt.state, hold.as_ref());
         let queued = prompt.state == WaitingState::Queued;
         let pending = send_later::Pending::Queued {

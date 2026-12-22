@@ -17,6 +17,7 @@ use super::app_state::{
 };
 use super::chat_images::ImageKey;
 use super::claude_defaults::{AskId, DefaultsKey};
+use super::code_sign_in::SignInCode;
 use super::drafts::{Draft, Drafts};
 use super::file_tree::{Gone, TreeFilter};
 use super::git::GitPurpose;
@@ -32,10 +33,10 @@ use super::transcript::HistoryState;
 use super::transfer::RunId;
 use super::ui_state::{Dialog, OpenFileView, RelocateAction, TerminalsShown};
 use super::{
-    actions, chat_images, chat_reveal, claude_command, claude_defaults, details_updates,
-    file_edits, file_tree, git, harnesses, machine_terminals, mcp_auth_check, mcp_reconnect,
-    mcp_sign_in, page_copy, past_sessions, profile_copy, profile_usage, profiles, saved_files,
-    send_later, speech_hints, tasks, terminals, transfer,
+    actions, chat_images, chat_reveal, claude_command, claude_defaults, code_sign_in,
+    details_updates, file_edits, file_tree, git, harnesses, machine_terminals, mcp_auth_check,
+    mcp_reconnect, mcp_sign_in, model_menu, page_copy, past_sessions, profile_copy, profile_usage,
+    profiles, saved_files, send_later, speech_hints, tasks, terminals, transfer,
 };
 use crate::machine::MachineId;
 use crate::path_style;
@@ -221,6 +222,16 @@ pub enum Purpose {
     ClaudeDefaults {
         key: DefaultsKey,
         ask: AskId,
+    },
+    /// The models of a profile whose program lists them.
+    Models {
+        profile: ProfileId,
+        ask: model_menu::AskId,
+    },
+    /// `profiles.sign_in`, whose answer holds the code to type.
+    CodeSignIn {
+        profile: ProfileId,
+        ask: code_sign_in::AskId,
     },
     /// `agent.start` or `sessions.resume`: the new agent opens, in the project picked for it.
     Start {
@@ -415,6 +426,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     }
     requests.extend(claude_command::needed_requests(state));
     requests.extend(claude_defaults::needed_requests(state));
+    requests.extend(model_menu::needed_requests(state));
     requests.extend(tasks::needed_requests(state));
     requests.extend(harnesses::needed_requests(state));
     requests.extend(past_sessions::needed_requests(state));
@@ -1307,6 +1319,21 @@ pub fn apply_response(
                 other => claude_defaults::Answer::Failed(Failure::from_result(other).message),
             };
             claude_defaults::answered(state, machine, key, ask, answer);
+        }
+        Purpose::CodeSignIn { profile, ask } => {
+            let answer = match result {
+                Ok(ResponseBody::CodeSignIn { url, code }) => Ok(SignInCode { url, code }),
+                other => Err(Failure::from_result(other).message),
+            };
+            code_sign_in::answered(state, machine, profile, ask, answer);
+        }
+        Purpose::Models { profile, ask } => {
+            let answer = match result {
+                Ok(ResponseBody::Models(models)) => model_menu::Answer::Known(models),
+                Err(failure) if failure.transient => model_menu::Answer::Lost,
+                other => model_menu::Answer::Failed(Failure::from_result(other).message),
+            };
+            model_menu::answered(state, machine, profile, ask, answer);
         }
         Purpose::Sessions => {
             if let Some(known) = state.machines.get_mut(machine) {

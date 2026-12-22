@@ -72,8 +72,8 @@ pub use git::{
     MAX_UNPUSHED_COMMITS, OnRemote, Remote, Upstream,
 };
 pub use harness::{
-    Capability, HarnessInfo, HarnessInstall, HarnessKind, HarnessParams, HarnessUpdate,
-    MachineHarness,
+    Capability, HarnessInfo, HarnessInstall, HarnessKind, HarnessModel, HarnessModels,
+    HarnessParams, HarnessUpdate, MachineHarness,
 };
 pub use ids::{
     AgentId, BackgroundTaskId, ItemId, PendingId, ProcessId, ProfileId, PromptId, RequestId,

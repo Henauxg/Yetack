@@ -23,9 +23,9 @@ use cockpit_protocol::{
     ClaudeDefaultsParams, ClientMessage, CommandChanges, CommandKind, CostUsd, CredentialSource,
     DaemonId, DetailsChange, EditTexts, Effort, EffortSource, EnvironmentCredentials, ErrorCode,
     Event, EventRecord, ExportEndParams, ExportOutcome, ExportReadParams, ExportStartParams,
-    FileEdit, FileLocation, FileNow, HistoryParams, IgnoredSearch, IgnoredSearched, Image,
-    ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody, LocateFilesParams, LoginKind,
-    MAX_CHUNK_BYTES, MAX_LOCATED_FILES, MachineTerminalOpenParams, McpCallbackParams,
+    FileEdit, FileLocation, FileNow, HarnessKind, HistoryParams, IgnoredSearch, IgnoredSearched,
+    Image, ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody, LocateFilesParams,
+    LoginKind, MAX_CHUNK_BYTES, MAX_LOCATED_FILES, MachineTerminalOpenParams, McpCallbackParams,
     McpRemoveParams, McpScope, McpServerParams, McpServerStatus, McpSignIn, McpToggleAction,
     McpToggleParams, MemoryCopy, MoveParams, PROTOCOL_VERSION, PathOrigin, PendingId,
     PermissionMode, Plan, PlanAnswer, PlanDecision, PlanUsage, ProcessId, Profile,
@@ -495,6 +495,7 @@ impl Client {
             name: name.to_owned(),
             folder: folder.map(Path::to_owned),
             credentials,
+            harness: HarnessKind::ClaudeCode,
         };
         match self.ok(Request::ProfilesAdd(params)).await {
             ResponseBody::Profile(state) => state,

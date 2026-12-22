@@ -134,6 +134,7 @@ mod tests {
         let config = DaemonConfig {
             state_dir: temp.path().join("state"),
             claude_program: temp.path().join("no-claude"),
+            codex_program: temp.path().join("no-codex"),
             claude_config_dir: temp.path().join("claude"),
             claude_config_source: ClaudeConfigSource::Home,
         };
@@ -167,6 +168,7 @@ mod tests {
                 mark: Mark::Unmarked,
                 resume_as: ResumeAs::Same,
                 task: None,
+                named: false,
             }],
         }
         .save(&state.agents_file())

@@ -31,8 +31,8 @@ use crate::sessions;
 use crate::transcript::details::{command_changes, commands_from_names, mark_skills};
 use crate::transcript::tools::{ChangedLines, changed_lines, without_large_texts};
 use crate::transcript::{
-    ANSWER_KIND_MISMATCH, AgentView, AnswerError, Asked, FollowUp, SubagentStart, TaskCounts,
-    TurnEnding, user_message,
+    ANSWER_KIND_MISMATCH, AgentView, AnswerError, Asked, CLEARED_NOTICE, COMPACTED_NOTICE,
+    FollowUp, SubagentStart, TaskCounts, TurnEnding, user_message,
 };
 
 /// `system` subtypes the reader reads that `claude_protocol` leaves untyped.
@@ -71,11 +71,9 @@ const REFUSED_STATUS: &str = "API Error: 403";
 /// The notice of a refused request, with Claude Code's text as its detail.
 const REFUSED_NOTICE: &str =
     "The API refused the request (HTTP 403). No sign-in fixes it: send the message again.";
-const COMPACTED_NOTICE: &str = "Conversation compacted";
 const SUMMARY_TITLE: &str = "Conversation summary";
 /// Titles context Claude Code adds that no line before it explains.
 const CONTEXT_TITLE: &str = "Context added by Claude Code";
-const CLEARED_NOTICE: &str = "Conversation cleared";
 /// A new conversation for a reason this daemon does not know.
 const RESET_NOTICE: &str = "New conversation";
 /// Where a session file shows that the user stopped a turn: it holds no turn end to say it.
@@ -346,10 +344,10 @@ impl Reader {
             }
         };
         Ok(Answered {
-            line: Line::Claude(InputLine::permission(
+            lines: vec![Line::Claude(InputLine::permission(
                 ControlRequestId::new(pending.as_str().to_owned()),
                 decision,
-            )),
+            ))],
             then_mode,
         })
     }
@@ -965,6 +963,7 @@ impl Reader {
                 subagents,
                 error,
                 not_signed_in,
+                still_asked: Vec::new(),
                 record,
             },
             now,
@@ -2145,7 +2144,7 @@ mod tests {
         view.take_events();
 
         assert_eq!(
-            answered.line,
+            answered.lines[0],
             Line::Claude(InputLine::permission(
                 ControlRequestId::new("req-1".to_owned()),
                 PermissionDecision::allow(object(json!({"command": "rm -r build"})))
@@ -2245,10 +2244,10 @@ mod tests {
         }];
         let answered = view.answer(&pending, Answer::Question { answers }).unwrap();
 
-        let Line::Claude(InputLine::ControlResponse(response)) = answered.line else {
+        let Line::Claude(InputLine::ControlResponse(response)) = &answered.lines[0] else {
             panic!("expected a control response");
         };
-        let text = serde_json::to_value(&response).unwrap();
+        let text = serde_json::to_value(response).unwrap();
         assert_eq!(
             text["response"]["response"]["updatedInput"]["answers"],
             json!({"Which store?": "Lyon"})
@@ -4624,7 +4623,7 @@ mod tests {
         );
         assert!(restored.touched_files().is_empty());
 
-        Harness::Claude(Reader::new(Duration::ZERO)).classify_tool_calls(&mut restored);
+        Harness::Claude(Box::new(Reader::new(Duration::ZERO))).classify_tool_calls(&mut restored);
 
         assert_eq!(restored.touched_files(), [PathBuf::from(path)]);
         assert_eq!(restored.items(), live.items());

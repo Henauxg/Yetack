@@ -1,4 +1,4 @@
-//! The command that runs `claude`.
+//! The command that runs `claude` or `codex`.
 //!
 //! The daemon's Claude command, when set, names the program and the words that go before
 //! `claude`'s arguments: `direnv exec . claude` runs `direnv exec . claude <arguments>`. Without
@@ -8,6 +8,9 @@
 //! or in the installer's folder, and an npm install's `claude.cmd` otherwise. A `.cmd` runs
 //! through `cmd.exe`, which reads its command line by rules of its own. A program the daemon's
 //! configuration names is run as it is.
+//!
+//! `codex` is `YETACK_CODEX`, else `codex`: on Windows, the `codex.exe` on `PATH`, else an npm
+//! install's `codex.cmd`.
 //!
 //! The sign-in command names the program as a terminal on the daemon's machine can run it: plain
 //! `claude` when a terminal's own lookup finds the same program, else its path, or the Claude
@@ -27,6 +30,8 @@ use tokio::process::Command;
 
 use crate::daemon_config::DEFAULT_CLAUDE_PROGRAM;
 #[cfg(windows)]
+use crate::daemon_config::DEFAULT_CODEX_PROGRAM;
+#[cfg(windows)]
 use crate::daemon_config::HOME_ENV;
 
 /// The native installer's folder, under the home folder.
@@ -36,6 +41,13 @@ const INSTALLER_FOLDER: [&str; 2] = [".local", "bin"];
 const EXE_NAME: &str = "claude.exe";
 #[cfg(any(windows, test))]
 const NPM_NAME: &str = "claude.cmd";
+/// The files Codex runs from, the first one found: its own program, then npm's.
+#[cfg(windows)]
+const CODEX_NAMES: [&str; 2] = ["codex.exe", "codex.cmd"];
+/// Set by a Claude Code session for the commands it runs, as when the daemon started in one: a
+/// `claude` that sees it thinks it runs inside another session.
+pub(crate) const NESTED_SESSION_ENV: &str = "CLAUDECODE";
+pub(crate) const WORKING_FOLDER_ENV: &str = "PWD";
 /// What PowerShell finds for a plain `claude`: its own scripts first, then the extensions of
 /// `PATHEXT`.
 #[cfg(any(windows, test))]
@@ -67,12 +79,12 @@ pub(crate) enum ClaudeLauncher {
     Command(ClaudeCommandLine),
 }
 
-/// The program the daemon runs as `claude`, and how a terminal on its machine names it.
+/// The program the daemon runs as `claude` or `codex`, and how a terminal on its machine names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ClaudeProgram {
+pub(crate) struct HarnessProgram {
     pub(crate) path: PathBuf,
     pub(crate) name: TerminalName,
-    /// The words that go before `claude`'s arguments, from the Claude command.
+    /// The words that go before `claude`'s arguments, from the Claude command. None for `codex`.
     pub(crate) leading: Vec<OsString>,
 }
 
@@ -80,14 +92,14 @@ pub(crate) struct ClaudeProgram {
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Launch {
-    /// The program is `claude` itself.
+    /// The program is the harness itself.
     Direct,
-    /// An npm `claude.cmd`, which `cmd.exe` runs: the real `claude` is a child of `cmd.exe`.
+    /// An npm `.cmd`, which `cmd.exe` runs: the harness is a child of `cmd.exe`.
     Interpreter,
 }
 
 #[cfg(windows)]
-impl ClaudeProgram {
+impl HarnessProgram {
     pub(crate) fn launch(&self) -> Launch {
         if is_batch_file(&self.path) {
             Launch::Interpreter
@@ -100,7 +112,7 @@ impl ClaudeProgram {
 /// How a terminal on the daemon's machine runs the program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TerminalName {
-    /// `claude`: the terminal's lookup on `PATH` finds the program the daemon runs.
+    /// `claude` or `codex`: the terminal's lookup on `PATH` finds the program the daemon runs.
     Plain,
     Path(PathBuf),
     /// The Claude command's words, the program first.
@@ -109,10 +121,10 @@ pub(crate) enum TerminalName {
 
 /// The program `launcher` names, and the words that go before `claude`'s arguments. Looks for
 /// files on Windows: it blocks.
-pub(crate) fn resolve(launcher: &ClaudeLauncher) -> ClaudeProgram {
+pub(crate) fn resolve(launcher: &ClaudeLauncher) -> HarnessProgram {
     match launcher {
         ClaudeLauncher::Program(configured) => resolve_program(configured),
-        ClaudeLauncher::Command(command) => ClaudeProgram {
+        ClaudeLauncher::Command(command) => HarnessProgram {
             name: TerminalName::Words(command.words().to_vec()),
             leading: command.leading_args().iter().map(OsString::from).collect(),
             ..resolve_program(Path::new(command.program()))
@@ -120,16 +132,43 @@ pub(crate) fn resolve(launcher: &ClaudeLauncher) -> ClaudeProgram {
     }
 }
 
+/// The program `configured` names, which `Command` looks up on `PATH` when it is no path.
+#[cfg(unix)]
+pub(crate) fn resolve_codex(configured: &Path) -> HarnessProgram {
+    resolve_program(configured)
+}
+
+/// The program `configured` names: for the default one, `codex.exe` on `PATH`, else the
+/// `codex.cmd` of an npm install, which `Command` would not find. Looks for files: it blocks.
+#[cfg(windows)]
+pub(crate) fn resolve_codex(configured: &Path) -> HarnessProgram {
+    let found = (configured == Path::new(DEFAULT_CODEX_PROGRAM))
+        .then(|| {
+            let path = std::env::var_os(PATH_ENV)?;
+            let folders: Vec<PathBuf> = std::env::split_paths(&path).collect();
+            CODEX_NAMES
+                .iter()
+                .find_map(|name| find_in(&folders, name, Path::is_file))
+        })
+        .flatten();
+    let path = found.unwrap_or_else(|| configured.to_owned());
+    HarnessProgram {
+        name: TerminalName::Path(path.clone()),
+        path,
+        leading: Vec::new(),
+    }
+}
+
 /// The program `configured` names. A program other than the default one is named by its path.
 #[cfg(unix)]
-fn resolve_program(configured: &Path) -> ClaudeProgram {
+fn resolve_program(configured: &Path) -> HarnessProgram {
     // `Command` looks the default one up on `PATH`, as a shell does.
     let name = if configured == Path::new(DEFAULT_CLAUDE_PROGRAM) {
         TerminalName::Plain
     } else {
         TerminalName::Path(configured.to_owned())
     };
-    ClaudeProgram {
+    HarnessProgram {
         path: configured.to_owned(),
         name,
         leading: Vec::new(),
@@ -140,9 +179,9 @@ fn resolve_program(configured: &Path) -> ClaudeProgram {
 /// installer's folder. A program other than the default one is named by its path. Looks for
 /// files: it blocks.
 #[cfg(windows)]
-fn resolve_program(configured: &Path) -> ClaudeProgram {
+fn resolve_program(configured: &Path) -> HarnessProgram {
     if configured != Path::new(DEFAULT_CLAUDE_PROGRAM) {
-        return ClaudeProgram {
+        return HarnessProgram {
             path: configured.to_owned(),
             name: TerminalName::Path(configured.to_owned()),
             leading: Vec::new(),
@@ -161,7 +200,7 @@ fn resolve_default(
     home: Option<&OsStr>,
     extensions: Option<&OsStr>,
     is_file: impl Fn(&Path) -> bool,
-) -> ClaudeProgram {
+) -> HarnessProgram {
     let folders: Vec<PathBuf> = std::env::split_paths(path).collect();
     let installer = home.map(|home| {
         INSTALLER_FOLDER
@@ -169,7 +208,7 @@ fn resolve_default(
             .fold(PathBuf::from(home), |path, name| path.join(name))
     });
     let Some(found) = find_claude(&folders, installer.as_deref(), &is_file) else {
-        return ClaudeProgram {
+        return HarnessProgram {
             path: PathBuf::from(DEFAULT_CLAUDE_PROGRAM),
             name: TerminalName::Plain,
             leading: Vec::new(),
@@ -180,7 +219,7 @@ fn resolve_default(
         .unwrap_or(DEFAULT_PATHEXT);
     let extensions: Vec<&str> = extensions.split(';').collect();
     let name = terminal_name(&found, &folders, &extensions, &is_file);
-    ClaudeProgram {
+    HarnessProgram {
         path: found,
         name,
         leading: Vec::new(),
@@ -223,7 +262,7 @@ fn terminal_name(
 
 /// Runs `program` with its leading words, then `args`.
 #[cfg(unix)]
-pub(crate) fn resolved_command(program: &ClaudeProgram, args: &[OsString]) -> io::Result<Command> {
+pub(crate) fn resolved_command(program: &HarnessProgram, args: &[OsString]) -> io::Result<Command> {
     let mut command = Command::new(&program.path);
     command.args(&program.leading).args(args);
     Ok(command)
@@ -232,7 +271,7 @@ pub(crate) fn resolved_command(program: &ClaudeProgram, args: &[OsString]) -> io
 /// Runs `program` with its leading words, then `args`, through `cmd.exe` for a batch file,
 /// without a console window. Fails for an argument that `cmd.exe` cannot take safely.
 #[cfg(windows)]
-pub(crate) fn resolved_command(program: &ClaudeProgram, args: &[OsString]) -> io::Result<Command> {
+pub(crate) fn resolved_command(program: &HarnessProgram, args: &[OsString]) -> io::Result<Command> {
     let args: Vec<OsString> = program.leading.iter().chain(args).cloned().collect();
     let args = args.as_slice();
     let mut command = match program.launch() {
@@ -268,12 +307,7 @@ fn find_claude(
     installer: Option<&Path>,
     is_file: impl Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
-    let absolute = || path.iter().filter(|folder| folder.is_absolute());
-    let in_path = |name: &str| {
-        absolute()
-            .map(|folder| folder.join(name))
-            .find(|candidate| is_file(candidate))
-    };
+    let in_path = |name: &str| find_in(path, name, &is_file);
     let installed = || {
         installer
             .map(|folder| folder.join(EXE_NAME))
@@ -282,6 +316,15 @@ fn find_claude(
     in_path(EXE_NAME)
         .or_else(installed)
         .or_else(|| in_path(NPM_NAME))
+}
+
+/// The first `name` in a folder of `path`, which must be absolute.
+#[cfg(any(windows, test))]
+fn find_in(path: &[PathBuf], name: &str, is_file: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    path.iter()
+        .filter(|folder| folder.is_absolute())
+        .map(|folder| folder.join(name))
+        .find(|candidate| is_file(candidate))
 }
 
 #[cfg(windows)]

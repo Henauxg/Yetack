@@ -35,6 +35,7 @@ All crates live in `crates/` and are application code ([standards/rust/README.md
 | crate | kind | owns |
 | --- | --- | --- |
 | `claude_protocol` | lib | Claude Code's JSON mode: types and parsing, no IO |
+| `codex_protocol` | lib | Codex's app-server protocol: types and parsing, no IO |
 | `cockpit_protocol` | lib | The daemon API and its framing |
 | `cockpit_client` | lib | A connection to a daemon, with reconnection |
 | `cockpit_daemon` | lib | The daemon, and a way to run it in the app |
@@ -49,6 +50,7 @@ All crates live in `crates/` and are application code ([standards/rust/README.md
 Dependencies point one way:
 
 ```text
+codex_protocol  ◄──┐
 claude_protocol ◄── cockpit_daemon ──► cockpit_protocol ◄── cockpit_client
                      ▲   ▲   ▲                                ▲   ▲   ▲  ▲
                      │   │   └───────── cockpit_mcp ──────────┘   │   │  │
@@ -134,7 +136,7 @@ An agent needs you for a pending approval, question or plan, and for a profile t
 
 ### Harnesses
 
-A harness is the program the daemon runs an agent in, one process per running agent (`harness.rs`). Claude Code is the only one so far.
+A harness is the program the daemon runs an agent in, one process per running agent (`harness.rs`): Claude Code or Codex.
 A profile belongs to one harness, and its agents run in it: the agent's summary and its record in `agents.json` name the harness it started in.
 The welcome lists each harness with its capabilities: what the app may offer for its agents, such as a fork, past sessions, plan usage or MCP sign-in. A capability names requests and parts of the screens; the daemon fills the list, so a harness that lacks a feature never shows it.
 An agent, a profile or an event log saved before harnesses existed reads as Claude Code's.
@@ -375,9 +377,9 @@ The shutdown blocks, so the app calls it from a thread outside any runtime.
 
 The daemon is a set of tokio tasks that talk over channels. No state is shared behind a mutex.
 The **Hub** owns every agent's state, numbers and logs the events, and sends them to every client.
-The hub asks an agent's harness for what it needs in neutral requests, and gets back what the harness read of its answers and lines (module `harness`), so that no harness's wire format reaches it. Each agent has its harness, which holds what reading its process's lines needs. Claude Code is the only harness so far: module `harness::claude` holds its command line, its control requests, and its reader, which turns its lines into the agent's view. The view (module `transcript`) keeps its own rules, whatever the harness: what waits for an answer, whether a turn runs, and how subagents and tasks end.
+The hub asks an agent's harness for what it needs in neutral requests, and gets back what the harness read of its answers and lines (module `harness`), so that no harness's wire format reaches it. Each agent has its harness, which holds what reading its process's lines needs. Modules `harness::claude` and `harness::codex` each hold a harness's command line, its requests, and its reader, which turns its lines into the agent's view. The view (module `transcript`) keeps its own rules, whatever the harness: what waits for an answer, whether a turn runs, and how subagents and tasks end.
 The hub handles one input at a time, so a wait on an agent's folder on a mount that never answers would hold every agent and every client. Resolving a folder the app sends, checking an agent's folder, starting `claude` in it (module `hub::start`) and starting a terminal's shell there (module `hub::terminals`) run in tasks, as the file and git requests do, and the hub carries on when the answer comes back as one of its inputs.
-A **Process** task owns each agent's running process (module `process`), and knows no harness: the agent's harness reads each line the process writes, encodes each line for it, says how the raw log keeps a line, and picks the ids of the daemon's requests (`harness/claude/wire.rs` for Claude Code). The **Server** checks each peer, and a **Connection** task serves each client.
+A **Process** task owns each agent's running process (module `process`), and knows no harness. The state of the harness's protocol (`harness/wire.rs`), which lasts as long as the process, reads each line the process writes, turns what the hub sends into the lines to write, says how the raw log keeps a line, and picks the ids of the daemon's requests. The **Server** checks each peer, and a **Connection** task serves each client.
 A client that reads too slowly is disconnected rather than buffered without bound. It reconnects with the number of the last event it got.
 A client that answers pings and goes silent for 90 seconds is disconnected too (see [Heartbeat](#heartbeat)). The **Connection** task sends the pings and watches the silence, so the hub knows nothing of it.
 
@@ -434,6 +436,60 @@ A client that answers pings and goes silent for 90 seconds is disconnected too (
   - Claude Code also follows the skill folders it already knows by itself: a reload is for a new folder, and for the daemon's list.
 - After `--resume`, Claude Code's `total_cost_usd` includes the session's past cost. The daemon reads that cost from the session file's last `cost-state` line, so each turn shows its own cost.
   The agent's cost is the higher of Claude Code's total and its own count: a process killed with the daemon writes no `cost-state`, and a `/clear` starts a session whose cost leaves out the one before.
+
+### Codex processes
+
+The daemon runs one `codex app-server` per agent. It speaks JSON-RPC over its stdin and stdout, one object per line (crate `codex_protocol`). These are Codex's words for what the rest of this document names otherwise:
+
+- A **thread** is a conversation: the agent's session. A subagent has a thread of its own.
+- A **turn** is a prompt and the work it starts. **Steering** adds a prompt to the turn that runs.
+- An **item** is one element of a turn, such as a message, a command or a change of files.
+
+Module `harness::codex` holds what is Codex's own. Its `wire.rs` follows one process's thread and turns, and decides when each prompt goes. Its `reader.rs` turns the messages into the agent's transcript.
+
+Starting `codex`:
+
+- Binary: `codex` from `PATH`, or `YETACK_CODEX`. On Windows, `codex.exe` comes before the `codex.cmd` of an npm install.
+- Environment: `CODEX_HOME` is the profile's folder. The daemon makes the folder when it is missing, because Codex refuses to run without it. Unless the profile takes its credentials from the environment, the variables that hold an OpenAI key or token are removed. A profile that signed in is then never billed to a key by accident.
+- The daemon's own MCP server, `yetack`, is given with `-c` settings, for that process alone. Its tools only read what the user shares, so the daemon approves them by itself.
+
+Threads and prompts:
+
+- The daemon first opens a new thread, or resumes the agent's. When that fails, the agent stops, and its transcript says why.
+- Codex saves a thread only once it has a prompt, so the daemon records the agent's session then. An agent that never had a prompt starts again on a new thread.
+- A prompt starts a turn, or steers the one that runs. The daemon holds it back while Codex can take neither: before the thread opens, while a turn starts, during a compaction, and while `/clear` opens a new thread. A prompt that came too late for its turn, or that a stopped turn left unread, starts the next turn.
+- A turn that a restart of the daemon cuts off does not go on: Codex has no counterpart of Claude Code's interrupted turns.
+- When a thread opens, it gets the name the user gave the agent, unless it has it already. A rename made while the agent is stopped reaches Codex that way.
+
+Settings and commands:
+
+- A permission mode sets three things in Codex: when it asks, who answers, and what its commands may touch (`harness/codex/permissions.rs`). An agent without a mode gets `auto`, where a reviewer of Codex's own answers the approvals. The daemon offers no plan mode for Codex.
+- A changed mode, model or effort goes with the next prompt that starts a turn. So does the effort an agent starts with.
+- Codex would read `/compact` and `/clear` as text, so the daemon turns them into requests, once the turn that runs has ended.
+- A compaction is a turn of its own, which takes no prompt. A prompt sent meanwhile starts the next turn.
+- For `/clear`, the daemon opens a new thread on the same process, with the agent's model, mode, effort and name. It then stops what still runs in the old thread and in its subagents' threads, has Codex unload them, and drops their late messages. The task list, the context and the session start over. When Codex refuses the new thread, the agent stays in the old one, and the transcript says why.
+
+Approvals, questions and stops:
+
+- Codex's protocol has no place for a message in a denial. The daemon sends the message as a prompt to the turn that asked, which may be a subagent's.
+- When Codex asks about a tool of an MCP server other than `yetack`, the user answers. A question that such a server asks by itself is declined.
+- Codex can mark a question's answer as a secret. The daemon refuses that request and says so in a notice, so that no secret reaches the transcript, the event log or the raw log.
+- When a turn is stopped, Codex does not say how its running calls ended, so the daemon marks them as failed. A stop that Codex refuses because the turn just ended counts as done.
+- Codex reads a turn's first prompt only once the thread's MCP servers run. When a stop comes before that, Codex drops the prompt. The transcript then shows it as not sent, unless it holds the prompt already.
+
+Subagents: the call that starts a subagent names its thread, and the thread's items show under that call. A subagent runs on after the agent's turn, and what it asks still waits for you then.
+
+Not there yet: past sessions, forks, moves to another folder, profile or machine, commands and skills, and the status of MCP servers. The daemon refuses a fork or a move from or to a Codex profile before it stops anything.
+
+Some questions are about a profile, not an agent. For each, the daemon starts a `codex` that opens no thread, in the home folder, and ends it once it answered (`harness/codex/helper.rs`):
+
+- Whether the profile is signed in. The daemon asks again once the profile's `auth.json` changes, as it does with `claude auth status` for Claude Code. It reads only the kind of login.
+- The plan's limits, for `profiles.refresh_usage`. The agents' turns tell them too. The daemon shows the windows of five hours and of a week, and leaves out a limit of one model alone.
+- The models, for `profiles.models` (`hub/profile_models.rs`), with the model and the effort that the profile's `config.toml` sets.
+- A sign-in from the app, for `profiles.sign_in` (`hub/code_sign_in.rs`). Codex gives an address and a code, which the user types in a browser on any device. This `codex` runs until the sign-in ends or is given up. When it ends, the daemon tells the clients how it went. No login passes through the daemon. The profile's sign-in command does the same in a terminal.
+
+After a sign-in from the app, the daemon asks for the profile's login again, even when it has an answer: a check may have seen `auth.json` while Codex wrote it.
+A `codex` that started without a login may not look for one again. So once a profile signed in, from the app or in a terminal, the daemon restarts its idle agents that waited for the sign-in (`hub/restart.rs`), each on its thread.
 
 ### Store
 
@@ -916,7 +972,12 @@ The paths below are in `crates/cockpit_desktop/src/`, except `state/`, `render/`
   - A line offers Update when a newer version is out, and always when the app does not know the newest one. The page's "Restart 6 idle" sends `agent.restart` to each idle agent on an older version. An agent the daemon refuses to restart no longer counts, until the page opens again.
   - A machine whose last update changed nothing gets no mark, or each new version would mark it for good. Its line still offers Update, and shows what `claude update` wrote.
   - The app looks for the newest Claude Code with its own release (`harness_release.rs`), under the same setting and once a day. It reads one line, of 64 bytes at most, from the address where Anthropic publishes the version `claude update` installs, and takes it only when it is a version. The preferences keep it between two checks.
-  - A program shows as a tile with its letters on a color of its own, a theme token per program: Anthropic and OpenAI ask for a permission to use their logos.
+  - A program shows as its logo on a tile, which each app draws from the paths that `state/harnesses.rs` gives. The drawings come from Lobe Icons. Anthropic and OpenAI ask for a permission to use their logos, and the app has none: the user accepted that. If one of them objects, the agent badge can show letters instead.
+- **Agent badge** (`state/agent_badge.rs`, `ui/harness_tile.rs`): the tile before an agent's title in the sidebar and in the phone's list. It tells the agent's program and profile, whose names have no room there.
+  - Its background is the profile's color, or grey on a machine with one profile. A setting chooses what it holds: the program's logo, the profile's letters, or both.
+  - The logos show once the machines the app knows have profiles of two programs: with one program, they would tell nothing. Until then, the badge of an app set to logos has the first letter of the profile's name.
+  - Letters show only on a machine with two profiles or more. An agent that gets neither a logo nor letters has no badge.
+  - A profile has up to three letters, set on its card and kept in `prefs.json` like its color. Without a choice, they are the first letters of the first two words of its name, or the first two letters of a single word.
 - **Untested Claude Code** (`state/claude_code_version.rs`, `ui/header.rs`): each release sets the Claude Code version it was tested with ([releasing.md](releasing.md)). The header shows a note when the selected agent's Claude Code version is newer, compared as Cargo versions (module `version_order`). The tested version is the app's own: the update screens offer to bring a daemon of another release to the app's build.
 - **Profiles** (`state/profiles.rs`, `ui/profiles.rs`): with two profiles or more, each agent shows its profile. Each viewer picks the profiles' colors, and the preferences keep them: the protocol carries none.
   - The app asks `profiles.list` once connected, after `ProfilesChanged`, when a profiles or new agent page opens, and on "Check again". The daemon ends the sign-in waits that are over before it answers.
@@ -939,6 +1000,10 @@ The paths below are in `crates/cockpit_desktop/src/`, except `state/`, `render/`
 - **Agent order**: grouped by machine, the sidebar shows the daemon's order. A move sends `agent.move`, shows at once, and goes back when the daemon refuses it. A page script follows the drag (`ui/reorder.rs`), and Rust hears of it once, on release.
 - **Block order**: the floating blocks follow one order for every agent (`blocks.order` in the preferences). Alt+Up and Alt+Down on a focused head move its block: the page script leaves those keys to the head.
 - **Profile order**: each machine's profiles follow the order set in the Profiles page, by dragging a card by its head or with Alt+Up and Alt+Down on it (`accounts.order` in `prefs.json`, by machine, like the colors). The page, the plan card after the agent's own profile, and the profile menus follow it. A profile the order does not name, as a new one, comes last, in the daemon's order. The order is this app's: another app connected to the same daemon keeps its own.
+- **Sign-in by a code** (`state/code_sign_in.rs`, `ui/code_sign_in.rs`): a profile of Codex can sign in without a terminal. The user opens a page in a browser, on this device or another, and types a code there.
+  - The profile's card, "Add a profile" and the chat's sign-in card start it with `profiles.sign_in`, and show the page and the code that the daemon answers. On the desktop, a link shows the command that does the same in a terminal.
+  - The daemon tells every client that the sign-in ended, with `ProfileSignInEnded`. The app then asks for the profiles' sign-ins again, or says why it failed.
+  - The app opens the page only at an `https` address, since the address comes from the daemon.
 - **Copying profiles** (`state/profile_copy.rs`, `ui/profile_copy.rs`): the Profiles page's "Copy to another machine" copies the shown machine's profiles to another machine whose daemon answers and knows profiles: their names, colors, order and whether they use the environment's key. Logins never travel: each new profile signs in on its own machine, with the command its card shows. A provider that a profile's `settings.json` picks stays behind too, and its row says so.
   - A profile the target has by name, whatever its case, stays as it is. A new one goes in a folder the target's daemon picks (`profiles.add` without a folder). A profile that takes the environment's key says so when the target's daemon answered that it has none.
   - The default profile comes unticked: ticked, it renames the target's default profile, whose login stays, and gives it its environment choice, which its row names when that changes the target's. When the target's default has the name of another profile here, the copy keeps it as it is.
@@ -964,8 +1029,13 @@ The paths below are in `crates/cockpit_desktop/src/`, except `state/`, `render/`
   - A `~` alone, or followed by a separator (`/`, and `\` on Windows), starts at that machine's home folder, which its daemon's welcome gives (see [Session](#session)). `~user` is refused. While the home folder is unknown, the form says "The machine's home folder isn't known yet: type the whole path."
   - Typing `~` and a separator puts the home folder in the field, so that the folder list and Tab complete from there. A submit puts the resolved folder in the field before it sends it.
   - A machine source's default folder keeps its own check, since its form names no machine.
+- **Model menus** (`state/model_menu.rs`): the new agent page, the task page, the composer, the palette and the phone offer the models, the efforts and the permission modes of the program the agent runs in.
+  - The app knows Claude Code's models. Codex lists its own, and each profile may have others, so the app asks for them with `profiles.models`, once for each profile the window shows. Until the answer comes, the menu says that it waits, and offers no effort.
+  - The app forgets an answer when the machine connects again, and when the profile signs in or out. After a failure, it asks again when the menu opens.
+  - A page's choices follow its profile. A profile of another program takes the model and the effort back to what a new page starts with. A profile of the same program keeps the model and the effort that it has too. A model that lacks the effort picked takes it back to the default.
 - **New agent page**: it copies the selected agent, else the last agent started: its machine, folder, profile, model, effort and permission mode. So Ctrl+N then Enter starts an agent beside the selected one. It opens on that agent's project too when it was picked by hand, since the folder alone would not give it again. The folder field lists the folders inside the folder it names (`folders.list`), by the path rules of the daemon's machine. Its optional name field becomes the title the start request gives the agent, which the daemon also gives the Claude session with a `/rename` sent before the first message, so the session keeps it after the agent closes. That `/rename` is quiet: its answer shows no "Session renamed" notice, since the user renamed nothing. Its placeholder shows the name the daemon gives without one (`cockpit_protocol` makes it for both): the first message's first line, else the folder's name.
   The model menu says what "Default" gives (`state/claude_defaults.rs`): "Default is High for Opus" on the right of "Effort", the default model on the "Default" line, and the level beside the model on the menu's button. The app asks `claude.defaults` when the page opens, when its machine, profile or model changes, when a folder or a project is picked, and when the model menu opens, for the folder the field names then, since typing in the field would start a `claude` per key. It keeps each answer by machine, profile, folder and model, and forgets a machine's answers when it connects again or its Claude command changes, and a profile's when it signs in or out. A failure asks again when the page opens next.
+  The profile menu heads the profiles with their program once a machine has profiles of two programs, and so does the Profiles page.
   A "/" word in its first message opens the "/" palette over the field (`state/field_palette.rs`), as in the composer. The agent has not started, so it has no commands yet: the palette lists those of an agent of the page's machine and profile, one in the page's folder first, then one whose commands the app has, then the latest active, and asks for them when the app has none. An agent in the same folder has the very list the new agent will have, so the palette says nothing more. One in another folder may lack this folder's own commands, or have some that do not work here, so the palette's foot names that agent and its folder. With no such agent, the list says so, and a typed command still works once the agent starts. The field sends its text and caret to the app as the composer does, along with its page, and while the palette is open, Up, Down, Enter, Tab and Esc go to it: Esc closes it for the rest of its "/" word, and the page stays.
   "Resume a session" (`state/past_sessions.rs`, `ui/resume_tab.rs`) lists the sessions no agent runs, each with its first prompt under its title, filtered as you type by title or folder. Its search field and its highlight are the shared searchable list's (`state/list_search.rs` for the query, the highlight, the match and its marks, `ui/search_field.rs` for the field and its keys, the rows that keep their height, and the marked text), as are the task page's existing agent menu's. A daemon whose `sessions.list` gives each profile's count also searches inside the conversations, looks a session up by its id and serves older sessions; against an older one the tab shows what `sessions.list` gave, as before.
   - Half a second after the field stops changing, a query of 3 characters or more, trimmed, becomes the form's settled query, and the requests the state needs then include `sessions.search` for the page's machine and profile. The main window times the pause, since a pop-out window's tasks end as it closes. Its results show in "Found inside conversations" under "Title or folder", without the sessions the first section or a running agent already shows. "Include Claude's answers" searches again at once with the answers. The section keeps the last results until the next search's first progress replaces them.
@@ -1028,7 +1098,7 @@ The paths below are in `crates/cockpit_desktop/src/`, except `state/`, `render/`
   - A move takes the messages to send later along (the app's steps after `sessions.import_finish`): the app lists them with `agent.details` here, then for each one takes it out with `agent.cancel_scheduled`, whose answer holds its text and images, and schedules it there with its time and trigger. All this comes before `sessions.export_end`, which closes the agent here with its schedule. A daemon there that refuses one, as an older one that answers `unknown method`, gets it in the agent's message instead, after any text, with its images and without its time, and a note says so. A message that could not go here goes to the agent's message there in the same way, since its time is past and a schedule there would send it at once. A message is lost when the app ends between taking it out and scheduling it there, or loses its connection here before the answer that holds it. The ones not taken yet stay here, with the agent that goes back to work. The page names the messages among what goes along, and a fork leaves them here.
   - The app hands over what it keeps of the agent as `sessions.import_finish` answers, since the agent here closes before `sessions.export_end` does. A machine removed meanwhile ends the other side. Give up gives a transfer up while it can be, and the agent's "Move to…" brings its page back.
   - The profile chosen is the one of the same name on the other machine, else its default profile.
-- **Closing an agent**: Ctrl+Shift+W sends `agent.close`, and Ctrl+W stays the file view's. The agent leaves the sidebar at once. The app ignores its events until the daemon's `AgentRemoved`, so a late update does not bring it back. For 8 seconds, Undo resumes the session as a new agent, at its place in the sidebar and in the project it was moved to by hand. The daemon gives the new agent the model, effort and permission mode chosen for the closed one.
+- **Closing an agent**: Ctrl+Shift+W sends `agent.close`, and Ctrl+W stays the file view's. The agent leaves the sidebar at once. The app ignores its events until the daemon's `AgentRemoved`, so a late update does not bring it back. For 8 seconds, Undo resumes the session as a new agent, at its place in the sidebar and in the project it was moved to by hand. The daemon gives the new agent the model, effort and permission mode chosen for the closed one. A conversation whose harness keeps no past sessions cannot come back: the app asks before the close, and offers no Undo.
 - **Marking an agent to handle** (`state/to_handle.rs`, `agent.mark`): a mark lasts until you send the agent a message, or until you clear it. The daemon saves it in `agents.json`. It clears a mark that lasts until a message when the agent gets a prompt, so that mark stays until you give the agent the input it waited for.
 - **The row menu** (`ui/row_menu.rs`, with its frame in `ui/menu.rs`): it marks itself as taking its own keys, so the bridge script leaves its keys to it. The pointer may cross other rows for 200 ms on its way into an open submenu.
 - **Details** (`state/details_updates.rs`): an agent's entry holds its details with the seq of the last details event they hold. A `DetailsChanged` replaces them. A `DetailsUpdated` applies when its seq is past that one, waits in the entry while the answer to `agent.details` is on its way, and is dropped before the app asked. The answer takes the waiting updates that come after the daemon's last event when it answered, unless a whole `DetailsChanged` came first.
@@ -1169,6 +1239,7 @@ On a Windows computer:
 ## Tests
 
 - `claude_protocol` parses fixture lines in `crates/claude_protocol/tests/fixtures/`, written by hand from the shapes Claude Code sends, with made-up paths, ids and text.
+- `codex_protocol` has such fixtures for every message it reads or writes, in `crates/codex_protocol/tests/fixtures/`. They follow the JSON schema that Codex publishes for each version. A fake `codex` (`src/bin/fake_codex.rs` in `cockpit_daemon`) answers for the tests as the real one does.
 - `cockpit_daemon` keeps its store in a temporary folder. Its end-to-end tests run a fake `claude`, a test binary that replays a script of lines, selected with `YETACK_CLAUDE`. The daemon in the app runs over in-memory streams (`tests/in_app.rs`).
 - `cockpit_client` runs against an in-process fake daemon over a socket pair.
 - `cockpit_app` tests how the state applies event sequences (`state/apply.rs`), and `cockpit_desktop` tests the service's stop and start against a made-up system.

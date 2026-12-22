@@ -9,16 +9,17 @@ use cockpit_client::RequestError;
 use cockpit_protocol::{
     AgentDetails, AgentId, AgentStatus, AgentSummary, AnswerState, Approval, ApprovalAnswer,
     ApprovalDecision, AskedQuestion, BackgroundTask, BackgroundTaskId, BackgroundTaskKind,
-    BackgroundTaskStatus, Base64, ChangedFile, CommandKind, ContextCategory, ContextUsage, CostUsd,
-    EditTexts, Effort, EffortSource, ErrorBody, ErrorCode, FileEdit, HarnessKind, HarnessVersion,
-    HistoryPage, Image, ImageMediaType, ItemBody, ItemId, Mark, McpScope, McpServer,
-    McpServerStatus, McpTool, McpTransport, NoticeKind, OlderItems, PendingId, PermissionMode,
-    Plan, PlanUsage, Position, ProfileId, PromptId, Question, QuestionAnswer, QuestionOption,
-    RELEASE_VERSION, RateLimitStatus, Repository, Request, ResponseBody, Selection, SessionId,
-    SessionUse, SignInWait, SlashCommand, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
+    BackgroundTaskStatus, Base64, Capability, ChangedFile, CommandKind, ContextCategory,
+    ContextUsage, CostUsd, EditTexts, Effort, EffortSource, ErrorBody, ErrorCode, FileEdit,
+    HarnessInfo, HarnessKind, HarnessModel, HarnessModels, HarnessVersion, HistoryPage, Image,
+    ImageMediaType, ItemBody, ItemId, Mark, McpScope, McpServer, McpServerStatus, McpTool,
+    McpTransport, NoticeKind, OlderItems, PendingId, PermissionMode, Plan, PlanUsage, Position,
+    ProfileId, PromptId, Question, QuestionAnswer, QuestionOption, RELEASE_VERSION,
+    RateLimitStatus, Repository, Request, ResponseBody, Selection, SessionId, SessionUse,
+    SignInWait, SlashCommand, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
     TaskListItem, TaskProgress, TaskStatus, Timestamp, TokenUsage, ToolCall, ToolCallStatus,
-    TranscriptItem, TurnEnd, TurnOutcome, UsageWindow, UserMessage, WaitingPrompt, WaitingState,
-    WindowUsage,
+    ToolKind, TranscriptItem, TurnEnd, TurnOutcome, UsageWindow, UserMessage, WaitingPrompt,
+    WaitingState, WindowUsage,
 };
 use serde_json::Value;
 
@@ -58,6 +59,12 @@ pub const GONE_FOLDER: &str = "/home/dev/projects/legacy-db";
 /// The agent whose conversation grows while the demo runs, to try the chat's scrolling. Its
 /// conversation is long, and it loads when the agent first opens, as a daemon's would.
 pub const LIVE_AGENT: u32 = 7;
+
+/// The agent that runs in Codex and waits for an approval, one of [`codex_agents`].
+pub const CODEX_AGENT: u32 = 10;
+/// The agent that runs in Codex and answered.
+pub const CODEX_IDLE_AGENT: u32 = 11;
+const REPORT_FOLDER: &str = "/home/dev/projects/calc-report";
 
 /// The agent whose profile waits for a sign-in, and its folder.
 pub const SIGN_IN_AGENT: u32 = 9;
@@ -773,6 +780,284 @@ pub fn agents(now: SystemTime) -> Vec<SampleAgent> {
     agents
 }
 
+/// The programs the demo's daemons run agents in, with what each offers, as a daemon's welcome
+/// lists them.
+pub fn harnesses() -> Vec<HarnessInfo> {
+    vec![
+        HarnessInfo {
+            kind: HarnessKind::ClaudeCode,
+            capabilities: vec![
+                Capability::Fork,
+                Capability::ChangeFolder,
+                Capability::Transfer,
+                Capability::PastSessions,
+                Capability::SessionSearch,
+                Capability::PlanMode,
+                Capability::PlanUsage,
+                Capability::McpServers,
+                Capability::McpSignIn,
+                Capability::McpRemove,
+                Capability::ReloadSkills,
+                Capability::ReloadPlugins,
+                Capability::Defaults,
+                Capability::SlashCommands,
+                Capability::StopTask,
+                Capability::Cost,
+            ],
+        },
+        HarnessInfo {
+            kind: HarnessKind::Codex,
+            capabilities: vec![
+                Capability::PlanUsage,
+                Capability::CodeSignIn,
+                Capability::ModelList,
+            ],
+        },
+    ]
+}
+
+/// The models of the demo's Codex, made up.
+pub fn codex_models() -> HarnessModels {
+    let model = |model: &str, name: &str, efforts: &[Effort]| HarnessModel {
+        model: model.to_owned(),
+        name: name.to_owned(),
+        efforts: efforts.to_vec(),
+        default_effort: Some(Effort::Medium),
+    };
+    HarnessModels {
+        models: vec![
+            model(
+                CODEX_MODEL,
+                "GPT Large",
+                &[Effort::Low, Effort::Medium, Effort::High, Effort::Ultra],
+            ),
+            model(
+                "gpt-small",
+                "GPT Small",
+                &[Effort::Low, Effort::Medium, Effort::High],
+            ),
+        ],
+        default_model: Some(CODEX_MODEL.to_owned()),
+        default_effort: None,
+    }
+}
+
+const CODEX_MODEL: &str = "gpt-large";
+
+/// The sample agents that run in Codex, by id, as [`agents`] gives the others.
+pub fn codex_agents(now: SystemTime) -> Vec<SampleAgent> {
+    let mut agents = vec![codex_agent(now), codex_idle_agent(now)];
+    for agent in &mut agents {
+        date_messages(&mut agent.items, now);
+    }
+    agents
+}
+
+/// A sample agent's summary, for one that runs in Codex.
+fn codex_summary(parts: SummaryParts<'_>, now: SystemTime) -> AgentSummary {
+    AgentSummary {
+        harness: HarnessKind::Codex,
+        harness_version: Some(HarnessVersion::new("0.180.0".to_owned())),
+        model: Some(CODEX_MODEL.to_owned()),
+        mode: PermissionMode::Auto,
+        cache_expires_at: None,
+        cost: CostUsd::new(0.0),
+        ..summary(parts, now)
+    }
+}
+
+/// A command as Codex's transcript shows it: `kind` says that it reads a file or searches.
+fn shell(command: &str, kind: ToolKind, status: ToolCallStatus, output: Option<&str>) -> ItemBody {
+    ItemBody::ToolCall(ToolCall {
+        kind: Some(kind),
+        input: serde_json::json!({"command": command, "cwd": REPORT_FOLDER}),
+        exit_code: (status == ToolCallStatus::Done).then_some(0),
+        ..call("Shell", command, status, output)
+    })
+}
+
+/// A change of one file, as Codex's transcript shows it.
+fn codex_edit(path: &str, old_text: &str, new_text: &str) -> ItemBody {
+    let whole = in_folder(REPORT_FOLDER, path);
+    ItemBody::ToolCall(ToolCall {
+        kind: Some(ToolKind::FileEdit {
+            path: whole.clone(),
+        }),
+        input: serde_json::json!({ "file_path": whole }),
+        edit: Some(FileEdit {
+            path: whole,
+            old_text: old_text.to_owned(),
+            new_text: new_text.to_owned(),
+            texts: EditTexts::Kept,
+        }),
+        ..call("Edit", path, ToolCallStatus::Done, None)
+    })
+}
+
+/// Codex tells how full the window is, and not what fills it. It has no MCP servers to show.
+fn codex_details(tokens: u32, changed_files: Vec<ChangedFile>) -> AgentDetails {
+    const WINDOW: u32 = 400_000;
+    AgentDetails {
+        changed_files,
+        context: Some(ContextUsage {
+            tokens,
+            max_tokens: WINDOW,
+            percent: u8::try_from(tokens / (WINDOW / 100)).unwrap_or(100),
+            categories: Vec::new(),
+        }),
+        ..AgentDetails::default()
+    }
+}
+
+fn codex_agent(now: SystemTime) -> SampleAgent {
+    const PUSH: &str = "git push -u origin csv-export";
+    const CSV_FILE: &str = "src/csv.rs";
+    const REPORT_FILE: &str = "src/report.rs";
+    let summary = codex_summary(
+        SummaryParts {
+            id: CODEX_AGENT,
+            title: "Export the report as CSV",
+            folder: REPORT_FOLDER,
+            status: AgentStatus::NeedsYou,
+            activity: Some("Waits for approval: git push"),
+            pending: 1,
+            since: Duration::from_secs(48),
+        },
+        now,
+    );
+    let read = ToolKind::FileRead {
+        path: in_folder(REPORT_FOLDER, REPORT_FILE),
+    };
+    let done = ToolCallStatus::Done;
+    let bodies = [
+        user("Add a CSV export to the report, with the totals on the last line."),
+        text("I read how the report builds its lines first."),
+        shell(
+            "cat src/report.rs",
+            read,
+            done,
+            Some(
+                "pub struct Line {\n    pub label: String,\n    pub amount: i64,\n}\n\npub fn total(lines: &[Line]) -> i64 {\n    lines.iter().map(|line| line.amount).sum()\n}\n",
+            ),
+        ),
+        shell(
+            "rg 'total\\(' src",
+            ToolKind::Search,
+            done,
+            Some(
+                "src/report.rs:6:pub fn total(lines: &[Line]) -> i64 {\nsrc/main.rs:21:    let sum = total(&lines);",
+            ),
+        ),
+        text("`total` gives what the last line needs. The export goes in a module of its own."),
+        codex_edit(
+            CSV_FILE,
+            "",
+            "use crate::report::{Line, total};\n\n/// One line per entry, then the total.\npub fn export(lines: &[Line]) -> String {\n    let mut csv = String::from(\"label,amount\\n\");\n    for line in lines {\n        csv.push_str(&format!(\"{},{}\\n\", line.label, line.amount));\n    }\n    csv.push_str(&format!(\"Total,{}\\n\", total(lines)));\n    csv\n}\n",
+        ),
+        codex_edit("src/main.rs", "mod report;\n", "mod csv;\nmod report;\n"),
+        shell(
+            "cargo test csv",
+            ToolKind::Command,
+            done,
+            Some(
+                "running 1 test\ntest csv::tests::the_total_comes_last ... ok\n\ntest result: ok. 1 passed; 0 failed",
+            ),
+        ),
+        text("The export works and its test passes. I push the branch, so that you can try it."),
+        shell(PUSH, ToolKind::Command, ToolCallStatus::Running, None),
+    ];
+    let mut items: Vec<TranscriptItem> = (1..)
+        .zip(bodies)
+        .map(|(id, body)| item(id, None, body))
+        .collect();
+    let push = items.last().map(|call| call.id);
+    let id = u32::try_from(items.len()).unwrap_or(u32::MAX);
+    items.push(item(
+        id.saturating_add(1),
+        None,
+        ItemBody::Approval(Approval {
+            pending: PendingId::new("demo-codex-approval".to_owned()),
+            tool: "Shell".to_owned(),
+            summary: PUSH.to_owned(),
+            input: serde_json::json!({"command": PUSH, "cwd": REPORT_FOLDER}),
+            edit: None,
+            reason: Some("The push needs the network, which the sandbox blocks.".to_owned()),
+            answer: AnswerState::Waiting,
+            tool_call: push,
+        }),
+    ));
+    let changed = |path: &str, lines_added| ChangedFile {
+        path: in_folder(REPORT_FOLDER, path),
+        lines_added,
+        lines_removed: 0,
+    };
+    SampleAgent {
+        summary,
+        items,
+        details: codex_details(
+            88_000,
+            vec![changed(CSV_FILE, 11), changed("src/main.rs", 1)],
+        ),
+    }
+}
+
+fn codex_idle_agent(now: SystemTime) -> SampleAgent {
+    let summary = codex_summary(
+        SummaryParts {
+            id: CODEX_IDLE_AGENT,
+            title: "Explain the rounding",
+            folder: REPORT_FOLDER,
+            status: AgentStatus::Idle,
+            activity: None,
+            pending: 0,
+            since: Duration::from_secs(35 * 60),
+        },
+        now,
+    );
+    let read = ToolKind::FileRead {
+        path: in_folder(REPORT_FOLDER, "src/round.rs"),
+    };
+    let items = vec![
+        item(1, None, user("Why does 0.125 show as 0.12 and not 0.13?")),
+        item(
+            2,
+            None,
+            shell(
+                "cat src/round.rs",
+                read,
+                ToolCallStatus::Done,
+                Some(
+                    "/// Rounds half to even.\npub fn round(cents: f64) -> i64 {\n    cents.round_ties_even() as i64\n}\n",
+                ),
+            ),
+        ),
+        item(
+            3,
+            None,
+            text(
+                "The report rounds a half to the even digit, so 0.125 gives 0.12 and 0.135 gives 0.14. Over many lines, the totals then lean neither up nor down.",
+            ),
+        ),
+        item(
+            4,
+            None,
+            ItemBody::TurnEnd(TurnEnd {
+                duration: Duration::from_secs(14),
+                cost: CostUsd::new(0.0),
+                usage: TokenUsage::default(),
+                outcome: TurnOutcome::Completed,
+                error: None,
+                ended_at: None,
+            }),
+        ),
+    ];
+    SampleAgent {
+        summary,
+        items,
+        details: codex_details(24_000, Vec::new()),
+    }
+}
+
 /// A conversation as a daemon pages it: the last `limit` items before `before`, or the latest
 /// ones, with the calls they run under from older pages. `items` are in id order.
 pub fn history(items: &[TranscriptItem], before: Option<ItemId>, limit: u16) -> HistoryPage {
@@ -850,6 +1135,7 @@ pub fn answer(
         Request::AgentCommands(params) => sample(&params.agent).map(|_| ResponseBody::Commands {
             commands: commands(),
         }),
+        Request::ProfilesModels(_) => Ok(ResponseBody::Models(codex_models())),
         Request::AgentListDir(params) => {
             sample(&params.agent).and_then(|_| files::list_dir(&params.path))
         }

@@ -6,8 +6,8 @@ use cockpit_app::format;
 use cockpit_app::state::past_sessions::{
     self, Foot, FoundSection, IdSection, OlderSessions, ResumeView, SearchStatus,
 };
-use cockpit_app::state::{Loadable, actions, profiles};
-use cockpit_protocol::{MatchedLine, PastSession, SessionMatch};
+use cockpit_app::state::{Loadable, actions, harnesses, profiles};
+use cockpit_protocol::{HarnessKind, MatchedLine, PastSession, SessionMatch};
 use dioxus::prelude::*;
 
 use crate::bridge::HIGHLIGHTED_CLASS;
@@ -56,6 +56,14 @@ pub fn ResumeTab(starting: bool) -> Element {
             searches,
         )
     };
+    let unavailable = past_sessions::unavailable(&cockpit.state.read());
+    if let Some(note) = unavailable {
+        return rsx! {
+            div { class: "page-body",
+                span { class: "page-note", "{note}" }
+            }
+        };
+    }
     let placeholder = if searches {
         SEARCH_PLACEHOLDER
     } else {
@@ -78,9 +86,9 @@ pub fn ResumeTab(starting: bool) -> Element {
                 }
             }
             if of_one_profile {
-                span { class: "page-note", "This profile's Claude sessions on {machine} that no agent runs now, newest first." }
+                span { class: "page-note", "This profile's sessions on {machine} that no agent runs now, newest first." }
             } else {
-                span { class: "page-note", "Claude sessions on {machine} that no agent runs now, newest first." }
+                span { class: "page-note", "Sessions on {machine} that no agent runs now, newest first." }
             }
             match loaded {
                 Loadable::NotRequested | Loadable::Loading => rsx! {
@@ -215,14 +223,16 @@ fn FoundRows(
     pointer: PointerMoves,
 ) -> Element {
     let cockpit: Cockpit = use_context();
-    let include_answers = {
+    let (include_answers, harness) = {
         let state = cockpit.state.read();
-        state
+        let include_answers = state
             .ui
             .pages
             .new_agent()
-            .is_some_and(|form| form.resume.include_answers)
+            .is_some_and(|form| form.resume.include_answers);
+        (include_answers, past_sessions::harness(&state))
     };
+    let speaker = harnesses::speaker(harness);
     let (running, status) = match section.status {
         SearchStatus::Running(text) => (true, Some(text)),
         SearchStatus::Ended(text) => (false, Some(text)),
@@ -259,7 +269,7 @@ fn FoundRows(
                     checked: include_answers,
                     onchange: move |_| cockpit.update_with_drafts(|state, drafts| past_sessions::toggle_answers(state, drafts)),
                 }
-                span { "Include Claude's answers" }
+                span { "Include {speaker}'s answers" }
             }
         }
         for row in rows {
@@ -275,7 +285,7 @@ fn FoundRows(
                         pointer,
                         chosen: this == Some(highlighted),
                         starting,
-                        line: Some(RowLine::Matched(row.value.line)),
+                        line: Some(RowLine::Matched(harness, row.value.line)),
                         session: row.value.session,
                         arrived: row.arrived,
                     }
@@ -322,7 +332,8 @@ fn IdRows(section: IdSection, chosen: bool, starting: bool, pointer: PointerMove
 #[derive(Debug, Clone, PartialEq)]
 enum RowLine {
     Prompt(String),
-    Matched(MatchedLine),
+    /// Of a session of this program, which names who said it.
+    Matched(HarnessKind, MatchedLine),
 }
 
 /// A row whose `index` is `None` is leaving: it plays its exit animation and takes no input.
@@ -386,9 +397,9 @@ fn SessionRow(
                     Some(RowLine::Prompt(prompt)) => rsx! {
                         span { class: "session-line", title: "{prompt}", "{prompt}" }
                     },
-                    Some(RowLine::Matched(matched)) => rsx! {
-                        span { class: "session-line", title: "{past_sessions::matched_text(&matched)}",
-                            span { class: "session-speaker", "{past_sessions::speaker_label(&matched)}: " }
+                    Some(RowLine::Matched(harness, matched)) => rsx! {
+                        span { class: "session-line", title: "{past_sessions::matched_text(harness, &matched)}",
+                            span { class: "session-speaker", "{past_sessions::speaker_label(harness, &matched)}: " }
                             "{matched.before}"
                             mark { class: "session-hit", "{matched.matched}" }
                             "{matched.after}"

@@ -5,9 +5,10 @@ use std::time::{Duration, SystemTime};
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::prefs::{HiddenStatuses, ProfileColor, SidebarPrefs};
+use cockpit_app::state::agent_badge::{self, AgentBadge};
 use cockpit_app::state::grouping::{self, GroupKey};
 use cockpit_app::state::machines::MachineName;
-use cockpit_app::state::profiles::{self, ProfileLabel, SignInLine};
+use cockpit_app::state::profiles::{self, SignInLine};
 use cockpit_app::state::projects::{self, ProjectKey};
 use cockpit_app::state::{AgentEntry, AppState, actions};
 use cockpit_protocol::{AgentId, AgentStatus, AgentSummary, Mark, Timestamp};
@@ -175,8 +176,7 @@ pub struct AgentRow {
     /// "3/5".
     pub tasks: Option<String>,
     pub time: Option<RowTime>,
-    /// The profile, with two profiles or more.
-    pub profile: Option<ProfileLabel>,
+    pub badge: Option<AgentBadge>,
     pub context: Option<ContextShare>,
     /// The machine, when nothing above the row says it.
     pub machine: Option<String>,
@@ -267,7 +267,7 @@ impl AgentRow {
                 .task_progress
                 .map(|progress| format!("{}/{}", progress.done, progress.total)),
             time: RowTime::of(summary),
-            profile: profiles::label(state, MachineId::of(id), summary.profile),
+            badge: agent_badge::of(state, summary),
             context: summary.context_percent.map(ContextShare::new),
             machine: row_machine(state, entry),
         }
@@ -559,7 +559,7 @@ mod tests {
                 GroupItem::Row(_) => None,
             })
             .collect();
-        assert_eq!(lines, [("kestrel", 2), ("atlas", 1)]);
+        assert_eq!(lines, [("kestrel", 2), ("atlas", 2)]);
     }
 
     #[test]
@@ -587,7 +587,7 @@ mod tests {
         );
         assert_eq!(filtered.project.unwrap().chosen.as_deref(), Some("Ledger"));
         let all = filtered.chips.iter().find(|chip| chip.label() == "All");
-        assert_eq!(all.map(|chip| chip.count), Some(10));
+        assert_eq!(all.map(|chip| chip.count), Some(11));
     }
 
     /// The chips keep one choice in the shared filter, which hides statuses, and read it back.

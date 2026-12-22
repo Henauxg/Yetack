@@ -10,9 +10,10 @@ mod profile_list;
 mod route;
 mod sign_in;
 
+pub(crate) use auth_status::AuthStatus;
 pub use claude_env::{API_KEY_ENV, AUTH_TOKEN_ENV, ENVIRONMENT_CREDENTIALS_ENV};
-pub(crate) use claude_env::{ClaudeEnv, environment_credentials};
-pub(crate) use login_check::{CheckedLogin, KnownLogin, check_logins};
+pub(crate) use claude_env::{ClaudeEnv, FromEnvironment, environment_credentials};
+pub(crate) use login_check::{CheckedLogin, KnownLogin, Programs, ResolvedPrograms, check_logins};
 pub(crate) use profile_list::ProfileList;
 pub use route::ROUTE_ENV;
 pub(crate) use route::route;

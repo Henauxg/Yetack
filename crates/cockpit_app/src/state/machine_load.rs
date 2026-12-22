@@ -6,14 +6,14 @@ use std::time::{Duration, SystemTime};
 
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    AgentId, AgentLoad, AgentStatus, AgentSummary, Cores, ErrorCode, HarnessLoad, HarnessVersion,
-    MachineLoad, ProcessId, Request, ResponseBody, ServerLoad, StopProcessParams,
+    AgentId, AgentLoad, AgentStatus, AgentSummary, Cores, ErrorCode, HarnessKind, HarnessLoad,
+    HarnessVersion, MachineLoad, ProcessId, Request, ResponseBody, ServerLoad, StopProcessParams,
 };
 
 use super::app_state::AppState;
 use super::requests::Outgoing;
 use super::ui_state::Popover;
-use super::{actions, profiles, stop_session, title_emoji};
+use super::{actions, harnesses, profiles, stop_session, title_emoji};
 use crate::machine::MachineId;
 
 /// How often the app asks for the load while connected: the daemon's sampling interval.
@@ -231,16 +231,20 @@ fn turn_pill(summary: &AgentSummary, measured: &AgentLoad, now: SystemTime) -> O
     }
 }
 
-/// What the card says of an agent's `claude`: "Claude Code 2.1.322", "running 5 h 20 min",
+/// What the card says of an agent's own process: "Claude Code 2.1.322", "running 5 h 20 min",
 /// "39 min of CPU". Each part the daemon does not give is left out.
-pub fn claude_facts(claude: Option<HarnessLoad>, version: Option<&HarnessVersion>) -> Vec<String> {
+pub fn harness_facts(
+    harness: HarnessKind,
+    load: Option<HarnessLoad>,
+    version: Option<&HarnessVersion>,
+) -> Vec<String> {
     let mut facts = Vec::new();
     if let Some(version) = version {
-        facts.push(format!("Claude Code {version}"));
+        facts.push(format!("{} {version}", harnesses::name(harness)));
     }
-    if let Some(claude) = claude {
-        facts.push(format!("running {}", to_the_minute(claude.running_seconds)));
-        facts.push(format!("{} of CPU", to_the_minute(claude.cpu_seconds)));
+    if let Some(load) = load {
+        facts.push(format!("running {}", to_the_minute(load.running_seconds)));
+        facts.push(format!("{} of CPU", to_the_minute(load.cpu_seconds)));
     }
     facts
 }
@@ -646,12 +650,12 @@ pub(crate) mod tests {
         let version = HarnessVersion::new("2.1.322".to_owned());
 
         assert_eq!(
-            claude_facts(Some(claude), Some(&version)),
+            harness_facts(HarnessKind::ClaudeCode, Some(claude), Some(&version)),
             ["Claude Code 2.1.322", "running 5 h 20 min", "40 s of CPU"]
         );
         assert_eq!(
-            claude_facts(None, Some(&version)),
-            ["Claude Code 2.1.322"],
+            harness_facts(HarnessKind::Codex, None, Some(&version)),
+            ["Codex 2.1.322"],
             "an older daemon"
         );
     }

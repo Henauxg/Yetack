@@ -653,7 +653,7 @@
   color: var(--amber);
 }
 
-/* The selected agent's detail, under its line: its claude, its commands, and the stop of its
+/* The selected agent's detail, under its line: its own process, its commands, and the stop of its
    session. */
 .load-detail {
   display: flex;
@@ -666,11 +666,11 @@
   background: rgba(255, 255, 255, 0.02);
 }
 
-.load-claude .load-command-line {
+.load-own-process .load-command-line {
   font-weight: 600;
 }
 
-.load-claude-facts {
+.load-process-facts {
   margin-bottom: 4px;
   color: var(--dim);
   font-size: 11.5px;

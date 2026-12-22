@@ -2,13 +2,15 @@
 
 use claude_protocol::{RateLimitInfo, UsageLimits};
 use cockpit_protocol::{CommandChanges, Effort, PlanUsage, Timestamp};
+use codex_protocol::RateLimits;
 
-use crate::harness::claude;
+use crate::harness::{claude, codex};
 
 /// What a harness said of the plan usage of an agent's profile.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PlanUsageReport {
     Claude(RateLimitInfo),
+    Codex(RateLimits),
 }
 
 impl PlanUsageReport {
@@ -16,6 +18,7 @@ impl PlanUsageReport {
     pub(crate) fn apply(&self, usage: &mut PlanUsage, now: Timestamp) -> bool {
         match self {
             Self::Claude(info) => claude::plan_usage::apply(usage, info, now),
+            Self::Codex(limits) => codex::plan_usage::apply(usage, limits, now),
         }
     }
 }
@@ -24,6 +27,7 @@ impl PlanUsageReport {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PlanUsageRead {
     Claude(UsageLimits),
+    Codex(RateLimits),
 }
 
 impl PlanUsageRead {
@@ -31,6 +35,7 @@ impl PlanUsageRead {
     pub(crate) fn apply(&self, usage: &mut PlanUsage, now: Timestamp) {
         match self {
             Self::Claude(limits) => claude::plan_usage::apply_read(usage, limits, now),
+            Self::Codex(limits) => codex::plan_usage::apply_read(usage, limits, now),
         }
     }
 }

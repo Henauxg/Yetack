@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
-use crate::agent::HarnessVersion;
+use crate::agent::{Effort, HarnessVersion};
 
 /// The program an agent runs in, which the daemon drives: one process per running agent. A
 /// profile belongs to one harness, and its agents run in it.
@@ -27,6 +27,7 @@ pub enum HarnessKind {
     /// Claude Code. Agents, profiles and event logs saved before harnesses existed read as it.
     #[default]
     ClaudeCode,
+    Codex,
 }
 
 /// Something the app may offer for an agent of one harness, and not of another.
@@ -69,6 +70,34 @@ pub enum Capability {
     StopTask,
     /// A cost at API prices, per turn and per agent.
     Cost,
+    /// `profiles.sign_in`: a sign-in from the app, by a code typed in a browser.
+    CodeSignIn,
+    /// `profiles.models`: the harness lists its models. The app knows those of a harness without.
+    ModelList,
+}
+
+/// The models a profile's agents can run on.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HarnessModels {
+    /// In the order the harness lists them.
+    pub models: Vec<HarnessModel>,
+    /// The model of an agent started without one. `None` when the harness does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    /// The effort the profile's own settings give every model, over the model's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<Effort>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessModel {
+    /// What `agent.start` and `agent.set_model` take.
+    pub model: String,
+    pub name: String,
+    /// Empty for a model without effort levels.
+    pub efforts: Vec<Effort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<Effort>,
 }
 
 /// A harness the daemon runs agents in, as its welcome lists it.

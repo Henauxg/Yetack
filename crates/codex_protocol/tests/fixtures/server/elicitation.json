@@ -1,0 +1,19 @@
+{
+  "id": 12,
+  "method": "mcpServer/elicitation/request",
+  "params": {
+    "threadId": "thread-1",
+    "turnId": null,
+    "serverName": "tracker",
+    "mode": "form",
+    "message": "Which project?",
+    "requestedSchema": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

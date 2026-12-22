@@ -1,14 +1,12 @@
-//! The words of the messages Claude has not read yet, which every app shows above its composer.
+//! The words of the messages an agent has not read yet, which every app shows above its composer.
 
 use std::time::Instant;
 
-use cockpit_protocol::{COMMAND_PREFIX, ItemId, WaitingPrompt, WaitingState};
+use cockpit_protocol::{COMMAND_PREFIX, HarnessKind, ItemId, WaitingPrompt, WaitingState};
 
-use super::{MessageHold, tool_shape};
+use super::{MessageHold, harnesses};
 use crate::format;
 
-/// What the list of these messages is called.
-pub const LIST_NAME: &str = "Messages Claude has not read yet";
 /// The state of a message that has not reached the daemon.
 pub const SENDING: &str = "Sending";
 pub const SEND_NOW: &str = "Send now";
@@ -16,6 +14,20 @@ pub const SEND_NOW: &str = "Send now";
 pub const RETRY: &str = "Retry";
 pub const EDIT: &str = "Edit the message";
 pub const CANCEL: &str = "Cancel the message";
+
+/// What the list of these messages is called.
+pub fn list_name(harness: HarnessKind) -> String {
+    format!("Messages {} has not read yet", harnesses::speaker(harness))
+}
+
+/// "Send now: Claude reads it at its next step".
+pub fn send_now_title(harness: HarnessKind) -> String {
+    format!(
+        "{SEND_NOW}: {} reads it {}",
+        harnesses::speaker(harness),
+        harnesses::read_moment(harness)
+    )
+}
 
 /// What a waiting message's row says of its state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,23 +38,35 @@ pub struct WaitingWords {
 }
 
 impl WaitingWords {
-    /// `hold` is what Claude's next step waits for.
-    pub fn of(state: WaitingState, hold: Option<&MessageHold>) -> Self {
+    /// `hold` is what the agent's next step waits for.
+    pub fn of(harness: HarnessKind, state: WaitingState, hold: Option<&MessageHold>) -> Self {
+        let speaker = harnesses::speaker(harness);
         let (label, title) = match (state, hold) {
             (WaitingState::Sent, Some(MessageHold::Answer { .. })) => (
                 "Sent · waits for ",
-                "Claude has it, and reads it once you answer".to_owned(),
+                format!("{speaker} has it, and reads it once you answer"),
             ),
             (WaitingState::Sent, Some(MessageHold::Calls(call))) => (
                 "Sent · waits for ",
                 match call.others {
-                    0 => "Claude has it, and reads it when this call ends. Stop the call in the chat to have it read now.".to_owned(),
-                    others => format!("Claude has it, and reads it when its {} running calls end", others + 1),
+                    0 => format!(
+                        "{speaker} has it, and reads it when this call ends. Stop the call in the chat to have it read now."
+                    ),
+                    others => format!(
+                        "{speaker} has it, and reads it when its {} running calls end",
+                        others + 1
+                    ),
                 },
             ),
             (WaitingState::Sent, None) => (
-                "Sent · read at the next step",
-                "Claude has it, and reads it at its next step".to_owned(),
+                match harness {
+                    HarnessKind::ClaudeCode => "Sent · read at the next step",
+                    HarnessKind::Codex => "Sent",
+                },
+                format!(
+                    "{speaker} has it, and reads it {}",
+                    harnesses::read_moment(harness)
+                ),
             ),
             (WaitingState::Queued, _) => ("After this turn", "Sent when the turn ends".to_owned()),
         };
@@ -50,7 +74,7 @@ impl WaitingWords {
     }
 }
 
-/// What holds a message Claude has.
+/// What holds a message the agent has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldBy {
     /// What it is in the chat.
@@ -62,7 +86,7 @@ pub struct HeldBy {
 }
 
 impl HeldBy {
-    /// `None` for a message the daemon holds itself, whatever Claude's next step waits for.
+    /// `None` for a message the daemon holds itself, whatever the agent's next step waits for.
     pub fn of(state: WaitingState, hold: Option<&MessageHold>) -> Option<Self> {
         if state != WaitingState::Sent {
             return None;
@@ -76,8 +100,8 @@ impl HeldBy {
             MessageHold::Calls(call) => Self {
                 item: call.item,
                 name: match call.others {
-                    0 => tool_shape::call_name(&call.tool),
-                    others => format!("{} +{others}", tool_shape::call_name(&call.tool)),
+                    0 => call.name.clone(),
+                    others => format!("{} +{others}", call.name),
                 },
                 since: call.since,
             },
@@ -91,7 +115,7 @@ pub fn images_count(count: u32) -> Option<String> {
     (count > 0).then(|| format!("+{}", format::count(count, "image", "images")))
 }
 
-/// Whether Claude can read a waiting message at its next step. A slash command waits for the
+/// Whether the agent can read a waiting message at its next step. A slash command waits for the
 /// turn's end: the daemon refuses to send it sooner.
 pub fn can_send_now(prompt: &WaitingPrompt) -> bool {
     prompt.state == WaitingState::Queued && !prompt.text.starts_with(COMMAND_PREFIX)
@@ -104,17 +128,19 @@ mod tests {
     use super::*;
     use crate::state::BlockingCall;
 
+    const CLAUDE: HarnessKind = HarnessKind::ClaudeCode;
+
     fn calls(others: usize) -> MessageHold {
         MessageHold::Calls(BlockingCall {
             item: ItemId::new(7),
-            tool: "Bash".to_owned(),
+            name: "Bash".to_owned(),
             since: None,
             others,
         })
     }
 
     #[test]
-    fn a_message_claude_has_names_what_holds_it() {
+    fn a_message_the_agent_has_names_what_holds_it() {
         let name = |hold: &MessageHold| HeldBy::of(WaitingState::Sent, Some(hold)).unwrap().name;
 
         assert_eq!(name(&calls(0)), "Bash");
@@ -123,13 +149,38 @@ mod tests {
             item: ItemId::new(7),
         };
         assert_eq!(name(&answer), "your answer");
-        let words = WaitingWords::of(WaitingState::Sent, Some(&calls(0)));
+        let words = WaitingWords::of(CLAUDE, WaitingState::Sent, Some(&calls(0)));
         assert_eq!(words.label, "Sent · waits for ");
     }
 
     #[test]
+    fn a_waiting_message_names_who_reads_it_and_when() {
+        let sent = |harness| WaitingWords::of(harness, WaitingState::Sent, None);
+
+        assert_eq!(
+            sent(CLAUDE).title,
+            "Claude has it, and reads it at its next step"
+        );
+        assert_eq!(
+            sent(HarnessKind::Codex),
+            WaitingWords {
+                label: "Sent",
+                title: "Codex has it, and reads it at once".to_owned(),
+            }
+        );
+        assert_eq!(
+            list_name(HarnessKind::Codex),
+            "Messages Codex has not read yet"
+        );
+        assert_eq!(
+            send_now_title(HarnessKind::Codex),
+            "Send now: Codex reads it at once"
+        );
+    }
+
+    #[test]
     fn a_message_the_daemon_holds_waits_for_the_turn_alone() {
-        let words = WaitingWords::of(WaitingState::Queued, Some(&calls(0)));
+        let words = WaitingWords::of(CLAUDE, WaitingState::Queued, Some(&calls(0)));
 
         assert_eq!(words.label, "After this turn");
         assert_eq!(HeldBy::of(WaitingState::Queued, Some(&calls(0))), None);

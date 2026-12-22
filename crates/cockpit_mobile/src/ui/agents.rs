@@ -1,11 +1,12 @@
 //! The agents list, the app's home.
 
 use cockpit_app::state::AppState;
+use cockpit_app::state::agent_badge::AgentBadge;
 use cockpit_app::state::grouping::{self, GroupKey};
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
-use super::icons::{Icon, IconKind};
+use super::icons::{HarnessLogo, Icon, IconKind};
 use super::parts::{Button, ButtonKind, Callout, CalloutTone, Empty, TapButton};
 use crate::agents_view::{
     self, AgentRow, AgentsView, ContextShare, FilterChip, FilterChoice, FilterPill, Group,
@@ -332,8 +333,8 @@ fn AgentRowView(row: AgentRow) -> Element {
                     }
                 }
                 span { class: "row-line",
-                    if let Some(profile) = &row.profile {
-                        ProfileLetter { name: profile.name.clone(), color: profile.color.css() }
+                    if let Some(badge) = row.badge.clone() {
+                        AgentBadgeView { badge }
                     }
                     if let Some(machine) = &row.machine {
                         span { class: "head-machine",
@@ -358,12 +359,23 @@ fn AgentRowView(row: AgentRow) -> Element {
     }
 }
 
-/// The first letter of the profile's name, in its color.
+/// The agent's program and profile, where their names have no room.
 #[component]
-fn ProfileLetter(name: String, color: String) -> Element {
-    let letter: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+fn AgentBadgeView(badge: AgentBadge) -> Element {
+    let class = badge.class();
     rsx! {
-        span { class: "acct-letter", style: "--acct: {color}", role: "img", aria_label: "{name}", "{letter}" }
+        span {
+            class,
+            style: badge.color.map(|color| format!("--acct: {}", color.css())),
+            role: "img",
+            aria_label: "{badge.title}",
+            if let Some(harness) = badge.logo {
+                HarnessLogo { harness }
+            }
+            if let Some(letters) = &badge.letters {
+                "{letters}"
+            }
+        }
     }
 }
 

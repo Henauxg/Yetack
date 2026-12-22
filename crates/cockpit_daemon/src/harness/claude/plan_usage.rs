@@ -1,23 +1,14 @@
 //! A profile's plan usage, from the `rate_limit_event` lines of its agents and from `get_usage`.
 
-use std::time::{Duration, SystemTime};
-
 use claude_protocol::{RateLimitInfo, UsageLimits};
-use cockpit_protocol::{PlanUsage, RateLimitStatus, Timestamp, UsageWindow, WindowUsage};
+use cockpit_protocol::{PlanUsage, Timestamp, UsageWindow};
 
 use crate::harness::claude::words;
-
-/// How far a window's reset may move and still be the same window. A new window resets 5 hours
-/// or 7 days after the last.
-const SAME_WINDOW: Duration = Duration::from_secs(60);
-
-/// How often the same numbers move a window's update time. The app shows it to the minute, and
-/// each change is a line in the daemon's log.
-const SAME_NUMBERS_REFRESH: Duration = Duration::from_secs(60);
+use crate::harness::window_reading::{self, Reading};
 
 /// Applies an event, received at `now`, to the usage. Returns whether the usage changed: a
 /// window the event names takes `now` as its update time, at once when its numbers change, else
-/// once its last update is [`SAME_NUMBERS_REFRESH`] old.
+/// once its last update is a minute old.
 ///
 /// An event names one window, and may carry the state of others in `unified_windows`. A value
 /// the event leaves out keeps the last one reported, except a utilization or a status from a
@@ -39,7 +30,7 @@ pub(crate) fn apply(usage: &mut PlanUsage, info: &RateLimitInfo, now: Timestamp)
             resets_at: window.resets_at,
             status,
         };
-        update(usage, window_key, reading, now);
+        window_reading::update(usage, window_key, reading, now);
     }
     if let Some(window_key) = info.rate_limit_type.as_ref().and_then(words::usage_window) {
         let reading = Reading {
@@ -47,7 +38,7 @@ pub(crate) fn apply(usage: &mut PlanUsage, info: &RateLimitInfo, now: Timestamp)
             resets_at: info.resets_at,
             status: event_status,
         };
-        update(usage, window_key, reading, now);
+        window_reading::update(usage, window_key, reading, now);
     }
     *usage != before
 }
@@ -74,74 +65,17 @@ pub(crate) fn apply_read(usage: &mut PlanUsage, limits: &UsageLimits, now: Times
         if reading.utilization.is_none() && reading.resets_at.is_none() {
             continue;
         }
-        update(usage, window, reading, now);
+        window_reading::update(usage, window, reading, now);
         if let Some(entry) = usage.windows.get_mut(&window) {
             entry.updated_at = Some(now);
         }
     }
 }
 
-/// What an event or an answer says of one window.
-struct Reading {
-    utilization: Option<f64>,
-    resets_at: Option<SystemTime>,
-    status: Option<RateLimitStatus>,
-}
-
-fn update(usage: &mut PlanUsage, window: UsageWindow, reading: Reading, now: Timestamp) {
-    let entry = usage.windows.entry(window).or_insert(WindowUsage {
-        utilization: None,
-        resets_at: None,
-        status: RateLimitStatus::Allowed,
-        updated_at: None,
-    });
-    let before = *entry;
-    if let Some(resets_at) = reading.resets_at.and_then(Timestamp::from_system_time) {
-        if entry
-            .resets_at
-            .is_some_and(|last| is_later_window(last, resets_at))
-        {
-            entry.utilization = None;
-            entry.status = RateLimitStatus::Allowed;
-        }
-        entry.resets_at = Some(resets_at);
-    }
-    if reading.utilization.is_some() {
-        entry.utilization = reading.utilization;
-    }
-    if let Some(status) = reading.status {
-        entry.status = status;
-    }
-    let changed = WindowUsage {
-        updated_at: before.updated_at,
-        ..*entry
-    } != before;
-    let stale = before
-        .updated_at
-        .is_none_or(|last| elapsed(last, now).is_some_and(|age| age >= SAME_NUMBERS_REFRESH));
-    if changed || stale {
-        entry.updated_at = Some(now);
-    }
-}
-
-/// `None` when the clocks put `now` before `since`.
-fn elapsed(since: Timestamp, now: Timestamp) -> Option<Duration> {
-    now.to_system_time()?
-        .duration_since(since.to_system_time()?)
-        .ok()
-}
-
-fn is_later_window(last: Timestamp, next: Timestamp) -> bool {
-    let (Some(last), Some(next)) = (last.to_system_time(), next.to_system_time()) else {
-        return false;
-    };
-    next.duration_since(last)
-        .is_ok_and(|moved| moved > SAME_WINDOW)
-}
-
 #[cfg(test)]
 mod tests {
     use claude_protocol::{OutputLine, UsageAnswer, UsageLimit};
+    use cockpit_protocol::RateLimitStatus;
     use serde_json::{Value, json};
 
     use super::*;

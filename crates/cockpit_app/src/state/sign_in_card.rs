@@ -4,11 +4,11 @@
 use std::time::{Duration, SystemTime};
 
 use cockpit_protocol::{
-    AgentId, CONSOLE_LOGIN_FLAG, ClaudeRoute, LoginKind, ProfileId, SignIn, SignInWait,
+    AgentId, CONSOLE_LOGIN_FLAG, ClaudeRoute, HarnessKind, LoginKind, ProfileId, SignIn, SignInWait,
 };
 
 use super::app_state::AppState;
-use super::profiles;
+use super::{code_sign_in, harnesses, profiles};
 use crate::machine::MachineId;
 use crate::{format, path_style};
 
@@ -63,6 +63,10 @@ pub struct SignInCard {
     /// The daemon found no kind of login, and has a Console command: the card says how to sign in
     /// to a Console account.
     pub console_hint: bool,
+    /// The profile's program.
+    pub harness: HarnessKind,
+    /// The profile signs in by a code, which the card offers before the command.
+    pub by_code: bool,
     /// Claude Code refused the key or token of the daemon's environment: no login helps.
     pub refused: bool,
     /// The agent waits for the sign-in.
@@ -99,6 +103,8 @@ pub fn card(state: &AppState, agent: AgentId) -> Option<SignInCard> {
         console_hint: sign_ins.is_some_and(|sign_ins| {
             sign_ins.login(id).is_none() && sign_ins.command(id, LoginKind::Console).is_some()
         }),
+        harness: entry.summary.harness,
+        by_code: code_sign_in::offered(state, machine, id),
         refused: profiles::credentials_refused(state, machine, id),
         waits: entry.summary.sign_in_wait == SignInWait::Waiting,
         sends: profiles::sends_again(state, agent),
@@ -127,7 +133,10 @@ impl SignInCard {
             parts.push(part(")", Emphasis::Plain));
         }
         parts.push(part(
-            ". Claude Code did not send your message.",
+            format!(
+                ". {} did not send your message.",
+                harnesses::name(self.harness)
+            ),
             Emphasis::Plain,
         ));
         parts
@@ -137,6 +146,12 @@ impl SignInCard {
     pub fn how_to(&self) -> Vec<TextPart> {
         if self.refused {
             return vec![part(REFUSED_HELP, Emphasis::Plain)];
+        }
+        if self.by_code {
+            return vec![part(
+                "Sign in from any browser, on this computer or on another device.",
+                Emphasis::Plain,
+            )];
         }
         let mut parts = vec![
             part(
@@ -158,6 +173,13 @@ impl SignInCard {
             parts.push(part(" to it.", Emphasis::Plain));
         }
         parts
+    }
+
+    /// The command the card shows by itself: none where no login helps, nor beside a sign-in by a
+    /// code.
+    pub fn command_alone(&self) -> Option<&str> {
+        let command = self.command.as_deref();
+        command.filter(|_| !self.refused && !self.by_code)
     }
 
     /// What the card says once the agent no longer waits.
@@ -227,7 +249,13 @@ pub fn status(
         (None, Some(SignIn::Unknown)) => (
             StatusTone::Plain,
             CANNOT_TELL,
-            "The daemon cannot check a Console key, or a login in the macOS Keychain".to_owned(),
+            match profiles::harness(state, machine, profile) {
+                HarnessKind::ClaudeCode => {
+                    "The daemon cannot check a Console key, or a login in the macOS Keychain"
+                }
+                HarnessKind::Codex => "Codex did not tell the daemon whether it is signed in",
+            }
+            .to_owned(),
         ),
         (None, None) => (StatusTone::Plain, CHECKING, String::new()),
     };
@@ -253,13 +281,14 @@ mod tests {
     use std::path::PathBuf;
 
     use cockpit_protocol::{
-        AgentStatus, CostUsd, CredentialSource, EnvironmentCredentials, HarnessKind, ItemBody,
-        ItemId, Profile, ProfileState, TokenUsage, TranscriptItem, TurnEnd, TurnOutcome,
-        UserMessage,
+        AgentStatus, CostUsd, CredentialSource, EnvironmentCredentials, ItemBody, ItemId, Profile,
+        ProfileState, TokenUsage, TranscriptItem, TurnEnd, TurnOutcome, UserMessage,
     };
 
     use super::*;
-    use crate::state::fixtures::{MACHINE, state_with, summary, the_machine_mut};
+    use crate::state::fixtures::{
+        MACHINE, codex_state, state_with, summary, the_machine, the_machine_mut,
+    };
 
     fn work() -> ProfileId {
         ProfileId::new(1)
@@ -423,6 +452,39 @@ mod tests {
         assert_eq!(words(&card.how_to()), REFUSED_HELP);
     }
 
+    /// The browser's page signs in: a command under the card's text would be another way, unsaid.
+    #[test]
+    fn a_card_that_signs_in_by_a_code_shows_no_command_alone() {
+        let mut state = waiting();
+        signed(&mut state, SignIn::SignedIn);
+        let command = card(&state, AgentId::new(1)).unwrap();
+        let codex = codex_state(Vec::new());
+        let known = the_machine_mut(&mut state);
+        known.harnesses = the_machine(&codex).harnesses.clone();
+        known.profiles[0].harness = HarnessKind::Codex;
+
+        let code = card(&state, AgentId::new(1)).unwrap();
+
+        assert_eq!(command.command_alone(), Some("claude auth login"));
+        assert_eq!((code.by_code, code.command_alone()), (true, None));
+    }
+
+    /// The daemon's Anthropic key says nothing of a Codex profile, which it does not run on.
+    #[test]
+    fn a_codex_profile_is_not_told_to_check_anthropics_key() {
+        let mut state = waiting();
+        signed(&mut state, SignIn::NotSignedIn);
+        let known = the_machine_mut(&mut state);
+        known.profiles[0].credentials = CredentialSource::Environment;
+        known.profiles[0].harness = HarnessKind::Codex;
+        known.sign_ins.environment_credentials = EnvironmentCredentials::Set;
+
+        let card = card(&state, AgentId::new(1)).unwrap();
+
+        assert!(!card.refused);
+        assert_eq!(card.heading(), "The profile Work is not signed in");
+    }
+
     #[test]
     fn an_agent_of_a_machine_the_app_does_not_know_names_no_profile() {
         let mut state = waiting();
@@ -478,6 +540,21 @@ mod tests {
             unknown.detail.contains("macOS Keychain"),
             "{}",
             unknown.detail
+        );
+    }
+
+    #[test]
+    fn a_codex_login_the_daemon_cannot_tell_names_no_console_key() {
+        let mut state = waiting();
+        the_machine_mut(&mut state).profiles[0].harness = HarnessKind::Codex;
+        signed(&mut state, SignIn::Unknown);
+
+        let unknown = status(&state, MACHINE, work(), SystemTime::UNIX_EPOCH).unwrap();
+
+        assert_eq!(unknown.word, CANNOT_TELL);
+        assert_eq!(
+            unknown.detail,
+            "Codex did not tell the daemon whether it is signed in"
         );
     }
 

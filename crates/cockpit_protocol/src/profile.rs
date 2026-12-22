@@ -1,5 +1,5 @@
-//! The profiles a daemon runs agents with. A profile is a Claude Code config folder,
-//! which holds its login, its user settings and its past sessions.
+//! The profiles a daemon runs agents with. A profile is the config folder of one harness, which
+//! holds its login, its user settings and its past sessions.
 
 use std::path::PathBuf;
 
@@ -18,16 +18,15 @@ pub const MAX_PROFILE_NAME_CHARS: usize = 60;
 pub const CLAUDE_HOME_FOLDER: &str = ".claude";
 /// The flag of `claude auth login` that signs in to an Anthropic Console account.
 pub const CONSOLE_LOGIN_FLAG: &str = "--console";
-/// A proposed folder's name: this, then the profile's name made safe.
-const FOLDER_PREFIX: &str = ".claude-";
 /// Takes the place of each run of characters a folder name should not hold.
 pub const FOLDER_SEPARATOR: char = '-';
 
-/// The name of the folder the daemon proposes for a profile, in its home folder: `.claude-`
-/// and the name in lower case, each run of characters other than ASCII letters, digits, `_` and
-/// `.` replaced by `-`, without a `-` or `.` at either end ("profile" when nothing is left).
+/// The name of the folder the daemon proposes for a profile of `harness`, in its home folder:
+/// `.claude-` or `.codex-`, and the name in lower case, each run of characters other than ASCII
+/// letters, digits, `_` and `.` replaced by `-`, without a `-` or `.` at either end ("profile"
+/// when nothing is left).
 /// `Client Work` gives `.claude-client-work`.
-pub fn profile_folder_name(name: &str) -> String {
+pub fn profile_folder_name(name: &str, harness: HarnessKind) -> String {
     let mut word = String::with_capacity(name.len());
     for character in name.chars() {
         if character.is_ascii_alphanumeric() || character == '_' || character == '.' {
@@ -42,16 +41,20 @@ pub fn profile_folder_name(name: &str) -> String {
     } else {
         trimmed
     };
-    format!("{FOLDER_PREFIX}{word}")
+    let prefix = match harness {
+        HarnessKind::ClaudeCode => ".claude-",
+        HarnessKind::Codex => ".codex-",
+    };
+    format!("{prefix}{word}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     pub id: ProfileId,
     pub name: String,
-    /// Claude Code's config folder, absolute, on the daemon's machine. The daemon starts the
-    /// profile's `claude` with `CLAUDE_CONFIG_DIR` set to it, except for the default profile,
-    /// whose `claude` gets the daemon's own environment.
+    /// The harness's config folder, absolute, on the daemon's machine. The daemon starts the
+    /// profile's agents with it as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, except for the default
+    /// profile, whose `claude` gets the daemon's own environment.
     pub folder: PathBuf,
     /// `settings.json` and the event logs of older daemons hold `use_environment_api_key`, a
     /// `bool`, in its place.
@@ -170,7 +173,7 @@ pub struct ProfileState {
     /// for a POSIX shell, or for PowerShell on Windows.
     pub sign_in_command: String,
     /// The same command for an Anthropic Console account, which bills per token like an API key.
-    /// Older daemons send none.
+    /// `None` for a Codex profile, and from older daemons.
     #[serde(default)]
     pub console_sign_in_command: Option<String>,
     /// The kind of login Claude Code found for the profile. `None` without a login, when the
@@ -191,12 +194,25 @@ mod tests {
 
     #[test]
     fn a_folder_name_keeps_only_safe_characters() {
-        assert_eq!(profile_folder_name("Work"), ".claude-work");
         assert_eq!(
-            profile_folder_name("Équipe: R&D / 2026"),
+            profile_folder_name("Work", HarnessKind::ClaudeCode),
+            ".claude-work"
+        );
+        assert_eq!(
+            profile_folder_name("Équipe: R&D / 2026", HarnessKind::ClaudeCode),
             ".claude-quipe-r-d-2026"
         );
-        assert_eq!(profile_folder_name("../.."), ".claude-profile");
-        assert_eq!(profile_folder_name("my_team.v2"), ".claude-my_team.v2");
+        assert_eq!(
+            profile_folder_name("../..", HarnessKind::ClaudeCode),
+            ".claude-profile"
+        );
+        assert_eq!(
+            profile_folder_name("my_team.v2", HarnessKind::ClaudeCode),
+            ".claude-my_team.v2"
+        );
+        assert_eq!(
+            profile_folder_name("Work", HarnessKind::Codex),
+            ".codex-work"
+        );
     }
 }

@@ -4,11 +4,11 @@
 use std::path::Path;
 
 use cockpit_protocol::{
-    AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, PlanAnswer,
-    PlanDecision, Question, QuestionAnswer,
+    AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, HarnessKind,
+    PlanAnswer, PlanDecision, Question, QuestionAnswer,
 };
 
-use super::{file_edits, tool_shape};
+use super::{file_edits, harnesses, tool_shape};
 
 /// What a withdrawn card says.
 const WITHDRAWN: &str = "Withdrawn when the turn stopped.";
@@ -17,7 +17,6 @@ const WITHDRAWN: &str = "Withdrawn when the turn stopped.";
 pub const WAITING: &str = "Waiting for you";
 pub const ALLOW_ONCE: &str = "Allow once";
 pub const DENY: &str = "Deny";
-pub const PLAN_HEADING: &str = "Claude proposes a plan";
 /// What a question asks of a multiple-choice question, after its text.
 pub const PICK_ANY: &str = "Pick any";
 pub const OTHER_PLACEHOLDER: &str = "Other: type your own…";
@@ -51,7 +50,7 @@ pub fn send_answers_label(count: usize) -> &'static str {
 pub enum RequestAnswer {
     Allowed,
     Denied,
-    /// Claude Code withdrew the request, after an interrupt or when its process ended.
+    /// The agent's program withdrew the request, after an interrupt or when its process ended.
     Withdrawn,
 }
 
@@ -81,11 +80,12 @@ impl RequestAnswer {
     }
 
     /// What the tag says whole.
-    pub fn title(self) -> &'static str {
+    pub fn title(self, harness: HarnessKind) -> String {
+        let name = harnesses::name(harness);
         match self {
-            Self::Allowed => "You allowed it when Claude Code asked",
-            Self::Denied => "You denied it when Claude Code asked",
-            Self::Withdrawn => "Claude Code stopped asking before you answered",
+            Self::Allowed => format!("You allowed it when {name} asked"),
+            Self::Denied => format!("You denied it when {name} asked"),
+            Self::Withdrawn => format!("{name} stopped asking before you answered"),
         }
     }
 }
@@ -126,16 +126,17 @@ impl RequestDetail {
 }
 
 /// "Claude asks to run a command", to change a file, or to use a tool.
-pub fn approval_heading(approval: &Approval, folder: &Path) -> String {
-    if approval.tool == file_edits::BASH_TOOL {
-        "Claude asks to run a command".to_owned()
+pub fn approval_heading(harness: HarnessKind, approval: &Approval, folder: &Path) -> String {
+    let speaker = harnesses::speaker(harness);
+    if tool_shape::asks_for_command(approval) {
+        format!("{speaker} asks to run a command")
     } else if let Some(edit) = &approval.edit {
         format!(
-            "Claude asks to change {}",
+            "{speaker} asks to change {}",
             file_edits::shown_path(folder, &edit.path)
         )
     } else {
-        format!("Claude asks to use {}", approval.tool)
+        format!("{speaker} asks to use {}", approval.tool)
     }
 }
 
@@ -150,7 +151,7 @@ pub fn approval_text(approval: &Approval) -> String {
 /// The whole input as indented JSON, for a tool other than a command or an edit: the daemon's
 /// one-line summary leaves most of it out, and may be empty.
 pub fn approval_input(approval: &Approval) -> Option<String> {
-    let shown_whole = approval.tool == file_edits::BASH_TOOL || approval.edit.is_some();
+    let shown_whole = tool_shape::asks_for_command(approval) || approval.edit.is_some();
     if shown_whole || approval.input.is_null() {
         return None;
     }
@@ -170,20 +171,26 @@ pub fn approval_outcome(answer: &AnswerState<ApprovalAnswer>) -> Option<String> 
     }
 }
 
+/// "Claude proposes a plan".
+pub fn plan_heading(harness: HarnessKind) -> String {
+    format!("{} proposes a plan", harnesses::speaker(harness))
+}
+
 /// What an answered or withdrawn plan says, `None` while it waits.
-pub fn plan_outcome(answer: &AnswerState<PlanAnswer>) -> Option<String> {
+pub fn plan_outcome(harness: HarnessKind, answer: &AnswerState<PlanAnswer>) -> Option<String> {
+    let speaker = harnesses::speaker(harness);
     match answer {
         AnswerState::Waiting => None,
         AnswerState::Answered(answer) => Some(match answer.decision {
             PlanDecision::AcceptEdits => {
-                "You approved the plan. Claude edits files without asking.".to_owned()
+                format!("You approved the plan. {speaker} edits files without asking.")
             }
             PlanDecision::AskBeforeEdits => {
-                "You approved the plan. Claude asks before each edit.".to_owned()
+                format!("You approved the plan. {speaker} asks before each edit.")
             }
             PlanDecision::KeepPlanning => match &answer.message {
-                Some(message) => format!("You asked Claude to keep planning: {message}"),
-                None => "You asked Claude to keep planning.".to_owned(),
+                Some(message) => format!("You asked {speaker} to keep planning: {message}"),
+                None => format!("You asked {speaker} to keep planning."),
             },
         }),
         AnswerState::Cancelled => Some(WITHDRAWN.to_owned()),
@@ -191,14 +198,15 @@ pub fn plan_outcome(answer: &AnswerState<PlanAnswer>) -> Option<String> {
 }
 
 /// "Claude asks a question", or "Claude asks 3 questions".
-pub fn question_heading(question: &Question) -> String {
+pub fn question_heading(harness: HarnessKind, question: &Question) -> String {
+    let speaker = harnesses::speaker(harness);
     match question.questions.len() {
-        1 => "Claude asks a question".to_owned(),
-        count => format!("Claude asks {count} questions"),
+        1 => format!("{speaker} asks a question"),
+        count => format!("{speaker} asks {count} questions"),
     }
 }
 
-/// A question's tab: its header, or its place when Claude gave none.
+/// A question's tab: its header, or its place when it has none.
 pub fn tab_label(asked: &AskedQuestion, index: usize) -> String {
     if asked.header.is_empty() {
         format!("Question {}", index + 1)
@@ -335,7 +343,7 @@ mod tests {
     fn approval(summary: &str, input: serde_json::Value) -> Approval {
         Approval {
             pending: PendingId::new("request-1".to_owned()),
-            tool: file_edits::BASH_TOOL.to_owned(),
+            tool: "Bash".to_owned(),
             summary: summary.to_owned(),
             input,
             edit: None,
@@ -393,5 +401,52 @@ mod tests {
 
         assert_eq!(approval_input(&command), None);
         assert_eq!(approval_input(&edit), None);
+    }
+
+    #[test]
+    fn a_card_names_the_program_that_asks() {
+        let folder = Path::new("/work/app");
+        let mut command = approval("cargo test", json!({ "command": "cargo test" }));
+        command.tool = "Shell".to_owned();
+        let mut search = approval("", json!({ "command": "list" }));
+        search.tool = "mcp__notes__run".to_owned();
+        let question = Question {
+            pending: PendingId::new("request-1".to_owned()),
+            questions: Vec::new(),
+            answer: AnswerState::Waiting,
+        };
+        let accepted = AnswerState::Answered(PlanAnswer {
+            decision: PlanDecision::AskBeforeEdits,
+            message: None,
+        });
+        let codex = HarnessKind::Codex;
+
+        assert_eq!(
+            approval_heading(HarnessKind::ClaudeCode, &command, folder),
+            "Claude asks to run a command"
+        );
+        assert_eq!(
+            approval_heading(codex, &command, folder),
+            "Codex asks to run a command"
+        );
+        assert_eq!(approval_input(&command), None);
+        assert_eq!(
+            approval_heading(codex, &search, folder),
+            "Codex asks to use mcp__notes__run"
+        );
+        assert_eq!(plan_heading(codex), "Codex proposes a plan");
+        assert_eq!(
+            plan_outcome(codex, &accepted).as_deref(),
+            Some("You approved the plan. Codex asks before each edit.")
+        );
+        assert_eq!(question_heading(codex, &question), "Codex asks 0 questions");
+        assert_eq!(
+            RequestAnswer::Allowed.title(codex),
+            "You allowed it when Codex asked"
+        );
+        assert_eq!(
+            RequestAnswer::Withdrawn.title(HarnessKind::ClaudeCode),
+            "Claude Code stopped asking before you answered"
+        );
     }
 }

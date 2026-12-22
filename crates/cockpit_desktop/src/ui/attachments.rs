@@ -93,7 +93,7 @@ async fn attach(cockpit: Cockpit, target: PromptTarget, files: Vec<FileData>) {
         let Some(media_type) = media_type else {
             cockpit.update(|state| {
                 state.ui.report(format!(
-                    "{name} is not an image Claude reads: PNG, JPEG, GIF or WebP."
+                    "{name} is not an image an agent reads: PNG, JPEG, GIF or WebP."
                 ));
             });
             continue;

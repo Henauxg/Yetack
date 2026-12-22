@@ -1,13 +1,14 @@
 //! The menus that slide up from the bottom: the agents list's, the agent page's model, mode and
 //! slash button, and a terminal's.
 
-use cockpit_app::format::{self, MODE_CHOICES, MODEL_CHOICES};
+use cockpit_app::format;
 use cockpit_app::prefs::ProfileColor;
 use cockpit_app::state::AppState;
 use cockpit_app::state::actions::{self, MenuAction, MenuPick, WindowAction};
+use cockpit_app::state::model_menu::{self, ModelMenu};
 use cockpit_app::state::terminal_tab_menu::{self, TerminalTabItem};
 use cockpit_app::state::terminals::{self, DockedTerminal};
-use cockpit_protocol::{AgentId, CommandKind, Effort, MAX_TITLE_CHARS};
+use cockpit_protocol::{AgentId, CommandKind, MAX_TITLE_CHARS};
 use dioxus::prelude::*;
 
 use super::agent_menu::{AgentMenu, RenameForm};
@@ -35,7 +36,9 @@ pub fn PickerSheet() -> Element {
         Picker::Grouping => "Group the agents",
         Picker::Model(_) => "Model",
         Picker::Mode(_) => "Permission mode",
-        Picker::Commands(_) => actions::MENU_NAME,
+        Picker::Commands(agent) => {
+            actions::menu_name(actions::has_commands(&phone.state.read(), agent))
+        }
         Picker::Terminal(_) => "Terminal menu",
         Picker::TerminalName(_) => TerminalTabItem::Rename.label(),
         Picker::Agent(_) => "Agent",
@@ -164,46 +167,54 @@ fn GroupingChoices() -> Element {
 /// The agent's model, then its effort. A pick changes the running agent at once.
 #[component]
 fn ModelChoices(agent: AgentId) -> Element {
-    use strum::VariantArray;
-
     let phone: Phone = use_context();
-    let Some((model, effort)) = phone
-        .state
-        .read()
-        .agents
-        .get(&agent)
-        .map(|entry| (entry.summary.model.clone(), entry.summary.effort))
-    else {
-        return rsx! {};
+    let (menu, model, effort) = {
+        let state = phone.state.read();
+        let Some(entry) = state.agents.get(&agent) else {
+            return rsx! {};
+        };
+        let summary = &entry.summary;
+        let menu = ModelMenu::of_agent(&state, summary);
+        (menu, summary.model.clone(), summary.effort)
     };
     let current = model
         .as_deref()
-        .map(format::model_label)
-        .unwrap_or_default();
+        .and_then(|model| menu.chosen(model))
+        .map(|choice| choice.model.clone());
+    let efforts = menu.efforts(model.as_deref());
+    let two_rows = model_menu::takes_two_rows(&efforts);
     rsx! {
-        for choice in MODEL_CHOICES {
+        if let Some(note) = menu.listing_note() {
+            div { class: "sheet-empty", role: "status", "{note}" }
+        }
+        for choice in menu.models {
             ChoiceRow {
-                key: "{choice.alias}",
-                name: choice.label,
+                key: "{choice.model}",
+                name: choice.label.clone(),
                 mark: Mark::None,
-                chosen: current.starts_with(choice.label),
+                chosen: current.as_ref() == Some(&choice.model),
                 onclick: move |()| phone.change(|_, own| {
                     own.picker = None;
-                    actions::set_model(agent, choice.alias.to_owned())
+                    actions::set_model(agent, choice.model.clone())
                 }),
             }
         }
-        h2 { class: "sheet-title divided", "Effort" }
-        div { class: "segmented effort-row", role: "group", aria_label: "Effort",
-            for &level in Effort::VARIANTS {
-                button {
-                    key: "{format::effort_short_label(level)}",
-                    class: if effort == Some(level) { "segment chosen" } else { "segment" },
-                    r#type: "button",
-                    aria_pressed: effort == Some(level),
-                    aria_label: format::effort_label(level),
-                    onclick: move |_| phone.change(|_, _| actions::set_effort(agent, level)),
-                    "{format::effort_short_label(level)}"
+        if !efforts.is_empty() {
+            h2 { class: "sheet-title divided", "Effort" }
+            div {
+                class: if two_rows { "segmented effort-row two-rows" } else { "segmented effort-row" },
+                role: "group",
+                aria_label: "Effort",
+                for level in efforts {
+                    button {
+                        key: "{format::effort_short_label(level)}",
+                        class: if effort == Some(level) { "segment chosen" } else { "segment" },
+                        r#type: "button",
+                        aria_pressed: effort == Some(level),
+                        aria_label: format::effort_label(level),
+                        onclick: move |_| phone.change(|_, _| actions::set_effort(agent, level)),
+                        "{format::effort_short_label(level)}"
+                    }
                 }
             }
         }
@@ -214,25 +225,22 @@ fn ModelChoices(agent: AgentId) -> Element {
 #[component]
 fn ModeChoices(agent: AgentId) -> Element {
     let phone: Phone = use_context();
-    let Some(current) = phone
+    let Some((harness, current)) = phone
         .state
         .read()
         .agents
         .get(&agent)
-        .map(|entry| entry.summary.mode)
+        .map(|entry| (entry.summary.harness, entry.summary.mode))
     else {
         return rsx! {};
     };
-    let mut modes = MODE_CHOICES.to_vec();
-    if !modes.contains(&current) {
-        modes.push(current);
-    }
+    let modes = model_menu::modes(harness, Some(current));
     rsx! {
         for mode in modes {
             ChoiceRow {
-                key: "{format::mode_label(mode)}",
-                name: format::mode_label(mode),
-                sub: format::mode_description(mode),
+                key: "{format::mode_label(harness, mode)}",
+                name: format::mode_label(harness, mode),
+                sub: format::mode_description(harness, mode),
                 mark: Mark::Icon(composer::mode_icon(mode)),
                 chosen: mode == current,
                 onclick: move |()| phone.change(|_, own| {
@@ -249,6 +257,7 @@ fn ModeChoices(agent: AgentId) -> Element {
 #[component]
 fn CommandMenu(agent: AgentId) -> Element {
     let phone: Phone = use_context();
+    let commands = actions::has_commands(&phone.state.read(), agent);
     let Some(rows) = composer_view::menu_rows(&phone.state.read(), &phone.drafts.read(), agent)
     else {
         return rsx! {};
@@ -259,7 +268,7 @@ fn CommandMenu(agent: AgentId) -> Element {
             input {
                 class: "sheet-filter-input",
                 r#type: "text",
-                aria_label: actions::MENU_FILTER_NAME,
+                aria_label: actions::menu_filter_name(commands),
                 placeholder: actions::MENU_FILTER_PLACEHOLDER,
                 // Follows the keyboard alone: a render that lags behind typing would put an older
                 // filter back.

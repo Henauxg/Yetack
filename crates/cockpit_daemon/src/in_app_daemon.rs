@@ -117,6 +117,7 @@ mod tests {
         DaemonConfig {
             state_dir: temp.join("state"),
             claude_program: temp.join("no-claude"),
+            codex_program: temp.join("no-codex"),
             claude_config_dir: temp.join("claude"),
             claude_config_source: ClaudeConfigSource::Home,
         }

@@ -19,10 +19,10 @@ use super::profiles::{self, SignIns};
 use super::sending::Sending;
 use super::transcript::Transcript;
 use super::{
-    actions, claude_command, daemon_start, daemon_update, details_updates, file_reread, file_tree,
-    git, grouping, harnesses, machine_sources, move_progress, notification_levels, pages,
-    past_sessions, profile_usage, project_menu, projects, resume, saved_files, sending,
-    speech_hints, tasks, terminal_menu, terminals,
+    actions, claude_command, code_sign_in, daemon_start, daemon_update, details_updates,
+    file_reread, file_tree, git, grouping, harnesses, machine_sources, move_progress,
+    notification_levels, pages, past_sessions, profile_usage, project_menu, projects, resume,
+    saved_files, sending, speech_hints, tasks, terminal_menu, terminals,
 };
 use crate::machine::MachineId;
 
@@ -109,6 +109,8 @@ fn apply_session_update(
             // The daemon may have been updated.
             known.folders_unknown = false;
             known.claude_defaults.forget();
+            known.models.forget();
+            known.code_sign_ins.forget();
             daemon_start::connected(known);
             daemon_update::connected(state, machine);
             apply_catchup(state, drafts, catchup, machine);
@@ -553,6 +555,10 @@ pub fn apply(
                 known.other_plan_usage.insert(profile, changed.usage);
             }
             profile_usage::usage_arrived(state, machine, profile);
+            None
+        }
+        Event::ProfileSignInEnded { profile, error } => {
+            code_sign_in::ended(state, machine, profile, error);
             None
         }
         Event::ProfileSpendChanged { profile, spend } => {

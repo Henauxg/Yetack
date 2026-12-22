@@ -8,10 +8,11 @@ use cockpit_app::format;
 use cockpit_app::keymap::{Command, Keymap};
 use cockpit_app::machine::MachineId;
 use cockpit_app::prefs::{NotificationLevel, ProfileColor, SidebarPrefs};
+use cockpit_app::state::agent_badge::{self, AgentBadge};
 use cockpit_app::state::grouping::GroupKey;
 use cockpit_app::state::machine_status::{StatusLine, StripAction, Tone};
 use cockpit_app::state::machines::MachineName;
-use cockpit_app::state::profiles::{self, ProfileLabel, SignInLine};
+use cockpit_app::state::profiles::{self, SignInLine};
 use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::sidebar_keys::SidebarItem;
 use cockpit_app::state::{
@@ -30,12 +31,13 @@ use crate::machine_line::{self, LineAction};
 use crate::ui::app_update::ReleaseNotice;
 use crate::ui::branch_card::CardHover;
 use crate::ui::grouping::GroupButton;
+use crate::ui::harness_tile::AgentBadgeView;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machines::{machine_icon, run_strip_action};
 use crate::ui::notes::Notes;
 use crate::ui::notification_levels::{self as levels_ui, AppBell, LevelIcon};
 use crate::ui::presence::{Presence, use_presence};
-use crate::ui::profiles::{ProfileLetter, ProfilesButton};
+use crate::ui::profiles::ProfilesButton;
 use crate::ui::project_menu::ProjectNameField;
 use crate::ui::projects_tab;
 use crate::ui::reorder::{
@@ -62,8 +64,7 @@ struct AgentRow {
     run_of: Option<String>,
     /// The title edit, while the agent is renamed in this row.
     edit: Option<TitleEdit>,
-    /// The profile, with two profiles or more.
-    profile: Option<ProfileLabel>,
+    badge: Option<AgentBadge>,
     /// The activity says the profile is not signed in.
     warns: bool,
     /// "2 of 4", in place of the activity while a move goes on with its dialog hidden.
@@ -92,7 +93,7 @@ impl AgentRow {
             pending: summary.pending_count,
             unread: state.is_unread(entry.id()),
             selected: state.ui.selected == Some(entry.id()),
-            profile: profiles::label(state, MachineId::of(entry.id()), summary.profile),
+            badge: agent_badge::of(state, summary),
             tasks: summary
                 .task_progress
                 .map(|progress| format!("{}/{}", progress.done, progress.total)),
@@ -1171,8 +1172,8 @@ fn AgentRowView(row: AgentRow) -> Element {
             div { id: reorder::row_id(agent), class,
                 span { class: "row-line",
                     span { class: "status-dot", aria_hidden: true }
-                    if let Some(label) = row.profile.clone() {
-                        ProfileLetter { label }
+                    if let Some(badge) = row.badge.clone() {
+                        AgentBadgeView { badge }
                     }
                     input {
                         id: ROW_TITLE_FIELD_ID,
@@ -1265,10 +1266,10 @@ fn AgentRowButton(row: AgentRow, class: String) -> Element {
                     }
                 }
                 if let Some(machine) = &row.machine {
-                    // The profile and the machine share one chip.
+                    // The badge and the machine share one chip.
                     span { class: "row-chip",
-                        if let Some(label) = row.profile.clone() {
-                            ProfileLetter { label }
+                        if let Some(badge) = row.badge.clone() {
+                            AgentBadgeView { badge }
                         }
                         span { class: "row-machine", title: "Runs on {machine.name}",
                             Icon { kind: IconKind::Server, size: 10 }
@@ -1276,8 +1277,8 @@ fn AgentRowButton(row: AgentRow, class: String) -> Element {
                             span { class: "visually-hidden", "on {machine.name}" }
                         }
                     }
-                } else if let Some(label) = row.profile.clone() {
-                    ProfileLetter { label }
+                } else if let Some(badge) = row.badge.clone() {
+                    AgentBadgeView { badge }
                 }
                 span {
                     class: "row-title",

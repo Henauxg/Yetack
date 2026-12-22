@@ -77,6 +77,7 @@ impl Setup {
         DaemonConfig {
             state_dir: self.state(),
             claude_program: self.claude(),
+            codex_program: self.temp.path().join("no-codex"),
             claude_config_dir: self.temp.path().join("claude"),
             claude_config_source: ClaudeConfigSource::Home,
         }

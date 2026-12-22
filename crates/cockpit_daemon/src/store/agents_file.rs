@@ -65,6 +65,10 @@ pub(crate) struct AgentRecord {
     /// saved before tasks existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) task: Option<TaskId>,
+    /// The user gave the title, which a Codex thread then gets as its name when it opens. False in
+    /// a file saved before Codex agents existed.
+    #[serde(default)]
+    pub(crate) named: bool,
 }
 
 /// What the next start of an agent with a session does with it.
@@ -178,7 +182,8 @@ mod tests {
       "account": 5,
       "harness": "claude_code",
       "mark": "to_handle",
-      "resume_as": "fork"
+      "resume_as": "fork",
+      "named": true
     }
   ]
 }
@@ -215,6 +220,7 @@ mod tests {
                 mark: Mark::ToHandle,
                 resume_as: ResumeAs::Fork,
                 task: None,
+                named: true,
             }],
         }
     }

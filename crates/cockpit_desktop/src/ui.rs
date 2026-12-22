@@ -10,6 +10,7 @@ mod branch_card;
 mod cards;
 mod chat_scroll;
 mod code;
+mod code_sign_in;
 mod composer;
 mod daemon_update;
 mod device_pixel;

@@ -62,6 +62,7 @@ fn BarContent(agent: AgentId, resuming: bool) -> Element {
     if let Some(refusal) = resume::refusal(entry) {
         let reason = format::sentence(&refusal.reason);
         let folder_gone = refusal.folder_state == FolderState::Gone
+            && relocate::offered(&state, agent, RelocateAction::Move)
             && relocate::blocked(&state, agent, RelocateAction::Move).is_none();
         return rsx! {
             span { class: "exited-state refused", "{resume::CANNOT_START}" }

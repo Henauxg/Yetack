@@ -22,7 +22,8 @@ use crate::process::{ControlFailure, ProcessEvent, ProcessHandle};
 use crate::profiles::ClaudeEnv;
 use crate::store::{self, ResumeAs};
 
-/// The most such `claude` processes that run at once, across the daemon.
+/// The most processes started for one question that run at once, across the daemon: these, and the
+/// `codex` ones that read a profile's models or plan usage.
 pub(super) const MAX_PROBES: usize = 4;
 /// How long a request has to get its turn, then `claude` to start and answer. `claude` usually
 /// answers in 1 to 3 seconds.
@@ -54,7 +55,8 @@ impl Hub {
         folder: PathBuf,
         model: Option<String>,
     ) -> Result<ClaudeProbe, ErrorBody> {
-        let profile = self.profile(profile)?;
+        // A `claude` would write its own files in the folder of another harness.
+        let profile = self.claude_profile(profile)?;
         let no_hooks = self.state.no_hooks_settings_file();
         write_no_hooks_settings(&no_hooks)?;
         let command = ClaudeCommand {
@@ -74,7 +76,7 @@ impl Hub {
             command,
             home: self.home.clone(),
             deadline: Instant::now() + ANSWER_TIME,
-            probes: Arc::clone(&self.claude_probes),
+            probes: Arc::clone(&self.harness_probes),
         })
     }
 }

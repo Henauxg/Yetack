@@ -24,13 +24,14 @@ use super::folder_field::{self, FieldOwner};
 use super::list_search::{self, ListSearch};
 use super::machine_picker::{self, MachineOption};
 use super::machines::MachineName;
+use super::model_menu::ModelMenu;
 pub use super::pages::TaskTab;
 use super::pages::{self, Page, PageKey};
-use super::profiles;
 use super::prompt_box::PromptDraft;
 use super::requests::{Outgoing, Purpose};
 use super::send_later::Pending;
 use super::ui_state::{FolderList, Popover};
+use super::{harnesses, profiles};
 use crate::format;
 use crate::machine::MachineId;
 
@@ -874,7 +875,7 @@ pub fn toggle_menu(state: &mut AppState, tab: TaskTab, menu: TaskMenu) {
 /// Picks the machine the task runs on. Its profile and its agent are that machine's own. A saved
 /// task stays on its machine, since another daemon gives its id to a task of its own.
 pub fn pick_machine(state: &mut AppState, tab: TaskTab, machine: MachineId) {
-    with_form(state, tab, |form| {
+    change_profile(state, tab, |form| {
         if form.task.is_some() {
             form.menu = None;
             return;
@@ -890,9 +891,49 @@ pub fn pick_machine(state: &mut AppState, tab: TaskTab, machine: MachineId) {
 }
 
 pub fn pick_profile(state: &mut AppState, tab: TaskTab, profile: ProfileId) {
-    with_form(state, tab, |form| {
+    change_profile(state, tab, |form| {
         form.profile = profile;
         form.menu = None;
+    });
+}
+
+/// Picks the model of the runs. An effort it lacks goes back to the default.
+pub fn pick_model(state: &mut AppState, tab: TaskTab, model: Option<String>) {
+    let Some(form) = form(state, tab) else {
+        return;
+    };
+    let efforts = ModelMenu::of(state, form.machine, form.profile).efforts(model.as_deref());
+    with_form(state, tab, |form| {
+        form.model = model;
+        form.effort = form.effort.filter(|effort| efforts.contains(effort));
+    });
+}
+
+/// Changes the form's profile. A model or an effort of one harness means nothing to another: both
+/// go back to the default when the change ends in another harness. A profile of the same harness
+/// keeps those it has too.
+fn change_profile(state: &mut AppState, tab: TaskTab, change: impl FnOnce(&mut TaskForm)) {
+    let runs = |state: &AppState| {
+        let form = form(state, tab)?;
+        let harness = profiles::harness(state, form.machine, form.profile);
+        Some((form.machine, form.profile, harness))
+    };
+    let before = runs(state);
+    with_form(state, tab, change);
+    let after = runs(state);
+    let Some((machine, profile, harness)) = after.filter(|_| after != before) else {
+        return;
+    };
+    let same_harness = before.is_some_and(|(.., before)| before == harness);
+    let menu = ModelMenu::of(state, machine, profile);
+    with_form(state, tab, |form| {
+        if same_harness {
+            (form.model, form.effort) = menu.kept(form.model.take(), form.effort);
+        } else {
+            form.model = None;
+            form.effort = None;
+            form.mode = harnesses::accepted_mode(harness, form.mode);
+        }
     });
 }
 
@@ -1540,11 +1581,11 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use cockpit_protocol::{Base64, ImageMediaType, MAX_PROMPT_IMAGE_BYTES, TaskRun};
+    use cockpit_protocol::{Base64, HarnessKind, ImageMediaType, MAX_PROMPT_IMAGE_BYTES, TaskRun};
 
     use super::*;
     use crate::state::ConnectionState;
-    use crate::state::fixtures::{MACHINE, state_with, summary};
+    use crate::state::fixtures::{MACHINE, profile_of, state_with, summary, the_machine_mut};
 
     fn paris() -> TimeZone {
         TimeZone::get("Europe/Paris").unwrap()
@@ -1641,6 +1682,66 @@ mod tests {
             }),
             "Once, Tue 15 Dec at 09:00"
         );
+    }
+
+    /// A run on a model, an effort or a mode of the other harness fails.
+    #[test]
+    fn a_profile_of_another_harness_takes_back_the_choices_of_the_last() {
+        let mut state = state_with(Vec::new());
+        the_machine_mut(&mut state).profiles = vec![
+            profile_of(HarnessKind::ClaudeCode, 0, "Main"),
+            profile_of(HarnessKind::ClaudeCode, 1, "Work"),
+            profile_of(HarnessKind::Codex, 2, "Side"),
+        ];
+        open_new(&mut state, &mut Drafts::default(), now());
+        with_form(&mut state, TaskTab::New, |form| {
+            form.model = Some("opus".to_owned());
+            form.effort = Some(Effort::Max);
+            form.mode = Some(PermissionMode::Plan);
+        });
+        let choices = |state: &AppState| {
+            let form = form(state, TaskTab::New).unwrap();
+            (form.model.clone(), form.effort, form.mode)
+        };
+
+        pick_profile(&mut state, TaskTab::New, ProfileId::new(1));
+        let same = choices(&state);
+        pick_profile(&mut state, TaskTab::New, ProfileId::new(2));
+        let codex = choices(&state);
+
+        assert_eq!(
+            same,
+            (
+                Some("opus".to_owned()),
+                Some(Effort::Max),
+                Some(PermissionMode::Plan)
+            )
+        );
+        assert_eq!(codex, (None, None, Some(PermissionMode::Default)));
+    }
+
+    /// Two logins to Codex may have other models.
+    #[test]
+    fn a_task_keeps_a_model_only_for_a_profile_that_has_it() {
+        let mut state = crate::state::model_menu::tests::listed_state();
+        let lab = profile_of(HarnessKind::Codex, 2, "Lab");
+        the_machine_mut(&mut state).profiles.push(lab);
+        open_new(&mut state, &mut Drafts::default(), now());
+        pick_model(&mut state, TaskTab::New, Some("model-large".to_owned()));
+        with_form(&mut state, TaskTab::New, |form| {
+            form.effort = Some(Effort::Ultra);
+        });
+        let choices = |state: &AppState| {
+            let form = form(state, TaskTab::New).unwrap();
+            (form.model.clone(), form.effort)
+        };
+
+        pick_profile(&mut state, TaskTab::New, ProfileId::new(1));
+        let same = choices(&state);
+        pick_profile(&mut state, TaskTab::New, ProfileId::new(2));
+
+        assert_eq!(same, (Some("model-large".to_owned()), Some(Effort::Ultra)));
+        assert_eq!(choices(&state), (None, None));
     }
 
     /// The agent's schedules open a new task that sends its prompt to the agent, on its machine.

@@ -272,6 +272,11 @@ impl Hub {
             Request::ProfilesResetSpend(params) => {
                 agents::respond(reply, self.reset_spend(params.profile));
             }
+            Request::ProfilesModels(params) => self.profiles_models(params.profile, reply),
+            Request::ProfilesSignIn(params) => self.profiles_sign_in(params.profile, reply),
+            Request::ProfilesSignInCancel(params) => {
+                agents::respond(reply, Ok(self.profiles_sign_in_cancel(params.profile)));
+            }
             Request::TasksList => agents::respond(reply, Ok(self.list_tasks())),
             Request::TasksSave(params) => self.save_task(params, reply),
             Request::TasksRemove(params) => agents::respond(reply, self.remove_task(params)),
@@ -513,7 +518,7 @@ impl Hub {
 
     fn mcp_remove(&self, params: McpRemoveParams, reply: Reply) {
         let found = self.agent(params.agent).and_then(|agent| {
-            let profile = self.profile(agent.record.profile)?;
+            let profile = self.claude_profile(agent.record.profile)?;
             Ok((agent.record.folder.clone(), ClaudeEnv::new(&profile)))
         });
         let (folder, env) = match found {
@@ -721,6 +726,7 @@ mod tests {
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task: None,
+            named: false,
         };
         hub.add_agent(record, None, None);
         let mut ask = |agent: AgentId| {

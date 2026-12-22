@@ -42,6 +42,9 @@ const DAY: u64 = 24 * HOUR;
 /// The profile signed in to an Anthropic Console login.
 const CONSOLE_PROFILE: u32 = 2;
 
+/// The profile signed in to ChatGPT, whose agents run in Codex.
+const CODEX_PROFILE: u32 = 3;
+
 /// After every item of the first agent's sample.
 const EDIT_APPROVAL_ITEM: u32 = 500;
 
@@ -83,6 +86,7 @@ pub enum Scene {
 }
 
 /// The conversation and details of each agent of `state`: a sample's, the samples taken in turn.
+/// An agent that runs in Codex takes one of Codex's.
 /// The live sample, whose conversation comes in pages of its own, is left out.
 pub fn samples(state: &AppState) -> BTreeMap<AgentId, SampleAgent> {
     let samples = paired(state).into_iter();
@@ -99,12 +103,20 @@ fn paired(state: &AppState) -> Vec<(AgentId, SampleAgent)> {
         .into_iter()
         .filter(|sample| !sample.items.is_empty())
         .collect();
-    let agents = state.agents.keys().copied();
-    let mut paired: Vec<(AgentId, SampleAgent)> =
-        agents.zip(samples.iter().cycle().cloned()).collect();
+    let agents_of = |harness: HarnessKind| {
+        let of_harness = state
+            .agents
+            .values()
+            .filter(move |entry| entry.summary.harness == harness);
+        of_harness.map(AgentEntry::id)
+    };
+    let mut paired: Vec<(AgentId, SampleAgent)> = agents_of(HarnessKind::ClaudeCode)
+        .zip(samples.iter().cycle().cloned())
+        .collect();
     if let Some((_, first)) = paired.first_mut() {
         first.items.push(edit_approval());
     }
+    paired.extend(agents_of(HarnessKind::Codex).zip(sample::codex_agents(SystemTime::now())));
     paired
 }
 
@@ -401,21 +413,29 @@ fn server(name: &str, user: &str, host: &str) -> Server {
     }
 }
 
-/// Personal is signed in, Work is not, and Team API is signed in to a Console login, whose agents
-/// spent $5.47 here.
+/// Personal is signed in, Work is not, Team API is signed in to a Console login, whose agents
+/// spent $5.47 here, and ChatGPT's agents run in Codex.
 fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, load: MachineLoad) {
     let profiles = vec![
         profile(0, "Personal"),
         profile(1, "Work"),
         profile(CONSOLE_PROFILE, "Team API"),
+        Profile {
+            folder: "/home/dev/.codex".into(),
+            harness: HarnessKind::Codex,
+            ..profile(CODEX_PROFILE, "ChatGPT")
+        },
     ];
     let states = profiles.iter().map(|profile| {
         let console = profile.id == ProfileId::new(CONSOLE_PROFILE);
-        let signed_in = profile.id == ProfileId::DEFAULT || console;
-        let sign_in_command = format!(
-            "CLAUDE_CONFIG_DIR='{}' claude auth login",
-            profile.folder.display()
-        );
+        let codex = profile.harness == HarnessKind::Codex;
+        let signed_in = profile.id == ProfileId::DEFAULT || console || codex;
+        let folder = profile.folder.display();
+        let sign_in_command = if codex {
+            format!("CODEX_HOME='{folder}' codex login --device-auth")
+        } else {
+            format!("CLAUDE_CONFIG_DIR='{folder}' claude auth login")
+        };
         let login = if console {
             LoginKind::Console
         } else {
@@ -428,7 +448,7 @@ fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, loa
             } else {
                 SignIn::NotSignedIn
             },
-            console_sign_in_command: Some(format!("{sign_in_command} --console")),
+            console_sign_in_command: (!codex).then(|| format!("{sign_in_command} --console")),
             sign_in_command,
             login: signed_in.then_some(login),
             spend: console.then(|| ProfileSpend {
@@ -451,6 +471,7 @@ fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, loa
             agent_tools: true,
             profiles,
             sign_ins,
+            harnesses: sample::harnesses(),
             plan_usage: sample::plan_usage(SystemTime::now()),
             ..known.clone()
         };
@@ -672,6 +693,16 @@ fn sample() -> Vec<AgentSummary> {
             sign_in_wait: SignInWait::Waiting,
             ..agent(ATLAS, 6, LEDGERS, "Invoice export", NeedsYou, 5 * 60)
         },
+        AgentSummary {
+            profile: ProfileId::new(CODEX_PROFILE),
+            harness: HarnessKind::Codex,
+            mode: PermissionMode::Auto,
+            ..says(
+                agent(ATLAS, 7, TIDES, "Export the report as CSV", NeedsYou, 48),
+                "Waits for approval: git push",
+                22,
+            )
+        },
         says(
             agent(MOTH, 1, ORCHARD, "Train the ranking model", Working, 250),
             "Running epoch 3 of 10",
@@ -772,6 +803,27 @@ mod tests {
             "{}",
             key.line()
         );
+    }
+
+    #[test]
+    fn the_agent_that_runs_in_codex_has_a_conversation_of_codexs() {
+        use cockpit_app::state::WaitingKind;
+
+        let (state, _) = agents();
+        let agent = ATLAS.app_agent(AgentId::new(7));
+        let sample = &samples(&state)[&agent];
+        let mut entry = AgentEntry::new(sample.summary.clone());
+        for item in sample.items.clone() {
+            entry.transcript.append(item);
+        }
+
+        assert_eq!(entry.summary.harness, HarnessKind::Codex);
+        assert_eq!(
+            entry.transcript.waiting().map(|waiting| waiting.kind),
+            Some(WaitingKind::Approval)
+        );
+        let known = state.machines.get(ATLAS).unwrap();
+        assert_eq!(known.harnesses, sample::harnesses());
     }
 
     #[test]

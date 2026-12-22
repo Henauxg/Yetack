@@ -16,10 +16,10 @@ use cockpit_app::path_style::PathStyle;
 use cockpit_app::prefs::{CommentPlacement, Dock, GroupBy, ProjectRule, ProjectSplit};
 use cockpit_app::sample::terminals::{SERVER_OUTPUT, TESTS_OUTPUT};
 use cockpit_app::sample::{
-    self, APPROVAL_AGENT, BENCHMARK_AGENT, CHANGELOG_FILE, COUNT_ANSWER, COUNT_ITEM, ERROR_FILE,
-    FUZZ_TASK, GONE_FOLDER, LEXER_FILE, LEXER_LINE_AFTER, LEXER_LINE_BEFORE, LIVE_AGENT,
-    LOOKUP_ANSWER, LOOKUP_ITEM, MAP_AGENT, PARSER_FOLDER, PLAN_AGENT, QUESTION_AGENT,
-    SIGN_IN_AGENT, SummaryParts, TEST_FILE, agent_changes, files,
+    self, APPROVAL_AGENT, BENCHMARK_AGENT, CHANGELOG_FILE, CODEX_AGENT, CODEX_IDLE_AGENT,
+    COUNT_ANSWER, COUNT_ITEM, ERROR_FILE, FUZZ_TASK, GONE_FOLDER, LEXER_FILE, LEXER_LINE_AFTER,
+    LEXER_LINE_BEFORE, LIVE_AGENT, LOOKUP_ANSWER, LOOKUP_ITEM, MAP_AGENT, PARSER_FOLDER,
+    PLAN_AGENT, QUESTION_AGENT, SIGN_IN_AGENT, SummaryParts, TEST_FILE, agent_changes, files,
 };
 use cockpit_app::state::daemon_probe::{
     DaemonOwner, DaemonProbe, InstalledDaemon, LinuxCpu, PackageFormat, ServerInstall,
@@ -165,8 +165,14 @@ const GPU_FOLDER: &str = "/home/dev/ml/ranking";
 /// The folder of the agent on a machine of `MachinesScene::Cloud`.
 const CLOUD_FOLDER: &str = "/home/coder/billing";
 
-/// The agents of this computer the showcase leaves out: the sign-in, the map and the plan.
-const SHOWCASE_LEFT_OUT: [u32; 3] = [SIGN_IN_AGENT, MAP_AGENT, PLAN_AGENT];
+/// The agents of this computer the showcase leaves out: the sign-in, the map, the plan and Codex's.
+const SHOWCASE_LEFT_OUT: [u32; 5] = [
+    SIGN_IN_AGENT,
+    MAP_AGENT,
+    PLAN_AGENT,
+    CODEX_AGENT,
+    CODEX_IDLE_AGENT,
+];
 
 const UPDATE_MACHINE: &str = "build-box";
 /// A made-up commit.
@@ -235,6 +241,8 @@ const CLIENT_PROFILE: u32 = 3;
 /// A profile signed in to an Anthropic Console login, which bills per token: the question's agent
 /// uses it.
 const CONSOLE_PROFILE: u32 = 4;
+/// A profile signed in to ChatGPT, whose agents run in Codex.
+const CODEX_PROFILE: u32 = 5;
 /// What the Console account's agents spent on this computer, and since how long ago.
 const CONSOLE_SPENT: f64 = 5.47;
 const CONSOLE_COUNT_AGE: Duration = Duration::from_secs(2 * 24 * 3600 + 3 * 3600);
@@ -285,14 +293,16 @@ const DEMO_FILL_VARIABLE: &str = "YETACK_DEMO_FILL";
 const FILL_FIRST_ID: u32 = 10_000;
 
 /// The sidebar's order, top first, as a user arranged it: neither by id nor by status.
-const SIDEBAR_ORDER: [u32; 9] = [
+const SIDEBAR_ORDER: [u32; 11] = [
     1,
     SIGN_IN_AGENT,
     MAP_AGENT,
+    CODEX_AGENT,
     LIVE_AGENT,
     PLAN_AGENT,
     2,
     BENCHMARK_AGENT,
+    CODEX_IDLE_AGENT,
     APPROVAL_AGENT,
     6,
 ];
@@ -1480,7 +1490,10 @@ pub fn state(daemon: &ReachLabel) -> AppState {
     local::this_mut(&mut state).agent_tools = true;
     local::this_mut(&mut state).daemon_id = Some(demo_daemon("laptop"));
     local::this_mut(&mut state).home = Some(PathBuf::from("/home/dev"));
-    let agents = sample::agents(now);
+    local::this_mut(&mut state).harnesses = sample::harnesses();
+    let agents = sample::agents(now)
+        .into_iter()
+        .chain(sample::codex_agents(now));
     // `YETACK_DEMO_FILL=2000` gives the parser agent and the invoice export agent that many more
     // entries, as a morning of work leaves agents in the app: a check of how the chat copes.
     let fill: u32 = std::env::var(DEMO_FILL_VARIABLE)
@@ -1510,7 +1523,9 @@ pub fn state(daemon: &ReachLabel) -> AppState {
             });
         }
         entry.details = Loadable::Loaded(sample.details);
-        entry.commands = sample::commands();
+        if entry.summary.harness == HarnessKind::ClaudeCode {
+            entry.commands = sample::commands();
+        }
         state.agents.insert(entry.id(), entry);
     }
     // The bottom agent first: positions grow towards the top.
@@ -1526,6 +1541,8 @@ pub fn state(daemon: &ReachLabel) -> AppState {
             (MAP_AGENT, LAB_PROFILE),
             (SIGN_IN_AGENT, CLIENT_PROFILE),
             (QUESTION_AGENT, CONSOLE_PROFILE),
+            (CODEX_AGENT, CODEX_PROFILE),
+            (CODEX_IDLE_AGENT, CODEX_PROFILE),
         ]);
     for (agent, profile) in agent_profiles {
         if let Some(entry) = state.agents.get_mut(&AgentId::new(agent)) {
@@ -1534,8 +1551,10 @@ pub fn state(daemon: &ReachLabel) -> AppState {
     }
     local::this_mut(&mut state).plan_usage = sample::plan_usage(now);
     local::this_mut(&mut state).profiles = profiles();
-    local::this_mut(&mut state).other_plan_usage =
-        BTreeMap::from([(ProfileId::new(WORK_PROFILE), work_plan_usage(now))]);
+    local::this_mut(&mut state).other_plan_usage = BTreeMap::from([
+        (ProfileId::new(WORK_PROFILE), work_plan_usage(now)),
+        (ProfileId::new(CODEX_PROFILE), codex_plan_usage(now)),
+    ]);
     if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
         let prompt = scheduled_prompt(
             now,
@@ -1640,6 +1659,7 @@ fn insert_server<const N: usize>(
     server.daemon_version = Some(ReleaseVersion::new(APP_VERSION.to_owned()));
     server.daemon_commit = app_update::app_commit();
     server.agent_tools = true;
+    server.harnesses = sample::harnesses();
     server.daemon_id = Some(demo_daemon(host));
     server.home = Some(PathBuf::from("/home/dev"));
     server.plan_usage = sample::plan_usage(now);
@@ -2336,6 +2356,8 @@ pub fn answer_from(
         Request::ProfilesAdd(_)
         | Request::ProfilesChange(_)
         | Request::ProfilesRemove(_)
+        | Request::ProfilesModels(_)
+        | Request::ProfilesSignIn(_)
         | Request::ProfilesRefreshUsage(_)
         | Request::ProfilesResetSpend(_) => profile_answer(state, machine, request),
         Request::AgentListDir(_) | Request::AgentReadFile(_) | Request::AgentFindFiles(_) => Err(
@@ -2544,6 +2566,8 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
         Request::ProfilesList => Ok(profiles_list(state, local::THIS)),
         Request::ProfilesAdd(_)
         | Request::ProfilesChange(_)
+        | Request::ProfilesModels(_)
+        | Request::ProfilesSignIn(_)
         | Request::ProfilesRefreshUsage(_)
         | Request::ProfilesResetSpend(_) => profile_answer(state, local::THIS, request),
         Request::AgentGitStatus(params) => Ok(ResponseBody::GitStatus(demo_git_status(
@@ -3313,6 +3337,13 @@ fn profiles() -> Vec<Profile> {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
         },
+        Profile {
+            id: ProfileId::new(CODEX_PROFILE),
+            name: "ChatGPT".to_owned(),
+            folder: PathBuf::from("/home/dev/.codex"),
+            credentials: CredentialSource::SignIn,
+            harness: HarnessKind::Codex,
+        },
     ]
 }
 
@@ -3332,7 +3363,7 @@ fn profile_state(state: &AppState, machine: MachineId, profile: Profile) -> Prof
         .is_some_and(|known| known.profiles.iter().any(|kept| kept.id == profile.id));
     let signed_in = match profile.id.get() {
         _ if !this => listed,
-        CONSOLE_PROFILE => true,
+        CONSOLE_PROFILE | CODEX_PROFILE => true,
         CLIENT_PROFILE => known == Some(SignIn::SignedIn) || card_asks,
         id if id > CLIENT_PROFILE => known.is_some(),
         _ => true,
@@ -3343,12 +3374,13 @@ fn profile_state(state: &AppState, machine: MachineId, profile: Profile) -> Prof
         SignIn::NotSignedIn
     };
     let folder = profile.folder.to_string_lossy().replace('\'', r"'\''");
-    let sign_in_command = if profile.id.is_default() {
-        "claude auth login".to_owned()
-    } else {
-        format!("CLAUDE_CONFIG_DIR='{folder}' claude auth login")
+    let sign_in_command = match profile.harness {
+        HarnessKind::Codex => format!("CODEX_HOME='{folder}' codex login --device-auth"),
+        HarnessKind::ClaudeCode if profile.id.is_default() => "claude auth login".to_owned(),
+        HarnessKind::ClaudeCode => format!("CLAUDE_CONFIG_DIR='{folder}' claude auth login"),
     };
-    let console_sign_in_command = Some(format!("{sign_in_command} --console"));
+    let console_sign_in_command = (profile.harness == HarnessKind::ClaudeCode)
+        .then(|| format!("{sign_in_command} --console"));
     let console = this && profile.id.get() == CONSOLE_PROFILE;
     let login = signed_in.then_some(if console {
         LoginKind::Console
@@ -3422,7 +3454,7 @@ fn profile_answer(
             let folder = params.folder.clone().unwrap_or_else(|| {
                 sample::in_folder(
                     DEMO_HOME,
-                    cockpit_protocol::profile_folder_name(&params.name),
+                    cockpit_protocol::profile_folder_name(&params.name, params.harness),
                 )
             });
             let profile = Profile {
@@ -3430,7 +3462,7 @@ fn profile_answer(
                 name: params.name.trim().to_owned(),
                 folder,
                 credentials: params.credentials,
-                harness: HarnessKind::ClaudeCode,
+                harness: params.harness,
             };
             Ok(ResponseBody::Profile(profile_state(
                 state, machine, profile,
@@ -3457,6 +3489,12 @@ fn profile_answer(
                 state, machine, profile,
             )))
         }
+        Request::ProfilesModels(_) => Ok(ResponseBody::Models(sample::codex_models())),
+        // Checking the sign-ins again then finds the profile signed in.
+        Request::ProfilesSignIn(_) => Ok(ResponseBody::CodeSignIn {
+            url: "https://example.org/device".to_owned(),
+            code: "DEMO-1234".to_owned(),
+        }),
         // The client profile's `claude` hangs once it signed in, so that its refresh fails.
         Request::ProfilesRefreshUsage(params)
             if machine == local::THIS && params.profile.get() == CLIENT_PROFILE =>
@@ -3575,6 +3613,16 @@ fn work_plan_usage(now: SystemTime) -> PlanUsage {
             updated_at: Some(sample::at(now, 2 * 3600)),
         },
     );
+    usage
+}
+
+fn codex_plan_usage(now: SystemTime) -> PlanUsage {
+    let mut usage = sample::plan_usage(now);
+    for (window, utilization) in [(UsageWindow::FiveHour, 0.12), (UsageWindow::SevenDay, 0.31)] {
+        if let Some(used) = usage.windows.get_mut(&window) {
+            used.utilization = Some(utilization);
+        }
+    }
     usage
 }
 
@@ -3906,7 +3954,10 @@ mod tests {
             .map(|note| note.text.as_str())
             .collect();
 
-        assert_eq!(names, ["Personal", "Work", "Lab", "Client", "Team API"]);
+        assert_eq!(
+            names,
+            ["Personal", "Work", "Lab", "Client", "Team API", "ChatGPT"]
+        );
         assert!(errors.is_empty(), "{errors:?}");
     }
 
@@ -3959,9 +4010,8 @@ mod tests {
 
         assert_eq!(
             refreshed,
-            [Request::ProfilesRefreshUsage(ProfileParams {
-                profile: ProfileId::DEFAULT
-            })]
+            [ProfileId::DEFAULT, ProfileId::new(CODEX_PROFILE)]
+                .map(|profile| Request::ProfilesRefreshUsage(ProfileParams { profile }))
         );
         assert!(updated(&state) > before);
         assert_eq!(
@@ -4201,6 +4251,9 @@ pub struct ParseError {
                 Some(WaitingKind::Approval),
                 // Its profile waits for a sign-in: no answer is asked.
                 None,
+                // The two agents that run in Codex.
+                Some(WaitingKind::Approval),
+                None,
                 // The server's agents ask nothing.
                 None,
                 None,
@@ -4213,6 +4266,42 @@ pub struct ParseError {
         let sign_in = state.agents.get(&AgentId::new(SIGN_IN_AGENT)).unwrap();
         assert_eq!(sign_in.summary.sign_in_wait, SignInWait::Waiting);
         assert!(cockpit_app::state::profiles::sign_in_turn(sign_in).is_some());
+    }
+
+    #[test]
+    fn the_codex_agents_show_what_codex_has_and_no_more() {
+        use cockpit_app::state::{RelocateAction, blocks_view, model_menu, relocate, turn_end};
+
+        let mut state = state(&label());
+        let codex = AgentId::new(CODEX_AGENT);
+        let claude_code = AgentId::new(1);
+        let ask = |state: &mut AppState| {
+            model_menu::opened(state, local::THIS);
+            let asked = cockpit_app::state::needed_requests(state);
+            asked
+                .iter()
+                .filter(|outgoing| matches!(outgoing.request, Request::ProfilesModels(_)))
+                .count()
+        };
+        let shows = |state: &AppState, agent| {
+            (
+                relocate::offered(state, agent, RelocateAction::Fork),
+                blocks_view::has_block(state, agent, Block::Mcp),
+                turn_end::shows_cost(state, agent),
+                actions::has_commands(state, agent),
+            )
+        };
+
+        assert_eq!(shows(&state, claude_code), (true, true, true, true));
+        assert_eq!(shows(&state, codex), (false, false, false, false));
+        state.ui.selected = Some(codex);
+        assert!(ask(&mut state) > 0, "Codex lists its models");
+        let entry = &state.agents[&codex];
+        assert_eq!(
+            profiles::harness(&state, local::THIS, entry.summary.profile),
+            HarnessKind::Codex
+        );
+        assert!(entry.commands.is_empty());
     }
 
     #[test]

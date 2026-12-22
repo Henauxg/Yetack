@@ -12,10 +12,10 @@ use cockpit_app::prefs::{NotificationLevel, ProfileColor};
 use cockpit_app::state::actions::Direction;
 use cockpit_app::state::menu_keys::{self, MenuKey};
 use cockpit_app::state::{
-    AgentEntry, AppState, Loadable, Popover, RelocateAction, actions, file_tree, git,
+    AgentEntry, AppState, Loadable, Popover, RelocateAction, actions, file_tree, git, harnesses,
     notification_levels, projects, relocate, settings, stop_session, to_handle, unread,
 };
-use cockpit_protocol::{AgentId, Mark};
+use cockpit_protocol::{AgentId, HarnessKind, Mark};
 use dioxus::prelude::*;
 
 use crate::bridge::{self, HIGHLIGHTED_CLASS};
@@ -220,6 +220,7 @@ struct RowMenuShown {
     /// The mark the menu's mark row gives, as the shortcut would.
     next_mark: Mark,
     unread: bool,
+    harness: HarnessKind,
     /// The agent's project, and the ones it can move to.
     project: String,
     projects: Vec<ProjectChoice>,
@@ -227,6 +228,9 @@ struct RowMenuShown {
     notifications: Option<NotificationLevel>,
     /// The app's level, which "Like the app" gives.
     app_notifications: NotificationLevel,
+    /// The agent's program can fork a conversation, and move one: the menu has a row for each.
+    forks: bool,
+    moves: bool,
     /// Why the fork or the move cannot run now.
     fork_blocked: Option<&'static str>,
     move_blocked: Option<&'static str>,
@@ -319,17 +323,31 @@ impl RowMenuShown {
         }
     }
 
-    /// What the row does when picked, unless it cannot run now.
-    fn pick(&self, item: Item) -> Option<Pick> {
-        item.pick().filter(|_| self.blocked(item).is_none())
+    /// Whether the menu has the row.
+    fn has(&self, item: Item) -> bool {
+        match item {
+            Item::Git => self.git != RowGit::Unavailable,
+            Item::Fork => self.forks,
+            Item::Move => self.moves,
+            Item::Mark
+            | Item::Unread
+            | Item::Rename
+            | Item::Project
+            | Item::Notifications
+            | Item::Stop
+            | Item::Close => true,
+        }
     }
 
-    /// The menu's rows the arrows reach: all but a Git row the menu does not show, and those that
-    /// cannot run.
+    /// What the row does when picked, unless the menu has none or it cannot run now.
+    fn pick(&self, item: Item) -> Option<Pick> {
+        item.pick()
+            .filter(|_| self.has(item) && self.blocked(item).is_none())
+    }
+
+    /// The menu's rows the arrows reach: those the menu has, but for those that cannot run.
     fn items_shown(&self) -> [bool; ITEMS.len()] {
-        ITEMS.map(|item| {
-            (item != Item::Git || self.git != RowGit::Unavailable) && self.blocked(item).is_none()
-        })
+        ITEMS.map(|item| self.has(item) && self.blocked(item).is_none())
     }
 }
 
@@ -467,7 +485,7 @@ fn enabled(rows: &[SubRow]) -> Vec<bool> {
 }
 
 /// The tooltip of a row whose action also has a shortcut outside the menu.
-fn shortcut_title(item: Item, keys: &Keymap) -> String {
+fn shortcut_title(item: Item, harness: HarnessKind, keys: &Keymap) -> String {
     let command = match item {
         Item::Mark => Command::MarkToHandle,
         Item::Rename => Command::Rename,
@@ -479,8 +497,10 @@ fn shortcut_title(item: Item, keys: &Keymap) -> String {
             return "This conversation goes to another machine, profile or folder".to_owned();
         }
         Item::Stop => {
-            return "Its claude ends, with the commands it started. Resume brings it back"
-                .to_owned();
+            return format!(
+                "Its {} ends, with the commands it started. Resume brings it back",
+                harnesses::process(harness)
+            );
         }
         Item::Unread | Item::Project | Item::Notifications | Item::Git => {
             return String::new();
@@ -505,10 +525,13 @@ pub fn RowMenu() -> Element {
                     mark: entry.summary.mark,
                     next_mark: to_handle::next(entry.summary.mark, state.prefs.sidebar.first_mark),
                     unread: state.is_unread(agent),
+                    harness: entry.summary.harness,
                     project: projects::look(&state, &projects::project_of(&state, entry)).name,
                     projects: project_choices(&state, entry),
                     notifications: notification_levels::agent_override(&state, agent),
                     app_notifications: notification_levels::app_level(&state),
+                    forks: relocate::offered(&state, agent, RelocateAction::Fork),
+                    moves: relocate::offered(&state, agent, RelocateAction::Move),
                     fork_blocked: relocate::blocked(&state, agent, RelocateAction::Fork),
                     move_blocked: relocate::blocked(&state, agent, RelocateAction::Move),
                     stop_blocked: (!stop_session::can_stop(&entry.summary))
@@ -555,6 +578,7 @@ fn MenuBody(shown: RowMenuShown) -> Element {
         mark,
         next_mark,
         unread,
+        harness,
         ref project,
         ref projects,
         notifications,
@@ -622,7 +646,7 @@ fn MenuBody(shown: RowMenuShown) -> Element {
         let blocked = shown_for_rows.blocked(item);
         let title = match blocked {
             Some(reason) => reason.to_owned(),
-            None => shortcut_title(item, &keys),
+            None => shortcut_title(item, harness, &keys),
         };
         rsx! {
             button {
@@ -746,7 +770,8 @@ fn MenuBody(shown: RowMenuShown) -> Element {
         RowGit::Outside | RowGit::Unavailable => "none".to_owned(),
         RowGit::Branch { branch, .. } => branch.clone(),
     };
-    let git_shown = git != RowGit::Unavailable;
+    let git_shown = shown.has(Item::Git);
+    let (has_fork, has_move) = (shown.has(Item::Fork), shown.has(Item::Move));
     let git_rows = shown.rows(Submenu::Git);
     let git_row = move |index: usize, pick: Pick, label: &'static str| {
         let enabled = git_rows.get(index).is_some_and(|row| row.enabled);
@@ -845,9 +870,15 @@ fn MenuBody(shown: RowMenuShown) -> Element {
                     }
                 }
             }
-            div { class: "menu-divider" }
-            {action_row(Item::Fork, "Fork to…", "")}
-            {action_row(Item::Move, "Move to…", "")}
+            if has_fork || has_move {
+                div { class: "menu-divider" }
+            }
+            if has_fork {
+                {action_row(Item::Fork, "Fork to…", "")}
+            }
+            if has_move {
+                {action_row(Item::Move, "Move to…", "")}
+            }
             div { class: "menu-divider" }
             {action_row(Item::Stop, "Stop the session", "")}
             {action_row(Item::Close, "Close", " danger")}
@@ -942,10 +973,13 @@ mod tests {
             mark: Mark::Unmarked,
             next_mark: Mark::ToHandleKept,
             unread: false,
+            harness: HarnessKind::ClaudeCode,
             project: "billing".to_owned(),
             projects: Vec::new(),
             notifications: None,
             app_notifications: NotificationLevel::All,
+            forks: true,
+            moves: true,
             fork_blocked: None,
             move_blocked: None,
             stop_blocked: None,
@@ -1036,6 +1070,23 @@ mod tests {
             Some(Item::Notifications.index()),
             "the arrows skip it"
         );
+    }
+
+    #[test]
+    fn a_program_that_cannot_fork_or_move_has_neither_row_nor_key() {
+        let shown = RowMenuShown {
+            forks: false,
+            moves: false,
+            ..shown()
+        };
+
+        let up = [const { MenuKey::Up }; 3];
+        let (cursor, _) = press(Cursor::default(), &up, &shown);
+        let (_, fork) = press(Cursor::default(), &[MenuKey::Char('f')], &shown);
+        let (_, moved) = press(Cursor::default(), &[MenuKey::Char('m')], &shown);
+
+        assert_eq!(cursor.item, Some(Item::Git.index()), "the arrows skip them");
+        assert_eq!((fork, moved), (None, None));
     }
 
     #[test]

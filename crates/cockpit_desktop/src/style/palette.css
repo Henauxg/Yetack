@@ -114,15 +114,31 @@
 
 /* The settings take the file view's segmented control, a little smaller. */
 .palette-setting .segmented {
-  flex: none;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 2px;
 }
 
 .palette-setting .segment {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   min-height: 24px;
   padding: 0 9px;
   font-size: 12px;
   white-space: nowrap;
+}
+
+/* Why a setting has no choice. */
+.palette-note {
+  min-width: 0;
+  padding-right: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+  font-size: 12px;
 }
 
 /* A command row's place while the commands load. The shimmer is the shared skeleton style. */
@@ -221,6 +237,8 @@
 .model-menu {
   left: 120px;
   width: 260px;
+  max-height: calc(100vh - 230px);
+  overflow-y: auto;
 }
 
 .mode-menu {

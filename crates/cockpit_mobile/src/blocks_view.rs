@@ -40,7 +40,7 @@ pub fn heads(state: &AppState, agent: AgentId) -> Vec<BlockHead> {
     };
     let shown = state.prefs.blocks.order().into_iter();
     shown
-        .filter(|block| blocks_view::has_content(entry, *block))
+        .filter(|block| blocks_view::has_content(state, entry, *block))
         .map(|block| head(state, entry, block))
         .collect()
 }

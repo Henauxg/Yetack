@@ -6,8 +6,8 @@ use std::time::SystemTime;
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::machine_load::{LoadView, TurnPill};
-use cockpit_app::state::profiles;
 use cockpit_app::state::stop_session::{self, IdleSession, StopIdleView};
+use cockpit_app::state::{harnesses, profiles};
 use cockpit_protocol::{AgentId, AgentStatus, Cores};
 use dioxus::prelude::*;
 
@@ -32,6 +32,7 @@ pub fn StopSessionDialog(agent: AgentId) -> Element {
         };
         (entry.summary.title.clone(), doing)
     };
+    let process = harnesses::process(cockpit.harness(agent));
     rsx! {
         div {
             class: "dialog stop-session",
@@ -43,7 +44,7 @@ pub fn StopSessionDialog(agent: AgentId) -> Element {
                 span { class: "key-hint", "Enter" }
             }
             p { class: "dialog-text",
-                "\u{201c}{title}\u{201d} {doing} its claude and its commands."
+                "\u{201c}{title}\u{201d} {doing} its {process} and its commands."
             }
             div { class: "dialog-actions",
                 button {
@@ -113,7 +114,7 @@ pub fn StopIdleDialog(view: StopIdleView) -> Element {
                 span { class: "key-hint", "Enter" }
             }
             p { class: "dialog-text",
-                "Their claude and its commands end."
+                "The sessions and their commands end. Resume brings a session back."
             }
             div { class: "stop-idle-list scroll",
                 if using.is_empty() && quiet.is_empty() {
