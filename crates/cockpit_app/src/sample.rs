@@ -24,6 +24,8 @@ use serde_json::Value;
 use crate::path_style::PathStyle;
 use crate::state::{AppState, claude_code_version};
 
+pub mod files;
+
 /// The image of a message the approval agent got: the app's icon.
 const ICON_PNG: &[u8] = include_bytes!("../assets/sample-icon.png");
 
@@ -772,7 +774,7 @@ pub fn live_history(before: Option<ItemId>) -> HistoryPage {
 }
 
 /// What a daemon holding `samples`, by the app's agent ids, answers to an agent's history,
-/// details and commands. `None` for any other request.
+/// details and commands, and about its files. `None` for any other request.
 pub fn answer(
     samples: &BTreeMap<AgentId, SampleAgent>,
     request: &Request,
@@ -797,6 +799,23 @@ pub fn answer(
         }
         Request::AgentCommands(params) => sample(&params.agent).map(|_| ResponseBody::Commands {
             commands: commands(),
+        }),
+        Request::AgentListDir(params) => {
+            sample(&params.agent).and_then(|_| files::list_dir(&params.path))
+        }
+        Request::AgentFindFiles(params) => {
+            sample(&params.agent).map(|_| files::find_files(&params.name))
+        }
+        Request::AgentLocateFiles(params) => {
+            sample(&params.agent).map(|_| files::locate(&params.paths))
+        }
+        Request::AgentReadFile(params) => sample(&params.agent).and_then(|sample| {
+            let read = files::read_file(&params.path, params.ignored)?;
+            Ok(files::with_edits(
+                &sample.summary.folder,
+                sample.items.iter(),
+                read,
+            ))
         }),
         _ => return None,
     };
@@ -2248,7 +2267,7 @@ mod tests {
     }
 
     #[test]
-    fn the_samples_answer_an_agents_history_details_and_commands_and_nothing_else() {
+    fn the_samples_answer_what_an_agents_page_asks_and_nothing_else() {
         use cockpit_protocol::{AgentParams, HistoryParams};
 
         let parser = agents(SystemTime::UNIX_EPOCH).swap_remove(0);
@@ -2286,5 +2305,29 @@ mod tests {
             matches!(unknown, Some(Err(RequestError::Failed(body))) if body.code == ErrorCode::NotFound)
         );
         assert!(answer(&samples, &Request::MachineLoad).is_none());
+    }
+
+    #[test]
+    fn a_file_comes_with_the_edits_its_agent_made() {
+        use cockpit_protocol::{IgnoredSearch, PathOrigin, ReadFileParams};
+
+        let parser = agents(SystemTime::UNIX_EPOCH).swap_remove(0);
+        let known = parser.summary.id;
+        let samples = BTreeMap::from([(known, parser)]);
+        let edits = |path: &str| {
+            let read = Request::AgentReadFile(ReadFileParams {
+                agent: known,
+                path: path.into(),
+                ignored: IgnoredSearch::Quick,
+                origin: PathOrigin::Text,
+            });
+            match answer(&samples, &read) {
+                Some(Ok(ResponseBody::File { edits, .. })) => edits.unwrap().len(),
+                other => panic!("{other:?}"),
+            }
+        };
+
+        assert_eq!(edits(LEXER_FILE), 1);
+        assert_eq!(edits("README.md"), 0);
     }
 }

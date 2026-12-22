@@ -2,7 +2,7 @@
 //! line of a turn that works.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use cockpit_app::machine::MachineId;
@@ -204,9 +204,27 @@ pub struct ApprovalView {
 /// The change an edit's approval asks to make.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditShown {
-    /// The file's name.
-    pub name: String,
+    pub file: NamedFile,
     pub diff: EditDiff,
+}
+
+/// A file that shows by its name and opens on a tap, at `line` when a call names one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedFile {
+    pub name: String,
+    pub path: PathBuf,
+    pub line: Option<u32>,
+}
+
+impl NamedFile {
+    /// `folder` is the agent's.
+    fn new(folder: &Path, path: &Path, line: Option<u32>) -> Self {
+        Self {
+            name: file_edits::call_path(folder, path).name,
+            path: path.to_owned(),
+            line,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,8 +280,8 @@ pub struct CallLine {
     pub name: String,
     /// The call's description, summary or pattern.
     pub meta: Option<String>,
-    /// The file the call names, by its name.
-    pub file: Option<String>,
+    /// The file the call names.
+    pub file: Option<NamedFile>,
     pub changes: Option<LineChanges>,
     pub stage: CallStage,
     /// You allowed it when Claude Code asked: its line says so.
@@ -505,7 +523,7 @@ impl Chat<'_> {
     fn approval(&self, approval: &Approval) -> ApprovalView {
         let folder = &self.entry.summary.folder;
         let edit = approval.edit.as_ref().map(|edit| EditShown {
-            name: file_edits::call_path(folder, &edit.path).name,
+            file: NamedFile::new(folder, &edit.path, None),
             diff: if edit.texts == EditTexts::Kept {
                 let diff = render::diff_lines(
                     &edit.old_text,
@@ -560,14 +578,14 @@ impl Chat<'_> {
                 None,
             ),
             ToolShape::Mcp { tool, .. } => (Some(tool.clone()), None),
-            ToolShape::File { path, .. } => (None, Some(file_edits::call_path(folder, path).name)),
+            ToolShape::File { path, line } => (None, Some(NamedFile::new(folder, path, *line))),
             ToolShape::Other => (
                 (!call.summary.is_empty()).then(|| call.summary.clone()),
                 None,
             ),
         };
         let edit = call.edit.as_ref();
-        let file = file.or_else(|| edit.map(|edit| file_edits::call_path(folder, &edit.path).name));
+        let file = file.or_else(|| edit.map(|edit| NamedFile::new(folder, &edit.path, None)));
         // The file's name says what the summary would.
         let meta = meta.filter(|_| file.is_none());
         // An edit too large to keep holds no texts, so it has no counts to show.
@@ -906,7 +924,9 @@ mod tests {
         let StepShape::Call(line) = &shown.steps[0].shape else {
             panic!("{:?}", shown.steps);
         };
-        assert_eq!(line.file.as_deref(), Some("tz.rs"));
+        let file = line.file.as_ref().unwrap();
+        assert_eq!((file.name.as_str(), file.line), ("tz.rs", None));
+        assert_eq!(file.path, Path::new("/home/dev/tides/src/tz.rs"));
         assert_eq!(line.meta, None, "the name says what the summary would");
         let changes = LineChanges {
             added: 2,
@@ -1132,7 +1152,7 @@ mod tests {
         };
         assert_eq!(line.changes, None, "no counts to show");
         let edit = approval.edit.as_ref().unwrap();
-        assert_eq!(edit.name, "tz.rs");
+        assert_eq!(edit.file.name, "tz.rs");
         assert_eq!(edit.diff, EditDiff::TooLarge);
     }
 

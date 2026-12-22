@@ -3,6 +3,8 @@ use dioxus::prelude::*;
 use super::add_server::AddServer;
 use super::agent_page::AgentPage;
 use super::agents::Agents;
+use super::file::FilePage;
+use super::files::FilesPage;
 use super::images::ImageViewer;
 use super::machines::Machines;
 use super::notes::Notes;
@@ -10,6 +12,7 @@ use super::pickers::PickerSheet;
 use super::presence::use_presence;
 use super::ssh_key::SshKey;
 use super::stopped::Stopped;
+use super::tabs::TabsPage;
 use crate::phone::{Phone, use_clock, use_phone};
 use crate::phone_state::{MAX_SCREENS, Screen};
 use crate::startup::Startup;
@@ -63,19 +66,42 @@ fn Layer(depth: usize) -> Element {
     let Some(shown) = use_presence(screen) else {
         return rsx! {};
     };
-    let under = shown.leaving || !top;
     rsx! {
-        div {
-            // A screen that takes another's place mounts afresh.
-            key: "{shown.opening}-{shown.value:?}",
-            class: if shown.leaving { "screen layer leaving" } else { "screen layer" },
-            inert: under.then_some(true),
-            match shown.value {
+        // A key counts on the root of a loop alone: a screen that takes another's place mounts
+        // afresh.
+        for shown in [shown] {
+            LayerScreen {
+                key: "{shown.opening}-{shown.value:?}",
+                screen: shown.value,
+                leaving: shown.leaving,
+                top,
+            }
+        }
+    }
+}
+
+#[component]
+fn LayerScreen(screen: Screen, leaving: bool, top: bool) -> Element {
+    // A screen drawn under another shows at once: it shows as the other one comes in.
+    let instant = use_hook(|| !top);
+    let class = if leaving {
+        "screen layer leaving"
+    } else if instant {
+        "screen layer instant"
+    } else {
+        "screen layer"
+    };
+    rsx! {
+        div { class, inert: (leaving || !top).then_some(true),
+            match screen {
                 Screen::Machines => rsx! { Machines {} },
                 Screen::AddServer => rsx! { AddServer {} },
                 Screen::SshKey => rsx! { SshKey {} },
                 Screen::Stop(machine) => rsx! { Stopped { machine } },
                 Screen::Agent(agent) => rsx! { AgentPage { agent } },
+                Screen::Tabs(agent) => rsx! { TabsPage { agent } },
+                Screen::Files(agent) => rsx! { FilesPage { agent } },
+                Screen::File(agent) => rsx! { FilePage { agent } },
             }
         }
     }

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::machine::MachineId;
 use cockpit_app::prefs::{ProfileColor, Project, ProjectId, ProjectRule};
-use cockpit_app::sample::{self, SampleAgent};
+use cockpit_app::sample::{self, LEXER_FILE, PARSER_FOLDER, SampleAgent};
 use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::profiles::SignIns;
 use cockpit_app::state::projects::ProjectKey;
@@ -15,10 +15,11 @@ use cockpit_client::ssh_key::public::{EcdsaPublicKey, Ed25519PublicKey, KeyData}
 use cockpit_client::ssh_key::{HashAlg, PublicKey, Signature};
 use cockpit_client::{SignError, SignFuture, SshSigner};
 use cockpit_protocol::{
-    AgentId, AgentStatus, AgentSummary, ClaudeRoute, Cores, CostUsd, CredentialSource,
-    EffortSource, HarnessKind, LoadHistory, LoginKind, MachineLoad, Mark, PROTOCOL_VERSION,
-    PermissionMode, Position, Profile, ProfileId, ProfileSpend, ProfileState, ReleaseVersion,
-    Repository, ResourceUse, ServerLoad, SessionUse, SignIn, SignInWait, TaskProgress, Timestamp,
+    AgentId, AgentStatus, AgentSummary, AnswerState, Approval, ClaudeRoute, Cores, CostUsd,
+    CredentialSource, EditTexts, EffortSource, FileEdit, HarnessKind, ItemBody, LoadHistory,
+    LoginKind, MachineLoad, Mark, PROTOCOL_VERSION, PendingId, PermissionMode, Position, Profile,
+    ProfileId, ProfileSpend, ProfileState, ReleaseVersion, Repository, ResourceUse, ServerLoad,
+    SessionUse, SignIn, SignInWait, TaskProgress, Timestamp, TranscriptItem,
 };
 use p256::ecdsa::VerifyingKey;
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -39,6 +40,9 @@ const HOUR: u64 = 60 * 60;
 const DAY: u64 = 24 * HOUR;
 /// The profile signed in to an Anthropic Console login.
 const CONSOLE_PROFILE: u32 = 2;
+
+/// After every item of the first agent's sample.
+const EDIT_APPROVAL_ITEM: u32 = 500;
 
 /// What the demo opens on: `--demo machines`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, EnumString, IntoStaticStr, VariantArray)]
@@ -65,28 +69,57 @@ pub enum Scene {
     SignTimeout,
     NoKey,
     Agent,
+    Tabs,
+    Files,
+    File,
     Problem,
 }
 
 /// The conversation and details of each agent of `state`: a sample's, the samples taken in turn.
 /// The live sample, whose conversation comes in pages of its own, is left out.
 pub fn samples(state: &AppState) -> BTreeMap<AgentId, SampleAgent> {
+    let samples = paired(state).into_iter();
+    samples
+        .filter_map(|(agent, sample)| {
+            let summary = state.agents.get(&agent)?.summary.clone();
+            Some((agent, SampleAgent { summary, ..sample }))
+        })
+        .collect()
+}
+
+fn paired(state: &AppState) -> Vec<(AgentId, SampleAgent)> {
     let samples: Vec<SampleAgent> = sample::agents(SystemTime::now())
         .into_iter()
         .filter(|sample| !sample.items.is_empty())
         .collect();
-    state
-        .agents
-        .values()
-        .zip(samples.iter().cycle())
-        .map(|(entry, sample)| {
-            let sample = SampleAgent {
-                summary: entry.summary.clone(),
-                ..sample.clone()
-            };
-            (entry.id(), sample)
-        })
-        .collect()
+    let agents = state.agents.keys().copied();
+    let mut paired: Vec<(AgentId, SampleAgent)> =
+        agents.zip(samples.iter().cycle().cloned()).collect();
+    if let Some((_, first)) = paired.first_mut() {
+        first.items.push(edit_approval());
+    }
+    paired
+}
+
+/// Claude asks to change a file: none of the samples waits for that.
+fn edit_approval() -> TranscriptItem {
+    let edit = FileEdit {
+        path: sample::in_folder(PARSER_FOLDER, LEXER_FILE),
+        old_text: "    let (mut line, mut column) = (1, 1);\n".to_owned(),
+        new_text: "    let mut line = 1;\n    let mut column = 1;\n".to_owned(),
+        texts: EditTexts::Kept,
+    };
+    let approval = Approval {
+        pending: PendingId::new("demo-edit".to_owned()),
+        tool: "Edit".to_owned(),
+        summary: LEXER_FILE.to_owned(),
+        input: serde_json::Value::Null,
+        edit: Some(edit),
+        reason: None,
+        answer: AnswerState::Waiting,
+        tool_call: None,
+    };
+    sample::item(EDIT_APPROVAL_ITEM, None, ItemBody::Approval(approval))
 }
 
 /// The state a scene opens on.
@@ -174,11 +207,36 @@ pub fn scene(scene: Scene) -> (AppState, PhoneState) {
             stop(&mut state, &mut phone, NeedsUser::NoKey(error));
         }
         Scene::Agent => phone.open_agent(&mut state, ATLAS.app_agent(AgentId::new(2))),
+        Scene::Tabs => {
+            let agent = open_first(&mut state, &mut phone);
+            phone.open_file(&mut state, agent, LEXER_FILE.into(), None);
+            phone.open_tabs(&mut state, agent);
+        }
+        Scene::Files => {
+            let agent = open_first(&mut state, &mut phone);
+            phone.open_files(&mut state, agent);
+        }
+        Scene::File => {
+            let agent = open_first(&mut state, &mut phone);
+            phone.open_file(&mut state, agent, LEXER_FILE.into(), Some(17));
+        }
         Scene::Problem => {
             phone.problem = Some("cannot understand servers.json: expected value".to_owned());
         }
     }
     (state, phone)
+}
+
+/// The agent whose sample has files.
+pub fn first_agent() -> AgentId {
+    KESTREL.app_agent(AgentId::new(1))
+}
+
+/// Opens the first agent's page.
+fn open_first(state: &mut AppState, phone: &mut PhoneState) -> AgentId {
+    let agent = first_agent();
+    phone.open_agent(state, agent);
+    agent
 }
 
 /// Opens what atlas waits with.
@@ -264,6 +322,12 @@ pub fn agents() -> (AppState, PhoneState) {
     for agent in sample() {
         let id = agent.id;
         state.agents.insert(id, AgentEntry::new(agent));
+    }
+    // Each works in its sample's folder, which the conversation's paths are in.
+    for (agent, sample) in paired(&state) {
+        if let Some(entry) = state.agents.get_mut(&agent) {
+            entry.summary.folder = sample.summary.folder;
+        }
     }
     state
         .ui
@@ -585,6 +649,47 @@ impl SshSigner for DemoSigner {
     }
 }
 
+/// Opens the page of the demo's first agent, whose sample has files, and answers what the state
+/// asks for, as the demo does.
+#[cfg(test)]
+pub fn opened() -> (AppState, PhoneState, AgentId) {
+    let (mut state, mut phone) = agents();
+    let agent = open_first(&mut state, &mut phone);
+    settle(&mut state);
+    (state, phone, agent)
+}
+
+/// Answers what `state` asks for from the samples, until it asks for nothing more they answer.
+#[cfg(test)]
+pub fn settle(state: &mut AppState) {
+    use cockpit_app::state::{Drafts, apply_response, needed_requests};
+
+    let samples = samples(state);
+    let mut drafts = Drafts::default();
+    loop {
+        let requests = needed_requests(state);
+        let mut answered = false;
+        for mut outgoing in requests {
+            let machine = outgoing.machine();
+            if let Some(answer) = sample::answer(&samples, &outgoing.request) {
+                let method = outgoing.request.method();
+                apply_response(
+                    state,
+                    &mut drafts,
+                    method,
+                    outgoing.purpose,
+                    answer,
+                    machine,
+                );
+                answered = true;
+            }
+        }
+        if !answered {
+            return;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -670,6 +775,9 @@ mod tests {
                 "sign-timeout",
                 "no-key",
                 "agent",
+                "tabs",
+                "files",
+                "file",
                 "problem",
             ]
         );

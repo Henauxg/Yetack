@@ -2,10 +2,13 @@
 
 use std::time::Duration;
 
+use cockpit_app::state::file_tree::LineCounts;
+use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
 use super::icons::{Icon, IconKind};
 use super::presence::{Shown, use_presence};
+use crate::chat_view::NamedFile;
 use crate::phone::Phone;
 use crate::platform::Platform;
 
@@ -18,7 +21,15 @@ pub enum Lead {
 
 /// A screen's top bar. `children` are its buttons, at the right.
 #[component]
-pub fn AppBar(title: String, lead: Lead, sub: Option<Element>, children: Element) -> Element {
+pub fn AppBar(
+    title: String,
+    lead: Lead,
+    sub: Option<Element>,
+    /// The title is a file's name.
+    #[props(default)]
+    mono: bool,
+    children: Element,
+) -> Element {
     let phone: Phone = use_context();
     let (icon, label) = match lead {
         Lead::Back => (IconKind::ArrowLeft, "Back"),
@@ -34,7 +45,7 @@ pub fn AppBar(title: String, lead: Lead, sub: Option<Element>, children: Element
                 Icon { kind: icon, size: 22 }
             }
             div { class: "appbar-title",
-                h1 { class: "t", "{title}" }
+                h1 { class: if mono { "t mono" } else { "t" }, title: "{title}", "{title}" }
                 if let Some(sub) = sub {
                     div { class: "s", {sub} }
                 }
@@ -50,14 +61,28 @@ pub fn TapButton(
     icon: IconKind,
     label: String,
     #[props(default)] marked: bool,
+    /// For a button that turns something on and off: whether it is on.
+    pressed: Option<bool>,
+    /// Its action runs: it spins, and takes no tap.
+    #[props(default)]
+    busy: bool,
+    #[props(default)] disabled: bool,
     onclick: EventHandler<()>,
 ) -> Element {
     rsx! {
         button {
-            class: "tap",
+            class: if pressed == Some(true) { "tap on" } else { "tap" },
+            r#type: "button",
             aria_label: "{label}",
+            aria_pressed: pressed,
+            aria_busy: busy,
+            disabled: busy || disabled,
             onclick: move |_| onclick.call(()),
-            Icon { kind: icon, size: 22 }
+            if busy {
+                span { class: "spinner", aria_hidden: true }
+            } else {
+                Icon { kind: icon, size: 22 }
+            }
             // Always there, so that the style sheet can grow it in and shrink it out.
             span { class: if marked { "badge-dot on" } else { "badge-dot" }, aria_hidden: true }
         }
@@ -200,6 +225,52 @@ pub fn Empty(icon: IconKind, title: String, text: String, children: Element) -> 
             h2 { "{title}" }
             p { "{text}" }
             {children}
+        }
+    }
+}
+
+/// What the screens of an agent say once it is gone.
+#[component]
+pub fn AgentGone(lead: Lead) -> Element {
+    rsx! {
+        AppBar { title: String::new(), lead }
+        main { class: "page-scroll",
+            Empty {
+                icon: IconKind::Info,
+                title: "The agent is gone",
+                text: "It closed, or its server no longer lists it.",
+            }
+        }
+    }
+}
+
+/// "+6 -2": the lines the agent added to a file and removed.
+#[component]
+pub fn LineCountsView(counts: LineCounts) -> Element {
+    rsx! {
+        span { class: "line-changes",
+            span { class: "added", "+{counts.added}" }
+            " "
+            span { class: "removed", "-{counts.removed}" }
+        }
+    }
+}
+
+/// The name of a file that a tap opens, on its line when the call names one.
+#[component]
+pub fn FileNameLink(agent: AgentId, file: NamedFile) -> Element {
+    let phone: Phone = use_context();
+    let NamedFile { name, path, line } = file;
+    rsx! {
+        button {
+            class: "path-link",
+            r#type: "button",
+            title: "{path.display()}",
+            onclick: move |_| {
+                let path = path.clone();
+                phone.update(|state, own| own.open_file(state, agent, path, line));
+            },
+            "{name}"
         }
     }
 }

@@ -2,22 +2,25 @@
 //! markdown file rendered, and the line a `path:line` link marks. An image shows, and a PDF opens
 //! outside the app.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use cockpit_app::daemon_label::DaemonPlace;
 use cockpit_app::format;
 use cockpit_app::keymap::Command;
 use cockpit_app::machine::MachineId;
 use cockpit_app::path_style::PathStyle;
-use cockpit_app::render::{self, Diff, Language, MAX_RENDERED_LINES, diff_lines};
+use cockpit_app::render::{self, Language, MAX_RENDERED_LINES};
 use cockpit_app::state::docks::{self, Dock, TabKey};
+use cockpit_app::state::file_content::{
+    self, AFTER_TOO_LARGE_NOTE, APART_HINT, AgentDiff, BACK_TO_BEFORE_NOTE, ReadState,
+};
+use cockpit_app::state::file_names::{ShortPath, full_path, tab_labels};
 use cockpit_app::state::git::{self, DiffBase, GitHubLinks};
 use cockpit_app::state::{
-    AgentEntry, AppState, FileFreshness, FileRead, FileUpdate, Loadable, Popover, Reread,
-    TabMenuOrigin, ViewMode, actions, chat_images, file_edits, file_reread, file_tree, is_markdown,
-    page_copy, pages, tab_menu, terminals,
+    AgentEntry, AppState, FileFreshness, FileRead, FileUpdate, Loadable, Popover, TabMenuOrigin,
+    ViewMode, actions, chat_images, file_reread, page_copy, pages, tab_menu, terminals,
 };
 use cockpit_protocol::{AgentId, FileEdit, GitBlame, PathOrigin};
 use dioxus::dioxus_core::spawn_forever;
@@ -60,22 +63,8 @@ pub(crate) fn shown_tab_id(dock: Dock) -> &'static str {
 /// With Ctrl, closes the shown tab, or the highlighted file in the list of open files.
 pub const CLOSE_TAB_KEY: &str = "w";
 
-/// Unchanged lines kept around each change of the file view's diff.
-pub(super) const FILE_DIFF_CONTEXT: usize = 3;
-
-/// Above a diff of the edits after one too large to show.
-const AFTER_TOO_LARGE_NOTE: &str =
-    "An earlier edit of the file is too large to show, so this diff starts after it.";
-
-/// On the first of the edits that another change of the file keeps apart.
-const APART_HINT: &str =
-    "The file changed since these edits, so they no longer line up with it: each shows on its own.";
-
 /// Above the diff of a file in no git checkout.
 const OUTSIDE_GIT_NOTE: &str = "Not in a git checkout: the diff shows only this agent's edits.";
-
-/// How long "Updated just now" and the changed lines' highlight last after a read again.
-const UPDATE_SHOWN_FOR: Duration = Duration::from_secs(10);
 
 /// The file's text, which the find searches.
 pub(super) const FILE_BODY_CLASS: &str = "file-body";
@@ -431,16 +420,6 @@ pub fn FileShown(agent: AgentId, dock: Dock) -> Element {
         Loadable::Loaded(FileRead::Text { edits, .. }) => edits.len(),
         _ => 0,
     };
-    let agent_note = if edit_count > 0 {
-        format!(
-            "Changed by {} of this agent.",
-            format::count(edit_count, "edit", "edits")
-        )
-    } else if changed {
-        "Changed by this agent.".to_owned()
-    } else {
-        "This agent did not change the file.".to_owned()
-    };
     let note = match (&base, &text) {
         (DiffBase::Git { new: true, .. }, _) => {
             FootNote::Plain("New, not committed yet.".to_owned())
@@ -454,23 +433,11 @@ pub fn FileShown(agent: AgentId, dock: Dock) -> Element {
             base: committed.clone(),
             text: text.clone(),
         },
-        _ => FootNote::Plain(agent_note),
+        _ => FootNote::Plain(file_content::agent_note(edit_count, changed)),
     };
-    let markdown = is_markdown(&view.path);
-    // A view left in Preview on another kind of file shows the whole file.
-    let mode = if view.mode == ViewMode::Preview && !markdown {
-        ViewMode::WholeFile
-    } else {
-        view.mode
-    };
+    let mode = file_content::shown_mode(&view.path, view.mode);
+    let modes = file_content::modes(&view.path);
     let preview = mode == ViewMode::Preview;
-    let mut modes = vec![
-        (ViewMode::Diff, "Diff"),
-        (ViewMode::WholeFile, "Whole file"),
-    ];
-    if markdown {
-        modes.push((ViewMode::Preview, "Preview"));
-    }
     let loading = matches!(text, Loadable::NotRequested | Loadable::Loading);
     let shows_text = !matches!(
         text,
@@ -555,9 +522,7 @@ pub fn FileShown(agent: AgentId, dock: Dock) -> Element {
             // Focusable, so that after a click in the text End and Home scroll it.
             tabindex: -1,
             if let Some(from) = moved_from.as_ref().filter(|_| read_found) {
-                p { class: "file-note",
-                    "{from} is no longer where this agent changed it. Here is the file of that name in its checkout, where it may have moved."
-                }
+                p { class: "file-note", {file_content::moved_note(from)} }
             }
             match text {
                 Loadable::NotRequested | Loadable::Loading => rsx! {
@@ -577,16 +542,11 @@ pub fn FileShown(agent: AgentId, dock: Dock) -> Element {
                         }
                     },
                     None => rsx! {
-                        p { class: "file-note", "Cannot read the file: {error}" }
+                        p { class: "file-note", {file_content::unread_note(&error)} }
                     },
                 },
-                Loadable::Loaded(FileRead::Missing(sentence)) if looked_where_moved => rsx! {
-                    p { class: "file-note",
-                        "{sentence}. This agent changed it, then moved or deleted it, and no file of its name was found where it may have moved."
-                    }
-                },
                 Loadable::Loaded(FileRead::Missing(sentence)) => rsx! {
-                    p { class: "file-note", "{sentence}." }
+                    p { class: "file-note", {file_content::missing_note(&sentence, looked_where_moved)} }
                 },
                 Loadable::Loaded(FileRead::Choices(matches)) => rsx! {
                     FileChoices { agent, folder: folder.clone(), name: view.path.clone(), matches, line: view.line, moved: looked_where_moved }
@@ -894,13 +854,7 @@ fn FileChoices(
     let count = matches.len();
     let style = PathStyle::of(&folder);
     let shown_name = style.shown(&name.to_string_lossy()).into_owned();
-    let heading = if moved {
-        format!(
-            "{shown_name} is no longer where this agent changed it. {count} files in its checkout have its name, and it may have moved to one. Pick one:"
-        )
-    } else {
-        format!("{count} files end with {shown_name}. Pick one:")
-    };
+    let heading = file_content::choices_heading(&shown_name, count, moved);
     rsx! {
         div { class: "file-choices",
             p { class: "file-note", "{heading}" }
@@ -927,62 +881,6 @@ fn FileChoices(
     }
 }
 
-/// A file's path as the file view shows it: relative to the agent's folder, or, for a file outside
-/// it, relative to the folder beside it that holds it, which `root` names.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShortPath {
-    /// The outside folder's name, as "app_feature/".
-    root: Option<String>,
-    rest: String,
-}
-
-impl ShortPath {
-    pub fn new(folder: &Path, path: &Path) -> Self {
-        let style = PathStyle::of(folder);
-        let path = file_edits::relative_path(folder, path);
-        let path = path.to_string_lossy();
-        if !style.is_absolute(&path) {
-            return Self {
-                root: None,
-                rest: style.shown(&path).into_owned(),
-            };
-        }
-        let root = file_tree::outside_root(folder, Path::new(path.as_ref()));
-        let rest = style
-            .strip_prefix(&path, &root.to_string_lossy())
-            .unwrap_or(&path)
-            .to_owned();
-        Self {
-            root: Some(file_tree::root_label(&root)),
-            rest: style.shown(&rest).into_owned(),
-        }
-    }
-
-    /// The file's name, and the folders before it, the outside folder first, without the last
-    /// separator.
-    pub fn name_and_folders(&self) -> (&str, String) {
-        let cut = self
-            .rest
-            .rfind(['/', '\\'])
-            .map_or(0, |separator| separator + 1);
-        let (folders, name) = self.rest.split_at(cut);
-        let folders = format!("{}{folders}", self.root.as_deref().unwrap_or_default());
-        (name, folders.trim_end_matches(['/', '\\']).to_owned())
-    }
-}
-
-/// A tab's path in full, as its tooltip shows it.
-pub fn full_path(folder: &Path, tab: &Path) -> String {
-    let style = PathStyle::of(folder);
-    let tab = tab.to_string_lossy();
-    let full = if style.is_absolute(&tab) {
-        tab.into_owned()
-    } else {
-        style.join(&folder.to_string_lossy(), &tab)
-    };
-    style.shown(&full).into_owned()
-}
-
 /// On one line cut at its start, the outside folder dim.
 pub fn short_path(short: &ShortPath) -> Element {
     rsx! {
@@ -993,41 +891,6 @@ pub fn short_path(short: &ShortPath) -> Element {
             "{short.rest}"
         }
     }
-}
-
-/// Each tab's file name, with as many of its folders as tell it apart from another tab of the same
-/// name: "lib.rs", or "src/lib.rs" beside "tests/lib.rs".
-fn tab_labels(style: PathStyle, tabs: &[PathBuf]) -> Vec<String> {
-    let texts: Vec<String> = tabs
-        .iter()
-        .map(|tab| tab.to_string_lossy().into_owned())
-        .collect();
-    let names: Vec<Vec<&str>> = texts
-        .iter()
-        .map(|tab| style.names_from_the_end(tab))
-        .collect();
-    let mut labels = Vec::with_capacity(tabs.len());
-    for (index, own) in names.iter().enumerate() {
-        let others = names
-            .iter()
-            .enumerate()
-            .filter(|(other, _)| *other != index)
-            .map(|(_, names)| names);
-        let mut shown = 1;
-        for other in others {
-            // The fewest names that differ from this other tab's, as far as this path goes.
-            let shared = own
-                .iter()
-                .zip(other)
-                .take_while(|(left, right)| style.same_name(left, right))
-                .count();
-            shown = shown.max((shared + 1).min(own.len()));
-        }
-        let mut label: Vec<&str> = own.iter().take(shown).copied().collect();
-        label.reverse();
-        labels.push(label.join(&style.separator().to_string()));
-    }
-    labels
 }
 
 /// The markdown file at `path` rendered, up to the cap on rendered lines. `folder` is the agent's,
@@ -1089,123 +952,102 @@ fn FileContent(
             DiffBase::Edits { .. } => {}
         }
     }
-    let outside = base == DiffBase::Edits { outside: true };
-    let shown = file_edits::after_too_large(&edits);
-    let too_large = shown.len() < edits.len();
-    if mode == ViewMode::WholeFile || shown.is_empty() {
-        let lines = render::plain_lines(&text, language, 1, MAX_RENDERED_LINES);
-        let blames: Vec<BlameCell> = if mode == ViewMode::WholeFile {
-            file_git::line_blames(&base, blame.as_ref(), &text, SystemTime::now())
-                .into_iter()
-                .map(|LineBlame { text, commit }| BlameCell {
-                    text,
-                    commit,
-                    hover,
-                    on_card,
-                    entered,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let commits = blame.map(|blame| blame.commits).unwrap_or_default();
-        return rsx! {
-            if mode == ViewMode::Diff && outside {
-                p { class: "file-note", "{OUTSIDE_GIT_NOTE}" }
-            }
-            if mode == ViewMode::Diff && too_large {
-                p { class: "file-note", "This agent's last edit of the file is too large to show. Here is its text." }
-            } else if mode == ViewMode::Diff && changed {
-                p { class: "file-note", "This agent changed the file, but its edits are not available. Here is its text." }
-            } else if mode == ViewMode::Diff {
-                p { class: "file-note", "This agent did not change the file. Here is its text." }
-            }
-            div { class: "diff-rows",
-                for (index, row) in lines.rows.iter().enumerate() {
-                    {diff_line(row, LineNumbers::Shown, marks, blames.get(index).cloned())}
-                }
-            }
-            {lines_not_shown(lines.more)}
-            if !commits.is_empty() || !blames.is_empty() {
-                BlameCard { agent, hover, on_card, commits, github }
-            }
-        };
-    }
-    let edit_refs: Vec<&FileEdit> = shown.iter().collect();
     let outside_note = rsx! {
-        if outside {
+        if mode == ViewMode::Diff && base == (DiffBase::Edits { outside: true }) {
             p { class: "file-note", "{OUTSIDE_GIT_NOTE}" }
         }
     };
-    if let Some(original) = file_edits::original_text(&text, &edit_refs) {
-        let diff = diff_lines(
-            &original,
-            &text,
-            language,
-            FILE_DIFF_CONTEXT,
-            1,
-            MAX_RENDERED_LINES,
-        );
-        if diff.rows.is_empty() {
-            return rsx! {
-                if too_large {
-                    p { class: "file-note", "{AFTER_TOO_LARGE_NOTE}" }
-                }
-                p { class: "file-note", "The file is back to its text before the edits." }
-            };
-        }
-        return rsx! {
-            {outside_note}
-            if too_large {
+    let too_large_note = |after_too_large: bool| {
+        rsx! {
+            if after_too_large {
                 p { class: "file-note", "{AFTER_TOO_LARGE_NOTE}" }
             }
-            div { class: "diff-rows",
-                for row in diff.rows.iter() {
-                    {diff_row(row, LineNumbers::Shown, marks)}
-                }
-            }
-            {lines_not_shown(diff.more)}
-        };
-    }
-    // Another change hides where the edits were: each edit shows on its own, without line
-    // numbers. The edits share the cap.
-    let count = shown.len();
-    let mut left = MAX_RENDERED_LINES;
-    let mut diffs: Vec<Diff> = Vec::with_capacity(count);
-    for edit in shown {
-        let diff = diff_lines(
-            &edit.old_text,
-            &edit.new_text,
-            language,
-            FILE_DIFF_CONTEXT,
-            1,
-            left,
-        );
-        left = left.saturating_sub(diff.rows.len());
-        diffs.push(diff);
-    }
-    rsx! {
-        if too_large {
-            p { class: "file-note", "{AFTER_TOO_LARGE_NOTE}" }
         }
-        for (index, diff) in diffs.iter().enumerate() {
-            div { class: "edit-title",
-                span { "Edit {index + 1} of {count}" }
-                if index == 0 {
-                    // Focusable, so that the keys can show its explanation too.
-                    span { class: "edit-hint tooltip-anchor", role: "note", tabindex: 0,
-                        Icon { kind: IconKind::Info, size: 12 }
-                        "No line numbers"
-                        span { class: "tooltip", role: "tooltip", "{APART_HINT}" }
+    };
+    let diff = (mode == ViewMode::Diff)
+        .then(|| file_content::agent_diff(&text, &edits, changed, language));
+    let note = match diff {
+        None => None,
+        Some(AgentDiff::WholeText { note }) => Some(note),
+        Some(AgentDiff::BackToBefore { after_too_large }) => {
+            return rsx! {
+                {too_large_note(after_too_large)}
+                p { class: "file-note", "{BACK_TO_BEFORE_NOTE}" }
+            };
+        }
+        Some(AgentDiff::Lines {
+            diff,
+            after_too_large,
+        }) => {
+            return rsx! {
+                {outside_note}
+                {too_large_note(after_too_large)}
+                div { class: "diff-rows",
+                    for row in diff.rows.iter() {
+                        {diff_row(row, LineNumbers::Shown, marks)}
                     }
                 }
-            }
-            div { class: "diff-rows",
-                for row in diff.rows.iter() {
-                    {diff_row(row, LineNumbers::Hidden, LineMarks::marked(None))}
+                {lines_not_shown(diff.more)}
+            };
+        }
+        Some(AgentDiff::Apart {
+            diffs,
+            after_too_large,
+        }) => {
+            let count = diffs.len();
+            return rsx! {
+                {too_large_note(after_too_large)}
+                for (index, diff) in diffs.iter().enumerate() {
+                    div { class: "edit-title",
+                        span { {file_content::edit_title(index, count)} }
+                        if index == 0 {
+                            // Focusable, so that the keys can show its explanation too.
+                            span { class: "edit-hint tooltip-anchor", role: "note", tabindex: 0,
+                                Icon { kind: IconKind::Info, size: 12 }
+                                "No line numbers"
+                                span { class: "tooltip", role: "tooltip", "{APART_HINT}" }
+                            }
+                        }
+                    }
+                    div { class: "diff-rows",
+                        for row in diff.rows.iter() {
+                            {diff_row(row, LineNumbers::Hidden, LineMarks::marked(None))}
+                        }
+                    }
+                    {lines_not_shown(diff.more)}
                 }
+            };
+        }
+    };
+    let lines = render::plain_lines(&text, language, 1, MAX_RENDERED_LINES);
+    let blames: Vec<BlameCell> = if mode == ViewMode::WholeFile {
+        file_git::line_blames(&base, blame.as_ref(), &text, SystemTime::now())
+            .into_iter()
+            .map(|LineBlame { text, commit }| BlameCell {
+                text,
+                commit,
+                hover,
+                on_card,
+                entered,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let commits = blame.map(|blame| blame.commits).unwrap_or_default();
+    rsx! {
+        {outside_note}
+        if let Some(note) = note {
+            p { class: "file-note", "{note}" }
+        }
+        div { class: "diff-rows",
+            for (index, row) in lines.rows.iter().enumerate() {
+                {diff_line(row, LineNumbers::Shown, marks, blames.get(index).cloned())}
             }
-            {lines_not_shown(diff.more)}
+        }
+        {lines_not_shown(lines.more)}
+        if !commits.is_empty() || !blames.is_empty() {
+            BlameCard { agent, hover, on_card, commits, github }
         }
     }
 }
@@ -1213,7 +1055,7 @@ fn FileContent(
 /// The line a link marks, and the lines a recent read again changed. An older update marks
 /// none: a view drawn again later, as after a switch back to the agent, does not play it again.
 fn line_marks(line: Option<u32>, update: Option<&FileUpdate>) -> LineMarks<'_> {
-    match update.filter(|update| is_recent(update, SystemTime::now())) {
+    match update.filter(|update| file_content::is_recent(update, SystemTime::now())) {
         Some(update) => LineMarks {
             marked: line,
             updated: &update.lines,
@@ -1225,15 +1067,6 @@ fn line_marks(line: Option<u32>, update: Option<&FileUpdate>) -> LineMarks<'_> {
         },
         None => LineMarks::marked(line),
     }
-}
-
-/// Whether `update` came less than `UPDATE_SHOWN_FOR` before `now`.
-fn is_recent(update: &FileUpdate, now: SystemTime) -> bool {
-    update
-        .at
-        .to_system_time()
-        .and_then(|at| now.duration_since(at).ok())
-        .is_some_and(|age| age < UPDATE_SHOWN_FOR)
 }
 
 /// What the foot says of the file.
@@ -1252,21 +1085,8 @@ enum FootNote {
 fn FileFoot(agent: AgentId, note: FootNote, freshness: FileFreshness) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context();
-    let now = now();
-    let reading = freshness.reread != Reread::Idle;
-    let updated = freshness
-        .update
-        .as_ref()
-        .is_some_and(|update| is_recent(update, now));
-    let read = freshness.read_at.and_then(|read_at| {
-        let time = format::time_of_day(read_at)?;
-        let ago = format::ago(read_at, now);
-        Some(if ago == format::NOW {
-            format!("Read at {time}")
-        } else {
-            format!("Read at {time}, {ago}")
-        })
-    });
+    let read = ReadState::of(&freshness, now());
+    let reading = read == Some(ReadState::Reading);
     let reload_keys = cockpit.state.read().prefs.keys.shown(Command::ReloadFile);
     rsx! {
         div { class: "file-foot",
@@ -1278,15 +1098,20 @@ fn FileFoot(agent: AgentId, note: FootNote, freshness: FileFreshness) -> Element
                     },
                 }
             }
-            if reading {
-                span { class: "file-freshness",
-                    span { class: "spinner", aria_hidden: true }
-                    "Reading…"
-                }
-            } else if updated {
-                span { class: "file-freshness updated", role: "status", "Updated just now" }
-            } else if let Some(read) = read {
-                span { class: "file-freshness", "{read}" }
+            match &read {
+                Some(ReadState::Reading) => rsx! {
+                    span { class: "file-freshness",
+                        span { class: "spinner", aria_hidden: true }
+                        {ReadState::Reading.words()}
+                    }
+                },
+                Some(ReadState::Updated) => rsx! {
+                    span { class: "file-freshness updated", role: "status", {ReadState::Updated.words()} }
+                },
+                Some(ReadState::ReadAt(words)) => rsx! {
+                    span { class: "file-freshness", "{words}" }
+                },
+                None => rsx! {},
             }
             button {
                 class: "file-reload",
@@ -1297,93 +1122,5 @@ fn FileFoot(agent: AgentId, note: FootNote, freshness: FileFreshness) -> Element
                 "Reload"
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn labels(tabs: &[&str]) -> Vec<String> {
-        let tabs: Vec<PathBuf> = tabs.iter().map(PathBuf::from).collect();
-        tab_labels(PathStyle::Unix, &tabs)
-    }
-
-    #[test]
-    fn a_tab_shows_its_name_and_only_the_folders_that_tell_it_apart() {
-        assert_eq!(
-            labels(&[
-                "src/error.rs",
-                "/work/app_feature/src/tokens/unexpected_token.rs"
-            ]),
-            ["error.rs", "unexpected_token.rs"]
-        );
-        assert_eq!(
-            labels(&["src/lib.rs", "tests/lib.rs", "src/main.rs"]),
-            ["src/lib.rs", "tests/lib.rs", "main.rs"]
-        );
-        // The relative path has no more folders: the other tab shows the one beyond.
-        assert_eq!(
-            labels(&["src/lib.rs", "/work/app_feature/src/lib.rs"]),
-            ["src/lib.rs", "app_feature/src/lib.rs"]
-        );
-        let tabs: Vec<PathBuf> = [
-            r"src\lib.rs",
-            r"Tests\lib.rs",
-            r"C:\work\feature\SRC\lib.rs",
-        ]
-        .iter()
-        .map(PathBuf::from)
-        .collect();
-        assert_eq!(
-            tab_labels(PathStyle::Windows, &tabs),
-            [r"src\lib.rs", r"Tests\lib.rs", r"feature\SRC\lib.rs"]
-        );
-    }
-
-    #[test]
-    fn a_path_outside_the_folder_shows_under_the_folder_beside_it() {
-        let folder = Path::new("/work/app");
-
-        let inside = ShortPath::new(folder, Path::new("/work/app/src/main.rs"));
-        let beside = ShortPath::new(
-            folder,
-            Path::new("/work/app_GH42Q-a-long-branch-name/crates/lexer/src/position.rs"),
-        );
-
-        assert_eq!(
-            inside,
-            ShortPath {
-                root: None,
-                rest: "src/main.rs".to_owned()
-            }
-        );
-        assert_eq!(
-            beside,
-            ShortPath {
-                root: Some("app_GH42Q-a-long-branch-name/".to_owned()),
-                rest: "crates/lexer/src/position.rs".to_owned()
-            }
-        );
-
-        let folder = Path::new(r"C:\work\app");
-        assert_eq!(
-            ShortPath::new(folder, Path::new("c:/work/app/src/main.rs")),
-            ShortPath {
-                root: None,
-                rest: r"src\main.rs".to_owned()
-            }
-        );
-        assert_eq!(
-            ShortPath::new(folder, Path::new("C:/work/app_feature/src/lib.rs")),
-            ShortPath {
-                root: Some(r"app_feature\".to_owned()),
-                rest: r"src\lib.rs".to_owned()
-            }
-        );
-        assert_eq!(
-            full_path(folder, Path::new("src/main.rs")),
-            r"C:\work\app\src\main.rs"
-        );
     }
 }

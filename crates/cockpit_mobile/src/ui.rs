@@ -9,6 +9,9 @@ mod cards;
 mod chat_scroll;
 mod composer;
 mod exited_bar;
+mod file;
+mod files;
+mod growing;
 mod host_key;
 mod icons;
 mod images;
@@ -21,6 +24,7 @@ mod presence;
 mod quotes;
 mod ssh_key;
 mod stopped;
+mod tabs;
 mod waiting;
 
 pub use app::App;

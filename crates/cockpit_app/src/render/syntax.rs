@@ -151,6 +151,11 @@ impl Language {
         Self::from_syntax(syntax)
     }
 
+    /// Its name for people, such as "Rust".
+    pub fn name(self) -> &'static str {
+        self.syntax().map_or("", |syntax| syntax.name.as_str())
+    }
+
     fn from_syntax(syntax: &SyntaxReference) -> Option<Self> {
         if syntax.name == PLAIN_TEXT_SYNTAX {
             return None;

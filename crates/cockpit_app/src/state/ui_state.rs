@@ -1,7 +1,7 @@
 //! What the window shows besides the daemon's data: the selected agent, open menus and dialogs.
 //! Drafts are apart, in `drafts`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -800,15 +800,12 @@ impl FileView {
     /// The tabs, each once: the changed files, then the opened files, without the closed ones.
     /// The shown file always has its tab.
     pub fn tabs(&self, changed: &[PathBuf]) -> Vec<PathBuf> {
-        let mut tabs: Vec<PathBuf> = Vec::new();
-        let open = changed.iter().chain(&self.opened);
-        for path in open.chain([&self.path]) {
-            let shown = *path == self.path || !self.closed.contains(path);
-            if shown && !tabs.contains(path) {
-                tabs.push(path.clone());
-            }
-        }
-        tabs
+        let mut seen: HashSet<&PathBuf> = HashSet::new();
+        let open = changed.iter().chain(&self.opened).chain([&self.path]);
+        open.filter(|path| **path == self.path || !self.closed.contains(*path))
+            .filter(|path| seen.insert(path))
+            .cloned()
+            .collect()
     }
 }
 
@@ -918,6 +915,9 @@ pub struct Shown {
     pub dictation: bool,
     /// The programs each machine runs agents in, with their versions.
     pub harnesses: bool,
+    /// The files of the main window's docks. Without them, only the files of the pop-out windows are
+    /// read: an app that shows one screen at a time turns this on while a file is on it.
+    pub files: bool,
 }
 
 impl Shown {
@@ -926,6 +926,7 @@ impl Shown {
         terminals: true,
         dictation: true,
         harnesses: true,
+        files: true,
     };
 }
 

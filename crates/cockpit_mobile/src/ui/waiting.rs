@@ -148,7 +148,7 @@ pub fn MessagesOnTheirWay(agent: AgentId) -> Element {
                 }
                 if !message.text.is_empty() {
                     div { class: "user-bubble",
-                        Markdown { markdown: message.text, folder: message.folder }
+                        Markdown { agent, markdown: message.text, folder: message.folder }
                     }
                 }
                 span { class: "message-time", "{waiting_messages::SENDING}" }

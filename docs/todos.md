@@ -64,6 +64,7 @@ Ideas and fixes noted for later. None of them is planned yet.
 - **The origin of joined messages.** When Claude Code joins two sent messages into one echo, the transcript's message takes the first one's origin, so a task's message joined after a typed one reads as typed, and the other way round.
 - **The mobile app's web view can run out of memory.** Android then ends the whole app, because nothing answers when the page's process stops (`onRenderProcessGone`). The app could load its page again instead. Each image of a chat is also held about four times: in the transcript, shared for drawing, and twice as an address in the page. Serving images from an address of the app would leave one copy.
 - **A selection in the text Claude is writing.** Text selected in the paragraph that still grows loses its selection at each update, on the desktop and on the phone: the page's text changes under it. Finished paragraphs keep theirs.
+- **What the phone's file page lacks.** Its lines cannot be quoted in a message, as mockup 25 has it, the whole file cannot be copied, and the lines a new read changed are not marked. The desktop's file view has the last two.
 
 ## Not checked yet
 

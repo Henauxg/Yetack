@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use cockpit_protocol::{EditTexts, FileEdit, ItemBody, ToolCallStatus};
+use cockpit_protocol::{EditTexts, FileEdit, ItemBody, ToolCallStatus, TranscriptItem};
 
 use super::transcript::Transcript;
 use crate::path_style::{PARENT, PathStyle};
@@ -154,10 +154,19 @@ pub fn edits_for<'transcript>(
     folder: &Path,
     path: &Path,
 ) -> Vec<&'transcript FileEdit> {
+    edits_among(transcript.items(), folder, path)
+}
+
+/// As [`edits_for`], among `items`.
+pub fn edits_among<'items>(
+    items: impl Iterator<Item = &'items TranscriptItem>,
+    folder: &Path,
+    path: &Path,
+) -> Vec<&'items FileEdit> {
     let style = PathStyle::of(folder);
     let path = path.to_string_lossy();
     let mut edits = Vec::new();
-    for item in transcript.items() {
+    for item in items {
         let (ItemBody::ToolCall(call) | ItemBody::Subagent(call)) = &item.body else {
             continue;
         };

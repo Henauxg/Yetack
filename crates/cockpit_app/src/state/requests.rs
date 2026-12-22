@@ -516,7 +516,11 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     };
     let files_pane_open = file_tree::pane_open(state, agent);
     let cleared = file_tree::cleared(state, agent).cloned();
-    let open_files = state.ui.shown_files(agent);
+    let open_files = if state.ui.shown.files {
+        state.ui.shown_files(agent)
+    } else {
+        state.ui.window_files(agent)
+    };
     let Some(entry) = state.agents.get_mut(&agent) else {
         return requests;
     };
@@ -1747,6 +1751,7 @@ mod tests {
     use crate::prefs::CommentPlacement;
     use crate::state::app_state::ConnectionState;
     use crate::state::docks::Dock;
+    use crate::state::file_reread;
     use crate::state::fixtures::{MACHINE, state_with, summary, the_machine_mut};
     use crate::state::folder_field::{self, FieldOwner};
     use crate::state::pages::Page;
@@ -1809,6 +1814,7 @@ mod tests {
             terminals: false,
             dictation: false,
             harnesses: false,
+            files: false,
         });
 
         let shown_parts = [
@@ -1824,6 +1830,31 @@ mod tests {
         for method in [Method::AgentHistory, Method::AgentDetails] {
             assert!(chat.contains(&method), "{method:?} in {chat:?}");
         }
+    }
+
+    #[test]
+    fn a_file_no_screen_shows_is_read_once_one_does() {
+        let mut state = connected_with_selection();
+        let agent = state.ui.selected.unwrap();
+        state.ui.shown.files = false;
+        actions::open_file(&mut state, agent, PathBuf::from("src/main.rs"), None);
+        let reads = |state: &mut AppState| {
+            let asked = methods(&needed_requests(state));
+            let reads = asked
+                .iter()
+                .filter(|&&method| method == Method::AgentReadFile);
+            reads.count()
+        };
+
+        let covered = reads(&mut state);
+        file_reread::reread(&mut state, agent);
+        let marked = reads(&mut state);
+        state.ui.shown.files = true;
+        let shown = reads(&mut state);
+        let again = reads(&mut state);
+
+        assert_eq!((covered, marked), (0, 0));
+        assert_eq!((shown, again), (1, 0));
     }
 
     #[test]
@@ -2074,7 +2105,7 @@ mod tests {
             None,
             FoundAmong::ListedFiles,
         );
-        crate::state::file_reread::reread(&mut state, agent);
+        file_reread::reread(&mut state, agent);
         needed_requests(&mut state);
         let gone = ErrorBody::new(ErrorCode::NotFound, "notes.md does not exist".to_owned());
 
@@ -2128,7 +2159,7 @@ mod tests {
             None,
             FoundAmong::ListedFiles,
         );
-        crate::state::file_reread::reread(&mut state, agent);
+        file_reread::reread(&mut state, agent);
         needed_requests(&mut state);
         let purpose = Purpose::ReadFile {
             agent,
@@ -2412,12 +2443,12 @@ mod tests {
         let (mut state, path) = not_found_yet();
         let agent = AgentId::new(1);
 
-        crate::state::file_reread::reread(&mut state, agent);
+        file_reread::reread(&mut state, agent);
         let looked_again = state.agents[&agent].files[&path].clone();
         needed_requests(&mut state);
         read_answer(&mut state, &path, None, Ok(quick_not_found()));
         let run = start(&mut state, &path, IgnoredSearch::All);
-        crate::state::file_reread::reread(&mut state, agent);
+        file_reread::reread(&mut state, agent);
         let during = not_found(&state, &path);
         let nothing = ResponseBody::FileNotFound {
             ignored: IgnoredSearched::All { files: 9 },
@@ -2435,7 +2466,7 @@ mod tests {
         let (mut state, path) = not_found_yet();
         let agent = AgentId::new(1);
         start(&mut state, &path, IgnoredSearch::All);
-        crate::state::file_reread::reread(&mut state, agent);
+        file_reread::reread(&mut state, agent);
 
         actions::stop_search(&mut state, agent, &path);
 
@@ -2506,7 +2537,7 @@ mod tests {
     fn a_window_reads_its_file_again_while_the_main_window_shows_another_agent() {
         let (mut state, agent, path) = popped_out_behind_another_agent();
 
-        crate::state::file_reread::reread(&mut state, agent);
+        file_reread::reread(&mut state, agent);
         let requests = needed_requests(&mut state);
 
         let read = Purpose::ReadFile {

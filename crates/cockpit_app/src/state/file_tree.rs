@@ -60,6 +60,16 @@ pub struct FileTree {
     pub locations: Locations,
 }
 
+impl FileTree {
+    /// The filter the rows follow. A search goes through all the files.
+    pub fn shown_filter(&self) -> TreeFilter {
+        match self.search {
+            Some(_) => TreeFilter::All,
+            None => self.filter,
+        }
+    }
+}
+
 /// Where the files the agent changed are now, as the daemon last said (`agent.locate_files`). A
 /// file it moved shows under "Changed" where it went, and a file gone from its path shows dimmed.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1671,7 +1681,8 @@ pub fn reset_width(state: &mut AppState) {
     state.prefs.files_pane.width = None;
 }
 
-fn set_pane(state: &mut AppState, agent: AgentId, pane: PaneState) {
+/// Opens the agent's files pane, or closes it: its folders are listed only while it is open.
+pub fn set_pane(state: &mut AppState, agent: AgentId, pane: PaneState) {
     let Some(machine) = state.daemon_machine(agent).map(str::to_owned) else {
         return;
     };

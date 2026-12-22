@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use cockpit_app::state::actions::Direction;
+use cockpit_app::state::file_names::{ShortPath, full_path};
 use cockpit_app::state::{file_list, terminals};
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
@@ -11,7 +12,7 @@ use dioxus::prelude::*;
 use crate::bridge::{self, HIGHLIGHTED_CLASS, HIGHLIGHTED_ENTRY_ID};
 use crate::connection::Cockpit;
 use crate::ui::dialogs::{PointerMoves, use_pointer_moves};
-use crate::ui::file_view::{self, CLOSE_TAB_KEY, ShortPath};
+use crate::ui::file_view::CLOSE_TAB_KEY;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::Presence;
 use crate::ui::splitter::FILE_VIEW_ID;
@@ -93,7 +94,7 @@ fn rows(folder: &Path, shown: Option<&Path>, paths: Vec<PathBuf>) -> Vec<Row> {
             Row {
                 name: name.to_owned(),
                 folders,
-                full: file_view::full_path(folder, &path),
+                full: full_path(folder, &path),
                 shown: Some(path.as_path()) == shown,
                 path,
             }

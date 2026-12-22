@@ -17,9 +17,10 @@ use super::exited_bar::ExitedBarView;
 use super::icons::{Icon, IconKind};
 use super::images::Thumbnails;
 use super::markdown::Markdown;
-use super::parts::{AppBar, Empty, Fold, Lead};
+use super::parts::{AgentGone, AppBar, FileNameLink, Fold, Lead};
 use super::presence::use_presence;
 use super::quotes::{QuoteField, QuoteLayer};
+use super::tabs::TabsButton;
 use super::waiting::{MessagesOnTheirWay, WaitingMessages};
 use crate::chat_view::{
     self, CallLine, ChatView, CountedEdits, FoldKey, HistoryLine, Step, StepShape,
@@ -72,14 +73,7 @@ pub fn AgentPage(agent: AgentId) -> Element {
     });
     let Some(view) = view() else {
         return rsx! {
-            AppBar { title: String::new(), lead: Lead::Back }
-            main { class: "page-scroll",
-                Empty {
-                    icon: IconKind::Info,
-                    title: "The agent is gone",
-                    text: "It closed, or its server no longer lists it.",
-                }
-            }
+            AgentGone { lead: Lead::Back }
         };
     };
     let ChatView {
@@ -104,6 +98,7 @@ pub fn AgentPage(agent: AgentId) -> Element {
                 }
                 span { class: "place", "{place}" }
             },
+            TabsButton { agent }
         }
         ChatScroll { agent, new,
             div { class: "chat",
@@ -199,7 +194,7 @@ fn StepView(agent: AgentId, step: Step, folds: Folds) -> Element {
                 if !text.is_empty() {
                     div { class: "user-bubble",
                         div { class: "quotable", "data-quote-item": "{id.get()}",
-                            Markdown { markdown: text, folder }
+                            Markdown { agent, markdown: text, folder }
                         }
                     }
                 }
@@ -212,7 +207,7 @@ fn StepView(agent: AgentId, step: Step, folds: Folds) -> Element {
             div { class: "step agent-says{linked}",
                 span { class: "step-dot", aria_hidden: true }
                 div { class: "quotable", "data-quote-item": "{id.get()}",
-                    Markdown { markdown, folder }
+                    Markdown { agent, markdown, folder }
                 }
             }
         },
@@ -377,21 +372,31 @@ fn CallView(
     let open = foldable && folds.open(fold, false, |held| held == item);
     let stop = use_presence((stage == CallStage::Running).then_some(()));
     let class = step_class(StepState::from(stage));
+    let label = match &file {
+        Some(file) => format!("{name} {}", file.name),
+        None => name.clone(),
+    };
     rsx! {
         div { class: "step {class} step-call{linked}",
             span { class: "step-dot", aria_hidden: true }
             div { class: "call-row",
-                button {
-                    class: "tool-head",
-                    r#type: "button",
-                    disabled: !foldable,
-                    aria_expanded: foldable.then_some(open),
-                    onclick: move |_| {
-                        folds.decide(fold, !open);
-                    },
+                div { class: "tool-head",
+                    // The whole line folds, but for the file's name, which opens the file: a button
+                    // cannot hold another one.
+                    if foldable {
+                        button {
+                            class: "tool-cover",
+                            r#type: "button",
+                            aria_label: "{label}",
+                            aria_expanded: open,
+                            onclick: move |_| {
+                                folds.decide(fold, !open);
+                            },
+                        }
+                    }
                     span { class: "tool-name", "{name}" }
                     if let Some(file) = file {
-                        span { class: "path-link", "{file}" }
+                        FileNameLink { agent, file }
                     }
                     if let Some(changes) = changes {
                         span { class: "line-changes",

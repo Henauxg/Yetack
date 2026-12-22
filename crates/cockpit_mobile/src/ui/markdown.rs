@@ -1,21 +1,56 @@
 //! Claude's Markdown, as the shared parser reads it.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use cockpit_app::render::{self, Block, Inline};
+use cockpit_app::render::{self, Block, FileRef, Inline};
+use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
+use super::growing::use_growing;
+use crate::phone::Phone;
 use crate::platform::Platform;
+
+/// The blocks of a file drawn at once, about three screens of a phone, and those each pause adds.
+const FIRST_BLOCKS: usize = 40;
+const MORE_BLOCKS: usize = 40;
+
+/// The agent whose files the links of a text open.
+#[derive(Clone, Copy)]
+struct LinksOf(AgentId);
 
 /// The Markdown parses here: a component draws again only when its text changes, so the other
 /// messages of a chat that grows are not parsed again.
 #[component]
-pub fn Markdown(markdown: String, folder: PathBuf) -> Element {
+pub fn Markdown(agent: AgentId, markdown: String, folder: PathBuf) -> Element {
     let blocks = render::parse_markdown(&markdown, &folder);
     rsx! {
+        MarkdownBlocks { agent, blocks: Arc::new(blocks) }
+    }
+}
+
+/// Markdown parsed already.
+#[component]
+pub fn MarkdownBlocks(agent: AgentId, blocks: Arc<Vec<Block>>) -> Element {
+    use_context_provider(|| LinksOf(agent));
+    rsx! {
         div { class: "markdown",
-            for block in blocks {
+            for block in blocks.iter().cloned() {
                 BlockView { block }
+            }
+        }
+    }
+}
+
+/// The blocks of a file, the first ones at once and the others after them.
+#[component]
+pub fn LongMarkdown(agent: AgentId, blocks: Arc<Vec<Block>>) -> Element {
+    let drawn = use_growing(blocks.len(), FIRST_BLOCKS, MORE_BLOCKS);
+    use_context_provider(|| LinksOf(agent));
+    rsx! {
+        div { class: "markdown",
+            for (at , block) in blocks.iter().take(drawn).cloned().enumerate() {
+                BlockView { key: "{at}", block }
             }
         }
     }
@@ -118,9 +153,8 @@ fn InlineView(inline: Inline) -> Element {
         Inline::Link { url, content } => rsx! {
             WebLink { url, content }
         },
-        // The phone has no file view yet: a file shows as its name.
         Inline::File(file) => rsx! {
-            span { class: "file-link", "{file.text}" }
+            FileLink { file }
         },
         Inline::Image { alt, .. } => rsx! {
             span { class: "md-image", "{alt}" }
@@ -131,6 +165,33 @@ fn InlineView(inline: Inline) -> Element {
         Inline::Task { done } => rsx! {
             span { class: "md-task", if done { "☑ " } else { "☐ " } }
         },
+    }
+}
+
+/// A file's name that opens the file, on its line when it names one. No button: a selection of the
+/// text could not go through one.
+#[component]
+fn FileLink(file: FileRef) -> Element {
+    let phone: Phone = use_context();
+    let LinksOf(agent) = use_context();
+    let FileRef { text, path, line } = file;
+    let open = use_callback(move |()| {
+        let path = PathBuf::from(&path);
+        phone.update(|state, own| own.open_file(state, agent, path, line));
+    });
+    rsx! {
+        span {
+            class: "file-link",
+            role: "link",
+            tabindex: 0,
+            onclick: move |_| open.call(()),
+            onkeydown: move |event: KeyboardEvent| {
+                if event.key() == Key::Enter {
+                    open.call(());
+                }
+            },
+            "{text}"
+        }
     }
 }
 
@@ -152,5 +213,26 @@ fn WebLink(url: String, content: Vec<Inline>) -> Element {
         if refused() {
             span { class: "md-link-refused", " (cannot open)" }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::growing::testing::first_edits;
+
+    #[test]
+    fn a_long_file_draws_a_part_at_a_time() {
+        let draws = |count: usize| {
+            let block = Block::Paragraph(vec![Inline::Text("A line.".to_owned())]);
+            let props = LongMarkdownProps {
+                agent: AgentId::new(1),
+                blocks: Arc::new(vec![block; count]),
+            };
+            first_edits(LongMarkdown, props)
+        };
+
+        assert_eq!(draws(2_000), draws(FIRST_BLOCKS));
+        assert!(draws(2) < draws(FIRST_BLOCKS));
     }
 }

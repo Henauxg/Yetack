@@ -11,6 +11,8 @@ mod arguments;
 mod chat_view;
 mod composer_view;
 mod demo;
+mod file_view;
+mod files_view;
 mod key;
 mod left_keys;
 mod machines_view;
@@ -27,6 +29,7 @@ mod server_link;
 mod server_shell;
 mod startup;
 mod storage;
+mod tabs_view;
 mod ui;
 mod waiting_view;
 

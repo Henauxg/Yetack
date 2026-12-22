@@ -17,9 +17,8 @@ use cockpit_app::prefs::{CommentPlacement, Dock, GroupBy, ProjectRule, ProjectSp
 use cockpit_app::sample::{
     self, APPROVAL_AGENT, BENCHMARK_AGENT, CHANGELOG_FILE, COUNT_ANSWER, COUNT_ITEM, ERROR_FILE,
     FUZZ_TASK, GONE_FOLDER, LEXER_FILE, LEXER_LINE_AFTER, LEXER_LINE_BEFORE, LIVE_AGENT,
-    LOOKUP_ANSWER, LOOKUP_ITEM, MAP_AGENT, PARSER_BENCH_WORKTREE, PARSER_COLUMNS_WORKTREE,
-    PARSER_FOLDER, PLAN_AGENT, POSITION_FILE, QUESTION_AGENT, SIGN_IN_AGENT, SummaryParts,
-    TEST_FILE, TEST_TEXT,
+    LOOKUP_ANSWER, LOOKUP_ITEM, MAP_AGENT, PARSER_FOLDER, PLAN_AGENT, QUESTION_AGENT,
+    SIGN_IN_AGENT, SummaryParts, TEST_FILE, files,
 };
 use cockpit_app::state::daemon_probe::{
     DaemonOwner, DaemonProbe, InstalledDaemon, LinuxCpu, PackageFormat, ServerInstall,
@@ -44,27 +43,26 @@ use cockpit_app::state::update_plan::{
 };
 use cockpit_app::state::{
     AgentEntry, AppState, Block, ConnectionState, Drafts, Loadable, MachineState, Popover,
-    Utf16Offset, ViewMode, actions, file_edits, machines, quotes, resume, sending, source_stop,
-    terminals,
+    Utf16Offset, ViewMode, actions, machines, quotes, resume, sending, source_stop, terminals,
 };
 use cockpit_client::RequestError;
 use cockpit_protocol::{
     AgentDetails, AgentHistory, AgentId, AgentLoad, AgentStatus, Answer, AnswerState, Approval,
-    BackgroundTaskStatus, Base64, BlameRun, BranchState, BuildCommit, CheckoutKind, CheckoutState,
+    BackgroundTaskStatus, BlameRun, BranchState, BuildCommit, CheckoutKind, CheckoutState,
     ClaudeDefaults, ClaudeRoute, CommandChanges, CommandKind, CommandLoad, Commit, CommitHash,
     CommitTexts, Completeness, ConversationSize, Cores, CostUsd, CredentialSource, DaemonId,
     DirEntry, DirListing, Effort, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody,
     ErrorCode, FileChange, FileStatus, GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus,
-    HarnessKind, HarnessLoad, HistoryPage, IgnoredSearch, IgnoredSearched, Image, ImageMediaType,
-    ItemBody, ItemId, LineCounts as GitLineCounts, LoadAverage, LoadHistory, LogEntry, LoginKind,
-    MachineLoad, MachineTerminalInfo, McpServerStatus, NOT_SERVING_HINT, Notes, OlderItems,
-    OnRemote, PROTOCOL_VERSION, PastSession, PlanUsage, Position, ProcessId, Profile, ProfileId,
-    ProfileSpend, ProfileState, Prompt, PromptId, RateLimitStatus, ReleaseVersion, Remote,
-    Repository, Request, ResourceUse, ResponseBody, ScheduledPrompt, ScheduledPromptId,
-    SendTrigger, ServerLoad, ServerPoint, SessionId, ShellChoice, SignIn, SignInWait, SlashCommand,
-    SpeechHintsFile, SubagentRun, SubagentStatus, TaskId, TaskProgress, TaskStatus, TerminalChange,
-    TerminalId, TerminalInfo, TerminalOwner, TerminalUpdate, Timestamp, TranscriptItem, Upstream,
-    UsageWindow, UserMessage, WaitingPrompt, WaitingState, WindowUsage, is_pdf_name,
+    HarnessKind, HarnessLoad, HistoryPage, ItemBody, ItemId, LineCounts as GitLineCounts,
+    LoadAverage, LoadHistory, LogEntry, LoginKind, MachineLoad, MachineTerminalInfo,
+    McpServerStatus, NOT_SERVING_HINT, Notes, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession,
+    PlanUsage, Position, ProcessId, Profile, ProfileId, ProfileSpend, ProfileState, Prompt,
+    PromptId, RateLimitStatus, ReleaseVersion, Remote, Repository, Request, ResourceUse,
+    ResponseBody, ScheduledPrompt, ScheduledPromptId, SendTrigger, ServerLoad, ServerPoint,
+    SessionId, ShellChoice, SignIn, SignInWait, SlashCommand, SpeechHintsFile, SubagentRun,
+    SubagentStatus, TaskId, TaskProgress, TaskStatus, TerminalChange, TerminalId, TerminalInfo,
+    TerminalOwner, TerminalUpdate, Timestamp, TranscriptItem, Upstream, UsageWindow, UserMessage,
+    WaitingPrompt, WaitingState, WindowUsage,
 };
 use dioxus::prelude::{Signal, WritableExt};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -247,11 +245,6 @@ const NOT_STARTED_LOG: &str = "INFO reading the state folder\nyetack: cannot bin
 /// Where the demo's servers keep their daemon.
 const SERVER_DAEMON: &str = "/opt/yetack/bin/yetack";
 
-/// The files git ignores in the parser's folder, as a full search counts them.
-const DEMO_IGNORED_FILES: u32 = 1_284;
-/// A file in a folder git ignores, which a link by name opens.
-const DEMO_IGNORED_FILE: &str = ".scratch/bench-notes.md";
-const DEMO_IGNORED_TEXT: &str = "Parse times on the large sample, before and after the cache.\n";
 const PLATFORM_FOLDER: &str = "/home/dev/projects/acme-platform";
 
 /// How long the demo's running tool calls have run when the window opens.
@@ -270,9 +263,6 @@ const CONSOLE_PROFILE: u32 = 4;
 /// What the Console account's agents spent on this computer, and since how long ago.
 const CONSOLE_SPENT: f64 = 5.47;
 const CONSOLE_COUNT_AGE: Duration = Duration::from_secs(2 * 24 * 3600 + 3 * 3600);
-
-/// A one-page PDF in the parser's folder, written by hand in plain ASCII.
-const GRAMMAR_PDF: &str = include_str!("../assets/demo-grammar.pdf");
 
 /// The second machine: a server with agents of its own.
 const SERVER: MachineId = MachineId::new(1);
@@ -318,294 +308,6 @@ pub const LIVE_TICK: Duration = Duration::from_millis(1500);
 const DEMO_FILL_VARIABLE: &str = "YETACK_DEMO_FILL";
 /// The first id of those entries, after every other demo entry.
 const FILL_FIRST_ID: u32 = 10_000;
-
-/// Files of the columns worktree: one the agent changed, one it only read, and a name the parser's
-/// own folder has too.
-const TOKEN_FILE: &str = "crates/calc-lexer/src/tokens/unexpected_token.rs";
-const WORKTREE_LIB_FILE: &str = "crates/calc-lexer/src/lib.rs";
-const LIB_FILE: &str = "src/lib.rs";
-
-const TOKEN_TEXT: &str = "use crate::position::Position;
-
-/// A token the parser did not expect, with where it starts.
-pub struct UnexpectedToken {
-    pub text: String,
-    pub at: Position,
-}
-";
-
-const POSITION_TEXT: &str = "/// Where a token starts, as editors count: lines and columns from 1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Position {
-    pub line: u32,
-    pub column: u32,
-}
-
-impl Position {
-    pub fn start() -> Self {
-        Self { line: 1, column: 1 }
-    }
-
-    /// Moves past `character`: a new line starts again at column 1.
-    pub fn advance(&mut self, character: char) {
-        if character == '\\n' {
-            self.line += 1;
-            self.column = 1;
-        } else {
-            self.column += 1;
-        }
-    }
-}
-";
-
-const WORKTREE_LIB_TEXT: &str = "pub mod position;
-pub mod tokens;
-
-pub use position::Position;
-";
-
-const LIB_TEXT: &str = "mod error;
-mod lexer;
-
-pub use error::ParseError;
-";
-
-const CARGO_TEXT: &str = "[package]
-name = \"calc-parser\"
-version = \"0.4.0\"
-edition = \"2024\"
-
-[dependencies]
-
-[dev-dependencies]
-criterion = \"0.5\"
-
-[[bench]]
-name = \"eval\"
-harness = false
-";
-
-const README_TEXT: &str = "# calc-parser
-
-Parses and evaluates arithmetic expressions, and says where an error is: line and column.
-
-    cargo run -- \"1 + 2 * 3\"
-";
-
-const MAIN_TEXT: &str = "use calc_parser::parse;
-
-fn main() {
-    let input = std::env::args().nth(1).unwrap_or_default();
-    match parse(&input) {
-        Ok(value) => println!(\"{value}\"),
-        Err(error) => eprintln!(\"{}:{}: {}\", error.line, error.column, error.message),
-    }
-}
-";
-
-const PARSER_TEXT: &str = "use crate::error::ParseError;
-use crate::lexer::tokens;
-
-/// Parses `input` and evaluates it.
-pub fn parse(input: &str) -> Result<f64, ParseError> {
-    let tokens = tokens(input);
-    evaluate(&tokens)
-}
-";
-
-const TOKEN_KIND_TEXT: &str = "/// What a token is.
-pub enum TokenKind {
-    Number,
-    Operator,
-    Parenthesis,
-}
-";
-
-const BENCH_TEXT: &str = "use criterion::{criterion_group, criterion_main, Criterion};
-
-fn deep_nesting(c: &mut Criterion) {
-    let input = format!(\"{}1{}\", \"(\".repeat(200), \")\".repeat(200));
-    c.bench_function(\"deep_nesting\", |b| b.iter(|| calc_parser::parse(&input)));
-}
-
-criterion_group!(benches, deep_nesting);
-criterion_main!(benches);
-";
-
-const NOTES_FILE: &str = "AGENTS.md";
-
-const ERROR_AFTER: &str = "/// A parse error, with where it happened.
-pub struct ParseError {
-    pub line: u32,
-    /// Counted from 1, as editors show it.
-    pub column: u32,
-    pub message: String,
-}
-";
-
-/// Long lines, to look at the file view's sideways scroll and its wrap toggle.
-const LEXER_TEXT: &str = "//! Splits an expression into tokens, each with the line and the column where it starts, so that the parser can point at the token an error is about.
-
-use crate::token::{Token, TokenKind};
-
-/// The characters that end a number or a name: an operator, a parenthesis, a comma, or white space between two tokens.
-const SEPARATORS: [char; 12] = ['+', '-', '*', '/', '%', '^', '(', ')', ',', ' ', '\\t', '\\n'];
-
-pub fn tokens(input: &str) -> Vec<Token> {
-    let mut tokens = Vec::new();
-    let (mut line, mut column) = (1, 1);
-    for (offset, character) in input.char_indices() {
-        if character == '\\n' {
-            line += 1;
-            column = 1;
-            continue;
-        }
-        tokens.push(Token { kind: TokenKind::from_char(character), line, column, offset, text: input[offset..offset + character.len_utf8()].to_owned() });
-        column += 1;
-    }
-    tokens
-}
-";
-
-const NOTES_TEXT: &str = "# calc-parser
-
-Notes for agents working in this repository.
-
-- Lines and columns count from 1, as editors show them.
-- Every error carries the line and the column of the token it is about.
-- Run `cargo test` before saying a change is done.
-
-## Error positions
-
-| Input | Error | Line | Column |
-| --- | --- | --- | --- |
-| `1 +` | unexpected end | 1 | 4 |
-| `2 * (3` | missing `)` | 1 | 7 |
-
-## Before a release
-
-- [x] Count columns from 1
-- [ ] Report the line of an error in a multi-line input
-- [ ] Add a benchmark for deep nesting, in `benches/`
-";
-
-const CHANGELOG_TEXT: &str = "# Changelog
-
-Every change that a user of calc-parser can notice, newest first.
-
-## 0.4.0
-
-The columns release: every error says where it is.
-
-### Features
-
-- Errors carry the line and the column of the token they are about.
-- `calc --repl` keeps the last 100 expressions, and the up arrow brings them back.
-- Two new functions, `pow` and `sqrt`:
-
-```text
-> pow(2, 10)
-1024
-> sqrt(2)
-1.4142135623730951
-```
-
-### Fixes
-
-- A missing `)` at the end of the input reports its column instead of 0.
-- `1e309` gives an overflow error instead of `inf`.
-
-### Performance
-
-| Benchmark | 0.3.0 | 0.4.0 |
-| --- | --- | --- |
-| eval, 1 kB input | 41 µs | 28 µs |
-| eval, 1 MB input | 46 ms | 30 ms |
-| 500 nested parentheses | 3.1 ms | 0.9 ms |
-
-### Before you update
-
-`ParseError::position` is now a `Span`. Replace `error.position` with `error.span.start`.
-
-### Release checklist
-
-- [x] Bump the version in `Cargo.toml`
-- [x] Run the benchmarks on the release build
-- [ ] Tag `v0.4.0`
-- [ ] Publish the crate
-
-## 0.3.0
-
-- Variables: `let x = 2`, then `x * 3`.
-- Integer division with `//`.
-";
-
-const LICENSE_TEXT: &str = "MIT License
-
-Copyright (c) the calc-parser authors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software.
-";
-
-const GRAMMAR_TEXT: &str = "# Grammar
-
-    expr   = term (('+' | '-') term)*
-    term   = factor (('*' | '/' | '//') factor)*
-    factor = number | name | call | '(' expr ')'
-";
-
-const ERRORS_DOC_TEXT: &str = "---
-title: Errors
-description: How the parser names a bad token.
-tags: [parser, errors]
----
-
-# Errors
-
-Each error names the line and the column of the token it is about, counted from 1.
-";
-
-const REPL_TEXT: &str = "use calc_parser::eval;
-
-fn main() {
-    for line in std::io::stdin().lines().map_while(Result::ok) {
-        println!(\"{:?}\", eval(&line));
-    }
-}
-";
-
-const EVAL_TEXT: &str = "use crate::parser::Expr;
-
-/// Evaluates a parsed expression.
-pub fn eval(expr: &Expr) -> f64 {
-    expr.value()
-}
-";
-
-const SPAN_TEXT: &str =
-    "/// Where a token starts and ends, as editors count: lines and columns from 1.
-pub struct Span {
-    pub start: (u32, u32),
-    pub end: (u32, u32),
-}
-";
-
-const ERRORS_TEST_TEXT: &str = "use calc_parser::parse;
-
-#[test]
-fn a_missing_parenthesis_reports_its_column() {
-    let error = parse(\"2 * (3\").unwrap_err();
-    assert_eq!(error.span.start, (1, 7));
-}
-";
-
-const EVAL_TEST_TEXT: &str = "use calc_parser::eval_str;
-
-#[test]
-fn pow_raises_to_a_power() {
-    assert_eq!(eval_str(\"pow(2, 10)\"), Ok(1024.0));
-}
-";
 
 /// The sidebar's order, top first, as a user arranged it: neither by id nor by status.
 const SIDEBAR_ORDER: [u32; 9] = [
@@ -2757,11 +2459,20 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
             .context
             .map(ResponseBody::ContextUsage)
             .ok_or_else(|| refused(ErrorCode::NotFound, "No context usage in the demo.")),
-        Request::AgentReadFile(params) => read_file(&params.path, params.ignored)
-            .map(|body| with_edits(state, params.agent, body)),
+        Request::AgentReadFile(params) => {
+            files::read_file(&params.path, params.ignored).map(|body| {
+                match state.agents.get(&params.agent) {
+                    // The demo's transcript holds every edit.
+                    Some(entry) => {
+                        files::with_edits(&entry.summary.folder, entry.transcript.items(), body)
+                    }
+                    None => body,
+                }
+            })
+        }
         Request::AgentSpeechHints(params) => Ok(speech_hints(state, params.agent)),
-        Request::AgentListDir(params) => list_dir(&params.path),
-        Request::AgentFindFiles(params) => Ok(find_files(&params.name)),
+        Request::AgentListDir(params) => files::list_dir(&params.path),
+        Request::AgentFindFiles(params) => Ok(files::find_files(&params.name)),
         Request::AgentTerminals(params) => Ok(ResponseBody::Terminals {
             terminals: (params.agent == AgentId::new(TERMINAL_AGENT))
                 .then(|| {
@@ -2929,7 +2640,7 @@ fn claude_defaults(model: Option<&str>) -> ClaudeDefaults {
 /// The parser's lexer as its last commit has it: the agent and a formatter changed three lines
 /// since.
 fn lexer_committed() -> String {
-    LEXER_TEXT
+    files::LEXER_TEXT
         .replace(
             ", so that the parser can point at the token an error is about.",
             ".",
@@ -3082,7 +2793,7 @@ fn demo_git_file(path: &Path) -> GitFile {
     if path == sample::in_folder(PARSER_FOLDER, TEST_FILE) {
         return GitFile::New { head: Some(head) };
     }
-    match files().into_iter().find(|(file, _)| file == path) {
+    match files::files().into_iter().find(|(file, _)| file == path) {
         Some((_, text)) => GitFile::Committed {
             head,
             text: text.to_owned(),
@@ -3460,162 +3171,6 @@ fn refused(code: ErrorCode, message: &str) -> RequestError {
     RequestError::Failed(ErrorBody::new(code, message.to_owned()))
 }
 
-/// The sample's files, absolute, with their text.
-fn files() -> [(PathBuf, &'static str); 27] {
-    [
-        (sample::in_folder(PARSER_FOLDER, "Cargo.toml"), CARGO_TEXT),
-        (sample::in_folder(PARSER_FOLDER, "README.md"), README_TEXT),
-        (sample::in_folder(PARSER_FOLDER, ".gitignore"), "/target\n"),
-        (
-            sample::in_folder(PARSER_FOLDER, IGNORED_FILE),
-            "A build output, which the .gitignore leaves out.\n",
-        ),
-        (sample::in_folder(PARSER_FOLDER, "src/main.rs"), MAIN_TEXT),
-        (
-            sample::in_folder(PARSER_FOLDER, "src/parser.rs"),
-            PARSER_TEXT,
-        ),
-        (
-            sample::in_folder(PARSER_FOLDER, "src/token.rs"),
-            TOKEN_KIND_TEXT,
-        ),
-        (
-            sample::in_folder(PARSER_FOLDER, "benches/eval.rs"),
-            BENCH_TEXT,
-        ),
-        (sample::in_folder(PARSER_FOLDER, ERROR_FILE), ERROR_AFTER),
-        (sample::in_folder(PARSER_FOLDER, TEST_FILE), TEST_TEXT),
-        (sample::in_folder(PARSER_FOLDER, LEXER_FILE), LEXER_TEXT),
-        (sample::in_folder(PARSER_FOLDER, NOTES_FILE), NOTES_TEXT),
-        (sample::in_folder(PARSER_FOLDER, LIB_FILE), LIB_TEXT),
-        (
-            sample::in_folder(PARSER_FOLDER, CHANGELOG_FILE),
-            CHANGELOG_TEXT,
-        ),
-        (sample::in_folder(PARSER_FOLDER, "LICENSE"), LICENSE_TEXT),
-        (
-            sample::in_folder(PARSER_FOLDER, "docs/grammar.md"),
-            GRAMMAR_TEXT,
-        ),
-        (
-            sample::in_folder(PARSER_FOLDER, "docs/grammar.pdf"),
-            GRAMMAR_PDF,
-        ),
-        (
-            sample::in_folder(PARSER_FOLDER, "docs/errors.md"),
-            ERRORS_DOC_TEXT,
-        ),
-        (
-            sample::in_folder(PARSER_FOLDER, "examples/repl.rs"),
-            REPL_TEXT,
-        ),
-        (sample::in_folder(PARSER_FOLDER, "src/eval.rs"), EVAL_TEXT),
-        (sample::in_folder(PARSER_FOLDER, "src/span.rs"), SPAN_TEXT),
-        (
-            sample::in_folder(PARSER_FOLDER, "tests/errors.rs"),
-            ERRORS_TEST_TEXT,
-        ),
-        (
-            sample::in_folder(PARSER_FOLDER, "tests/eval.rs"),
-            EVAL_TEST_TEXT,
-        ),
-        (
-            sample::in_folder(PARSER_COLUMNS_WORKTREE, TOKEN_FILE),
-            TOKEN_TEXT,
-        ),
-        (
-            sample::in_folder(PARSER_COLUMNS_WORKTREE, POSITION_FILE),
-            POSITION_TEXT,
-        ),
-        (
-            sample::in_folder(PARSER_COLUMNS_WORKTREE, WORKTREE_LIB_FILE),
-            WORKTREE_LIB_TEXT,
-        ),
-        (
-            sample::in_folder(PARSER_BENCH_WORKTREE, "README.md"),
-            NOTES_TEXT,
-        ),
-    ]
-}
-
-/// The size of a worktree's `.git` file, which names the main checkout's folder for it.
-const GIT_FILE_SIZE: u64 = 68;
-
-/// The parser's folder and the worktrees beside it, which exist even without a sample file.
-const CHECKOUTS: [&str; 3] = [
-    PARSER_FOLDER,
-    PARSER_COLUMNS_WORKTREE,
-    PARSER_BENCH_WORKTREE,
-];
-
-/// As the daemon lists a folder for the parser agent: the sample's files under it, and the folders
-/// that hold them.
-fn list_dir(path: &Path) -> Result<ResponseBody, RequestError> {
-    let folder = sample::in_folder(PARSER_FOLDER, path);
-    let mut entries: Vec<DirEntry> = Vec::new();
-    for (file, text) in files() {
-        let Ok(rest) = file.strip_prefix(&folder) else {
-            continue;
-        };
-        let mut names = rest.iter();
-        let Some(name) = names.next().map(|name| name.to_string_lossy().into_owned()) else {
-            continue;
-        };
-        let inside = names.next().is_some();
-        let name_is_ignored = name == IGNORED_FOLDER;
-        if entries.iter().any(|entry| entry.name == name) {
-            continue;
-        }
-        entries.push(DirEntry {
-            name,
-            kind: if inside {
-                EntryKind::Folder
-            } else {
-                EntryKind::File
-            },
-            size: (!inside).then(|| u64::try_from(text.len()).unwrap_or(0)),
-            link: EntryLink::Direct,
-            ignore: if name_is_ignored {
-                GitIgnore::Ignored
-            } else {
-                GitIgnore::Kept
-            },
-        });
-    }
-    let checkout = CHECKOUTS.iter().any(|root| folder == Path::new(root));
-    if entries.is_empty() && !checkout {
-        return Err(refused(
-            ErrorCode::NotFound,
-            &format!("{} does not exist", folder.display()),
-        ));
-    }
-    if checkout {
-        // A worktree's `.git` is a file.
-        let main = folder == Path::new(PARSER_FOLDER);
-        entries.push(DirEntry {
-            name: ".git".to_owned(),
-            kind: if main {
-                EntryKind::Folder
-            } else {
-                EntryKind::File
-            },
-            size: (!main).then_some(GIT_FILE_SIZE),
-            link: EntryLink::Direct,
-            ignore: GitIgnore::Ignored,
-        });
-    }
-    entries.sort_by_key(|entry| (entry.kind != EntryKind::Folder, entry.name.to_lowercase()));
-    Ok(ResponseBody::Directory(DirListing {
-        path: folder,
-        entries,
-        completeness: Completeness::Complete,
-    }))
-}
-
-/// The folder the demo project's .gitignore leaves out, and a file in it.
-const IGNORED_FOLDER: &str = "target";
-const IGNORED_FILE: &str = "target/debug/calc-parser.d";
-
 /// Folders of the demo server that hold no agent, past session or sample file.
 const OTHER_FOLDERS: [&str; 5] = [
     "/home/dev/.config/yetack",
@@ -3651,7 +3206,7 @@ fn list_folders(
         let past = recent_sessions(SystemTime::now())
             .into_iter()
             .map(|session| session.folder);
-        let holding = files()
+        let holding = files::files()
             .into_iter()
             .filter_map(|(file, _)| file.parent().map(Path::to_owned));
         let others = OTHER_FOLDERS.iter().map(PathBuf::from);
@@ -3691,106 +3246,6 @@ fn list_folders(
         entries,
         completeness: Completeness::Complete,
     }))
-}
-
-/// As the daemon finds files by name: the sample's files whose name holds `name`.
-fn find_files(name: &str) -> ResponseBody {
-    let needle = name.to_lowercase();
-    let matches = files()
-        .into_iter()
-        .map(|(file, _)| file)
-        .filter(|file| {
-            file.file_name()
-                .is_some_and(|file| file.to_string_lossy().to_lowercase().contains(&needle))
-        })
-        .collect();
-    ResponseBody::FileMatches { matches }
-}
-
-/// A file's answer with the edits `agent` made to it, as the daemon gives them: the demo's
-/// transcript holds them all.
-fn with_edits(state: &AppState, agent: AgentId, body: ResponseBody) -> ResponseBody {
-    let (
-        ResponseBody::File {
-            path: Some(found),
-            text,
-            ignored,
-            ..
-        },
-        Some(entry),
-    ) = (&body, state.agents.get(&agent))
-    else {
-        return body;
-    };
-    let folder = &entry.summary.folder;
-    let relative = file_edits::relative_path(folder, found);
-    let edits = file_edits::edits_for(&entry.transcript, folder, &relative);
-    ResponseBody::File {
-        path: Some(found.clone()),
-        text: text.clone(),
-        edits: Some(edits.into_iter().cloned().collect()),
-        ignored: *ignored,
-    }
-}
-
-/// As the daemon answers for the parser agent: the path itself, else the sample's files whose
-/// path ends with it, one read or several listed. Any PNG is the app's icon, and a PDF comes as
-/// bytes. A name no file has is looked up in [`DEMO_IGNORED_FILE`], the one file git ignores
-/// there, which even the quick lookup finds.
-fn read_file(path: &Path, ignored: IgnoredSearch) -> Result<ResponseBody, RequestError> {
-    if path.extension().is_some_and(|extension| extension == "png") {
-        return Ok(ResponseBody::Image {
-            path: path.to_owned(),
-            image: Image {
-                media_type: ImageMediaType::Png,
-                data: Base64::encode(crate::ICON_PNG),
-            },
-            ignored: false,
-        });
-    }
-    let files = files();
-    let wanted = sample::in_folder(PARSER_FOLDER, path);
-    let matches: Vec<&(PathBuf, &str)> = match files.iter().find(|(file, _)| *file == wanted) {
-        Some(exact) => vec![exact],
-        None => files
-            .iter()
-            .filter(|(file, _)| file.ends_with(path))
-            .collect(),
-    };
-    match matches.as_slice() {
-        [] if PathStyle::Unix.is_absolute(&path.to_string_lossy()) => Err(refused(
-            ErrorCode::NotFound,
-            &format!("{} does not exist", path.display()),
-        )),
-        [] if Path::new(DEMO_IGNORED_FILE).ends_with(path) => Ok(ResponseBody::File {
-            path: Some(sample::in_folder(PARSER_FOLDER, DEMO_IGNORED_FILE)),
-            text: DEMO_IGNORED_TEXT.to_owned(),
-            edits: Some(Vec::new()),
-            ignored: true,
-        }),
-        [] => Ok(ResponseBody::FileNotFound {
-            ignored: match ignored {
-                IgnoredSearch::Quick => IgnoredSearched::Quick,
-                IgnoredSearch::All | IgnoredSearch::Longer => IgnoredSearched::All {
-                    files: DEMO_IGNORED_FILES,
-                },
-            },
-        }),
-        [(path, text)] if is_pdf_name(&path.to_string_lossy()) => Ok(ResponseBody::Pdf {
-            path: path.clone(),
-            data: Base64::encode(text.as_bytes()),
-            ignored: false,
-        }),
-        [(path, text)] => Ok(ResponseBody::File {
-            path: Some(path.clone()),
-            text: (*text).to_owned(),
-            edits: Some(Vec::new()),
-            ignored: false,
-        }),
-        several => Ok(ResponseBody::FileMatches {
-            matches: several.iter().map(|(path, _)| path.clone()).collect(),
-        }),
-    }
 }
 
 /// Brings back an agent the app closed, as a daemon would from its session: on top of the list,
@@ -4319,11 +3774,11 @@ mod tests {
         CHANGELOG_HEADING_AFTER, CHANGELOG_HEADING_BEFORE, LIVE_PAGE_FIRST_ID, LIVE_TICK_FIRST_ID,
     };
     use cockpit_app::state::daemon_update::{DaemonUpdate, FailedUpdate};
-    use cockpit_app::state::{Dialog, HistoryState, WaitingKind};
+    use cockpit_app::state::{Dialog, HistoryState, WaitingKind, file_edits};
     use cockpit_protocol::{
         AgentParams, AnswerParams, ClaudeDefaultsParams, FileEdit, FoldersListParams,
-        HistoryParams, Mark, MarkParams, PathOrigin, PendingId, PlanAnswer, PlanDecision,
-        ProfileParams, PromptDelivery, PromptParams, ReadFileParams, RenameParams,
+        HistoryParams, IgnoredSearch, Mark, MarkParams, PathOrigin, PendingId, PlanAnswer,
+        PlanDecision, ProfileParams, PromptDelivery, PromptParams, ReadFileParams, RenameParams,
         TerminalOpenParams, TerminalParams, TerminalSize, ToolCallStatus,
     };
 
@@ -4878,97 +4333,6 @@ pub struct ParseError {
     }
 
     #[test]
-    fn folders_list_as_the_daemon_lists_them() {
-        let names = |path: &str| -> Vec<String> {
-            let Ok(ResponseBody::Directory(listing)) = list_dir(Path::new(path)) else {
-                panic!("{path} lists");
-            };
-            listing
-                .entries
-                .into_iter()
-                .map(|entry| entry.name)
-                .collect()
-        };
-
-        assert_eq!(
-            names(""),
-            [
-                ".git",
-                "benches",
-                "docs",
-                "examples",
-                "src",
-                "target",
-                "tests",
-                ".gitignore",
-                "AGENTS.md",
-                "Cargo.toml",
-                "CHANGELOG.md",
-                "LICENSE",
-                "README.md"
-            ]
-        );
-        assert_eq!(names(PARSER_COLUMNS_WORKTREE), ["crates", ".git"]);
-        assert_eq!(
-            names("/home/dev/projects"),
-            [
-                "calc-parser",
-                "calc-parser_benchmarks-for-large-inputs",
-                "calc-parser_GH42Q-report-the-column-of-every-unexpected-token",
-            ]
-        );
-        assert!(matches!(
-            list_dir(Path::new("/home/dev/elsewhere")),
-            Err(RequestError::Failed(body)) if body.code == ErrorCode::NotFound
-        ));
-        assert!(matches!(
-            find_files("LEX"),
-            ResponseBody::FileMatches { matches } if matches.len() == 1
-        ));
-    }
-
-    #[test]
-    fn names_are_looked_up_as_the_daemon_does() {
-        let read = |path: &str| read_file(Path::new(path), IgnoredSearch::Quick);
-        let position = sample::in_folder(PARSER_COLUMNS_WORKTREE, POSITION_FILE);
-        let lib = sample::in_folder(PARSER_FOLDER, LIB_FILE);
-
-        assert!(matches!(
-            read("position.rs"),
-            Ok(ResponseBody::File { path, .. }) if path == Some(position)
-        ));
-        assert!(
-            matches!(read("lib.rs"), Ok(ResponseBody::FileMatches { matches }) if matches.len() == 2)
-        );
-        assert!(matches!(
-            read("src/lib.rs"),
-            Ok(ResponseBody::File { path, .. }) if path == Some(lib)
-        ));
-        assert_eq!(
-            read("cache.rs").unwrap(),
-            ResponseBody::FileNotFound {
-                ignored: IgnoredSearched::Quick
-            }
-        );
-        assert_eq!(
-            read_file(Path::new("cache.rs"), IgnoredSearch::All).unwrap(),
-            ResponseBody::FileNotFound {
-                ignored: IgnoredSearched::All {
-                    files: DEMO_IGNORED_FILES
-                }
-            }
-        );
-        assert!(matches!(
-            read("/elsewhere/cache.rs"),
-            Err(RequestError::Failed(body)) if body.code == ErrorCode::NotFound
-        ));
-        assert!(matches!(
-            read("bench-notes.md"),
-            Ok(ResponseBody::File { ignored: true, .. })
-        ));
-    }
-
-    #[test]
     fn undo_brings_back_an_agent_the_demo_closed() {
         let mut state = state(&label());
         let mut drafts = cockpit_app::state::Drafts::default();
@@ -5049,7 +4413,11 @@ pub struct ParseError {
         assert_eq!(edits.len(), 1);
         assert_eq!(
             file_edits::original_text(&text, &edits),
-            Some(CHANGELOG_TEXT.replacen(CHANGELOG_HEADING_AFTER, CHANGELOG_HEADING_BEFORE, 1))
+            Some(files::CHANGELOG_TEXT.replacen(
+                CHANGELOG_HEADING_AFTER,
+                CHANGELOG_HEADING_BEFORE,
+                1
+            ))
         );
     }
 

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::machine::MachineId;
 use cockpit_app::sample::{self, SampleAgent};
-use cockpit_app::state::{self, AppState, ConnectionState, Drafts, Outgoing, actions};
+use cockpit_app::state::{self, AppState, ConnectionState, Drafts, Outgoing};
 use cockpit_client::ssh_key::{HashAlg, PublicKey};
 use cockpit_client::{Backoff, Transport};
 use cockpit_link::{Link, Router};
@@ -97,14 +97,11 @@ impl Phone {
 
     /// Closes the image or the menu, else the top screen. Leaving an agent's page selects no agent.
     pub fn back(&self) {
-        if !self.phone.peek().leaves_agent() {
-            self.change_phone(PhoneState::back);
-            return;
+        let leaves = self.phone.peek().leaves_agent();
+        match leaves {
+            Some(agent) => self.update(|state, phone| phone.leave(state, agent)),
+            None => self.change_phone(PhoneState::back),
         }
-        self.update(|state, phone| {
-            phone.back();
-            actions::select_none(state);
-        });
     }
 
     /// Adds the server the form names, and connects to it.
@@ -509,9 +506,68 @@ pub fn use_clock() -> Clock {
     use_context_provider(|| Clock(now))
 }
 
+/// Runs a component of the app without a page to draw it on.
+#[cfg(test)]
+pub mod testing {
+    use dioxus::dioxus_core::NoOpMutations;
+
+    use super::*;
+
+    #[derive(Clone)]
+    struct Page(fn() -> Element);
+
+    #[expect(non_snake_case, reason = "a component")]
+    fn Root(startup: Startup) -> Element {
+        use_phone(startup);
+        use_clock();
+        let Page(Drawn) = use_context();
+        rsx! {
+            Drawn {}
+        }
+    }
+
+    /// An app on `state` and `phone` that shows `page` alone, and whose requests all fail.
+    pub fn dom(state: AppState, phone: PhoneState, page: fn() -> Element) -> VirtualDom {
+        let startup = Startup {
+            platform: Platform::new().unwrap(),
+            state,
+            phone,
+            run: Run::Still,
+        };
+        VirtualDom::new_with_props(Root, startup).with_root_context(Page(page))
+    }
+
+    pub fn phone(dom: &VirtualDom) -> Phone {
+        dom.in_scope(ScopeId::APP, consume_context::<Phone>)
+    }
+
+    pub async fn run_until(dom: &mut VirtualDom, done: impl Fn() -> bool) {
+        let running = async {
+            while !done() {
+                run_for(dom, Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), running)
+            .await
+            .expect("done within 10 seconds");
+    }
+
+    /// Runs the app's tasks and renders for `time`.
+    pub async fn run_for(dom: &mut VirtualDom, time: Duration) {
+        let running = async {
+            loop {
+                dom.wait_for_work().await;
+                dom.render_immediate(&mut NoOpMutations);
+            }
+        };
+        // It only ends at the time given.
+        let _: Result<(), _> = tokio::time::timeout(time, running).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use cockpit_app::state::Loadable;
+    use cockpit_app::state::{Loadable, actions};
     use cockpit_protocol::{AgentDetails, TranscriptItem};
     use dioxus::dioxus_core::NoOpMutations;
 

@@ -6,19 +6,24 @@ use dioxus::prelude::*;
 pub enum IconKind {
     ArrowDown,
     ArrowLeft,
+    ArrowRight,
     ArrowUp,
     Bolt,
     Check,
     ChevronDown,
     ChevronRight,
+    Circle,
     Close,
     Collapse,
     Copy,
+    File,
     Flag,
+    Folder,
     Info,
     Key,
     List,
     Lock,
+    Message,
     Pencil,
     Person,
     Plus,
@@ -30,6 +35,7 @@ pub enum IconKind {
     Slash,
     Undo,
     Warning,
+    Wrap,
 }
 
 impl IconKind {
@@ -38,18 +44,26 @@ impl IconKind {
         match self {
             Self::ArrowDown => r#"<path d="M12 5v14"></path><path d="M6 13l6 6 6-6"></path>"#,
             Self::ArrowLeft => r#"<path d="M19 12H5"></path><path d="M11 6l-6 6 6 6"></path>"#,
+            Self::ArrowRight => r#"<path d="M5 12h14"></path><path d="M13 6l6 6-6 6"></path>"#,
             Self::ArrowUp => r#"<path d="M12 19V5"></path><path d="M6 11l6-6 6 6"></path>"#,
             Self::Bolt => r#"<path d="M13 3L5 14h6l-1 7 8-11h-6z"></path>"#,
             Self::Check => r#"<path d="M5 12l5 5 9-10"></path>"#,
             Self::ChevronDown => r#"<path d="M6 9l6 6 6-6"></path>"#,
             Self::ChevronRight => r#"<path d="M9 6l6 6-6 6"></path>"#,
+            Self::Circle => r#"<circle cx="12" cy="12" r="8"></circle>"#,
             Self::Close => r#"<path d="M6 6l12 12"></path><path d="M18 6L6 18"></path>"#,
             Self::Collapse => r#"<path d="M7 4l5 5 5-5"></path><path d="M7 20l5-5 5 5"></path>"#,
             Self::Copy => {
                 r#"<rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15V6a2 2 0 0 1 2-2h9"></path>"#
             }
+            Self::File => {
+                r#"<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"></path><path d="M14 3v5h5"></path>"#
+            }
             Self::Flag => {
                 r#"<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path><path d="M4 22v-7"></path>"#
+            }
+            Self::Folder => {
+                r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>"#
             }
             Self::Info => {
                 r#"<circle cx="12" cy="12" r="9"></circle><path d="M12 11v5"></path><path d="M12 8h.01"></path>"#
@@ -62,6 +76,9 @@ impl IconKind {
             }
             Self::Lock => {
                 r#"<rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path>"#
+            }
+            Self::Message => {
+                r#"<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"></path>"#
             }
             Self::Pencil => {
                 r#"<path d="M4 20h4L19 9l-4-4L4 16z"></path><path d="M13 7l4 4"></path>"#
@@ -91,6 +108,9 @@ impl IconKind {
             }
             Self::Warning => {
                 r#"<path d="M12 3l9 16H3z"></path><path d="M12 10v4"></path><path d="M12 17h.01"></path>"#
+            }
+            Self::Wrap => {
+                r#"<path d="M3 6h18"></path><path d="M3 12h15a3 3 0 0 1 0 6h-4"></path><path d="M16 16l-2 2 2 2"></path><path d="M3 18h7"></path>"#
             }
         }
     }

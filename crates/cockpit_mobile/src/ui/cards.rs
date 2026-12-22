@@ -15,7 +15,7 @@ use dioxus::prelude::*;
 
 use super::icons::{Icon, IconKind};
 use super::markdown::Markdown;
-use super::parts::{CommandBox, Fold};
+use super::parts::{CommandBox, FileNameLink, Fold};
 use crate::chat_view::{ApprovalStep, ApprovalView, CardState, EditDiff, PlanView, RequestLine};
 use crate::phone::{Clock, Phone};
 
@@ -78,7 +78,7 @@ pub fn ApprovalCard(agent: AgentId, approval: ApprovalView) -> Element {
             // What is allowed shows before it is allowed.
             if let Some(edit) = edit {
                 div { class: "approval-edit",
-                    span { class: "path-link", title: "{edit.name}", "{edit.name}" }
+                    FileNameLink { agent, file: edit.file }
                     match edit.diff {
                         EditDiff::Rows { rows, more } => rsx! {
                             div { class: "diff-box",
@@ -279,7 +279,7 @@ pub fn PlanCard(agent: AgentId, item: ItemId, plan: PlanView) -> Element {
                 WaitingPill { shown: waiting && !sent }
             }
             div { class: "quotable", "data-quote-item": "{item.get()}",
-                Markdown { markdown, folder }
+                Markdown { agent, markdown, folder }
             }
             Fold { open: waiting, instant: true,
                 div { class: "card-actions column",

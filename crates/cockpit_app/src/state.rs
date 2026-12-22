@@ -24,8 +24,11 @@ pub mod docks;
 mod drafts;
 mod export;
 pub mod field_palette;
+pub mod file_content;
 pub mod file_edits;
 pub mod file_list;
+pub mod file_lookup;
+pub mod file_names;
 pub mod file_reread;
 pub mod file_tree;
 pub mod find;
@@ -114,7 +117,7 @@ pub use requests::{
 pub use shortcuts::{ANSWER_KEYS, KeyPress, PAGE_RELOAD_KEY, escape_under_cover, handle_key};
 pub use transcript::{HistoryState, Revision, WaitingKind, awaiting_approval};
 pub use ui_state::{
-    Block, BranchCard, ChatReveal, Dialog, FileSearch, FolderList, FormMenu, ImageView,
+    Block, BranchCard, ChatReveal, Dialog, FileSearch, FileView, FolderList, FormMenu, ImageView,
     MachineEdit, MachineMenu, MachinesView, McpTab, McpView, MenuSide, NewAgentForm, NewAgentTab,
     NoteKind, OpenFileView, PaletteOrigin, Popover, RefusedChord, RelocateAction, RelocateForm,
     RelocateMenu, RevealPlace, SelectionRule, SettingsTab, SettingsView, Shown, SourceMenu,
