@@ -774,11 +774,6 @@ html.splitting .sidebar {
     animation: none;
   }
 
-  /* The note still goes when its time is over. */
-  .foot-note-time {
-    display: none;
-  }
-
   /* Its red still says that the agent takes a dictation. */
   .row-mic {
     animation: none;

@@ -73,25 +73,33 @@ mod tests {
         names
     }
 
-    /// The names of the animations that loop, as the rules write them: the name first.
-    fn looping_animations(sheet: &str) -> Vec<&str> {
+    /// The token of the animation that lasts as long as a note.
+    const NOTE_LIFE: &str = "var(--note-life)";
+
+    fn animations(sheet: &str) -> impl Iterator<Item = &str> {
         sheet
             .split(';')
             .filter_map(|declaration| declaration.split_once("animation:"))
             .flat_map(|(_, value)| value.split(','))
-            .filter(|animation| animation.contains("infinite"))
+    }
+
+    /// The names of the animations that loop, or last for seconds, as the rules write them: the
+    /// name first.
+    fn lasting_animations(sheet: &str) -> Vec<&str> {
+        animations(sheet)
+            .filter(|animation| animation.contains("infinite") || animation.contains(NOTE_LIFE))
             .filter_map(|animation| animation.split_whitespace().next())
             .collect()
     }
 
     #[test]
-    fn no_looping_animation_turns_or_moves_its_box() {
+    fn no_lasting_animation_turns_or_moves_its_box() {
         // With accelerated compositing off, a transform that changes on every frame lays out the
         // page and paints the whole window again. The phone's spinner is the desktop's.
         let sheets = [("desktop", STYLESHEET), ("mobile", MOBILE_STYLESHEET)];
         for (app, sheet) in sheets {
             let turning = keyframes_setting(sheet, "transform");
-            let looping = looping_animations(sheet);
+            let looping = lasting_animations(sheet);
             assert!(
                 looping.contains(&"spinner-frame"),
                 "the {app} spinner loops, so the test must find its animation among {looping:?}"
@@ -102,18 +110,18 @@ mod tests {
                 .collect();
             assert!(
                 both.is_empty(),
-                "the {app} app's looping animations that set `transform`: {both:?}"
+                "the {app} app's lasting animations that set `transform`: {both:?}"
             );
         }
     }
 
     #[test]
-    fn no_looping_animation_fades_the_desktop_page() {
+    fn no_lasting_animation_fades_the_desktop_page() {
         // An opacity that changes at the screen's rate costs the page a frame each time, and one
         // that steps back to 1 makes its element a layer and back, which paints the whole window.
         // The phone's page runs composited, and its one fading loop is the old WebViews' spinner.
         let fading = keyframes_setting(STYLESHEET, "opacity");
-        let looping = looping_animations(STYLESHEET);
+        let looping = lasting_animations(STYLESHEET);
         assert!(
             looping.contains(&"step-checker"),
             "a running step's square loops, so the test must find it among {looping:?}"
@@ -124,8 +132,18 @@ mod tests {
             .collect();
         assert!(
             both.is_empty(),
-            "looping animations that set `opacity`: {both:?}"
+            "lasting animations that set `opacity`: {both:?}"
         );
+    }
+
+    #[test]
+    fn the_time_a_note_has_left_steps() {
+        let timers: Vec<&str> = animations(STYLESHEET)
+            .filter(|animation| animation.contains(NOTE_LIFE))
+            .collect();
+
+        assert_eq!(timers.len(), 1, "{timers:?}");
+        assert!(timers[0].contains("steps(8)"), "one a second: {timers:?}");
     }
 
     #[test]
@@ -134,6 +152,6 @@ mod tests {
                      .a {\n  animation:\n    spin 1s linear infinite,\n    fade-in 1s;\n}\n";
         assert_eq!(keyframes_setting(sheet, "transform"), ["spin"]);
         assert_eq!(keyframes_setting(sheet, "opacity"), Vec::<&str>::new());
-        assert_eq!(looping_animations(sheet), ["spin"]);
+        assert_eq!(lasting_animations(sheet), ["spin"]);
     }
 }

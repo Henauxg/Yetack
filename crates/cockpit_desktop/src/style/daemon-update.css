@@ -961,26 +961,50 @@ button.foot-note-text:active {
   margin: 0 0 2px 15px;
 }
 
-/* The time a note has left. It stops, as the time does, while the pointer is on the notes. */
+/* The time a note has left, in 8 pieces: one goes dark each second, the last first. It steps and
+   repaints its own box alone, as the spinner does. It stops, as the time does, while the pointer
+   is on the notes. */
 .foot-note-time {
+  --piece-1: rgba(255, 255, 255, clamp(0.07, 8 - var(--note-passed), 0.32));
+  --piece-2: rgba(255, 255, 255, clamp(0.07, 7 - var(--note-passed), 0.32));
+  --piece-3: rgba(255, 255, 255, clamp(0.07, 6 - var(--note-passed), 0.32));
+  --piece-4: rgba(255, 255, 255, clamp(0.07, 5 - var(--note-passed), 0.32));
+  --piece-5: rgba(255, 255, 255, clamp(0.07, 4 - var(--note-passed), 0.32));
+  --piece-6: rgba(255, 255, 255, clamp(0.07, 3 - var(--note-passed), 0.32));
+  --piece-7: rgba(255, 255, 255, clamp(0.07, 2 - var(--note-passed), 0.32));
+  --piece-8: rgba(255, 255, 255, clamp(0.07, 1 - var(--note-passed), 0.32));
   position: absolute;
-  left: 0;
-  right: 0;
+  left: 10px;
+  right: 10px;
   bottom: 0;
   height: 2px;
-  background: var(--dim);
-  opacity: 0.4;
-  transform-origin: left;
-  animation: foot-note-time var(--note-life) linear both;
+  background:
+    linear-gradient(var(--piece-1), var(--piece-1)) calc(100% * 0 / 7) 0,
+    linear-gradient(var(--piece-2), var(--piece-2)) calc(100% * 1 / 7) 0,
+    linear-gradient(var(--piece-3), var(--piece-3)) calc(100% * 2 / 7) 0,
+    linear-gradient(var(--piece-4), var(--piece-4)) calc(100% * 3 / 7) 0,
+    linear-gradient(var(--piece-5), var(--piece-5)) calc(100% * 4 / 7) 0,
+    linear-gradient(var(--piece-6), var(--piece-6)) calc(100% * 5 / 7) 0,
+    linear-gradient(var(--piece-7), var(--piece-7)) calc(100% * 6 / 7) 0,
+    linear-gradient(var(--piece-8), var(--piece-8)) calc(100% * 7 / 7) 0;
+  background-size: calc((100% - 14px) / 8) 100%;
+  background-repeat: no-repeat;
+  animation: foot-note-time var(--note-life) steps(8) both;
 }
 
 .foot-notes:hover .foot-note-time {
   animation-play-state: paused;
 }
 
+@property --note-passed {
+  syntax: "<integer>";
+  inherits: false;
+  initial-value: 0;
+}
+
 @keyframes foot-note-time {
   to {
-    transform: scaleX(0);
+    --note-passed: 8;
   }
 }
 
