@@ -11,7 +11,7 @@ use cockpit_app::state::actions::{
 use cockpit_app::state::composer::{DEFAULT_MODEL, EndButton};
 use cockpit_app::state::reload::Reload;
 use cockpit_app::state::resume::{self, Resume};
-use cockpit_app::state::{AppState, Draft, Drafts, profiles};
+use cockpit_app::state::{AppState, Draft, Drafts, PaletteOrigin, Popover, profiles};
 use cockpit_protocol::{AgentId, AgentStatus, CommandKind, PermissionMode};
 
 /// The actions the slash button's menu lists before the commands. The others are the desktop's
@@ -175,22 +175,7 @@ pub fn menu_rows(state: &AppState, drafts: &Drafts, agent: AgentId) -> Option<Ve
             section = Some(listed.section());
             rows.push(MenuRow::Section(listed.section()));
         }
-        rows.push(match listed {
-            PaletteEntry::Action(action) => MenuRow::Action {
-                action,
-                disabled: exited
-                    && (action.needs_running_agent() || action == MenuAction::AttachImage),
-            },
-            PaletteEntry::Command(command) => MenuRow::Command {
-                name: command.name.clone(),
-                description: command.description.clone(),
-                kind: command.kind,
-            },
-            PaletteEntry::Reload(reload) => MenuRow::Reload {
-                reload,
-                disabled: exited,
-            },
-        });
+        rows.push(row(listed, exited));
     }
     if entry.commands_loading() {
         if section != Some(MenuSection::Commands) {
@@ -199,6 +184,49 @@ pub fn menu_rows(state: &AppState, drafts: &Drafts, agent: AgentId) -> Option<Ve
         rows.push(MenuRow::Loading);
     }
     Some(rows)
+}
+
+fn row(listed: PaletteEntry<'_>, exited: bool) -> MenuRow {
+    match listed {
+        PaletteEntry::Action(action) => MenuRow::Action {
+            action,
+            disabled: exited && (action.needs_running_agent() || action == MenuAction::AttachImage),
+        },
+        PaletteEntry::Command(command) => MenuRow::Command {
+            name: command.name.clone(),
+            description: command.description.clone(),
+            kind: command.kind,
+        },
+        PaletteEntry::Reload(reload) => MenuRow::Reload {
+            reload,
+            disabled: exited,
+        },
+    }
+}
+
+/// The commands that match the "/" word typed in `agent`'s message, while their list is open and
+/// holds any.
+pub fn typed_commands(state: &AppState, drafts: &Drafts, agent: AgentId) -> Option<Vec<MenuRow>> {
+    let open = Popover::Palette(PaletteOrigin::Typed);
+    if state.ui.selected != Some(agent) || state.ui.popover != Some(open) {
+        return None;
+    }
+    let entry = state.agents.get(&agent)?;
+    let exited = entry.summary.status == AgentStatus::Exited;
+    let entries = actions::palette_entries(
+        &entry.commands,
+        &drafts.palette.query,
+        actions::command_match(&drafts.palette),
+        PaletteOrigin::Typed,
+    );
+    let mut rows: Vec<MenuRow> = entries
+        .into_iter()
+        .map(|listed| row(listed, exited))
+        .collect();
+    if entry.commands_loading() {
+        rows.push(MenuRow::Loading);
+    }
+    (!rows.is_empty()).then_some(rows)
 }
 
 fn placeholder(status: AgentStatus) -> &'static str {
@@ -215,6 +243,7 @@ mod tests {
     use std::time::Duration;
 
     use cockpit_app::state::fixtures::{state_with, summary};
+    use cockpit_app::state::{self, Utf16Offset};
     use cockpit_protocol::{Base64, Image, ImageMediaType, SignInWait, SlashCommand, Timestamp};
 
     use super::*;
@@ -234,6 +263,50 @@ mod tests {
         just_sent: true,
         attaching: false,
     };
+
+    #[test]
+    fn a_slash_word_lists_the_commands_that_match_it_until_back_or_a_pick() {
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        state.ui.selected = Some(agent());
+        let command = |name: &str| SlashCommand {
+            name: name.to_owned(),
+            description: String::new(),
+            kind: CommandKind::Skill,
+        };
+        state.agents.get_mut(&agent()).unwrap().commands =
+            vec![command("review"), command("compact")];
+        let mut drafts = Drafts::default();
+        let typed = |state: &mut AppState, drafts: &mut Drafts, text: &str| {
+            let caret = Utf16Offset::end_of(text);
+            let change = actions::composer_input(state, drafts, agent(), text.to_owned(), caret);
+            if let Some(change) = change {
+                drop(actions::change_palette(state, agent(), change));
+            }
+            typed_commands(state, drafts, agent())
+        };
+        let names = |rows: Option<Vec<MenuRow>>| -> Vec<String> {
+            let rows = rows.unwrap_or_default().into_iter();
+            rows.filter_map(|row| match row {
+                MenuRow::Command { name, .. } => Some(name),
+                _ => None,
+            })
+            .collect()
+        };
+
+        assert_eq!(typed(&mut state, &mut drafts, "Then"), None);
+        let listed = typed(&mut state, &mut drafts, "Then /rev");
+        assert_eq!(names(listed), ["review"]);
+        assert_eq!(typed(&mut state, &mut drafts, "Then /xyz"), None);
+
+        state::dismiss_typed_palette(&mut state, &mut drafts);
+        assert_eq!(typed(&mut state, &mut drafts, "Then /re"), None, "closed");
+        let next = typed(&mut state, &mut drafts, "Then /re /co");
+        assert_eq!(names(next), ["compact"], "another word opens it again");
+        let pick = MenuPick::Command("compact".to_owned());
+        drop(actions::pick_entry(&mut state, &mut drafts, agent(), pick));
+        assert_eq!(drafts.draft(agent()).unwrap().text, "Then /re /compact ");
+        assert_eq!(typed_commands(&state, &drafts, agent()), None);
+    }
 
     #[test]
     fn a_message_waits_for_the_images_the_page_still_reads() {

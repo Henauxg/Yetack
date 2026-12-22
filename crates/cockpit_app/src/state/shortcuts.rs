@@ -289,6 +289,15 @@ pub fn escape_under_cover(state: &mut AppState, drafts: &mut Drafts) -> bool {
     true
 }
 
+/// Closes the palette of the "/" word being typed, for the rest of that word.
+pub fn dismiss_typed_palette(state: &mut AppState, drafts: &mut Drafts) {
+    keep_palette_dismissed(state, drafts);
+    state
+        .ui
+        .popover
+        .take_if(|open| *open == Popover::Palette(PaletteOrigin::Typed));
+}
+
 /// A palette opened by typing stays closed for the rest of its "/" word.
 fn keep_palette_dismissed(state: &AppState, drafts: &mut Drafts) {
     if state.ui.popover == Some(Popover::Palette(PaletteOrigin::Typed))

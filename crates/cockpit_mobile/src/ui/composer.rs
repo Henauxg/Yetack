@@ -11,12 +11,14 @@ use super::attachments::{AttachButton, AttachmentList};
 use super::icons::{Icon, IconKind};
 use super::parts::Fold;
 use super::quotes::QuoteRows;
+use super::slash_list::SlashList;
 use crate::composer_view::{self, ComposerView, Holds};
 use crate::phone::Phone;
 use crate::phone_state::Picker;
 use crate::quotes_view;
 
-/// Writes the text it receives into the field it names, where the caret goes to the end. The
+/// Writes the text it receives into the field it names, and puts the caret where it says, else at
+/// the end. The
 /// field keeps the focus, so the keyboard stays up.
 const FIELD_TEXT_SCRIPT: &str = include_str!("composer_field_text.js");
 
@@ -26,7 +28,7 @@ const FIELD_TEXT_SCRIPT: &str = include_str!("composer_field_text.js");
 const FOCUS_SCRIPT: &str = include_str!("composer_focus.js");
 
 /// The id of `agent`'s message field.
-fn field_id(agent: AgentId) -> String {
+pub fn field_id(agent: AgentId) -> String {
     format!("composer-{}", agent.get())
 }
 
@@ -58,13 +60,14 @@ pub fn Composer(agent: AgentId) -> Element {
     let written_id = field_id.clone();
     use_effect(move || {
         writes();
-        let text = phone
-            .drafts
-            .peek()
-            .draft(agent)
-            .map(|draft| draft.text.clone())
-            .unwrap_or_default();
-        if let Err(error) = document::eval(FIELD_TEXT_SCRIPT).send((written_id.clone(), text)) {
+        let drafts = phone.drafts.peek();
+        let text = drafts.draft(agent).map(|draft| draft.text.clone());
+        let message = (
+            written_id.clone(),
+            text.unwrap_or_default(),
+            drafts.written_caret(agent),
+        );
+        if let Err(error) = document::eval(FIELD_TEXT_SCRIPT).send(message) {
             tracing::warn!("cannot write the message field: {error}");
         }
     });
@@ -124,6 +127,7 @@ pub fn Composer(agent: AgentId) -> Element {
         div {
             class: if commenting() { "composer-dock away" } else { "composer-dock" },
             inert: commenting().then_some(true),
+            SlashList { agent }
             div { class: "composer-wrap",
                 div { class: if exited { "composer exited" } else { "composer" },
                     QuoteRows { agent }

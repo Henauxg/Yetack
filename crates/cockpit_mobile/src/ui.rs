@@ -22,6 +22,7 @@ mod parts;
 mod pickers;
 mod presence;
 mod quotes;
+mod slash_list;
 mod ssh_key;
 mod stopped;
 mod tabs;

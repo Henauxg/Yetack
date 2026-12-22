@@ -115,7 +115,9 @@ pub use drafts::{Draft, Drafts, QuestionDraft};
 pub use requests::{
     Outgoing, Purpose, apply_response, follow_up, keep_first_answers, needed_requests,
 };
-pub use shortcuts::{ANSWER_KEYS, KeyPress, PAGE_RELOAD_KEY, escape_under_cover, handle_key};
+pub use shortcuts::{
+    ANSWER_KEYS, KeyPress, PAGE_RELOAD_KEY, dismiss_typed_palette, escape_under_cover, handle_key,
+};
 pub use transcript::{HistoryState, Revision, WaitingKind, awaiting_approval};
 pub use ui_state::{
     Block, BranchCard, ChatReveal, Dialog, FileSearch, FileView, FolderList, FormMenu, ImageView,

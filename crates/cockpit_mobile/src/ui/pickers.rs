@@ -250,8 +250,9 @@ fn CommandMenu(agent: AgentId) -> Element {
 }
 
 /// Acts on a row of the slash button's menu, and closes the menu.
-fn pick_entry(phone: Phone, agent: AgentId, entry: MenuPick) {
-    let command = matches!(entry, MenuPick::Command(_));
+/// `typed`: the list of a "/" word, whose message has the focus and the caret already.
+fn pick_entry(phone: Phone, agent: AgentId, entry: MenuPick, typed: bool) {
+    let command = matches!(entry, MenuPick::Command(_)) && !typed;
     let mut window = None;
     phone.change_with_drafts(|state, drafts| {
         let picked = actions::pick_entry(state, drafts, agent, entry);
@@ -267,13 +268,14 @@ fn pick_entry(phone: Phone, agent: AgentId, entry: MenuPick) {
     }
 }
 
+/// A row of the slash button's menu, or of the list of a "/" word being `typed`.
 #[component]
-fn CommandMenuRow(agent: AgentId, row: MenuRow) -> Element {
+pub fn CommandMenuRow(agent: AgentId, row: MenuRow, #[props(default)] typed: bool) -> Element {
     let phone: Phone = use_context();
     let pick = row.pick();
     let onclick = move |_| {
         if let Some(entry) = pick.clone() {
-            pick_entry(phone, agent, entry);
+            pick_entry(phone, agent, entry, typed);
         }
     };
     match row {
