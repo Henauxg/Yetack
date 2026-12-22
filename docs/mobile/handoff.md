@@ -13,11 +13,17 @@ The phone app is the crate `crates/cockpit_mobile`. It shares the state with the
   - Machine 0, the config file and `local::THIS` moved to the desktop.
   - `cockpit_link` runs every session of both apps.
   - The architecture review's findings are done: `ui.selection`, `ui.shown`, `state::follow_up`, the chat's row model in `cockpit_app`, the `sample` feature, the MCP sign-in loop.
-- The chat, in slices:
-  1. Reading an agent's chat (`chat_view.rs`, `ui/agent_page.rs`): messages, Claude's Markdown, call lines that open on their input and output, runs of work folded into one line, turn ends, the working line, older messages.
+- - The chat, in slices:
+  1. Reading an agent's chat (`chat_view.rs`, `ui/agent_page.rs`): messages, Claude's Markdown, call lines, runs of work folded into one line, turn ends, the working line, older messages.
   2. The composer (`composer_view.rs`, `ui/composer.rs`): Send or Stop, when Claude reads a message sent during a turn, the model, effort and mode sheets, the notes over every screen.
-  3. The cards (`ui/cards.rs`): approvals (an edit shows its change before Allow), plans, questions, and an answered request as one line.
+  3. The cards (`ui/cards.rs`): approvals, plans, questions, and an answered request as one line.
   4. The exited bar with Resume, the sign-in card, and the slash menu.
+  5. The messages Claude has not read yet, the jump to the latest messages with its count, and Stop on one call (`waiting_view.rs`, `ui/waiting.rs`, `ui/chat_scroll.rs`).
+  6. Quotes with comments (`quotes_view.rs`, `ui/quotes.rs`, `ui/quotes.js`).
+  7. Images in the chat, the full-screen viewer, and the composer's + (`ui/images.rs`, `ui/attachments.rs`, `ui/pick_images.js`).
+  8. Files, diffs and tabs (`files_view.rs`, `file_view.rs`, `tabs_view.rs`, `ui/files.rs`, `ui/file.rs`, `ui/tabs.rs`).
+  9. The list of a typed "/" word (`ui/slash_list.rs`).
+- The messages not sent yet outlive the app (`unsent.rs`), and the app starts afresh when Android opens it twice in one process (`android/MainActivity.kt`).
 
 The words and rules both apps show live in `cockpit_app` (`state::composer`, `state::cards`, `state::resume`, `state::sign_in_card`, `render`'s diff words), and the desktop uses them. Keep it so: a sentence the phone needs that the desktop already writes moves there, with its test.
 
@@ -38,18 +44,23 @@ The words and rules both apps show live in `cockpit_app` (`state::composer`, `st
 
 ## What is left, in order
 
-1. The chat's remaining mockups (see [the mockups](#the-mockups)):
-   - images in a message and the composer's + (common-screens 36);
-   - quotes (33 to 35);
-   - the tabs view with the files, a file, a diff and terminals (nav-4-focus 05 to 09, common-screens 20 to 26 and 48 to 50);
-   - the blocks (37), the MCP block (38), dictation (43).
+1. Two slices are being built, each on its branch. If a branch below is gone, its slice is on `main`: see `git log origin/main`.
+   - `feat/phone-terminals`: an agent's terminals, the key row over the keyboard and their menu (nav-4-focus 10, common-screens 48 to 50).
+   - `feat/phone-blocks`: the chat's ⋮ menu, the tasks, running work and messages, and the MCP servers (nav-4-focus 12, common-screens 37 and 38).
 
-   "Open a terminal" on the sign-in card, "Attach an image" and "Open file" in the slash menu wait for these.
-2. Smaller gaps:
-   - Typing "/" in the composer does not open the list of mockup 46. Only the slash button does.
+   Each then needs `main` merged into it, a review by another agent, a look on Android, and a squash merge. Both change `phone_state.rs`, `ui/pickers.rs` and `style.css`.
+2. Dictation (mockup 43). The maintainer said "no dictation yet". It needs a proposal first: the desktop recognises speech on the computer itself, and a phone may need another way.
+3. A test against a real server. Nothing here has been tried on one: the demo reaches no server and refuses every send. On a server you own, send a message, send another during a turn, stop a turn, answer an approval, a question and a plan, resume an agent, attach a photo, quote a sentence, and open a file. The daemon has to be of the same day as the app: the protocol is 23 since 4e5f075d. Keep screenshots of a real server out of the repository.
+4. Smaller gaps:
    - A refused Resume offers "Try again" only, not "Move to another folder…".
    - An answered approval's card can vanish mid-fold when its call has its own line and an event comes 120 to 160 ms after the answer: the phone has no timer that prunes `cards_leaving`, as the desktop has.
-3. A test against a real server. The chat has only been driven in the demo, which reaches no server and refuses every send. On a server you own, send a message, stop a turn, answer an approval, a question and a plan, and resume an agent. Keep screenshots of a real server out of the repository.
+   - "Find in the chat" and "More" of the ⋮ menu's mockup, and the agent map.
+   - The entries on the mobile app in `docs/todos.md` on `main`.
+
+## Questions for the maintainer
+
+- Should the tabs list only the files the user opened? Today opening one file also lists every file the agent changed, as the desktop's side panel does.
+- Choices taken from reviews, reported, and open to a veto: a quote's number stands in the right margin, not in the sentence. Back saves a comment being typed, and only the X drops it. A photo of more than 5 megapixels is sent as a JPEG of 2000 pixels at most. Send waits while a photo is read.
 
 ## How each slice was done
 
@@ -59,7 +70,7 @@ The words and rules both apps show live in `cockpit_app` (`state::composer`, `st
 4. A look in the phone window: `--demo agents`, a phone's size set through the debugging port, taps through `Input.dispatchMouseEvent` (a script's `.click()` skips focus and `inert`).
 5. Format, Clippy with the standard's lints, and the tests of `cockpit_app`, `cockpit_desktop` and `cockpit_mobile --features app`.
 6. A review by a separate agent, in report mode, with the `review` and `review-standard` skills and crates/cockpit_desktop/AGENTS.md. Then the fixes, and another pass on them, until a pass finds nothing that matters.
-7. CI with `gh workflow run ci.yml --ref <branch>`, then a squash merge once it is green.
+7. A squash merge once the local checks pass. The maintainer asked not to wait for CI: it runs on `main` after the push. Read that run later, and fix what it finds.
 
 ## Traps found on the way
 
@@ -70,6 +81,11 @@ The words and rules both apps show live in `cockpit_app` (`state::composer`, `st
 - A tap on a button takes the focus off a text field, and Android closes the keyboard: the composer's buttons prevent the mouse down.
 - On Windows: `cargo +nightly fmt --all -- --config-path docs/standards/rust/rustfmt.toml` (rustfmt.toml is a symlink), `CLIPPY_CONF_DIR=docs/standards/rust` for Clippy, and two daemon tests that make symlinks fail with OS error 1314. Python scripts that edit files must keep each file's line endings.
 - The APK build ends with Gradle's daemon, which keeps the output pipe open: a script that waits on that pipe never ends. Check for the APK instead.
+
+- The window's web engine is newer than a phone's. Look at each slice on Android too: the emulator's web view is Chromium 113, and showed faults the window hides.
+- The Android app has no command line, so no demo. For a demo build, make `command_line` in `arguments.rs` return `--demo` in a throwaway checkout, and never commit it. `adb` commands need `ANDROID_SERIAL` when several emulators run.
+- Check the format of the scripts and style sheets on an export with LF line ends: `git -c core.autocrlf=false -c core.eol=lf archive HEAD deno.json crates`, then `deno fmt --check` there.
+- Do not run an Android build beside a desktop build: 32 GB of memory was not enough.
 
 ## The mockups
 
