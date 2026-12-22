@@ -232,7 +232,12 @@ pub fn Composer(agent: AgentId) -> Element {
                             // A resting button stays enabled and ignores the tap, as on the desktop.
                             disabled: end != EndButton::Stop && !can_send && !resting,
                             aria_disabled: resting,
-                            onmousedown: keep_focus,
+                            // Stop lets the focus go: Android would open a closed keyboard again.
+                            onmousedown: move |event| {
+                                if end != EndButton::Stop {
+                                    keep_focus(event);
+                                }
+                            },
                             onclick: press,
                             span { class: "stop-square", aria_hidden: true }
                             span { class: "send-glyph", aria_hidden: true,
@@ -259,5 +264,66 @@ pub fn mode_icon(mode: PermissionMode) -> IconKind {
         PermissionMode::AcceptEdits => IconKind::Pencil,
         PermissionMode::Plan => IconKind::List,
         PermissionMode::Auto | PermissionMode::BypassPermissions => IconKind::Bolt,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::any::Any;
+    use std::rc::Rc;
+
+    use cockpit_protocol::AgentStatus;
+    use dioxus::dioxus_core::{AttributeValue, ElementId, Mutation};
+    use dioxus::html::{
+        PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
+    };
+
+    use super::*;
+    use crate::demo;
+    use crate::phone::testing;
+
+    #[expect(non_snake_case, reason = "a component")]
+    fn SelectedAgentsComposer() -> Element {
+        let phone: Phone = use_context();
+        let agent = phone.state.peek().ui.selected.unwrap();
+        rsx! {
+            Composer { agent }
+        }
+    }
+
+    /// The element that `label` names.
+    fn labelled(edits: &[Mutation], label: &str) -> Option<ElementId> {
+        edits.iter().find_map(|edit| match edit {
+            Mutation::SetAttribute {
+                name: "aria-label",
+                value: AttributeValue::Text(text),
+                id,
+                ..
+            } if text == label => Some(*id),
+            _ => None,
+        })
+    }
+
+    /// Whether a press on the button `label` names, with an empty message to an agent that is
+    /// `status`, leaves the focus on the message.
+    fn press_keeps_focus(status: AgentStatus, label: &str) -> bool {
+        let (mut state, own, agent) = demo::opened();
+        state.agents.get_mut(&agent).unwrap().summary.status = status;
+        let mut dom = testing::dom(state, own, SelectedAgentsComposer);
+        let button = labelled(&dom.rebuild_to_vec().edits, label).unwrap();
+        set_event_converter(Box::new(SerializedHtmlEventConverter));
+        let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
+        let press = Event::new(Rc::new(data) as Rc<dyn Any>, true);
+
+        dom.runtime()
+            .handle_event("mousedown", press.clone(), button);
+
+        !press.default_action_enabled()
+    }
+
+    #[test]
+    fn stop_lets_go_of_the_message_and_send_keeps_it() {
+        assert!(!press_keeps_focus(AgentStatus::Working, "Stop the agent"));
+        assert!(press_keeps_focus(AgentStatus::Idle, "Send the message"));
     }
 }
