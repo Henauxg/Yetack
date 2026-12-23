@@ -7,6 +7,7 @@ Read [README.md](README.md) for what it does and [docs/architecture.md](docs/arc
 ## How to develop
 
 Several agent sessions work on this repository at once, so each task gets its own worktree and branch.
+`/implement` takes a plan the user agreed to through these steps.
 
 1. Create a worktree for the task: `git worktree add ../yetack-<topic> -b <branch> main`, where `<branch>` is `feat/<topic>`, `fix/<topic>` or `docs/<topic>`.
    Its first build takes a few minutes, because it has its own `target/` folder.
@@ -22,7 +23,7 @@ Several agent sessions work on this repository at once, so each task gets its ow
    When a change touches both the daemon and the desktop app, run `/review fix` in two agents at once, one per side, each over the whole branch.
    If the task grows after a review, run step 4 again.
 5. If `main` has moved on, merge it into the branch and run the tests there.
-6. Once the user agrees, delete `docs/mockups/<topic>/` in a last commit on the branch, so that `main` never holds it. The branch's history keeps it until step 8.
+6. Once the user agrees, or without asking under `/implement auto` when its conditions hold, delete `docs/mockups/<topic>/` in a last commit on the branch, so that `main` never holds it. The branch's history keeps it until step 8.
    Then squash-merge the branch from the main checkout: `git merge --squash <branch>`, then commit.
    The commit's subject says what the change does, and its body lists the main points.
 7. Fetch `origin`, check that `main` is up to date with `origin/main`, and push `main`.
@@ -42,8 +43,10 @@ The main checkout stays on a clean `main`. Use it only to merge finished branche
   Every crate is application code.
 - Three skills review a change: `/review` looks for bugs, `/review-standard` checks the coding standard, and `/review-architecture` checks a crate's design.
   The trust model they review against is in docs/architecture.md, "Security".
-  They are in `.claude/skills/<name>/SKILL.md`. An agent without skills reads that file and follows it: `/review fix` means the `review` skill with the argument `fix`.
-- `docs/standards/rust/` and the three review skills are copies from [rust-standard](https://github.com/Henauxg/rust-standard).
+- `/implement` builds an agreed plan and has the first two review it.
+  With `auto`, it merges and pushes too when nothing is left to decide.
+- The skills are in `.claude/skills/<name>/SKILL.md`. An agent without skills reads that file and follows it: `/review fix` means the `review` skill with the argument `fix`.
+- `docs/standards/rust/` and these four skills are copies from [rust-standard](https://github.com/Henauxg/rust-standard).
   Make a change there first, then copy it here with `just update-standard <tag, branch or full commit hash>`.
 - A commit message has a plain English subject in the imperative and a short body, with no `Co-Authored-By` or other trailer.
 - A code comment says only what the code cannot show.
