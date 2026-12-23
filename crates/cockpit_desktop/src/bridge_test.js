@@ -6,14 +6,17 @@ const COMPOSER = "composer";
 
 /** Stands for an element of the page. `closest` gives what each selector finds from it. */
 class FakeElement {
+  /** The selectors that match it, each alone. @type {string[]} */
+  marks = [];
+
   /** @param {Record<string, unknown>} properties */
   constructor(properties, closest = {}) {
     Object.assign(this, { tagName: "DIV", id: "", ...properties });
     this.closest = (selector) => closest[selector] ?? null;
   }
 
-  matches() {
-    return false;
+  matches(selector) {
+    return selector.split(", ").some((one) => this.marks.includes(one));
   }
 
   hasAttribute() {
@@ -80,27 +83,61 @@ Deno.test("a held Enter answers a question card once", async () => {
   assertEquals(press(false), { prevented: true, keys: 2 });
 });
 
-Deno.test("the keys on a question card answer that card, whichever waits last", async () => {
+Deno.test("the keys on a waiting card answer that card, whichever waits last", async () => {
   // The last card to wait is an approval, which takes no Enter, digit or arrow.
   const { sent, dispatch } = await runBridge({ answer_letters: true });
-  const card = new FakeElement({ dataset: { questionItem: "7" } });
+  const card = new FakeElement({ dataset: { waitingItem: "7" }, marks: ["[data-question-item]"] });
   const onCard = new FakeElement({ dataset: {} }, {
-    "[data-question-item]": card,
+    "[data-waiting-item]": card,
     ".question-card": card,
   });
+  const approval = new FakeElement({ dataset: { waitingItem: "5" } });
+  const onApproval = new FakeElement({ dataset: {} }, { "[data-waiting-item]": approval });
   const press = (key, target, repeat = false) => {
     const before = sent.length;
     dispatch("keydown", { key, repeat, target });
-    return sent.slice(before).map((message) => [message.key, message.question]);
+    return sent.slice(before).map((message) => [message.key, message.card]);
   };
 
   assertEquals(press("Enter", onCard), [["Enter", 7]]);
   assertEquals(press("Enter", onCard, true), [], "held, it answers once");
   assertEquals(press("2", onCard), [["2", 7]]);
   assertEquals(press("ArrowRight", onCard), [["ArrowRight", 7]]);
+  assertEquals(press("y", onCard), [], "a question takes no letter, and the approval stays");
+  assertEquals(press("n", onApproval), [["n", 5]]);
+  assertEquals(press("Enter", onApproval), []);
   const page = new FakeElement({ dataset: {} });
   assertEquals(press("Enter", page), []);
   assertEquals(press("y", page), [["y", null]]);
+});
+
+Deno.test("an approval with the focus takes its letters while a question waits last", async () => {
+  const { sent, dispatch } = await runBridge({
+    answer_enter: true,
+    answer_numbers: true,
+    question_tabs: true,
+  });
+  const card = new FakeElement({ dataset: { waitingItem: "5" } });
+  const target = new FakeElement({ dataset: {} }, { "[data-waiting-item]": card });
+  for (const key of ["y", "Enter", "1", "ArrowLeft"]) {
+    dispatch("keydown", { key, target });
+  }
+
+  const keys = sent.filter((message) => message.type === "key");
+  assertEquals(keys.map((message) => [message.key, message.card]), [["y", 5]]);
+});
+
+Deno.test("Enter on a button or a link presses it, and answers no question", async () => {
+  const { sent, dispatch } = await runBridge({ answer_enter: true, send_again: true });
+  const press = (marks) => {
+    const target = new FakeElement({ dataset: {}, marks });
+    const prevented = dispatch("keydown", { key: "Enter", target });
+    return { prevented, keys: sent.filter((message) => message.type === "key").length };
+  };
+
+  assertEquals(press(["button"]), { prevented: false, keys: 0 });
+  assertEquals(press(["a[href]"]), { prevented: false, keys: 0 });
+  assertEquals(press([]), { prevented: true, keys: 1 });
 });
 
 Deno.test("a tab the mouse pressed gives the focus to its question card", async () => {

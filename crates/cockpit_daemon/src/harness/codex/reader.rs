@@ -1037,7 +1037,7 @@ mod tests {
     }
 
     #[test]
-    fn a_declined_question_says_that_it_takes_no_refusal_and_waits_on() {
+    fn a_question_declined_or_left_empty_says_why_it_waits_on() {
         let mut talk = Talk::new();
         talk.receive(
             &json!({"id": 7, "method": "item/tool/requestUserInput", "params": {
@@ -1051,6 +1051,16 @@ mod tests {
             .reader
             .answer(&mut talk.view, &pending, Answer::Decline)
             .map(|answered| answered.lines);
+        let nothing = Answer::Question {
+            answers: vec![QuestionAnswer {
+                selected: Vec::new(),
+                other: None,
+            }],
+        };
+        let empty = talk
+            .reader
+            .answer(&mut talk.view, &pending, nothing)
+            .map(|answered| answered.lines);
         let answers = vec![QuestionAnswer {
             selected: vec!["SQLite".to_owned()],
             other: None,
@@ -1060,6 +1070,8 @@ mod tests {
 
         let why = "this question cannot be declined".to_owned();
         assert_eq!(declined, Err(AnswerError::Mismatch(why)));
+        let why = "Store needs an answer".to_owned();
+        assert_eq!(empty, Err(AnswerError::Mismatch(why)));
         assert_eq!(answered.unwrap().lines.len(), 1);
     }
 

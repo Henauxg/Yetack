@@ -62,6 +62,9 @@ pub fn ApprovalCard(
     agent: AgentId,
     folder: PathBuf,
     approval: Approval,
+    /// Its item in the chat, whose keys answer the card that has the focus.
+    #[props(default)]
+    chat_item: Option<ItemId>,
     /// The request was answered a moment ago and its card shrinks away. It keeps the look it had
     /// once its answer went, so that its content does not change height as it starts to shrink.
     #[props(default)]
@@ -113,7 +116,10 @@ pub fn ApprovalCard(
     let asked = cards::approval_text(&approval);
     let input = cards::approval_input(&approval);
     rsx! {
-        div { class: card_class(waiting, "approval-card"),
+        div {
+            class: card_class(waiting, "approval-card"),
+            tabindex: (waiting && chat_item.is_some()).then_some(-1),
+            "data-waiting-item": chat_item.filter(|_| waiting).map(|item| item.get().to_string()),
             div { class: "card-head",
                 Icon { kind: IconKind::Warning, size: 16 }
                 span { "{heading}" }
@@ -196,7 +202,15 @@ pub fn ApprovalCard(
 }
 
 #[component]
-pub fn PlanCard(agent: AgentId, folder: PathBuf, plan: Plan, item: Option<ItemId>) -> Element {
+pub fn PlanCard(
+    agent: AgentId,
+    folder: PathBuf,
+    plan: Plan,
+    item: Option<ItemId>,
+    /// Its item in the chat, whose keys answer the card that has the focus.
+    #[props(default)]
+    chat_item: Option<ItemId>,
+) -> Element {
     let cockpit: Cockpit = use_context();
     let waiting = plan.answer == AnswerState::Waiting;
     let sent = use_answer_sent(agent, &plan.pending, waiting).is_some();
@@ -211,7 +225,10 @@ pub fn PlanCard(agent: AgentId, folder: PathBuf, plan: Plan, item: Option<ItemId
         }
     };
     rsx! {
-        div { class: card_class(waiting, "plan-card"),
+        div {
+            class: card_class(waiting, "plan-card"),
+            tabindex: (waiting && chat_item.is_some()).then_some(-1),
+            "data-waiting-item": chat_item.filter(|_| waiting).map(|item| item.get().to_string()),
             div { class: "card-head",
                 Icon { kind: IconKind::List, size: 16 }
                 span { "{heading}" }

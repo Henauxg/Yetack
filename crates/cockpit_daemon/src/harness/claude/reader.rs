@@ -2248,6 +2248,19 @@ mod tests {
             matches!(declined, Err(AnswerError::Mismatch(_))),
             "{declined:?}"
         );
+        let blank = |selected: &[&str], other: Option<&str>| Answer::Question {
+            answers: vec![QuestionAnswer {
+                selected: selected.iter().map(|&label| label.to_owned()).collect(),
+                other: other.map(str::to_owned),
+            }],
+        };
+        let needs = || Err(AnswerError::Mismatch("Store needs an answer".to_owned()));
+        for empty in [blank(&[], None), blank(&[""], None), blank(&[], Some(" "))] {
+            assert_eq!(
+                view.answer(&pending, empty).map(|answered| answered.lines),
+                needs()
+            );
+        }
 
         let answers = vec![QuestionAnswer {
             selected: vec!["Lyon".to_owned()],
@@ -2266,6 +2279,34 @@ mod tests {
         // The tool's own result is not a tool call's: the question already shows the answer.
         apply(&mut view, tool_result("t1", "User answered", false));
         assert!(matches!(view.items()[0].body, ItemBody::Question(_)));
+    }
+
+    #[test]
+    fn a_blank_label_answers_and_a_question_without_a_header_goes_by_its_place() {
+        let mut view = view();
+        let input = json!({"questions": [
+            {"question": "Which prefix?", "header": "Prefix", "options": [{"label": ""}]},
+            {"question": "Which store?", "options": [{"label": "Paris"}]}
+        ]});
+        apply(&mut view, tool_use("t1", "AskUserQuestion", input.clone()));
+        apply(
+            &mut view,
+            can_use_tool("req-2", "t1", "AskUserQuestion", input),
+        );
+        let pending = PendingId::new("req-2".to_owned());
+        let mut answer = |store: &[&str]| {
+            let picked = |labels: &[&str]| QuestionAnswer {
+                selected: labels.iter().map(|&label| label.to_owned()).collect(),
+                other: None,
+            };
+            let answers = vec![picked(&[""]), picked(store)];
+            let answered = view.answer(&pending, Answer::Question { answers });
+            answered.map(|answered| answered.lines.len())
+        };
+
+        let why = "question 2 needs an answer".to_owned();
+        assert_eq!(answer(&[]), Err(AnswerError::Mismatch(why)));
+        assert_eq!(answer(&["Paris"]), Ok(1));
     }
 
     #[test]

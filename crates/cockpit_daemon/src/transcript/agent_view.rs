@@ -8,13 +8,14 @@ use std::time::Duration;
 
 use cockpit_protocol::{
     AgentDetails, AgentId, AgentOption, AgentOptionId, AgentOptionValue, AgentStatus, AgentSummary,
-    Answer, AnswerState, Approval, BackgroundTask, BackgroundTaskId, BackgroundTaskKind,
-    BackgroundTaskStatus, ContextUsage, CostUsd, Decline, Effort, EffortSource, Event, HarnessKind,
-    HarnessVersion, Image, ItemBody, ItemId, Mark, McpServer, McpToolId, MessageOrigin, NoticeKind,
-    PendingId, PermissionMode, Plan, Position, ProfileId, Prompt, PromptId, Question, Repository,
-    ScheduledPrompt, SessionId, SessionUse, SignInWait, SlashCommand, SubagentRun, SubagentStatus,
-    SubagentToolCall, TaskListItem, Timestamp, ToolCall, ToolCallStatus, ToolKind, TranscriptItem,
-    TurnEnd, UserMessage, WaitingPrompt, WaitingState,
+    Answer, AnswerState, Approval, AskedQuestion, BackgroundTask, BackgroundTaskId,
+    BackgroundTaskKind, BackgroundTaskStatus, ContextUsage, CostUsd, Decline, Effort, EffortSource,
+    Event, HarnessKind, HarnessVersion, Image, ItemBody, ItemId, Mark, McpServer, McpToolId,
+    MessageOrigin, NoticeKind, PendingId, PermissionMode, Plan, Position, ProfileId, Prompt,
+    PromptId, Question, QuestionAnswer, Repository, Requirement, ScheduledPrompt, SessionId,
+    SessionUse, SignInWait, SlashCommand, SubagentRun, SubagentStatus, SubagentToolCall,
+    TaskListItem, Timestamp, ToolCall, ToolCallStatus, ToolKind, TranscriptItem, TurnEnd,
+    UserMessage, WaitingPrompt, WaitingState,
 };
 
 use crate::harness::{ChosenOption, PlanUsageReport};
@@ -535,6 +536,16 @@ impl AgentView {
                         question.questions.len(),
                         answers.len()
                     )));
+                }
+                let mut asked = question.questions.iter().zip(&answers).enumerate();
+                if let Some((index, (unanswered, _))) =
+                    asked.find(|(_, (asked, answer))| lacks_answer(asked, answer))
+                {
+                    let name = match unanswered.header.trim() {
+                        "" => format!("question {}", index.saturating_add(1)),
+                        header => header.to_owned(),
+                    };
+                    return Err(AnswerError::Mismatch(format!("{name} needs an answer")));
                 }
                 ItemBody::Question(Question {
                     answer: AnswerState::Answered(answers),
@@ -1535,6 +1546,19 @@ fn change_item(change: ItemChange) -> ItemId {
     match change {
         ItemChange::Appended(id) | ItemChange::Changed(id) => id,
     }
+}
+
+/// Whether `answer` leaves empty a question that needs an answer. A blank text is none, but the
+/// label of an option can be blank.
+fn lacks_answer(asked: &AskedQuestion, answer: &QuestionAnswer) -> bool {
+    let offered = |label: &String| asked.options.iter().any(|option| option.label == *label);
+    let picked = |label: &String| !label.trim().is_empty() || offered(label);
+    asked.requirement == Requirement::Required
+        && !answer.selected.iter().any(picked)
+        && answer
+            .other
+            .as_deref()
+            .is_none_or(|text| text.trim().is_empty())
 }
 
 fn find_item(items: &[TranscriptItem], id: ItemId) -> Option<&TranscriptItem> {

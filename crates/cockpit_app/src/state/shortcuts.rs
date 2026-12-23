@@ -67,9 +67,9 @@ pub struct KeyPress {
     /// the docks' pages.
     #[serde(default)]
     pub page: Option<String>,
-    /// The waiting question whose card in the chat has the focus.
+    /// The approval, question or plan whose waiting card in the chat has the focus.
     #[serde(default)]
-    pub question: Option<ItemId>,
+    pub card: Option<ItemId>,
 }
 
 impl KeyPress {
@@ -403,8 +403,8 @@ fn sync_composer_text(state: &mut AppState, drafts: &mut Drafts, agent: AgentId,
 
 /// Y and N answer an approval or a plan. 1 to 9 pick an option of the question on screen, Left
 /// and Right show another question, and Enter sends the answers or shows the next question.
-/// They answer the question card that has the focus, else the last card to wait. `None` when the
-/// key does nothing to that card.
+/// They answer the card that has the focus, else the last card to wait. `None` when the key does
+/// nothing to that card.
 fn card_key(
     state: &AppState,
     drafts: &mut Drafts,
@@ -414,12 +414,9 @@ fn card_key(
     let key = press.key.as_str();
     let letter = key.to_lowercase();
     let transcript = &state.agents.get(&agent)?.transcript;
-    let waiting = match press.question {
-        // No question takes a letter.
-        Some(question) if !ANSWER_KEYS.contains(&letter.as_str()) => {
-            transcript.waiting_at(question)
-        }
-        _ => transcript.waiting(),
+    let waiting = match press.card {
+        Some(card) => transcript.waiting_at(card),
+        None => transcript.waiting(),
     }?;
     match (waiting.kind, letter.as_str()) {
         (WaitingKind::Approval, KEY_YES) => Some(actions::answer_approval(
@@ -466,6 +463,7 @@ fn card_key(
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::slice;
 
     use cockpit_protocol::{
         AgentDetails, AgentStatus, Answer, AnswerState, Approval, AskedQuestion, Base64,
@@ -498,7 +496,7 @@ mod tests {
             covered: false,
             in_find: false,
             page: None,
-            question: None,
+            card: None,
         }
     }
 
@@ -1497,7 +1495,7 @@ mod tests {
             });
         }
         let on_first = |key: &str| KeyPress {
-            question: Some(ItemId::new(3)),
+            card: Some(ItemId::new(3)),
             ..press(key, KeyTarget::Page)
         };
         let answered = |requests: &[Outgoing]| match &requests.first()?.request {
@@ -1515,6 +1513,58 @@ mod tests {
             Some(PendingId::new("request-3".to_owned()))
         );
         assert_eq!(answered(&elsewhere), Some(last));
+    }
+
+    /// A field under another name would read as no card, and the key would answer the last one.
+    #[test]
+    fn the_page_names_the_card_that_has_the_focus() {
+        let line = r#"{"key":"y","ctrl":false,"shift":false,"alt":false,"meta":false,
+            "target":"page","card":7}"#;
+
+        let press: KeyPress = serde_json::from_str(line).unwrap();
+
+        assert_eq!(press.card, Some(ItemId::new(7)));
+    }
+
+    #[test]
+    fn y_and_n_answer_the_card_with_the_focus_and_nothing_from_a_question() {
+        let ItemBody::Approval(first) = approval() else {
+            panic!("an approval card");
+        };
+        let last = PendingId::new("request-4".to_owned());
+        let later = ItemBody::Approval(Approval {
+            pending: last.clone(),
+            ..first
+        });
+        let pressed = |on: ItemBody, card: Option<ItemId>, key: &str| {
+            let mut state = state(AgentStatus::NeedsYou, Some(on));
+            if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
+                entry.transcript.append(TranscriptItem {
+                    id: ItemId::new(4),
+                    parent: None,
+                    body: later.clone(),
+                });
+            }
+            let press = KeyPress {
+                card,
+                ..press(key, KeyTarget::Page)
+            };
+            let sent = handle_key(&mut state, &mut Drafts::default(), &press);
+            sent.into_iter()
+                .filter_map(|outgoing| match outgoing.request {
+                    Request::AgentAnswer(params) => Some(params.pending),
+                    _ => None,
+                })
+                .collect::<Vec<PendingId>>()
+        };
+        let first = PendingId::new("request-3".to_owned());
+        let on_first = Some(ItemId::new(3));
+
+        for key in [KEY_YES, KEY_NO] {
+            assert_eq!(pressed(approval(), on_first, key), slice::from_ref(&first));
+            assert_eq!(pressed(question(), on_first, key), []);
+            assert_eq!(pressed(question(), None, key), slice::from_ref(&last));
+        }
     }
 
     #[test]

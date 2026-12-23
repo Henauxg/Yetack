@@ -933,7 +933,7 @@ mod tests {
             in_find: false,
             covered: false,
             page: Some(PageKey::Relocate(agent()).to_page()),
-            question: None,
+            card: None,
         };
         shortcuts::handle_key(state, &mut Drafts::default(), &press);
     }

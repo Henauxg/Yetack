@@ -1540,7 +1540,7 @@ pub fn ItemView(
             SubagentView { agent, folder, id, call, nested }
         },
         ItemBody::Approval(approval) if approval.answer == AnswerState::Waiting => rsx! {
-            ApprovalCard { agent, folder, approval }
+            ApprovalCard { agent, folder, approval, chat_item: id }
         },
         // The card shrinks away, and the request's line unfolds above it, so the rows around them
         // do not jump.
@@ -1572,7 +1572,7 @@ pub fn ItemView(
             QuestionCard { agent, item: id, question, place: CardPlace::Chat }
         },
         ItemBody::Plan(plan) => rsx! {
-            PlanCard { agent, folder, plan, item: Some(id) }
+            PlanCard { agent, folder, plan, item: Some(id), chat_item: id }
         },
         ItemBody::TurnEnd(end) => rsx! {
             TurnEndView { agent, end }

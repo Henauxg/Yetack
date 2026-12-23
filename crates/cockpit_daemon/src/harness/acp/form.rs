@@ -516,6 +516,20 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_answer_goes_without_the_choice_even_where_the_agent_requires_it() {
+        let properties = json!({"q0": {"type": "string", "oneOf": stores()},
+            "q0_custom": {"type": "string"}});
+        let mut request = request("Questions", &properties);
+        request.fields[0].required = true;
+        let form = Form::new(&request);
+
+        assert_eq!(
+            sent(&form, &[answer(&[], Some("A tape"))]),
+            json!({"action": "accept", "content": {"q0_custom": "A tape"}})
+        );
+    }
+
+    #[test]
     fn a_text_field_the_agent_requires_is_a_question_of_its_own() {
         let properties = json!({"size": {"type": "string", "enum": ["small", "large"]},
             "size_reason": {"type": "string"}});

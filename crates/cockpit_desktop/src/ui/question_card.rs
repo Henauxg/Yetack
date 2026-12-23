@@ -160,6 +160,7 @@ fn WaitingQuestion(
             id: card_id,
             class: "card question-card waiting",
             tabindex: -1,
+            "data-waiting-item": (place == CardPlace::Chat).then(|| item.get().to_string()),
             // Enter anywhere on the card stops a dictation into one of its answers.
             "data-question-item": (place == CardPlace::Chat).then(|| item.get().to_string()),
             div { class: "question-head",

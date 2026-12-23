@@ -297,20 +297,22 @@ document.addEventListener("keydown", (event) => {
     undo(target, letter === "y" || event.shiftKey);
     return;
   }
-  // The waiting question whose card in the chat has the focus. Its keys answer it, even when
-  // another card has come since.
+  // The waiting card of the chat that has the focus. The answer keys act on it alone, even when
+  // another card has come since: Y and N on an approval or a plan, the others on a question.
   const card = where === "page" && target !== null
-    ? /** @type {HTMLElement | null} */ (target.closest("[data-question-item]"))
+    ? /** @type {HTMLElement | null} */ (target.closest("[data-waiting-item]"))
     : null;
+  const onQuestion = card !== null && card.matches("[data-question-item]");
   // Left and Right switch questions from the composer, the page itself or the question card.
   // Elsewhere they scroll what has the focus.
-  const questionArrow = (mode.question_tabs || card !== null) && !event.shiftKey &&
+  const questionArrow = (card === null ? mode.question_tabs : onQuestion) && !event.shiftKey &&
     (key === "ArrowLeft" || key === "ArrowRight") &&
     (composer || target === null || target === document.body ||
       target.closest(".question-card") !== null);
-  const answers = (mode.answer_letters && settings.answer_keys.includes(letter)) ||
-    ((mode.answer_numbers || card !== null) && /^[1-9]$/.test(key)) ||
-    ((mode.answer_enter || card !== null) && key === "Enter") ||
+  const answers = ((card === null ? mode.answer_letters : !onQuestion) &&
+    settings.answer_keys.includes(letter)) ||
+    ((card === null ? mode.answer_numbers : onQuestion) && /^[1-9]$/.test(key)) ||
+    ((card === null ? mode.answer_enter : onQuestion) && key === "Enter") ||
     questionArrow;
   // The arrows on a sidebar row or machine header move the selection and fold the machines.
   const focused = sidebarItem(target);
@@ -390,7 +392,9 @@ document.addEventListener("keydown", (event) => {
     !(target !== null && target.closest("[data-own-keys]") !== null) &&
     (answers || (mode.send_again && key === "Enter" && !event.shiftKey))
   ) {
-    take = !(key === "Enter" && target !== null && target.matches('button, [role="button"]'));
+    // Enter presses the button or opens the link that has the focus.
+    take = !(key === "Enter" && target !== null &&
+      target.matches('button, a[href], [role="button"]'));
   }
   if (!take) {
     return;
@@ -421,7 +425,7 @@ document.addEventListener("keydown", (event) => {
     selection,
     in_find: target !== null && settings.find_field_ids.includes(target.id),
     page,
-    question: card === null ? null : Number(card.dataset.questionItem),
+    card: card === null ? null : Number(card.dataset.waitingItem),
   });
 }, true);
 // A tab or an option of a question that the mouse pressed gives the focus to its card, so that Enter

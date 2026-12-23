@@ -144,9 +144,11 @@
   }
 }
 
-/* The card takes the focus when its focused option goes hidden. A ring around the whole card
-   would not help. */
-.question-card:focus {
+/* A card takes the focus from a click on it, and a question's when its focused option goes hidden. A
+   ring around the whole card would not help. */
+.question-card:focus,
+.approval-card:focus,
+.plan-card:focus {
   outline: none;
 }
 
