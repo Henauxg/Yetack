@@ -3720,8 +3720,8 @@ pub fn toggle_new_agent_menu(state: &mut AppState, drafts: &Drafts, menu: FormMe
 }
 
 /// The past sessions the "Resume a session" tab lists: those no agent runs, of `profile` when
-/// it is one the daemon has, whose title or folder holds the query, newest first. A session's
-/// title is its first prompt unless it was named.
+/// it is one the daemon has, whose title or folder holds the query, or whose id it is, newest
+/// first. A session's title is its first prompt unless it was named.
 pub fn resumable_sessions<'state>(
     state: &'state AppState,
     query: &str,
@@ -3752,6 +3752,7 @@ pub fn resumable_sessions<'state>(
         .filter(|session| profile.is_none_or(|id| session.profile == id))
         .filter(|session| {
             list_search::matches(query, &[&session.title, &session.folder.to_string_lossy()])
+                || session.id.as_str() == query.trim()
         })
         .collect();
     sessions.sort_by_key(|session| Reverse(session.last_activity));

@@ -3,6 +3,7 @@ let mode = {
   answer_letters: false,
   map_answers: [],
   answer_numbers: false,
+  answer_enter: false,
   question_tabs: false,
   palette: false,
   dialog: false,
@@ -303,7 +304,7 @@ document.addEventListener("keydown", (event) => {
     (composer || target === null || target === document.body ||
       target.closest(".question-card") !== null);
   const answers = (mode.answer_letters && settings.answer_keys.includes(letter)) ||
-    (mode.answer_numbers && (/^[1-9]$/.test(key) || key === "Enter")) ||
+    (mode.answer_numbers && /^[1-9]$/.test(key)) || (mode.answer_enter && key === "Enter") ||
     questionArrow;
   // The arrows on a sidebar row or machine header move the selection and fold the machines.
   const focused = sidebarItem(target);

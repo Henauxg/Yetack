@@ -32,7 +32,8 @@
 //! - an entry of a list that does not read is left out.
 //!
 //! What stays strict is what nothing can be done without: the ids, the options of a permission
-//! request as a list, and a plain text's text. Such a line is a [`ParseError`].
+//! request as a list, the fields of a form, and a plain text's text. Such a line is a
+//! [`ParseError`].
 
 mod agent_message;
 mod agent_request;
@@ -41,12 +42,14 @@ mod client_message;
 mod client_request;
 mod config_option;
 mod content;
+mod form;
 mod ids;
 mod initialize;
 mod open_word;
 mod parse_error;
 mod prompt_answer;
 mod session_answer;
+mod session_list;
 mod session_update;
 mod tool_call;
 mod wire;
@@ -57,15 +60,16 @@ pub use answer::{Answer, RpcError};
 pub use client_message::ClientMessage;
 pub use client_request::{
     ChosenValue, ClientInfo, ClientRequest, EnvVariable, InitializeParams, McpServer, ModeChoice,
-    ModelChoice, OptionChoice, PromptParams, PromptPart, SessionNew, SessionRef, SessionTitle,
-    SwitchType,
+    ModelChoice, OptionChoice, PromptParams, PromptPart, SessionListParams, SessionNew, SessionRef,
+    SessionTitle, SwitchType,
 };
 pub use config_option::{
     ConfigOption, ConfigOptions, ConfigValue, ModeState, ModelState, OptionCategory, OptionValue,
     ToldMode, ToldModel,
 };
 pub use content::Content;
-pub use ids::{ConfigId, MessageId, OptionId, RequestId, SessionId, ToolCallId};
+pub use form::{FieldKind, FieldOption, FieldValue, FormAnswer, FormField, FormRequest};
+pub use ids::{ConfigId, FieldId, MessageId, OptionId, RequestId, SessionId, ToolCallId};
 pub use initialize::{
     AgentCapabilities, AgentInfo, AuthMethod, InitializeAnswer, PROTOCOL_VERSION,
     PromptCapabilities, SessionCapabilities,
@@ -74,6 +78,7 @@ pub use open_word::OpenWord;
 pub use parse_error::ParseError;
 pub use prompt_answer::{PromptAnswer, StopReason, TokenCounts};
 pub use session_answer::SessionAnswer;
+pub use session_list::{ListedSession, SessionList};
 pub use session_update::{
     Chunk, Command, Cost, PlanEntry, PlanStatus, SessionUpdate, SessionUpdated, UsageUpdate,
 };

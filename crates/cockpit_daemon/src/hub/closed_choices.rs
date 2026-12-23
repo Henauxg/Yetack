@@ -1,16 +1,19 @@
-//! The model, effort, permission mode and folder of the agents closed before, by session. A new
-//! agent on the session gets them back: from the app's undo of a close, or from the past sessions.
-//! They live in `closed-sessions.json` in the state folder, so they outlive the daemon.
+//! The choices, the folder and the title of the agents closed before, by session. A new agent on
+//! the session gets them back: from the app's undo of a close, or from the past sessions. They live
+//! in `closed-sessions.json` in the state folder, so they outlive the daemon.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use cockpit_protocol::{Effort, PermissionMode, ProfileId, SessionId, Timestamp};
+use cockpit_protocol::{
+    Effort, HarnessKind, PastSession, PermissionMode, ProfileId, SessionId, Timestamp,
+};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::harness::ChosenOption;
 use crate::hub::errors;
 use crate::store::{self, AgentRecord, ResumeAs};
 
@@ -30,6 +33,9 @@ pub(super) struct Choices {
     pub(super) effort: Option<Effort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) mode: Option<PermissionMode>,
+    /// Of the program of an ACP agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) options: Vec<ChosenOption>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,6 +47,10 @@ struct Kept {
     /// file has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     folder: Option<PathBuf>,
+    /// The title of an ACP agent, whose program may know another one. The session files of the
+    /// other harnesses have the agent's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
     #[serde(flatten)]
     choices: Choices,
     /// The close, on the wall clock: the file keeps it.
@@ -79,16 +89,31 @@ fn readable_sessions<'de, D: Deserializer<'de>>(
         .collect())
 }
 
-/// The folders the agents closed last ran in.
+/// Where the agents closed last ran, and their titles.
 #[derive(Debug, Default)]
-pub(super) struct ClosedFolders {
-    by_profile: BTreeMap<ProfileId, BTreeMap<SessionId, PathBuf>>,
+pub(super) struct ClosedPlaces {
+    by_profile: BTreeMap<ProfileId, BTreeMap<SessionId, ClosedPlace>>,
 }
 
-impl ClosedFolders {
-    pub(super) fn get(&self, session: &SessionId, profile: ProfileId) -> Option<&Path> {
-        let folder = self.by_profile.get(&profile)?.get(session)?;
-        Some(folder)
+#[derive(Debug)]
+struct ClosedPlace {
+    folder: Option<PathBuf>,
+    title: Option<String>,
+}
+
+impl ClosedPlaces {
+    /// Gives a session the folder and the title its last agent had, where the daemon keeps them.
+    pub(super) fn place(&self, session: &mut PastSession) {
+        let of_profile = self.by_profile.get(&session.profile);
+        let Some(closed) = of_profile.and_then(|closed| closed.get(&session.id)) else {
+            return;
+        };
+        if let Some(folder) = &closed.folder {
+            session.folder.clone_from(folder);
+        }
+        if let Some(title) = &closed.title {
+            session.title.clone_from(title);
+        }
     }
 }
 
@@ -136,10 +161,12 @@ impl ClosedChoices {
             session: session.clone(),
             profile: record.profile,
             folder: Some(record.folder.clone()),
+            title: (record.harness == HarnessKind::Acp).then(|| record.title.clone()),
             choices: Choices {
                 model: record.model.clone(),
                 effort: record.effort,
                 mode: record.mode,
+                options: record.options.clone(),
             },
             closed_at: now_utc,
             closed_instant: Some(now),
@@ -179,16 +206,37 @@ impl ClosedChoices {
             .as_deref()
     }
 
-    /// The folder each session's last closed agent ran in, for a task off the hub.
-    pub(super) fn folders(&self) -> ClosedFolders {
-        let mut folders = ClosedFolders::default();
+    /// The session of a closed ACP agent, as the agent showed it.
+    pub(super) fn acp_session(
+        &self,
+        session: &SessionId,
+        profile: ProfileId,
+    ) -> Option<PastSession> {
+        let mut sessions = self.kept.sessions.iter();
+        let kept = sessions.find(|kept| &kept.session == session && kept.profile == profile)?;
+        Some(PastSession {
+            id: session.clone(),
+            title: kept.title.clone()?,
+            folder: kept.folder.clone()?,
+            last_activity: kept.closed_at,
+            turns: 0,
+            first_prompt: None,
+            profile,
+        })
+    }
+
+    /// Where each session's last closed agent ran, for a task off the hub.
+    pub(super) fn places(&self) -> ClosedPlaces {
+        let mut places = ClosedPlaces::default();
         for kept in &self.kept.sessions {
-            if let Some(folder) = &kept.folder {
-                let of_profile = folders.by_profile.entry(kept.profile).or_default();
-                of_profile.insert(kept.session.clone(), folder.clone());
-            }
+            let place = ClosedPlace {
+                folder: kept.folder.clone(),
+                title: kept.title.clone(),
+            };
+            let of_profile = places.by_profile.entry(kept.profile).or_default();
+            of_profile.insert(kept.session.clone(), place);
         }
-        folders
+        places
     }
 
     /// Drops the session's choices, once a new agent took them.
@@ -220,7 +268,7 @@ impl ClosedChoices {
 mod tests {
     use std::path::PathBuf;
 
-    use cockpit_protocol::{AgentId, HarnessKind, Mark, Position};
+    use cockpit_protocol::{AgentId, AgentOptionId, AgentOptionValue, HarnessKind, Mark, Position};
 
     use super::*;
 
@@ -244,6 +292,7 @@ mod tests {
             resume_as: ResumeAs::Same,
             task: None,
             named: false,
+            taken_up: None,
             options: Vec::new(),
         }
     }
@@ -281,6 +330,7 @@ mod tests {
                     model: Some("opus[1m]".to_owned()),
                     effort: Some(Effort::High),
                     mode: Some(PermissionMode::Auto),
+                    options: Vec::new(),
                 },
                 closed_at: closed_at(),
                 undo: true,
@@ -348,12 +398,31 @@ mod tests {
               "effort": "high",
               "mode": "acceptEdits",
               "closed_at": 1795182569059
+            },
+            {
+              "session": "session-b",
+              "account": 3,
+              "folder": "/srv/work/shop",
+              "title": "Greeting",
+              "options": [{"option": "tone", "value": "dry"}],
+              "closed_at": 1795182569059
             }
           ]
         }"#;
         std::fs::write(&file, saved).unwrap();
 
         let closed = ClosedChoices::load(file);
+
+        let of_acp = closed.acp_session(&session("session-b"), ProfileId::new(3));
+        assert_eq!(of_acp.map(|found| found.title).as_deref(), Some("Greeting"));
+        let of_acp = closed.find(&session("session-b"), ProfileId::new(3), Instant::now());
+        assert_eq!(
+            of_acp.map(|found| found.choices.options),
+            Some(vec![ChosenOption {
+                option: AgentOptionId::new("tone".to_owned()),
+                value: AgentOptionValue::Choice("dry".to_owned()),
+            }])
+        );
 
         assert_eq!(
             closed.folder(&session("session-1"), ProfileId::new(2)),
@@ -366,6 +435,7 @@ mod tests {
                     model: Some("opus[1m]".to_owned()),
                     effort: Some(Effort::High),
                     mode: Some(PermissionMode::AcceptEdits),
+                    options: Vec::new(),
                 },
                 closed_at: Timestamp::from_unix_millis(1_795_182_569_059),
                 undo: false,

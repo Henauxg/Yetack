@@ -249,6 +249,7 @@ pub fn apply_catchup(
     if let Some(known) = state.machines.get_mut(machine) {
         known.plan_usage = plan_usage;
         known.settings = settings;
+        past_sessions::profiles_changed(known, &profiles);
         known.profiles = profiles;
         // A new connection may reach another daemon: its profiles' sign-ins are asked again.
         known.sign_ins = SignIns::default();
@@ -562,6 +563,7 @@ pub fn apply(
         }
         Event::ProfilesChanged { profiles } => {
             if let Some(known) = state.machines.get_mut(machine) {
+                past_sessions::profiles_changed(known, &profiles);
                 known.profiles = profiles;
                 known.sign_ins.refresh();
             }

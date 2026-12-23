@@ -12,8 +12,8 @@ use std::time::{Duration, SystemTime};
 
 use acp_protocol::SessionId as AcpSessionId;
 use cockpit_protocol::{
-    AgentId, ErrorBody, ErrorCode, ImportStartParams, MessageOrigin, Profile, ProfileId, Prompt,
-    ResponseBody, ScheduledPromptId, StartParams, TranscriptItem,
+    AcpProgram, AgentId, ErrorBody, ErrorCode, ImportStartParams, MessageOrigin, Profile,
+    ProfileId, Prompt, ResponseBody, ScheduledPromptId, StartParams, TranscriptItem,
 };
 use codex_protocol::{ThreadId, ThreadOptions};
 use tokio::sync::mpsc;
@@ -34,7 +34,7 @@ use crate::hub::transfers::{self, Arrival};
 use crate::hub::{errors, state};
 use crate::process::Spawned;
 use crate::profiles::ClaudeEnv;
-use crate::store::{AgentRecord, RawLog};
+use crate::store::{AgentRecord, RawLog, TakenUp};
 use crate::{machine_load, read_file};
 
 /// How long resolving a folder, or checking it and starting `claude` or a terminal's shell in it,
@@ -319,6 +319,21 @@ impl Hub {
         })
     }
 
+    /// How to start the program of an ACP profile for a question of the daemon's, without a
+    /// session.
+    pub(super) fn acp_helper_command(&self, profile: &Profile) -> Result<AcpCommand, ErrorBody> {
+        let program = acp_program(profile)?;
+        Ok(AcpCommand {
+            command: program.command.clone(),
+            env: AcpEnv::new(profile.folder.clone(), program, profile.credentials),
+            folder: self.home.clone().unwrap_or_else(std::env::temp_dir),
+            opening: acp::Opening {
+                sign_in: self.sign_in_notice(profile.id),
+                ..acp::Opening::default()
+            },
+        })
+    }
+
     fn acp_command(
         &self,
         record: &AgentRecord,
@@ -331,9 +346,7 @@ impl Hub {
         if let Some(effort) = record.effort {
             return Err(errors::no_effort(harness, effort));
         }
-        let program = profile.program.as_ref().ok_or_else(|| {
-            errors::invalid(format!("the profile {} names no program", profile.name))
-        })?;
+        let program = acp_program(profile)?;
         let session = record
             .session
             .as_ref()
@@ -344,6 +357,7 @@ impl Hub {
             folder: record.folder.clone(),
             opening: acp::Opening {
                 session,
+                shows_past: record.taken_up == Some(TakenUp::ToShow),
                 folder: record.folder.clone(),
                 mcp_servers: self
                     .agent_tools
@@ -556,6 +570,7 @@ impl Hub {
             Err(error) => {
                 if current && let Some(agent) = self.agents.get_mut(&id) {
                     end_start(agent);
+                    self.answer_history_waits(id);
                 }
                 Err(error)
             }
@@ -664,11 +679,17 @@ impl Hub {
     }
 }
 
-/// Whether `claude` takes up the agent's session or makes a new one.
+fn acp_program(profile: &Profile) -> Result<&AcpProgram, ErrorBody> {
+    let program = profile.program.as_ref();
+    program.ok_or_else(|| errors::invalid(format!("the profile {} names no program", profile.name)))
+}
+
+/// Whether the agent's program takes up a session or makes a new one.
 pub(super) fn process_session(record: &AgentRecord) -> ProcessSession {
-    match record.session {
-        Some(_) => ProcessSession::Resumed,
-        None => ProcessSession::New,
+    match (&record.session, record.taken_up) {
+        (Some(_), Some(_)) => ProcessSession::TakenUp,
+        (Some(_), None) => ProcessSession::Resumed,
+        (None, _) => ProcessSession::New,
     }
 }
 

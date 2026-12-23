@@ -155,14 +155,33 @@ mod tests {
         assert_eq!(lasting_animations(sheet), ["spin"]);
     }
 
+    /// The body of the first rule for `selector` alone.
+    fn rule<'sheet>(sheet: &'sheet str, selector: &str) -> &'sheet str {
+        sheet
+            .split_once(&format!("\n{selector} {{"))
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .map(|(body, _)| body)
+            .unwrap_or_default()
+    }
+
+    /// A program's question may have several lines, and names of any length.
+    #[test]
+    fn a_question_keeps_its_lines_and_cuts_a_long_name() {
+        for (app, sheet) in [("desktop", STYLESHEET), ("mobile", MOBILE_STYLESHEET)] {
+            let text = rule(sheet, ".question-text");
+            assert!(text.contains("white-space: pre-wrap"), "{app}: {text:?}");
+            assert!(text.contains("overflow-wrap: anywhere"), "{app}: {text:?}");
+            let tab = rule(sheet, ".tab-label");
+            assert!(tab.contains("max-width"), "{app}: {tab:?}");
+            let next = rule(sheet, ".next-label");
+            assert!(next.contains("text-overflow: ellipsis"), "{app}: {next:?}");
+        }
+    }
+
     /// A program lists as many modes as it wants: past the window's top, no one could reach them.
     #[test]
     fn a_menu_of_a_programs_own_options_scrolls_inside_the_window() {
-        let rule = STYLESHEET
-            .split_once(".options-menu {")
-            .and_then(|(_, rest)| rest.split_once('}'))
-            .map(|(body, _)| body)
-            .unwrap_or_default();
+        let rule = rule(STYLESHEET, ".options-menu");
 
         assert!(rule.contains("max-height: calc(100vh"), "{rule:?}");
         assert!(rule.contains("overflow-y: auto"), "{rule:?}");

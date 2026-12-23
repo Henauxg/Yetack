@@ -63,6 +63,20 @@ pub(crate) struct AcpCommand {
 }
 
 impl AcpCommand {
+    /// The program, and the command that runs it. Makes the profile's folder when its program uses
+    /// it. It blocks.
+    pub(super) fn prepare(&self) -> (HarnessProgram, io::Result<Command>) {
+        if !self.env.folder_variables.is_empty()
+            && let Err(error) = create(&self.env.folder)
+        {
+            // The program then says which folder is missing, or makes it.
+            tracing::warn!(%error, "cannot make the profile's folder");
+        }
+        let program = program::resolve_named(&self.command);
+        let command = self.command_of(&program);
+        (program, command)
+    }
+
     /// On Unix, the program leads a process group of its own, so that killing the group also ends
     /// its MCP servers and the commands it started.
     fn command_of(&self, program: &HarnessProgram) -> io::Result<Command> {
@@ -122,19 +136,11 @@ where
     M: Send + 'static,
     W: Fn(ProcessEvent<T>) -> M + Send + 'static,
 {
-    if !command.env.folder_variables.is_empty()
-        && let Err(error) = create(&command.env.folder)
-    {
-        // The program then says which folder is missing, or makes it.
-        tracing::warn!(%error, "cannot make the profile's folder");
-    }
-    let program = program::resolve_named(&command.command);
-    let child = command
-        .command_of(&program)
-        .map_err(|source| ProcessError::Spawn {
-            program: program.path.clone(),
-            source,
-        })?;
+    let (program, child) = command.prepare();
+    let child = child.map_err(|source| ProcessError::Spawn {
+        program: program.path.clone(),
+        source,
+    })?;
     #[cfg(windows)]
     let launch = program.launch();
     process::start(

@@ -190,6 +190,24 @@
   color: var(--text);
 }
 
+/* The agent's program names the question. */
+.tab-label,
+.next-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-label {
+  max-width: 200px;
+}
+
+.next-question {
+  min-width: 0;
+  max-width: min(100%, 280px);
+}
+
 /* The dot and the check share one cell and cross-fade. */
 .tab-mark {
   display: inline-grid;
@@ -280,6 +298,8 @@
 .question-text {
   font-weight: 500;
   color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .question-kind {
@@ -366,6 +386,7 @@
 .option-text {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -547,6 +568,7 @@
 .ended-question-body {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 4px;

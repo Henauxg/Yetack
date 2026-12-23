@@ -2,8 +2,11 @@
 //! environment, its protocol, and the conversion between its messages and the cockpit's model.
 
 mod calls;
+mod form;
+pub(crate) mod helper;
 mod launch;
 mod lines;
+mod past;
 mod prompts;
 mod reader;
 mod session_options;

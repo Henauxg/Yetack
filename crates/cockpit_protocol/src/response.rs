@@ -446,13 +446,15 @@ pub enum OlderItems {
 /// it, and its tooltip the rest.
 pub const MAX_FIRST_PROMPT_CHARS: usize = 500;
 
-/// A Claude session on the daemon's machine, which `sessions.resume` can bring back.
+/// A session of an agent's program on the daemon's machine, which `sessions.resume` can bring back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PastSession {
     pub id: SessionId,
     pub title: String,
     pub folder: PathBuf,
+    /// The Unix epoch when the program does not say.
     pub last_activity: Timestamp,
+    /// Zero when nothing counts them, as for a program that keeps its own sessions.
     pub turns: u32,
     /// The text of the session's first prompt that is no slash command, on one line, cut at
     /// [`MAX_FIRST_PROMPT_CHARS`]. `None` without one, and from an older daemon.

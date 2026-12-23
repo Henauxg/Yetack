@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 
 use acp_protocol::{
     AgentCapabilities, AgentMessage, AgentNotification, AgentRequest, Chunk, ConfigOptions,
-    ConfigValue, Content, InitializeAnswer, Location, MessageId, OpenWord, OptionCategory,
-    OptionKind, OptionValue, ParseError, PlanStatus, PromptAnswer, RequestId, RpcError,
-    SessionAnswer, SessionUpdate, StopReason, TokenCounts, ToolCall, ToolCallContent,
-    ToolCallStatus, ToolKind,
+    ConfigValue, Content, FieldKind, FieldOption, FormRequest, InitializeAnswer, Location,
+    MessageId, OpenWord, OptionCategory, OptionKind, OptionValue, ParseError, PlanStatus,
+    PromptAnswer, RequestId, RpcError, SessionAnswer, SessionList, SessionUpdate, StopReason,
+    TokenCounts, ToolCall, ToolCallContent, ToolCallStatus, ToolKind,
 };
 use serde_json::{Value, json};
 
@@ -233,6 +233,103 @@ fn a_permission_request_and_its_end() {
     );
 }
 
+fn form(name: &str) -> FormRequest {
+    let AgentMessage::Request {
+        request: AgentRequest::Form(form),
+        ..
+    } = message(name)
+    else {
+        panic!("not a form");
+    };
+    form
+}
+
+#[test]
+fn a_form_keeps_its_fields_in_their_order() {
+    let asked = form("form");
+    let option = |value: &str, title: &str, description: Option<&str>| FieldOption {
+        value: value.to_owned(),
+        title: title.to_owned(),
+        description: description.map(str::to_owned),
+    };
+    let bare = |value: &str| option(value, value, None);
+
+    let fields: Vec<(&str, &FieldKind)> = asked
+        .fields
+        .iter()
+        .map(|field| (field.id.as_str(), &field.kind))
+        .collect();
+
+    assert_eq!(asked.message, "Questions");
+    assert_eq!(asked.tool_call.unwrap().as_str(), "call-1");
+    assert_eq!(
+        fields,
+        [
+            (
+                "store",
+                &FieldKind::Choice(vec![
+                    option("sqlite", "SQLite", Some("One file")),
+                    option("redis", "Redis", None),
+                ])
+            ),
+            ("store_custom", &FieldKind::Text),
+            (
+                "days",
+                &FieldKind::Choices(vec![
+                    option("sat", "Saturday", None),
+                    option("sun", "Sunday", None),
+                ])
+            ),
+            (
+                "colors",
+                &FieldKind::Choices(vec![bare("red"), bare("blue")])
+            ),
+            (
+                "size",
+                &FieldKind::Choice(vec![bare("small"), bare("large")])
+            ),
+            ("hours", &FieldKind::Integer),
+            ("ratio", &FieldKind::Number),
+            ("again", &FieldKind::Switch),
+        ]
+    );
+    assert_eq!(asked.fields[0].title.as_deref(), Some("Store"));
+    assert_eq!(
+        asked.fields[0].description.as_deref(),
+        Some("Where do the rates go?")
+    );
+    assert_eq!(form("form_empty").fields, []);
+}
+
+/// The caller must refuse what it cannot show, or the agent waits forever.
+#[test]
+fn a_question_that_is_no_form_does_not_read() {
+    let ask = |params: Value| {
+        let line = json!({"jsonrpc": "2.0", "id": 4, "method": "elicitation/create",
+            "params": params});
+        line.to_string().parse::<AgentMessage>()
+    };
+
+    let address = ask(
+        json!({"mode": "url", "sessionId": "session-1", "message": "Sign in",
+        "elicitationId": "e1", "url": "https://example.com/connect"}),
+    );
+    let new_kind = ask(
+        json!({"mode": "form", "sessionId": "session-1", "message": "Where?",
+        "requestedSchema": {"type": "object", "properties": {"place": {"type": "map"}}}}),
+    );
+
+    for read in [address, new_kind] {
+        assert!(matches!(
+            read,
+            Err(ParseError::MalformedMessage {
+                request_id: Some(RequestId::Number(4)),
+                ..
+            })
+        ));
+    }
+}
+
 #[test]
 fn the_answer_to_initialize() {
     let told = InitializeAnswer::try_from(answer("initialize")).unwrap();
@@ -244,6 +341,7 @@ fn the_answer_to_initialize() {
     assert_eq!(agent.version.as_deref(), Some("2.6.0"));
     assert!(told.capabilities.load_session);
     assert!(told.capabilities.session.resume);
+    assert!(told.capabilities.session.list);
     assert!(!told.capabilities.session.title);
     assert!(told.capabilities.prompt.image);
     assert_eq!(told.auth_methods[0].name, "Log in with Example");
@@ -334,6 +432,24 @@ fn a_session_without_an_id_or_with_models_the_old_way() {
         SessionAnswer::try_from(Value::Null).unwrap(),
         SessionAnswer::default()
     );
+}
+
+/// A session without a folder cannot be taken up.
+#[test]
+fn a_page_of_sessions() {
+    let page = SessionList::try_from(answer("session_list")).unwrap();
+    let empty = SessionList::try_from(json!({"sessions": []})).unwrap();
+
+    let [cart, docs] = page.sessions.as_slice() else {
+        panic!("expected two sessions: {page:?}");
+    };
+    assert_eq!(cart.session_id.as_str(), "session-2");
+    assert_eq!(cart.cwd, Path::new("/srv/shop"));
+    assert_eq!(cart.title.as_deref(), Some("Fix the cart"));
+    assert_eq!(cart.updated_at.as_deref(), Some("2026-03-04T10:00:00.250Z"));
+    assert_eq!((&docs.title, &docs.updated_at), (&None, &None));
+    assert_eq!(page.next_cursor.as_deref(), Some("page-2"));
+    assert_eq!(empty, SessionList::default());
 }
 
 #[test]

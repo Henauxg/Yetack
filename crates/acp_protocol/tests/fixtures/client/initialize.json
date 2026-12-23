@@ -14,6 +14,9 @@
         "configOptions": {
           "boolean": {}
         }
+      },
+      "elicitation": {
+        "form": {}
       }
     },
     "clientInfo": {

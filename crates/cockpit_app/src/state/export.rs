@@ -213,7 +213,7 @@ fn longest_backtick_run(text: &str) -> usize {
     longest
 }
 
-/// A user's text on one line of a list.
+/// A text on one line of a list.
 fn one_line(text: &str) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
     words.join(" ")
@@ -235,7 +235,7 @@ fn question_lines(question: &Question) -> Vec<String> {
             AnswerState::Waiting => "waiting for an answer".to_owned(),
             AnswerState::Cancelled => "cancelled".to_owned(),
         };
-        lines.push(format!("- Question: {} {answer}", asked.text));
+        lines.push(format!("- Question: {} {answer}", one_line(&asked.text)));
     }
     lines
 }
@@ -603,6 +603,31 @@ Context usage
 
 - Question: Which database? SQLite in the tests. - Postgres in production.
 "
+        );
+    }
+
+    #[test]
+    fn a_question_of_several_lines_stays_on_its_line() {
+        let question = Question {
+            pending: PendingId::new("request-6".to_owned()),
+            questions: vec![AskedQuestion {
+                header: "City".to_owned(),
+                text: "I need a place.\n\nWhich city?".to_owned(),
+                options: Vec::new(),
+                selection: Selection::Single,
+            }],
+            answer: AnswerState::Answered(vec![QuestionAnswer {
+                selected: Vec::new(),
+                other: Some("Oslo".to_owned()),
+            }]),
+        };
+        let entry = entry_with(vec![(None, ItemBody::Question(question))], OlderItems::None);
+
+        let markdown = conversation_markdown(&AppState::new(), &entry);
+
+        assert!(
+            markdown.ends_with("\n- Question: I need a place. Which city? Oslo\n"),
+            "{markdown}"
         );
     }
 

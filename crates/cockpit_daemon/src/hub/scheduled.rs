@@ -383,6 +383,7 @@ mod tests {
                 resume_as: ResumeAs::Same,
                 task: None,
                 named: false,
+                taken_up: None,
                 options: Vec::new(),
             }],
         }

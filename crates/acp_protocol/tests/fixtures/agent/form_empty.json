@@ -1,0 +1,14 @@
+{
+  "jsonrpc": "2.0",
+  "id": 5,
+  "method": "elicitation/create",
+  "params": {
+    "mode": "form",
+    "sessionId": "session-1",
+    "message": "Send the report now?",
+    "requestedSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  }
+}

@@ -37,8 +37,7 @@ Ideas and fixes noted for later. None of them is planned yet.
   - The open button under a failed read (`pdf_files.rs`) shows for any failure of a `.pdf` on this computer, and opens the path asked for. When the daemon found the file by a bare name and refused it for its size, that path may name no file. The daemon's error would need to say which file it found and that it was too large (a protocol change).
 - **Notes on an agent.** A short Markdown note per agent session, which the user writes and edits by hand: what the agent is for, what to check next. Open question: whether the agent can read the note too, or write to it.
 - **Agents of the Agent Client Protocol** (opencode, Qwen Code, Gemini CLI, goose and others). They work in both apps. opencode 2.6.7 ran in the desktop app against a scripted model server. Not tried: a real model, another program, a real phone.
-  - The questions a program asks (`elicitation/create`) are not shown. Without them, opencode drops its question and tells the model to go on. Yetack shows those of Claude Code, and a card could show these.
-  - To decide: whether to list a program's past sessions, as for Claude Code. Not every program can list them (`session/list`), and reading one takes a process of its own.
+  - To do, once a program in use needs it: the default values and the limits of a form's fields, such as a maximum length. The daemon ignores both, so the card starts empty, and the program itself has to refuse a value outside its limits.
   - To decide: the exact sign-in command of each program, such as `opencode acp --login`. Today the profile's page shows the command that opens the program, to sign in there.
   - To decide: what a profile keeps when its command becomes another known program's. Today it keeps the old program's folder variables, no screen edits them, and the new program uses its own folder without a word. Recommended: take those of the new program.
   - To decide: whether "Compact conversation" shows only when the program lists `/compact`. Today the others get it as text. Recommended: yes.
@@ -51,6 +50,8 @@ Ideas and fixes noted for later. None of them is planned yet.
   - A program that tells its options only after the session opened loses the choices made at the start.
   - A cost told after the turn's answer counts in the next turn, and is lost at a `/clear`.
   - A stop between two turns leaves an open question open.
+  - A program that tells its session's cost only after a turn loses the first turn's cost after each start of an agent made from a past session.
+  - A closed agent whose program can neither resume nor repeat a session comes back without its conversation, and stops with the reason.
   - A `/clear` the program never answers shows the agent as working until the user stops it.
   - An approval of a file's change whose parameters hold a `command` shows only the path.
   - Between two turns, each piece of a message sends the whole message again to the apps.

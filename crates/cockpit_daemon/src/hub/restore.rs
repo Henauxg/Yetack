@@ -15,7 +15,7 @@ use crate::hub::errors;
 use crate::sessions;
 use crate::store::{
     AgentRecord, AgentsFile, DaemonSettings, EventLogs, LatestDetails, LogName, StateDir,
-    StoreError, details_path, for_each_event, load_or_make_daemon_id, move_details_out,
+    StoreError, TakenUp, details_path, for_each_event, load_or_make_daemon_id, move_details_out,
     read_latest_details,
 };
 use crate::transcript::AgentView;
@@ -126,6 +126,9 @@ pub(crate) fn restore(state: &StateDir, default_folder: &Path) -> Result<Restore
             if let (Some(file), Some(profile)) = (&record.past, profile) {
                 view.show_past(sessions::past_items(&profile.folder, &record.folder, file));
             }
+            if record.taken_up == Some(TakenUp::ToShow) {
+                view.await_past();
+            }
             harness.classify_tool_calls(&mut view);
             RestoredAgent {
                 record,
@@ -205,6 +208,7 @@ mod tests {
             resume_as: ResumeAs::Same,
             task: None,
             named: false,
+            taken_up: None,
             options: Vec::new(),
         }
     }
@@ -288,6 +292,44 @@ mod tests {
         let second = &restored.agents[1].view;
         assert_eq!(second.summary().title, "Agent 2");
         assert!(second.items().is_empty());
+    }
+
+    /// A daemon killed as it logged the past of a session may have logged a part of it: the next
+    /// start brings all of it again, under the same ids.
+    #[test]
+    fn a_past_that_did_not_all_show_shows_whole_after_the_next_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = StateDir::create(temp.path()).unwrap();
+        let taken_up = AgentRecord {
+            harness: cockpit_protocol::HarnessKind::Acp,
+            session: Some(SessionId::new("session-a".to_owned())),
+            taken_up: Some(TakenUp::ToShow),
+            ..record(1)
+        };
+        AgentsFile {
+            next_agent: AgentId::new(2),
+            replay_floor: None,
+            agents: vec![taken_up],
+        }
+        .save(&state.agents_file())
+        .unwrap();
+        let mut logs = EventLogs::new(state.events(), state.details());
+        for (seq, item) in [(1, notice(2002, "own")), (2, notice(1999, "one"))] {
+            let agent = AgentId::new(1);
+            let event = Event::TranscriptAppended { agent, item };
+            log(&mut logs, LogName::Agent(agent), seq, event);
+        }
+
+        let mut restored = restore(&state, &temp.path().join("claude")).unwrap();
+        let view = &mut restored.agents[0].view;
+        let past = [
+            notice(1999, "one"),
+            notice(2000, "two"),
+            notice(2001, "three"),
+        ];
+        view.add_past(past.to_vec());
+
+        assert_eq!(view.items(), [&past[..], &[notice(2002, "own")]].concat());
     }
 
     /// The resumed `claude` reports its version at its next turn: until then, the agent keeps the
@@ -437,6 +479,7 @@ mod tests {
             resume_as: ResumeAs::Fork,
             task: None,
             named: false,
+            taken_up: None,
             options: Vec::new(),
             ..record(1)
         };

@@ -82,7 +82,7 @@ impl FromStr for AgentMessage {
                 method: Some(method),
                 params,
                 ..
-            } => read_request(id, method, params),
+            } => read_request(id, method, params, line),
             Envelope {
                 id: None,
                 method: Some(method),
@@ -120,12 +120,17 @@ impl FromStr for AgentMessage {
     }
 }
 
-fn read_request(id: RequestId, method: String, params: Value) -> Result<AgentMessage, ParseError> {
+fn read_request(
+    id: RequestId,
+    method: String,
+    params: Value,
+    line: &str,
+) -> Result<AgentMessage, ParseError> {
     let Ok(known) = method.parse::<AgentRequestMethod>() else {
         let request = AgentRequest::Unknown { method, params };
         return Ok(AgentMessage::Request { id, request });
     };
-    match AgentRequest::read(known, params) {
+    match AgentRequest::read(known, params, line) {
         Ok(request) => Ok(AgentMessage::Request { id, request }),
         Err(error) => Err(ParseError::MalformedMessage {
             method: known.into(),
@@ -151,6 +156,9 @@ mod tests {
             .collect();
 
         assert_eq!(notifications, ["session/update", "$/cancel_request"]);
-        assert_eq!(requests, ["session/request_permission"]);
+        assert_eq!(
+            requests,
+            ["session/request_permission", "elicitation/create"]
+        );
     }
 }

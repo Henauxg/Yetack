@@ -19,7 +19,7 @@ use cockpit_protocol::{
 };
 use dioxus::prelude::{ReadableExt, Signal, WritableExt};
 
-use super::{LAB_PROFILE, PLATFORM_FOLDER, WORK_PROFILE};
+use super::{ACP_PROFILE, LAB_PROFILE, PLATFORM_FOLDER, WORK_PROFILE};
 
 /// The newest sessions `sessions.list` gives, and the sessions of one `sessions.older`.
 const PAGE: usize = 100;
@@ -164,7 +164,12 @@ const SUFFIXES: [&str; 13] = [
 
 /// The generated sessions of each profile: the default profile and the work profile have more
 /// than one list holds.
-const GENERATED: [(u32, usize); 3] = [(0, 150), (WORK_PROFILE, 130), (LAB_PROFILE, 12)];
+const GENERATED: [(u32, usize); 4] = [
+    (0, 150),
+    (WORK_PROFILE, 130),
+    (LAB_PROFILE, 12),
+    (ACP_PROFILE, 14),
+];
 
 fn folder_of(folder: &str) -> PathBuf {
     if folder == "calc-parser" {
@@ -191,6 +196,7 @@ fn catalogue(now: SystemTime) -> Vec<DemoSession> {
         .collect();
     sessions.extend(odd_sessions(now));
     for (profile, count) in GENERATED {
+        let kept_by_program = profile == ACP_PROFILE;
         let topics = TOPICS.iter().cycle().skip(profile as usize * 5);
         for (index, topic) in topics.take(count).enumerate() {
             let hours = 30 + index as u64 * 7 + u64::from(profile) * 2;
@@ -204,8 +210,12 @@ fn catalogue(now: SystemTime) -> Vec<DemoSession> {
                     title: format!("{}{suffix}", topic.title),
                     folder: folder_of(topic.folder),
                     last_activity: sample::at(now, hours * 3600),
-                    turns: 3 + (index as u32 * 5) % 40,
-                    first_prompt: Some(topic.prompt.to_owned()),
+                    turns: if kept_by_program {
+                        0
+                    } else {
+                        3 + (index as u32 * 5) % 40
+                    },
+                    first_prompt: (!kept_by_program).then(|| topic.prompt.to_owned()),
                     profile: ProfileId::new(profile),
                 },
                 said: vec![
@@ -284,9 +294,11 @@ fn counts(sessions: &[DemoSession]) -> Vec<SessionCount> {
         .collect()
 }
 
-/// `sessions.list`: the newest sessions of every profile, and each profile's count.
+/// `sessions.list`: the newest sessions of every profile whose sessions the daemon reads itself,
+/// and each one's count.
 pub fn list(now: SystemTime) -> ResponseBody {
-    let all = catalogue(now);
+    let mut all = catalogue(now);
+    all.retain(|demo| demo.session.profile != ProfileId::new(ACP_PROFILE));
     let totals = counts(&all);
     ResponseBody::Sessions {
         sessions: all

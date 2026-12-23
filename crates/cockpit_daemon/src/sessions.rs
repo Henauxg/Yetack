@@ -41,7 +41,7 @@ const MAX_PROJECT_NAME_CHARS: usize = 200;
 /// The bytes read from each end of a file for its title and folder.
 const CHUNK_BYTES: u64 = 64 * 1024;
 /// The most sessions a list holds: `sessions.list` of all profiles, or a page of `sessions.older`.
-const MAX_SESSIONS: usize = 100;
+pub(crate) const MAX_SESSIONS: usize = 100;
 /// How long listing or finding the sessions may take: each reads the start of many transcripts.
 pub(crate) const READ_TIME: Duration = Duration::from_secs(30);
 
@@ -223,14 +223,26 @@ pub(crate) struct FoundSession {
     pub(crate) past: SessionPast,
 }
 
-/// The transcript of a session file's first `file.bytes`.
+/// The transcript of a session file's first `file.bytes`, or none for a session its program keeps.
 pub(crate) struct SessionPast {
     pub(crate) items: Vec<TranscriptItem>,
-    pub(crate) file: PastFile,
+    /// `None` when the program keeps the session: it repeats the transcript to the agent.
+    pub(crate) file: Option<PastFile>,
     /// The permission mode of the last user line that records one: the mode of the last prompt.
     pub(crate) mode: Option<PermissionMode>,
     /// When that line was written.
     pub(crate) last_prompt_at: Option<Timestamp>,
+}
+
+impl SessionPast {
+    pub(crate) fn kept_by_program() -> Self {
+        Self {
+            items: Vec::new(),
+            file: None,
+            mode: None,
+            last_prompt_at: None,
+        }
+    }
 }
 
 /// The session with this id, in any project of the profile's folder, and the transcript of its
@@ -306,10 +318,10 @@ fn past_within(file: impl Read, limit: Option<u64>, folder: &Path, id: &SessionI
     }
     SessionPast {
         items: transcript.into_items(),
-        file: PastFile {
+        file: Some(PastFile {
             session: id.clone(),
             bytes,
-        },
+        }),
         mode,
         last_prompt_at,
     }
@@ -929,10 +941,11 @@ mod tests {
         let ids: Vec<u32> = found.past.items.iter().map(|item| item.id.get()).collect();
         assert_eq!(ids, [1997, 1998, 1999, 2000, 2001]);
         assert_eq!(
-            found.past.file.bytes, whole,
+            found.past.file.as_ref().unwrap().bytes,
+            whole,
             "the line being written is left out"
         );
-        assert_eq!(found.past.file.session, session(FIRST));
+        assert_eq!(found.past.file.as_ref().unwrap().session, session(FIRST));
     }
 
     #[test]
@@ -997,7 +1010,8 @@ mod tests {
             ],
         );
 
-        let again = past_items(temp.path(), Path::new("/srv/work/shop"), &found.past.file);
+        let file = found.past.file.as_ref().unwrap();
+        let again = past_items(temp.path(), Path::new("/srv/work/shop"), file);
         let gone = past_items(
             temp.path(),
             Path::new("/srv/work/shop"),
@@ -1072,7 +1086,7 @@ mod tests {
         let found = find(&default_profile(temp.path()), &session(FIRST)).unwrap();
 
         assert_eq!(texts(&found.past.items), ["user: Before", "user: After"]);
-        assert_eq!(found.past.file.bytes, whole);
+        assert_eq!(found.past.file.unwrap().bytes, whole);
         assert_eq!(found.session.turns, 2, "the long prompt is not counted");
     }
 
@@ -1099,7 +1113,7 @@ mod tests {
         );
 
         assert_eq!(texts(&read.items), ["user: Before"]);
-        assert_eq!(read.file.bytes, limit);
+        assert_eq!(read.file.unwrap().bytes, limit);
     }
 
     /// A prompt line with the mode Claude Code records on it.

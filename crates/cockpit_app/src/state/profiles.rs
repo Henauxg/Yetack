@@ -24,7 +24,7 @@ use super::product::Product;
 use super::profile_copy::CopyProfilesForm;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::NewAgentForm;
-use super::{claude_defaults, folder_field, harnesses, sign_in_card};
+use super::{claude_defaults, folder_field, harnesses, past_sessions, sign_in_card};
 use crate::format;
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
@@ -1338,10 +1338,13 @@ pub(super) fn keep_state(state: &mut AppState, machine: MachineId, profile_state
         return;
     };
     let profile = profile_state.profile.clone();
-    match known.profiles.iter_mut().find(|kept| kept.id == profile.id) {
+    let mut profiles = known.profiles.clone();
+    match profiles.iter_mut().find(|kept| kept.id == profile.id) {
         Some(kept) => *kept = profile,
-        None => known.profiles.push(profile),
+        None => profiles.push(profile),
     }
+    past_sessions::profiles_changed(known, &profiles);
+    known.profiles = profiles;
     let states = &mut known.sign_ins.states;
     known
         .claude_defaults

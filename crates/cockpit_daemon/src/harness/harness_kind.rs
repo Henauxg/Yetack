@@ -101,8 +101,9 @@ impl HarnessKind {
                 Capability::CodeSignIn,
                 Capability::ModelList,
             ],
-            // What every program does. Its own capabilities come once it runs.
-            Self::Acp => vec![Capability::SlashCommands],
+            // What every program does. Its own capabilities come once it runs, and one that
+            // cannot list its past sessions says so when asked.
+            Self::Acp => vec![Capability::SlashCommands, Capability::PastSessions],
         };
         HarnessInfo {
             kind: self.protocol_kind(),
@@ -220,7 +221,7 @@ mod tests {
                 },
                 HarnessInfo {
                     kind: cockpit_protocol::HarnessKind::Acp,
-                    capabilities: vec![Capability::SlashCommands],
+                    capabilities: vec![Capability::SlashCommands, Capability::PastSessions],
                 }
             ]
         );

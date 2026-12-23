@@ -2,6 +2,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
+use crate::form::{FormLine, FormRequest};
 use crate::ids::{OptionId, SessionId};
 use crate::open_word::OpenWord;
 use crate::tool_call::ToolCall;
@@ -11,6 +12,7 @@ use crate::wire;
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentRequest {
     Permission(PermissionRequest),
+    Form(FormRequest),
     /// A request this crate does not know. The agent waits for an answer all the same: refuse it
     /// with [`ClientMessage::refusal`](crate::ClientMessage::refusal).
     Unknown {
@@ -24,6 +26,8 @@ pub enum AgentRequest {
 pub(crate) enum AgentRequestMethod {
     #[strum(serialize = "session/request_permission")]
     Permission,
+    #[strum(serialize = "elicitation/create")]
+    Form,
 }
 
 /// The agent asks whether a tool call may run.
@@ -74,13 +78,19 @@ impl PermissionRequest {
 }
 
 impl AgentRequest {
+    /// Reads the request of `line`, whose `params` are read already.
     pub(crate) fn read(
         method: AgentRequestMethod,
         params: Value,
+        line: &str,
     ) -> Result<Self, serde_json::Error> {
         match method {
             AgentRequestMethod::Permission => {
                 PermissionRequest::deserialize(params).map(Self::Permission)
+            }
+            AgentRequestMethod::Form => {
+                let read: FormLine = serde_json::from_str(line)?;
+                Ok(Self::Form(read.params))
             }
         }
     }

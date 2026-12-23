@@ -302,7 +302,7 @@ fn an_old_one_repeats_the_conversation_and_names_its_models() {
     std::fs::write(agent.home.path().join(session.as_str()), "").unwrap();
 
     let load = agent.request(ClientRequest::SessionLoad(session_ref(&session)));
-    let user = agent.update();
+    let repeated = [agent.update(), agent.update(), agent.update()];
     let said = agent.said();
     agent.answer_to(&load).unwrap();
     agent.update();
@@ -318,7 +318,14 @@ fn an_old_one_repeats_the_conversation_and_names_its_models() {
     assert!(told.load_session && !told.session.resume && !told.prompt.image);
     assert_eq!(opened.models.unwrap().current, "fake-model");
     assert_eq!(opened.modes.unwrap().current, "ask");
-    assert!(matches!(user, SessionUpdate::UserMessage(_)));
+    assert!(matches!(
+        repeated,
+        [
+            SessionUpdate::UserMessage(_),
+            SessionUpdate::ToolCall(_),
+            SessionUpdate::ToolCallUpdate(_),
+        ]
+    ));
     assert_eq!(said, "An old answer.");
     mode.unwrap();
     model.unwrap();

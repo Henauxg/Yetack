@@ -76,7 +76,8 @@ pub enum Request {
     /// stays on disk, for `sessions.resume`. A working agent's turn is interrupted first. Answered
     /// by `Done`, after the `AgentRemoved` event.
     AgentClose(AgentParams),
-    /// Answered by `History`.
+    /// Answered by `History`, once the program that keeps the conversation of a past session gave
+    /// it.
     AgentHistory(HistoryParams),
     /// Answered by `Details`. The details events after its `last_seq` keep them current.
     AgentDetails(AgentParams),
@@ -222,9 +223,11 @@ pub enum Request {
     /// `ClaudeCommandChanged` event to every client when it changed. A text that does not split
     /// into words is refused.
     DaemonSetClaudeCommand(ClaudeCommandParams),
-    /// Past Claude sessions on the daemon's machine. Answered by `Sessions`.
+    /// The newest past sessions the daemon reads itself, those of Claude Code, with the count of
+    /// each of its profiles. A profile without a count keeps its own: `sessions.older` asks its
+    /// program. Answered by `Sessions`.
     SessionsList,
-    /// Starts an agent from a past Claude session. Answered by `AgentStarted`.
+    /// Starts an agent from a past session. Answered by `AgentStarted`.
     SessionsResume(SessionResumeParams),
     /// Searches the text of a profile's sessions, newest first, and sends its progress to this
     /// client alone. A new search, or the end of the connection, cancels the one that runs.
@@ -235,8 +238,9 @@ pub enum Request {
     /// The session with this id, in each profile that has one. Answered by `Sessions`, without
     /// counts.
     SessionsLookup(SessionLookupParams),
-    /// The next sessions of a profile after the ones listed. Answered by `Sessions`, with the
-    /// profile's count.
+    /// The next sessions of a profile after the ones listed. The first page of a program that
+    /// keeps its own sessions starts that program, which can take a minute. Answered by
+    /// `Sessions`, with the profile's count.
     SessionsOlder(SessionsOlderParams),
     /// The folders inside a folder of the daemon's machine, for the new agent page. Answered by
     /// `Directory`, which holds folders alone. Any folder the daemon's user can read lists: an

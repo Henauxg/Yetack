@@ -180,7 +180,7 @@ fn WaitingQuestion(
                                         let question = question.clone();
                                         cockpit.with_drafts(|_, drafts| actions::show_question(drafts, &question, asked_index));
                                     },
-                                    "{label}"
+                                    span { class: "tab-label", title: "{label}", "{label}" }
                                     // Both marks stay, so the change from one to the other fades.
                                     span { class: if done { "tab-mark done" } else { "tab-mark" }, aria_hidden: true,
                                         span { class: "tab-open" }
@@ -221,12 +221,12 @@ fn WaitingQuestion(
             div { class: "card-actions",
                 if let Some(next) = next {
                     button {
-                        class: "button",
+                        class: "button next-question",
                         onclick: move |_| {
                             let question = next_question.clone();
                             cockpit.with_drafts(|_, drafts| actions::show_question(drafts, &question, shown + 1));
                         },
-                        "Next: {next}"
+                        span { class: "next-label", title: "{next}", "Next: {next}" }
                     }
                 }
                 button {

@@ -314,8 +314,10 @@ struct Binding {
 struct KeyMode {
     /// Y and N answer an approval or a plan: in the agent map, the selected subagent's.
     answer_letters: bool,
-    /// 1 to 9 and Enter answer a question.
+    /// 1 to 9 answer a question: one of a card that has options.
     answer_numbers: bool,
+    /// Enter answers a question.
+    answer_enter: bool,
     /// Left and Right show another question of a card with several.
     question_tabs: bool,
     /// Up, Down, Enter and Tab move in the command palette opened by typing `/`. The one the
@@ -364,14 +366,16 @@ impl KeyMode {
         let waiting = state
             .selected()
             .and_then(|entry| entry.transcript.waiting());
-        let question_tabs = waiting.as_ref().is_some_and(|waiting| {
-                state
-                    .selected()
-                    .and_then(|entry| entry.transcript.get(waiting.item))
-                    .is_some_and(|item| {
-                        matches!(&item.body, ItemBody::Question(question) if question.questions.len() > 1)
-                    })
-            });
+        let asked = waiting
+            .as_ref()
+            .and_then(|waiting| state.selected()?.transcript.get(waiting.item))
+            .and_then(|item| match &item.body {
+                ItemBody::Question(question) => Some(question.questions.as_slice()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let question_tabs = asked.len() > 1;
+        let answer_numbers = asked.iter().any(|asked| !asked.options.is_empty());
         let waiting = waiting.map(|waiting| waiting.kind);
         let writing = voice.writing().is_some();
         // The last words of a dictation a dialog stopped land whatever Esc does: Esc goes to the
@@ -384,7 +388,8 @@ impl KeyMode {
         Self {
             answer_letters: matches!(waiting, Some(WaitingKind::Approval | WaitingKind::Plan)),
             map_answers,
-            answer_numbers: waiting == Some(WaitingKind::Question),
+            answer_numbers,
+            answer_enter: waiting == Some(WaitingKind::Question),
             question_tabs,
             palette: state.ui.popover == Some(Popover::Palette(PaletteOrigin::Typed)),
             dialog: state.ui.dialog.is_some() || desktop.dialog.is_some(),
@@ -893,8 +898,8 @@ mod tests {
     use cockpit_app::state::quotes::Opening;
     use cockpit_app::state::{NewAgentForm, state_with, summary};
     use cockpit_protocol::{
-        AgentStatus, AnswerState, Approval, AskedQuestion, ItemId, PendingId, Question, Selection,
-        TranscriptItem,
+        AgentStatus, AnswerState, Approval, AskedQuestion, ItemId, PendingId, Question,
+        QuestionOption, Selection, TranscriptItem,
     };
     use strum::VariantArray;
 
@@ -940,6 +945,42 @@ mod tests {
                 "{id} is taken twice"
             );
         }
+    }
+
+    #[test]
+    fn the_digits_answer_only_a_question_with_options() {
+        let waiting_on = |options: &[&str]| {
+            let mut state = state_with(vec![summary(1, AgentStatus::NeedsYou)]);
+            state.ui.selected = Some(AgentId::new(1));
+            let option = |label: &&str| QuestionOption {
+                label: (*label).to_owned(),
+                description: String::new(),
+            };
+            if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
+                entry.transcript.append(TranscriptItem {
+                    id: ItemId::new(3),
+                    parent: None,
+                    body: ItemBody::Question(Question {
+                        pending: PendingId::new("request-3".to_owned()),
+                        questions: vec![AskedQuestion {
+                            header: "Hours".to_owned(),
+                            text: "How many hours?".to_owned(),
+                            options: options.iter().map(option).collect(),
+                            selection: Selection::Single,
+                        }],
+                        answer: AnswerState::Waiting,
+                    }),
+                });
+            }
+            KeyMode::new(&state, &DesktopState::default(), &VoiceState::default())
+        };
+
+        let choice = waiting_on(&["One", "Two"]);
+        let typed = waiting_on(&[]);
+
+        assert!(choice.answer_numbers && choice.answer_enter);
+        assert!(!typed.answer_numbers, "a digit goes into the message");
+        assert!(typed.answer_enter);
     }
 
     #[test]
@@ -1243,6 +1284,7 @@ mod tests {
         let mode = KeyMode {
             answer_letters: true,
             answer_numbers: false,
+            answer_enter: false,
             question_tabs: false,
             palette: true,
             dialog: false,
@@ -1305,6 +1347,7 @@ mod tests {
             json!({
                 "answer_letters": true,
                 "answer_numbers": false,
+                "answer_enter": false,
                 "question_tabs": false,
                 "palette": true,
                 "dialog": false,

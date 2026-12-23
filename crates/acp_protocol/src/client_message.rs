@@ -2,6 +2,7 @@ use serde::Serialize;
 
 use crate::answer::RpcError;
 use crate::client_request::ClientRequest;
+use crate::form::FormAnswer;
 use crate::ids::{OptionId, RequestId, SessionId};
 
 /// A line for the agent's stdin. [`Self::to_line`] gives the text to write.
@@ -27,6 +28,10 @@ enum Body {
     Permission {
         id: RequestId,
         result: PermissionAnswer,
+    },
+    Form {
+        id: RequestId,
+        result: FormAnswer,
     },
     Refusal {
         id: RequestId,
@@ -74,7 +79,7 @@ impl ClientMessage {
     }
 
     /// Stops the session's turn. The answer to its prompt then says so. The agent needs an answer
-    /// to each of its open permission requests too.
+    /// to each of its open requests too.
     #[must_use]
     pub fn cancel(session_id: SessionId) -> Self {
         Self::new(Body::Cancel {
@@ -94,6 +99,12 @@ impl ClientMessage {
             id,
             result: PermissionAnswer { outcome },
         })
+    }
+
+    /// Answers a [`FormRequest`](crate::FormRequest).
+    #[must_use]
+    pub fn form(id: RequestId, result: FormAnswer) -> Self {
+        Self::new(Body::Form { id, result })
     }
 
     /// Refuses a request, so that the agent stops waiting for it.

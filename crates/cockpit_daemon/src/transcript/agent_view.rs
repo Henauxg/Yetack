@@ -18,6 +18,7 @@ use cockpit_protocol::{
 };
 
 use crate::harness::{ChosenOption, PlanUsageReport};
+use crate::transcript::past_view::LAST_PAST_ID;
 use crate::transcript::subagents::{Ended, Started, TaskCounts};
 use crate::transcript::tools::ChangedLines;
 use crate::transcript::{details, subagents, tools};
@@ -99,9 +100,6 @@ pub(crate) struct ReadPrompt {
     pub(crate) origin: Option<MessageOrigin>,
 }
 
-/// The id of a past session's newest item, whatever the number of items. An agent made from a
-/// past session numbers its own items after it, so the two never share an id.
-pub(crate) const LAST_PAST_ID: u32 = 2_001;
 /// How long the process writes nothing during a turn before the summary says the agent is quiet.
 const QUIET_AFTER: Duration = Duration::from_secs(5);
 /// A prompt the agent never read, because its process ended. The notice unfolds to its text.
@@ -222,7 +220,7 @@ impl AgentView {
         view
     }
 
-    /// A view that reads a session file's lines, for their items alone. `folder` is the
+    /// A view that reads a past session's lines, for their items alone. `folder` is the
     /// session's, which tool summaries show paths relative to.
     pub(crate) fn new_for_session_file(folder: PathBuf) -> Self {
         let summary = AgentSummary {
@@ -290,6 +288,24 @@ impl AgentView {
         self.items = past;
         let first_own = ItemId::new(LAST_PAST_ID.saturating_add(1));
         self.next_item = self.next_item.max(first_own);
+    }
+
+    /// The next start brings the past of the session, all of it: drops what an earlier start
+    /// showed of it before the daemon died, and keeps its ids free.
+    pub(crate) fn await_past(&mut self) {
+        self.items.retain(|item| item.id.get() > LAST_PAST_ID);
+        self.show_past(Vec::new());
+    }
+
+    /// Shows the past of a session as the harness repeated it, once clients know the agent: each
+    /// item goes out as an event. The agent's own items must come after [`LAST_PAST_ID`] already.
+    pub(crate) fn add_past(&mut self, past: Vec<TranscriptItem>) {
+        let own = self.items.len();
+        self.show_past(past);
+        let added = self.items.len().saturating_sub(own);
+        let past = self.items.iter().take(added);
+        self.changes
+            .extend(past.map(|item| ItemChange::Appended(item.id)));
     }
 
     pub(crate) fn summary(&self) -> &AgentSummary {

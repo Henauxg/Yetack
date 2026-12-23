@@ -2,7 +2,6 @@
 
 use std::io;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use cockpit_protocol::{HarnessModel, HarnessModels};
@@ -12,24 +11,19 @@ use codex_protocol::{
     RateLimitsAnswer, RequestId, ServerMessage,
 };
 use serde_json::Value;
-use tokio::io::{AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::time;
 
 use crate::harness::codex::launch::CodexServer;
 use crate::harness::codex::wire;
 use crate::harness::codex::words::effort_from_word;
-use crate::process::line_reader::{LineReader, ReadLine};
+use crate::harness::helper_process::HelperProcess;
 use crate::profiles::AuthStatus;
 
-const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// How long Codex has to start and answer a question. It answers within a second, and a question
 /// about the plan goes to OpenAI.
 const ANSWER_TIME: Duration = Duration::from_secs(15);
 /// Codex lists a handful of models, on one page.
 const MAX_MODEL_PAGES: usize = 10;
-/// How long Codex has to exit once its stdin closed, before it is killed.
-const EXIT_TIME: Duration = Duration::from_secs(2);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum HelperError {
@@ -45,15 +39,9 @@ pub(crate) enum HelperError {
     Refused(String),
 }
 
-/// Dropping it kills Codex and what it started.
 struct Helper {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    lines: LineReader<BufReader<ChildStdout>>,
+    process: HelperProcess,
     requests: i64,
-    /// Ends every process of Codex once it drops.
-    #[cfg(windows)]
-    _job: Option<crate::process::job::Job>,
 }
 
 impl Helper {
@@ -61,31 +49,12 @@ impl Helper {
     async fn start(server: &CodexServer, folder: Option<&Path>) -> Result<Self, HelperError> {
         let server = server.clone();
         let folder = folder.map(Path::to_path_buf);
-        let mut command =
-            tokio::task::spawn_blocking(move || server.command(folder.as_deref(), &[]))
-                .await
-                .map_err(io::Error::other)??;
-        command.stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
-
-            // `contain` resumes the process.
-            command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
-        }
-        let mut child = command.spawn()?;
-        #[cfg(windows)]
-        let job = crate::process::contain(&mut child)?;
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            return Err(HelperError::Exited);
-        };
+        let command = tokio::task::spawn_blocking(move || server.command(folder.as_deref(), &[]))
+            .await
+            .map_err(io::Error::other)??;
         let mut helper = Self {
-            child,
-            stdin: Some(stdin),
-            lines: LineReader::new(BufReader::new(stdout), MAX_LINE_BYTES),
+            process: HelperProcess::start(command)?,
             requests: 0,
-            #[cfg(windows)]
-            _job: job,
         };
         helper.ask::<Value>(wire::initialize()).await?;
         helper.write(&ClientMessage::initialized()).await?;
@@ -94,9 +63,7 @@ impl Helper {
 
     async fn write(&mut self, message: &ClientMessage) -> Result<(), HelperError> {
         let line = message.to_line().map_err(io::Error::other)?;
-        let stdin = self.stdin.as_mut().ok_or(HelperError::Exited)?;
-        stdin.write_all(line.as_bytes()).await?;
-        stdin.flush().await?;
+        self.process.write(&line).await?;
         Ok(())
     }
 
@@ -123,33 +90,12 @@ impl Helper {
     /// The next message the daemon can read.
     async fn message(&mut self) -> Result<ServerMessage, HelperError> {
         loop {
-            match self.lines.next().await? {
-                Some(ReadLine::Line(line)) => match line.parse() {
-                    Ok(message) => return Ok(message),
-                    Err(error) => tracing::debug!(%error, "skipped a line from codex"),
-                },
-                Some(ReadLine::TooLong { bytes }) => {
-                    tracing::debug!(bytes, "skipped a long line from codex");
-                }
-                None => return Err(HelperError::Exited),
+            let line = self.process.next_line().await?;
+            match line.ok_or(HelperError::Exited)?.parse() {
+                Ok(message) => return Ok(message),
+                Err(error) => tracing::debug!(%error, "skipped a line from codex"),
             }
         }
-    }
-
-    /// Closes Codex's stdin and lets it exit, then kills what is left.
-    async fn end(mut self) {
-        self.stdin = None;
-        if time::timeout(EXIT_TIME, self.child.wait()).await.is_err() {
-            tracing::debug!("codex did not exit after its stdin closed: killing it");
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for Helper {
-    fn drop(&mut self) {
-        // It does nothing once `end` waited for the exit.
-        crate::process::kill_group(&mut self.child);
     }
 }
 
@@ -195,7 +141,7 @@ pub(crate) async fn models(
             .map_err(io::Error::other)?;
         let mut helper = Helper::start(server, folder).await?;
         let read = read_models(&mut helper).await;
-        helper.end().await;
+        helper.process.end().await;
         read
     })
     .await
@@ -259,7 +205,7 @@ where
     in_time(async {
         let mut helper = Helper::start(server, folder).await?;
         let answer = helper.ask(request).await;
-        helper.end().await;
+        helper.process.end().await;
         answer
     })
     .await
@@ -308,7 +254,7 @@ impl WaitingLogin {
             if login_id.is_some_and(|id| id != self.login.login_id) {
                 continue;
             }
-            self.helper.end().await;
+            self.helper.process.end().await;
             return if success {
                 Ok(())
             } else {

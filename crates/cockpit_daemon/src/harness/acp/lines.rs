@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use acp_protocol::{
-    McpServer, OpenWord, OptionId, PermissionRequest, PromptAnswer, RequestId, SessionId,
-    SessionUpdate, StopReason,
+    FormAnswer, FormRequest, McpServer, OpenWord, OptionId, PermissionRequest, PromptAnswer,
+    RequestId, SessionId, SessionUpdate, StopReason,
 };
 use cockpit_protocol::AgentOption;
 use serde::{Deserialize, Serialize};
@@ -22,19 +22,30 @@ pub(crate) enum AcpLine {
         id: RequestId,
         option: Option<OptionId>,
     },
+    /// The answer to a form.
+    Form {
+        id: RequestId,
+        answer: FormAnswer,
+    },
 }
 
 /// What the reader gets from the agent.
 #[derive(Debug, PartialEq)]
 pub(crate) enum AcpMessage {
     Updated(SessionUpdate),
+    /// A part of the conversation the agent had before it took the session up.
+    Repeated(SessionUpdate),
     /// The program's settings, all of them, after a change.
     Options(Vec<AgentOption>),
     Permission {
         id: RequestId,
         asked: PermissionRequest,
     },
-    /// The agent took a permission request back.
+    Form {
+        id: RequestId,
+        asked: FormRequest,
+    },
+    /// The agent took a permission request or a form back.
     Withdrawn(RequestId),
     /// The agent goes on in a new session, after a `/clear`.
     Cleared {
@@ -81,6 +92,8 @@ impl TurnEnd {
 pub(crate) struct Opening {
     /// The session to take up, `None` for a new one.
     pub(crate) session: Option<SessionId>,
+    /// The transcript lacks the session's conversation, which the program is to repeat.
+    pub(crate) shows_past: bool,
     pub(crate) folder: PathBuf,
     pub(crate) mcp_servers: Vec<McpServer>,
     /// `None` leaves it to the agent.

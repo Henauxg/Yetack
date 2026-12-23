@@ -76,9 +76,10 @@ impl Hub {
             .profiles(&self.config.claude_config_dir)
     }
 
-    /// The folder of every profile, for its past sessions.
+    /// The folder of every Claude Code profile, for its past sessions.
     pub(super) fn profile_folders(&self) -> Vec<ProfileFolder> {
         let profiles = self.profiles().into_iter();
+        let profiles = profiles.filter(|profile| profile.harness == HarnessKind::ClaudeCode);
         let folders = profiles.map(|profile| ProfileFolder {
             profile: profile.id,
             folder: profile.folder,
@@ -417,6 +418,14 @@ impl Hub {
         updated
             .save(&self.state.settings_file())
             .map_err(|error| errors::internal(errors::chain(&error)))?;
+        // What another program listed is not what the profile's new one keeps.
+        self.program_sessions.retain(|&id, _| {
+            let program = |profiles: &ProfileList| {
+                let profile = profiles.get(id, &self.config.claude_config_dir);
+                profile.map(|profile| profile.program)
+            };
+            program(&self.settings.profiles) == program(&updated.profiles)
+        });
         self.settings = updated;
         let profiles = self.profiles();
         self.emit(LogName::Daemon, Event::ProfilesChanged { profiles });

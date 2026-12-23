@@ -11,7 +11,7 @@ use crate::hub::input::{ControlPurpose, Reply};
 use crate::hub::state::Hub;
 use crate::hub::{agents, errors};
 use crate::process::ControlFailure;
-use crate::store::AgentRecord;
+use crate::store::{AgentRecord, TakenUp};
 use crate::transcript::AgentView;
 
 impl ControlPurpose {
@@ -79,6 +79,7 @@ impl Hub {
         let harness = &mut agent.harness;
         let view = &mut agent.view;
         let mut record_changed = false;
+        let mut past_shown = false;
         let mut refresh_mcp = false;
         let mut refresh_context = false;
         let mut rename_session = false;
@@ -99,7 +100,12 @@ impl Hub {
                 // The process's exit tells its own notice.
                 let exited = matches!(result, Err(ControlFailure::Exited));
                 let late = matches!(result, Err(ControlFailure::TimedOut));
-                if let Err(error) = parse(result, |body| harness.read_opened(view, body)) {
+                let read = parse(result, |body| harness.read_opened(view, body));
+                past_shown = read.is_ok() && agent.record.taken_up == Some(TakenUp::ToShow);
+                if past_shown {
+                    agent.record.taken_up = Some(TakenUp::Shown);
+                }
+                if let Err(error) = read {
                     tracing::warn!(agent = id.get(), error, "initialize failed");
                     if harness.must_open() && !exited {
                         view.add_notice(if late {
@@ -112,7 +118,7 @@ impl Hub {
                         }
                     }
                 }
-                record_changed = agents::record_session(agent);
+                record_changed = agents::record_session(agent) || past_shown;
                 // Claude Code answers both before the first prompt.
                 refresh_mcp = true;
                 refresh_context = true;
@@ -281,6 +287,11 @@ impl Hub {
         }
         if send_queued {
             self.send_next_queued(id);
+        }
+        if past_shown {
+            // Its log has the past before the record says so: a daemon that dies between the two
+            // asks for it again.
+            self.publish(id);
         }
         if record_changed {
             self.save_agents();

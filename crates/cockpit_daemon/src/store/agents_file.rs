@@ -70,6 +70,10 @@ pub(crate) struct AgentRecord {
     /// opens. False in a file saved before Codex agents existed.
     #[serde(default)]
     pub(crate) named: bool,
+    /// For an agent made from a past session its program keeps: how far its transcript has it.
+    /// `None` once the agent goes on in a new session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) taken_up: Option<TakenUp>,
     /// What the user chose of the settings of the agent's program, the last choice last. The model
     /// is in `model`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -94,6 +98,16 @@ impl From<ResumeAs> for SessionUse {
             ResumeAs::Fork => Self::Fork,
         }
     }
+}
+
+/// A session that began outside its agent, whose conversation its program repeats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TakenUp {
+    /// The next start shows the conversation above the agent's own items.
+    ToShow,
+    /// The agent's log has it.
+    Shown,
 }
 
 /// A process, told apart from a later one that reuses its id by when it started.
@@ -190,6 +204,7 @@ mod tests {
       "mark": "to_handle",
       "resume_as": "fork",
       "named": true,
+      "taken_up": "to_show",
       "options": [
         {
           "option": "tone",
@@ -233,6 +248,7 @@ mod tests {
                 resume_as: ResumeAs::Fork,
                 task: None,
                 named: true,
+                taken_up: Some(TakenUp::ToShow),
                 options: vec![ChosenOption {
                     option: AgentOptionId::new("tone".to_owned()),
                     value: AgentOptionValue::Choice("dry".to_owned()),
@@ -250,6 +266,14 @@ mod tests {
         let file = AgentsFile::load(&path).unwrap();
 
         assert_eq!(file, sample());
+    }
+
+    #[test]
+    fn the_words_of_a_session_taken_up_are_pinned() {
+        let words = [TakenUp::ToShow, TakenUp::Shown]
+            .map(|taken_up| serde_json::to_value(taken_up).unwrap());
+
+        assert_eq!(words, ["to_show", "shown"]);
     }
 
     #[test]

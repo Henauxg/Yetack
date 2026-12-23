@@ -596,7 +596,7 @@ impl Hub {
             mode: fork.mode,
             running: true,
             started_at: state::now(),
-            past: Some(past.file),
+            past: past.file,
             position: Position::default(),
             process: None,
             profile: fork.to.profile,
@@ -605,6 +605,7 @@ impl Hub {
             resume_as: ResumeAs::Fork,
             task: None,
             named: false,
+            taken_up: None,
             options: Vec::new(),
         };
         self.start_new_agent(record, Some(past.items), Opening::Fork(copy), reply);

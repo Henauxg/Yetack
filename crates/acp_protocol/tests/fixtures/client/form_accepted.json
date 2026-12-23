@@ -1,0 +1,17 @@
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "result": {
+    "action": "accept",
+    "content": {
+      "again": true,
+      "days": [
+        "sat",
+        "sun"
+      ],
+      "hours": 3,
+      "ratio": 0.5,
+      "store": "sqlite"
+    }
+  }
+}

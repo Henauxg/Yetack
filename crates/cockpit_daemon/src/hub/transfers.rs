@@ -802,7 +802,7 @@ impl Hub {
             }),
             running,
             started_at: state::now(),
-            past: Some(past.file),
+            past: past.file,
             position: Position::default(),
             process: None,
             profile: to.profile,
@@ -811,6 +811,7 @@ impl Hub {
             resume_as,
             task: None,
             named: false,
+            taken_up: None,
             options: Vec::new(),
         };
         if running {

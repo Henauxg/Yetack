@@ -18,11 +18,13 @@ use cockpit_protocol::{
     AcpProgram, AgentDetails, AgentId, AgentOptionCategory, AgentOptionId, AgentOptionValue,
     AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState, Approval,
     ApprovalAnswer, ApprovalDecision, Base64, Catchup, CredentialSource, Effort, ErrorBody,
-    ErrorCode, Event, HarnessKind, HarnessVersion, Image, ImageMediaType, ItemBody, ItemId,
-    PendingId, PermissionMode, ProfileAddParams, ProfileChangeParams, ProfileId, Prompt,
-    PromptDelivery, PromptParams, QueuedPromptParams, RenameParams, Request, ResponseBody,
-    SetEffortParams, SetModeParams, SetModelParams, SetOptionParams, SignIn, StartParams,
-    TaskStatus, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome, WaitingState,
+    ErrorCode, Event, HarnessKind, HarnessVersion, HistoryParams, Image, ImageMediaType, ItemBody,
+    ItemId, PastSession, PendingId, PermissionMode, ProfileAddParams, ProfileChangeParams,
+    ProfileId, Prompt, PromptDelivery, PromptParams, Question, QuestionAnswer, QueuedPromptParams,
+    RenameParams, Request, ResponseBody, SessionCursor, SessionId, SessionResumeParams,
+    SessionsOlderParams, SetEffortParams, SetModeParams, SetModelParams, SetOptionParams, SignIn,
+    StartParams, TaskStatus, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome,
+    WaitingState,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -103,12 +105,15 @@ impl Daemon {
         }
     }
 
-    async fn ask(&mut self, request: Request) -> Result<ResponseBody, ErrorBody> {
-        let (_, connection) = self.running.as_mut().expect("the daemon runs");
-        match tokio::time::timeout(WAIT, connection.request(request))
+    async fn request(&self, request: Request) -> Result<ResponseBody, RequestError> {
+        let (_, connection) = self.running.as_ref().expect("the daemon runs");
+        tokio::time::timeout(WAIT, connection.request(request))
             .await
             .expect("an answer in time")
-        {
+    }
+
+    async fn ask(&mut self, request: Request) -> Result<ResponseBody, ErrorBody> {
+        match self.request(request).await {
             Ok(body) => Ok(body),
             Err(RequestError::Failed(error)) => Err(error),
             Err(error) => panic!("no answer: {error}"),
@@ -173,6 +178,16 @@ impl Daemon {
             agent: self.agent,
             pending: self.approval().pending.clone(),
             answer: Answer::Approval(answer),
+        };
+        self.ask(Request::AgentAnswer(params)).await
+    }
+
+    /// Answers the last question.
+    async fn fill_in(&mut self, answers: Vec<QuestionAnswer>) -> Result<ResponseBody, ErrorBody> {
+        let params = AnswerParams {
+            agent: self.agent,
+            pending: self.question().pending.clone(),
+            answer: Answer::Question { answers },
         };
         self.ask(Request::AgentAnswer(params)).await
     }
@@ -244,6 +259,78 @@ impl Daemon {
         .await;
     }
 
+    /// The first page of the profile's past sessions, or the one after a session, and how many
+    /// there are.
+    async fn past(
+        &mut self,
+        after: Option<&PastSession>,
+    ) -> Result<(Vec<PastSession>, u32), ErrorBody> {
+        let params = SessionsOlderParams {
+            profile: ProfileId::new(PROFILE),
+            after: after.map(|session| SessionCursor {
+                last_activity: session.last_activity,
+                id: session.id.clone(),
+            }),
+        };
+        match self.ask(Request::SessionsOlder(params)).await? {
+            ResponseBody::Sessions {
+                sessions,
+                totals: Some(totals),
+            } => Ok((sessions, totals[0].sessions)),
+            other => panic!("expected the sessions: {other:?}"),
+        }
+    }
+
+    async fn resume(&mut self, session: &SessionId) -> Result<(), ErrorBody> {
+        let params = SessionResumeParams {
+            session: session.clone(),
+            profile: ProfileId::new(PROFILE),
+        };
+        let started = self.ask(Request::SessionsResume(params)).await?;
+        let ResponseBody::AgentStarted { agent } = started else {
+            panic!("expected AgentStarted: {started:?}");
+        };
+        self.agent = agent;
+        self.items.clear();
+        Ok(())
+    }
+
+    async fn history(&self) -> Result<ResponseBody, RequestError> {
+        let params = HistoryParams {
+            agent: self.agent,
+            before: None,
+            limit: 100,
+        };
+        self.request(Request::AgentHistory(params)).await
+    }
+
+    /// The history, asked before `then` runs. The hub takes the requests of a connection in their
+    /// order, so it holds this one once it answered the next.
+    async fn history_held_until(&self, then: impl FnOnce()) -> Result<ResponseBody, RequestError> {
+        let agent = self.agent;
+        let (history, ()) = tokio::join!(self.history(), async {
+            let next = Request::AgentDetails(AgentParams { agent });
+            self.request(next).await.unwrap();
+            then();
+        });
+        history
+    }
+
+    /// Takes a page of the history for the agent's items.
+    fn take_history(&mut self, answered: Result<ResponseBody, RequestError>) {
+        let Ok(ResponseBody::History(page)) = answered else {
+            panic!("expected the history: {answered:?}");
+        };
+        self.items = page.items.into_iter().map(|item| (item.id, item)).collect();
+    }
+
+    async fn close(&mut self) {
+        let agent = self.agent;
+        self.ask(Request::AgentClose(AgentParams { agent }))
+            .await
+            .unwrap();
+    }
+
     fn status(&self) -> Option<AgentStatus> {
         self.summary.as_ref().map(|summary| summary.status)
     }
@@ -301,6 +388,17 @@ impl Daemon {
                 _ => None,
             })
             .expect("an approval")
+    }
+
+    /// The newest question.
+    fn question(&self) -> &Question {
+        let mut items = self.items.values().rev();
+        items
+            .find_map(|item| match &item.body {
+                ItemBody::Question(question) => Some(question),
+                _ => None,
+            })
+            .expect("a question")
     }
 
     fn option(&self, id: &str) -> Option<AgentOptionValue> {
@@ -500,6 +598,56 @@ async fn an_always_goes_to_the_program_as_its_own_answer() {
     let names: Vec<&str> = offered.iter().map(|choice| choice.name.as_str()).collect();
     assert_eq!(names, ["Always allow"]);
     assert_eq!(daemon.said().last().unwrap(), "Picked: always");
+}
+
+#[tokio::test]
+async fn a_programs_questions_take_the_users_answers() {
+    let mut daemon = Daemon::agent("question").await;
+    daemon.until_status(AgentStatus::NeedsYou).await;
+    let question = daemon.question().clone();
+    let headers = question.questions.iter().map(|asked| asked.header.as_str());
+    assert_eq!(headers.collect::<Vec<&str>>(), ["Store", "Hours"]);
+    let typed = |text: &str| QuestionAnswer {
+        selected: Vec::new(),
+        other: Some(text.to_owned()),
+    };
+    let sqlite = QuestionAnswer {
+        selected: vec!["SQLite".to_owned()],
+        other: None,
+    };
+
+    let refused = daemon.fill_in(vec![sqlite.clone(), typed("soon")]).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidRequest);
+    daemon.fill_in(vec![sqlite, typed("3")]).await.unwrap();
+    daemon.until_turns(1).await;
+    assert_eq!(
+        daemon.said().last().unwrap(),
+        r#"Got: accept {"q0":"sqlite","q1":3}"#
+    );
+
+    daemon.prompt("question").await;
+    daemon.until_status(AgentStatus::NeedsYou).await;
+    daemon
+        .fill_in(vec![typed("A tape"), typed("3")])
+        .await
+        .unwrap();
+    daemon.until_turns(2).await;
+    assert_eq!(
+        daemon.said().last().unwrap(),
+        r#"Got: accept {"q0_custom":"A tape","q1":3}"#
+    );
+}
+
+#[tokio::test]
+async fn a_stop_ends_a_programs_question() {
+    let mut daemon = Daemon::agent("question").await;
+    daemon.until_status(AgentStatus::NeedsYou).await;
+
+    daemon.interrupt().await;
+    daemon.until_status(AgentStatus::Idle).await;
+
+    assert_eq!(daemon.question().answer, AnswerState::Cancelled);
+    assert_eq!(daemon.turns().len(), 1);
 }
 
 /// "Allow" must not become an "always" the user did not choose.
@@ -1061,6 +1209,18 @@ async fn a_profile_with_a_program_is_added_and_changed() {
     assert!(daemon.send(with_image("Look")).await.is_err());
 }
 
+/// The app sends an answer again when it lost the connection before it heard back.
+#[tokio::test]
+async fn an_answer_sent_twice_is_no_error() {
+    let mut daemon = Daemon::agent("approve").await;
+    daemon.until_status(AgentStatus::NeedsYou).await;
+    daemon.answer(ApprovalDecision::Allow, None).await.unwrap();
+
+    let again = daemon.answer(ApprovalDecision::Allow, None).await;
+
+    assert_eq!(again.unwrap(), ResponseBody::Done);
+}
+
 #[tokio::test]
 async fn a_question_that_is_gone_takes_no_answer() {
     let mut daemon = Daemon::agent("Hello").await;
@@ -1078,4 +1238,200 @@ async fn a_question_that_is_gone_takes_no_answer() {
     let answered = daemon.ask(Request::AgentAnswer(params)).await;
 
     assert_eq!(answered.unwrap_err().code, ErrorCode::NotFound);
+}
+
+/// A daemon whose program takes `args`, with an agent that had a turn, and the agent's session.
+async fn after_a_turn(args: &str) -> (Daemon, SessionId) {
+    let mut daemon = Daemon::start(args).await;
+    let mut params = daemon.start_params(Some("Hello"));
+    params.title = Some("Greeting".to_owned());
+    daemon.start_agent(params).await;
+    daemon.until_turns(1).await;
+    let session = daemon.summary().session.clone().unwrap();
+    (daemon, session)
+}
+
+const REPEATED: [&str; 3] = ["> An old prompt", "$ cargo test", "An old answer."];
+
+#[tokio::test]
+async fn a_programs_past_sessions_list_and_go_on_with_their_conversation() {
+    let mut daemon = Daemon::start("--past").await;
+    write_sessions(&daemon, &["session-a", "session-b"]);
+    let work = daemon.folder("work");
+
+    let listed = daemon.ask(Request::SessionsList).await.unwrap();
+    let ResponseBody::Sessions { sessions, totals } = listed else {
+        panic!("expected the sessions: {listed:?}");
+    };
+    // The app asks for them apart: their program takes its time.
+    assert!(sessions.is_empty());
+    let counted = totals.unwrap();
+    assert!(counted.iter().all(|count| count.profile.get() != PROFILE));
+    let (sessions, total) = daemon.past(None).await.unwrap();
+    let titles: Vec<&str> = sessions
+        .iter()
+        .map(|session| session.title.as_str())
+        .collect();
+    assert_eq!((titles, total), (vec!["Session 1", "Session 0"], 2));
+    assert_eq!(sessions[0].folder, work);
+    let (older, total) = daemon.past(sessions.first()).await.unwrap();
+    assert_eq!((older.as_slice(), total), (&sessions[1..], 2));
+
+    daemon.resume(&sessions[1].id).await.unwrap();
+    daemon
+        .until("the conversation shows", |daemon| daemon.said() == REPEATED)
+        .await;
+    daemon.prompt("Hello").await;
+    daemon.until_turns(1).await;
+
+    let whole = [&REPEATED[..], &["> Hello", "Echo: Hello"]].concat();
+    assert_eq!(daemon.said(), whole);
+    assert_eq!(daemon.summary().title, "Session 0");
+    assert_eq!(daemon.summary().session.as_ref(), Some(&sessions[1].id));
+
+    // The daemon's own log has the conversation from now on.
+    daemon.stop();
+    daemon.items.clear();
+    daemon.run().await;
+    daemon.prompt("Again").await;
+    daemon.until_turns(1).await;
+    assert_eq!(daemon.said(), ["> Again", "Echo: Again"]);
+    let history = daemon.history().await;
+    daemon.take_history(history);
+    let whole = [&whole[..], &["> Again", "Echo: Again"]].concat();
+    assert_eq!(daemon.said(), whole);
+}
+
+/// An empty page would read as an empty conversation: the answer waits for the program.
+#[tokio::test]
+async fn the_history_of_a_resumed_session_waits_for_its_conversation() {
+    let mut daemon = Daemon::start("--past").await;
+    write_sessions(&daemon, &["session-a", "held"]);
+    daemon
+        .resume(&SessionId::new("session-a".to_owned()))
+        .await
+        .unwrap();
+
+    let held = daemon.folder("home").join("held");
+    let history = daemon
+        .history_held_until(|| std::fs::remove_file(held).unwrap())
+        .await;
+
+    daemon.take_history(history);
+    assert_eq!(daemon.said(), REPEATED);
+}
+
+#[tokio::test]
+async fn a_history_that_waits_is_answered_when_the_program_dies_or_the_agent_closes() {
+    let mut daemon = Daemon::start("--past").await;
+    write_sessions(&daemon, &["session-a", "held"]);
+    let session = SessionId::new("session-a".to_owned());
+    daemon.resume(&session).await.unwrap();
+    let agent = daemon.agent;
+
+    let held = daemon.folder("home").join("held");
+    let dead = daemon
+        .history_held_until(|| std::fs::write(&held, "exit").unwrap())
+        .await;
+    daemon.take_history(dead);
+    let said = daemon.said();
+    assert!(
+        matches!(said.as_slice(), [notice] if notice.starts_with('!')),
+        "{said:?}"
+    );
+
+    std::fs::write(&held, "").unwrap();
+    daemon.resume(&session).await.unwrap();
+    let (closed, asked) = tokio::join!(
+        daemon.history(),
+        daemon.request(Request::AgentClose(AgentParams { agent }))
+    );
+    asked.unwrap();
+    let Err(RequestError::Failed(error)) = closed else {
+        panic!("expected an error");
+    };
+    assert_eq!(error.code, ErrorCode::NotFound);
+}
+
+/// Files of sessions, as if the program had run in a terminal.
+fn write_sessions(daemon: &Daemon, sessions: &[&str]) {
+    let home = daemon.folder("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let work = daemon.folder("work");
+    for session in sessions {
+        std::fs::write(home.join(session), work.to_str().unwrap()).unwrap();
+    }
+}
+
+/// Some programs ignore which page the daemon asks for.
+#[tokio::test]
+async fn a_session_on_several_pages_lists_once() {
+    let mut daemon = Daemon::start("--past --same-page").await;
+    write_sessions(&daemon, &["session-a", "session-b"]);
+
+    let (sessions, total) = daemon.past(None).await.unwrap();
+
+    let ids: Vec<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
+    assert_eq!((ids, total), (vec!["session-b", "session-a"], 2));
+}
+
+/// What the last program listed is not what the new one keeps.
+#[tokio::test]
+async fn a_profile_with_another_program_lists_anew() {
+    let mut daemon = Daemon::start("--past").await;
+    write_sessions(&daemon, &["session-a", "session-b"]);
+    let (sessions, _) = daemon.past(None).await.unwrap();
+
+    let change = Request::ProfilesChange(ProfileChangeParams {
+        profile: ProfileId::new(PROFILE),
+        name: None,
+        credentials: None,
+        program: Some(program("")),
+    });
+    daemon.ask(change).await.unwrap();
+    let older = daemon.past(sessions.first()).await;
+    let resumed = daemon.resume(&sessions[1].id).await;
+
+    assert!(older.unwrap_err().message.contains("does not list"));
+    assert!(resumed.unwrap_err().message.contains("does not list"));
+}
+
+/// The daemon knows the session without its program, which may list none.
+#[tokio::test]
+async fn a_closed_agent_comes_back_with_its_title_and_options() {
+    let (mut daemon, session) = after_a_turn("--past").await;
+    daemon.choose("tone", choice("dry")).await.unwrap();
+    daemon.close().await;
+
+    daemon.resume(&session).await.unwrap();
+    daemon
+        .until("the conversation shows", |daemon| daemon.said() == REPEATED)
+        .await;
+    daemon.until_option("tone", &choice("dry")).await;
+
+    assert_eq!(daemon.summary().title, "Greeting");
+    daemon.close().await;
+    let (sessions, _) = daemon.past(None).await.unwrap();
+    assert_eq!(sessions[0].title, "Greeting");
+}
+
+#[tokio::test]
+async fn a_program_that_lists_or_repeats_nothing_says_so() {
+    let (mut daemon, session) = after_a_turn("").await;
+    daemon.close().await;
+
+    let refused = daemon.past(None).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::HarnessFailed);
+    assert!(refused.message.contains("does not list"), "{refused:?}");
+    let unknown = daemon.resume(&SessionId::new("session-z".to_owned())).await;
+    assert!(unknown.unwrap_err().message.contains("does not list"));
+
+    daemon.resume(&session).await.unwrap();
+    daemon
+        .until("a notice", |daemon| !daemon.said().is_empty())
+        .await;
+    assert_eq!(
+        daemon.said(),
+        ["! The agent does not repeat this conversation: its earlier messages do not show"]
+    );
 }

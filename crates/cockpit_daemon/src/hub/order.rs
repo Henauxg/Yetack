@@ -247,6 +247,7 @@ mod tests {
             resume_as: ResumeAs::Same,
             task: None,
             named: false,
+            taken_up: None,
             options: Vec::new(),
         };
         AgentsFile {
@@ -298,10 +299,10 @@ mod tests {
             },
             past: SessionPast {
                 items: Vec::new(),
-                file: PastFile {
+                file: Some(PastFile {
                     session: id,
                     bytes: 0,
-                },
+                }),
                 mode: recorded.mode,
                 last_prompt_at: recorded.at,
             },
@@ -319,6 +320,7 @@ mod tests {
             agent.record.model = choices.model;
             agent.record.effort = choices.effort;
             agent.record.mode = choices.mode;
+            agent.record.options = choices.options;
         }
         hub.close(first).unwrap();
         let now = Instant::now();
@@ -331,6 +333,7 @@ mod tests {
             model: record.model.clone(),
             effort: record.effort,
             mode: record.mode,
+            options: record.options.clone(),
         })
         .unwrap_or_default()
     }
@@ -341,6 +344,7 @@ mod tests {
             model: Some("opus[1m]".to_owned()),
             effort: Some(Effort::High),
             mode: Some(mode),
+            options: Vec::new(),
         }
     }
 

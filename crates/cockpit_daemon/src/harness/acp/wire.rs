@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use acp_protocol::{
     AgentCapabilities, AgentMessage, AgentNotification, AgentRequest, Answer, ClientInfo,
-    ClientMessage, ClientRequest, ConfigOptions, InitializeAnswer, InitializeParams,
+    ClientMessage, ClientRequest, ConfigOptions, FormAnswer, InitializeAnswer, InitializeParams,
     PROTOCOL_VERSION, ParseError, PromptAnswer, PromptParams, RequestId as AcpRequestId, RpcError,
     SessionAnswer, SessionId, SessionNew, SessionRef, SessionTitle, SessionUpdate, SessionUpdated,
 };
@@ -33,6 +33,8 @@ const NO_MODEL: &str = "the agent offers no choice of model";
 const NO_OPTION: &str = "the agent has no such option";
 const NOT_OPEN: &str = "the agent did not open the conversation";
 const NOT_CLEARED: &str = "the agent did not start a new conversation";
+const NO_PAST: &str =
+    "The agent does not repeat this conversation: its earlier messages do not show";
 const NO_RESUME: &str =
     "it cannot take up a conversation once its program stopped. Start a new agent instead";
 
@@ -67,6 +69,23 @@ enum Purpose {
     Quiet,
 }
 
+/// What the user has to answer.
+#[derive(Debug, Clone, Copy)]
+enum Question {
+    Permission,
+    Form,
+}
+
+impl Question {
+    /// The answer to the request `id` when the user gives none.
+    fn unanswered(self, id: AcpRequestId) -> ClientMessage {
+        match self {
+            Self::Permission => ClientMessage::permission(id, None),
+            Self::Form => ClientMessage::form(id, FormAnswer::Cancel),
+        }
+    }
+}
+
 /// The conversation a `/clear` leaves, until the new one is open.
 #[derive(Debug)]
 struct Clearing {
@@ -92,8 +111,8 @@ pub(crate) struct Wire {
     title: Option<String>,
     /// The user stopped the first turn before the session opened.
     stops_first_turn: bool,
-    /// The permission requests the agent waits on.
-    asked: HashSet<AcpRequestId>,
+    /// The requests the agent waits on.
+    asked: HashMap<AcpRequestId, Question>,
     purposes: HashMap<i64, Purpose>,
     requests: i64,
 }
@@ -112,7 +131,7 @@ impl Wire {
             turn: Turn::None,
             held: VecDeque::new(),
             stops_first_turn: false,
-            asked: HashSet::new(),
+            asked: HashMap::new(),
             purposes: HashMap::new(),
             requests: 0,
         }
@@ -127,13 +146,7 @@ impl Wire {
         let refused = |why: &str| Requested::Answered(Err(why.to_owned()));
         match request {
             HarnessRequest::Open => {
-                let info = ClientInfo {
-                    name: CLIENT_NAME.to_owned(),
-                    title: CLIENT_TITLE.to_owned(),
-                    version: cockpit_protocol::RELEASE_VERSION.to_owned(),
-                };
-                let request = ClientRequest::Initialize(InitializeParams::new(info));
-                self.ask(request, Purpose::Initialize, out);
+                self.ask(initialize(), Purpose::Initialize, out);
                 Requested::Waits(RequestId::new(OPEN_ID.to_owned()))
             }
             HarnessRequest::Interrupt => {
@@ -216,8 +229,13 @@ impl Wire {
             }
             // A stop or the agent itself may have ended the question meanwhile.
             AcpLine::Permission { id, option } => {
-                if self.asked.remove(&id) {
+                if self.asked.remove(&id).is_some() {
                     out.push(outgoing(&ClientMessage::permission(id, option)));
+                }
+            }
+            AcpLine::Form { id, answer } => {
+                if self.asked.remove(&id).is_some() {
+                    out.push(outgoing(&ClientMessage::form(id, answer)));
                 }
             }
         }
@@ -253,8 +271,8 @@ impl Wire {
     }
 
     fn drop_questions(&mut self, out: &mut Vec<Outgoing>) {
-        for id in self.asked.drain() {
-            out.push(outgoing(&ClientMessage::permission(id, None)));
+        for (id, question) in self.asked.drain() {
+            out.push(outgoing(&question.unanswered(id)));
         }
     }
 
@@ -280,22 +298,29 @@ impl Wire {
                 self.updated(*updated)
             }
             AgentMessage::Notification(AgentNotification::RequestCancelled(id)) => {
-                if !self.asked.remove(&id) {
+                let Some(question) = self.asked.remove(&id) else {
                     return Received::Ignored;
-                }
-                out.push(outgoing(&ClientMessage::permission(id.clone(), None)));
+                };
+                out.push(outgoing(&question.unanswered(id.clone())));
                 Received::Message(AcpMessage::Withdrawn(id).into())
             }
             AgentMessage::Request {
                 id,
                 request: AgentRequest::Permission(asked),
             } => {
-                if self.turn == Turn::Stopping || self.left.contains(&asked.session_id) {
-                    out.push(outgoing(&ClientMessage::permission(id, None)));
+                if !self.asks(&id, &asked.session_id, Question::Permission, out) {
                     return Received::Ignored;
                 }
-                self.asked.insert(id.clone());
                 Received::Message(AcpMessage::Permission { id, asked }.into())
+            }
+            AgentMessage::Request {
+                id,
+                request: AgentRequest::Form(asked),
+            } => {
+                if !self.asks(&id, &asked.session_id, Question::Form, out) {
+                    return Received::Ignored;
+                }
+                Received::Message(AcpMessage::Form { id, asked }.into())
             }
             AgentMessage::Request {
                 id,
@@ -308,8 +333,41 @@ impl Wire {
         }
     }
 
-    /// The daemon has its own transcript, so what an agent repeats of a session it loads goes.
+    /// Whether `question` goes to the user. One of a turn that stops, or of a session a `/clear`
+    /// left, is answered at once.
+    fn asks(
+        &mut self,
+        id: &AcpRequestId,
+        session: &SessionId,
+        question: Question,
+        out: &mut Vec<Outgoing>,
+    ) -> bool {
+        let asks = self.turn != Turn::Stopping && !self.left.contains(session);
+        if asks {
+            self.asked.insert(id.clone(), question);
+        } else {
+            out.push(outgoing(&question.unanswered(id.clone())));
+        }
+        asks
+    }
+
+    /// The daemon has its own transcript, so what an agent repeats of a session it loads goes,
+    /// unless the daemon asked for it.
     fn updated(&mut self, updated: SessionUpdated) -> Received {
+        let repeats = matches!(self.phase, Phase::Opening(_))
+            && self.opening.shows_past
+            && self.opening.session.as_ref() == Some(&updated.session_id)
+            && matches!(
+                updated.update,
+                SessionUpdate::UserMessage(_)
+                    | SessionUpdate::AgentMessage(_)
+                    | SessionUpdate::AgentThought(_)
+                    | SessionUpdate::ToolCall(_)
+                    | SessionUpdate::ToolCallUpdate(_)
+            );
+        if repeats {
+            return Received::Message(AcpMessage::Repeated(updated.update).into());
+        }
         let clearing = self.clearing.as_ref();
         let kept = match &self.phase {
             Phase::Open(own) => updated.session_id == *own,
@@ -402,19 +460,10 @@ impl Wire {
         result: Result<Value, RpcError>,
         out: &mut Vec<Outgoing>,
     ) -> Received {
-        let answer = result
-            .map_err(|error| told(&error))
-            .and_then(|body| InitializeAnswer::try_from(body).map_err(|error| error.to_string()));
-        let answer = match answer {
+        let answer = match read_initialize(result) {
             Ok(answer) => answer,
             Err(error) => return self.open_failed(&error),
         };
-        if answer.protocol_version != PROTOCOL_VERSION {
-            return self.open_failed(&format!(
-                "it speaks version {} of the Agent Client Protocol, and Yetack speaks version {PROTOCOL_VERSION}",
-                answer.protocol_version
-            ));
-        }
         self.capabilities = answer.capabilities;
         self.phase = Phase::Opening(Some(answer));
         let cwd = self.opening.folder.clone();
@@ -427,9 +476,13 @@ impl Wire {
                     cwd,
                     mcp_servers,
                 };
-                if self.capabilities.session.resume {
+                let loads = self.capabilities.load_session;
+                if self.opening.shows_past && !loads {
+                    self.notices.push(NO_PAST.to_owned());
+                }
+                if self.capabilities.session.resume && !(self.opening.shows_past && loads) {
                     ClientRequest::SessionResume(session)
-                } else if self.capabilities.load_session {
+                } else if loads {
                     ClientRequest::SessionLoad(session)
                 } else {
                     return self.open_failed(NO_RESUME);
@@ -727,8 +780,30 @@ impl Wire {
     }
 }
 
+/// The first request to any agent.
+pub(super) fn initialize() -> ClientRequest {
+    ClientRequest::Initialize(InitializeParams::new(ClientInfo {
+        name: CLIENT_NAME.to_owned(),
+        title: CLIENT_TITLE.to_owned(),
+        version: cockpit_protocol::RELEASE_VERSION.to_owned(),
+    }))
+}
+
+/// Reads the answer to [`initialize`], or says why the agent cannot be used.
+pub(super) fn read_initialize(result: Result<Value, RpcError>) -> Result<InitializeAnswer, String> {
+    let body = result.map_err(|error| told(&error))?;
+    let answer = InitializeAnswer::try_from(body).map_err(|error| error.to_string())?;
+    if answer.protocol_version != PROTOCOL_VERSION {
+        return Err(format!(
+            "it speaks version {} of the Agent Client Protocol, and Yetack speaks version {PROTOCOL_VERSION}",
+            answer.protocol_version
+        ));
+    }
+    Ok(answer)
+}
+
 /// Why the agent failed, with the detail some give beside a message such as "Internal error".
-fn told(error: &RpcError) -> String {
+pub(super) fn told(error: &RpcError) -> String {
     let detail = match &error.data {
         Value::String(text) => Some(text.as_str()),
         data => ["details", "message", "error"]
@@ -780,6 +855,7 @@ mod tests {
             Self {
                 wire: Wire::new(Opening {
                     session: session.map(|session| SessionId::new(session.to_owned())),
+                    shows_past: false,
                     folder: PathBuf::from("/srv/shop"),
                     mcp_servers: Vec::new(),
                     model: model.map(str::to_owned),
@@ -976,6 +1052,32 @@ mod tests {
         assert!(matches!(commands, Received::Message(_)));
         assert!(matches!(new, Received::Message(_)));
         assert!(matches!(other, Received::Ignored));
+    }
+
+    #[test]
+    fn a_session_from_elsewhere_shows_what_the_agent_repeats() {
+        let both = json!({"loadSession": true, "sessionCapabilities": {"resume": {}}});
+        let said = json!({"sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": "old"}});
+        let mut talk = Talk::new(Some("s9"), None);
+        talk.wire.opening.shows_past = true;
+        talk.start(&both);
+        assert_eq!(talk.written(), ["initialize", "session/load s9"]);
+
+        let repeated = talk.update("s9", &said);
+        let other = talk.update("s10", &said);
+        let open = opened(talk.answer(2, &json!({}))).unwrap();
+
+        assert!(matches!(message(repeated), AcpMessage::Repeated(_)));
+        assert!(matches!(other, Received::Ignored));
+        assert!(open.notices.is_empty());
+
+        let mut silent = Talk::new(Some("s9"), None);
+        silent.wire.opening.shows_past = true;
+        silent.start(&json!({"sessionCapabilities": {"resume": {}}}));
+        assert_eq!(silent.written(), ["initialize", "session/resume s9"]);
+        let open = opened(silent.answer(2, &json!({}))).unwrap();
+        assert_eq!(open.notices, [NO_PAST]);
     }
 
     #[test]

@@ -1,85 +1,46 @@
 //! The transcript of a past session, built from its session file as a live agent's is built from
 //! `claude`'s stdout.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use claude_protocol::OutputLine;
-use cockpit_protocol::{ItemBody, ItemId, NoticeKind, TranscriptItem};
+use cockpit_protocol::TranscriptItem;
 
 use crate::harness::claude::Reader;
-use crate::transcript::{AgentView, LAST_PAST_ID};
-
-/// The most items a past session shows. The app keeps as many for an agent it does not show.
-const MAX_PAST_ITEMS: usize = 2_000;
-const LEFT_OUT_NOTICE: &str = "Older messages of this session are not shown";
+use crate::transcript::{AgentView, PastView};
 
 pub(crate) struct PastTranscript {
-    view: AgentView,
+    past: PastView,
     reader: Reader,
-    left_out: bool,
 }
 
 impl PastTranscript {
     /// `folder` is the session's, which tool summaries show paths relative to.
     pub(crate) fn new(folder: PathBuf) -> Self {
         Self {
-            view: AgentView::new_for_session_file(folder),
+            past: PastView::new(AgentView::new_for_session_file(folder)),
             reader: Reader::new(Duration::ZERO),
-            left_out: false,
         }
     }
 
     /// Reads one line of the session file.
     pub(crate) fn add(&mut self, line: OutputLine) {
-        self.reader.apply_session_line(&mut self.view, line);
-        // Trimmed in batches, so it holds at most twice the items it keeps.
-        if self.view.items().len() > 2 * MAX_PAST_ITEMS {
-            self.view.keep_newest(MAX_PAST_ITEMS);
-            self.left_out = true;
-        }
+        self.reader.apply_session_line(&mut self.past.view, line);
+        self.past.trim();
     }
 
-    /// The newest items, numbered to end at [`LAST_PAST_ID`], after a notice when older ones are
-    /// left out. An item whose parent is left out shows at the top level.
     pub(crate) fn into_items(self) -> Vec<TranscriptItem> {
-        let mut items = self.view.into_finished_items();
-        let older = items.len().saturating_sub(MAX_PAST_ITEMS);
-        let left_out = self.left_out || older > 0;
-        items.drain(..older);
-        let count = u32::try_from(items.len()).unwrap_or(LAST_PAST_ID);
-        let first = LAST_PAST_ID.saturating_sub(count).saturating_add(1);
-        let mut ids: HashMap<ItemId, ItemId> = HashMap::new();
-        let mut numbered = Vec::with_capacity(items.len().saturating_add(1));
-        if left_out {
-            numbered.push(TranscriptItem {
-                id: ItemId::new(first.saturating_sub(1)),
-                parent: None,
-                body: ItemBody::Notice {
-                    text: LEFT_OUT_NOTICE.to_owned(),
-                    detail: None,
-                    kind: NoticeKind::Plain,
-                },
-            });
-        }
-        for (raw, item) in (first..).zip(items) {
-            let id = ItemId::new(raw);
-            ids.insert(item.id, id);
-            numbered.push(TranscriptItem {
-                id,
-                parent: item.parent.and_then(|parent| ids.get(&parent).copied()),
-                body: item.body,
-            });
-        }
-        numbered
+        self.past.into_items()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{Timestamp, ToolCallStatus, UserMessage};
+    use cockpit_protocol::{ItemBody, ItemId, NoticeKind, Timestamp, ToolCallStatus, UserMessage};
     use serde_json::{Value, json};
+
+    use crate::transcript::{LAST_PAST_ID, LEFT_OUT_NOTICE, MAX_PAST_ITEMS};
 
     use super::*;
 

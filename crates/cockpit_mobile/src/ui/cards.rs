@@ -447,7 +447,7 @@ fn WaitingQuestion(agent: AgentId, item: ItemId, question: Question, sent: bool)
             div { class: "card-actions stretch",
                 if count > 1 {
                     button {
-                        class: "button",
+                        class: "button next-question",
                         r#type: "button",
                         disabled: next.is_none() || sent,
                         onclick: move |_| {
@@ -457,7 +457,9 @@ fn WaitingQuestion(agent: AgentId, item: ItemId, question: Question, sent: bool)
                             }
                         },
                         match &next {
-                            Some((_, label)) => rsx! { "Next: {label}" },
+                            Some((_, label)) => rsx! {
+                                span { class: "next-label", "Next: {label}" }
+                            },
                             None => rsx! { "Next" },
                         }
                     }

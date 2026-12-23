@@ -816,7 +816,7 @@ pub fn harnesses() -> Vec<HarnessInfo> {
         },
         HarnessInfo {
             kind: HarnessKind::Acp,
-            capabilities: vec![Capability::SlashCommands],
+            capabilities: vec![Capability::SlashCommands, Capability::PastSessions],
         },
     ]
 }

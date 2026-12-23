@@ -46,7 +46,7 @@ use super::transfer::{RunId, TransferRun};
 use super::ui_state::{Popover, SelectionRule, UiState};
 use super::update_offer::{ProgramBuild, VersionGap};
 use super::update_plan::UpdatePlan;
-use super::{file_edits, grouping, machine_status, projects, tool_shape};
+use super::{file_edits, grouping, machine_status, past_sessions, projects, tool_shape};
 use crate::daemon_label::DaemonLabel;
 use crate::format;
 use crate::machine::MachineId;
@@ -608,8 +608,8 @@ pub struct MachineState {
     pub sign_ins: SignIns,
     /// The refreshes of a plan's usage the user asked for, on their way or failed, by profile.
     pub usage_refreshes: BTreeMap<ProfileId, UsageRefresh>,
-    /// Past Claude sessions, for the new agent page: the newest of every profile, then the
-    /// older ones "Show older sessions" brought.
+    /// Past sessions, for the new agent page: the newest of every Claude Code profile, then the
+    /// ones "Show older sessions" and the programs that keep their own brought.
     pub sessions: Loadable<Vec<PastSession>>,
     /// Each profile's count of sessions, which `sessions.list` gives. `None` from a daemon older
     /// than the search inside the conversations, the lookup by id and `sessions.older`.
@@ -1128,7 +1128,10 @@ impl AppState {
             .into_iter()
             .flat_map(|known| known.sessions.loaded())
             .flatten()
-            .map(|session: &PastSession| (&session.folder, session.last_activity, session.profile));
+            .filter_map(|session: &PastSession| {
+                let used = past_sessions::last_used(session)?;
+                Some((&session.folder, used, session.profile))
+            });
         for (folder, moment, profile) in agent_uses.chain(session_uses) {
             let raw = folder.to_string_lossy();
             let style = PathStyle::of_text(&raw);
@@ -1167,7 +1170,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::state::fixtures::{MACHINE, ids, placed, state_with, summary};
+    use crate::state::fixtures::{MACHINE, ids, placed, state_with, summary, the_machine_mut};
 
     const CALL: u32 = 4;
 
@@ -1572,6 +1575,38 @@ mod tests {
         assert_eq!(
             folders,
             [PathBuf::from("/work/shared"), PathBuf::from("/work/other")]
+        );
+    }
+
+    /// A program that keeps its own sessions may give no date.
+    #[test]
+    fn a_session_without_a_date_brings_no_recent_folder() {
+        let mut agent = summary(1, AgentStatus::Idle);
+        agent.folder = PathBuf::from("/work/shared");
+        let mut state = state_with(vec![agent]);
+        let session = |folder: &str, last_activity: u64| PastSession {
+            id: SessionId::new(format!("session of {folder}")),
+            title: "Fix the lexer".to_owned(),
+            folder: folder.into(),
+            last_activity: Timestamp::from_unix_millis(last_activity),
+            turns: 0,
+            first_prompt: None,
+            profile: ProfileId::DEFAULT,
+        };
+        the_machine_mut(&mut state).sessions = Loadable::Loaded(vec![
+            session("/work/undated", 0),
+            session("/work/dated", 5_000_000_000_000),
+        ]);
+
+        let folders: Vec<PathBuf> = state
+            .recent_folders(MACHINE)
+            .into_iter()
+            .map(|recent| recent.folder)
+            .collect();
+
+        assert_eq!(
+            folders,
+            [PathBuf::from("/work/dated"), PathBuf::from("/work/shared")]
         );
     }
 

@@ -357,7 +357,7 @@ impl Reader {
         view.process_started();
         self.cost_before_process = match session {
             ProcessSession::New => view.summary().cost.get(),
-            ProcessSession::Resumed => 0.0,
+            ProcessSession::Resumed | ProcessSession::TakenUp => 0.0,
         };
         self.process_cost = 0.0;
         self.awaits_restored_cost = session == ProcessSession::Resumed;

@@ -2642,6 +2642,15 @@ button.path-link:active {
 .question-tab:active {
   background: var(--pressed);
 }
+.card-actions.stretch > .next-question {
+  min-width: 0;
+}
+.next-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .tab-label {
   max-width: 140px;
   overflow: hidden;
@@ -2698,6 +2707,7 @@ button.path-link:active {
 .question-text {
   margin: 0;
   color: var(--text);
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .question-kind {

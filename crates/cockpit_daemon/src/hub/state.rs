@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_protocol::{
-    AgentDetails, AgentId, DaemonId, DetailsChange, Event, EventRecord, Frame, PlanUsage,
-    ProfileId, ProfilePlanUsage, Prompt, PromptId, Seq, ServerMessage, SignIn, Snapshot, TaskId,
-    Timestamp,
+    AgentDetails, AgentId, DaemonId, DetailsChange, Event, EventRecord, Frame, HistoryParams,
+    PastSession, PlanUsage, ProfileId, ProfilePlanUsage, Prompt, PromptId, Seq, ServerMessage,
+    SignIn, Snapshot, TaskId, Timestamp,
 };
 #[cfg(test)]
 use cockpit_protocol::{ErrorBody, Request, ResponseBody, ResponseResult};
@@ -28,7 +28,8 @@ use crate::hub::folders::{Clearing, ForkCopy, PendingMove};
 use crate::hub::harnesses::ClaudeCodeStatus;
 #[cfg(unix)]
 use crate::hub::input::AgentSession;
-use crate::hub::input::{ControlPurpose, HubInput, Joined, Registration};
+use crate::hub::input::{ControlPurpose, HubInput, Joined, Registration, Reply};
+use crate::hub::past_sessions::ListWait;
 use crate::hub::restart::Restart;
 use crate::hub::restore::{Restored, RestoredAgent};
 use crate::hub::start::StartingAgent;
@@ -41,7 +42,7 @@ use crate::profiles::KnownLogin;
 use crate::session_copy;
 use crate::store::{
     AgentRecord, AgentsFile, DaemonSettings, DetailsFrame, EventLogs, LogName, ScheduledFile,
-    SpendFile, StateDir, TasksFile,
+    SpendFile, StateDir, TakenUp, TasksFile,
 };
 use crate::transcript::AgentView;
 
@@ -99,6 +100,10 @@ pub(crate) struct Hub {
     pub(super) home: Option<PathBuf>,
     /// What the agents closed a moment ago were given, for an undo that resumes their session.
     pub(super) closed_choices: ClosedChoices,
+    /// The sessions each ACP profile's program listed last, newest first.
+    pub(super) program_sessions: BTreeMap<ProfileId, Vec<PastSession>>,
+    /// The requests that wait for the program of an ACP profile, which lists its sessions now.
+    pub(super) program_lists: BTreeMap<ProfileId, Vec<ListWait>>,
     /// The agents' folders whose repository a task reads: one task per folder, however many
     /// agents it holds.
     pub(super) repository_reads: BTreeSet<PathBuf>,
@@ -143,9 +148,24 @@ pub(super) struct Agent {
     pub(super) moving: Option<PendingMove>,
     /// The restart that waits for the agent's process to end.
     pub(super) restarting: Option<Restart>,
+    /// The `agent.history` requests that wait for the program to repeat the conversation.
+    pub(super) history_waits: Vec<HistoryWait>,
     pub(super) details_out: DetailsOut,
     /// The prompts the daemon sends at a set time, which outlive `claude`, as its file keeps them.
     pub(super) scheduled: ScheduledFile,
+}
+
+impl Agent {
+    /// The conversation the agent goes on with is still to come from its program.
+    pub(super) fn awaits_past(&self) -> bool {
+        self.record.taken_up == Some(TakenUp::ToShow) && (self.starting || self.process.is_some())
+    }
+}
+
+/// An `agent.history` request that waits for the conversation.
+pub(super) struct HistoryWait {
+    pub(super) params: HistoryParams,
+    pub(super) reply: Reply,
 }
 
 /// How an agent's details go out: whole in the agent's first details event, then as updates of
@@ -297,6 +317,7 @@ impl Hub {
                     queue: VecDeque::new(),
                     moving: None,
                     restarting: None,
+                    history_waits: Vec::new(),
                     details_out: DetailsOut {
                         latest,
                         ..DetailsOut::default()
@@ -333,6 +354,8 @@ impl Hub {
             terminals: Terminals::default(),
             home: terminals::home_folder(),
             closed_choices,
+            program_sessions: BTreeMap::new(),
+            program_lists: BTreeMap::new(),
             repository_reads: BTreeSet::new(),
             new_agents: BTreeMap::new(),
             fork_copies: Vec::new(),
@@ -458,6 +481,9 @@ impl Hub {
                 asked_at,
                 reply,
             } => self.resume_session(*found, folder, asked_at, reply),
+            HubInput::ProgramSessionsListed { asked, listed } => {
+                self.program_sessions_listed(&asked, listed);
+            }
             HubInput::FolderResolved {
                 folder,
                 request,
@@ -721,6 +747,7 @@ impl Hub {
                 event => self.emit(LogName::Agent(agent), event),
             }
         }
+        self.answer_history_waits(agent);
     }
 
     /// Sends what changed in the details now, or holds them until [`DETAILS_SPACING`] passed since
@@ -917,6 +944,7 @@ mod tests {
                 resume_as: ResumeAs::Same,
                 task: None,
                 named: false,
+                taken_up: None,
                 options: Vec::new(),
             }],
         }

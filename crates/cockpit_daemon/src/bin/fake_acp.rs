@@ -4,6 +4,8 @@
 //! - `approve`: a command that asks for permission, then says which option was picked.
 //! - `always`: the same, with no option that allows it once.
 //! - `later`: asks for permission for work it leaves running, and ends its turn meanwhile.
+//! - `question`: asks two questions in a form, a choice with a field for another answer and a
+//!   number, then says what it got. A client that shows no form gets none.
 //! - `withdraw`: asks for permission, takes the question back, then answers.
 //! - `change <file>`: a change of that file and of `other.md`, which it does not write.
 //! - `pieces`: a thought and two messages, in pieces, around a call.
@@ -23,25 +25,34 @@
 //!
 //! It refuses a second prompt while one runs. With `FAKE_ACP_HOME` set, a session has a file there
 //! from its first prompt on, and a resume takes no other one. While that folder holds a file
-//! `signed_out`, no session starts.
+//! `signed_out`, no session starts. While it holds a file `held`, a session it repeats waits, and
+//! `exit` in that file ends the program.
 //!
 //! Its options start at the same values in each new session. Another model puts the tone back.
 //!
 //! After `acp`, `--old` makes it an agent of older versions: it takes a session up again only by
 //! repeating the conversation, names its modes and models without options, and takes no images.
-//! `--bare` makes it one that can take up no session.
+//! `--bare` makes it one that can take up no session. `--past` makes the current one repeat a
+//! conversation too, and list the sessions in `FAKE_ACP_HOME`, one per page. `--same-page` after it
+//! answers each page with all of them.
 
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 const ACP_ARG: &str = "acp";
 const OLD_ARG: &str = "--old";
 const BARE_ARG: &str = "--bare";
+const PAST_ARG: &str = "--past";
+const SAME_PAGE_ARG: &str = "--same-page";
+/// What the name of each session's file starts with.
+const SESSION_PREFIX: &str = "session-";
 const HOME_ENV: &str = "FAKE_ACP_HOME";
 const SIGNED_OUT_FILE: &str = "signed_out";
+const HELD_FILE: &str = "held";
 const DEFAULT_MODEL: &str = "fake-model";
 const OTHER_MODEL: &str = "other-model";
 const DEFAULT_MODE: &str = "ask";
@@ -78,16 +89,23 @@ struct Turn {
 
 struct Fake {
     age: Age,
+    /// Whether it lists its sessions, and repeats their conversations.
+    past: bool,
+    /// Whether it ignores which page of its sessions the client asks for.
+    same_page: bool,
     initialized: bool,
     /// How many it opened.
     sessions: u32,
     session: String,
+    folder: String,
     servers: Value,
     model: String,
     mode: String,
     tone: String,
     /// Whether it searches the web, for a client that reads options that are on or off.
     web: Option<bool>,
+    /// Whether the client shows forms.
+    forms: bool,
     turn: Option<Turn>,
     last_request: i64,
     last_call: u32,
@@ -132,14 +150,18 @@ fn run() -> io::Result<()> {
     };
     let mut fake = Fake {
         age,
+        past: has(PAST_ARG),
+        same_page: has(SAME_PAGE_ARG),
         initialized: false,
         sessions: 0,
         session: String::new(),
+        folder: String::new(),
         servers: Value::Null,
         model: DEFAULT_MODEL.to_owned(),
         mode: DEFAULT_MODE.to_owned(),
         tone: DEFAULT_TONE.to_owned(),
         web: None,
+        forms: false,
         turn: None,
         last_request: 0,
         last_call: 0,
@@ -173,6 +195,38 @@ fn text_of<'value>(value: &'value Value, pointer: &str) -> &'value str {
 
 fn home_file(name: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os(HOME_ENV)?).join(name))
+}
+
+/// One session per page, by the names of their files, or all of them on each. The last page has a
+/// cursor too.
+fn list_sessions(cursor: &str, same_page: bool) -> Result<Value, Failure> {
+    let home = home_file("").and_then(|home| std::fs::read_dir(home).ok());
+    let files = home
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path());
+    let mut sessions: Vec<(String, String)> = files
+        .filter_map(|file| {
+            let name = file.file_name()?.to_str()?.to_owned();
+            let folder = std::fs::read_to_string(&file).ok()?;
+            name.starts_with(SESSION_PREFIX).then_some((name, folder))
+        })
+        .collect();
+    sessions.sort();
+    let index: usize = match cursor {
+        "" => 0,
+        cursor => cursor
+            .parse()
+            .map_err(|_| Failure::new(INVALID, "No such page"))?,
+    };
+    let sessions = sessions.iter().enumerate();
+    let page = sessions.filter(|(place, _)| same_page || *place == index);
+    let page = page.map(|(place, (session, folder))| {
+        json!({"sessionId": session, "cwd": folder, "title": format!("Session {place}"),
+            "updatedAt": format!("2026-03-04T10:00:0{place}Z")})
+    });
+    Ok(json!({"sessions": Vec::from_iter(page), "nextCursor": (index + 1).to_string()}))
 }
 
 fn text(text: &str) -> Value {
@@ -218,6 +272,8 @@ impl Fake {
             self.initialized = true;
             let boolean = "/clientCapabilities/session/configOptions/boolean";
             self.web = params.pointer(boolean).map(|_| false);
+            let form = params.pointer("/clientCapabilities/elicitation/form");
+            self.forms = form.is_some();
             return Ok(Ok(self.initialize()));
         }
         if !self.initialized {
@@ -230,7 +286,7 @@ impl Fake {
                     return Ok(Err(Failure::new(AUTH_REQUIRED, "Authentication required")));
                 }
                 self.sessions += 1;
-                let session = format!("session-{}-{}", std::process::id(), self.sessions);
+                let session = format!("{SESSION_PREFIX}{}-{}", std::process::id(), self.sessions);
                 self.open(session, params);
                 DEFAULT_MODEL.clone_into(&mut self.model);
                 DEFAULT_MODE.clone_into(&mut self.mode);
@@ -243,14 +299,27 @@ impl Fake {
                 Ok(opened)
             }
             "session/resume" if self.age == Age::Current => self.take_up(asked, params),
-            "session/load" if self.age == Age::Old => {
+            "session/load" if self.past || self.age == Age::Old => {
+                while let Some(held) =
+                    home_file(HELD_FILE).and_then(|file| std::fs::read_to_string(file).ok())
+                {
+                    if held == "exit" {
+                        std::process::exit(1);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 let opened = self.take_up(asked, params);
                 if opened.is_ok() {
                     self.update(&json!({"sessionUpdate": "user_message_chunk",
                         "content": text("An old prompt")}))?;
+                    self.start_command("pending")?;
+                    self.end_command("completed", "12 passed")?;
                     self.say("An old answer.")?;
                 }
                 opened
+            }
+            "session/list" if self.past => {
+                list_sessions(text_of(params, "/cursor"), self.same_page)
             }
             "session/set_title" if self.age == Age::Current => {
                 Ok(json!({"title": text_of(params, "/title")}))
@@ -268,6 +337,7 @@ impl Fake {
 
     fn initialize(&self) -> Value {
         let session = match self.age {
+            Age::Current if self.past => json!({"resume": {}, "list": {}}),
             Age::Current => json!({"resume": {}, "close": {}, "title": {}}),
             Age::Old | Age::Bare => json!({}),
         };
@@ -275,7 +345,7 @@ impl Fake {
             "protocolVersion": 1,
             "agentInfo": {"name": "fake", "title": "Fake Agent", "version": "9.9.9"},
             "agentCapabilities": {
-                "loadSession": self.age == Age::Old,
+                "loadSession": self.past || self.age == Age::Old,
                 "promptCapabilities": {"image": self.age != Age::Old},
                 "sessionCapabilities": session,
             },
@@ -285,6 +355,7 @@ impl Fake {
 
     fn open(&mut self, session: String, params: &Value) {
         self.session = session;
+        text_of(params, "/cwd").clone_into(&mut self.folder);
         self.servers = params.get("mcpServers").cloned().unwrap_or_default();
     }
 
@@ -446,7 +517,7 @@ impl Fake {
             return respond(id, Err(Failure::new(INVALID, "a prompt already runs")));
         }
         if let Some(file) = home_file(&self.session) {
-            std::fs::write(file, "")?;
+            std::fs::write(file, &self.folder)?;
         }
         self.turn = Some(Turn {
             prompt: id.clone(),
@@ -474,6 +545,18 @@ impl Fake {
                 ]));
             }
             "later" => self.ask_permission(&once_or_not())?,
+            "question" if self.forms => {
+                let form = json!({"type": "object", "properties": {
+                    "q0": {"type": "string", "title": "Store", "description": "Which store?",
+                        "oneOf": [{"const": "sqlite", "title": "SQLite", "description": "One file"},
+                            {"const": "redis", "title": "Redis"}]},
+                    "q0_custom": {"type": "string", "title": "Store (other)"},
+                    "q1": {"type": "integer", "title": "Hours"},
+                }});
+                let params = json!({"mode": "form", "sessionId": self.session,
+                    "message": "Questions", "requestedSchema": form});
+                return self.ask("elicitation/create", &params);
+            }
             "withdraw" => {
                 self.ask_permission(&once_or_not())?;
                 write(json!({"method": "$/cancel_request",
@@ -615,6 +698,11 @@ impl Fake {
         }
         if message.get("error").is_some() {
             self.say("Refused.")?;
+            return self.end(&json!({"stopReason": "end_turn"}));
+        }
+        if let Some(action) = message.pointer("/result/action").and_then(Value::as_str) {
+            let content = message.pointer("/result/content").unwrap_or(&Value::Null);
+            self.say(&format!("Got: {action} {content}"))?;
             return self.end(&json!({"stopReason": "end_turn"}));
         }
         let picked = text_of(message, "/result/outcome/optionId");

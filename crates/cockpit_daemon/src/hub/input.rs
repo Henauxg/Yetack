@@ -6,10 +6,10 @@ use std::time::Instant;
 #[cfg(unix)]
 use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
-    AgentId, CostUsd, DaemonId, ErrorBody, Frame, HarnessVersion, MoveProgress, PermissionMode,
-    ProfileId, ProfileState, Repository, Request, ResponseBody, ResponseResult, Seq,
-    SessionSearchParams, ShellChoice, SlashCommand, Snapshot, TaskId, TerminalId, TerminalParams,
-    Timestamp, TransferAction, TransferId,
+    AgentId, CostUsd, DaemonId, ErrorBody, Frame, HarnessVersion, MoveProgress, PastSession,
+    PermissionMode, Profile, ProfileId, ProfileState, Repository, Request, ResponseBody,
+    ResponseResult, Seq, SessionSearchParams, ShellChoice, SlashCommand, Snapshot, TaskId,
+    TerminalId, TerminalParams, Timestamp, TransferAction, TransferId,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -87,6 +87,12 @@ pub(crate) enum HubInput {
         /// When the request came, from which a closed agent's choices count their time.
         asked_at: Instant,
         reply: Reply,
+    },
+    /// The program of a profile, as it was when it was asked, listed the sessions it keeps, newest
+    /// first.
+    ProgramSessionsListed {
+        asked: Box<Profile>,
+        listed: Result<Vec<PastSession>, ErrorBody>,
     },
     /// `profiles.list` checked the profiles' logins. The hub answers once the agents that waited
     /// for a sign-in that happened since no longer wait.

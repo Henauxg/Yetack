@@ -28,7 +28,7 @@ use crate::hub::state::{Agent, DetailsOut, Hub, QueuedPrompt};
 use crate::hub::{errors, start, state};
 use crate::process::{ProcessEvent, STOP_TIMEOUT, Spawned};
 use crate::sessions::{FoundSession, SessionPast};
-use crate::store::{AgentRecord, LogName, ResumeAs, ScheduledFile};
+use crate::store::{AgentRecord, LogName, ResumeAs, ScheduledFile, TakenUp};
 use crate::transcript::{AgentView, AnswerError, FollowUp};
 use crate::{repository, sessions};
 
@@ -116,6 +116,7 @@ impl Hub {
             resume_as: ResumeAs::Same,
             task,
             named,
+            taken_up: None,
             options: Vec::new(),
         };
         let opening = Opening::Start {
@@ -170,6 +171,7 @@ impl Hub {
                 queue: VecDeque::new(),
                 moving: None,
                 restarting: None,
+                history_waits: Vec::new(),
                 details_out: DetailsOut::default(),
                 scheduled: ScheduledFile::default(),
             },
@@ -764,6 +766,9 @@ impl Hub {
             if let Some(restart) = agent.restarting {
                 restart.answer(Err(errors::agent_not_found(id)));
             }
+            for wait in agent.history_waits {
+                respond(wait.reply, Err(errors::agent_not_found(id)));
+            }
             if let Some(moving) = agent.moving {
                 self.moving_agent_gone(id, agent.record.session, moving);
             }
@@ -901,6 +906,7 @@ impl Hub {
         let folder = place.folder;
         let kept = self.closed_choices.find(&session.id, profile.id, asked_at);
         let choices = resumed_choices(kept, &past);
+        let taken_up = past.file.is_none().then_some(TakenUp::ToShow);
         let record = AgentRecord {
             id: self.next_agent,
             title: session.title,
@@ -911,7 +917,7 @@ impl Hub {
             mode: choices.mode,
             running: true,
             started_at: state::now(),
-            past: Some(past.file),
+            past: past.file,
             position: Position::default(),
             process: None,
             profile: profile.id,
@@ -920,7 +926,8 @@ impl Hub {
             resume_as: ResumeAs::Same,
             task: None,
             named: false,
-            options: Vec::new(),
+            taken_up,
+            options: choices.options,
         };
         self.start_new_agent(record, Some(past.items), Opening::Session, reply);
     }
@@ -948,10 +955,11 @@ impl Hub {
 /// write lines of its own.
 ///
 /// The bypass permissions mode comes back only for an undo, so that a later resume never skips the
-/// permission checks unasked. From the file, the plan mode gives the default mode too: the file
-/// does not record a plan's approval, after which Claude Code leaves the plan mode. A recorded
-/// mode goes as a flag even when it is the default one: without a flag, `claude` would take the
-/// settings' default mode, which may let more through.
+/// permission checks unasked. Nor do the settings of an ACP agent's program: one of them may do the
+/// same. From the file, the plan mode gives the default mode too: the file does not record a plan's
+/// approval, after which Claude Code leaves the plan mode. A recorded mode goes as a flag even when
+/// it is the default one: without a flag, `claude` would take the settings' default mode, which may
+/// let more through.
 fn resumed_choices(kept: Option<Found>, past: &SessionPast) -> Choices {
     let stop_millis = u64::try_from(STOP_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
     let prompted_after = |closed_at: Timestamp| {
@@ -971,6 +979,11 @@ fn resumed_choices(kept: Option<Found>, past: &SessionPast) -> Choices {
             };
             Choices {
                 mode,
+                options: if kept.undo {
+                    kept.choices.options
+                } else {
+                    Vec::new()
+                },
                 ..kept.choices
             }
         }
@@ -1001,6 +1014,7 @@ pub(super) fn record_session(agent: &mut Agent) -> bool {
     agent.record.session = session;
     // A fork has its own session from now on.
     agent.record.resume_as = ResumeAs::Same;
+    agent.record.taken_up = None;
     agent.view.set_session_use(SessionUse::Own);
     true
 }
@@ -1256,6 +1270,7 @@ mod tests {
                 resume_as: ResumeAs::Same,
                 task: None,
                 named: false,
+                taken_up: None,
                 options: Vec::new(),
             }],
         }
@@ -1279,10 +1294,10 @@ mod tests {
             },
             past: SessionPast {
                 items: Vec::new(),
-                file: PastFile {
+                file: Some(PastFile {
                     session: id,
                     bytes: 0,
-                },
+                }),
                 mode: None,
                 last_prompt_at: None,
             },
@@ -1929,6 +1944,7 @@ mod tests {
             resume_as: ResumeAs::Fork,
             task: None,
             named: false,
+            taken_up: None,
             options: Vec::new(),
         };
         let starting = start::StartingAgent {
@@ -2499,6 +2515,7 @@ mod tests {
             resume_as: ResumeAs::Same,
             task: None,
             named: false,
+            taken_up: None,
             options: Vec::new(),
         };
         let mut logged = initial_summary(&record);
@@ -2573,6 +2590,7 @@ mod tests {
             resume_as: ResumeAs::Same,
             task: None,
             named: false,
+            taken_up: None,
             options: Vec::new(),
         };
         AgentsFile {

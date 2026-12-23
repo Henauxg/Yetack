@@ -7,6 +7,7 @@ pub(crate) mod claude;
 pub(crate) mod codex;
 mod command;
 mod harness_kind;
+mod helper_process;
 mod lines;
 mod reports;
 mod window_reading;

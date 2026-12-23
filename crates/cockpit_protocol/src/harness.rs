@@ -45,10 +45,10 @@ pub enum Capability {
     /// A conversation copied to another machine: `agent.conversation`, `agent.export_start` and
     /// the `sessions.export_*` and `sessions.import_*` requests.
     Transfer,
-    /// The past sessions of a folder: `sessions.list`, `sessions.older`, `sessions.lookup` and
-    /// `sessions.resume`.
+    /// The past sessions of a profile: `sessions.older` and `sessions.resume`, and `sessions.list`
+    /// for those the daemon reads itself.
     PastSessions,
-    /// `sessions.search`.
+    /// `sessions.search` and `sessions.lookup`.
     SessionSearch,
     /// A plan mode, whose plan waits for an approval.
     PlanMode,

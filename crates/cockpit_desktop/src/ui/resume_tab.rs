@@ -32,7 +32,7 @@ const FILTER_PLACEHOLDER: &str = "Find a session by its title or folder";
 pub fn ResumeTab(starting: bool) -> Element {
     let cockpit: Cockpit = use_context();
     let query_seed = use_hook(|| cockpit.drafts.peek().new_agent.sessions.query.clone());
-    let (loaded, machine, of_one_profile, searches) = {
+    let (listing, machine, of_one_profile, searches) = {
         let state = cockpit.state.read();
         let form_machine = match state.ui.pages.new_agent() {
             Some(form) => form.machine,
@@ -42,19 +42,11 @@ pub fn ResumeTab(starting: bool) -> Element {
             .machines
             .get(form_machine)
             .unwrap_or(local::this(&state));
-        let loaded = match &known.sessions {
-            Loadable::Loaded(_) => Loadable::Loaded(()),
-            Loadable::NotRequested => Loadable::NotRequested,
-            Loadable::Loading => Loadable::Loading,
-            Loadable::Failed(error) => Loadable::Failed(error.clone()),
-        };
-        let of_one_profile = profiles::resume_profile(&state).is_some();
-        let searches = past_sessions::supports(known) == Some(true);
         (
-            loaded,
+            past_sessions::listing(&state),
             known.daemon.machine.clone(),
-            of_one_profile,
-            searches,
+            profiles::resume_profile(&state).is_some(),
+            past_sessions::searches(&state),
         )
     };
     let unavailable = past_sessions::unavailable(&cockpit.state.read());
@@ -91,7 +83,7 @@ pub fn ResumeTab(starting: bool) -> Element {
             } else {
                 span { class: "page-note", "Sessions on {machine} that no agent runs now, newest first." }
             }
-            match loaded {
+            match listing {
                 Loadable::NotRequested | Loadable::Loading => rsx! {
                     div { class: "session-list", role: "status", aria_label: "Loading the sessions",
                         for (index, width) in PLACEHOLDER_WIDTHS.iter().enumerate() {
@@ -106,7 +98,14 @@ pub fn ResumeTab(starting: bool) -> Element {
                     }
                 },
                 Loadable::Failed(error) => rsx! {
-                    span { class: "page-note", "The sessions did not load: {error}" }
+                    div { class: "resume-foot",
+                        span { class: "page-note", "The sessions did not load: {error}" }
+                        button {
+                            class: "button small",
+                            onclick: move |_| cockpit.update(past_sessions::list_again),
+                            "Try again"
+                        }
+                    }
                 },
                 Loadable::Loaded(()) => rsx! {
                     ResumeBody { starting, of_one_profile }
@@ -351,11 +350,8 @@ fn SessionRow(
     let cockpit: Cockpit = use_context();
     let leaving = index.is_none();
     let Clock(now) = use_context::<Clock>();
-    let turns = format::count(
-        usize::try_from(session.turns).unwrap_or(usize::MAX),
-        "turn",
-        "turns",
-    );
+    let last_used = past_sessions::last_used(&session);
+    let turns = past_sessions::turns_text(&session);
     let mut class = "session-row".to_owned();
     if chosen {
         class.push(' ');
@@ -411,8 +407,12 @@ fn SessionRow(
                 FolderPath { folder: session.folder.clone() }
             }
             span { class: "session-meta",
-                span { "{format::ago(session.last_activity, now())}" }
-                span { "{turns}" }
+                if let Some(at) = last_used {
+                    span { "{format::ago(at, now())}" }
+                }
+                if let Some(turns) = turns {
+                    span { "{turns}" }
+                }
             }
             span { class: "session-resume", "Resume" }
         }

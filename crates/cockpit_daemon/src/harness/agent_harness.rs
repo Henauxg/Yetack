@@ -21,12 +21,14 @@ pub(crate) enum Harness {
     Acp(Box<acp::Reader>),
 }
 
-/// Whether a process starts a new session or resumes one.
+/// Whether a process starts a new session or resumes one, and what the agent knows of its cost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProcessSession {
     New,
     /// Claude Code restores the session's cost, and counts its total from there.
     Resumed,
+    /// The session began outside the agent, which does not know what it cost by then.
+    TakenUp,
 }
 
 impl Harness {

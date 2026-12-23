@@ -181,10 +181,8 @@ pub enum Purpose {
     SessionLookup {
         session: SessionId,
     },
-    /// `sessions.older`: the next sessions of the profile.
-    OlderSessions {
-        profile: ProfileId,
-    },
+    /// `sessions.older`: the next sessions of a profile.
+    OlderSessions(past_sessions::OlderPage),
     /// A folder for the "Open file" dialog.
     ListDir {
         agent: AgentId,
@@ -1376,15 +1374,19 @@ pub fn apply_response(
             };
             past_sessions::lookup_answered(state, machine, &session, answer);
         }
-        Purpose::OlderSessions { profile } => {
+        Purpose::OlderSessions(page) => {
             let answer = match result {
+                Err(failure) if failure.unknown_method => past_sessions::OlderAnswer::OlderDaemon,
+                _ if !past_sessions::page_follows(state, machine, &page) => {
+                    past_sessions::OlderAnswer::Lost
+                }
                 Ok(ResponseBody::Sessions { sessions, totals }) => {
                     past_sessions::OlderAnswer::Sessions { sessions, totals }
                 }
-                Err(failure) if failure.unknown_method => past_sessions::OlderAnswer::OlderDaemon,
+                Err(failure) if failure.transient => past_sessions::OlderAnswer::Lost,
                 other => past_sessions::OlderAnswer::Failed(Failure::from_result(other).message),
             };
-            past_sessions::older_answered(state, machine, profile, answer);
+            past_sessions::older_answered(state, machine, page.profile, answer);
         }
         Purpose::SpeechHints { agent } => {
             let answer = match result {

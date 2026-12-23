@@ -64,6 +64,9 @@ pub struct SessionCapabilities {
     /// `session/resume`, which does not repeat the conversation.
     #[serde(deserialize_with = "is_object")]
     pub resume: bool,
+    /// `session/list`.
+    #[serde(deserialize_with = "is_object")]
+    pub list: bool,
     /// `session/set_title`.
     #[serde(deserialize_with = "is_object")]
     pub title: bool,

@@ -2,9 +2,9 @@ use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use acp_protocol::{
-    Chunk, Command, Content, Cost, MessageId, OpenWord, OptionId, OptionKind, PermissionRequest,
-    PlanEntry, PlanStatus, PromptAnswer, RequestId, SessionId as AcpSessionId, SessionUpdate,
-    StopReason, TokenCounts, ToolCall as ToldCall, ToolCallId, UsageUpdate,
+    Chunk, Command, Content, Cost, FormRequest, MessageId, OpenWord, OptionId, OptionKind,
+    PermissionRequest, PlanEntry, PlanStatus, PromptAnswer, RequestId, SessionId as AcpSessionId,
+    SessionUpdate, StopReason, TokenCounts, ToolCall as ToldCall, ToolCallId, UsageUpdate,
 };
 use cockpit_protocol::{
     AgentOption, AlwaysChoice, AlwaysChoiceId, Answer, AnswerState, Approval, ApprovalDecision,
@@ -14,6 +14,8 @@ use cockpit_protocol::{
 };
 use serde_json::Value;
 
+use crate::harness::acp::form::Form;
+use crate::harness::acp::past::Past;
 use crate::harness::acp::{AcpLine, AcpMessage, AcpPrompt, DEFAULT_MODE, Opened, TurnEnd, calls};
 use crate::harness::{Answered, Line, ProcessSession};
 use crate::transcript::tools::{ChangedLines, changed_lines};
@@ -29,6 +31,7 @@ const NO_ALLOW_ONCE: &str = "The agent offers no way to allow this only once.";
 const NO_SUCH_ALWAYS: &str = "the agent did not offer this answer";
 /// The name of an "always" answer the agent gave none.
 const ALWAYS_ALLOW: &str = "Always allow";
+const QUESTION_TOOL: &str = "a question";
 const NO_IMAGES: &str = "this agent takes no images";
 
 /// What the agent writes piece by piece.
@@ -44,6 +47,8 @@ struct Speech {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SpeechKind {
+    /// A prompt of the user, which a program repeats.
+    Prompt,
     Message,
     Thought,
 }
@@ -57,16 +62,28 @@ struct Call {
     turn_ended: bool,
 }
 
-/// A permission request that waits for the user, and the options the answers pick.
+/// A request that waits for the user.
 #[derive(Debug)]
 struct Pending {
     id: RequestId,
+    asked: Waits,
+}
+
+#[derive(Debug)]
+enum Waits {
+    Permission(Offered),
+    Form(Form),
+}
+
+/// The options of a permission request that the answers pick.
+#[derive(Debug)]
+struct Offered {
     allow: Option<OptionId>,
     always: Vec<OptionId>,
     deny: Option<OptionId>,
 }
 
-impl Pending {
+impl Offered {
     /// The option that allows the request, `always` being the user's pick among those that allow
     /// more than this once.
     fn allowing(&self, always: Option<&AlwaysChoiceId>) -> Result<OptionId, AnswerError> {
@@ -102,6 +119,11 @@ pub(crate) struct Reader {
     /// The session's cost as the agent last told it, and as the last turn left it.
     told_cost: Option<CostUsd>,
     counted_cost: CostUsd,
+    /// What the session cost before the process is unknown: the last total the program tells
+    /// until the session opened stands for it, else the first one after.
+    unknown_cost: bool,
+    /// What the program repeated so far of the session it opens.
+    past: Option<Box<Past>>,
 }
 
 impl Reader {
@@ -109,9 +131,10 @@ impl Reader {
         *self = Self {
             // The agent counts from its session's start.
             counted_cost: match session {
-                ProcessSession::New => CostUsd::default(),
+                ProcessSession::New | ProcessSession::TakenUp => CostUsd::default(),
                 ProcessSession::Resumed => view.conversation_cost(),
             },
+            unknown_cost: session == ProcessSession::TakenUp,
             ..Self::default()
         };
         view.process_started();
@@ -126,6 +149,9 @@ impl Reader {
     pub(crate) fn read_opened(&mut self, view: &mut AgentView, body: &Value) -> Result<(), String> {
         let opened: Opened =
             serde_json::from_value(body.clone()).map_err(|error| error.to_string())?;
+        if let Some(past) = self.past.take() {
+            view.add_past(past.into_items());
+        }
         view.set_options(opened.options);
         view.set_mode(DEFAULT_MODE);
         if let Some(version) = opened.version {
@@ -136,6 +162,7 @@ impl Reader {
         }
         self.session = Some(opened.session);
         self.takes_images = Some(opened.takes_images);
+        self.unknown_cost &= self.told_cost.is_none();
         Ok(())
     }
 
@@ -166,12 +193,24 @@ impl Reader {
                 self.updated(view, update, now);
                 Vec::new()
             }
+            AcpMessage::Repeated(update) => {
+                let folder = &view.summary().folder;
+                let past = self
+                    .past
+                    .get_or_insert_with(|| Box::new(Past::new(folder.clone())));
+                past.add(update);
+                Vec::new()
+            }
             AcpMessage::Options(options) => {
                 view.set_options(options);
                 Vec::new()
             }
             AcpMessage::Permission { id, asked } => {
                 self.asked(view, id, asked, now);
+                Vec::new()
+            }
+            AcpMessage::Form { id, asked } => {
+                self.form_asked(view, id, &asked, now);
                 Vec::new()
             }
             AcpMessage::Withdrawn(id) => {
@@ -209,6 +248,23 @@ impl Reader {
             AcpMessage::TurnEnded { end, next, dropped } => {
                 self.turn_ended(view, end, next, dropped, now)
             }
+        }
+    }
+
+    /// Reads a part of a past conversation, whose prompts the program tells too.
+    pub(super) fn repeated(&mut self, view: &mut AgentView, update: SessionUpdate, now: Timestamp) {
+        match update {
+            SessionUpdate::UserMessage(chunk) => {
+                let goes_on = self.speech.as_ref().is_some_and(|speech| {
+                    speech.kind == SpeechKind::Prompt && speech.message == chunk.message_id
+                });
+                if !goes_on {
+                    // Nothing else marks the end of the turn before.
+                    self.forget_calls();
+                }
+                self.speak(view, SpeechKind::Prompt, chunk, now);
+            }
+            update => self.updated(view, update, now),
         }
     }
 
@@ -356,6 +412,10 @@ impl Reader {
             && amount.is_finite()
         {
             let total = CostUsd::new(amount);
+            if self.unknown_cost {
+                self.counted_cost = total;
+                self.unknown_cost = self.session.is_none();
+            }
             if self.told_cost.is_none() && total < self.counted_cost {
                 // The program that started counts from nothing again.
                 self.counted_cost = CostUsd::default();
@@ -473,6 +533,11 @@ impl Reader {
                 call.status = ToolCallStatus::Done;
             }
         }
+        self.forget_calls();
+    }
+
+    /// A turn ended: its calls can still end, and those of the turn before are forgotten.
+    fn forget_calls(&mut self) {
         self.calls
             .retain(|_, call| !std::mem::replace(&mut call.turn_ended, true));
     }
@@ -499,8 +564,7 @@ impl Reader {
         let pending = self.pending_id(&id, now);
         let option = |kind| asked.option(kind).map(|option| option.id.clone());
         let always = always_choices(&asked);
-        let waits = Pending {
-            id,
+        let offered = Offered {
             allow: option(OptionKind::AllowOnce),
             always: asked
                 .options_of(OptionKind::AllowAlways)
@@ -523,7 +587,7 @@ impl Reader {
             summary: shown.summary,
             input: input.unwrap_or(shown.input),
             edit: shown.edit,
-            reason: waits.allow.is_none().then(|| NO_ALLOW_ONCE.to_owned()),
+            reason: offered.allow.is_none().then(|| NO_ALLOW_ONCE.to_owned()),
             answer: AnswerState::Waiting,
             tool_call: Some(item),
             always,
@@ -534,10 +598,33 @@ impl Reader {
             tool,
         };
         view.ask(pending.clone(), ItemBody::Approval(approval), place, now);
-        self.pending.insert(pending, waits);
+        let asked = Waits::Permission(offered);
+        self.pending.insert(pending, Pending { id, asked });
     }
 
-    /// The lines that answer a permission request, whose item is marked answered.
+    fn form_asked(
+        &mut self,
+        view: &mut AgentView,
+        id: RequestId,
+        asked: &FormRequest,
+        now: Timestamp,
+    ) {
+        self.keep_session(view);
+        self.say(view, now);
+        let pending = self.pending_id(&id, now);
+        let form = Form::new(asked);
+        let question = form.question(pending.clone(), &asked.message);
+        let place = Asked {
+            parent: None,
+            replaces: None,
+            tool: QUESTION_TOOL.to_owned(),
+        };
+        view.ask(pending.clone(), ItemBody::Question(question), place, now);
+        let asked = Waits::Form(form);
+        self.pending.insert(pending, Pending { id, asked });
+    }
+
+    /// The lines that answer a permission request or a form, whose item is marked answered.
     pub(crate) fn answer(
         &mut self,
         view: &mut AgentView,
@@ -545,22 +632,32 @@ impl Reader {
         answer: Answer,
         now: Timestamp,
     ) -> Result<Answered, AnswerError> {
-        let Answer::Approval(given) = &answer else {
-            return Err(AnswerError::Mismatch(ANSWER_KIND_MISMATCH.to_owned()));
+        let Some(waits) = self.pending.get(pending) else {
+            // The view knows whether the item has this answer already.
+            view.answer(pending, answer)?;
+            return Err(AnswerError::NotFound(pending.as_str().to_owned()));
         };
-        let given = given.clone();
-        let not_found = || AnswerError::NotFound(pending.as_str().to_owned());
-        let waits = self.pending.get(pending).ok_or_else(not_found)?;
-        let option = match given.decision {
-            ApprovalDecision::Allow => Some(waits.allowing(given.always.as_ref())?),
-            ApprovalDecision::Deny => waits.deny.clone(),
+        let id = waits.id.clone();
+        let (line, message) = match (&waits.asked, &answer) {
+            (Waits::Permission(offered), Answer::Approval(given)) => {
+                let option = match given.decision {
+                    ApprovalDecision::Allow => Some(offered.allowing(given.always.as_ref())?),
+                    ApprovalDecision::Deny => offered.deny.clone(),
+                };
+                (AcpLine::Permission { id, option }, given.message.clone())
+            }
+            (Waits::Form(form), Answer::Question { answers }) => {
+                let answer = form.answer(answers)?;
+                (AcpLine::Form { id, answer }, None)
+            }
+            _ => return Err(AnswerError::Mismatch(ANSWER_KIND_MISMATCH.to_owned())),
         };
         view.answer(pending, answer)?;
-        let Pending { id, .. } = self.pending.remove(pending).ok_or_else(not_found)?;
-        let mut lines = vec![Line::Acp(AcpLine::Permission { id, option })];
+        self.pending.remove(pending);
+        let mut lines = vec![Line::Acp(line)];
         // The answer has no place for the message, so it goes as the next prompt: at once between
         // two turns.
-        if let Some(text) = given.message.filter(|text| !text.trim().is_empty()) {
+        if let Some(text) = message.filter(|text| !text.trim().is_empty()) {
             if view.is_working() {
                 self.denials.push_back(text.clone());
             } else {
@@ -582,6 +679,7 @@ fn show(speech: &mut Speech, view: &mut AgentView, now: Timestamp) {
         return;
     }
     let body = match speech.kind {
+        SpeechKind::Prompt => user_message(text, Vec::new(), Some(now), None),
         SpeechKind::Message => ItemBody::AssistantText {
             markdown: text,
             sent_at: Some(now),
@@ -706,7 +804,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use acp_protocol::{AgentMessage, AgentNotification, AgentRequest};
-    use cockpit_protocol::{AgentStatus, ApprovalAnswer, ToolCall};
+    use cockpit_protocol::{AgentStatus, ApprovalAnswer, Event, ToolCall};
     use serde_json::json;
 
     use super::*;
@@ -724,6 +822,17 @@ mod tests {
     fn opened() -> Value {
         json!({"session": "s1", "options": [], "version": "2.6.0", "takes_images": false,
             "notices": []})
+    }
+
+    fn update_of(update: &Value) -> SessionUpdate {
+        let line = json!({"jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": "s1", "update": update}});
+        let AgentMessage::Notification(AgentNotification::SessionUpdated(updated)) =
+            line.to_string().parse().unwrap()
+        else {
+            panic!("not an update");
+        };
+        updated.update
     }
 
     impl Talk {
@@ -748,14 +857,7 @@ mod tests {
         }
 
         fn update(&mut self, update: &Value) {
-            let line = json!({"jsonrpc": "2.0", "method": "session/update",
-                "params": {"sessionId": "s1", "update": update}});
-            let AgentMessage::Notification(AgentNotification::SessionUpdated(updated)) =
-                line.to_string().parse().unwrap()
-            else {
-                panic!("not an update");
-            };
-            self.apply(AcpMessage::Updated(updated.update));
+            self.apply(AcpMessage::Updated(update_of(update)));
         }
 
         fn piece(&mut self, kind: &str, message: Option<&str>, text: &str) {
@@ -1316,6 +1418,142 @@ mod tests {
 
         assert_eq!(follow_ups, [FollowUp::SignInNeeded, FollowUp::TurnEnded]);
         assert_eq!(talk.last_turn().outcome, TurnOutcome::NotSignedIn);
+    }
+
+    /// The prompt sent before the session opened comes after the old conversation.
+    #[test]
+    fn a_repeated_conversation_shows_above_the_agents_own() {
+        let mut talk = Talk {
+            reader: Reader::default(),
+            view: AgentView::new_for_session_file(PathBuf::from("/srv/shop")),
+        };
+        talk.view.show_past(Vec::new());
+        talk.view.push_item(
+            None,
+            user_message("New".to_owned(), Vec::new(), Some(at(1)), None),
+        );
+        talk.view.take_events();
+        let content = |text: &str| json!({"type": "text", "text": text});
+        for update in [
+            json!({"sessionUpdate": "user_message_chunk", "messageId": "m1",
+                "content": content("Old ")}),
+            json!({"sessionUpdate": "user_message_chunk", "messageId": "m1",
+                "content": content("one")}),
+            json!({"sessionUpdate": "agent_thought_chunk", "content": content("Hm.")}),
+            json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "cargo test",
+                "kind": "execute", "status": "completed"}),
+            json!({"sessionUpdate": "agent_message_chunk", "content": content("Done")}),
+            json!({"sessionUpdate": "user_message_chunk", "messageId": "m2",
+                "content": content("Old two")}),
+        ] {
+            talk.apply(AcpMessage::Repeated(update_of(&update)));
+        }
+        assert_eq!(talk.view.items().len(), 1);
+
+        talk.reader.read_opened(&mut talk.view, &opened()).unwrap();
+
+        let shown: Vec<(u32, String)> = talk
+            .view
+            .items()
+            .iter()
+            .map(|item| {
+                let text = match &item.body {
+                    ItemBody::UserMessage(message) => {
+                        format!("> {} {:?}", message.text, message.sent_at)
+                    }
+                    ItemBody::AssistantText { markdown, sent_at } => {
+                        format!("{markdown} {sent_at:?}")
+                    }
+                    ItemBody::Thinking { text } => format!("~ {text}"),
+                    ItemBody::ToolCall(call) => format!("$ {}", call.summary),
+                    other => panic!("unexpected {other:?}"),
+                };
+                (item.id.get(), text)
+            })
+            .collect();
+        let sent = Some(at(1));
+        assert_eq!(
+            shown,
+            [
+                (1997, "> Old one None".to_owned()),
+                (1998, "~ Hm.".to_owned()),
+                (1999, "$ cargo test".to_owned()),
+                (2000, "Done None".to_owned()),
+                (2001, "> Old two None".to_owned()),
+                (2002, format!("> New {sent:?}")),
+            ]
+        );
+        let sent: Vec<u32> = talk
+            .view
+            .take_events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::TranscriptAppended { item, .. } => Some(item.id.get()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, [1997, 1998, 1999, 2000, 2001]);
+    }
+
+    /// Some models number their calls again in each turn.
+    #[test]
+    fn a_repeated_call_is_not_one_of_an_earlier_turn() {
+        let mut talk = Talk {
+            reader: Reader::default(),
+            view: AgentView::new_for_session_file(PathBuf::from("/srv/shop")),
+        };
+        for (prompt, command) in [("One", "cargo test"), ("Two", "cargo build")] {
+            for update in [
+                json!({"sessionUpdate": "user_message_chunk",
+                    "content": {"type": "text", "text": prompt}}),
+                json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": command,
+                    "kind": "execute", "status": "pending"}),
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+                    "status": "completed"}),
+            ] {
+                talk.apply(AcpMessage::Repeated(update_of(&update)));
+            }
+        }
+
+        talk.reader.read_opened(&mut talk.view, &opened()).unwrap();
+
+        assert_eq!(
+            talk.shown(),
+            ["> One", "$ cargo test", "> Two", "$ cargo build"]
+        );
+        let mut calls = talk.calls().into_iter();
+        assert!(calls.all(|call| call.status == ToolCallStatus::Done));
+    }
+
+    /// What the session cost before counts for no turn of the agent, however often the program
+    /// tells it as it repeats the conversation.
+    #[test]
+    fn a_session_from_elsewhere_costs_from_what_its_program_tells_first() {
+        for repeated in [[].as_slice(), &[2.0, 5.0]] {
+            let mut talk = Talk::new();
+            let tell = |talk: &mut Talk, total: f64| {
+                talk.update(
+                    &json!({"sessionUpdate": "usage_update", "used": 1, "size": 10,
+                    "cost": {"amount": total, "currency": "USD"}}),
+                );
+            };
+            talk.reader
+                .process_started(&mut talk.view, ProcessSession::TakenUp);
+            for &total in repeated {
+                tell(&mut talk, total);
+            }
+            talk.reader.read_opened(&mut talk.view, &opened()).unwrap();
+            let mut turn = |total: f64| {
+                talk.view.note_work(at(1000));
+                tell(&mut talk, total);
+                talk.end(TurnEnd::Answered(PromptAnswer::default()));
+                talk.last_turn().cost.get()
+            };
+
+            let costs = [turn(5.0), turn(5.25)];
+
+            assert_eq!(costs, [0.0, 0.25], "{repeated:?}");
+        }
     }
 
     /// The agent tells the session's cost, not the turn's.

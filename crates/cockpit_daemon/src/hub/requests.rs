@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use cockpit_protocol::{
-    AgentId, ErrorBody, ErrorCode, Event, FindFilesParams, FoldersListParams, HistoryParams,
-    ListDirParams, LocateFilesParams, MAX_LINE_BYTES, MAX_LOCATED_FILES, McpRemoveParams,
-    McpToggleAction, ReadFileParams, Request, ResponseBody, SessionResumeParams, Settings,
-    SlashCommand, SpeechHintsParams, StopProcessParams,
+    AgentId, ErrorBody, ErrorCode, Event, FindFilesParams, FoldersListParams, HarnessKind,
+    HistoryParams, ListDirParams, LocateFilesParams, MAX_LINE_BYTES, MAX_LOCATED_FILES,
+    McpRemoveParams, McpToggleAction, ReadFileParams, Request, ResponseBody, SessionResumeParams,
+    Settings, SlashCommand, SpeechHintsParams, StopProcessParams,
 };
 use tokio::time;
 
@@ -17,9 +17,9 @@ use crate::daemon_config::HOME_ENV;
 use crate::git::GitError;
 use crate::harness::HarnessRequest;
 use crate::harness::claude::words;
-use crate::hub::input::{ControlPurpose, HubInput, Reply};
-use crate::hub::state::{Agent, Hub};
-use crate::hub::{agents, errors, history, start};
+use crate::hub::input::{ControlPurpose, Reply};
+use crate::hub::state::{Agent, HistoryWait, Hub};
+use crate::hub::{agents, errors, history, past_sessions, start};
 use crate::machine_load::AgentRoot;
 use crate::profiles::ClaudeEnv;
 use crate::read_file::{Content, Found};
@@ -72,7 +72,7 @@ impl Hub {
             Request::AgentRestart(params) => self.restart(params.agent, reply),
             Request::AgentRemove(params) => agents::respond(reply, self.remove(params.agent)),
             Request::AgentClose(params) => agents::respond(reply, self.close(params.agent)),
-            Request::AgentHistory(params) => agents::respond(reply, self.history(params)),
+            Request::AgentHistory(params) => self.history(params, reply),
             Request::AgentDetails(params) => {
                 // The answer holds what the clients hold, so a change held for the spacing goes
                 // out first.
@@ -301,10 +301,32 @@ impl Hub {
             .unwrap_or_default()
     }
 
-    fn history(&self, params: HistoryParams) -> Result<ResponseBody, ErrorBody> {
-        let agent = self.agent(params.agent)?;
-        let page = history::page(agent.view.items(), params.before, params.limit);
-        Ok(ResponseBody::History(page))
+    /// While the agent's program has yet to repeat the conversation, the answer waits: a page
+    /// without it would read as an empty conversation.
+    fn history(&mut self, params: HistoryParams, reply: Reply) {
+        let Some(agent) = self.agents.get_mut(&params.agent) else {
+            return agents::respond(reply, Err(errors::agent_not_found(params.agent)));
+        };
+        if agent.awaits_past() {
+            // Those of clients that left meanwhile go.
+            agent.history_waits.retain(|wait| !wait.reply.is_closed());
+            agent.history_waits.push(HistoryWait { params, reply });
+            return;
+        }
+        agents::respond(reply, Ok(history_page(agent, &params)));
+    }
+
+    /// Answers the requests that waited for the conversation, once it came or will not come.
+    pub(super) fn answer_history_waits(&mut self, id: AgentId) {
+        let Some(agent) = self.agents.get_mut(&id) else {
+            return;
+        };
+        if agent.awaits_past() {
+            return;
+        }
+        for HistoryWait { params, reply } in std::mem::take(&mut agent.history_waits) {
+            agents::respond(reply, Ok(history_page(agent, &params)));
+        }
     }
 
     /// What the requests that read the agent's files need: its folder, the files it read or
@@ -562,6 +584,9 @@ impl Hub {
         if let Some(agent) = self.agent_with_session(&params.session, profile.id) {
             return self.resume_for_session(agent, reply);
         }
+        if profile.harness == HarnessKind::Acp {
+            return self.resume_program_session(&profile, params.session, reply);
+        }
         let folder = ProfileFolder {
             profile: profile.id,
             folder: profile.folder,
@@ -583,25 +608,9 @@ impl Hub {
                 Ok(Some(found)) => {
                     let folder = closed_in.unwrap_or_else(|| found.session.folder.clone());
                     let folder = start::resolve(folder).await;
-                    let input = HubInput::SessionFound {
-                        found: Box::new(found),
-                        folder,
-                        asked_at,
-                        reply,
-                    };
-                    if let Err(unsent) = inputs.send(input).await
-                        && let HubInput::SessionFound { reply, .. } = unsent.0
-                    {
-                        agents::respond(reply, Err(errors::stopping()));
-                    }
+                    past_sessions::hand_over(&inputs, found, folder, asked_at, reply).await;
                 }
-                Ok(None) => agents::respond(
-                    reply,
-                    Err(ErrorBody::new(
-                        ErrorCode::NotFound,
-                        "no such Claude session".to_owned(),
-                    )),
-                ),
+                Ok(None) => agents::respond(reply, Err(past_sessions::no_such_session())),
                 Err(error) => agents::respond(reply, Err(error.to_error_body())),
             }
         });
@@ -634,11 +643,14 @@ fn list_folders(params: FoldersListParams, reply: Reply) {
     });
 }
 
+fn history_page(agent: &Agent, params: &HistoryParams) -> ResponseBody {
+    let items = agent.view.items();
+    ResponseBody::History(history::page(items, params.before, params.limit))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-
-    use cockpit_protocol::HarnessKind;
 
     use super::*;
 
@@ -728,6 +740,7 @@ mod tests {
             resume_as: ResumeAs::Same,
             task: None,
             named: false,
+            taken_up: None,
             options: Vec::new(),
         };
         hub.add_agent(record, None, None);

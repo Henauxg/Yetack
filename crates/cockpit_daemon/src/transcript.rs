@@ -4,6 +4,7 @@
 
 mod agent_view;
 pub(crate) mod details;
+mod past_view;
 mod subagents;
 pub(crate) mod tools;
 
@@ -11,7 +12,10 @@ pub(crate) mod tools;
 pub(crate) use agent_view::UNREAD_PROMPT_NOTICE;
 pub(crate) use agent_view::{
     ANSWER_KIND_MISMATCH, AgentView, AnswerError, Asked, CLEARED_NOTICE, COMPACTED_NOTICE,
-    FollowUp, LAST_PAST_ID, SubagentStart, TurnEnding, user_message,
+    FollowUp, SubagentStart, TurnEnding, user_message,
 };
+pub(crate) use past_view::PastView;
+#[cfg(test)]
+pub(crate) use past_view::{LAST_PAST_ID, LEFT_OUT_NOTICE, MAX_PAST_ITEMS};
 pub(crate) use subagents::TaskCounts;
 pub(crate) use tools::finished_edits;

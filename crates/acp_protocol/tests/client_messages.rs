@@ -7,13 +7,14 @@
 
 //! What the caller writes, compared with the fixtures.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use acp_protocol::{
-    ChosenValue, ClientInfo, ClientMessage, ClientRequest, ConfigId, EnvVariable, InitializeParams,
-    McpServer, ModeChoice, ModelChoice, OptionChoice, OptionId, PromptParams, PromptPart,
-    RequestId, RpcError, SessionId, SessionNew, SessionRef, SessionTitle, SwitchType,
+    ChosenValue, ClientInfo, ClientMessage, ClientRequest, ConfigId, EnvVariable, FieldId,
+    FieldValue, FormAnswer, InitializeParams, McpServer, ModeChoice, ModelChoice, OptionChoice,
+    OptionId, PromptParams, PromptPart, RequestId, RpcError, SessionId, SessionListParams,
+    SessionNew, SessionRef, SessionTitle, SwitchType,
 };
 use serde_json::Value;
 
@@ -35,6 +36,21 @@ fn session_ref() -> SessionRef {
         session_id: session(),
         cwd: PathBuf::from("/srv/shop"),
         mcp_servers: Vec::new(),
+    }
+}
+
+fn filled_form() -> FormAnswer {
+    let choices = vec!["sat".to_owned(), "sun".to_owned()];
+    let values = [
+        ("again", FieldValue::Switch(true)),
+        ("days", FieldValue::Choices(choices)),
+        ("hours", FieldValue::Integer(3)),
+        ("ratio", FieldValue::Number(0.5)),
+        ("store", FieldValue::Text("sqlite".to_owned())),
+    ];
+    let content = values.map(|(field, value)| (FieldId::new(field.to_owned()), value));
+    FormAnswer::Accept {
+        content: BTreeMap::from(content),
     }
 }
 
@@ -79,6 +95,16 @@ fn requests() -> Vec<(&'static str, ClientRequest)> {
             ClientRequest::SessionResume(session_ref()),
         ),
         ("session_load", ClientRequest::SessionLoad(session_ref())),
+        (
+            "session_list",
+            ClientRequest::SessionList(SessionListParams {
+                cursor: Some("page-2".to_owned()),
+            }),
+        ),
+        (
+            "session_list_first",
+            ClientRequest::SessionList(SessionListParams::default()),
+        ),
         (
             "prompt",
             ClientRequest::Prompt(PromptParams {
@@ -146,6 +172,18 @@ fn every_message_is_written_as_its_fixture() {
         (
             "permission_cancelled",
             ClientMessage::permission(RequestId::Text("request-8".to_owned()), None),
+        ),
+        (
+            "form_accepted",
+            ClientMessage::form(RequestId::Number(4), filled_form()),
+        ),
+        (
+            "form_declined",
+            ClientMessage::form(RequestId::Number(4), FormAnswer::Decline),
+        ),
+        (
+            "form_cancelled",
+            ClientMessage::form(RequestId::Number(4), FormAnswer::Cancel),
         ),
         (
             "refusal",

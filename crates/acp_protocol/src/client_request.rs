@@ -23,6 +23,11 @@ pub enum ClientRequest {
     /// agent repeats the conversation before it answers.
     #[serde(rename = "session/load")]
     SessionLoad(SessionRef),
+    /// The sessions the agent keeps, for one whose
+    /// [`SessionCapabilities`](crate::SessionCapabilities) say so. Answered by
+    /// [`SessionList`](crate::SessionList).
+    #[serde(rename = "session/list")]
+    SessionList(SessionListParams),
     /// Answered by [`PromptAnswer`](crate::PromptAnswer), once the turn ends.
     #[serde(rename = "session/prompt")]
     Prompt(PromptParams),
@@ -41,8 +46,8 @@ pub enum ClientRequest {
     SetModel(ModelChoice),
 }
 
-/// The client's name and version. It offers the agent no file system, no terminal and no form, and
-/// says that it reads options that are on or off.
+/// The client's name and version. It offers the agent no file system and no terminal, and says
+/// that it shows forms and reads options that are on or off.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InitializeParams {
@@ -64,6 +69,7 @@ struct ClientCapabilities {
     fs: FileSystem,
     terminal: bool,
     session: SessionFeatures,
+    elicitation: QuestionFeatures,
 }
 
 /// What the client reads of a session beyond the protocol's core. An empty object turns a feature
@@ -77,6 +83,12 @@ struct SessionFeatures {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 struct OptionFeatures {
     boolean: Feature,
+}
+
+/// The questions the client shows: a form, and no address to open.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+struct QuestionFeatures {
+    form: Feature,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
@@ -101,6 +113,7 @@ impl InitializeParams {
                 },
                 terminal: false,
                 session: SessionFeatures::default(),
+                elicitation: QuestionFeatures::default(),
             },
             client_info,
         }
@@ -122,6 +135,13 @@ pub struct SessionRef {
     /// The session's own, absolute.
     pub cwd: PathBuf,
     pub mcp_servers: Vec<McpServer>,
+}
+
+/// The page after the one that gave `cursor`, or the first.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct SessionListParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 
 /// An MCP server the agent starts and talks to over its stdin and stdout.
