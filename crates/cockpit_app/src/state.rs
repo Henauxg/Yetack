@@ -60,6 +60,7 @@ pub mod model_menu;
 pub mod move_page;
 pub mod move_progress;
 pub mod new_agent_form;
+pub mod note_ages;
 pub mod notes;
 pub mod notification_ledger;
 pub mod notification_levels;

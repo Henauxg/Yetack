@@ -65,6 +65,8 @@ pub struct Phone {
     /// The messages not sent yet, as the file has them.
     kept_unsent: CopyValue<Vec<Unsent>>,
     link: Coroutine<ToLinks>,
+    /// Whether the app is in front of the others.
+    pub is_in_front: Signal<bool>,
 }
 
 impl Phone {
@@ -211,11 +213,15 @@ impl Phone {
     }
 
     pub fn in_front(&self) {
+        let mut is_in_front = self.is_in_front;
+        is_in_front.set(true);
         self.link.send(ToLinks::InFront);
     }
 
     /// The app went behind, where Android may end it at any time.
     pub fn behind(&self) {
+        let mut is_in_front = self.is_in_front;
+        is_in_front.set(false);
         self.keep_unsent();
     }
 
@@ -306,6 +312,7 @@ pub fn use_phone(startup: Startup) -> Phone {
             }
         }
     });
+    let is_in_front = use_signal(|| true);
     let provided = use_context_provider(|| Phone {
         state,
         phone,
@@ -314,6 +321,7 @@ pub fn use_phone(startup: Startup) -> Phone {
         storage: stored,
         kept_unsent,
         link,
+        is_in_front,
     });
     use_unsent_kept(provided);
     use_page_kept(provided);

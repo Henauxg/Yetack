@@ -6,7 +6,7 @@
   --motion-hover: 90ms;
   --motion-in: 140ms;
   --motion-out: 100ms;
-  /* How long a note stays that is no error: `NOTE_LIFE` in ui/notes.rs. */
+  /* How long a note stays that is no error: `NOTE_LIFE` in `cockpit_app`. */
   --note-life: 8s;
   /* A spinner's 8 frames: 6.7 a second. */
   --motion-steps: 1.2s;

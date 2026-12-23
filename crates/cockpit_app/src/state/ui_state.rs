@@ -862,6 +862,13 @@ pub enum NoteKind {
     Info,
 }
 
+impl NoteKind {
+    /// An error stays until the user dismisses it.
+    pub fn goes_by_itself(self) -> bool {
+        self == Self::Info
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ErrorNote {
     pub id: u32,

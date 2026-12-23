@@ -1,9 +1,9 @@
 //! The notes at the foot of the sidebar: errors, what an action did, and the closes that can be
 //! undone. They take no room when there is none.
 
-use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use cockpit_app::state::note_ages::NoteAges;
 use cockpit_app::state::notes::{self, Note, NoteAction};
 use cockpit_app::state::{NoteKind, actions, reopen_files};
 use dioxus::prelude::*;
@@ -13,42 +13,10 @@ use crate::connection::Cockpit;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::{EXIT, use_presence};
 
-/// How long a note stays that is no error: the style sheet's `--note-life`, which its bar lasts.
-const NOTE_LIFE: Duration = Duration::from_secs(8);
 /// How often the notes' time is counted.
 const TICK: Duration = Duration::from_millis(100);
 /// The notes shown while the older ones are folded.
 const MAX_UNFOLDED: usize = 2;
-
-/// How long each note that goes by itself has been there. The time stops while the pointer is on
-/// the notes.
-#[derive(Debug, Default)]
-struct Ages(BTreeMap<u32, Duration>);
-
-impl Ages {
-    /// Adds `elapsed` to the age of each of `notes`, and returns those whose time is over.
-    fn grow(&mut self, notes: &[Note], elapsed: Duration) -> Vec<u32> {
-        let mut ages = BTreeMap::new();
-        let mut over = Vec::new();
-        for note in notes.iter().filter(|note| goes_by_itself(note)) {
-            let age = self.of(note.id).saturating_add(elapsed);
-            if age >= NOTE_LIFE {
-                over.push(note.id);
-            }
-            ages.insert(note.id, age);
-        }
-        self.0 = ages;
-        over
-    }
-
-    fn of(&self, id: u32) -> Duration {
-        self.0.get(&id).copied().unwrap_or_default()
-    }
-}
-
-fn goes_by_itself(note: &Note) -> bool {
-    note.kind == NoteKind::Info
-}
 
 /// A note on screen.
 #[derive(Debug, Clone, PartialEq)]
@@ -97,7 +65,7 @@ pub fn Notes() -> Element {
     let cockpit: Cockpit = use_context();
     let listed = use_memo(move || notes::listed(&cockpit.state.read().ui));
     let mut hovered = use_hook(|| CopyValue::new(false));
-    let ages = use_hook(|| CopyValue::new(Ages::default()));
+    let ages = use_hook(|| CopyValue::new(NoteAges::default()));
     use_future(move || async move {
         let mut ages = ages;
         let mut last = Instant::now();
@@ -110,8 +78,10 @@ pub fn Notes() -> Element {
                 // The notes may have gone from under the pointer, which then never leaves them.
                 hovered.set(false);
             }
+            // The time stops while the pointer is on the notes.
             let grown = if hovered() { Duration::ZERO } else { elapsed };
-            let over = ages.with_mut(|ages| ages.grow(&notes, grown));
+            let passing = notes.iter().filter(|note| note.kind.goes_by_itself());
+            let over = ages.with_mut(|ages| ages.grow(passing.map(|note| note.id), grown));
             if !over.is_empty() {
                 cockpit.update(|state| {
                     for id in over {
@@ -243,7 +213,7 @@ fn NoteRow(note: Note, leaving: bool, age: Duration) -> Element {
                         onclick: move |_| cockpit.update(|state| notes::dismiss(&mut state.ui, id)),
                         Icon { kind: IconKind::Close, size: 12 }
                     }
-                    if goes_by_itself(&note) {
+                    if note.kind.goes_by_itself() {
                         span { class: "foot-note-time", aria_hidden: true, style: "animation-delay: -{started}ms" }
                     }
                 }
@@ -254,6 +224,8 @@ fn NoteRow(note: Note, leaving: bool, age: Duration) -> Element {
 
 #[cfg(test)]
 mod tests {
+    use cockpit_app::state::note_ages::NOTE_LIFE;
+
     use super::*;
     use crate::style::STYLESHEET;
 
@@ -264,22 +236,6 @@ mod tests {
             kind,
             action: None,
         }
-    }
-
-    #[test]
-    fn a_note_goes_once_its_time_is_over_and_an_error_stays() {
-        let notes = [note(1, NoteKind::Error), note(2, NoteKind::Info)];
-        let mut ages = Ages::default();
-
-        let early = ages.grow(&notes, NOTE_LIFE - TICK);
-        let paused = ages.grow(&notes, Duration::ZERO);
-        let late = ages.grow(&notes, TICK);
-        ages.grow(&notes[..1], TICK);
-
-        assert!(early.is_empty());
-        assert!(paused.is_empty());
-        assert_eq!(late, [2]);
-        assert!(ages.0.is_empty(), "a note that went is forgotten");
     }
 
     #[test]
