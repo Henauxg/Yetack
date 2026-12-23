@@ -383,7 +383,6 @@ label.icon-button,
 .file-list-close:active,
 .notification-tag:active,
 .file-reload:not(:disabled):active,
-.zoom-frame.opens:active,
 .outline-chip:not([aria-busy="true"]):active {
   transform: scale(var(--press-scale));
 }

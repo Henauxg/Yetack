@@ -23,6 +23,8 @@ use super::agent_map::MapView;
 use super::app_state::AppState;
 use super::docks::{self, Dock, PopoutId};
 use super::profiles::ProfilesPage;
+use super::requests::Outgoing;
+use super::tab_groups::{self, RowTab, TabGroup};
 use super::tasks::{TaskForm, TaskKey};
 use super::ui_state::{ImageView, MachinesView, NewAgentForm, Popout, RelocateForm, SettingsView};
 use super::{tab_menu, terminals};
@@ -997,7 +999,7 @@ pub enum PageTabItem {
         window: PopoutId,
         number: u8,
     },
-    Close,
+    Close(TabGroup),
 }
 
 impl PageTabItem {
@@ -1010,7 +1012,7 @@ impl PageTabItem {
             Self::PopOut => "Open in a new window",
             Self::MoveToMain => "Move to the main window",
             Self::MoveToWindow { .. } => "Move to another window",
-            Self::Close => "Close",
+            Self::Close(group) => group.close_label(),
         }
     }
 
@@ -1024,7 +1026,11 @@ impl PageTabItem {
             Self::MoveToWindow { number, .. } => {
                 char::from_digit(u32::from(number), 10).unwrap_or('0')
             }
-            Self::Close => 'c',
+            Self::Close(TabGroup::This) => 'c',
+            Self::Close(TabGroup::Others) => 'o',
+            Self::Close(TabGroup::Before) => 'l',
+            Self::Close(TabGroup::After) => 'r',
+            Self::Close(TabGroup::All) => 'a',
         }
     }
 }
@@ -1034,6 +1040,9 @@ impl PageTabItem {
 pub struct PageTabRow {
     pub item: PageTabItem,
     pub label: String,
+    pub enabled: bool,
+    /// Whether it closes a terminal, which ends its shell.
+    pub ends_shells: bool,
 }
 
 /// The rows of the menu of `key`'s tab.
@@ -1045,6 +1054,8 @@ pub fn menu_rows(state: &AppState, key: PageKey) -> Vec<PageTabRow> {
     let row = |item: PageTabItem| PageTabRow {
         item,
         label: item.label().to_owned(),
+        enabled: true,
+        ends_shells: false,
     };
     let mut rows = vec![row(if pages.is_pinned(&key) {
         PageTabItem::Unpin
@@ -1069,14 +1080,25 @@ pub fn menu_rows(state: &AppState, key: PageKey) -> Vec<PageTabRow> {
                 "Move to the window of {}",
                 tab_menu::window_name(state, window)
             ),
+            enabled: true,
+            ends_shells: false,
         });
     }
-    rows.push(row(PageTabItem::Close));
+    let closes = tab_groups::TabRow::of(state, key.agent(), dock);
+    rows.extend(
+        closes
+            .close_rows(state, &RowTab::Page(key))
+            .map(|close| PageTabRow {
+                enabled: close.enabled,
+                ends_shells: close.ends_shells,
+                ..row(PageTabItem::Close(close.group))
+            }),
+    );
     rows
 }
 
 /// Runs a row of a page tab's menu, which closes.
-pub fn run_menu(state: &mut AppState, key: PageKey, item: PageTabItem) {
+pub fn run_menu(state: &mut AppState, key: PageKey, item: PageTabItem) -> Vec<Outgoing> {
     state.ui.popover = None;
     match item {
         PageTabItem::Pin | PageTabItem::Unpin => state.ui.pages.toggle_pin(key),
@@ -1090,8 +1112,14 @@ pub fn run_menu(state: &mut AppState, key: PageKey, item: PageTabItem) {
                 state.ui.raise_window(window);
             }
         }
-        PageTabItem::Close => close(state, key),
+        PageTabItem::Close(group) => {
+            if let Some(dock) = state.ui.pages.dock_of(&key) {
+                let row = tab_groups::TabRow::of(state, key.agent(), dock);
+                return row.close(state, &RowTab::Page(key), group);
+            }
+        }
     }
+    Vec::new()
 }
 
 /// Closes a page's tab, from its "×", Ctrl+W or its Cancel. A pop-out window it leaves without
@@ -1174,7 +1202,6 @@ mod tests {
         let image = |data: &str| {
             Page::Image(ImageView {
                 agent: None,
-                path: None,
                 image: std::sync::Arc::new(cockpit_protocol::Image {
                     media_type: cockpit_protocol::ImageMediaType::Png,
                     data: cockpit_protocol::Base64::new(data.to_owned()),
@@ -1354,7 +1381,6 @@ mod tests {
         let mut pages = Pages::default();
         let key = pages.open(Page::Image(ImageView {
             agent: Some(AgentId::new(1)),
-            path: None,
             image: std::sync::Arc::new(cockpit_protocol::Image {
                 media_type: cockpit_protocol::ImageMediaType::Png,
                 data: cockpit_protocol::Base64::new("AAAA".to_owned()),

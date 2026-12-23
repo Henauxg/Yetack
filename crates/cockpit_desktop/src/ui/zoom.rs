@@ -1,7 +1,6 @@
 //! An image you zoom with Ctrl+wheel, around the pointer, and drag once zoomed. At first a large
 //! image fits its frame and a small one keeps its own size: a double-click or Ctrl+0 shows it so
-//! again. A click on it unzoomed runs `on_click`, which the file view uses to open the full view.
-//! The file view's images keep their zoom while another tab shows.
+//! again. The file view's images keep their zoom while another tab shows.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -32,7 +31,7 @@ const PIXELS_PER_PAGE: f64 = 400.0;
 /// The zoom of Ctrl+= and Ctrl+-, around the frame's center.
 const KEY_ZOOM: f64 = 1.25;
 
-/// A press that moves less than this, in pixels, is a click and not a drag.
+/// A press drags the image once it has moved this far, in pixels.
 const DRAG_THRESHOLD: f64 = 4.0;
 
 /// Where the image is in its frame: scaled by `scale` from the frame's top left corner, then
@@ -166,14 +165,6 @@ struct Press {
     dragged: bool,
 }
 
-impl Press {
-    /// Whether its release is a click: a press that did not drag, on an image that fits. On a
-    /// zoomed image, the first click of a double-click would run `on_click`.
-    fn is_click(self) -> bool {
-        !self.dragged && !self.zoom.is_zoomed()
-    }
-}
-
 /// The image, fitted to its frame when large, at its own size when small. The style sheet sizes the
 /// frame. With `kept`, it starts at the zoom [`KeptZooms`] holds for it, and keeps its zoom there.
 #[component]
@@ -181,7 +172,6 @@ pub fn ZoomImage(
     image: Arc<Image>,
     alt: String,
     id: Option<String>,
-    on_click: Option<EventHandler<()>>,
     kept: Option<ZoomKey>,
 ) -> Element {
     // Keyed by `kept`, so that another file, or the same path in another agent's checkout, starts
@@ -193,7 +183,6 @@ pub fn ZoomImage(
                 image: Arc::clone(&image),
                 alt: alt.clone(),
                 id: id.clone(),
-                on_click,
                 kept,
             }
         }
@@ -201,13 +190,7 @@ pub fn ZoomImage(
 }
 
 #[component]
-fn ZoomFrame(
-    image: Arc<Image>,
-    alt: String,
-    id: Option<String>,
-    on_click: Option<EventHandler<()>>,
-    kept: Option<ZoomKey>,
-) -> Element {
+fn ZoomFrame(image: Arc<Image>, alt: String, id: Option<String>, kept: Option<ZoomKey>) -> Element {
     let zooms = try_use_context::<KeptZooms>();
     let kept = zooms.zip(kept);
     let mut zoom = use_signal(|| {
@@ -241,10 +224,6 @@ fn ZoomFrame(
     }
     if press().is_some_and(|press| press.dragged) {
         class.push("dragging");
-    }
-    let clickable = on_click.is_some();
-    if clickable && !current.is_zoomed() {
-        class.push("opens");
     }
     rsx! {
         div {
@@ -295,14 +274,7 @@ fn ZoomFrame(
                 press.set(Some(held));
                 zoom.set(held.zoom.panned(moved, size()));
             },
-            onmouseup: move |_| {
-                let released = press.take();
-                if released.is_some_and(Press::is_click)
-                    && let Some(on_click) = on_click
-                {
-                    on_click.call(());
-                }
-            },
+            onmouseup: move |_| press.set(None),
             onmouseleave: move |_| press.set(None),
             ondoubleclick: move |_| zoom.set(Zoom::default()),
             onkeydown: move |event: Event<KeyboardData>| {
@@ -506,19 +478,6 @@ mod tests {
         assert!((too_far_left.offset.x + 400.0).abs() < f64::EPSILON);
         assert!((too_far_left.offset.y + 300.0).abs() < f64::EPSILON);
         assert_eq!(fitted, Zoom::default());
-    }
-
-    #[test]
-    fn a_press_that_does_not_drag_is_a_click_only_on_an_image_that_fits() {
-        let zoomed = Zoom::default().zoomed_at(ElementPoint::origin(), 2.0, frame());
-        let press = |zoom| Press {
-            start: ClientPoint::new(10.0, 10.0),
-            zoom,
-            dragged: false,
-        };
-
-        assert!(press(Zoom::default()).is_click());
-        assert!(!press(zoomed).is_click());
     }
 
     #[test]

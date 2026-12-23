@@ -1,6 +1,6 @@
 //! A terminal tab's menu, opened by a right-click on the tab, under the terminal's id: let the
 //! agent read the terminal or stop it, rename the tab, copy the id, pin or unpin the tab, move the
-//! terminal to the other dock, or close it.
+//! terminal to the other dock, or close it or a group of tabs around it.
 
 use cockpit_protocol::{AgentId, SHARE_LABEL, TERMINAL_WORD, TerminalId};
 
@@ -8,6 +8,7 @@ use super::app_state::AppState;
 use super::docks::{self, Dock, TabKey};
 use super::machines::MachineName;
 use super::requests::Outgoing;
+use super::tab_groups::{self, ENDS_SHELLS_TITLE, RowTab, TabGroup};
 use super::tab_menu::{PIN_LABEL, UNPIN_LABEL};
 use super::terminal_menu::{CLOSE_LABEL, move_label};
 use super::terminals::TerminalTab;
@@ -26,7 +27,8 @@ pub enum TerminalTabItem {
     Pin,
     Unpin,
     MoveTo(Dock),
-    Close,
+    /// The terminal, or a group of the dock's tabs around it, files and pages included.
+    Close(TabGroup),
 }
 
 impl TerminalTabItem {
@@ -39,7 +41,8 @@ impl TerminalTabItem {
             Self::Pin => PIN_LABEL,
             Self::Unpin => UNPIN_LABEL,
             Self::MoveTo(dock) => move_label(dock),
-            Self::Close => CLOSE_LABEL,
+            Self::Close(TabGroup::This) => CLOSE_LABEL,
+            Self::Close(group) => group.close_label(),
         }
     }
 
@@ -50,7 +53,7 @@ impl TerminalTabItem {
             Self::StopSharing => "The agent's tools can no longer read this terminal",
             Self::Rename => "Give this tab a name of your own (double-click its title)",
             Self::CopyId => "Copy \"terminal <id>\", which names this terminal to the agent",
-            Self::Pin | Self::Unpin | Self::MoveTo(_) | Self::Close => "",
+            Self::Pin | Self::Unpin | Self::MoveTo(_) | Self::Close(_) => "",
         }
     }
 
@@ -62,7 +65,12 @@ impl TerminalTabItem {
             Self::CopyId => 'i',
             Self::Pin | Self::Unpin => 'p',
             Self::MoveTo(_) => 'm',
-            Self::Close => 'x',
+            Self::Close(TabGroup::This) => 'x',
+            Self::Close(TabGroup::Others) => 'o',
+            Self::Close(TabGroup::Before) => 'l',
+            // "r" lets the agent read the terminal.
+            Self::Close(TabGroup::After) => 'g',
+            Self::Close(TabGroup::All) => 'a',
         }
     }
 }
@@ -108,6 +116,26 @@ pub fn id_text(terminal: TerminalId) -> String {
     )
 }
 
+/// A row of the menu, and whether it can run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalTabRow {
+    pub item: TerminalTabItem,
+    pub enabled: bool,
+    /// Whether it closes a terminal, which ends its shell.
+    pub ends_shells: bool,
+}
+
+impl TerminalTabRow {
+    /// What the row does, as its tooltip says.
+    pub fn title(self) -> &'static str {
+        if self.ends_shells {
+            ENDS_SHELLS_TITLE
+        } else {
+            self.item.title()
+        }
+    }
+}
+
 /// The open menu, and its rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalTabTarget {
@@ -117,7 +145,7 @@ pub struct TerminalTabTarget {
     pub heading: String,
     pub x: i32,
     pub y: i32,
-    pub items: Vec<TerminalTabItem>,
+    pub rows: Vec<TerminalTabRow>,
 }
 
 /// Opens the menu of `terminal`'s tab at `x`, `y` in the window's pixels.
@@ -141,17 +169,38 @@ pub fn target(state: &AppState) -> Option<TerminalTabTarget> {
     else {
         return None;
     };
+    let own = items(state, agent, terminal)?.into_iter();
+    let own = own.map(|item| TerminalTabRow {
+        item,
+        enabled: true,
+        ends_shells: item == TerminalTabItem::Close(TabGroup::This),
+    });
+    let groups = tab_row(state, agent, terminal)
+        .close_rows(state, &RowTab::Own(TabKey::Terminal(terminal)))
+        .into_iter()
+        .filter(|close| close.group != TabGroup::This)
+        .map(|close| TerminalTabRow {
+            item: TerminalTabItem::Close(close.group),
+            enabled: close.enabled,
+            ends_shells: close.ends_shells,
+        });
     Some(TerminalTabTarget {
         agent,
         terminal,
         heading: heading(state, agent, terminal),
         x,
         y,
-        items: items(state, agent, terminal)?,
+        rows: own.chain(groups).collect(),
     })
 }
 
-/// The rows of the menu of `agent`'s `terminal`, or `None` once it is gone.
+/// The row of tabs `terminal`'s is in.
+fn tab_row(state: &AppState, agent: AgentId, terminal: TerminalId) -> tab_groups::TabRow {
+    let dock = docks::terminal_dock(state, agent, terminal);
+    tab_groups::TabRow::of(state, Some(agent), dock)
+}
+
+/// What the menu of `agent`'s `terminal` does to the terminal alone, or `None` once it is gone.
 pub fn items(
     state: &AppState,
     agent: AgentId,
@@ -180,7 +229,7 @@ pub fn items(
         .chain([
             pin,
             TerminalTabItem::MoveTo(dock.other()),
-            TerminalTabItem::Close,
+            TerminalTabItem::Close(TabGroup::This),
         ]);
     Some(rows.collect())
 }
@@ -210,7 +259,11 @@ pub fn run(
             terminals::move_terminal(state, agent, terminal, dock, None);
             Vec::new()
         }
-        TerminalTabItem::Close => terminals::close(state, agent, terminal),
+        TerminalTabItem::Close(TabGroup::This) => terminals::close(state, agent, terminal),
+        TerminalTabItem::Close(group) => {
+            let tab = RowTab::Own(TabKey::Terminal(terminal));
+            tab_row(state, agent, terminal).close(state, &tab, group)
+        }
     }
 }
 
@@ -242,7 +295,7 @@ mod tests {
         terminals::listed(&mut state, agent, Some(vec![info]), Vec::new());
 
         open(&mut state, agent, TerminalId::new(1), 10, 20);
-        let items = target(&state).map(|menu| menu.items);
+        let items = shown_items(&state);
         open(&mut state, agent, TerminalId::new(9), 10, 20);
         let gone = target(&state);
 
@@ -254,7 +307,11 @@ mod tests {
                 TerminalTabItem::CopyId,
                 TerminalTabItem::Pin,
                 TerminalTabItem::MoveTo(Dock::Bottom),
-                TerminalTabItem::Close,
+                TerminalTabItem::Close(TabGroup::This),
+                TerminalTabItem::Close(TabGroup::Others),
+                TerminalTabItem::Close(TabGroup::Before),
+                TerminalTabItem::Close(TabGroup::After),
+                TerminalTabItem::Close(TabGroup::All),
             ])
         );
         assert_eq!(gone, None, "no menu for a terminal that is gone");
@@ -286,8 +343,13 @@ mod tests {
         assert_eq!(tooltip(&state, agent, terminal), "zsh\nTerminal 1");
     }
 
+    fn shown_items(state: &AppState) -> Option<Vec<TerminalTabItem>> {
+        let rows = target(state)?.rows;
+        Some(rows.into_iter().map(|row| row.item).collect())
+    }
+
     fn first_item(state: &AppState) -> Option<TerminalTabItem> {
-        target(state).and_then(|menu| menu.items.first().copied())
+        shown_items(state).and_then(|items| items.first().copied())
     }
 
     /// The daemon in the app gives its agents no terminal tools: a share would do nothing.
@@ -297,7 +359,7 @@ mod tests {
         the_machine_mut(&mut state).agent_tools = false;
 
         open(&mut state, agent, terminal, 10, 20);
-        let items = target(&state).map(|menu| menu.items).unwrap_or_default();
+        let items = shown_items(&state).unwrap_or_default();
 
         assert!(
             !items
@@ -384,5 +446,36 @@ mod tests {
             Some(DockedTerminal { agent, terminal })
         );
         assert_eq!(TerminalTabItem::Rename.key(), 'n');
+    }
+
+    #[test]
+    fn each_row_has_its_own_letter() {
+        let (mut state, agent, terminal) = one_terminal();
+        open(&mut state, agent, terminal, 10, 20);
+        let items = shown_items(&state).unwrap_or_default();
+        let mut letters: Vec<char> = items.iter().map(|item| item.key()).collect();
+        letters.sort_unstable();
+        letters.dedup();
+
+        assert_eq!(letters.len(), items.len());
+    }
+
+    #[test]
+    fn closing_all_from_a_terminal_asks_the_daemon_to_end_it() {
+        let (mut state, agent, terminal) = one_terminal();
+        terminals::show(&mut state, agent, terminal);
+        open(&mut state, agent, terminal, 10, 20);
+
+        let all = TerminalTabItem::Close(TabGroup::All);
+        let sent = run(&mut state, agent, terminal, all);
+
+        assert!(matches!(
+            sent.as_slice(),
+            [Outgoing {
+                request: Request::TerminalClose(_),
+                ..
+            }]
+        ));
+        assert_eq!(state.ui.popover, None);
     }
 }

@@ -254,14 +254,12 @@ pub struct RefusedChord {
     pub refusal: Refusal,
 }
 
-/// The image an image page shows, with the file it comes from.
+/// The image an image page shows. An image file shows in the file view instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageView {
-    /// The agent whose chat or files it comes from, `None` for an image of an app page, such as a
+    /// The agent whose chat it comes from, `None` for an image of an app page, such as a
     /// task's.
     pub agent: Option<AgentId>,
-    /// The file it comes from. `None` for an image attached to a message.
-    pub path: Option<PathBuf>,
     pub image: Arc<Image>,
 }
 

@@ -320,15 +320,7 @@ fn ChatImage(agent: AgentId, item: Option<ItemId>, path: String, alt: String) ->
             title: "{path}",
             onclick: move |_| {
                 let path = PathBuf::from(&path);
-                // Read before the update: a memo that computes again reads the state, which the
-                // update holds.
-                let shown = shown();
-                cockpit.update(|state| match shown {
-                    Some(Loadable::Loaded(loaded)) => {
-                        chat_images::open_full_view(state, agent, path, loaded.image);
-                    }
-                    _ => actions::open_file(state, agent, path, None),
-                });
+                cockpit.update(|state| actions::open_file(state, agent, path, None));
             },
             {body}
         }

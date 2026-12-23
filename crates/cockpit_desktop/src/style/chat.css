@@ -423,10 +423,6 @@
   user-select: none;
 }
 
-.zoom-frame.opens {
-  cursor: zoom-in;
-}
-
 .zoom-frame.zoomed {
   cursor: grab;
 }

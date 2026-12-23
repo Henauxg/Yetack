@@ -411,7 +411,7 @@ fn TerminalMenuRow(shown: DockedTerminal, item: TerminalTabItem) -> Element {
         TerminalTabItem::Pin | TerminalTabItem::Unpin | TerminalTabItem::MoveTo(_) => {
             (IconKind::Pin, "")
         }
-        TerminalTabItem::Close => (IconKind::Close, "Ends its shell"),
+        TerminalTabItem::Close(_) => (IconKind::Close, "Ends its shell"),
     };
     let pick = move |_| {
         if item == TerminalTabItem::CopyId {
@@ -424,14 +424,14 @@ fn TerminalMenuRow(shown: DockedTerminal, item: TerminalTabItem) -> Element {
                     own.picker = Some(Picker::TerminalName(shown));
                     Vec::new()
                 }
-                TerminalTabItem::Close => own.close_terminal(state, agent, terminal),
+                TerminalTabItem::Close(_) => own.close_terminal(state, agent, terminal),
                 _ => terminal_tab_menu::run(state, agent, terminal, item),
             }
         });
     };
     rsx! {
         button {
-            class: if item == TerminalTabItem::Close { "choice danger divided" } else { "choice" },
+            class: if matches!(item, TerminalTabItem::Close(_)) { "choice danger divided" } else { "choice" },
             r#type: "button",
             onclick: pick,
             span { class: "choice-mark", Icon { kind: icon, size: 20 } }

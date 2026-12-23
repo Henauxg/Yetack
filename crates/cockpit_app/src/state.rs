@@ -92,6 +92,7 @@ pub mod source_stop;
 pub mod speech_hints;
 pub mod stop_session;
 pub mod subagent_menu;
+pub mod tab_groups;
 pub mod tab_menu;
 pub mod task_list;
 pub mod task_runs;

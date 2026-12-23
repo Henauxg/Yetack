@@ -20,7 +20,7 @@ use cockpit_app::state::file_names::{ShortPath, full_path, tab_labels};
 use cockpit_app::state::git::{self, DiffBase, GitHubLinks};
 use cockpit_app::state::{
     AgentEntry, AppState, FileFreshness, FileRead, FileUpdate, Loadable, Popover, TabMenuOrigin,
-    ViewMode, actions, chat_images, file_reread, page_copy, pages, tab_menu, terminals,
+    ViewMode, actions, file_reread, page_copy, pages, tab_menu, terminals,
 };
 use cockpit_protocol::{AgentId, FileEdit, GitBlame, PathOrigin};
 use dioxus::dioxus_core::spawn_forever;
@@ -223,43 +223,14 @@ pub fn DockTabRow(agent: AgentId, dock: Dock) -> Element {
     let Some(entry) = state.agents.get(&agent) else {
         return rsx! {};
     };
-    let (shown_file, shown_terminal) = match dock {
-        Dock::Side => {
-            let terminal = terminals::side_terminal(&state, agent);
-            let file = state
-                .ui
-                .file_view_in(agent, dock)
-                .filter(|_| terminal.is_none());
-            (file, terminal)
-        }
-        Dock::Bottom => {
-            let file = state
-                .ui
-                .file_view_in(agent, dock)
-                .filter(|_| terminals::bottom_shows_file(&state, agent));
-            (file, terminals::bottom_terminal(&state, agent))
-        }
-        // A window shows one tab, of the agent it shows.
-        Dock::Window(id) => {
-            let shown = state
-                .ui
-                .popouts
-                .get(&id)
-                .is_some_and(|popout| popout.shown == Some(agent));
-            let terminal = state.ui.window_terminal.get(&id).copied().filter(|_| shown);
-            let file = state
-                .ui
-                .file_view_in(agent, dock)
-                .filter(|_| shown && terminal.is_none());
-            (file, terminal)
-        }
-    };
     // A page that shows in the dock takes the place of its file or terminal.
     let page_shown = pages::shown_page(&state, dock).is_some();
-    let shown_file = shown_file
-        .filter(|_| !page_shown)
-        .map(|view| view.path.clone());
-    let shown_terminal = shown_terminal.filter(|_| !page_shown);
+    let shown = terminals::shown_tab(&state, agent, dock).filter(|_| !page_shown);
+    let (shown_file, shown_terminal) = match shown {
+        Some(TabKey::File(path)) => (Some(path), None),
+        Some(TabKey::Terminal(terminal)) => (None, Some(terminal)),
+        None => (None, None),
+    };
     let folder = entry.summary.folder.clone();
     let keys = docks::tabs(&state, agent, dock);
     let files: Vec<PathBuf> = keys
@@ -586,27 +557,15 @@ pub fn FileShown(agent: AgentId, dock: Dock) -> Element {
                 Loadable::Loaded(FileRead::Pdf(bytes)) => rsx! {
                     PdfFile { path: full.clone(), bytes, on_this_computer }
                 },
-                Loadable::Loaded(FileRead::Image(image)) => {
-                    let image = Arc::new(image);
-                    let path = view.path.clone();
-                    let open_full_view = {
-                        let image = Arc::clone(&image);
-                        move |()| {
-                            let (path, image) = (path.clone(), Arc::clone(&image));
-                            cockpit.update(|state| chat_images::open_full_view(state, agent, path, image));
-                        }
-                    };
-                    rsx! {
-                        div { class: "file-image",
-                            ZoomImage {
-                                image,
-                                alt: full.clone(),
-                                on_click: open_full_view,
-                                kept: ZoomKey { agent, path: view.path.clone() },
-                            }
+                Loadable::Loaded(FileRead::Image(image)) => rsx! {
+                    div { class: "file-image",
+                        ZoomImage {
+                            image: Arc::new(image),
+                            alt: full.clone(),
+                            kept: ZoomKey { agent, path: view.path.clone() },
                         }
                     }
-                }
+                },
             }
         }
         FileFoot { agent, note, freshness }

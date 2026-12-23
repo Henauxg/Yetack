@@ -252,11 +252,6 @@
 
 .file-image .zoom-frame {
   border: 1px solid var(--line-strong);
-  transition: border-color var(--motion-hover) var(--ease);
-}
-
-.file-image .zoom-frame.opens:hover {
-  border-color: var(--line-control);
 }
 
 /* After the folder, in the folder's dim color: the branch and where it stands. A rest on it shows

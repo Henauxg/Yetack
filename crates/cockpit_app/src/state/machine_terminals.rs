@@ -762,8 +762,9 @@ mod tests {
         let menu = terminal_tab_menu::target(&state).expect("the menu is open");
 
         assert_eq!(menu.heading, "Terminal 4 on build-box");
-        assert!(!menu.items.contains(&TerminalTabItem::Share));
-        assert!(!menu.items.contains(&TerminalTabItem::CopyId));
+        let shows = |item| menu.rows.iter().any(|row| row.item == item);
+        assert!(!shows(TerminalTabItem::Share));
+        assert!(!shows(TerminalTabItem::CopyId));
     }
 
     #[test]

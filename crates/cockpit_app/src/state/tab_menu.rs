@@ -13,8 +13,11 @@ use super::app_state::AppState;
 use super::docks::{Dock, PopoutId, TabKey};
 use super::drafts::Drafts;
 use super::git::PageKind;
+use super::requests::Outgoing;
+pub use super::tab_groups::TabGroup;
+use super::tab_groups::{self, RowTab};
 use super::ui_state::{Popover, TabMenuOrigin};
-use super::{actions, docks, file_edits, file_list, file_tree, git, machines, reopen_files};
+use super::{docks, file_edits, file_list, file_tree, git, machines};
 use crate::path_style::{self, PathStyle};
 
 /// What the menu item that shows a file says on this system.
@@ -25,18 +28,6 @@ pub const SHOW_IN_FILE_MANAGER_LABEL: &str = if cfg!(windows) {
 } else {
     "Show in the file manager"
 };
-
-/// The tabs a close takes, around the tab whose menu is open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TabGroup {
-    This,
-    Others,
-    /// On the left of the tab, or above its row in the list.
-    Before,
-    /// On the right of the tab, or below its row in the list.
-    After,
-    All,
-}
 
 /// A row of the menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,13 +70,9 @@ impl TabItem {
             Self::PopOut => "Open in a new window",
             Self::MoveToMain => "Move to the main window",
             Self::MoveToWindow { .. } => "Move to another window",
-            Self::Close(TabGroup::This) => "Close",
-            Self::Close(TabGroup::Others) => "Close the others",
             Self::Close(TabGroup::Before) if list => "Close the files above",
-            Self::Close(TabGroup::Before) => "Close the tabs on the left",
             Self::Close(TabGroup::After) if list => "Close the files below",
-            Self::Close(TabGroup::After) => "Close the tabs on the right",
-            Self::Close(TabGroup::All) => "Close all",
+            Self::Close(group) => group.close_label(),
             Self::CopyPath => COPY_PATH_LABEL,
             Self::CopyRelativePath => COPY_RELATIVE_PATH_LABEL,
             Self::Mention => MENTION_LABEL,
@@ -129,6 +116,8 @@ impl TabItem {
 pub struct TabRow {
     pub item: TabItem,
     pub enabled: bool,
+    /// Whether it closes a terminal, which ends its shell.
+    pub ends_shells: bool,
     /// The label, where the item's own does not say enough: the window a move goes to.
     pub name: Option<String>,
 }
@@ -195,11 +184,11 @@ pub fn target(state: &AppState, drafts: &Drafts) -> Option<TabTarget> {
     };
     let entry = state.agents.get(&agent)?;
     let path = state.ui.file_view(agent)?.menu.clone()?;
-    let around = group_tabs(state, drafts, agent, origin);
-    let at = around.iter().position(|tab| *tab == path)?;
-    let closable = |tab: &PathBuf| !docks::is_pinned(state, agent, &TabKey::File(tab.clone()));
-    let before = around.iter().take(at).any(closable);
-    let after = around.iter().skip(at + 1).any(closable);
+    let around = group_row(state, drafts, agent, &path, origin);
+    let tab = RowTab::Own(TabKey::File(path.clone()));
+    if !around.contains(&tab) {
+        return None;
+    }
     let pinned = docks::is_pinned(state, agent, &TabKey::File(path.clone()));
     let folder = &entry.summary.folder;
     let style = PathStyle::of(folder);
@@ -209,6 +198,7 @@ pub fn target(state: &AppState, drafts: &Drafts) -> Option<TabTarget> {
     let row = |item: TabItem, enabled: bool| TabRow {
         item,
         enabled,
+        ends_shells: false,
         name: None,
     };
     let dock = docks::dock_of_file(state, agent, &path);
@@ -230,20 +220,18 @@ pub fn target(state: &AppState, drafts: &Drafts) -> Option<TabTarget> {
         rows.push(TabRow {
             item: TabItem::MoveToWindow { window, number },
             enabled: true,
+            ends_shells: false,
             name: Some(format!(
                 "Move to the window of {}",
                 window_name(state, window)
             )),
         });
     }
-    rows.extend([
-        row(TabItem::Close(TabGroup::This), true),
-        row(TabItem::Close(TabGroup::Others), before || after),
-        row(TabItem::Close(TabGroup::Before), before),
-        row(TabItem::Close(TabGroup::After), after),
-        row(TabItem::Close(TabGroup::All), true),
-        row(TabItem::CopyPath, true),
-    ]);
+    rows.extend(around.close_rows(state, &tab).map(|close| TabRow {
+        ends_shells: close.ends_shells,
+        ..row(TabItem::Close(close.group), close.enabled)
+    }));
+    rows.push(row(TabItem::CopyPath, true));
     if relative.is_some() {
         rows.push(row(TabItem::CopyRelativePath, true));
     }
@@ -324,42 +312,26 @@ pub(crate) fn window_name(state: &AppState, window: PopoutId) -> String {
     name
 }
 
-/// The agent's tabs, in their order.
-pub fn tabs(state: &AppState, agent: AgentId) -> Vec<PathBuf> {
-    docks::file_tabs(state, agent)
-}
-
-/// The tabs a group is taken from: every tab, or the rows the list shows.
-fn group_tabs(
+/// The tabs a group around `path` is taken from: its dock's row, or the rows the list shows.
+fn group_row(
     state: &AppState,
     drafts: &Drafts,
     agent: AgentId,
+    path: &Path,
     origin: TabMenuOrigin,
-) -> Vec<PathBuf> {
+) -> tab_groups::TabRow {
+    let dock = docks::dock_of_file(state, agent, path);
     match origin {
-        TabMenuOrigin::Tabs => tabs(state, agent),
-        TabMenuOrigin::List => file_list::rows(state, drafts, agent),
+        TabMenuOrigin::Tabs => tab_groups::TabRow::of(state, Some(agent), dock),
+        TabMenuOrigin::List => {
+            let files = file_list::rows(state, drafts, agent).into_iter();
+            tab_groups::TabRow::listed(agent, dock, files.map(TabKey::File))
+        }
     }
 }
 
-/// The tabs `group` takes around `path`. None when `path` is no tab.
-pub fn taken(tabs: &[PathBuf], path: &Path, group: TabGroup) -> Vec<PathBuf> {
-    let Some(at) = tabs.iter().position(|tab| tab == path) else {
-        return Vec::new();
-    };
-    let (before, rest) = tabs.split_at(at);
-    let after = rest.get(1..).unwrap_or_default();
-    match group {
-        TabGroup::This => vec![path.to_owned()],
-        TabGroup::Others => before.iter().chain(after).cloned().collect(),
-        TabGroup::Before => before.to_vec(),
-        TabGroup::After => after.to_vec(),
-        TabGroup::All => tabs.to_vec(),
-    }
-}
-
-/// Closes the tabs `group` takes around `path`. When the shown file goes with them and `path`
-/// stays, `path` shows in its place. From the list, the list stays open on `path`'s row.
+/// Closes the tabs `group` takes around `path`. From the list, the list stays open on `path`'s
+/// row.
 pub fn close(
     state: &mut AppState,
     drafts: &mut Drafts,
@@ -367,44 +339,16 @@ pub fn close(
     path: &Path,
     group: TabGroup,
     origin: TabMenuOrigin,
-) {
-    let mut closing = taken(&group_tabs(state, drafts, agent, origin), path, group);
-    // A pinned tab closes only by itself.
-    if group != TabGroup::This {
-        closing.retain(|tab| !docks::is_pinned(state, agent, &TabKey::File(tab.clone())));
-    }
+) -> Vec<Outgoing> {
+    let row = group_row(state, drafts, agent, path, origin);
     close_menu(state);
-    let terminal_shown = state.ui.side_terminal.get(&agent).copied();
-    let dock = state.ui.active_files_dock(agent);
-    reopen_files::keeping(state, agent, |state| {
-        actions::keeping_window_shown(state, dock, |state| {
-            let shown = |state: &AppState| state.ui.file_view(agent).map(|view| view.path.clone());
-            if shown(state).is_some_and(|shown| closing.contains(&shown))
-                && !closing.iter().any(|tab| tab == path)
-            {
-                actions::open_file(state, agent, path.to_owned(), None);
-            }
-            // The shown tab goes last: closing it shows a neighbour, which would read that file first.
-            let shown_now = shown(state);
-            for tab in closing
-                .iter()
-                .filter(|tab| Some(*tab) != shown_now.as_ref())
-            {
-                actions::drop_tab(state, agent, tab);
-            }
-            if let Some(shown_now) = shown_now.filter(|shown_now| closing.contains(shown_now)) {
-                actions::drop_tab(state, agent, &shown_now);
-            }
-        });
-    });
-    // Files closed behind a terminal's tab leave the terminal shown.
-    if let Some(terminal) = terminal_shown {
-        state.ui.side_terminal.insert(agent, terminal);
-    }
+    let sent = row.close(state, &RowTab::Own(TabKey::File(path.to_owned())), group);
     if origin == TabMenuOrigin::List {
         file_list::after_close(state, drafts, agent, path);
     }
+    sent
 }
+
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::AgentStatus;
@@ -412,7 +356,7 @@ mod tests {
     use super::*;
     use crate::state::docks::Dock;
     use crate::state::fixtures::{here, the_machine_mut};
-    use crate::state::{state_with, summary};
+    use crate::state::{actions, state_with, summary};
 
     fn agent() -> AgentId {
         AgentId::new(1)
@@ -429,7 +373,7 @@ mod tests {
     }
 
     fn names(state: &AppState) -> (Vec<String>, Option<String>) {
-        let tabs = tabs(state, agent())
+        let tabs = docks::file_tabs(state, agent())
             .iter()
             .map(|tab| tab.display().to_string())
             .collect();
@@ -438,22 +382,6 @@ mod tests {
             .file_view(agent())
             .map(|view| view.path.display().to_string());
         (tabs, shown)
-    }
-
-    #[test]
-    fn each_group_takes_its_tabs_around_the_tab() {
-        let tabs: Vec<PathBuf> = ["a", "b", "c", "d"].map(PathBuf::from).to_vec();
-        let around_c = |which| taken(&tabs, Path::new("c"), which);
-
-        assert_eq!(around_c(TabGroup::This), [PathBuf::from("c")]);
-        assert_eq!(
-            around_c(TabGroup::Others),
-            ["a", "b", "d"].map(PathBuf::from)
-        );
-        assert_eq!(around_c(TabGroup::Before), ["a", "b"].map(PathBuf::from));
-        assert_eq!(around_c(TabGroup::After), [PathBuf::from("d")]);
-        assert_eq!(around_c(TabGroup::All), tabs);
-        assert!(taken(&tabs, Path::new("z"), TabGroup::All).is_empty());
     }
 
     #[test]

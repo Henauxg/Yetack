@@ -2032,8 +2032,7 @@ mod tests {
             media_type: ImageMediaType::Png,
             data: Base64::new("iVBORw0KGgo=".to_owned()),
         };
-        let path = PathBuf::from("/tmp/shots/mockup.png");
-        chat_images::open_full_view(&mut state, AgentId::new(1), path, Arc::new(image));
+        chat_images::open_attached_image(&mut state, AgentId::new(1), Arc::new(image));
         assert!(!state.ui.pages.is_empty());
 
         apply(

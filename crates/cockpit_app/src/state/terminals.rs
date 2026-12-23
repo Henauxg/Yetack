@@ -326,6 +326,25 @@ pub fn side_terminal(state: &AppState, agent: AgentId) -> Option<TerminalId> {
     }
 }
 
+/// The file or the terminal `agent`'s `dock` shows, which a page may cover. `None` in a pop-out
+/// window that shows another agent.
+pub fn shown_tab(state: &AppState, agent: AgentId, dock: Dock) -> Option<TabKey> {
+    let terminal = match dock {
+        Dock::Side => side_terminal(state, agent),
+        Dock::Bottom => bottom_terminal(state, agent),
+        Dock::Window(id) => {
+            if state.ui.popouts.get(&id)?.shown != Some(agent) {
+                return None;
+            }
+            state.ui.window_terminal.get(&id).copied()
+        }
+    };
+    terminal.map(TabKey::Terminal).or_else(|| {
+        let view = state.ui.file_view_in(agent, dock)?;
+        Some(TabKey::File(view.path.clone()))
+    })
+}
+
 /// The file shown in the dock the file actions act on, unless a terminal covers it.
 pub fn shown_file(state: &AppState, agent: AgentId) -> Option<&Path> {
     let view = state.ui.file_view(agent)?;
@@ -2074,6 +2093,8 @@ mod tests {
     fn the_tab_menu_closing_files_behind_the_terminal_leaves_it_shown() {
         let mut state = in_file_view_with_two_files();
         toggle_pane(&mut state);
+        // Pinned, it is not one of the others.
+        docks::toggle_pin(&mut state, agent(), &TabKey::Terminal(TerminalId::new(1)));
 
         tab_menu::close(
             &mut state,
