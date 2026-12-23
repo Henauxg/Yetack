@@ -19,6 +19,8 @@ use super::mcp::McpServerMenu;
 use super::new_agent_sheets::{self, FormChoices};
 use super::parts::{Button, ButtonKind};
 use super::presence::{use_last, use_presence};
+use super::relocate_sheets::{self, RelocateChoices};
+use super::working_folder::{self, WorkingFolder};
 use super::{attachments, composer};
 use crate::agents_view;
 use crate::composer_view::{self, MenuRow};
@@ -47,6 +49,8 @@ pub fn PickerSheet() -> Element {
         Picker::TerminalName(_) => TerminalTabItem::Rename.label(),
         Picker::Agent(_) => "Agent",
         Picker::Rename(_) => "Rename",
+        Picker::WorkingFolder(_) => working_folder::TITLE,
+        Picker::Relocate(_, menu) => relocate_sheets::title(menu),
         Picker::McpServer(_) => "Server",
     };
     rsx! {
@@ -78,6 +82,7 @@ fn Sheet(picker: Picker, title: &'static str) -> Element {
                 Picker::Commands(agent) => rsx! { CommandMenu { agent } },
                 Picker::Agent(agent) => rsx! { AgentMenu { agent } },
                 Picker::Rename(agent) => rsx! { RenameForm { agent } },
+                Picker::WorkingFolder(agent) => rsx! { WorkingFolder { agent } },
                 Picker::McpServer(agent) => rsx! { McpServerMenu { agent } },
                 Picker::Terminal(shown) => rsx! { TerminalMenu { shown } },
                 Picker::TerminalName(shown) => rsx! { TerminalName { shown } },
@@ -86,6 +91,7 @@ fn Sheet(picker: Picker, title: &'static str) -> Element {
                     div { class: "sheet-items",
                         match picker {
                             Picker::NewAgent(menu) => rsx! { FormChoices { menu } },
+                            Picker::Relocate(agent, menu) => rsx! { RelocateChoices { agent, menu } },
                             Picker::Project => rsx! { ProjectChoices {} },
                             Picker::Machine => rsx! { MachineChoices {} },
                             Picker::Grouping => rsx! { GroupingChoices {} },
@@ -94,6 +100,7 @@ fn Sheet(picker: Picker, title: &'static str) -> Element {
                             Picker::Commands(_)
                             | Picker::Agent(_)
                             | Picker::Rename(_)
+                            | Picker::WorkingFolder(_)
                             | Picker::McpServer(_)
                             | Picker::Terminal(_)
                             | Picker::TerminalName(_) => rsx! {},

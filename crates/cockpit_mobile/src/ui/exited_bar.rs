@@ -1,10 +1,13 @@
 //! The bar above the composer of an agent that exited: when its process ended, and Resume. A
-//! refused Resume shows the daemon's reason with "Try again".
+//! refused Resume shows the daemon's reason with "Try again", and "Move to another folder…" when the
+//! agent's folder is gone.
 
+use cockpit_app::state::move_page::MOVE_ELSEWHERE;
 use cockpit_app::state::resume;
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
+use super::parts::{Button, ButtonKind};
 use super::presence::use_presence;
 use crate::composer_view::{self, ExitedBar};
 use crate::phone::{Clock, Phone};
@@ -34,7 +37,15 @@ pub fn ExitedBarView(agent: AgentId) -> Element {
         },
         bar => bar,
     };
-    let resume = move |_| phone.change(|state, _| resume::send(state, agent));
+    // Two buttons take a line of their own.
+    let folder_gone = matches!(
+        bar,
+        ExitedBar::Refused {
+            folder_gone: true,
+            ..
+        }
+    );
+    let resume = move || phone.change(|state, _| resume::send(state, agent));
     rsx! {
         div { class, inert: shown.leaving.then_some(true),
             div { class: "fold-clip",
@@ -47,7 +58,7 @@ pub fn ExitedBarView(agent: AgentId) -> Element {
                                 class: "button primary",
                                 r#type: "button",
                                 disabled: sending,
-                                onclick: resume,
+                                onclick: move |_| resume(),
                                 if sending {
                                     span { class: "spinner", aria_hidden: true }
                                     "{resume::RESUMING}"
@@ -56,16 +67,31 @@ pub fn ExitedBarView(agent: AgentId) -> Element {
                                 }
                             }
                         },
-                        ExitedBar::Refused { reason } => rsx! {
+                        ExitedBar::Refused { reason, .. } => rsx! {
                             span { class: "exited-state refused", "{resume::CANNOT_START}" }
                             span { class: "exited-text", "{reason}" }
-                            button {
-                                class: "button primary",
-                                r#type: "button",
-                                onclick: resume,
-                                "{resume::TRY_AGAIN}"
+                            if !folder_gone {
+                                button {
+                                    class: "button primary",
+                                    r#type: "button",
+                                    onclick: move |_| resume(),
+                                    "{resume::TRY_AGAIN}"
+                                }
                             }
                         },
+                    }
+                }
+                if folder_gone {
+                    div { class: "exited-buttons",
+                        Button { kind: ButtonKind::Plain, grow: true, onclick: move |()| resume(), "{resume::TRY_AGAIN}" }
+                        Button {
+                            kind: ButtonKind::Primary,
+                            grow: true,
+                            onclick: move |()| phone.update_form(|own, state, drafts| {
+                                own.move_elsewhere(state, drafts, agent);
+                            }),
+                            "{MOVE_ELSEWHERE}"
+                        }
                     }
                 }
             }

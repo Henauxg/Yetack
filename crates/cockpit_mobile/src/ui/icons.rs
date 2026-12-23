@@ -10,6 +10,7 @@ pub enum IconKind {
     ArrowRight,
     ArrowUp,
     Bolt,
+    Branch,
     Check,
     ChevronDown,
     ChevronRight,
@@ -24,12 +25,15 @@ pub enum IconKind {
     File,
     Flag,
     Folder,
+    Fork,
     Info,
     Key,
     List,
     Lock,
     Message,
+    Minus,
     More,
+    Move,
     Pencil,
     Person,
     Pin,
@@ -59,6 +63,16 @@ impl IconKind {
             Self::ArrowRight => r#"<path d="M5 12h14"></path><path d="M13 6l6 6-6 6"></path>"#,
             Self::ArrowUp => r#"<path d="M12 19V5"></path><path d="M6 11l6-6 6 6"></path>"#,
             Self::Bolt => r#"<path d="M13 3L5 14h6l-1 7 8-11h-6z"></path>"#,
+            Self::Branch => {
+                r#"<circle cx="7" cy="5" r="2"></circle><circle cx="7" cy="19" r="2"></circle><circle cx="17" cy="8" r="2"></circle><path d="M7 7v10"></path><path d="M17 10c0 4-10 2-10 7"></path>"#
+            }
+            Self::Fork => {
+                r#"<circle cx="12" cy="19" r="2"></circle><circle cx="6" cy="5" r="2"></circle><circle cx="18" cy="5" r="2"></circle><path d="M6 7c0 5 6 4 6 10"></path><path d="M18 7c0 5-6 4-6 10"></path>"#
+            }
+            Self::Minus => r#"<path d="M6 12h12"></path>"#,
+            Self::Move => {
+                r#"<path d="M4 6v12"></path><path d="M9 12h11"></path><path d="M15 7l5 5-5 5"></path>"#
+            }
             Self::Check => r#"<path d="M5 12l5 5 9-10"></path>"#,
             Self::ChevronDown => r#"<path d="M6 9l6 6 6-6"></path>"#,
             Self::ChevronRight => r#"<path d="M9 6l6 6-6 6"></path>"#,

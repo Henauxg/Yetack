@@ -5350,3 +5350,253 @@ button.message-row:active {
     animation: none;
   }
 }
+
+/* The page that forks or moves a conversation. */
+
+.trips {
+  border: 1px solid var(--line-control);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--well);
+}
+.trip {
+  width: 100%;
+  min-height: 48px;
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr) minmax(0, 1.15fr) 14px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  font-size: 13.5px;
+  text-align: left;
+}
+.trip:active {
+  background: var(--pressed);
+}
+.trip + .trip {
+  border-top: 1px solid var(--line-soft);
+}
+.trip > .icon {
+  color: var(--muted);
+}
+.trip-from,
+.trip-to {
+  min-width: 0;
+  color: var(--dim);
+}
+.trip-from {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trip-to {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  transition: color var(--motion-in) var(--ease);
+}
+.trip-to > .icon {
+  flex: none;
+  transition: color var(--motion-in) var(--ease);
+}
+/* Little room: the parent gives way whole before the name does. */
+.trip-to .folder-name {
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+}
+.trip.changed .trip-to {
+  color: var(--text);
+}
+.trip.changed .trip-to > .icon {
+  color: var(--teal);
+}
+
+.facts h2 {
+  margin: 4px 0 6px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 400;
+}
+.facts ul {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.facts li {
+  display: flex;
+  gap: 9px;
+  font-size: 13.5px;
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+.facts li > .icon {
+  flex: none;
+  margin-top: 3px;
+  color: var(--green);
+}
+.facts.stays li {
+  color: var(--muted);
+}
+.facts.stays li > .icon {
+  color: var(--faint);
+}
+.facts b {
+  color: var(--amber);
+  font-weight: 400;
+}
+.check-row.memory {
+  padding: 0;
+}
+.through {
+  display: flex;
+  gap: 9px;
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--soft-fill);
+  color: var(--text-soft);
+  font-size: 13px;
+}
+.through .icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--muted);
+}
+.foot-hint {
+  flex: none;
+  margin: 0;
+  padding: 0 16px 6px;
+  color: var(--dim);
+  font-size: 12.5px;
+  text-align: center;
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.trip-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-soft);
+  font-size: 13.5px;
+}
+.trip-line > .icon {
+  flex: none;
+  color: var(--muted);
+}
+.trip-place {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.move-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--well);
+  list-style: none;
+}
+.leg {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  column-gap: 9px;
+  align-items: center;
+  font-size: 13.5px;
+  transition: color var(--motion-in) var(--ease);
+}
+.leg-mark {
+  display: inline-flex;
+  justify-content: center;
+}
+.leg.done {
+  color: var(--muted);
+}
+.leg.done .leg-mark {
+  color: var(--green);
+}
+.leg.next {
+  color: var(--faint);
+}
+.leg.failed .leg-mark {
+  color: var(--red);
+}
+.leg-dot {
+  width: 8px;
+  height: 8px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+.leg-amount {
+  color: var(--dim);
+  font-size: 11.5px;
+}
+.leg-bar {
+  grid-column: 2 / 4;
+  height: 3px;
+  margin-top: 7px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--line-control);
+}
+.leg-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--teal);
+  transition: width var(--motion-in) linear;
+}
+.leg .form-error {
+  grid-column: 2 / 4;
+  margin: 5px 0 0;
+}
+
+/* The bar of a fork or a move whose page is hidden, above the composer. */
+.move-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 8px 0;
+  padding-right: 6px;
+  border: 1px solid rgba(45, 212, 191, 0.25);
+  border-radius: 10px;
+  background: rgba(45, 212, 191, 0.06);
+  color: var(--text-soft);
+  font-size: 13px;
+}
+.move-line.failed {
+  border-color: var(--red-line);
+  background: var(--red-fill);
+}
+.move-line-open {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0 6px 12px;
+  text-align: left;
+}
+.move-line-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.move-line > .button {
+  flex: none;
+}
+.exited-buttons {
+  display: flex;
+  gap: 8px;
+  padding: 8px 8px 2px;
+}
+.sheet-folder {
+  flex: none;
+  padding: 0 16px 8px;
+}

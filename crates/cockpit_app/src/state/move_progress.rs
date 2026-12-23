@@ -11,6 +11,7 @@ use cockpit_protocol::{
     AgentId, ByteCount, MemoryCopy, MoveProgress, MoveStep, ProfileId, TransferAction,
 };
 
+use super::actions;
 use super::app_state::AppState;
 use super::drafts::Drafts;
 use super::machines::MachineName;
@@ -76,6 +77,14 @@ impl FailedRun {
             out_of_sight,
         }
     }
+}
+
+/// The conversation on screen that went on in another agent, which the app then selected: a fork
+/// opens from its page, and a move to another machine takes the place of the agent it came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WentOn {
+    pub from: AgentId,
+    pub to: AgentId,
 }
 
 /// A step, as the app names it.
@@ -207,6 +216,19 @@ impl Run {
 
     pub fn can_give_up(&self) -> bool {
         matches!(self.phase, Phase::Running { can_give_up: true })
+    }
+
+    /// "Not moved", for the bar of one that failed.
+    pub fn failed_words(&self) -> Option<&'static str> {
+        let Phase::Failed { unsure, .. } = &self.phase else {
+            return None;
+        };
+        Some(match (self.to.action, unsure) {
+            (RelocateAction::Fork, false) => "Not forked",
+            (RelocateAction::Move, false) => "Not moved",
+            (RelocateAction::Fork, true) => "May have forked",
+            (RelocateAction::Move, true) => "May have moved",
+        })
     }
 }
 
@@ -557,6 +579,12 @@ pub fn dismiss(state: &mut AppState, agent: AgentId) {
     for form in forms {
         relocate::close(state, form);
     }
+}
+
+/// Shows `to`, where the conversation of `from` goes on, in its place.
+pub(super) fn go_on(state: &mut AppState, from: AgentId, to: AgentId) {
+    state.went_on = Some(WentOn { from, to });
+    actions::select_agent(state, to);
 }
 
 /// Keeps the failure until it is dismissed, and the newest only for each agent.

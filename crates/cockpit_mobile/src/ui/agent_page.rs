@@ -17,6 +17,7 @@ use super::exited_bar::ExitedBarView;
 use super::icons::{Icon, IconKind};
 use super::images::Thumbnails;
 use super::markdown::Markdown;
+use super::move_bar::MoveBar;
 use super::parts::{AgentGone, AppBar, Chevron, FileNameLink, Fold, Lead};
 use super::presence::use_presence;
 use super::quotes::{QuoteField, QuoteLayer};
@@ -118,6 +119,7 @@ pub fn AgentPage(agent: AgentId) -> Element {
         }
         WaitingMessages { agent }
         ExitedBarView { agent }
+        MoveBar { agent }
         QuoteField { agent }
         Composer { agent }
     }

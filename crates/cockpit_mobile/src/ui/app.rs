@@ -1,3 +1,4 @@
+use cockpit_app::state::folder_field::FieldOwner;
 use dioxus::prelude::*;
 
 use super::add_server::AddServer;
@@ -6,14 +7,15 @@ use super::agents::Agents;
 use super::blocks::BlocksPage;
 use super::file::FilePage;
 use super::files::FilesPage;
+use super::folder_page::FolderPage;
 use super::images::ImageViewer;
 use super::machines::Machines;
 use super::mcp::{McpServerPage, McpServersPage};
 use super::new_agent::NewAgent;
-use super::new_agent_folder::NewAgentFolder;
 use super::notes::Notes;
 use super::pickers::PickerSheet;
 use super::presence::use_presence;
+use super::relocate::RelocatePage;
 use super::ssh_key::SshKey;
 use super::stopped::Stopped;
 use super::tabs::TabsPage;
@@ -104,7 +106,7 @@ fn LayerScreen(screen: Screen, leaving: bool, top: bool) -> Element {
         div { class, inert: (leaving || !top).then_some(true),
             match screen {
                 Screen::NewAgent => rsx! { NewAgent {} },
-                Screen::NewAgentFolder => rsx! { NewAgentFolder {} },
+                Screen::NewAgentFolder => rsx! { FolderPage { owner: FieldOwner::NewAgent } },
                 Screen::Machines => rsx! { Machines {} },
                 Screen::AddServer => rsx! { AddServer {} },
                 Screen::SshKey => rsx! { SshKey {} },
@@ -117,6 +119,10 @@ fn LayerScreen(screen: Screen, leaving: bool, top: bool) -> Element {
                 Screen::Blocks(agent) => rsx! { BlocksPage { agent } },
                 Screen::McpServers(agent) => rsx! { McpServersPage { agent } },
                 Screen::McpServer(agent) => rsx! { McpServerPage { agent } },
+                Screen::Relocate(agent) => rsx! { RelocatePage { agent } },
+                Screen::RelocateFolder(agent) => rsx! {
+                    FolderPage { owner: FieldOwner::Relocate(agent) }
+                },
             }
         }
     }

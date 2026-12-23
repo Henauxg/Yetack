@@ -1,13 +1,14 @@
-//! The folder a new agent starts in: a path to type, the folders inside it, which its machine
-//! lists, and the recent folders.
+//! The folder a new agent starts in, or a conversation goes to: a path to type, the folders inside
+//! it, which its machine lists, and the recent folders.
 
 use std::path::Path;
 
+use cockpit_app::machine::MachineId;
 use cockpit_app::path_style::PathStyle;
 use cockpit_app::state::folder_field::{self, FieldOwner, FolderRow};
 use cockpit_app::state::new_agent_form::{self, RecentFolders, RecentRow};
 use cockpit_app::state::open_file::UP_ROW;
-use cockpit_app::state::{AppState, FolderList, Loadable, NewAgentForm, projects};
+use cockpit_app::state::{AppState, FolderList, Loadable, projects};
 use cockpit_app::{format, path_style};
 use dioxus::prelude::*;
 
@@ -19,7 +20,7 @@ use super::parts::{AppBar, Lead};
 use super::presence::use_last;
 use crate::phone::{Clock, Phone};
 
-const FIELD_ID: &str = "new-agent-folder";
+const FIELD_ID: &str = "folder-field";
 
 /// The folders drawn at once, and with each part after them.
 const FIRST_ROWS: usize = 40;
@@ -28,25 +29,53 @@ const MORE_ROWS: usize = 200;
 /// The widths of the rows that stand for folders on their way.
 const LOADING_ROWS: [&str; 4] = ["34%", "22%", "46%", "28%"];
 
+/// What the page shows of the form whose folder it picks.
+#[derive(Debug, Clone, PartialEq)]
+struct FolderForm {
+    machine: MachineId,
+    /// The machine's name.
+    name: String,
+    folders_unknown: bool,
+    recent: RecentFolders,
+    list: Option<FolderList>,
+}
+
+impl FolderForm {
+    fn of(state: &AppState, owner: FieldOwner) -> Option<Self> {
+        let machine = folder_field::machine(state, owner)?;
+        let known = state.machines.get(machine);
+        let new_agent = state.ui.pages.new_agent();
+        let recent = match new_agent.filter(|_| owner == FieldOwner::NewAgent) {
+            Some(form) => RecentFolders::of(state, form),
+            None => RecentFolders::known(state, machine, None),
+        };
+        Some(Self {
+            machine,
+            name: known.map_or_else(String::new, |known| known.daemon.machine.clone()),
+            folders_unknown: known.is_some_and(|known| known.folders_unknown),
+            recent,
+            list: folder_field::list(state, owner).cloned(),
+        })
+    }
+}
+
 #[component]
-pub fn NewAgentFolder() -> Element {
+pub fn FolderPage(owner: FieldOwner) -> Element {
     let phone: Phone = use_context();
-    let form = phone.state.read().ui.pages.new_agent().cloned();
-    let typed = use_hook(|| phone.drafts.peek().folder(FieldOwner::NewAgent).to_owned());
+    let form = FolderForm::of(&phone.state.read(), owner);
+    let typed = use_hook(|| phone.drafts.peek().folder(owner).to_owned());
     use_effect(|| composer::focus_field(FIELD_ID.to_owned()));
     let Some(form) = use_last(form) else {
         return rsx! {};
     };
-    let (machine, folders_unknown, recent) = {
-        let state = phone.state.read();
-        let known = state.machines.get(form.machine);
-        (
-            known.map_or_else(String::new, |known| known.daemon.machine.clone()),
-            known.is_some_and(|known| known.folders_unknown),
-            RecentFolders::of(&state, &form),
-        )
-    };
-    let heading = format!("Folder on {machine}");
+    let FolderForm {
+        machine,
+        name,
+        folders_unknown,
+        recent,
+        list,
+    } = form;
+    let heading = format!("Folder on {name}");
     rsx! {
         AppBar { title: "{heading}", lead: Lead::Back }
         form {
@@ -69,17 +98,17 @@ pub fn NewAgentFolder() -> Element {
                 aria_label: "{heading}",
                 placeholder: "Type the folder's path",
                 initial_value: "{typed}",
-                oninput: move |event: FormEvent| type_folder(phone, event.value()),
+                oninput: move |event: FormEvent| type_folder(phone, owner, event.value()),
             }
             if folders_unknown {
                 p { class: "form-hint", "{folder_field::FOLDERS_UNKNOWN}" }
             }
         }
         main { class: "page-scroll folder-lists",
-            if let Some(list) = form.folders.clone() {
-                Folders { form, list }
+            if let Some(list) = list {
+                Folders { owner, machine, list }
             }
-            Recent { recent, machine }
+            Recent { owner, recent, machine: name }
         }
     }
 }
@@ -88,14 +117,15 @@ pub fn NewAgentFolder() -> Element {
 #[derive(Debug, Clone, PartialEq)]
 struct ListedFolder {
     name: String,
-    /// The project an agent started there joins.
+    /// The project a new agent started there joins. A conversation that moves keeps its own.
     project: Option<String>,
 }
 
 /// The rows of the field's list, in the order `folder_field::take` counts them.
 fn listed(
     state: &AppState,
-    form: &NewAgentForm,
+    owner: FieldOwner,
+    machine: MachineId,
     style: PathStyle,
     list: &FolderList,
     text: &str,
@@ -109,7 +139,9 @@ fn listed(
         },
         FolderRow::Folder(entry) => {
             let folder = style.join(&inside, &entry.name);
-            let project = projects::for_new_agent(state, form.machine, Path::new(&folder));
+            let project = (owner == FieldOwner::NewAgent)
+                .then(|| projects::for_new_agent(state, machine, Path::new(&folder)))
+                .flatten();
             ListedFolder {
                 name: entry.name.clone(),
                 project: project.map(|key| projects::look(state, &key).name),
@@ -121,16 +153,16 @@ fn listed(
 
 /// The folders inside the folder that the field names, or those its last name matches.
 #[component]
-fn Folders(form: NewAgentForm, list: FolderList) -> Element {
+fn Folders(owner: FieldOwner, machine: MachineId, list: FolderList) -> Element {
     let phone: Phone = use_context();
     let loading = matches!(list.listing, Loadable::NotRequested | Loadable::Loading);
     let (rows, notes) = {
         let state = phone.state.read();
         let drafts = phone.drafts.read();
-        let text = drafts.folder(FieldOwner::NewAgent);
-        let style = folder_field::style(&state, FieldOwner::NewAgent);
+        let text = drafts.folder(owner);
+        let style = folder_field::style(&state, owner);
         (
-            listed(&state, &form, style, &list, text),
+            listed(&state, owner, machine, style, &list, text),
             folder_field::list_notes(style, &list, text),
         )
     };
@@ -144,7 +176,7 @@ fn Folders(form: NewAgentForm, list: FolderList) -> Element {
                 r#type: "button",
                 // The field keeps the focus, and the keyboard stays up.
                 onmousedown: composer::keep_focus,
-                onclick: move |_| take_row(phone, index),
+                onclick: move |_| take_row(phone, owner, index),
                 span { class: "choice-mark", Icon { kind: IconKind::Folder, size: 20 } }
                 span { class: "choice-name mono", "{row.name}" }
                 if let Some(project) = row.project {
@@ -166,7 +198,7 @@ fn Folders(form: NewAgentForm, list: FolderList) -> Element {
 }
 
 #[component]
-fn Recent(recent: RecentFolders, machine: String) -> Element {
+fn Recent(owner: FieldOwner, recent: RecentFolders, machine: String) -> Element {
     let phone: Phone = use_context();
     let Clock(now) = use_context();
     let heading = recent.heading();
@@ -194,8 +226,15 @@ fn Recent(recent: RecentFolders, machine: String) -> Element {
                         r#type: "button",
                         onclick: move |_| {
                             let folder = picked.clone();
-                            phone.update_form(|own, state, drafts| {
-                                own.take_new_agent_folder(state, drafts, folder);
+                            phone.update_form(|own, state, drafts| match owner {
+                                FieldOwner::Relocate(agent) => {
+                                    own.take_relocate_folder(state, drafts, agent, folder);
+                                }
+                                FieldOwner::NewAgent
+                                | FieldOwner::Task(_)
+                                | FieldOwner::TerminalFolder => {
+                                    own.take_new_agent_folder(state, drafts, folder);
+                                }
                             });
                         },
                         span { class: "choice-mark", Icon { kind: IconKind::Clock, size: 20 } }
@@ -225,29 +264,24 @@ fn LoadingRow(width: &'static str) -> Element {
 }
 
 /// Keeps the text typed, and lists the folder it names when that changes.
-fn type_folder(phone: Phone, text: String) {
+fn type_folder(phone: Phone, owner: FieldOwner, text: String) {
     let mut drafts = phone.drafts;
-    let typed = folder_field::type_folder(
-        &phone.state.peek(),
-        &mut drafts.write(),
-        FieldOwner::NewAgent,
-        text,
-    );
+    let typed = folder_field::type_folder(&phone.state.peek(), &mut drafts.write(), owner, text);
     if let Some(text) = typed.text {
         composer::write_field(FIELD_ID.to_owned(), text, None);
     }
     if typed.follow {
         phone.update_form(|_, state, drafts| {
-            folder_field::follow(state, drafts, FieldOwner::NewAgent);
+            folder_field::follow(state, drafts, owner);
         });
     }
 }
 
 /// Completes the path with the folder of the row at `index`, and lists what is inside.
-fn take_row(phone: Phone, index: usize) {
+fn take_row(phone: Phone, owner: FieldOwner, index: usize) {
     let mut text = None;
     phone.update_form(|_, state, drafts| {
-        text = folder_field::take(state, drafts, FieldOwner::NewAgent, Some(index));
+        text = folder_field::take(state, drafts, owner, Some(index));
     });
     if let Some(text) = text {
         composer::write_field(FIELD_ID.to_owned(), text, None);

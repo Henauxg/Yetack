@@ -15,7 +15,7 @@ use cockpit_app::state::file_content::{
 use cockpit_app::state::file_lookup::{self, ShownPath};
 use cockpit_app::state::file_names::{ShortPath, full_path};
 use cockpit_app::state::file_tree::LineCounts;
-use cockpit_app::state::{AgentEntry, AppState, FileRead, Loadable, NotFound, ViewMode};
+use cockpit_app::state::{AgentEntry, AppState, FileRead, Loadable, NotFound, ViewMode, git};
 use cockpit_protocol::{AgentId, FoundFile, Image, ImageMediaType, PathOrigin, is_pdf_name};
 
 use crate::tabs_view;
@@ -35,7 +35,7 @@ pub struct FileHead {
     pub line: Option<u32>,
     pub name: String,
     pub full: String,
-    /// "src", or "not changed" when the agent did not change it.
+    /// "src", or "not changed" when neither the agent nor anything uncommitted changed it.
     pub words: Vec<String>,
     pub counts: Option<LineCounts>,
     pub modes: Vec<(ViewMode, &'static str)>,
@@ -131,15 +131,27 @@ pub fn head(state: &AppState, agent: AgentId) -> Option<FileHead> {
     })
 }
 
-/// Whether the agent surely did not change the file at `path`, which its details do not list: they
-/// are loaded, and the file came without an edit of the agent's.
+/// Whether the file at `path`, which the agent's details do not list, surely has no change: they are
+/// loaded, the file came without an edit of the agent's, and git does not list it as uncommitted.
 fn is_unchanged(entry: &AgentEntry, path: &Path, kind: FileKind) -> bool {
     let without_edits = match entry.files.get(path).and_then(Loadable::loaded) {
         Some(FileRead::Text { edits, .. }) => edits.is_empty(),
         Some(FileRead::Image(_)) => true,
         _ => kind == FileKind::Pdf,
     };
-    without_edits && entry.details.loaded().is_some()
+    without_edits && entry.details.loaded().is_some() && !is_uncommitted(entry, path)
+}
+
+/// Whether git's last answer lists the file at `path` as uncommitted.
+fn is_uncommitted(entry: &AgentEntry, path: &Path) -> bool {
+    let path = git::absolute(entry, path);
+    let Some(checkout) = entry.git.checkout_of(&path) else {
+        return false;
+    };
+    let style = PathStyle::of(&checkout.root);
+    let key = style.key(&path.to_string_lossy());
+    let mut files = checkout.files.iter();
+    files.any(|file| style.key(&file.path.to_string_lossy()) == key)
 }
 
 fn change_place(entry: &AgentEntry, path: &Path) -> Option<ChangePlace> {
@@ -593,7 +605,10 @@ pub fn choice(folder: &Path, path: &Path) -> Choice {
 mod tests {
     use cockpit_app::sample::{ERROR_FILE, LEXER_FILE, TEST_FILE};
     use cockpit_app::state::actions;
-    use cockpit_protocol::{EditTexts, FileEdit};
+    use cockpit_protocol::{
+        BranchState, CheckoutKind, CheckoutState, Completeness, EditTexts, FileChange, FileEdit,
+        FileStatus, GitStatus,
+    };
 
     use super::*;
     use crate::demo;
@@ -753,6 +768,37 @@ mod tests {
         assert_eq!(known, ["not changed"]);
         assert_eq!(without_details, [""; 0]);
         assert_eq!(just_edited, [""; 0]);
+    }
+
+    #[test]
+    fn a_file_with_uncommitted_changes_is_not_said_unchanged() {
+        let (mut state, _, agent) = on("README.md", None);
+        let clean = head(&state, agent).unwrap().words;
+        let entry = state.agents.get_mut(&agent).unwrap();
+        let root = entry.summary.folder.clone();
+        let file = FileStatus {
+            path: git::absolute(entry, Path::new("README.md")),
+            change: FileChange::Modified,
+            counts: None,
+        };
+        entry.git.status.value = Loadable::Loaded(GitStatus {
+            checkouts: vec![CheckoutState {
+                root,
+                remote: None,
+                kind: CheckoutKind::MainWorktree,
+                branch: BranchState {
+                    name: Some("main".to_owned()),
+                    head: None,
+                    upstream: None,
+                },
+                files: vec![file],
+                completeness: Completeness::Complete,
+            }],
+        });
+        let uncommitted = head(&state, agent).unwrap().words;
+
+        assert_eq!(clean, ["not changed"]);
+        assert_eq!(uncommitted, [""; 0]);
     }
 
     #[test]

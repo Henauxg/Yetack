@@ -21,6 +21,7 @@ use cockpit_app::sample::{
     COUNT_ANSWER, COUNT_ITEM, ERROR_FILE, FUZZ_TASK, GONE_FOLDER, LEXER_FILE, LEXER_LINE_AFTER,
     LEXER_LINE_BEFORE, LIVE_AGENT, LOOKUP_ANSWER, LOOKUP_ITEM, MAP_AGENT, PARSER_FOLDER,
     PLAN_AGENT, QUESTION_AGENT, SIGN_IN_AGENT, SummaryParts, TEST_FILE, agent_changes, files,
+    relocation,
 };
 use cockpit_app::state::daemon_probe::{
     DaemonOwner, DaemonProbe, InstalledDaemon, LinuxCpu, PackageFormat, ServerInstall,
@@ -79,12 +80,12 @@ use crate::self_update::CheckFileError;
 use crate::{command_line, local, voice_hints};
 
 pub mod harnesses;
+mod moves;
 mod past_sessions;
-mod relocation;
 mod tasks;
 
+pub use moves::play_move;
 pub use past_sessions::play_search;
-pub use relocation::play_move;
 
 /// The command-line flag that starts the demo.
 pub const DEMO_FLAG: &str = "--demo";
@@ -2138,14 +2139,6 @@ pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
                     change: TerminalChange::Renamed { name },
                 },
             );
-        }
-        Request::AgentChangeFolder(params) => {
-            if let Some(entry) = state.agents.get_mut(&params.agent) {
-                entry.summary.folder.clone_from(&params.folder);
-                if let Some(profile) = params.profile {
-                    entry.summary.profile = profile;
-                }
-            }
         }
         Request::AgentResume(params) => {
             if let Some(entry) = state.agents.get_mut(&params.agent) {

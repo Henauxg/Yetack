@@ -100,7 +100,8 @@ pub enum ExitedBar {
     /// When the process ended, and Resume. `sending`: the Resume is on its way.
     Ended { text: String, sending: bool },
     /// The daemon refused the Resume, for this reason, which the bar offers to try again.
-    Refused { reason: String },
+    /// `folder_gone`: it offers to move the agent to another folder too.
+    Refused { reason: String, folder_gone: bool },
 }
 
 /// The bar of `agent` at `now`, while it shows.
@@ -112,6 +113,7 @@ pub fn exited_bar(state: &AppState, agent: AgentId, now: SystemTime) -> Option<E
     if let Some(refusal) = resume::refusal(entry) {
         return Some(ExitedBar::Refused {
             reason: format::sentence(&refusal.reason),
+            folder_gone: resume::offers_move(state, agent),
         });
     }
     let process = Product::of_summary(state, &entry.summary).process();
@@ -508,6 +510,7 @@ mod tests {
     #[test]
     fn a_refused_resume_shows_the_daemons_reason() {
         use cockpit_app::state::resume::{FolderState, Refusal};
+        use cockpit_protocol::SessionId;
 
         let (mut state, now) = exited_at(60);
         let _ = resume::send(&mut state, agent());
@@ -517,13 +520,19 @@ mod tests {
             folder_state: FolderState::Gone,
         };
         resume::refused(&mut state, agent(), folder, refusal);
-
-        assert_eq!(
-            exited_bar(&state, agent(), now),
+        let refused = |folder_gone| {
             Some(ExitedBar::Refused {
-                reason: "The folder no longer exists.".to_owned()
+                reason: "The folder no longer exists.".to_owned(),
+                folder_gone,
             })
-        );
+        };
+
+        let without_session = exited_bar(&state, agent(), now);
+        let entry = state.agents.get_mut(&agent()).unwrap();
+        entry.summary.session = Some(SessionId::new("session-1".to_owned()));
+
+        assert_eq!(without_session, refused(false), "nothing to move yet");
+        assert_eq!(exited_bar(&state, agent(), now), refused(true));
     }
 
     fn command(name: &str, kind: CommandKind) -> SlashCommand {

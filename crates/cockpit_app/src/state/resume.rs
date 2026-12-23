@@ -9,7 +9,8 @@ use cockpit_protocol::{AgentId, AgentParams, AgentStatus, ProfileId, Request, Se
 use super::app_state::{self, AgentEntry, AppState};
 use super::pages::{self, PageKey};
 use super::requests::{Outgoing, Purpose};
-use super::{actions, move_progress};
+use super::ui_state::RelocateAction;
+use super::{actions, move_progress, relocate};
 use crate::machine::MachineId;
 
 /// The bar's chip while the agent has exited.
@@ -59,6 +60,14 @@ pub enum FolderState {
     Unknown,
     /// The daemon found no folder there, as after a rename.
     Gone,
+}
+
+/// Whether the refused Resume offers to move the agent: its folder is gone, and it can move.
+pub fn offers_move(state: &AppState, agent: AgentId) -> bool {
+    let refused = state.agents.get(&agent).and_then(refusal);
+    refused.is_some_and(|refusal| refusal.folder_state == FolderState::Gone)
+        && relocate::offered(state, agent, RelocateAction::Move)
+        && relocate::blocked(state, agent, RelocateAction::Move).is_none()
 }
 
 /// Sends `agent.resume`. A click while one is on its way sends nothing.

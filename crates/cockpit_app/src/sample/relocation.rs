@@ -1,21 +1,19 @@
-//! The demo's forks and moves, as the daemons would play them: a move on this computer goes
-//! through its steps over a few seconds, and a conversation goes to the server chunk by chunk.
+//! The demo's forks and moves, as the daemons would play them: one on the agent's own machine goes
+//! through its steps over a few seconds, and a conversation goes to another machine chunk by chunk.
 
 use std::time::Duration;
 
-use cockpit_app::machine::MachineId;
-use cockpit_app::state::{
-    self, AgentEntry, AppState, Drafts, Outgoing, RelocateAction, move_progress,
-};
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    AgentId, AgentStatus, Base64, ByteCount, Conversation, ErrorCode, ExportOutcome,
-    MAX_CHUNK_BYTES, MoveProgress, MoveStep, Request, ResponseBody, TransferAction, TransferFile,
-    TransferId, TransferPart,
+    AgentId, AgentStatus, Base64, ByteCount, Conversation, ErrorBody, ErrorCode, ExportOutcome,
+    MAX_CHUNK_BYTES, MoveProgress, MoveStep, PlaceParams, Request, ResponseBody, TransferAction,
+    TransferFile, TransferId, TransferPart,
 };
-use dioxus::prelude::{ReadableExt, Signal, WritableExt};
 
-/// How long a step of a move on this computer takes, but the copy.
+use crate::machine::MachineId;
+use crate::state::{AgentEntry, AppState, RelocateAction};
+
+/// How long a step of a move on one machine takes, but the copy.
 const STEP: Duration = Duration::from_millis(900);
 /// The copy's ten parts take this long each.
 const COPY_PART: Duration = Duration::from_millis(300);
@@ -28,26 +26,29 @@ const READ_ONLY_FOLDER: &str = "/mnt/readonly";
 const READ_ONLY_ERROR: &str =
     "cannot copy the session: cannot write the session's files: Permission denied (os error 13)";
 
-/// Plays `agent.change_folder` on this computer as its daemon would: each step with its progress,
-/// the copy's bytes a few times a second, then the answer.
-pub async fn play_move(
-    mut state: Signal<AppState>,
-    mut drafts: Signal<Drafts>,
-    mut outgoing: Outgoing,
-) {
-    let machine = outgoing.machine();
-    let Outgoing {
-        request, purpose, ..
-    } = outgoing;
-    let Request::AgentChangeFolder(params) = &request else {
-        return;
-    };
-    let agent = params.agent;
-    let runs = state
-        .peek()
-        .agents
-        .get(&agent)
-        .is_some_and(|entry| entry.summary.status != AgentStatus::Exited);
+fn refused(code: ErrorCode, message: &str) -> RequestError {
+    RequestError::Failed(ErrorBody::new(code, message.to_owned()))
+}
+
+/// A word of the daemon on a fork or a move, and how long until its next one or its answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub progress: MoveProgress,
+    pub lasts: Duration,
+}
+
+/// What a daemon says of a move on its machine, then its answer.
+#[derive(Debug)]
+pub struct Play {
+    pub reports: Vec<Report>,
+    pub answer: Result<ResponseBody, RequestError>,
+}
+
+/// Plays `agent.change_folder` as its daemon would: each step with its progress, and the copy's
+/// bytes a few times a second.
+pub fn play_move(state: &AppState, params: &PlaceParams) -> Play {
+    let known = state.agents.get(&params.agent);
+    let runs = known.is_some_and(|entry| entry.summary.status != AgentStatus::Exited);
     let steps = if runs {
         vec![
             MoveStep::Stop,
@@ -58,55 +59,42 @@ pub async fn play_move(
     } else {
         vec![MoveStep::Copy, MoveStep::SetAside]
     };
-    let fails = params.folder.starts_with(READ_ONLY_FOLDER);
-    let mut report = |step, bytes| {
-        let progress = MoveProgress {
-            agent,
+    let report = |step, bytes, lasts| Report {
+        progress: MoveProgress {
+            agent: params.agent,
             action: TransferAction::Move,
             steps: steps.clone(),
             step,
             bytes,
-        };
-        move_progress::arrived(&mut state.write(), progress);
+        },
+        lasts,
     };
-    let mut failed = false;
-    'steps: for step in steps.clone() {
-        report(step, None);
+    let fails = params.folder.starts_with(READ_ONLY_FOLDER);
+    let copied = if fails { 5 } else { 10 };
+    let mut reports = Vec::new();
+    for &step in &steps {
         if step != MoveStep::Copy {
-            tokio::time::sleep(STEP).await;
+            reports.push(report(step, None, STEP));
             continue;
         }
-        for tenth in 1..=10 {
-            tokio::time::sleep(COPY_PART).await;
+        reports.push(report(step, None, COPY_PART));
+        reports.extend((1..=copied).map(|tenth| {
             let bytes = ByteCount {
                 done: SESSION_BYTES * tenth / 10,
                 total: SESSION_BYTES,
             };
-            report(MoveStep::Copy, Some(bytes));
-            if fails && tenth == 5 {
-                failed = true;
-                break 'steps;
-            }
+            report(step, Some(bytes), COPY_PART)
+        }));
+        if fails {
+            break;
         }
     }
-    let result = if failed {
-        Err(super::refused(ErrorCode::Internal, READ_ONLY_ERROR))
+    let answer = if fails {
+        Err(refused(ErrorCode::Internal, READ_ONLY_ERROR))
     } else {
         Ok(ResponseBody::Done)
     };
-    let mut state = state.write();
-    if result.is_ok() {
-        super::apply(&mut state, machine, &request);
-    }
-    let method = request.method();
-    state::apply_response(
-        &mut state,
-        &mut drafts.write(),
-        method,
-        purpose,
-        result,
-        machine,
-    );
+    Play { reports, answer }
 }
 
 /// How long a step of a transfer takes, as both daemons would.
@@ -162,13 +150,13 @@ pub fn answer(
                 transfer: TransferId::new(1),
                 conversation,
             }),
-            None => Err(super::refused(
+            None => Err(refused(
                 ErrorCode::InvalidRequest,
                 "the agent has no Claude session yet",
             )),
         },
         Request::SessionsImportStart(params) if params.folder.starts_with(READ_ONLY_FOLDER) => {
-            Err(super::refused(ErrorCode::Internal, READ_ONLY_ERROR))
+            Err(refused(ErrorCode::Internal, READ_ONLY_ERROR))
         }
         Request::SessionsImportStart(_) => Ok(ResponseBody::ImportStarted {
             transfer: TransferId::new(2),
@@ -199,7 +187,7 @@ pub fn answer(
 }
 
 /// The id the daemon of `machine` gives its next agent.
-fn next_agent(state: &AppState, machine: MachineId) -> AgentId {
+pub fn next_agent(state: &AppState, machine: MachineId) -> AgentId {
     let last = state
         .agents
         .keys()
@@ -210,9 +198,18 @@ fn next_agent(state: &AppState, machine: MachineId) -> AgentId {
     machine.app_agent(AgentId::new(last.saturating_add(1)))
 }
 
-/// What the daemons' events would change after a step of a transfer: the agent there starts, and
-/// the one here closes once its export ends.
+/// What the daemons' events would change after a move on one machine, or a step of a transfer: the
+/// agent changes folder, or the one there starts, and the one here closes once its export ends.
 pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
+    if let Request::AgentChangeFolder(params) = request {
+        if let Some(entry) = state.agents.get_mut(&params.agent) {
+            entry.summary.folder.clone_from(&params.folder);
+            if let Some(profile) = params.profile {
+                entry.summary.profile = profile;
+            }
+        }
+        return;
+    }
     let Some(run) = &state.transfer else {
         return;
     };

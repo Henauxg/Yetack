@@ -32,7 +32,7 @@ use super::resume::{self, FolderState, Refusal};
 use super::sending::{self, SendingId};
 use super::transcript::HistoryState;
 use super::transfer::RunId;
-use super::ui_state::{Dialog, OpenFileView, RelocateAction, TerminalsShown};
+use super::ui_state::{Dialog, GitShown, OpenFileView, RelocateAction, TerminalsShown};
 use super::{
     actions, chat_images, chat_reveal, claude_command, claude_defaults, code_sign_in,
     details_updates, file_edits, file_tree, git, harnesses, machine_terminals, mcp_auth_check,
@@ -522,7 +522,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
         open_file_requests(view, &mut requests);
     }
     requests.extend(chat_reveal::requests(state));
-    if state.ui.shown.git {
+    if state.ui.shown.git != GitShown::None {
         requests.extend(git::card_requests(state));
     }
     // A pop-out window shows its agent's file whatever agent the main window shows.
@@ -561,8 +561,10 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
         locate_request(entry, agent, &mut requests);
     }
     chat_images::requests(entry, agent, &mut requests);
-    if state.ui.shown.git {
-        requests.extend(git::requests(state, agent));
+    match state.ui.shown.git {
+        GitShown::Everything => requests.extend(git::requests(state, agent)),
+        GitShown::Checkouts => requests.extend(git::status_request(state, agent)),
+        GitShown::None => {}
     }
     requests
 }
@@ -1872,7 +1874,7 @@ mod tests {
 
         let everything = asked(Shown::EVERYTHING);
         let chat = asked(Shown {
-            git: false,
+            git: GitShown::None,
             terminals: TerminalsShown::OnScreens,
             dictation: false,
             harnesses: false,
@@ -1894,6 +1896,34 @@ mod tests {
         for method in [Method::AgentHistory, Method::AgentDetails] {
             assert!(chat.contains(&method), "{method:?} in {chat:?}");
         }
+    }
+
+    /// The committed text and the blame of a file are large, and only a view of a file's git needs
+    /// them.
+    #[test]
+    fn an_app_that_shows_the_branch_alone_asks_nothing_of_a_files_git() {
+        let asked = |git| {
+            let mut state = connected_with_selection();
+            let agent = state.ui.selected.unwrap();
+            let file = PathBuf::from("src/main.rs");
+            actions::open_file(&mut state, agent, file.clone(), None);
+            let read = FileRead::Text {
+                text: "fn main() {}".to_owned(),
+                edits: Vec::new(),
+            };
+            let entry = state.agents.get_mut(&agent).unwrap();
+            entry.files.insert(file, Loadable::Loaded(read));
+            state.ui.shown.git = git;
+            methods(&needed_requests(&mut state))
+        };
+
+        let everything = asked(GitShown::Everything);
+        let checkouts = asked(GitShown::Checkouts);
+
+        assert!(everything.contains(&Method::AgentGitStatus));
+        assert!(everything.contains(&Method::AgentGitFile));
+        assert!(checkouts.contains(&Method::AgentGitStatus));
+        assert!(!checkouts.contains(&Method::AgentGitFile));
     }
 
     #[test]

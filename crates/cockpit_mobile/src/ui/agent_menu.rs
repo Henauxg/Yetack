@@ -1,14 +1,14 @@
 //! The menu of an agent's page: its usage, what the desktop keeps beside the chat, and the actions on
 //! the agent.
 
-use cockpit_app::state::{AppState, Block, Outgoing, actions, to_handle};
+use cockpit_app::state::{AppState, Block, Outgoing, actions, relocate, to_handle};
 use cockpit_protocol::{AgentId, MAX_TITLE_CHARS};
 use dioxus::prelude::*;
 
-use super::composer;
 use super::icons::{Icon, IconKind};
 use super::parts::{self, Button, ButtonKind, TapButton};
 use super::presence::use_presence;
+use super::{composer, working_folder};
 use crate::blocks_view::{self, BlockHead};
 use crate::phone::{Clock, Phone};
 use crate::phone_state::Picker;
@@ -63,6 +63,11 @@ pub fn AgentMenu(agent: AgentId) -> Element {
         let mark = state.agents.get(&agent)?.summary.mark;
         Some((mark, to_handle::next(mark, state.prefs.sidebar.first_mark)))
     });
+    let folder = use_memo(move || {
+        let state = phone.state.read();
+        let entry = state.agents.get(&agent)?;
+        Some(relocate::short_folder(&entry.summary.folder))
+    });
     let heads = heads();
     rsx! {
         div { class: "sheet-usage", UsageLine { agent } }
@@ -75,6 +80,16 @@ pub fn AgentMenu(agent: AgentId) -> Element {
                 }
             }
             div { class: "sheet-divider" }
+            if let Some(folder) = folder() {
+                MenuRow {
+                    icon: IconKind::Folder,
+                    label: working_folder::TITLE,
+                    detail: folder,
+                    onclick: move |()| phone.change_phone(|own| {
+                        own.picker = Some(Picker::WorkingFolder(agent));
+                    }),
+                }
+            }
             if let Some((mark, next)) = mark() {
                 MenuRow {
                     icon: IconKind::Flag,

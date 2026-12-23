@@ -231,7 +231,7 @@ fn search(params: &SessionSearchParams) -> SessionSearchEnd {
 /// The folders inside the one at `path`.
 fn list(path: &Path) -> Result<DirListing, RequestError> {
     if !is_folder(path) {
-        return Err(not_found("This folder does not exist."));
+        return Err(not_found("This folder does not exist"));
     }
     let mut names: Vec<String> = FOLDERS
         .iter()

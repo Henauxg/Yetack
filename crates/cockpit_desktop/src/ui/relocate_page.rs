@@ -8,7 +8,8 @@ use cockpit_app::path_style;
 use cockpit_app::state::actions::Direction;
 use cockpit_app::state::folder_field::FieldOwner;
 use cockpit_app::state::machines::MachineName;
-use cockpit_app::state::move_progress::{self, Phase, Run, StepLine, StepState};
+use cockpit_app::state::move_page::{self, COPY_MEMORY, FactTitles, GIVE_UP, Mode};
+use cockpit_app::state::move_progress::{self, Run, StepLine, StepState};
 use cockpit_app::state::profiles::{self, ProfileLabel};
 use cockpit_app::state::relocate::{self, Changed, Line, ProfileChoice, WhatHappens};
 use cockpit_app::state::{RelocateAction, RelocateForm, RelocateMenu};
@@ -76,42 +77,6 @@ fn shown(cockpit: Cockpit, form: &RelocateForm) -> Option<Shown> {
     })
 }
 
-/// What the page's buttons do, from what it shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    /// The form, before the fork or the move is sent.
-    Form,
-    /// Under way: it can be hidden, and maybe given up.
-    Running {
-        can_give_up: bool,
-        giving_up: bool,
-    },
-    Failed {
-        unsure: bool,
-    },
-}
-
-impl Mode {
-    fn of(form: &RelocateForm, run: Option<&Run>) -> Self {
-        match run.map(|run| &run.phase) {
-            Some(Phase::Failed { unsure, .. }) => Self::Failed { unsure: *unsure },
-            Some(Phase::GivingUp) => Self::Running {
-                can_give_up: false,
-                giving_up: true,
-            },
-            Some(Phase::Running { can_give_up }) => Self::Running {
-                can_give_up: *can_give_up,
-                giving_up: false,
-            },
-            None if form.sending => Self::Running {
-                can_give_up: false,
-                giving_up: false,
-            },
-            None => Self::Form,
-        }
-    }
-}
-
 #[component]
 pub fn RelocatePage(form: RelocateForm) -> Element {
     let cockpit: Cockpit = use_context();
@@ -123,12 +88,9 @@ pub fn RelocatePage(form: RelocateForm) -> Element {
         return rsx! {};
     };
     let mode = Mode::of(&form, shown.run.as_ref());
-    let confirm = match form.action {
-        RelocateAction::Fork => "Fork",
-        RelocateAction::Move => "Move",
-    };
-    let doing = move_progress::doing_word(form.action);
-    let heading = heading(form.action, mode);
+    let confirm = move_page::confirm_word(form.action);
+    let doing = move_page::doing_words(form.action);
+    let heading = mode.heading(form.action);
     let submit = move || {
         folder_field::show_resolved(cockpit, FieldOwner::Relocate(agent));
         cockpit.change_with_drafts(|state, drafts| relocate::submit(state, drafts, agent));
@@ -257,7 +219,7 @@ pub fn RelocatePage(form: RelocateForm) -> Element {
                                         }
                                     },
                                 }
-                                span { "Copy the project’s memory too" }
+                                span { "{COPY_MEMORY}" }
                                 span { class: "relocate-about", "{about}" }
                             }
                         }
@@ -300,7 +262,7 @@ pub fn RelocatePage(form: RelocateForm) -> Element {
                             if !steps_open || giving_up {
                                 span { class: "spinner", aria_hidden: true }
                             }
-                            if giving_up { "Giving up…" } else { "{doing}…" }
+                            if giving_up { "Giving up…" } else { "{doing}" }
                         }
                     },
                     Mode::Failed { .. } => rsx! {
@@ -317,17 +279,6 @@ pub fn RelocatePage(form: RelocateForm) -> Element {
                 }
             }
         }
-    }
-}
-
-/// The page's title: what it asks, what it does, or how it ended.
-fn heading(action: RelocateAction, mode: Mode) -> &'static str {
-    match (mode, action) {
-        (Mode::Form, RelocateAction::Fork) => "Fork a conversation",
-        (Mode::Form, RelocateAction::Move) => "Move a conversation",
-        (Mode::Running { .. }, RelocateAction::Fork) => "Forking the conversation",
-        (Mode::Running { .. }, RelocateAction::Move) => "Moving the conversation",
-        (Mode::Failed { unsure }, _) => relocate::not_done_words(action, unsure),
     }
 }
 
@@ -364,7 +315,7 @@ pub(super) fn GiveUp(
                 button {
                     class: if small { "button small" } else { "button" },
                     onclick: move |event| onclick.call(event),
-                    "Give up"
+                    "{GIVE_UP}"
                 }
             }
         }
@@ -646,10 +597,7 @@ fn ProfileList(form: RelocateForm, spot: MenuSpot) -> Element {
 
 #[component]
 fn Facts(what: WhatHappens, action: RelocateAction) -> Element {
-    let (goes, stays) = match action {
-        RelocateAction::Fork => ("Copied", "Not copied"),
-        RelocateAction::Move => ("Moves", "Does not move"),
-    };
+    let FactTitles { goes, stays } = FactTitles::of(action);
     rsx! {
         div { class: "relocate-facts",
             FactGroup { class: "goes", title: goes, icon: IconKind::Check, lines: what.goes }

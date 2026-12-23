@@ -57,6 +57,7 @@ pub mod mcp_sign_in_box;
 pub mod menu_keys;
 pub mod message_origin;
 pub mod model_menu;
+pub mod move_page;
 pub mod move_progress;
 pub mod new_agent_form;
 pub mod notes;
@@ -134,12 +135,12 @@ pub use shortcuts::{
 };
 pub use transcript::{HistoryState, Revision, WaitingKind, awaiting_approval};
 pub use ui_state::{
-    Block, BranchCard, ChatReveal, Dialog, FileSearch, FileView, FolderList, FormMenu, ImageView,
-    MachineEdit, MachineMenu, MachinesView, McpTab, McpView, MenuSide, NewAgentForm, NewAgentTab,
-    NoteKind, OpenFileView, PaletteOrigin, Popover, RefusedChord, RelocateAction, RelocateForm,
-    RelocateMenu, RevealPlace, SelectionRule, SettingsTab, SettingsView, Shown, ShownServers,
-    SourceMenu, TabMenuOrigin, TerminalFolderForm, TerminalsShown, TitleEdit, TitlePlace,
-    ToolFilter, Travel, ViewMode, WindowSpot, is_markdown,
+    Block, BranchCard, ChatReveal, Dialog, FileSearch, FileView, FolderList, FormMenu, GitShown,
+    ImageView, MachineEdit, MachineMenu, MachinesView, McpTab, McpView, MenuSide, NewAgentForm,
+    NewAgentTab, NoteKind, OpenFileView, PaletteOrigin, Popover, RefusedChord, RelocateAction,
+    RelocateForm, RelocateMenu, RevealPlace, SelectionRule, SettingsTab, SettingsView, Shown,
+    ShownServers, SourceMenu, TabMenuOrigin, TerminalFolderForm, TerminalsShown, TitleEdit,
+    TitlePlace, ToolFilter, Travel, ViewMode, WindowSpot, is_markdown,
 };
 pub use utf16_offset::Utf16Offset;
 

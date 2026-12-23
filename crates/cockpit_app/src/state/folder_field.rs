@@ -180,7 +180,7 @@ pub fn list_notes(style: PathStyle, list: &FolderList, text: &str) -> Vec<String
 }
 
 /// The machine whose folders the field lists.
-fn machine(state: &AppState, owner: FieldOwner) -> Option<MachineId> {
+pub fn machine(state: &AppState, owner: FieldOwner) -> Option<MachineId> {
     let pages = &state.ui.pages;
     match owner {
         FieldOwner::NewAgent => pages.new_agent().map(|form| form.machine),

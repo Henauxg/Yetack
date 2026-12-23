@@ -793,13 +793,14 @@ pub fn answered(
         .iter()
         .position(|run| run.to.form == form)
         .map(|at| state.local_moves.remove(at));
+    let from = run.as_ref().map(|run| run.to.agent);
     let hidden = !move_progress::shows(state, form);
     let failed = match (action, result) {
         (RelocateAction::Fork, Ok(ResponseBody::AgentStarted { agent })) => {
             close(state, form);
             ended_out_of_sight(state, run.as_ref(), hidden);
-            if !hidden {
-                actions::select_agent(state, agent);
+            if let Some(from) = from.filter(|_| !hidden) {
+                move_progress::go_on(state, from, agent);
             }
             return;
         }

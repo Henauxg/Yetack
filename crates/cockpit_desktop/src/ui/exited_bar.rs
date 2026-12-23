@@ -6,7 +6,8 @@
 //! resumes sees the bar leave.
 
 use cockpit_app::format;
-use cockpit_app::state::resume::{self, FolderState, Resume};
+use cockpit_app::state::move_page::MOVE_ELSEWHERE;
+use cockpit_app::state::resume::{self, Resume};
 use cockpit_app::state::{RelocateAction, relocate};
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
@@ -61,9 +62,7 @@ fn BarContent(agent: AgentId, resuming: bool) -> Element {
     };
     if let Some(refusal) = resume::refusal(entry) {
         let reason = format::sentence(&refusal.reason);
-        let folder_gone = refusal.folder_state == FolderState::Gone
-            && relocate::offered(&state, agent, RelocateAction::Move)
-            && relocate::blocked(&state, agent, RelocateAction::Move).is_none();
+        let folder_gone = resume::offers_move(&state, agent);
         return rsx! {
             span { class: "exited-state refused", "{resume::CANNOT_START}" }
             span { class: "exited-text", title: "{reason}", "{reason}" }
@@ -74,7 +73,7 @@ fn BarContent(agent: AgentId, resuming: bool) -> Element {
                     onclick: move |_| cockpit.update_with_drafts(|state, drafts| {
                         relocate::open(state, drafts, agent, RelocateAction::Move);
                     }),
-                    "Move to another folder…"
+                    "{MOVE_ELSEWHERE}"
                 }
             }
         };

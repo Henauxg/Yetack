@@ -147,7 +147,7 @@ pub fn Button(
 const COPIED: Duration = Duration::from_millis(1500);
 
 /// Whether the text was just copied, and what copies it.
-fn use_copy(text: String) -> (bool, Callback<()>) {
+pub fn use_copy(text: String) -> (bool, Callback<()>) {
     let platform: Platform = use_context();
     let mut copies = use_signal(|| 0_u32);
     let mut copied = use_signal(|| false);

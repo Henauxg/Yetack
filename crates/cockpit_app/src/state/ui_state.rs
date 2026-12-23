@@ -915,8 +915,7 @@ pub enum TerminalsShown {
 /// What an app shows beside an agent's chat. The app asks the daemons only for what it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shown {
-    /// Each agent's checkouts: the file views' git, the header's branch, the sidebar's cards.
-    pub git: bool,
+    pub git: GitShown,
     pub terminals: TerminalsShown,
     /// The app dictates: it asks the agents for the words they use, for the speech model.
     pub dictation: bool,
@@ -930,6 +929,16 @@ pub struct Shown {
     /// The agents whose MCP servers it shows: the app reconnects those that need a sign-in, before
     /// it offers one.
     pub mcp: ShownServers,
+}
+
+/// What an app shows of the agents' git.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitShown {
+    /// The checkouts, and the file views' own: the committed text, the blame and the history.
+    Everything,
+    /// The checkouts alone: their branch and their uncommitted files.
+    Checkouts,
+    None,
 }
 
 /// The agents whose MCP servers an app shows.
@@ -954,7 +963,7 @@ impl ShownServers {
 
 impl Shown {
     pub const EVERYTHING: Self = Self {
-        git: true,
+        git: GitShown::Everything,
         terminals: TerminalsShown::InDocks,
         dictation: true,
         harnesses: true,

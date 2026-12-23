@@ -29,6 +29,7 @@ use crate::state::{AppState, claude_code_version};
 pub mod acp;
 pub mod agent_changes;
 pub mod files;
+pub mod relocation;
 pub mod terminals;
 
 /// The image of a message the approval agent got: the app's icon.

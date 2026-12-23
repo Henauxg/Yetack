@@ -21,7 +21,7 @@ use super::projects::ProjectKey;
 use super::relocate::FormId;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::RelocateAction;
-use super::{actions, notification_levels, projects, quotes, relocate, sending};
+use super::{notification_levels, projects, quotes, relocate, sending};
 use crate::format;
 use crate::machine::MachineId;
 use crate::prefs::NotificationLevel;
@@ -687,7 +687,7 @@ fn hand_over(state: &mut AppState, drafts: &mut Drafts, to: AgentId) {
         RelocateAction::Move => state.ui.selected == Some(from),
     };
     if opens {
-        actions::select_agent(state, to);
+        move_progress::go_on(state, from, to);
     }
 }
 
@@ -745,7 +745,8 @@ mod tests {
     use crate::state::app_state::{AgentEntry, MachineState};
     use crate::state::drafts::Draft;
     use crate::state::fixtures::{state_with, summary, the_machine_mut};
-    use crate::state::{ConnectionState, NoteKind, apply};
+    use crate::state::move_progress::WentOn;
+    use crate::state::{ConnectionState, NoteKind, actions, apply};
 
     const SERVER: MachineId = MachineId::new(1);
 
@@ -1425,6 +1426,13 @@ mod tests {
         play(&mut state, &mut drafts, None);
 
         assert_eq!(state.ui.selected, Some(there()));
+        assert_eq!(
+            state.went_on,
+            Some(WentOn {
+                from: agent(),
+                to: there()
+            })
+        );
         assert_eq!(drafts.draft(agent()).unwrap().text, "Then the checkout");
         assert!(drafts.draft(there()).is_none());
     }
@@ -1438,6 +1446,7 @@ mod tests {
         play(&mut state, &mut drafts, None);
 
         assert_eq!(state.ui.selected, Some(agent()));
+        assert_eq!(state.went_on, None);
         let notes: Vec<&str> = state
             .ui
             .errors

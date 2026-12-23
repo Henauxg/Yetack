@@ -29,7 +29,7 @@ use super::harnesses::{InstalledHarnesses, PublishedVersions};
 use super::machine_sources::{SourceMachine, SourceState};
 use super::machine_terminals::MachineTerminals;
 use super::model_menu::KnownModels;
-use super::move_progress::{FailedRun, LocalRun};
+use super::move_progress::{FailedRun, LocalRun, WentOn};
 use super::page_copy::PageCopies;
 use super::past_sessions::{ConversationSearch, OlderSessions, SessionCounts};
 use super::profile_usage::UsageRefresh;
@@ -857,6 +857,8 @@ pub struct AppState {
     pub local_moves: Vec<LocalRun>,
     /// The forks and moves that failed once a step had started, until dismissed.
     pub failed_moves: Vec<FailedRun>,
+    /// The last conversation that the app went on showing in another agent.
+    pub went_on: Option<WentOn>,
     /// The next transfer's number.
     pub(super) next_transfer: RunId,
     /// The number of the next page that forks or moves a conversation.
@@ -898,6 +900,7 @@ impl AppState {
             transfer: None,
             local_moves: Vec::new(),
             failed_moves: Vec::new(),
+            went_on: None,
             next_transfer: RunId::default(),
             next_relocate: FormId::default(),
         }

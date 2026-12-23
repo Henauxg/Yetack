@@ -10,7 +10,9 @@ use cockpit_app::sample::{self, SampleAgent, agent_changes};
 use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::product::Product;
 use cockpit_app::state::terminals::{self, DockedTerminal};
-use cockpit_app::state::{self, AppState, ConnectionState, Drafts, Outgoing, Purpose};
+use cockpit_app::state::{
+    self, AppState, ConnectionState, Drafts, Outgoing, Purpose, move_progress,
+};
 use cockpit_client::ssh_key::{HashAlg, PublicKey};
 use cockpit_client::{Backoff, Transport};
 use cockpit_link::{Link, Router};
@@ -31,7 +33,7 @@ use crate::startup::{Run, Startup};
 use crate::storage::Storage;
 use crate::terminal_feed::{Output, TerminalFeed};
 use crate::unsent::{self, Unsent};
-use crate::{demo, demo_new_agent};
+use crate::{demo, demo_move, demo_new_agent};
 
 /// What the reason of a sign-in that cannot come back calls the device the app runs on.
 const THIS_DEVICE: &str = "this phone";
@@ -114,7 +116,7 @@ impl Phone {
         });
     }
 
-    /// Changes the new agent form, which is in the state and in the drafts.
+    /// Changes a form, which is in the state and in the drafts.
     pub fn update_form(&self, update: impl FnOnce(&mut PhoneState, &mut AppState, &mut Drafts)) {
         let mut drafts = self.drafts;
         self.update(|state, phone| update(phone, state, &mut drafts.write()));
@@ -151,6 +153,14 @@ impl Phone {
             }
             (None, Some(FormScreen::Folder)) => {
                 self.update_form(PhoneState::leave_new_agent_folder);
+            }
+            (None, Some(FormScreen::Relocate(agent))) => {
+                self.update(|state, phone| phone.leave_relocate(state, agent));
+            }
+            (None, Some(FormScreen::RelocateFolder(agent))) => {
+                self.update_form(|phone, state, drafts| {
+                    phone.leave_relocate_folder(state, drafts, agent);
+                });
             }
             (None, None) => self.change_phone(PhoneState::back),
         }
@@ -308,6 +318,8 @@ pub fn use_phone(startup: Startup) -> Phone {
     use_unsent_kept(provided);
     use_page_kept(provided);
     use_started_shown(provided);
+    use_moved_shown(provided);
+    use_git_shown(provided);
     // The state the app starts with may already need requests, such as an agent the demo opens.
     use_hook(|| provided.update(|_, _| {}));
     provided
@@ -332,6 +344,27 @@ fn use_started_shown(phone: Phone) {
     use_effect(move || {
         if started() {
             phone.update(|state, phone| phone.follow_started(state));
+        }
+    });
+}
+
+/// Shows where a conversation is once its fork or its move ended.
+fn use_moved_shown(phone: Phone) {
+    let moved = use_memo(move || phone.phone.read().has_moved(&phone.state.read()));
+    use_effect(move || {
+        if moved() {
+            phone.update(|state, phone| phone.follow_moved(state));
+        }
+    });
+}
+
+/// Has the daemons asked about git only while something shows it.
+fn use_git_shown(phone: Phone) {
+    let shown = use_memo(move || phone.phone.read().shown_git());
+    use_effect(move || {
+        let shown = shown();
+        if phone.state.peek().ui.shown.git != shown {
+            phone.update(|state, _| state.ui.shown.git = shown);
         }
     });
 }
@@ -381,6 +414,7 @@ impl Demo {
         self.terminals.answer(request).or_else(|| {
             let answer = sample::answer(&self.samples, request)
                 .or_else(|| demo_new_agent::answer(&mut self.samples, state, machine, request))
+                .or_else(|| demo_move::answer(&mut self.samples, state, machine, request))
                 .or_else(|| agent_changes::act(state, request))?;
             Some(Answered {
                 answer,
@@ -432,9 +466,15 @@ async fn answer_still(
             if demo.is_some() {
                 let time = match outgoing.request {
                     Request::AgentMcpReconnect(_) => agent_changes::RECONNECT_TIME,
-                    _ => demo_new_agent::answer_time(&outgoing.request),
+                    _ => demo_move::answer_time(&outgoing.request)
+                        .unwrap_or_else(|| demo_new_agent::answer_time(&outgoing.request)),
                 };
                 tokio::time::sleep(time).await;
+                let reports = demo_move::reports(&state.peek(), &outgoing.request);
+                for report in reports {
+                    move_progress::arrived(&mut state.write(), report.progress);
+                    tokio::time::sleep(report.lasts).await;
+                }
             }
             let answered = demo
                 .as_mut()

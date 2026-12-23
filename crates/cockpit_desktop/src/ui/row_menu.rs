@@ -10,11 +10,12 @@ use std::time::Duration;
 use cockpit_app::keymap::{Command, Keymap};
 use cockpit_app::prefs::{NotificationLevel, ProfileColor};
 use cockpit_app::state::actions::Direction;
+use cockpit_app::state::git::{MenuBranch, MenuGit};
 use cockpit_app::state::menu_keys::{self, MenuKey};
 use cockpit_app::state::product::Product;
 use cockpit_app::state::{
-    AgentEntry, AppState, Loadable, Popover, RelocateAction, actions, file_tree, git,
-    notification_levels, projects, relocate, settings, stop_session, to_handle, unread,
+    AgentEntry, AppState, Popover, RelocateAction, actions, file_tree, git, notification_levels,
+    projects, relocate, settings, stop_session, to_handle, unread,
 };
 use cockpit_protocol::{AgentId, Mark};
 use dioxus::prelude::*;
@@ -237,7 +238,7 @@ struct RowMenuShown {
     move_blocked: Option<&'static str>,
     /// Why the session cannot stop: it ended.
     stop_blocked: Option<&'static str>,
-    git: RowGit,
+    git: MenuGit,
 }
 
 impl RowMenuShown {
@@ -262,27 +263,9 @@ impl RowMenuShown {
             move_blocked: relocate::blocked(state, agent, RelocateAction::Move),
             stop_blocked: (!stop_session::can_stop(&entry.summary))
                 .then_some("Its session has ended: Resume starts it again"),
-            git: row_git(entry),
+            git: MenuGit::of(entry),
         })
     }
-}
-
-/// The agent's branch, as the menu's Git row shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RowGit {
-    Reading,
-    Outside,
-    /// The daemon answered with an error, as one older than the git requests does: the menu has
-    /// no Git row, as before.
-    Unavailable,
-    Branch {
-        branch: String,
-        words: String,
-        /// On a branch, not on a detached HEAD.
-        named: bool,
-        uncommitted: bool,
-        on_github: bool,
-    },
 }
 
 impl RowMenuShown {
@@ -306,29 +289,19 @@ impl RowMenuShown {
                 })
                 .collect(),
             Submenu::Git => {
-                let (branch, uncommitted, on_github) = match &self.git {
-                    RowGit::Branch {
-                        named,
-                        uncommitted,
-                        on_github,
-                        ..
-                    } => (*named, *uncommitted, *on_github),
-                    RowGit::Reading | RowGit::Outside | RowGit::Unavailable => {
-                        (false, false, false)
-                    }
-                };
+                let branch = self.git.branch();
                 vec![
                     SubRow {
                         pick: Pick::CopyBranch,
-                        enabled: branch,
+                        enabled: branch.is_some_and(|branch| branch.name.is_some()),
                     },
                     SubRow {
                         pick: Pick::ShowUncommitted,
-                        enabled: uncommitted,
+                        enabled: branch.is_some_and(|branch| branch.uncommitted.is_some()),
                     },
                     SubRow {
                         pick: Pick::OpenBranch,
-                        enabled: on_github,
+                        enabled: branch.is_some_and(|branch| branch.github.is_some()),
                     },
                 ]
             }
@@ -354,7 +327,7 @@ impl RowMenuShown {
     /// Whether the menu has the row.
     fn has(&self, item: Item) -> bool {
         match item {
-            Item::Git => self.git != RowGit::Unavailable,
+            Item::Git => self.git != MenuGit::Unavailable,
             Item::Fork => self.forks,
             Item::Move => self.moves,
             Item::Mark
@@ -773,9 +746,9 @@ fn MenuBody(shown: RowMenuShown) -> Element {
         }
     };
     let git_value = match &git {
-        RowGit::Reading => "…".to_owned(),
-        RowGit::Outside | RowGit::Unavailable => "none".to_owned(),
-        RowGit::Branch { branch, .. } => branch.clone(),
+        MenuGit::Reading => "…".to_owned(),
+        MenuGit::Outside | MenuGit::Unavailable => "none".to_owned(),
+        MenuGit::Branch(branch) => branch.branch.clone(),
     };
     let git_shown = shown.has(Item::Git);
     let (has_fork, has_move) = (shown.has(Item::Fork), shown.has(Item::Move));
@@ -866,7 +839,7 @@ fn MenuBody(shown: RowMenuShown) -> Element {
                             class: "popover menu submenu",
                             role: "menu",
                             aria_label: "Git",
-                            if let RowGit::Branch { words, .. } = &git {
+                            if let MenuGit::Branch(MenuBranch { words, .. }) = &git {
                                 span { class: "menu-folder menu-git", title: "{words}", "{words}" }
                                 div { class: "menu-divider" }
                             }
@@ -952,24 +925,9 @@ fn run(cockpit: Cockpit, agent: AgentId, next_mark: Mark, unread: bool, pick: Pi
     }
 }
 
-/// The agent's branch for the Git row: reading while the daemon has not said.
-fn row_git(entry: &AgentEntry) -> RowGit {
-    match (git::branch_summary(entry), &entry.git.status.value) {
-        (Some(summary), _) => RowGit::Branch {
-            named: summary.checkout.branch.name.is_some(),
-            uncommitted: !summary.checkout.files.is_empty(),
-            on_github: summary.github.is_some(),
-            branch: summary.branch,
-            words: summary.words,
-        },
-        (None, Loadable::NotRequested | Loadable::Loading) => RowGit::Reading,
-        (None, Loadable::Loaded(_)) => RowGit::Outside,
-        (None, Loadable::Failed(_)) => RowGit::Unavailable,
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use cockpit_app::state::Loadable;
     use cockpit_app::state::fixtures::{acp_state, summary};
     use cockpit_protocol::AgentStatus;
 
@@ -993,13 +951,13 @@ mod tests {
             fork_blocked: None,
             move_blocked: None,
             stop_blocked: None,
-            git: RowGit::Branch {
+            git: MenuGit::Branch(MenuBranch {
                 branch: "fix/columns".to_owned(),
                 words: "fix/columns · 2 to push".to_owned(),
-                named: true,
-                uncommitted: false,
-                on_github: true,
-            },
+                name: Some("fix/columns".to_owned()),
+                uncommitted: None,
+                github: Some("https://github.com/acme/app/tree/fix/columns".to_owned()),
+            }),
         }
     }
 
@@ -1022,7 +980,7 @@ mod tests {
         );
         let rows = enabled(&shown.rows(Submenu::Git));
         let outside = RowMenuShown {
-            git: RowGit::Outside,
+            git: MenuGit::Outside,
             ..shown
         };
 
@@ -1068,7 +1026,7 @@ mod tests {
         let mut entry = checkout_entry(Some("main"));
         entry.git.status.value = Loadable::Failed("unknown method `agent.git_status`".to_owned());
         let shown = RowMenuShown {
-            git: row_git(&entry),
+            git: MenuGit::of(&entry),
             ..shown()
         };
 
@@ -1102,7 +1060,7 @@ mod tests {
     #[test]
     fn a_detached_head_has_no_branch_name_to_copy() {
         let shown = RowMenuShown {
-            git: row_git(&checkout_entry(None)),
+            git: MenuGit::of(&checkout_entry(None)),
             ..shown()
         };
 

@@ -9,6 +9,7 @@ use super::app_state::{AppState, Loadable};
 use super::profiles::{self, ProfileLabel};
 use super::projects::{self, ProjectKey};
 use super::ui_state::NewAgentForm;
+use crate::machine::MachineId;
 use crate::prefs::ProfileColor;
 
 /// The project choice that lets the app pick the project from the folder.
@@ -97,12 +98,23 @@ pub struct RecentFolders {
 
 impl RecentFolders {
     pub fn of(state: &AppState, form: &NewAgentForm) -> Self {
-        let picked = form.project.as_ref();
-        let rows = projects::recent_folders(state, form.machine, picked)
+        let loading = state.machines.get(form.machine).is_none_or(|known| {
+            matches!(known.sessions, Loadable::NotRequested | Loadable::Loading)
+        });
+        Self {
+            loading,
+            ..Self::known(state, form.machine, form.project.as_ref())
+        }
+    }
+
+    /// The folders of `machine` that the app knows already, for a form that asks for no past
+    /// session.
+    pub fn known(state: &AppState, machine: MachineId, picked: Option<&ProjectKey>) -> Self {
+        let rows = projects::recent_folders(state, machine, picked)
             .into_iter()
             .take(RECENT_FOLDERS)
             .map(|folder| RecentRow {
-                profile: profiles::label(state, form.machine, folder.recent.profile),
+                profile: profiles::label(state, machine, folder.recent.profile),
                 // Once a project is picked, every row is its own.
                 project: (picked.is_none() && folder.project != ProjectKey::None)
                     .then(|| FormProject::new(state, folder.project)),
@@ -110,16 +122,13 @@ impl RecentFolders {
                 used: folder.recent.used,
             })
             .collect();
-        let loading = state.machines.get(form.machine).is_none_or(|known| {
-            matches!(known.sessions, Loadable::NotRequested | Loadable::Loading)
-        });
         // "No project" lists every folder, under the usual label.
         let project = picked
             .filter(|key| **key != ProjectKey::None)
             .map(|key| projects::look(state, key).name);
         Self {
             rows,
-            loading,
+            loading: false,
             project,
         }
     }

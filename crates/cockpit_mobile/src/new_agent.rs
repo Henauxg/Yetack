@@ -11,19 +11,27 @@ use cockpit_protocol::AgentId;
 
 use crate::phone_state::{PhoneState, Picker, Screen};
 
-/// A screen of the form.
+/// A screen of a form that the shared state holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormScreen {
     Form,
     Folder,
+    /// The page that forks or moves this agent's conversation.
+    Relocate(AgentId),
+    RelocateFolder(AgentId),
 }
 
 impl PhoneState {
-    /// The form's screen that `back` leaves: the shared state holds the form, so it changes too.
+    /// The form's screen that `back` leaves: the shared state changes too.
     pub fn leaves_form(&self) -> Option<FormScreen> {
-        match self.screens.last() {
-            Some(Screen::NewAgent) if !self.is_covered() => Some(FormScreen::Form),
-            Some(Screen::NewAgentFolder) if !self.is_covered() => Some(FormScreen::Folder),
+        if self.is_covered() {
+            return None;
+        }
+        match self.screens.last()? {
+            Screen::NewAgent => Some(FormScreen::Form),
+            Screen::NewAgentFolder => Some(FormScreen::Folder),
+            Screen::Relocate(agent) => Some(FormScreen::Relocate(*agent)),
+            Screen::RelocateFolder(agent) => Some(FormScreen::RelocateFolder(*agent)),
             _ => None,
         }
     }
@@ -112,13 +120,14 @@ impl PhoneState {
         self.screens.contains(&Screen::NewAgent) && state.ui.pages.new_agent().is_none()
     }
 
-    /// The agent selected is not the one whose page is open.
+    /// The agent selected is not the one whose page is open, nor the one its conversation went on
+    /// in.
     fn selects_another(&self, state: &AppState) -> bool {
         let selected = state.ui.selected;
-        selected.is_some() && selected != self.shown_agent()
+        selected.is_some() && selected != self.shown_agent() && self.went_on(state).is_none()
     }
 
-    fn shown_agent(&self) -> Option<AgentId> {
+    pub(crate) fn shown_agent(&self) -> Option<AgentId> {
         self.screens.iter().find_map(|screen| match screen {
             Screen::Agent(agent) => Some(*agent),
             _ => None,

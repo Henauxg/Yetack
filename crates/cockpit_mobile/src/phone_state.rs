@@ -14,8 +14,8 @@ use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::terminals::{self, DockedTerminal};
 use cockpit_app::state::{
-    AppState, FormMenu, Outgoing, SelectionRule, Shown, ShownServers, TerminalsShown, ViewMode,
-    actions, grouping,
+    AppState, FormMenu, GitShown, Outgoing, RelocateMenu, SelectionRule, Shown, ShownServers,
+    TerminalsShown, ViewMode, actions, grouping,
 };
 use cockpit_protocol::{AgentId, Image, TerminalId, is_pdf_name};
 use strum::VariantArray;
@@ -58,6 +58,10 @@ pub enum Screen {
     McpServers(AgentId),
     /// The page of the MCP server that the shared state shows.
     McpServer(AgentId),
+    /// The page that forks or moves the agent's conversation.
+    Relocate(AgentId),
+    /// The folder that conversation goes to.
+    RelocateFolder(AgentId),
 }
 
 /// A menu that slides up from the bottom.
@@ -80,6 +84,10 @@ pub enum Picker {
     TerminalName(DockedTerminal),
     /// The menu of the agent's page: what it shows beside the chat, and actions on the agent.
     Agent(AgentId),
+    /// The agent's folder: its forks and moves, and its git.
+    WorkingFolder(AgentId),
+    /// A menu of the page that forks or moves the agent's conversation.
+    Relocate(AgentId, RelocateMenu),
     /// The field of the agent's title.
     Rename(AgentId),
     /// The actions on the MCP server whose page shows.
@@ -217,12 +225,12 @@ impl PhoneState {
 
     /// The phone that reaches `servers`, and their machines in the shared state. Numbers start at
     /// 1, as the desktop's servers do.
-    /// The phone selects an agent only when the user opens it. It shows no git and no versions of
-    /// Claude Code, and does not dictate.
+    /// The phone selects an agent only when the user opens it. It shows no versions of Claude Code,
+    /// does not dictate, and shows git only where `shown_git` says.
     pub fn with_servers(state: &mut AppState, servers: Vec<Server>) -> Self {
         state.ui.selection = SelectionRule::Explicit;
         state.ui.shown = Shown {
-            git: false,
+            git: GitShown::None,
             terminals: TerminalsShown::OnScreens,
             dictation: false,
             harnesses: false,
@@ -556,6 +564,7 @@ impl PhoneState {
             | Picker::Mode(agent)
             | Picker::Commands(agent)
             | Picker::Agent(agent)
+            | Picker::WorkingFolder(agent)
             | Picker::Rename(agent)
             | Picker::McpServer(agent) => state.agents.contains_key(agent),
             Picker::Terminal(shown) | Picker::TerminalName(shown) => state
@@ -563,6 +572,7 @@ impl PhoneState {
                 .get(&shown.agent)
                 .is_some_and(|entry| entry.terminals.tab(shown.terminal).is_some()),
             Picker::NewAgent(_) => state.ui.pages.new_agent().is_some(),
+            Picker::Relocate(agent, _) => state.ui.pages.relocate(*agent).is_some(),
             Picker::Project | Picker::Machine | Picker::Grouping => true,
         })
     }
@@ -613,6 +623,8 @@ impl PhoneState {
             Some(
                 Screen::NewAgent
                 | Screen::NewAgentFolder
+                | Screen::Relocate(_)
+                | Screen::RelocateFolder(_)
                 | Screen::AddServer
                 | Screen::SshKey
                 | Screen::Agent(_)
