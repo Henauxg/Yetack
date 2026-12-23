@@ -1,7 +1,13 @@
+const SHOW_DELAY = 500;
+const CHAIN_MS = 300;
+
+// How long the pointer rests on `element` before its tooltip shows, `sinceHidden` after the last one
+// went. The file tree's rows touch: chained, their tooltips would follow the pointer down the list.
+const showDelay = (element, sinceHidden) =>
+  sinceHidden < CHAIN_MS && element.closest(".tree-row") === null ? 0 : SHOW_DELAY;
+
 if (!window.yetackTooltips) {
   window.yetackTooltips = true;
-  const SHOW_DELAY = 500;
-  const CHAIN_MS = 300;
   const GONE_CHECK_MS = 200;
   const GAP = 8;
   const EDGE = 8;
@@ -137,8 +143,7 @@ if (!window.yetackTooltips) {
     saved = element.getAttribute("title");
     blank();
     watcher.observe(element, { attributes: true, attributeFilter: ["title"] });
-    const chained = performance.now() - hiddenAt < CHAIN_MS;
-    timer = setTimeout(show, chained ? 0 : SHOW_DELAY);
+    timer = setTimeout(show, showDelay(element, performance.now() - hiddenAt));
   };
   // On a move too: the app may give a title to the element under a still pointer, as the terminal
   // does for a link.

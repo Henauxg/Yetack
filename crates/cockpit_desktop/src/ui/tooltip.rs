@@ -18,7 +18,8 @@ pub fn use_tooltips() {
 }
 
 /// Delays and margins in milliseconds and pixels. `SHOW_DELAY` is about the system's. Within
-/// `CHAIN_MS` of a hidden tooltip, the next one shows at once, as the pointer runs along a toolbar.
+/// `CHAIN_MS` of a hidden tooltip, the next one shows at once, as the pointer runs along a toolbar,
+/// except on the file tree's rows.
 /// A shown tooltip checks every `GONE_CHECK_MS` that its element is still in the page: removing it
 /// under a still pointer sends no pointer event.
 const SCRIPT: &str = include_str!("tooltip.js");
