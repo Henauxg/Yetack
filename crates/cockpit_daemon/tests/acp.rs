@@ -1193,6 +1193,32 @@ async fn images_go_to_an_agent_that_takes_them() {
     assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidRequest);
 }
 
+/// Neither message can be refused: the agent has not told yet that it takes no images.
+#[tokio::test]
+async fn each_message_that_waits_for_the_agent_to_open_says_that_it_lost_its_images() {
+    let mut daemon = Daemon::start("--old").await;
+    daemon.start_agent(daemon.start_params(Some("Hello"))).await;
+    daemon.until_turns(1).await;
+    let agent = daemon.agent;
+    let stop = Request::AgentStop(AgentParams { agent });
+    daemon.ask(stop).await.unwrap();
+    daemon.until_status(AgentStatus::Exited).await;
+    let held = daemon.folder("home").join("held");
+    std::fs::write(&held, "").unwrap();
+    let resume = Request::AgentResume(AgentParams { agent });
+    daemon.ask(resume).await.unwrap();
+
+    daemon.send(with_image("Look")).await.unwrap();
+    // This one waits in the daemon for the end of the first one's turn.
+    daemon.send(with_image("Look again")).await.unwrap();
+    std::fs::remove_file(held).unwrap();
+    daemon.until_turns(3).await;
+
+    let said = daemon.said();
+    let notes = said.iter().filter(|said| said.contains("takes no images"));
+    assert_eq!(notes.count(), 2, "{said:?}");
+}
+
 #[tokio::test]
 async fn a_profile_with_a_program_is_added_and_changed() {
     let mut daemon = Daemon::start("").await;

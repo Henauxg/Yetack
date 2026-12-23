@@ -659,10 +659,6 @@ impl Wire {
             Phase::Open(_) | Phase::Failed => None,
         };
         let takes_images = self.capabilities.prompt.image;
-        if !takes_images && self.held.iter().any(AcpPrompt::has_images) {
-            self.notices
-                .push("The agent takes no images: the message went without them.".to_owned());
-        }
         let clearing = self.clearing.take();
         if let Some(clearing) = &clearing {
             if clearing.refused.is_none() {
@@ -1489,15 +1485,14 @@ mod tests {
                 .write(prompt_line(&prompt).unwrap(), &mut talk.out);
             talk.start(&json!({"promptCapabilities": {"image": image}}));
             talk.out.clear();
-            let open = opened(talk.answer(2, &json!({"sessionId": "s1"}))).unwrap();
+            talk.answer(2, &json!({"sessionId": "s1"}));
             let line = talk.out.pop().unwrap().text.unwrap();
             let line: Value = serde_json::from_str(&line).unwrap();
-            let kind = line.pointer("/params/prompt/0/type").cloned().unwrap();
-            (kind, open.notices.len())
+            line.pointer("/params/prompt/0/type").cloned().unwrap()
         };
 
-        assert_eq!(first(true), (json!("image"), 0));
-        assert_eq!(first(false), (json!("text"), 1));
+        assert_eq!(first(true), json!("image"));
+        assert_eq!(first(false), json!("text"));
     }
 
     #[test]

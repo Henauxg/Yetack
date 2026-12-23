@@ -505,7 +505,7 @@ impl Hub {
         match process {
             Some(process) if !busy => {
                 agent.view.add_prompt_from(&prompt, origin, state::now());
-                agent.harness.prompt_sent(&prompt);
+                agent.harness.prompt_sent(&mut agent.view, &prompt);
                 process.write(line);
                 record_changed |= record_typed_setting(agent, &prompt.text);
             }
@@ -560,7 +560,7 @@ impl Hub {
                     agent
                         .view
                         .queued_prompt_started(prompt, &queued.prompt, state::now());
-                    agent.harness.prompt_sent(&queued.prompt);
+                    agent.harness.prompt_sent(&mut agent.view, &queued.prompt);
                     shown_text = Some(queued.prompt.text);
                     break;
                 }

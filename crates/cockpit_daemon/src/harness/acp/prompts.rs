@@ -46,7 +46,7 @@ impl AcpPrompt {
         self.text.trim_end() == CLEAR_COMMAND && !self.has_images()
     }
 
-    pub(crate) fn has_images(&self) -> bool {
+    fn has_images(&self) -> bool {
         self.parts
             .iter()
             .any(|part| matches!(part, PromptPart::Image { .. }))

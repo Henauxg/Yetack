@@ -146,12 +146,11 @@ impl Harness {
     }
 
     /// A prompt that shows in the transcript went to the process.
-    pub(crate) fn prompt_sent(&mut self, prompt: &Prompt) {
+    pub(crate) fn prompt_sent(&mut self, view: &mut AgentView, prompt: &Prompt) {
         match self {
             Self::Claude(reader) => reader.prompt_sent(prompt.text.clone()),
             Self::Codex(reader) => reader.prompt_sent(prompt),
-            // An ACP agent repeats no prompt.
-            Self::Acp(_) => {}
+            Self::Acp(reader) => reader.prompt_sent(view, prompt),
         }
     }
 

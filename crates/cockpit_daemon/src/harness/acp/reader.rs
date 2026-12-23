@@ -34,6 +34,8 @@ const NO_SUCH_ALWAYS: &str = "the agent did not offer this answer";
 const ALWAYS_ALLOW: &str = "Always allow";
 const QUESTION_TOOL: &str = "a question";
 const NO_IMAGES: &str = "this agent takes no images";
+/// For a prompt whose images the user could not know the agent does not take.
+const IMAGES_LEFT_OUT: &str = "The agent takes no images: the message went without them.";
 
 /// What the agent writes piece by piece.
 #[derive(Debug)]
@@ -112,6 +114,8 @@ pub(crate) struct Reader {
     session: Option<AcpSessionId>,
     /// Whether the agent takes images, `None` before it told.
     takes_images: Option<bool>,
+    /// A prompt with images went before the agent told.
+    images_sent_early: bool,
     speech: Option<Speech>,
     calls: HashMap<ToolCallId, Call>,
     pending: HashMap<PendingId, Pending>,
@@ -161,6 +165,9 @@ impl Reader {
         for notice in opened.notices {
             view.add_notice(notice);
         }
+        if std::mem::take(&mut self.images_sent_early) && !opened.takes_images {
+            view.add_notice(IMAGES_LEFT_OUT.to_owned());
+        }
         self.session = Some(opened.session);
         self.takes_images = Some(opened.takes_images);
         self.unknown_cost &= self.told_cost.is_none();
@@ -178,6 +185,19 @@ impl Reader {
     /// Why the agent cannot take `prompt`. `None` when it can, or has not told.
     pub(crate) fn refusal_of(&self, prompt: &Prompt) -> Option<&'static str> {
         (!prompt.images.is_empty() && self.takes_images == Some(false)).then_some(NO_IMAGES)
+    }
+
+    /// A prompt went to the agent. One that [`Self::refusal_of`] let pass before the agent told
+    /// can lose its images.
+    pub(crate) fn prompt_sent(&mut self, view: &mut AgentView, prompt: &Prompt) {
+        if prompt.images.is_empty() {
+            return;
+        }
+        match self.takes_images {
+            Some(true) => {}
+            Some(false) => view.add_notice(IMAGES_LEFT_OUT.to_owned()),
+            None => self.images_sent_early = true,
+        }
     }
 
     pub(crate) fn apply(
@@ -1679,5 +1699,39 @@ mod tests {
         assert!(talk.reader.refusal_of(&prompt).is_some());
         assert!(talk.reader.refusal_of(&text).is_none());
         assert!(Reader::default().refusal_of(&prompt).is_none());
+    }
+
+    /// The agent can tell while a prompt is on its way to it, or waits for the turn to end.
+    #[test]
+    fn a_prompt_that_loses_its_images_says_so_whenever_the_agent_told() {
+        use cockpit_protocol::{Base64, Image, ImageMediaType};
+
+        let prompt = Prompt {
+            text: "Look".to_owned(),
+            images: vec![Image {
+                media_type: ImageMediaType::Png,
+                data: Base64::new("iVBORw0KGgo=".to_owned()),
+            }],
+        };
+        let told = |takes_images: bool, sent_first: bool| {
+            let mut reader = Reader::default();
+            let mut view = AgentView::new_for_session_file(PathBuf::from("/srv/shop"));
+            let mut body = opened();
+            body["takes_images"] = json!(takes_images);
+            if sent_first {
+                reader.prompt_sent(&mut view, &prompt);
+            }
+            reader.read_opened(&mut view, &body).unwrap();
+            if !sent_first {
+                reader.prompt_sent(&mut view, &prompt);
+            }
+            let notices = view.items().iter().filter(|item| {
+                matches!(&item.body, ItemBody::Notice { text, .. } if text == IMAGES_LEFT_OUT)
+            });
+            notices.count()
+        };
+
+        assert_eq!([told(false, true), told(false, false)], [1, 1]);
+        assert_eq!([told(true, true), told(true, false)], [0, 0]);
     }
 }
