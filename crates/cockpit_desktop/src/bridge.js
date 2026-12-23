@@ -18,6 +18,9 @@ const send = (message) => dioxus.send(message);
 let talking = null;
 // An Enter that stopped a dictation is down: its repeats send nothing, even once the text is in.
 let enterStopped = false;
+// The Y or N whose press last answered a card, until another key is pressed: its repeats type
+// nothing, even once no card waits.
+let answeredWith = "";
 // The sidebar row or machine header that has the focus, as the app names it.
 const sidebarItem = (element) => {
   const data = element?.dataset;
@@ -289,6 +292,12 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   const letter = key.length === 1 ? key.toLowerCase() : "";
+  if (!event.repeat) {
+    answeredWith = "";
+  } else if (letter !== "" && letter === answeredWith) {
+    event.preventDefault();
+    return;
+  }
   if (
     command && !event.altKey && (letter === "z" || (letter === "y" && !event.shiftKey)) &&
     isTextField(target)
@@ -403,6 +412,13 @@ document.addEventListener("keydown", (event) => {
   // Held, Enter would go past a card's optional questions before they are read, and send it.
   if (key === "Enter" && event.repeat && answers && page === null && text === "") {
     return;
+  }
+  // Held, Y or N would go on to the next card before it is read, and answer it too.
+  if (bound === undefined && settings.answer_keys.includes(letter)) {
+    if (event.repeat) {
+      return;
+    }
+    answeredWith = letter;
   }
   // A command's shortcut takes the page's selection with it, which Ctrl+F looks for. A selection
   // longer than the app takes goes as none: cut, it could end in half a character.

@@ -51,6 +51,10 @@ document.addEventListener("keydown", (event) => {
   if (map) {
     event.preventDefault();
   }
+  // Held, Y or N would go on to the next card before it is read, and answer it too.
+  if (event.repeat && settings.answer_keys.includes(key.toLowerCase())) {
+    return;
+  }
   dioxus.send({
     type: "key",
     key,
