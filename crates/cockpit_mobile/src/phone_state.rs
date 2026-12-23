@@ -170,6 +170,9 @@ pub struct PhoneState {
     pub machine: Option<MachineId>,
     /// The agent opened last, which its row shows.
     pub opened: Option<AgentId>,
+    /// The agent whose page was open when the web view ended: it opens again once its server lists
+    /// it, unless the user opens something first.
+    pub reopening: Option<AgentId>,
     /// The server just added: its question opens by itself.
     pub added: Option<MachineId>,
     /// The server whose stop the app is settling: it records the host key the user confirmed, or
@@ -242,6 +245,7 @@ impl PhoneState {
     }
 
     pub fn open(&mut self, screen: Screen) {
+        self.reopening = None;
         self.picker = None;
         self.viewed_image = None;
         if self.screens.last() != Some(&screen) && self.screens.len() < MAX_SCREENS {
@@ -260,6 +264,30 @@ impl PhoneState {
         self.open(Screen::Agent(agent));
         actions::select_agent(state, agent);
         self.follow_screens(state, agent);
+    }
+
+    /// The agent whose page is open, or about to open again.
+    pub fn open_page(&self) -> Option<AgentId> {
+        let open = self.screens.iter().find_map(|screen| match screen {
+            Screen::Agent(agent) => Some(*agent),
+            _ => None,
+        });
+        open.or(self.reopening)
+    }
+
+    /// Whether the page to open again can: `state` holds its agent.
+    pub fn can_reopen(&self, state: &AppState) -> bool {
+        self.reopening
+            .is_some_and(|agent| state.agents.contains_key(&agent))
+    }
+
+    /// Opens the page to open again, unless a menu shows, which the user opened meanwhile.
+    pub fn reopen(&mut self, state: &mut AppState) {
+        if let Some(agent) = self.reopening.take()
+            && !self.is_covered()
+        {
+            self.open_agent(state, agent);
+        }
     }
 
     /// Shows `agent`'s tabs over the place they are opened from.
@@ -933,6 +961,27 @@ mod tests {
         phone.back();
         phone.back();
         assert!(phone.screens.is_empty());
+    }
+
+    #[test]
+    fn a_page_to_open_again_gives_way_to_what_the_user_opens() {
+        let (mut state, phone) = crate::demo::agents();
+        let agent = *state.agents.keys().next().unwrap();
+        let mut starting = phone;
+        starting.reopening = Some(agent);
+        assert!(starting.can_reopen(&state));
+        assert_eq!(starting.open_page(), Some(agent), "it is kept meanwhile");
+
+        let mut on_a_screen = starting.clone();
+        on_a_screen.open(Screen::Machines);
+        assert!(!on_a_screen.can_reopen(&state));
+        assert_eq!(on_a_screen.open_page(), None);
+
+        let mut in_a_menu = starting;
+        in_a_menu.picker = Some(Picker::Machine);
+        in_a_menu.reopen(&mut state);
+        assert!(in_a_menu.screens.is_empty());
+        assert!(!in_a_menu.can_reopen(&state));
     }
 
     #[test]

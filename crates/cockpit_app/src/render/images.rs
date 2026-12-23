@@ -19,7 +19,7 @@ pub fn accepted_image_types() -> Vec<String> {
     ImageMediaType::VARIANTS
         .iter()
         .copied()
-        .map(mime_type)
+        .map(image_mime_type)
         .collect()
 }
 
@@ -27,12 +27,13 @@ pub fn accepted_image_types() -> Vec<String> {
 pub fn image_url(image: &Image) -> String {
     format!(
         "data:{};base64,{}",
-        mime_type(image.media_type),
+        image_mime_type(image.media_type),
         image.data.as_str()
     )
 }
 
-fn mime_type(media_type: ImageMediaType) -> String {
+/// The MIME type of an image, as a page or a response names it.
+pub fn image_mime_type(media_type: ImageMediaType) -> String {
     match serde_json::to_value(media_type) {
         Ok(serde_json::Value::String(mime)) => mime,
         Ok(_) | Err(_) => String::new(),

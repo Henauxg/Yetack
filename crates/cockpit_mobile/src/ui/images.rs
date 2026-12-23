@@ -2,12 +2,13 @@
 
 use std::sync::Arc;
 
-use cockpit_app::render::{self, ImageSize};
+use cockpit_app::render::ImageSize;
 use cockpit_protocol::Image;
 use dioxus::prelude::*;
 
 use super::icons::{Icon, IconKind};
 use super::presence::use_presence;
+use crate::page_images::PageImages;
 use crate::phone::Phone;
 
 /// Zooms the image of the frame whose id it receives: a pinch, a double tap, and a drag once
@@ -45,6 +46,7 @@ pub fn Thumbnail(
     number: Option<usize>,
 ) -> Element {
     let phone: Phone = use_context();
+    let images: PageImages = use_context();
     let pixels = ImageSize::of(&image);
     let (class, room) = match size {
         ThumbnailSize::Message => ("thumbnail message", pixels.map(ImageSize::room_style)),
@@ -55,7 +57,7 @@ pub fn Thumbnail(
             span { class: "{class} too-large", "Too large to show" }
         };
     }
-    let url = render::image_url(&image);
+    let address = images.address(&image);
     let label = match number {
         Some(number) => format!("Show image {number}"),
         None => "Show the image".to_owned(),
@@ -66,7 +68,7 @@ pub fn Thumbnail(
             r#type: "button",
             aria_label: label,
             onclick: move |_| phone.view_image(Arc::clone(&image)),
-            img { src: url, alt: "", style: room, decoding: "async", draggable: false }
+            img { src: address, alt: "", style: room, decoding: "async", draggable: false }
         }
     }
 }
@@ -75,6 +77,7 @@ pub fn Thumbnail(
 #[component]
 pub fn ImageViewer() -> Element {
     let phone: Phone = use_context();
+    let images: PageImages = use_context();
     let image = phone.phone.read().viewed_image.clone();
     let Some(shown) = use_presence(image) else {
         return rsx! {};
@@ -97,7 +100,7 @@ pub fn ImageViewer() -> Element {
                             tracing::warn!("cannot zoom the image: {error}");
                         }
                     },
-                    img { src: render::image_url(&shown.value), alt: "Attached image", draggable: false }
+                    img { src: images.address(&shown.value), alt: "Attached image", draggable: false }
                 }
                 button {
                     class: "tap image-close",

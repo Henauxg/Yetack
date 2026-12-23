@@ -1,5 +1,5 @@
-//! What the app keeps in its own folder: the servers, the host keys the user confirmed, and the
-//! messages not sent yet.
+//! What the app keeps in its own folder: the servers, the host keys the user confirmed, the
+//! messages not sent yet, and the agent whose page is open.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -8,11 +8,13 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::private_file;
+use crate::saved_agent::SavedAgent;
 use crate::server::Server;
 use crate::unsent::Unsent;
 
 const SERVERS_FILE: &str = "servers.json";
 const UNSENT_FILE: &str = "unsent.json";
+const OPEN_PAGE_FILE: &str = "open_page.json";
 const KNOWN_HOSTS_FILE: &str = "known_hosts";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +62,12 @@ struct SavedUnsent {
     messages: Vec<Unsent>,
 }
 
+/// The file of the open page.
+#[derive(Default, Serialize, Deserialize)]
+struct SavedPage {
+    agent: Option<SavedAgent>,
+}
+
 impl Storage {
     pub fn open(folder: PathBuf) -> Result<Self, StorageError> {
         private_file::create_folder(&folder).map_err(|source| StorageError::Folder {
@@ -96,6 +104,16 @@ impl Storage {
 
     pub fn save_unsent(&self, messages: Vec<Unsent>) -> Result<(), StorageError> {
         write(self.folder.join(UNSENT_FILE), &SavedUnsent { messages })
+    }
+
+    /// The agent whose page was open last. A missing file names none.
+    pub fn open_page(&self) -> Result<Option<SavedAgent>, StorageError> {
+        let saved: SavedPage = read(self.folder.join(OPEN_PAGE_FILE))?;
+        Ok(saved.agent)
+    }
+
+    pub fn save_open_page(&self, agent: Option<SavedAgent>) -> Result<(), StorageError> {
+        write(self.folder.join(OPEN_PAGE_FILE), &SavedPage { agent })
     }
 
     fn servers_file(&self) -> PathBuf {
@@ -185,6 +203,31 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         let again: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(again, saved);
+    }
+
+    #[test]
+    fn the_open_page_reads_back_from_its_pinned_form() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = Storage::open(temp.path().to_owned()).unwrap();
+        assert_eq!(storage.open_page().unwrap(), None);
+        let file = temp.path().join("open_page.json");
+        let saved = serde_json::json!({ "agent": {
+            "host": "atlas.example.org",
+            "port": 22,
+            "user": "ops",
+            "agent": 7,
+        } });
+        std::fs::write(&file, saved.to_string()).unwrap();
+
+        let page = storage.open_page().unwrap();
+        storage.save_open_page(page.clone()).unwrap();
+
+        assert!(page.is_some());
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            saved
+        );
     }
 
     #[test]

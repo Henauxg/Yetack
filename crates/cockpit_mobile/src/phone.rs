@@ -23,6 +23,7 @@ use crate::key::PhoneKey;
 use crate::needs_user::NeedsUser;
 use crate::phone_state::{KeyState, PhoneState, Screen};
 use crate::platform::Platform;
+use crate::saved_agent::SavedAgent;
 use crate::server::{ConfirmedKey, Server};
 use crate::server_link::{Command, Listener, ServerLink};
 use crate::server_shell::ServerShell;
@@ -192,6 +193,17 @@ impl Phone {
         self.keep_unsent();
     }
 
+    fn keep_open_page(&self, agent: Option<AgentId>) {
+        let storage = self.storage.peek();
+        let Some(storage) = storage.as_ref() else {
+            return;
+        };
+        let agent = agent.and_then(|agent| SavedAgent::of(agent, &self.phone.peek().servers));
+        if let Err(error) = storage.save_open_page(agent) {
+            tracing::warn!("{}", state::error_chain(&error));
+        }
+    }
+
     /// Saves the messages not sent yet, when they changed since the last time.
     fn keep_unsent(&self) {
         let storage = self.storage.peek();
@@ -226,6 +238,7 @@ pub fn use_phone(startup: Startup) -> Phone {
         state: initial,
         phone: initial_phone,
         run,
+        images,
     } = startup;
     let stored = match &run {
         Run::Live(storage) => Some(storage.clone()),
@@ -245,6 +258,7 @@ pub fn use_phone(startup: Startup) -> Phone {
     let phone = use_signal(move || initial_phone);
     let stored = use_hook(move || CopyValue::new(stored));
     use_context_provider(|| platform.clone());
+    use_context_provider(|| images);
     let feed = use_hook(TerminalFeed::default);
     let provided_feed = use_hook(|| CopyValue::new(feed.clone()));
     let link = use_coroutine(move |requests: UnboundedReceiver<ToLinks>| {
@@ -276,9 +290,23 @@ pub fn use_phone(startup: Startup) -> Phone {
         link,
     });
     use_unsent_kept(provided);
+    use_page_kept(provided);
     // The state the app starts with may already need requests, such as an agent the demo opens.
     use_hook(|| provided.update(|_, _| {}));
     provided
+}
+
+/// Saves whose page is open, for an app that starts again because its web view ended, and opens that
+/// page again in one that did.
+fn use_page_kept(phone: Phone) {
+    let open = use_memo(move || phone.phone.read().open_page());
+    use_effect(move || phone.keep_open_page(open()));
+    let can_reopen = use_memo(move || phone.phone.read().can_reopen(&phone.state.read()));
+    use_effect(move || {
+        if can_reopen() {
+            phone.update(|state, phone| phone.reopen(state));
+        }
+    });
 }
 
 /// How long the typing pauses before the message is saved.
@@ -696,6 +724,7 @@ pub mod testing {
     use dioxus::dioxus_core::NoOpMutations;
 
     use super::*;
+    use crate::page_images::PageImages;
 
     #[derive(Clone)]
     struct Page(fn() -> Element);
@@ -717,6 +746,7 @@ pub mod testing {
             state,
             phone,
             run: Run::Still,
+            images: PageImages::default(),
         };
         VirtualDom::new_with_props(Root, startup).with_root_context(Page(page))
     }
@@ -756,6 +786,7 @@ mod tests {
     use dioxus::dioxus_core::NoOpMutations;
 
     use super::*;
+    use crate::page_images::PageImages;
 
     #[expect(non_snake_case, reason = "a component")]
     fn Root(startup: Startup) -> Element {
@@ -777,6 +808,7 @@ mod tests {
             run: run(&state),
             state,
             phone,
+            images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
         dom.rebuild_in_place();
@@ -818,6 +850,7 @@ mod tests {
             state,
             phone,
             run: Run::Live(storage),
+            images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
         dom.rebuild_in_place();
@@ -862,6 +895,54 @@ mod tests {
         type_text(&dom, phone, "");
         dom.in_scope(ScopeId::APP, || phone.behind());
         assert!(!holds("tide"), "a message sent or emptied is not kept");
+    }
+
+    #[tokio::test]
+    async fn the_open_page_is_kept_for_the_next_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = MachineId::new(1).app_agent(AgentId::new(7));
+        let file = temp.path().join("open_page.json");
+        let holds = |text: &str| {
+            let kept = std::fs::read_to_string(&file).unwrap_or_default();
+            kept.contains(text)
+        };
+        let (mut dom, phone) = live(temp.path());
+
+        dom.in_scope(ScopeId::APP, || {
+            phone.update(|state, phone| phone.open_agent(state, agent));
+        });
+        run_until(&mut dom, || holds("\"agent\": 7")).await;
+
+        dom.in_scope(ScopeId::APP, || phone.back());
+        run_until(&mut dom, || holds("\"agent\": null")).await;
+    }
+
+    #[tokio::test]
+    async fn the_page_to_open_again_opens_once_its_agent_is_listed() {
+        let (listed, mut phone) = crate::demo::agents();
+        let agent = *listed.agents.keys().next().unwrap();
+        phone.reopening = Some(agent);
+        let mut state = listed.clone();
+        state.agents.clear();
+        let startup = Startup {
+            platform: Platform::new().unwrap(),
+            run: Run::Still,
+            state,
+            phone,
+            images: PageImages::default(),
+        };
+        let mut dom = VirtualDom::new_with_props(Root, startup);
+        dom.rebuild_in_place();
+        let phone = dom.in_scope(ScopeId::APP, consume_context::<Phone>);
+        assert!(phone.phone.peek().screens.is_empty(), "the list shows");
+
+        dom.in_scope(ScopeId::APP, || {
+            phone.update(|state, _| state.agents = listed.agents.clone());
+        });
+        run_until(&mut dom, || !phone.phone.peek().screens.is_empty()).await;
+
+        assert_eq!(phone.phone.peek().screens, [Screen::Agent(agent)]);
+        assert_eq!(phone.state.peek().ui.selected, Some(agent));
     }
 
     #[tokio::test]
@@ -922,6 +1003,7 @@ mod tests {
             run: Run::Demo(crate::demo::samples(&state)),
             state,
             phone,
+            images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
         dom.rebuild_in_place();
@@ -960,6 +1042,7 @@ mod tests {
             run: Run::Still,
             state,
             phone,
+            images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
         dom.rebuild_in_place();
@@ -995,6 +1078,7 @@ mod tests {
             run: Run::Still,
             state,
             phone,
+            images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
         dom.rebuild_in_place();
@@ -1034,6 +1118,7 @@ mod tests {
             run: Run::Demo(crate::demo::samples(&state)),
             state,
             phone,
+            images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
         dom.rebuild_in_place();
@@ -1072,6 +1157,7 @@ mod tests {
             run: Run::Still,
             state,
             phone,
+            images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
         dom.rebuild_in_place();

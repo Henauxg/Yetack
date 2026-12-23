@@ -3,14 +3,23 @@ package dev.dioxus.main
 import android.content.Intent
 import android.os.Bundle
 import android.os.Process
+import android.os.SystemClock
+import android.system.Os
+import android.util.Log
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
+import androidx.lifecycle.Lifecycle
+import java.io.File
+import java.io.IOException
 import kotlin.system.exitProcess
 
 typealias BuildConfig = io.github.henauxg.yetack.BuildConfig
 
 class MainActivity : WryActivity() {
     private var page: WebView? = null
+
+    // How many times in a row the page's process ended soon after a start.
+    private var pagesGone = 0
 
     // The page has one address: its own screens are what back goes through.
     override val handleBackNavigation = false
@@ -22,6 +31,9 @@ class MainActivity : WryActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         if (started) startAfresh()
         started = true
+        pagesGone = takePagesGone()
+        // The app reads it as it starts, in the call below.
+        if (pagesGone == 1) Os.setenv("YETACK_REOPENS_PAGE", "1", true)
         super.onCreate(savedInstanceState)
         onBackPressedDispatcher.addCallback(
             this,
@@ -37,6 +49,38 @@ class MainActivity : WryActivity() {
         super.onDestroy()
         if (!isChangingConfigurations) endProcess()
     }
+
+    // Android ended the page's process, for its memory or after a crash. The renderer cannot start
+    // again in this process, so the app does in a new one: on the agent's page it had open, then on
+    // the list when that ends the page again, then not at all. An app that is behind starts when
+    // the user comes back to it.
+    fun pageGone(): Boolean {
+        val lasted = SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()
+        val inARow = if (lasted < SOON_MS) pagesGone + 1 else 1
+        if (inARow > 2) return false
+        try {
+            pagesGoneFile().writeText("$inARow")
+        } catch (error: IOException) {
+            Log.w("Yetack", "cannot save that the page ended", error)
+            return false
+        }
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) startAfresh()
+        endProcess()
+    }
+
+    // What the last process left, once.
+    private fun takePagesGone(): Int {
+        val file = pagesGoneFile()
+        val count = try {
+            file.readText().toIntOrNull() ?: 0
+        } catch (_: IOException) {
+            0
+        }
+        file.delete()
+        return count
+    }
+
+    private fun pagesGoneFile() = File(filesDir, "pages_gone")
 
     // The renderer starts once in a process, and a second start aborts it. Android opens the
     // activity again in a new process.
@@ -67,5 +111,7 @@ class MainActivity : WryActivity() {
     private companion object {
         // Whether this process has had an activity.
         var started = false
+
+        const val SOON_MS = 60_000L
     }
 }

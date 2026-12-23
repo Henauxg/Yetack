@@ -41,6 +41,13 @@ done
 # Symbols of the app's own code: the whole debug info takes hundreds of megabytes.
 export CARGO_PROFILE_ANDROID_DEV_DEBUG="${CARGO_PROFILE_ANDROID_DEV_DEBUG:-line-tables-only}"
 
+# wry writes the web view's classes, and adds to each the text its variable holds.
+for extension in "$root/crates/$package/android/extensions/"*.kt; do
+    class=$(basename "$extension" .kt | tr '[:lower:]' '[:upper:]')
+    text=$(cat "$extension")
+    export "WRY_${class}_CLASS_EXTENSION=$text"
+done
+
 libs=$(mktemp -d)
 trap 'rm -rf "$libs"' EXIT
 # dash, which is sh on Debian and Ubuntu, skips the EXIT trap when a signal ends the script.

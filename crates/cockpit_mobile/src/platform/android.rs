@@ -11,6 +11,7 @@ use cockpit_app::render;
 
 use crate::app::{self, BACKGROUND};
 use crate::key::AndroidKeyStore;
+use crate::platform::image_requests;
 use crate::startup::Startup;
 use crate::ui;
 
@@ -25,6 +26,9 @@ const ACTION_VIEW: &str = "android.intent.action.VIEW";
 const CATEGORY_BROWSABLE: &str = "android.intent.category.BROWSABLE";
 /// The app's context is no activity: what it starts needs a task of its own.
 const FLAG_ACTIVITY_NEW_TASK: i32 = 0x1000_0000;
+
+/// `MainActivity.kt` sets it in an app that starts again because its web view ended.
+const REOPENS_PAGE_VAR: &str = "YETACK_REOPENS_PAGE";
 
 /// The Java machine, and the app's context in it.
 pub struct Android {
@@ -296,10 +300,17 @@ impl Platform {
     }
 }
 
+/// Whether the app starts again because its web view ended, and returns to the page it had open:
+/// `MainActivity.kt` says so.
+pub fn reopens_page() -> bool {
+    std::env::var_os(REOPENS_PAGE_VAR).is_some()
+}
+
 pub fn launch(startup: Startup) {
     let config = dioxus::mobile::Config::new()
         .with_background_color(BACKGROUND)
         .with_custom_head(app::page_head());
+    let config = image_requests::serve(config, startup.images.clone());
     LaunchBuilder::mobile()
         .with_cfg(config)
         .with_context(startup)

@@ -10,6 +10,7 @@ use dioxus::{LaunchBuilder, document};
 
 use crate::app::{self, BACKGROUND};
 use crate::key::FileKeyStore;
+use crate::platform::image_requests;
 use crate::startup::Startup;
 use crate::ui;
 
@@ -99,6 +100,11 @@ fn data_folder(data_home: Option<OsString>, home: Option<OsString>) -> Option<Pa
     Some(data_home.join(APP_FOLDER))
 }
 
+/// Only Android ends a web view under its app.
+pub fn reopens_page() -> bool {
+    false
+}
+
 pub fn launch(startup: Startup) {
     let window = WindowBuilder::new()
         .with_title(APP_NAME)
@@ -109,6 +115,7 @@ pub fn launch(startup: Startup) {
         .with_menu(None)
         .with_background_color(BACKGROUND)
         .with_custom_head(app::page_head());
+    let config = image_requests::serve(config, startup.images.clone());
     LaunchBuilder::desktop()
         .with_cfg(config)
         .with_context(startup)
