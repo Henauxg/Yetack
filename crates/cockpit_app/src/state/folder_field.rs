@@ -9,14 +9,15 @@
 
 use std::path::PathBuf;
 
-use cockpit_protocol::{AgentId, DirEntry, EntryKind};
+use cockpit_protocol::{AgentId, Completeness, DirEntry, EntryKind};
 
 use super::actions::Direction;
-use super::app_state::{AppState, MachineState};
+use super::app_state::{AppState, Loadable, MachineState};
 use super::drafts::Drafts;
 use super::pages::TaskTab;
 use super::ui_state::{Dialog, FolderList};
 use super::{claude_defaults, open_file};
+use crate::format;
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
 
@@ -151,6 +152,31 @@ pub fn rows<'list>(style: PathStyle, list: &'list FolderList, text: &str) -> Vec
         rows.extend(kept.into_iter().map(FolderRow::Folder));
     }
     rows
+}
+
+/// What a form says when the machine's daemon cannot list folders.
+pub const FOLDERS_UNKNOWN: &str = "The daemon is older than this app and does not list folders as you type. Update the daemon to get them.";
+
+/// What the list says under its rows for `text`: why it has none, or that some are missing.
+pub fn list_notes(style: PathStyle, list: &FolderList, text: &str) -> Vec<String> {
+    let listing = match &list.listing {
+        Loadable::NotRequested | Loadable::Loading => return Vec::new(),
+        Loadable::Failed(error) => return vec![format::sentence(error)],
+        Loadable::Loaded(listing) => listing,
+    };
+    let (_, segment) = style.split(text);
+    let mut notes = Vec::new();
+    if open_file::matching(&listing.entries, segment).is_empty() {
+        notes.push(if segment.is_empty() {
+            "This folder holds no folder.".to_owned()
+        } else {
+            format!("No folder here holds \"{segment}\".")
+        });
+    }
+    if listing.completeness == Completeness::Truncated {
+        notes.push("This folder holds too many entries: some folders are left out.".to_owned());
+    }
+    notes
 }
 
 /// The machine whose folders the field lists.
@@ -355,13 +381,13 @@ pub fn set_text(state: &mut AppState, drafts: &mut Drafts, owner: FieldOwner, te
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{Completeness, DirListing, EntryLink, GitIgnore};
+    use cockpit_protocol::{DirListing, EntryLink, GitIgnore};
 
     use super::*;
     use crate::daemon_label::DaemonLabel;
     use crate::state::fixtures::{state_with, the_machine_mut};
     use crate::state::pages::PageKey;
-    use crate::state::{ConnectionState, Loadable, MachineState};
+    use crate::state::{ConnectionState, MachineState};
 
     const NEW_AGENT: FieldOwner = FieldOwner::NewAgent;
 
@@ -663,6 +689,40 @@ mod tests {
         assert_eq!(
             take(&mut state, &mut drafts, NEW_AGENT, None).as_deref(),
             Some("/home/dev/notes/")
+        );
+    }
+
+    #[test]
+    fn the_list_says_why_it_has_no_folder() {
+        let notes = |listing: Loadable<DirListing>, text: &str| {
+            let list = FolderList {
+                folder: PathBuf::from("/work"),
+                listing,
+            };
+            list_notes(PathStyle::Unix, &list, text)
+        };
+        let mut cut = listing("/work", &["parser"]);
+        if let Some(listing) = cut.loaded_mut() {
+            listing.completeness = Completeness::Truncated;
+        }
+
+        assert!(notes(Loadable::Loading, "/work/").is_empty());
+        assert!(notes(listing("/work", &["parser"]), "/work/pa").is_empty());
+        assert_eq!(
+            notes(listing("/work", &[]), "/work/"),
+            ["This folder holds no folder."]
+        );
+        assert_eq!(
+            notes(listing("/work", &["parser"]), "/work/x"),
+            [r#"No folder here holds "x"."#]
+        );
+        assert_eq!(
+            notes(cut, "/work/"),
+            ["This folder holds too many entries: some folders are left out."]
+        );
+        assert_eq!(
+            notes(Loadable::Failed("permission denied".to_owned()), "/work/"),
+            ["Permission denied."]
         );
     }
 

@@ -11,7 +11,10 @@ use cockpit_app::state::mcp_sign_in::{Finish, Poll, SignIn as McpSignIn, Waiting
 use cockpit_app::state::profiles::SignIns;
 use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::update_offer::{GapKind, ProgramBuild, VersionGap};
-use cockpit_app::state::{AgentEntry, AppState, Block, ConnectionState, MachineState};
+use cockpit_app::state::{
+    AgentEntry, AppState, Block, ConnectionState, Drafts, FormMenu, MachineState, NewAgentTab,
+    actions,
+};
 use cockpit_client::ssh_key::public::{EcdsaPublicKey, Ed25519PublicKey, KeyData};
 use cockpit_client::ssh_key::{HashAlg, PublicKey, Signature};
 use cockpit_client::{SignError, SignFuture, SshSigner};
@@ -85,6 +88,10 @@ pub enum Scene {
     McpServer,
     McpSignIn,
     Terminal,
+    NewAgent,
+    NewAgentFolder,
+    NewAgentProfile,
+    ResumeSession,
     Problem,
 }
 
@@ -274,11 +281,28 @@ pub fn scene(scene: Scene) -> (AppState, PhoneState) {
             let terminal = MachineId::of(agent).app_terminal(TerminalId::new(1));
             phone.show_terminal(&mut state, agent, terminal);
         }
+        Scene::NewAgent | Scene::NewAgentFolder | Scene::NewAgentProfile | Scene::ResumeSession => {
+            open_form(&mut state, &mut phone, scene)
+        }
         Scene::Problem => {
             phone.problem = Some("cannot understand servers.json: expected value".to_owned());
         }
     }
     (state, phone)
+}
+
+/// Opens the new agent form as `scene` shows it.
+fn open_form(state: &mut AppState, phone: &mut PhoneState, scene: Scene) {
+    let mut drafts = Drafts::default();
+    phone.open_new_agent(state, &mut drafts);
+    match scene {
+        Scene::NewAgentFolder => phone.open(Screen::NewAgentFolder),
+        Scene::NewAgentProfile => phone.open_form_menu(state, &drafts, FormMenu::Profile),
+        Scene::ResumeSession => {
+            actions::with_new_agent_form(state, |form| form.tab = NewAgentTab::Resume);
+        }
+        _ => {}
+    }
 }
 
 /// A sign-in whose page the demo leaves closed, and whose address the user has to paste.
@@ -481,6 +505,7 @@ fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, loa
             connection: ConnectionState::Connected,
             daemon_version: Some(ReleaseVersion::new("0.5.0".to_owned())),
             agent_tools: true,
+            home: Some("/home/dev".into()),
             profiles,
             sign_ins,
             harnesses: sample::harnesses(),
@@ -923,6 +948,10 @@ mod tests {
                 "mcp-server",
                 "mcp-sign-in",
                 "terminal",
+                "new-agent",
+                "new-agent-folder",
+                "new-agent-profile",
+                "resume-session",
                 "problem",
             ]
         );

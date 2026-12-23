@@ -18,6 +18,7 @@ use super::app_state::{AppState, MachineState};
 use super::drafts::Drafts;
 use super::folder_field::FieldOwner;
 use super::model_menu::{Listing, ModelMenu};
+use super::product::Product;
 use super::profiles;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::{FormMenu, NewAgentForm};
@@ -106,7 +107,49 @@ pub struct PageDefaults {
     pub model: Option<String>,
 }
 
+/// "Default is High for Opus", in the parts that the desktop draws apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffortNote {
+    pub before: &'static str,
+    pub level: &'static str,
+    pub after: String,
+}
+
 impl PageDefaults {
+    /// What the menu says beside its effort levels, once the page asked.
+    pub fn effort_note(&self) -> Option<EffortNote> {
+        let (level, after) = match &self.effort {
+            Lookup::Known(known) => {
+                let model = known.model.as_ref();
+                let after = model.map_or_else(String::new, |model| format!(" for {model}"));
+                (format::effort_label(known.effort), after)
+            }
+            Lookup::Asking => ("…", String::new()),
+            Lookup::Nothing => return None,
+        };
+        Some(EffortNote {
+            before: "Default is ",
+            level,
+            after,
+        })
+    }
+
+    /// Where `program`'s default model comes from, after the word "Default".
+    pub fn model_source(&self, program: Product) -> String {
+        match &self.model {
+            Some(name) => format!("{name}, from your settings"),
+            None => format!("from your {} settings", program.name()),
+        }
+    }
+
+    /// The effort the page shows for a form that chose `effort` or left it to the program.
+    pub fn shown_effort(&self, effort: Option<Effort>) -> Option<Effort> {
+        effort.or(match &self.effort {
+            Lookup::Known(known) => Some(known.effort),
+            Lookup::Asking | Lookup::Nothing => None,
+        })
+    }
+
     /// Those a program tells with its models, for an agent on `model`.
     pub fn of_menu(menu: &ModelMenu, model: Option<&str>) -> Self {
         let effort = match (&menu.listing, menu.effort_without_choice(model)) {
@@ -291,6 +334,51 @@ mod tests {
             assert_eq!(defaults.effort, Lookup::Nothing);
             assert_eq!(defaults.model, None);
         }
+    }
+
+    #[test]
+    fn the_menu_says_what_the_default_effort_and_model_are() {
+        let note = |effort: Lookup<DefaultEffort>| {
+            let defaults = PageDefaults {
+                effort,
+                model: None,
+            };
+            let note = defaults.effort_note()?;
+            Some(format!("{}{}{}", note.before, note.level, note.after))
+        };
+        let known = |model: Option<&str>| {
+            Lookup::Known(DefaultEffort {
+                effort: Effort::High,
+                model: model.map(str::to_owned),
+            })
+        };
+        let named = PageDefaults {
+            effort: known(None),
+            model: Some("Opus".to_owned()),
+        };
+        let unnamed = PageDefaults {
+            effort: Lookup::Asking,
+            model: None,
+        };
+
+        assert_eq!(
+            note(known(Some("Opus"))).as_deref(),
+            Some("Default is High for Opus")
+        );
+        assert_eq!(note(known(None)).as_deref(), Some("Default is High"));
+        assert_eq!(note(Lookup::Asking).as_deref(), Some("Default is …"));
+        assert_eq!(note(Lookup::Nothing), None);
+        assert_eq!(
+            named.model_source(Product::Codex),
+            "Opus, from your settings"
+        );
+        assert_eq!(
+            unnamed.model_source(Product::ClaudeCode),
+            "from your Claude Code settings"
+        );
+        assert_eq!(named.shown_effort(None), Some(Effort::High));
+        assert_eq!(named.shown_effort(Some(Effort::Low)), Some(Effort::Low));
+        assert_eq!(unnamed.shown_effort(None), None);
     }
 
     fn connect(state: &mut AppState) {

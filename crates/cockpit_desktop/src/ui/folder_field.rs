@@ -1,18 +1,17 @@
 //! The folder field of the new agent page, the Move or Fork page and the terminal folder dialog:
 //! the folders of the folder it names, and its keys.
 
-use cockpit_app::format;
 use cockpit_app::state::actions::Direction;
 use cockpit_app::state::folder_field::{self, FieldOwner, FolderRow};
+use cockpit_app::state::open_file::UP_ROW;
 use cockpit_app::state::{FolderList, Loadable, relocate};
-use cockpit_protocol::Completeness;
 use dioxus::prelude::*;
 
 use crate::bridge::{self, HIGHLIGHTED_CLASS, HighlightedList};
 use crate::connection::Cockpit;
 use crate::ui::dialogs::{PointerMoves, use_pointer_moves};
 use crate::ui::icons::{Icon, IconKind};
-use crate::ui::open_file::{self as open_file_view, UP_ROW};
+use crate::ui::open_file as open_file_view;
 
 /// The widths of the rows that stand for the folder field's folders on their way.
 const FOLDER_LOADING_ROWS: [&str; 4] = ["34%", "22%", "46%", "28%"];
@@ -30,12 +29,7 @@ pub(super) fn FolderRows(list: FolderList, owner: FieldOwner, escape: &'static s
     };
     let style = folder_field::style(&cockpit.state.peek(), owner);
     let rows = folder_field::rows(style, &list, &text);
-    let (_, segment) = style.split(&text);
-    let segment = segment.to_owned();
-    let folder_rows = rows
-        .iter()
-        .filter(|row| matches!(row, FolderRow::Folder(_)))
-        .count();
+    let loading = matches!(list.listing, Loadable::NotRequested | Loadable::Loading);
     rsx! {
         div { class: "field-group",
             span { class: "field-label", "Folders" }
@@ -43,34 +37,16 @@ pub(super) fn FolderRows(list: FolderList, owner: FieldOwner, escape: &'static s
                 for (index, row) in rows.iter().enumerate() {
                     {folder_row(cockpit, pointer, owner, *row, index, highlighted == Some(index))}
                 }
-                match &list.listing {
-                    Loadable::NotRequested | Loadable::Loading => rsx! {
-                        for width in FOLDER_LOADING_ROWS {
-                            div { class: "open-file-row placeholder", aria_hidden: true,
-                                span { class: "skeleton", style: "width: 14px; height: 14px" }
-                                span { class: "skeleton skeleton-line", style: "width: {width}" }
-                            }
+                if loading {
+                    for width in FOLDER_LOADING_ROWS {
+                        div { class: "open-file-row placeholder", aria_hidden: true,
+                            span { class: "skeleton", style: "width: 14px; height: 14px" }
+                            span { class: "skeleton skeleton-line", style: "width: {width}" }
                         }
-                    },
-                    Loadable::Failed(error) => rsx! {
-                        span { class: "list-empty", "{format::sentence(error)}" }
-                    },
-                    Loadable::Loaded(listing) => rsx! {
-                        if folder_rows == 0 {
-                            span { class: "list-empty",
-                                if segment.is_empty() {
-                                    "This folder holds no folder."
-                                } else {
-                                    "No folder here holds \"{segment}\"."
-                                }
-                            }
-                        }
-                        if listing.completeness == Completeness::Truncated {
-                            span { class: "list-empty",
-                                "This folder holds too many entries: some folders are left out."
-                            }
-                        }
-                    },
+                    }
+                }
+                for note in folder_field::list_notes(style, &list, &text) {
+                    span { class: "list-empty", "{note}" }
                 }
             }
             span { class: "folder-note",

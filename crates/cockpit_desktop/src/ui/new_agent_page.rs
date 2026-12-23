@@ -1,25 +1,25 @@
 //! The new agent page (Ctrl+N), a tab of the docks (`ui/pages.rs`): the machine, profile and
 //! project, then a folder to start in or a session to resume.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use cockpit_app::daemon_label::DaemonPlace;
-use cockpit_app::format;
 use cockpit_app::machine::MachineId;
-use cockpit_app::path_style::{self, PathStyle};
 use cockpit_app::prefs::ProfileColor;
 use cockpit_app::state::actions::{self, StartField};
 use cockpit_app::state::folder_field::{self, FieldOwner};
 use cockpit_app::state::model_menu::{self, ModelMenu};
+use cockpit_app::state::new_agent_form::{
+    self, AUTOMATIC, FormProject, FormProjects, RECENT_FOLDERS, RecentFolders, RecentRow,
+};
 use cockpit_app::state::pages::{self, PageKey};
-use cockpit_app::state::profiles::{self, ProfileLabel};
-use cockpit_app::state::projects::{self, ProjectKey};
 use cockpit_app::state::prompt_box::PromptField;
 use cockpit_app::state::{
-    AppState, FormMenu, Loadable, NewAgentForm, NewAgentTab, claude_defaults, machine_picker,
+    FormMenu, NewAgentForm, NewAgentTab, claude_defaults, machine_picker, profiles,
 };
-use cockpit_protocol::{MAX_TITLE_CHARS, Timestamp};
+use cockpit_app::{format, path_style};
+use cockpit_protocol::MAX_TITLE_CHARS;
 use dioxus::prelude::*;
 use rfd::AsyncFileDialog;
 
@@ -39,15 +39,9 @@ use crate::ui::voice::stop_dictation_first;
 use crate::voice_desk::VoiceDesk;
 use crate::voice_state::Destination;
 
-/// Recent folders the new agent page offers.
-const RECENT_FOLDERS: usize = 6;
-
 /// The widths of the rows that stand for folders and sessions on their way.
 pub(super) const PLACEHOLDER_WIDTHS: [&str; RECENT_FOLDERS] =
     ["72%", "58%", "66%", "50%", "62%", "54%"];
-
-/// The project choice that lets the app pick the project from the folder.
-const AUTOMATIC: &str = "Automatic";
 
 const NAME_FIELD_ID: &str = "new-agent-name";
 const NEW_AGENT_MACHINE_ID: &str = "new-agent-machine";
@@ -130,7 +124,6 @@ fn NewAgentTarget(form: NewAgentForm) -> Element {
     let machine_open = form.menu == Some(FormMenu::Machine);
     let profile_open = form.menu == Some(FormMenu::Profile);
     let project_open = form.menu == Some(FormMenu::Project);
-    let project_button = projects.button();
     let project_shown = match (&projects.picked, &projects.automatic) {
         (Some(picked), _) => picked.name.clone(),
         (None, Some(automatic)) => format!("{AUTOMATIC} {}", automatic.name),
@@ -189,9 +182,9 @@ fn NewAgentTarget(form: NewAgentForm) -> Element {
                             aria_expanded: project_open,
                             title: if project_open { String::new() } else { format!("{project_shown}: the project the sidebar shows the agent under. Picking one lists its folders.") },
                             onclick: toggle_project,
-                            if projects.picked.is_some() {
-                                ProjectSwatch { project: project_button.clone() }
-                                span { class: "menu-button-label", "{project_button.name}" }
+                            if let Some(picked) = &projects.picked {
+                                ProjectSwatch { project: picked.clone() }
+                                span { class: "menu-button-label", "{picked.name}" }
                             } else {
                                 "{AUTOMATIC}"
                                 if let Some(automatic) = &projects.automatic {
@@ -235,21 +228,11 @@ fn change_form(cockpit: Cockpit, change: impl FnOnce(&mut NewAgentForm)) {
     cockpit.update(|state| actions::with_new_agent_form(state, change));
 }
 
-/// A folder's parent, with its separator at the end, and its own name: "/work/" and "parser".
-fn folder_parts(folder: &Path) -> (String, String) {
-    let style = PathStyle::of(folder);
-    let folder = folder.to_string_lossy();
-    match (style.parent(&folder), style.file_name(&folder)) {
-        (Some(parent), Some(name)) => (style.folder_text(parent), name.to_owned()),
-        _ => (String::new(), style.shown(&folder).into_owned()),
-    }
-}
-
 /// A path on one line, cut at its start since its end tells folders apart: the parent dim, the
 /// folder's own name bright.
 #[component]
 pub(super) fn FolderPath(folder: PathBuf) -> Element {
-    let (parent, name) = folder_parts(&folder);
+    let (parent, name) = path_style::parent_and_name(&folder);
     rsx! {
         span { class: "mono folder-path", title: "{path_style::shown(&folder)}",
             span { class: "folder-path-text",
@@ -276,57 +259,26 @@ fn StartForm(form: NewAgentForm) -> Element {
     let folder_seed = use_hook(|| typed_folder.clone());
     let name_seed = use_hook(|| cockpit.drafts.peek().new_agent.name.clone());
     // Without a name, the daemon names the agent after its first message, else its folder.
-    let typed_folder_path = typed_folder.trim();
-    let default_name = if typed_folder_path.is_empty() && typed_prompt.trim().is_empty() {
-        "Its first message's first line, or its folder's name".to_owned()
-    } else {
-        cockpit_protocol::default_title(Some(&typed_prompt), Path::new(typed_folder_path))
-    };
+    let default_name = new_agent_form::default_name(&typed_prompt, &typed_folder);
     let focus = use_hook(|| actions::start_focus(&cockpit.drafts.peek()));
     // The recent folder under the pointer, the one row lit. The field's folder is only marked.
     let mut pointed = use_signal(|| None::<PathBuf>);
-    let (folders, machine, local, sessions_loading, folders_unknown, picked_project) = {
+    let (recent, machine, local, folders_unknown) = {
         let state = cockpit.state.read();
-        let picked = form.project.as_ref();
         let chosen = state.machines.get(form.machine);
-        let mut folders: Vec<RecentRow> = projects::recent_folders(&state, form.machine, picked)
-            .into_iter()
-            .map(|folder| RecentRow {
-                profile: profiles::label(&state, form.machine, folder.recent.profile),
-                // Once a project is picked, every row is its own.
-                project: (picked.is_none() && folder.project != ProjectKey::None)
-                    .then(|| FormProject::new(&state, folder.project)),
-                folder: folder.recent.folder,
-                used: folder.recent.used,
-            })
-            .collect();
-        folders.truncate(RECENT_FOLDERS);
-        let loading = chosen.is_none_or(|known| {
-            matches!(known.sessions, Loadable::NotRequested | Loadable::Loading)
-        });
         // The system's picker shows this computer's folders, which a daemon over SSH cannot use.
         let local = form.machine == local::THIS
             && chosen.is_some_and(|known| known.daemon.place != DaemonPlace::Ssh);
         let machine = chosen.map_or_else(String::new, |known| known.daemon.machine.clone());
         (
-            folders,
+            RecentFolders::of(&state, &form),
             machine,
             local,
-            loading,
             chosen.is_some_and(|known| known.folders_unknown),
-            // "No project" lists every folder, under the usual label.
-            picked
-                .filter(|key| **key != ProjectKey::None)
-                .map(|key| projects::look(&state, key).name),
         )
     };
-    // The past sessions bring more recent folders: rows stand for them until they arrive, so the
-    // list does not grow under the pointer.
-    let placeholders = if sessions_loading {
-        RECENT_FOLDERS.saturating_sub(folders.len())
-    } else {
-        0
-    };
+    let placeholders = recent.placeholders();
+    let recent_heading = recent.heading();
     let now = now();
     let can_start = !typed_folder.trim().is_empty() && !form.starting;
     let voice: VoiceDesk = use_context();
@@ -436,7 +388,7 @@ fn StartForm(form: NewAgentForm) -> Element {
                 }
                 if folders_unknown {
                     span { class: "page-note",
-                        "The daemon is older than this app and does not list folders as you type. Update the daemon to get them."
+                        "{folder_field::FOLDERS_UNKNOWN}"
                     }
                 }
                 if let Some(error) = &form.error {
@@ -445,15 +397,11 @@ fn StartForm(form: NewAgentForm) -> Element {
             }
             if let Some(list) = form.folders.clone() {
                 FolderRows { list, owner: FieldOwner::NewAgent, escape: "Esc for the recent folders" }
-            } else if !folders.is_empty() || placeholders > 0 {
+            } else if !recent.rows.is_empty() || placeholders > 0 {
                 div { class: "field-group",
                     span { class: "field-label loading-note",
-                        if let Some(name) = &picked_project {
-                            "Recent folders in {name}"
-                        } else {
-                            "Recent folders"
-                        }
-                        if sessions_loading {
+                        "{recent_heading}"
+                        if recent.loading {
                             span { class: "spinner", role: "status", aria_label: "Loading the recent folders" }
                         }
                     }
@@ -462,7 +410,7 @@ fn StartForm(form: NewAgentForm) -> Element {
                         role: "radiogroup",
                         aria_label: "Recent folders",
                         onmouseleave: move |_| pointed.set(None),
-                        for RecentRow { folder, used, profile, project } in folders {
+                        for RecentRow { folder, used, profile, project } in recent.rows {
                             {
                                 let shown = path_style::shown(&folder);
                                 let checked = typed_folder == shown;
@@ -523,10 +471,10 @@ fn StartForm(form: NewAgentForm) -> Element {
                         }
                     }
                 }
-            } else if let Some(name) = picked_project {
+            } else if let Some(name) = &recent.project {
                 div { class: "field-group",
-                    span { class: "field-label", "Recent folders in {name}" }
-                    span { class: "page-note", "No recent folder of {name} on {machine}. Type its folder above." }
+                    span { class: "field-label", "{recent_heading}" }
+                    span { class: "page-note", {new_agent_form::no_recent_folder(name, &machine)} }
                 }
             }
         }
@@ -608,85 +556,16 @@ fn pick_machine(cockpit: Cockpit, machine: MachineId) {
     }
 }
 
-/// A recent folder of the new agent page. Its project shows only while none is picked.
-struct RecentRow {
-    folder: PathBuf,
-    used: Timestamp,
-    profile: Option<ProfileLabel>,
-    project: Option<FormProject>,
-}
-
-/// A project as the new agent page shows it.
-#[derive(Debug, Clone, PartialEq)]
-struct FormProject {
-    key: ProjectKey,
-    name: String,
-    /// The color's CSS value, `None` for "No project".
-    color: Option<&'static str>,
-    temporary: bool,
-}
-
-impl FormProject {
-    fn new(state: &AppState, key: ProjectKey) -> Self {
-        let look = projects::look(state, &key);
-        Self {
-            key,
-            name: look.name,
-            color: look.color.map(ProfileColor::css),
-            temporary: look.temporary,
-        }
-    }
-}
-
-/// The new agent page's project menu: the project picked, the one the folder would give, and
-/// every project the agent can join.
-#[derive(Debug, Clone, PartialEq)]
-struct FormProjects {
-    picked: Option<FormProject>,
-    /// What "Automatic" gives, when the app can tell before the agent starts.
-    automatic: Option<FormProject>,
-    targets: Vec<FormProject>,
-}
-
-impl FormProjects {
-    fn new(state: &AppState, form: &NewAgentForm, folder: &str) -> Self {
-        let automatic = (!folder.is_empty())
-            .then(|| projects::for_new_agent(state, form.machine, Path::new(folder)))
-            .flatten()
-            .map(|key| FormProject::new(state, key));
-        Self {
-            picked: form.project.clone().map(|key| FormProject::new(state, key)),
-            automatic,
-            targets: projects::move_targets(state)
-                .into_iter()
-                .map(|key| FormProject::new(state, key))
-                .collect(),
-        }
-    }
-
-    /// What the menu's button shows: the project picked, else the automatic one.
-    fn button(&self) -> FormProject {
-        self.picked
-            .clone()
-            .or_else(|| self.automatic.clone())
-            .unwrap_or_else(|| FormProject {
-                key: ProjectKey::None,
-                name: "Project".to_owned(),
-                color: None,
-                temporary: true,
-            })
-    }
-}
-
 /// A project's color square: dashed for a temporary project, gray for "No project".
 #[component]
 fn ProjectSwatch(project: FormProject) -> Element {
-    let class = match (project.color, project.temporary) {
+    let color = project.color.map(ProfileColor::css);
+    let class = match (color, project.temporary) {
         (None, _) => "menu-swatch none",
         (Some(_), true) => "menu-swatch temporary",
         (Some(_), false) => "menu-swatch",
     };
-    let style = projects_tab::swatch_style(project.color);
+    let style = projects_tab::swatch_style(color);
     rsx! {
         span { class, style, aria_hidden: true }
     }
@@ -697,10 +576,7 @@ fn ProjectSwatch(project: FormProject) -> Element {
 fn FormProjectMenu(projects: FormProjects) -> Element {
     let cockpit: Cockpit = use_context();
     let automatic = projects.picked.is_none();
-    let automatic_note = projects.automatic.as_ref().map_or_else(
-        || "From the folder's rules and repository".to_owned(),
-        |project| format!("{}, from the folder", project.name),
-    );
+    let automatic_note = projects.automatic_note();
     let picked = projects.picked.map(|project| project.key);
     rsx! {
         div {
@@ -749,38 +625,5 @@ fn FormProjectMenu(projects: FormProjects) -> Element {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_folder_splits_into_its_parent_and_its_name() {
-        assert_eq!(
-            folder_parts(Path::new("/work/tools/parser")),
-            ("/work/tools/".to_owned(), "parser".to_owned())
-        );
-        assert_eq!(
-            folder_parts(Path::new("/work")),
-            ("/".to_owned(), "work".to_owned())
-        );
-        assert_eq!(
-            folder_parts(Path::new("/")),
-            (String::new(), "/".to_owned())
-        );
-        assert_eq!(
-            folder_parts(Path::new("C:/work/parser")),
-            (r"C:\work\".to_owned(), "parser".to_owned())
-        );
-        assert_eq!(
-            folder_parts(Path::new(r"C:\work")),
-            (r"C:\".to_owned(), "work".to_owned())
-        );
-        assert_eq!(
-            folder_parts(Path::new("C:/")),
-            (String::new(), r"C:\".to_owned())
-        );
     }
 }

@@ -12,8 +12,8 @@ use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::product::Product;
 use cockpit_app::state::profile_usage::{self, UsageRefresh};
 use cockpit_app::state::profiles::{
-    self, AddProfileForm, Billing, CardUsage, ChoiceDetail, ProfileChoice, ProfileLabel,
-    ProfilesPage, ProfilesView, RemoveBlock, SignIns,
+    self, AddProfileForm, Billing, CardUsage, ProfileChoice, ProfileLabel, ProfilesPage,
+    ProfilesView, RemoveBlock, SignIns,
 };
 use cockpit_app::state::sign_in_card::{self, Emphasis, StatusTone, TextPart};
 use cockpit_app::state::{
@@ -452,7 +452,11 @@ fn ProfileItem(choice: ProfileChoice, chosen: bool, on_pick: EventHandler<Profil
                         span { class: "default-word", "default" }
                     }
                 }
-                span { class: "acct-item-detail", {choice_detail(choice.program.harness(), choice.detail)} }
+                span { class: "acct-item-detail",
+                    for part in choice.detail.parts(choice.program.harness()) {
+                        span { class: if part.warns { "warn" } else { "" }, "{part.text}" }
+                    }
+                }
             }
             if chosen {
                 Icon { kind: IconKind::Check, size: 14 }
@@ -463,38 +467,6 @@ fn ProfileItem(choice: ProfileChoice, chosen: bool, on_pick: EventHandler<Profil
 
 fn percent_text(percent: Option<u8>) -> String {
     percent.map_or_else(|| "?".to_owned(), |percent| format!("{percent}%"))
-}
-
-fn choice_detail(harness: HarnessKind, detail: ChoiceDetail) -> Element {
-    match detail {
-        ChoiceDetail::OwnModels => rsx! { "Its own sign-in and models" },
-        ChoiceDetail::Console => match harness {
-            HarnessKind::ClaudeCode => rsx! { "API billing (Console), billed per token" },
-            HarnessKind::Codex | HarnessKind::Acp => rsx! { "API key, billed per token" },
-        },
-        ChoiceDetail::Environment => {
-            rsx! { "API key or token from the environment, no plan limits" }
-        }
-        ChoiceDetail::NotSignedIn => rsx! {
-            span { class: "warn", "{sign_in_card::NOT_SIGNED_IN}" }
-        },
-        ChoiceDetail::Provider(route) => rsx! {
-            "{format::route_label(route)}, no Claude login needed"
-        },
-        ChoiceDetail::Plan {
-            five_hour,
-            seven_day,
-        } => {
-            let near = five_hour.is_some_and(|percent| percent >= format::CLOSE_TO_LIMIT_PERCENT);
-            let five = percent_text(five_hour);
-            let seven = percent_text(seven_day);
-            rsx! {
-                "Subscription · "
-                span { class: if near { "warn" } else { "" }, "5-hour {five}" }
-                " · 7-day {seven}"
-            }
-        }
-    }
 }
 
 /// The plan card's profiles, the selected agent's first, under "Plans" and two tools: a refresh

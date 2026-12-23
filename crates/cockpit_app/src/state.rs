@@ -58,6 +58,7 @@ pub mod menu_keys;
 pub mod message_origin;
 pub mod model_menu;
 pub mod move_progress;
+pub mod new_agent_form;
 pub mod notes;
 pub mod notification_ledger;
 pub mod notification_levels;

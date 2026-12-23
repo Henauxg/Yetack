@@ -93,6 +93,7 @@ Ideas and fixes noted for later. None of them is planned yet.
 - **The phone's size stays on a shared terminal.** A terminal opened on the phone takes the size of its screen, and keeps it once that screen closes. A desktop that shows it too draws output laid out for the phone until its pane changes size. The desktop could give the terminal its own size again as its window gets the focus, or the daemon could keep a size per client.
 - **What the phone's file page lacks.** Its lines cannot be quoted in a message, as mockup 25 has it, the whole file cannot be copied, and the lines a new read changed are not marked. The desktop's file view has the last two.
 - **What the phone's agent menu lacks.** Mockup 12 has "Find in the chat" and "More", which holds the rest of the row's menu, and mockup 37 the agent map. The phone has none of the three yet. The find can wait.
+- **What the phone's new agent form lacks.** Its first message takes no image and lists no commands on "/", and the profile menu has no "Manage profiles", since the phone has no page for them. A message typed there is lost when Android ends the app, unlike one typed in an agent's chat.
 - **The host of an MCP sign-in page.** The app opens the link Claude Code gives without a word on where it goes, on the desktop and on the phone. The box could show the page's host before it opens.
 
 ## Not checked yet

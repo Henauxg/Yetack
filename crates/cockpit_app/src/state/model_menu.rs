@@ -10,6 +10,7 @@ use cockpit_protocol::{
 };
 
 use super::app_state::AppState;
+use super::composer::DEFAULT_MODEL;
 use super::product::Product;
 use super::requests::{Outgoing, Purpose};
 use super::{harnesses, profiles};
@@ -199,6 +200,17 @@ impl ModelMenu {
         }
     }
 
+    /// How a page's model reads: `None` leaves it to the program.
+    pub fn form_label(&self, model: Option<&str>) -> String {
+        model.map_or_else(
+            || DEFAULT_MODEL.to_owned(),
+            |model| {
+                self.chosen(model)
+                    .map_or_else(|| model.to_owned(), |choice| choice.label.clone())
+            },
+        )
+    }
+
     /// The efforts of `model`, or of the default model for `None`: none while the program lists its
     /// models or for an ACP agent, and the usual ones for a model it did not list.
     pub fn efforts(&self, model: Option<&str>) -> Vec<Effort> {
@@ -275,6 +287,15 @@ pub fn default_mode(harness: HarnessKind) -> Option<PermissionMode> {
         HarnessKind::Codex => Some(PermissionMode::Auto),
         HarnessKind::Acp => Some(PermissionMode::Default),
     }
+}
+
+/// What a page's mode menu says under "Default", which only Claude Code has.
+pub const DEFAULT_MODE_NOTE: &str = "The mode your Claude Code settings choose";
+
+/// How a page's mode reads: without a choice, that of the mode the agent starts in.
+pub fn form_mode_label(harness: HarnessKind, mode: Option<PermissionMode>) -> &'static str {
+    mode.or(default_mode(harness))
+        .map_or("Default mode", |mode| format::mode_label(harness, mode))
 }
 
 /// A model menu opens for a profile of `machine`: the app asks again for the lists that failed.
@@ -366,6 +387,26 @@ pub(super) mod tests {
 
     fn side() -> ProfileId {
         ProfileId::new(1)
+    }
+
+    #[test]
+    fn a_page_without_a_mode_shows_the_one_the_agent_starts_in() {
+        let label = |harness| form_mode_label(harness, None);
+
+        assert_eq!(label(HarnessKind::ClaudeCode), "Default mode");
+        assert_eq!(label(HarnessKind::Codex), "Auto review");
+    }
+
+    #[test]
+    fn a_page_shows_its_model_as_the_menu_names_it() {
+        let menu = ModelMenu::of_agent(
+            &listed_state(),
+            &listed_state().agents[&AgentId::new(1)].summary,
+        );
+
+        assert_eq!(menu.form_label(None), DEFAULT_MODEL);
+        assert_eq!(menu.form_label(Some("model-small")), "Model Small");
+        assert_eq!(menu.form_label(Some("model-old")), "model-old");
     }
 
     /// Two models, the first one with a level Claude Code lacks and the second one without any.

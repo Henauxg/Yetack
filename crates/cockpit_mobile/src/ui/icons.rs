@@ -14,6 +14,7 @@ pub enum IconKind {
     ChevronDown,
     ChevronRight,
     Circle,
+    Clock,
     Close,
     Collapse,
     Copy,
@@ -62,6 +63,9 @@ impl IconKind {
             Self::ChevronDown => r#"<path d="M6 9l6 6 6-6"></path>"#,
             Self::ChevronRight => r#"<path d="M9 6l6 6-6 6"></path>"#,
             Self::Circle => r#"<circle cx="12" cy="12" r="8"></circle>"#,
+            Self::Clock => {
+                r#"<circle cx="12" cy="12" r="8"></circle><path d="M12 8v4l3 2"></path>"#
+            }
             Self::Close => r#"<path d="M6 6l12 12"></path><path d="M18 6L6 18"></path>"#,
             Self::Collapse => r#"<path d="M7 4l5 5 5-5"></path><path d="M7 20l5-5 5 5"></path>"#,
             Self::Copy => {

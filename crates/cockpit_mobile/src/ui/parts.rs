@@ -115,6 +115,7 @@ pub fn Button(
     /// Its action runs: it spins, and takes no tap.
     #[props(default)]
     busy: bool,
+    #[props(default)] disabled: bool,
     #[props(default)] grow: bool,
     /// It submits its form, which handles it: Enter in a field presses it too. Any other button of
     /// a form only does its own `onclick`.
@@ -128,7 +129,7 @@ pub fn Button(
         button {
             class: if grow { "{class} grow" } else { "{class}" },
             r#type: if submits { "submit" } else { "button" },
-            disabled: busy,
+            disabled: busy || disabled,
             onclick: move |_| {
                 if let Some(onclick) = onclick {
                     onclick.call(());

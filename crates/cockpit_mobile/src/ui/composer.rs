@@ -4,7 +4,7 @@
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::composer::{EndButton, STOP_AFTER_SEND};
-use cockpit_app::state::{actions, agent_options, model_menu};
+use cockpit_app::state::{Utf16Offset, actions, agent_options, model_menu};
 use cockpit_protocol::{AgentId, HarnessKind, PermissionMode, PromptDelivery};
 use dioxus::prelude::*;
 
@@ -45,6 +45,13 @@ pub fn focus_field(id: String) {
     }
 }
 
+/// Writes `text` into the field `id` names, with the caret at `caret`, else at the end.
+pub fn write_field(id: String, text: String, caret: Option<Utf16Offset>) {
+    if let Err(error) = document::eval(FIELD_TEXT_SCRIPT).send((id, text, caret)) {
+        tracing::warn!("cannot write a field: {error}");
+    }
+}
+
 #[component]
 pub fn Composer(agent: AgentId) -> Element {
     let phone: Phone = use_context();
@@ -63,14 +70,11 @@ pub fn Composer(agent: AgentId) -> Element {
         writes();
         let drafts = phone.drafts.peek();
         let text = drafts.draft(agent).map(|draft| draft.text.clone());
-        let message = (
+        write_field(
             written_id.clone(),
             text.unwrap_or_default(),
             drafts.written_caret(agent),
         );
-        if let Err(error) = document::eval(FIELD_TEXT_SCRIPT).send(message) {
-            tracing::warn!("cannot write the message field: {error}");
-        }
     });
     let view = composer_view::view(
         &phone.state.read(),

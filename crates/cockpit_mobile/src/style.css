@@ -5124,6 +5124,198 @@ button.message-row:active {
   animation: fade-out var(--motion-out) var(--ease-in) forwards;
 }
 
+/* The new agent form. */
+
+.form.resting {
+  opacity: 0.7;
+  transition: opacity var(--motion-in) var(--ease);
+}
+.field-row > .fl {
+  flex: 1 1 0;
+}
+.form-hint {
+  color: var(--dim);
+  font-size: 12.5px;
+}
+.pick-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  text-align: left;
+}
+.pick-field:active {
+  background: var(--pressed);
+}
+.pick-field > .icon {
+  margin-left: auto;
+  color: var(--muted);
+}
+.pick-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pick-text.none {
+  color: var(--faint);
+}
+.pick-aside {
+  color: var(--dim);
+}
+.profile-dot {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--profile);
+}
+
+/* A path keeps its end, which tells folders apart: the part before its name gives way. */
+.folder-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  font-size: 13.5px;
+  white-space: nowrap;
+}
+.folder-parent {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dim);
+}
+.folder-name {
+  flex: 0 1 auto;
+  min-width: 40%;
+  max-width: max-content;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composer-input.first-message {
+  min-height: 96px;
+}
+.first-message + .composer-tools .menu-button {
+  min-width: 0;
+}
+
+.folder-form {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px 6px;
+}
+.row-aside {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+  font-size: 12.5px;
+}
+.choice:disabled .row-aside {
+  color: var(--faint);
+}
+.choice-sub .warns {
+  color: var(--amber);
+}
+.title-note {
+  float: right;
+}
+
+.sheet-filter.sessions-search {
+  margin: 0;
+}
+.sessions-search .sheet-filter-input:placeholder-shown {
+  text-overflow: ellipsis;
+}
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 16px;
+  color: var(--text-soft);
+  font-size: 13.5px;
+}
+.check-row input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--teal);
+}
+.session-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 6px 4px 6px 16px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.session-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.session-title,
+.session-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-title {
+  font-size: 14.5px;
+}
+.session-line {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.session-hit {
+  border-radius: 3px;
+  background: var(--amber-fill);
+  color: var(--amber);
+}
+.session-text .folder-path {
+  font-size: 12.5px;
+}
+.session-text .folder-name {
+  color: var(--dim);
+}
+.session-meta {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.session-row .button {
+  flex: none;
+  min-width: 72px;
+  min-height: 44px;
+  padding: 0 8px;
+}
+/* Most programs answer before the line shows. */
+.program-starting {
+  animation: fade-in var(--motion-in) var(--ease-out) 1s backwards;
+}
+.sessions-foot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px 20px;
+  color: var(--dim);
+  font-size: 12.5px;
+}
+
 /* After the rules it turns off. */
 @media (prefers-reduced-motion: reduce) {
   :root {

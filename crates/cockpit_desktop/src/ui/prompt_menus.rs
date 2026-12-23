@@ -7,7 +7,7 @@ use std::rc::Rc;
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::agent_options::{self, AgentOptions, ModelLabel};
-use cockpit_app::state::claude_defaults::{Lookup, PageDefaults};
+use cockpit_app::state::claude_defaults::PageDefaults;
 use cockpit_app::state::composer::DEFAULT_MODEL;
 use cockpit_app::state::model_menu::{self, Listing, ModelMenu};
 use cockpit_app::state::product::Product;
@@ -18,15 +18,6 @@ use dioxus::prelude::*;
 use crate::connection::Cockpit;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::{Presence, use_presence};
-
-/// The label and the icon of a page's mode button: without a choice, those of the mode the agent
-/// starts in.
-fn mode_button(harness: HarnessKind, mode: Option<PermissionMode>) -> (&'static str, IconKind) {
-    match mode.or(model_menu::default_mode(harness)) {
-        Some(mode) => (format::mode_label(harness, mode), mode_icon(mode)),
-        None => ("Default mode", mode_icon(PermissionMode::Default)),
-    }
-}
 
 /// The models of the agent's program.
 fn agent_models(cockpit: Cockpit, agent: AgentId) -> Option<ModelMenu> {
@@ -100,12 +91,7 @@ pub fn ModelButton(pick: ModelPick) -> Element {
         ModelPick::Agent { .. } | ModelPick::Options { .. } => None,
         ModelPick::Form {
             effort, defaults, ..
-        } => effort
-            .or(match &defaults.effort {
-                Lookup::Known(known) => Some(known.effort),
-                Lookup::Asking | Lookup::Nothing => None,
-            })
-            .map(format::effort_label),
+        } => defaults.shown_effort(*effort).map(format::effort_label),
     };
     let level = use_presence(shown_effort);
     match pick {
@@ -166,12 +152,7 @@ pub fn ModelButton(pick: ModelPick) -> Element {
             on_model,
             on_effort,
         } => {
-            let model_label = match &model {
-                Some(model) => menu
-                    .chosen(model)
-                    .map_or_else(|| model.clone(), |choice| choice.label.clone()),
-                None => DEFAULT_MODEL.to_owned(),
-            };
+            let model_label = menu.form_label(model.as_deref());
             rsx! {
                 div { class: "menu-anchor",
                     button {
@@ -239,7 +220,11 @@ pub fn ModeButton(pick: ModePick) -> Element {
             on_toggle,
             on_mode,
         } => {
-            let (label, icon) = mode_button(harness, mode);
+            let label = model_menu::form_mode_label(harness, mode);
+            let icon = mode_icon(
+                mode.or(model_menu::default_mode(harness))
+                    .unwrap_or_default(),
+            );
             rsx! {
                 div { class: "menu-anchor",
                     button {
@@ -475,10 +460,7 @@ fn FormModelMenu(
     let default_model = model.is_none();
     let default_effort = effort.is_none();
     let program = menu.product.name();
-    let default_source = match &defaults.model {
-        Some(name) => format!(" {name}, from your settings"),
-        None => format!(" from your {program} settings"),
-    };
+    let default_source = defaults.model_source(menu.product);
     let efforts = menu.efforts(model.as_deref());
     let two_rows = model_menu::takes_two_rows(&efforts);
     let has_efforts = !efforts.is_empty() || menu.listing != Listing::Ready;
@@ -497,7 +479,7 @@ fn FormModelMenu(
                 class: if default_model { "menu-item chosen" } else { "menu-item" },
                 aria_pressed: default_model,
                 onclick: move |_| pick_model(None),
-                span { "Default" span { class: "muted", "{default_source}" } }
+                span { "Default" span { class: "muted", " {default_source}" } }
                 if default_model {
                     Icon { kind: IconKind::Check, size: 14 }
                 }
@@ -524,20 +506,12 @@ fn FormModelMenu(
                 div { class: "menu-divider" }
                 div { class: "menu-title-row",
                     span { class: "menu-title", "Effort" }
-                    match &defaults.effort {
-                        Lookup::Known(known) => rsx! {
-                            span { class: "menu-title default-note",
-                                "Default is "
-                                strong { "{format::effort_label(known.effort)}" }
-                                if let Some(model) = &known.model {
-                                    " for {model}"
-                                }
-                            }
-                        },
-                        Lookup::Asking => rsx! {
-                            span { class: "menu-title default-note", "Default is …" }
-                        },
-                        Lookup::Nothing => rsx! {},
+                    if let Some(note) = defaults.effort_note() {
+                        span { class: "menu-title default-note",
+                            "{note.before}"
+                            strong { "{note.level}" }
+                            "{note.after}"
+                        }
                     }
                 }
                 div {
@@ -582,7 +556,7 @@ fn FormModeMenu(
                     aria_pressed: mode.is_none(),
                     onclick: move |_| on_mode.call(None),
                     span { "Default" }
-                    span { class: "muted small", "The mode your Claude Code settings choose" }
+                    span { class: "muted small", "{model_menu::DEFAULT_MODE_NOTE}" }
                 }
             }
             for choice in modes {
@@ -596,22 +570,5 @@ fn FormModeMenu(
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_page_without_a_mode_shows_the_one_the_agent_starts_in() {
-        let claude_code = mode_button(HarnessKind::ClaudeCode, None);
-        let codex = mode_button(HarnessKind::Codex, None);
-
-        assert_eq!(
-            claude_code,
-            ("Default mode", mode_icon(PermissionMode::Default))
-        );
-        assert_eq!(codex, ("Auto review", mode_icon(PermissionMode::Auto)));
     }
 }

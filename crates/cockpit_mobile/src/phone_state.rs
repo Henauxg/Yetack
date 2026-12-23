@@ -14,8 +14,8 @@ use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::terminals::{self, DockedTerminal};
 use cockpit_app::state::{
-    AppState, Outgoing, SelectionRule, Shown, ShownServers, TerminalsShown, ViewMode, actions,
-    grouping,
+    AppState, FormMenu, Outgoing, SelectionRule, Shown, ShownServers, TerminalsShown, ViewMode,
+    actions, grouping,
 };
 use cockpit_protocol::{AgentId, Image, TerminalId, is_pdf_name};
 use strum::VariantArray;
@@ -35,6 +35,10 @@ pub const MAX_SCREENS: usize = 4;
 /// A screen over the agents list, which is always at the bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
+    /// The form that starts an agent or resumes a session.
+    NewAgent,
+    /// The folder the form's agent starts in.
+    NewAgentFolder,
     Machines,
     AddServer,
     SshKey,
@@ -59,6 +63,8 @@ pub enum Screen {
 /// A menu that slides up from the bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Picker {
+    /// A menu of the new agent form.
+    NewAgent(FormMenu),
     Project,
     Machine,
     Grouping,
@@ -556,6 +562,7 @@ impl PhoneState {
                 .agents
                 .get(&shown.agent)
                 .is_some_and(|entry| entry.terminals.tab(shown.terminal).is_some()),
+            Picker::NewAgent(_) => state.ui.pages.new_agent().is_some(),
             Picker::Project | Picker::Machine | Picker::Grouping => true,
         })
     }
@@ -604,7 +611,9 @@ impl PhoneState {
                 self.screens.pop_if(|below| *below == Screen::Blocks(agent));
             }
             Some(
-                Screen::AddServer
+                Screen::NewAgent
+                | Screen::NewAgentFolder
+                | Screen::AddServer
                 | Screen::SshKey
                 | Screen::Agent(_)
                 | Screen::Tabs(_)

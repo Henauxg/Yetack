@@ -26,6 +26,13 @@ pub fn Agents() -> Element {
     rsx! {
         header { class: "appbar flat home",
             div { class: "appbar-title", h1 { class: "t", "Agents" } }
+            if !state.machines.is_empty() {
+                TapButton {
+                    icon: IconKind::Plus,
+                    label: "New agent",
+                    onclick: move |()| open_new_agent(phone),
+                }
+            }
             TapButton {
                 icon: IconKind::Server,
                 label: if marked { "Machines, one needs a look" } else { "Machines" },
@@ -61,6 +68,10 @@ pub fn Agents() -> Element {
             }
         }
     }
+}
+
+fn open_new_agent(phone: Phone) {
+    phone.update_form(PhoneState::open_new_agent);
 }
 
 /// Why the list is empty, and what to do about it.
@@ -148,6 +159,11 @@ fn NoAgents() -> Element {
                 icon: IconKind::Server,
                 title: "No agent",
                 text: "No agent runs on your servers.",
+                Button {
+                    kind: ButtonKind::Primary,
+                    onclick: move |()| open_new_agent(phone),
+                    "New agent"
+                }
                 {machines}
             }
         },

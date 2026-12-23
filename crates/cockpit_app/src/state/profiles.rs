@@ -24,7 +24,7 @@ use super::product::Product;
 use super::profile_copy::CopyProfilesForm;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::NewAgentForm;
-use super::{claude_defaults, folder_field, harnesses, past_sessions, sign_in_card};
+use super::{claude_defaults, folder_field, harnesses, past_sessions, sign_in_card, usage_words};
 use crate::format;
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
@@ -509,6 +509,57 @@ pub enum ChoiceDetail {
     NotSignedIn,
     Provider(ClaudeRoute),
     OwnModels,
+}
+
+/// A part of what the menu says under a profile's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetailPart {
+    pub text: String,
+    /// It calls for a look: no login, or a plan window close to its limit.
+    pub warns: bool,
+}
+
+impl ChoiceDetail {
+    /// The words for a profile of `harness`, one part after the other.
+    pub fn parts(self, harness: HarnessKind) -> Vec<DetailPart> {
+        let plain = |text: &str| DetailPart {
+            text: text.to_owned(),
+            warns: false,
+        };
+        match self {
+            Self::OwnModels => vec![plain("Its own sign-in and models")],
+            Self::Console => vec![plain(match harness {
+                HarnessKind::ClaudeCode => "API billing (Console), billed per token",
+                HarnessKind::Codex | HarnessKind::Acp => "API key, billed per token",
+            })],
+            Self::Environment => vec![plain(
+                "API key or token from the environment, no plan limits",
+            )],
+            Self::NotSignedIn => vec![DetailPart {
+                text: sign_in_card::NOT_SIGNED_IN.to_owned(),
+                warns: true,
+            }],
+            Self::Provider(route) => vec![plain(&format!(
+                "{}, no Claude login needed",
+                format::route_label(route)
+            ))],
+            Self::Plan {
+                five_hour,
+                seven_day,
+            } => vec![
+                plain("Subscription · "),
+                DetailPart {
+                    text: format!("5-hour {}", usage_words::percent_text(five_hour)),
+                    warns: five_hour
+                        .is_some_and(|percent| percent >= format::CLOSE_TO_LIMIT_PERCENT),
+                },
+                plain(&format!(
+                    " · 7-day {}",
+                    usage_words::percent_text(seven_day)
+                )),
+            ],
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1843,6 +1894,42 @@ mod tests {
         assert_eq!(
             picker_title(&state, form),
             "Profile · Lab runs the selected agent"
+        );
+    }
+
+    #[test]
+    fn a_profiles_line_warns_of_a_window_close_to_its_limit_and_of_no_login() {
+        let read = |detail: ChoiceDetail, harness: HarnessKind| {
+            let parts = detail.parts(harness);
+            let text: String = parts.iter().map(|part| part.text.as_str()).collect();
+            let warns = parts.into_iter().find(|part| part.warns);
+            (text, warns.map(|part| part.text))
+        };
+        let plan = |five_hour: Option<u8>| ChoiceDetail::Plan {
+            five_hour,
+            seven_day: Some(55),
+        };
+        let claude = HarnessKind::ClaudeCode;
+
+        assert_eq!(
+            read(plan(Some(81)), claude),
+            (
+                "Subscription · 5-hour 81% · 7-day 55%".to_owned(),
+                Some("5-hour 81%".to_owned())
+            )
+        );
+        assert_eq!(
+            read(plan(None), claude),
+            ("Subscription · 5-hour ? · 7-day 55%".to_owned(), None)
+        );
+        let missing = "Not signed in".to_owned();
+        assert_eq!(
+            read(ChoiceDetail::NotSignedIn, claude),
+            (missing.clone(), Some(missing))
+        );
+        assert_eq!(
+            read(ChoiceDetail::Console, HarnessKind::Codex).0,
+            "API key, billed per token"
         );
     }
 

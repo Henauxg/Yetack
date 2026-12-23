@@ -36,6 +36,42 @@ use crate::machine::MachineId;
 /// How long the search field must stay still before the search inside the conversations starts.
 pub const SEARCH_PAUSE: Duration = Duration::from_millis(500);
 
+/// The headings of the tab's sections.
+pub const TITLED_HEADING: &str = "Title or folder";
+pub const FOUND_HEADING: &str = "Found inside conversations";
+pub const ID_HEADING: &str = "Session with this ID";
+
+pub const SHOW_OLDER: &str = "Show older sessions";
+
+/// The placeholder of the search field. `searches`: the daemon searches the conversations.
+pub fn search_placeholder(searches: bool) -> &'static str {
+    if searches {
+        "Find a session by its title, folder or what was said, or paste its ID"
+    } else {
+        "Find a session by its title or folder"
+    }
+}
+
+/// What the tab says it lists.
+pub fn listed_note(state: &AppState, machine: &str) -> String {
+    let whose = match profiles::resume_profile(state) {
+        Some(_) => "This profile's sessions",
+        None => "Sessions",
+    };
+    format!("{whose} on {machine} that no agent runs now, newest first.")
+}
+
+/// What the tab says when it lists nothing.
+pub fn nothing_listed(state: &AppState, drafts: &Drafts) -> &'static str {
+    if drafts.new_agent.sessions.is_searching() {
+        "No session matches."
+    } else if profiles::resume_profile(state).is_some() {
+        "No past session of this profile."
+    } else {
+        "No past session."
+    }
+}
+
 /// What the "Resume a session" tab keeps of its search and lookup, on the new agent form.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ResumeForm {
@@ -156,6 +192,19 @@ pub enum IdSection {
     /// Only other profiles have it, or none, as the sentence says.
     Missing(String),
     Failed(String),
+}
+
+impl IdSection {
+    /// What the section says in the place of a session.
+    pub fn note(&self) -> Option<String> {
+        match self {
+            Self::Loading => Some("Looking for this session…".to_owned()),
+            Self::Found(_) => None,
+            Self::Running => Some("An agent runs this session now.".to_owned()),
+            Self::Missing(text) => Some(text.clone()),
+            Self::Failed(message) => Some(format!("The session could not be looked up: {message}")),
+        }
+    }
 }
 
 /// "The 100 newest of 540 sessions." under the list, with "Show older sessions".
@@ -1234,6 +1283,41 @@ mod tests {
             unavailable(&state).as_deref(),
             Some("Yetack does not list the past sessions of Codex.")
         );
+    }
+
+    #[test]
+    fn the_tab_says_what_it_lists_and_why_it_lists_nothing() {
+        let (mut state, mut drafts) = resume_tab(Vec::new());
+        let one_profile = (
+            listed_note(&state, "atlas"),
+            nothing_listed(&state, &drafts),
+        );
+        the_machine_mut(&mut state).profiles = vec![
+            profile_of(HarnessKind::ClaudeCode, 0, "Personal"),
+            profile_of(HarnessKind::ClaudeCode, 1, "Work"),
+        ];
+
+        let several = (
+            listed_note(&state, "atlas"),
+            nothing_listed(&state, &drafts),
+        );
+        actions::session_query(&mut drafts, "lexer".to_owned(), Instant::now());
+
+        assert_eq!(
+            one_profile,
+            (
+                "Sessions on atlas that no agent runs now, newest first.".to_owned(),
+                "No past session."
+            )
+        );
+        assert_eq!(
+            several,
+            (
+                "This profile's sessions on atlas that no agent runs now, newest first.".to_owned(),
+                "No past session of this profile."
+            )
+        );
+        assert_eq!(nothing_listed(&state, &drafts), "No session matches.");
     }
 
     #[test]

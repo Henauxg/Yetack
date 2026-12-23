@@ -18,9 +18,9 @@ use cockpit_protocol::{AgentId, Image, Request, TerminalChange, TerminalUpdate, 
 use dioxus::prelude::*;
 use tokio::sync::mpsc;
 
-use crate::demo;
 use crate::key::PhoneKey;
 use crate::needs_user::NeedsUser;
+use crate::new_agent::FormScreen;
 use crate::phone_state::{KeyState, PhoneState, Screen};
 use crate::platform::Platform;
 use crate::saved_agent::SavedAgent;
@@ -31,6 +31,7 @@ use crate::startup::{Run, Startup};
 use crate::storage::Storage;
 use crate::terminal_feed::{Output, TerminalFeed};
 use crate::unsent::{self, Unsent};
+use crate::{demo, demo_new_agent};
 
 /// What the reason of a sign-in that cannot come back calls the device the app runs on.
 const THIS_DEVICE: &str = "this phone";
@@ -113,6 +114,12 @@ impl Phone {
         });
     }
 
+    /// Changes the new agent form, which is in the state and in the drafts.
+    pub fn update_form(&self, update: impl FnOnce(&mut PhoneState, &mut AppState, &mut Drafts)) {
+        let mut drafts = self.drafts;
+        self.update(|state, phone| update(phone, state, &mut drafts.write()));
+    }
+
     /// Changes the phone's own state alone: the views that read the shared one do not render.
     pub fn change_phone(&self, change: impl FnOnce(&mut PhoneState)) {
         let mut phone = self.phone;
@@ -133,10 +140,19 @@ impl Phone {
 
     /// Closes the image or the menu, else the top screen. Leaving an agent's page selects no agent.
     pub fn back(&self) {
-        let leaves = self.phone.peek().leaves_agent();
-        match leaves {
-            Some(agent) => self.update(|state, phone| phone.leave(state, agent)),
-            None => self.change_phone(PhoneState::back),
+        let (leaves, form) = {
+            let phone = self.phone.peek();
+            (phone.leaves_agent(), phone.leaves_form())
+        };
+        match (leaves, form) {
+            (Some(agent), _) => self.update(|state, phone| phone.leave(state, agent)),
+            (None, Some(FormScreen::Form)) => {
+                self.update_form(|phone, state, drafts| phone.leave_new_agent(state, drafts));
+            }
+            (None, Some(FormScreen::Folder)) => {
+                self.update_form(PhoneState::leave_new_agent_folder);
+            }
+            (None, None) => self.change_phone(PhoneState::back),
         }
     }
 
@@ -291,6 +307,7 @@ pub fn use_phone(startup: Startup) -> Phone {
     });
     use_unsent_kept(provided);
     use_page_kept(provided);
+    use_started_shown(provided);
     // The state the app starts with may already need requests, such as an agent the demo opens.
     use_hook(|| provided.update(|_, _| {}));
     provided
@@ -305,6 +322,16 @@ fn use_page_kept(phone: Phone) {
     use_effect(move || {
         if can_reopen() {
             phone.update(|state, phone| phone.reopen(state));
+        }
+    });
+}
+
+/// Opens the page of the agent that the new agent form started.
+fn use_started_shown(phone: Phone) {
+    let started = use_memo(move || phone.phone.read().has_started(&phone.state.read()));
+    use_effect(move || {
+        if started() {
+            phone.update(|state, phone| phone.follow_started(state));
         }
     });
 }
@@ -345,9 +372,15 @@ impl Demo {
     }
 
     /// What `request` gets, and what the daemon says to every client after it.
-    fn answer(&mut self, state: &mut AppState, request: &Request) -> Option<Answered> {
+    fn answer(
+        &mut self,
+        state: &mut AppState,
+        machine: MachineId,
+        request: &Request,
+    ) -> Option<Answered> {
         self.terminals.answer(request).or_else(|| {
             let answer = sample::answer(&self.samples, request)
+                .or_else(|| demo_new_agent::answer(&mut self.samples, state, machine, request))
                 .or_else(|| agent_changes::act(state, request))?;
             Some(Answered {
                 answer,
@@ -396,12 +429,16 @@ async fn answer_still(
         let mut queue = VecDeque::from([*outgoing]);
         while let Some(mut outgoing) = queue.pop_front() {
             let machine = outgoing.machine();
-            if demo.is_some() && matches!(outgoing.request, Request::AgentMcpReconnect(_)) {
-                tokio::time::sleep(agent_changes::RECONNECT_TIME).await;
+            if demo.is_some() {
+                let time = match outgoing.request {
+                    Request::AgentMcpReconnect(_) => agent_changes::RECONNECT_TIME,
+                    _ => demo_new_agent::answer_time(&outgoing.request),
+                };
+                tokio::time::sleep(time).await;
             }
             let answered = demo
                 .as_mut()
-                .and_then(|demo| demo.answer(&mut state.write(), &outgoing.request));
+                .and_then(|demo| demo.answer(&mut state.write(), machine, &outgoing.request));
             let Some(Answered { answer, updates }) = answered else {
                 cockpit_link::refuse(state, drafts, machine, outgoing);
                 continue;
@@ -1107,6 +1144,45 @@ mod tests {
             .draft(agent)
             .map(|draft| draft.text.clone());
         assert_eq!(back.as_deref(), Some("Also the March night."));
+    }
+
+    #[tokio::test]
+    async fn an_agent_started_from_the_form_opens_with_its_message() {
+        use cockpit_app::state::actions;
+
+        let (state, phone) = crate::demo::agents();
+        let known: Vec<AgentId> = state.agents.keys().copied().collect();
+        let startup = Startup {
+            platform: Platform::new().unwrap(),
+            run: Run::Demo(crate::demo::samples(&state)),
+            state,
+            phone,
+            images: PageImages::default(),
+        };
+        let mut dom = VirtualDom::new_with_props(Root, startup);
+        dom.rebuild_in_place();
+        let phone = dom.in_scope(ScopeId::APP, consume_context::<Phone>);
+
+        dom.in_scope(ScopeId::APP, || {
+            phone.update_form(|own, state, drafts| {
+                own.open_new_agent(state, drafts);
+                drafts.new_agent.prompt.text = "Sort the tide table.".to_owned();
+            });
+            phone.change_with_drafts(|state, drafts| actions::start_agent(state, drafts));
+        });
+        let opened = || phone.phone.peek().open_page();
+        run_until(&mut dom, || opened().is_some()).await;
+        let agent = opened().unwrap();
+        let first = || {
+            let state = phone.state.peek();
+            let first = state.agents[&agent].transcript.items().next().cloned();
+            first.map(|item| item.body)
+        };
+        run_until(&mut dom, || first().is_some()).await;
+
+        assert!(!known.contains(&agent), "a new agent");
+        assert_eq!(phone.phone.peek().screens, [Screen::Agent(agent)]);
+        assert_eq!(first(), Some(sample::user("Sort the tide table.")));
     }
 
     #[tokio::test]

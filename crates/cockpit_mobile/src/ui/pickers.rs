@@ -16,6 +16,7 @@ use dioxus::prelude::*;
 use super::agent_menu::{AgentMenu, RenameForm};
 use super::icons::{Icon, IconKind};
 use super::mcp::McpServerMenu;
+use super::new_agent_sheets::{self, FormChoices};
 use super::parts::{Button, ButtonKind};
 use super::presence::{use_last, use_presence};
 use super::{attachments, composer};
@@ -33,6 +34,7 @@ pub fn PickerSheet() -> Element {
         return rsx! {};
     };
     let title = match shown.value {
+        Picker::NewAgent(menu) => new_agent_sheets::title(menu),
         Picker::Project => "Project",
         Picker::Machine => "Machine",
         Picker::Grouping => "Group the agents",
@@ -83,6 +85,7 @@ fn Sheet(picker: Picker, title: &'static str) -> Element {
                     h2 { class: "sheet-title", "{title}" }
                     div { class: "sheet-items",
                         match picker {
+                            Picker::NewAgent(menu) => rsx! { FormChoices { menu } },
                             Picker::Project => rsx! { ProjectChoices {} },
                             Picker::Machine => rsx! { MachineChoices {} },
                             Picker::Grouping => rsx! { GroupingChoices {} },
@@ -603,56 +606,76 @@ fn action_icon(action: MenuAction) -> IconKind {
 
 /// What a row of a menu shows before its name.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Mark {
+pub enum Mark {
     None,
     Server,
     Icon(IconKind),
     /// A project's color.
     Swatch(Option<ProfileColor>),
+    Profile(ProfileColor),
 }
 
 #[component]
-fn ChoiceRow(
+pub fn MarkView(mark: Mark) -> Element {
+    let drawn = match mark {
+        Mark::None => return rsx! {},
+        Mark::Server => rsx! {
+            Icon { kind: IconKind::Server, size: 16 }
+        },
+        Mark::Icon(kind) => rsx! {
+            Icon { kind, size: 18 }
+        },
+        Mark::Swatch(Some(color)) => rsx! {
+            span { class: "swatch", style: "--project: {color.css()}" }
+        },
+        Mark::Swatch(None) => rsx! {
+            span { class: "swatch none" }
+        },
+        Mark::Profile(color) => rsx! {
+            span { class: "profile-dot", style: "--profile: {color.css()}" }
+        },
+    };
+    rsx! {
+        span { class: "choice-mark", {drawn} }
+    }
+}
+
+#[component]
+pub fn ChoiceRow(
     name: String,
     /// What the choice does, under its name.
     sub: Option<String>,
+    /// The same, for words that do not all look alike.
+    detail: Option<Element>,
     mark: Mark,
     count: Option<usize>,
+    /// A word at the right, such as why it cannot be chosen.
+    aside: Option<String>,
+    #[props(default)] disabled: bool,
     chosen: bool,
     onclick: EventHandler<()>,
 ) -> Element {
     rsx! {
         button {
             class: if chosen { "choice chosen" } else { "choice" },
+            r#type: "button",
             aria_pressed: chosen,
+            disabled,
             onclick: move |_| onclick.call(()),
-            match mark {
-                Mark::None => rsx! {},
-                Mark::Server => rsx! {
-                    span { class: "choice-mark", Icon { kind: IconKind::Server, size: 16 } }
-                },
-                Mark::Icon(kind) => rsx! {
-                    span { class: "choice-mark", Icon { kind, size: 18 } }
-                },
-                Mark::Swatch(Some(color)) => rsx! {
-                    span { class: "choice-mark",
-                        span { class: "swatch", style: "--project: {color.css()}" }
-                    }
-                },
-                Mark::Swatch(None) => rsx! {
-                    span { class: "choice-mark", span { class: "swatch none" } }
-                },
-            }
-            match sub {
-                Some(sub) => rsx! {
+            MarkView { mark }
+            match detail.or_else(|| sub.map(|sub| rsx! { "{sub}" })) {
+                Some(detail) => rsx! {
                     span { class: "choice-text",
                         span { class: "choice-name", "{name}" }
-                        span { class: "choice-sub", "{sub}" }
+                        span { class: "choice-sub", {detail} }
                     }
                 },
                 None => rsx! {
                     span { class: "choice-name", "{name}" }
                 },
+            }
+            if let Some(aside) = aside {
+                span { class: "row-aside", "{aside}" }
             }
             if let Some(count) = count {
                 span { class: "count", "{count}" }

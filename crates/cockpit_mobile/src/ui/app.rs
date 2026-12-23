@@ -9,6 +9,8 @@ use super::files::FilesPage;
 use super::images::ImageViewer;
 use super::machines::Machines;
 use super::mcp::{McpServerPage, McpServersPage};
+use super::new_agent::NewAgent;
+use super::new_agent_folder::NewAgentFolder;
 use super::notes::Notes;
 use super::pickers::PickerSheet;
 use super::presence::use_presence;
@@ -101,6 +103,8 @@ fn LayerScreen(screen: Screen, leaving: bool, top: bool) -> Element {
     rsx! {
         div { class, inert: (leaving || !top).then_some(true),
             match screen {
+                Screen::NewAgent => rsx! { NewAgent {} },
+                Screen::NewAgentFolder => rsx! { NewAgentFolder {} },
                 Screen::Machines => rsx! { Machines {} },
                 Screen::AddServer => rsx! { AddServer {} },
                 Screen::SshKey => rsx! { SshKey {} },

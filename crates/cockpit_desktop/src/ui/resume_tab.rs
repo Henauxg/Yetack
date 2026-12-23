@@ -22,17 +22,11 @@ use crate::ui::search_field::SearchField;
 /// The tab's search field.
 const SESSION_SEARCH_ID: &str = "new-agent-session-search";
 
-/// The placeholders of the search field, against a daemon that searches the conversations and
-/// one that does not.
-const SEARCH_PLACEHOLDER: &str =
-    "Find a session by its title, folder or what was said, or paste its ID";
-const FILTER_PLACEHOLDER: &str = "Find a session by its title or folder";
-
 #[component]
 pub fn ResumeTab(starting: bool) -> Element {
     let cockpit: Cockpit = use_context();
     let query_seed = use_hook(|| cockpit.drafts.peek().new_agent.sessions.query.clone());
-    let (listing, machine, of_one_profile, searches) = {
+    let (listing, listed_note, searches) = {
         let state = cockpit.state.read();
         let form_machine = match state.ui.pages.new_agent() {
             Some(form) => form.machine,
@@ -44,8 +38,7 @@ pub fn ResumeTab(starting: bool) -> Element {
             .unwrap_or(local::this(&state));
         (
             past_sessions::listing(&state),
-            known.daemon.machine.clone(),
-            profiles::resume_profile(&state).is_some(),
+            past_sessions::listed_note(&state, &known.daemon.machine),
             past_sessions::searches(&state),
         )
     };
@@ -63,11 +56,6 @@ pub fn ResumeTab(starting: bool) -> Element {
             }
         };
     }
-    let placeholder = if searches {
-        SEARCH_PLACEHOLDER
-    } else {
-        FILTER_PLACEHOLDER
-    };
     rsx! {
         div { class: "page-body",
             div { class: "resume-tools",
@@ -76,7 +64,7 @@ pub fn ResumeTab(starting: bool) -> Element {
                     class: "folder-field session-search",
                     field_class: "folder-input",
                     aria_label: "Find a session",
-                    placeholder,
+                    placeholder: past_sessions::search_placeholder(searches),
                     seed: query_seed,
                     hint: "Enter",
                     on_input: move |query| cockpit.type_session_query(query),
@@ -84,11 +72,7 @@ pub fn ResumeTab(starting: bool) -> Element {
                     on_enter: move |()| cockpit.change_with_drafts(|state, drafts| actions::session_pick(state, drafts, None)),
                 }
             }
-            if of_one_profile {
-                span { class: "page-note", "This profile's sessions on {machine} that no agent runs now, newest first." }
-            } else {
-                span { class: "page-note", "Sessions on {machine} that no agent runs now, newest first." }
-            }
+            span { class: "page-note", "{listed_note}" }
             match listing {
                 Loadable::NotRequested | Loadable::Loading => rsx! {
                     div { class: "session-list", role: "status", aria_label: "Loading the sessions",
@@ -123,7 +107,7 @@ pub fn ResumeTab(starting: bool) -> Element {
                     }
                 },
                 Loadable::Loaded(()) => rsx! {
-                    ResumeBody { starting, of_one_profile }
+                    ResumeBody { starting }
                 },
             }
         }
@@ -132,15 +116,20 @@ pub fn ResumeTab(starting: bool) -> Element {
 
 /// What the tab lists once the sessions loaded.
 #[component]
-fn ResumeBody(starting: bool, of_one_profile: bool) -> Element {
+fn ResumeBody(starting: bool) -> Element {
     let cockpit: Cockpit = use_context();
-    let (view, foot, highlighted, searching) = {
+    let (view, foot, highlighted, empty_note) = {
         let drafts = cockpit.drafts.read();
         let state = cockpit.state.read();
         let view = past_sessions::view(&state, &drafts);
         let foot = past_sessions::foot(&state, &view);
-        let searching = drafts.new_agent.sessions.is_searching();
-        (view, foot, drafts.new_agent.sessions.highlighted, searching)
+        let empty_note = past_sessions::nothing_listed(&state, &drafts);
+        (
+            view,
+            foot,
+            drafts.new_agent.sessions.highlighted,
+            empty_note,
+        )
     };
     let (titled, found, id) = match view {
         ResumeView::Plain(titled) => (titled, None, None),
@@ -151,13 +140,6 @@ fn ResumeBody(starting: bool, of_one_profile: bool) -> Element {
     let first_found = titled.len();
     let found = use_presence(found);
     let foot = use_presence(foot);
-    let empty_note = if searching {
-        "No session matches."
-    } else if of_one_profile {
-        "No past session of this profile."
-    } else {
-        "No past session."
-    };
     let empty =
         use_presence((titled.is_empty() && found.is_none() && id.is_none()).then_some(empty_note));
     let pointer = use_pointer_moves();
@@ -174,7 +156,7 @@ fn ResumeBody(starting: bool, of_one_profile: bool) -> Element {
         div { class: "session-list resume-list", role: "listbox", aria_label: "Sessions",
             Presence { open: headed,
                 SectionFold {
-                    h3 { class: "resume-section-title", "Title or folder" }
+                    h3 { class: "resume-section-title", "{past_sessions::TITLED_HEADING}" }
                 }
             }
             // Keyed by position: the daemon's list does not promise one entry per session.
@@ -268,7 +250,7 @@ fn FoundRows(
     rsx! {
         div { class: "resume-section-head",
             div { class: "resume-section-text",
-                h3 { class: "resume-section-title", "Found inside conversations" }
+                h3 { class: "resume-section-title", "{past_sessions::FOUND_HEADING}" }
                 span { class: "resume-status", role: "status",
                     Presence { open: running,
                         span { class: "spinner resume-spinner", aria_hidden: true }
@@ -313,18 +295,10 @@ fn FoundRows(
 /// "Session with this ID": the session alone, or why there is none.
 #[component]
 fn IdRows(section: IdSection, chosen: bool, starting: bool, pointer: PointerMoves) -> Element {
-    let note = match &section {
-        IdSection::Loading => Some("Looking for this session…".to_owned()),
-        IdSection::Found(_) => None,
-        IdSection::Running => Some("An agent runs this session now.".to_owned()),
-        IdSection::Missing(text) => Some(text.clone()),
-        IdSection::Failed(message) => {
-            Some(format!("The session could not be looked up: {message}"))
-        }
-    };
+    let note = section.note();
     rsx! {
         div { class: "resume-section-head",
-            h3 { class: "resume-section-title", "Session with this ID" }
+            h3 { class: "resume-section-title", "{past_sessions::ID_HEADING}" }
         }
         if let IdSection::Found(session) = section {
             SessionRow {
@@ -450,7 +424,7 @@ fn FootLine(foot: Foot) -> Element {
                 disabled: loading,
                 aria_busy: loading,
                 onclick: move |_| cockpit.change(past_sessions::show_older),
-                span { class: if loading { "resume-older-text hidden" } else { "resume-older-text" }, "Show older sessions" }
+                span { class: if loading { "resume-older-text hidden" } else { "resume-older-text" }, "{past_sessions::SHOW_OLDER}" }
                 if loading {
                     span { class: "spinner resume-older-spinner", role: "status", aria_label: "Loading older sessions" }
                 }

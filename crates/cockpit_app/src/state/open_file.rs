@@ -18,6 +18,9 @@ use crate::path_style::PathStyle;
 /// The shortest bare name searched for in the project: one letter would match nearly every file.
 const MIN_SEARCH_CHARS: usize = 2;
 
+/// How the row of the folder above reads.
+pub const UP_ROW: &str = "..";
+
 /// A row of the dialog's list, in the order it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row<'dialog> {
