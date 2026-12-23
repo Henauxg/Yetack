@@ -214,11 +214,10 @@ function showWaitingScreen(entry) {
   }
 }
 
-// The pane's shortcut, as the app's settings set it. Ctrl stands for Cmd on macOS too, as in
-// the page's other script.
-let shortcut = null;
-const isShortcut = (event) =>
-  shortcut !== null &&
+// The shortcuts the app keeps in a terminal, as its settings set them. Ctrl stands for Cmd on
+// macOS too, as in the page's other script.
+let shortcuts = null;
+const isShortcut = (event, shortcut) =>
   (event.ctrlKey || event.metaKey) === shortcut.ctrl &&
   event.altKey === shortcut.alt &&
   event.shiftKey === shortcut.shift &&
@@ -367,13 +366,24 @@ function terminalFor(agent, terminal) {
     }
   });
   term.onTitleChange((title) => send({ type: "title", agent, terminal, title }));
-  // The pane's shortcut shows and hides it from inside the terminal too. Unlike xterm.js,
-  // ghostty-web skips a key the handler returns `true` for.
+  // The pane's shortcut shows and hides it from inside the terminal too, and the one for a new
+  // agent opens a terminal beside this one. Unlike xterm.js, ghostty-web skips a key the handler
+  // returns `true` for.
   term.attachCustomKeyEventHandler((event) => {
-    if (event.type === "keydown" && isShortcut(event)) {
-      event.preventDefault();
-      send({ type: "toggle" });
-      return true;
+    if (event.type === "keydown" && shortcuts !== null) {
+      if (isShortcut(event, shortcuts.toggle)) {
+        event.preventDefault();
+        send({ type: "toggle" });
+        return true;
+      }
+      if (isShortcut(event, shortcuts.new_terminal)) {
+        event.preventDefault();
+        // A key held down opens one terminal, not one after the other.
+        if (!event.repeat) {
+          send({ type: "new", agent, terminal });
+        }
+        return true;
+      }
     }
     // Ctrl+Shift+C copies, as in Linux terminals. ghostty-web would send it as Ctrl+C, which
     // stops the command that runs. Its letter is found as ghostty-web finds it, and AltGr, which
@@ -695,8 +705,8 @@ function receive(message) {
   } else if (message.type === "paste" && entry !== undefined) {
     pasteInto(entry.term, message.text);
     entry.term.focus();
-  } else if (message.type === "shortcut") {
-    shortcut = message;
+  } else if (message.type === "shortcuts") {
+    shortcuts = message;
   } else if (message.type === "scrollback") {
     scrollbackBytes = message.bytes;
   } else if (message.type === "focus" && entry !== undefined) {

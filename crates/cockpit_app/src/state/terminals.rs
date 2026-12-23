@@ -570,6 +570,20 @@ pub fn open(
     )]
 }
 
+/// Opens a terminal with the default shell in the dock `terminal` sits in, from its menu or the
+/// shortcut pressed in it. Nothing opens while another terminal is on its way, as with the "+".
+pub fn open_beside(state: &mut AppState, agent: AgentId, terminal: TerminalId) -> Vec<Outgoing> {
+    let opening = state
+        .agents
+        .get(&agent)
+        .is_none_or(|entry| entry.terminals.opening);
+    if opening {
+        return Vec::new();
+    }
+    let dock = docks::terminal_dock(state, agent, terminal);
+    open(state, agent, None, dock)
+}
+
 /// Marks a terminal of `agent` as on its way to `dock`, which shows. `false` for an agent the app
 /// does not know.
 pub(super) fn start_opening(state: &mut AppState, agent: AgentId, dock: Dock) -> bool {
@@ -1503,6 +1517,29 @@ mod tests {
         assert_eq!(
             terminals.tabs[0].exited,
             Some(TerminalExit { code: Some(2) })
+        );
+    }
+
+    #[test]
+    fn a_terminal_opened_beside_another_shows_in_its_dock_one_at_a_time() {
+        let mut state = reachable();
+        state.prefs.terminal.place = Dock::Bottom;
+        listed(&mut state, agent(), Some(vec![tab(1), tab(2)]), Vec::new());
+        let first = TerminalId::new(1);
+        move_terminal(&mut state, agent(), first, Dock::Side, None);
+        docks::place_terminal(&mut state, agent(), TerminalId::new(2), Dock::Bottom);
+
+        let sent = open_beside(&mut state, agent(), first);
+        let again = open_beside(&mut state, agent(), first);
+        opened(&mut state, agent(), Some(TerminalId::new(3)));
+
+        assert_eq!(opened_shell(&sent), Some(None), "the default shell");
+        assert_eq!(sent.len(), 1);
+        assert!(again.is_empty(), "one is on its way");
+        assert_eq!(side_terminal(&state, agent()), Some(TerminalId::new(3)));
+        assert_eq!(
+            docks::terminals_in(&state, agent(), Dock::Bottom),
+            [TerminalId::new(2)]
         );
     }
 

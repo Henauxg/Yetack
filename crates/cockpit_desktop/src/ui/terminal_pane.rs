@@ -59,6 +59,32 @@ struct Settings {
     scrollback_bytes: u32,
 }
 
+/// A [`Chord`] as the page's script reads it.
+#[derive(Debug, Serialize)]
+struct PageChord {
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    key: String,
+}
+
+impl From<Chord> for PageChord {
+    fn from(chord: Chord) -> Self {
+        let Chord {
+            ctrl,
+            alt,
+            shift,
+            key,
+        } = chord;
+        Self {
+            ctrl,
+            alt,
+            shift,
+            key,
+        }
+    }
+}
+
 /// What the page's script says.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -88,6 +114,11 @@ enum FromPage {
         terminal: TerminalId,
     },
     Toggle,
+    /// The shortcut for something new, pressed in `terminal`.
+    New {
+        agent: AgentId,
+        terminal: TerminalId,
+    },
     Size {
         size: u16,
     },
@@ -132,12 +163,11 @@ enum FromPage {
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ToPage {
-    /// The pane's shortcut, which also works inside a terminal.
-    Shortcut {
-        ctrl: bool,
-        alt: bool,
-        shift: bool,
-        key: String,
+    /// The shortcuts that also work inside a terminal: the one that shows and hides the terminals,
+    /// and the one for something new, which opens another terminal there.
+    Shortcuts {
+        toggle: PageChord,
+        new_terminal: PageChord,
     },
     /// The history the terminals opened from now on keep:
     /// [`cockpit_app::prefs::Scrollback::bytes`].
@@ -321,22 +351,18 @@ pub fn use_terminal_script(cockpit: Cockpit) {
             tracing::warn!("cannot drop the closed terminals: {error}");
         }
     });
-    let shortcut = use_memo(move || cockpit.state.read().prefs.keys.chord(Command::Terminal));
+    let shortcuts = use_memo(move || {
+        let keys = &cockpit.state.read().prefs.keys;
+        (keys.chord(Command::Terminal), keys.chord(Command::NewAgent))
+    });
     use_effect(move || {
-        let Chord {
-            ctrl,
-            alt,
-            shift,
-            key,
-        } = shortcut();
-        let message = ToPage::Shortcut {
-            ctrl,
-            alt,
-            shift,
-            key,
+        let (toggle, new_terminal) = shortcuts();
+        let message = ToPage::Shortcuts {
+            toggle: toggle.into(),
+            new_terminal: new_terminal.into(),
         };
         if let Err(error) = script.send(message) {
-            tracing::warn!("cannot give the terminal script its shortcut: {error}");
+            tracing::warn!("cannot give the terminal script its shortcuts: {error}");
         }
     });
     let scrollback = use_memo(move || cockpit.state.read().prefs.terminal.scrollback);
@@ -462,6 +488,9 @@ fn receive(cockpit: Cockpit, script: document::Eval, message: FromPage) {
         }
         FromPage::Problem { text } => tracing::warn!("the terminal script failed on {text}"),
         FromPage::Toggle => cockpit.change(terminals::toggle_pane),
+        FromPage::New { agent, terminal } => {
+            cockpit.change(|state| terminals::open_beside(state, agent, terminal));
+        }
         // The grip is on the bottom dock: the file view's splitter sizes the side dock.
         FromPage::Size { size } => cockpit.update(|state| {
             state.prefs.terminal.height = Some(size.clamp(MIN_TERMINAL_SIZE, MAX_TERMINAL_SIZE));
@@ -793,6 +822,7 @@ pub fn NewTerminal(agent: AgentId, dock: Dock) -> Element {
         || "New terminal".to_owned(),
         |shell| format!("New {} terminal", shell.name),
     );
+    let shortcut = state.prefs.keys.shown(Command::NewAgent);
     let shell_menu_open = matches!(
         state.ui.popover,
         Some(Popover::ShellMenu { agent: shown, dock: from, .. }) if shown == agent && from == dock
@@ -803,7 +833,7 @@ pub fn NewTerminal(agent: AgentId, dock: Dock) -> Element {
             button {
                 class: "terminal-add",
                 aria_label: "New terminal",
-                title: "{add_title}",
+                title: "{add_title} ({shortcut} in a terminal)",
                 disabled: opening,
                 onclick: move |_| cockpit.change(|state| terminals::open(state, agent, None, dock)),
                 Icon { kind: IconKind::Plus, size: 12 }
@@ -842,6 +872,7 @@ pub fn TerminalScreen(
 
 #[cfg(test)]
 mod tests {
+    use cockpit_app::keymap::Keymap;
     use serde_json::json;
 
     use super::*;
@@ -889,7 +920,12 @@ mod tests {
         };
         let agent = AgentId::new(3);
         let terminal = TerminalId::new(2);
+        let keys = Keymap::default();
         let to_page = [
+            ToPage::Shortcuts {
+                toggle: keys.chord(Command::FileBack).into(),
+                new_terminal: keys.chord(Command::NewAgent).into(),
+            },
             ToPage::Output {
                 agent,
                 terminal,
@@ -932,6 +968,7 @@ mod tests {
             r#"{"type":"title","agent":3,"terminal":2,"title":"vim"}"#,
             r#"{"type":"attach","agent":3,"terminal":2}"#,
             r#"{"type":"toggle"}"#,
+            r#"{"type":"new","agent":3,"terminal":2}"#,
             r#"{"type":"size","size":300}"#,
             r#"{"type":"links","id":5,"agent":3,"terminal":2,"text":"a.rs:2"}"#,
             r#"{"type":"open_file","agent":3,"path":"a.rs","line":2}"#,
@@ -959,6 +996,11 @@ mod tests {
         assert_eq!(
             serde_json::to_value(to_page).unwrap(),
             json!([
+                {
+                    "type": "shortcuts",
+                    "toggle": { "ctrl": false, "alt": true, "shift": false, "key": "ArrowLeft" },
+                    "new_terminal": { "ctrl": true, "alt": false, "shift": false, "key": "n" },
+                },
                 { "type": "output", "agent": 3, "terminal": 2, "offset": 4, "data": "bHMK" },
                 {
                     "type": "screen", "agent": 3, "terminal": 2, "offset": 0, "data": "bHMK",
@@ -984,6 +1026,7 @@ mod tests {
                     FromPage::Title { .. },
                     FromPage::Attach { .. },
                     FromPage::Toggle,
+                    FromPage::New { .. },
                     FromPage::Size { size: 300 },
                     FromPage::Links { id: 5, .. },
                     FromPage::OpenFile { line: 2, .. },

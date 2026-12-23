@@ -150,7 +150,7 @@ impl Command {
     pub fn label(self) -> &'static str {
         match self {
             Self::Switcher => "Switch to another agent",
-            Self::NewAgent => "Start a new agent",
+            Self::NewAgent => "Start a new agent (in a terminal: a new terminal)",
             Self::OpenFile => "Open a file",
             Self::FilesPane => "Show or hide the files pane",
             Self::Terminal => "Show or hide the terminal",
