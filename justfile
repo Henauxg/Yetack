@@ -134,7 +134,7 @@ test-js:
 # Checks the shell scripts in contrib/, and the ones the app runs on a server.
 [unix]
 shellcheck:
-    shellcheck -s sh contrib/update-daemon.sh contrib/install-daemon.sh contrib/release/build.sh contrib/release/install.sh contrib/release/speech-libs.sh contrib/readme-screenshot.sh contrib/mobile-screenshots.sh contrib/android/build-apk.sh crates/cockpit_desktop/src/server_daemon_receive.sh crates/cockpit_desktop/src/server_daemon_probe.sh
+    shellcheck -s sh contrib/update-daemon.sh contrib/install-daemon.sh contrib/release/build.sh contrib/release/install.sh contrib/release/speech-libs.sh contrib/readme-screenshot.sh contrib/mobile-screenshots.sh contrib/mockup-stylesheet.sh contrib/android/build-apk.sh crates/cockpit_desktop/src/server_daemon_receive.sh crates/cockpit_desktop/src/server_daemon_probe.sh
 
 # Checks the shell scripts, on Linux only.
 [windows]
@@ -158,9 +158,9 @@ check-docs:
 check-docs:
     @echo "the docs' check runs on Linux only"
 
-# Prints the desktop app's style sheet, its files joined in the order style.rs lists, for a mockup.
-stylesheet:
-    @grep -o 'style/[a-z-]*\.css' crates/cockpit_desktop/src/style.rs | sed 's#^#crates/cockpit_desktop/src/#' | xargs cat
+# Prints an app's style sheet (desktop or mobile), for a mockup.
+mockup-stylesheet app="desktop":
+    @sh contrib/mockup-stylesheet.sh {{ app }}
 
 # Formats the code: the Rust with the dev shell's nightly rustfmt, the page scripts and the style sheets with Deno.
 fmt:

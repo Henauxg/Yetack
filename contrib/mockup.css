@@ -1,0 +1,12 @@
+/* What a mockup needs after the app's style sheet, which locks the page because the app scrolls in
+   panels of its own. `just mockup-stylesheet` prints it last. */
+html,
+body {
+  height: auto;
+  overflow: visible;
+}
+/* The wheel goes on to the page from every element: `none` and `contain` stop it there, even in a
+   panel with nothing to scroll. */
+* {
+  overscroll-behavior: auto !important;
+}

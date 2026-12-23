@@ -11,7 +11,8 @@ Several agent sessions work on this repository at once, so each task gets its ow
 
 1. Create a worktree for the task: `git worktree add ../yetack-<topic> -b <branch> main`, where `<branch>` is `feat/<topic>`, `fix/<topic>` or `docs/<topic>`.
    Its first build takes a few minutes, because it has its own `target/` folder.
-2. For a new screen or a large change to the interface, make an HTML mockup first: one self-contained file that reuses the app's style sheet (`just stylesheet` prints it), with screenshots.
+2. For a new screen or a large change to the interface, make an HTML mockup first: one self-contained file that reuses the app's style sheet, with screenshots.
+   `just mockup-stylesheet` prints the desktop's and `just mockup-stylesheet mobile` the phone's, each followed by `contrib/mockup.css`: without that file, the scroll wheel does nothing in a mockup.
    Commit it on the branch in `docs/mockups/<topic>/`, with whatever generates it, and push the branch then and after each round, so that a lost computer loses no mockup.
    A mockup's names, paths and text are made up, as in test fixtures: a pushed branch is public.
    Send it to the user, and build only once they have picked one.
