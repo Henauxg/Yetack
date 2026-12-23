@@ -18,7 +18,7 @@ use claude_protocol::{
 };
 use cockpit_protocol::{
     Answer, AnswerState, Approval, BackgroundTaskId, BackgroundTaskStatus, Base64, CommandChanges,
-    ContextUsage, CostUsd, HarnessVersion, Image, ItemBody, ItemId, McpServer, NoticeKind,
+    ContextUsage, CostUsd, Decline, HarnessVersion, Image, ItemBody, ItemId, McpServer, NoticeKind,
     PendingId, Plan, Question, SessionId, SlashCommand, SubagentRun, SubagentStatus,
     SubagentToolCall, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TurnEnd, TurnOutcome,
 };
@@ -1003,6 +1003,7 @@ impl Reader {
                 pending: pending.clone(),
                 questions: answers::asked_questions(&parsed).unwrap_or_default(),
                 answer: AnswerState::Waiting,
+                decline: Decline::Unavailable,
             }),
             ToolInput::ExitPlanMode(plan) => ItemBody::Plan(Plan {
                 pending: pending.clone(),
@@ -2242,6 +2243,11 @@ mod tests {
             }),
         );
         assert!(matches!(mismatched_kind, Err(AnswerError::Mismatch(_))));
+        let declined = view.answer(&pending, Answer::Decline);
+        assert!(
+            matches!(declined, Err(AnswerError::Mismatch(_))),
+            "{declined:?}"
+        );
 
         let answers = vec![QuestionAnswer {
             selected: vec!["Lyon".to_owned()],

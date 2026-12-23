@@ -1,8 +1,9 @@
 //! The approvals and the questions that Codex's requests show, and the answers it gets.
 
 use cockpit_protocol::{
-    AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, ItemBody, ItemId,
-    McpToolId, PendingId, Question, QuestionAnswer, QuestionOption, Selection, ToolCall,
+    AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, Decline, ItemBody,
+    ItemId, McpToolId, PendingId, Question, QuestionAnswer, QuestionOption, Requirement, Selection,
+    ToolCall,
 };
 use codex_protocol::{
     ApprovalDecision as CodexDecision, CommandApproval, Elicitation, FileChangeApproval,
@@ -113,6 +114,7 @@ pub(crate) fn question(pending: PendingId, questions: &[CodexQuestion]) -> Quest
         pending,
         questions: questions.iter().map(asked_question).collect(),
         answer: AnswerState::Waiting,
+        decline: Decline::Unavailable,
     }
 }
 
@@ -129,6 +131,7 @@ fn asked_question(question: &CodexQuestion) -> AskedQuestion {
             })
             .collect(),
         selection: Selection::Single,
+        requirement: Requirement::Required,
     }
 }
 

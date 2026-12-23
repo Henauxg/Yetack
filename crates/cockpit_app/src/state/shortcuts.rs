@@ -455,8 +455,8 @@ mod tests {
 
     use cockpit_protocol::{
         AgentDetails, AgentStatus, Answer, AnswerState, Approval, AskedQuestion, Base64,
-        CommandKind, Image, ImageMediaType, ItemBody, ItemId, Method, PendingId, Question,
-        QuestionOption, Request, Selection, SignInWait, SlashCommand, TranscriptItem,
+        CommandKind, Decline, Image, ImageMediaType, ItemBody, ItemId, Method, PendingId, Question,
+        QuestionOption, Request, Requirement, Selection, SignInWait, SlashCommand, TranscriptItem,
     };
     use serde_json::Value;
 
@@ -549,11 +549,13 @@ mod tests {
                 },
             ],
             selection: Selection::Single,
+            requirement: Requirement::Required,
         };
         ItemBody::Question(Question {
             pending: PendingId::new("request-3".to_owned()),
             questions: vec![asked; count],
             answer: AnswerState::Waiting,
+            decline: Decline::Unavailable,
         })
     }
 

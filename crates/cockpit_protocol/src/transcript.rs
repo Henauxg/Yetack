@@ -313,6 +313,34 @@ pub struct Question {
     pub questions: Vec<AskedQuestion>,
     /// One answer per question, in the same order.
     pub answer: AnswerState<Vec<QuestionAnswer>>,
+    #[serde(default, skip_serializing_if = "Decline::is_unavailable")]
+    pub decline: Decline,
+}
+
+impl Question {
+    pub fn is_declined(&self) -> bool {
+        self.decline == Decline::Declined
+    }
+}
+
+/// Whether the user may refuse to answer a [`Question`], and whether they did.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Decline {
+    /// The program takes no refusal.
+    #[default]
+    Unavailable,
+    Offered,
+    /// The question's answer is `Cancelled` then, which is how an older app shows it.
+    Declined,
+}
+
+impl Decline {
+    fn is_unavailable(&self) -> bool {
+        *self == Self::Unavailable
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -324,6 +352,25 @@ pub struct AskedQuestion {
     /// Event logs of older daemons hold `multi_select`, a `bool`, in its place.
     #[serde(alias = "multi_select", deserialize_with = "enum_or_stored_bool")]
     pub selection: Selection,
+    #[serde(default, skip_serializing_if = "Requirement::is_required")]
+    pub requirement: Requirement,
+}
+
+/// Whether a question may be left empty, among answers to others or alone.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Requirement {
+    #[default]
+    Required,
+    Optional,
+}
+
+impl Requirement {
+    fn is_required(&self) -> bool {
+        *self == Self::Required
+    }
 }
 
 /// How many options of a question the user may choose.
@@ -356,6 +403,13 @@ pub struct QuestionAnswer {
     pub selected: Vec<String>,
     /// The text of the "Other" field, when filled.
     pub other: Option<String>,
+}
+
+impl QuestionAnswer {
+    /// The question was left without an answer.
+    pub fn is_empty(&self) -> bool {
+        self.selected.is_empty() && self.other.is_none()
+    }
 }
 
 /// An `ExitPlanMode` call.

@@ -390,6 +390,10 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   event.preventDefault();
+  // Held, Enter would go past a card's optional questions before they are read, and send it.
+  if (key === "Enter" && event.repeat && answers && page === null && text === "") {
+    return;
+  }
   // A command's shortcut takes the page's selection with it, which Ctrl+F looks for. A selection
   // longer than the app takes goes as none: cut, it could end in half a character.
   const selected = bound === undefined || where !== "page"

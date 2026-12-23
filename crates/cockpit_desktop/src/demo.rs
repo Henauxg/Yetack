@@ -53,11 +53,11 @@ use cockpit_protocol::{
     AgentDetails, AgentHistory, AgentId, AgentLoad, AgentStatus, Answer, AnswerState, Approval,
     BlameRun, BranchState, BuildCommit, CheckoutKind, CheckoutState, ClaudeDefaults, ClaudeRoute,
     CommandChanges, CommandKind, CommandLoad, Commit, CommitHash, CommitTexts, Completeness,
-    ConversationSize, Cores, CostUsd, CredentialSource, DaemonId, DirEntry, DirListing, Effort,
-    EntryKind, EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, FileChange, FileStatus,
-    GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus, HarnessKind, HarnessLoad, HistoryPage,
-    ItemBody, ItemId, LineCounts as GitLineCounts, LoadAverage, LoadHistory, LogEntry, LoginKind,
-    MachineLoad, MachineTerminalInfo, NOT_SERVING_HINT, Notes, OlderItems, OnRemote,
+    ConversationSize, Cores, CostUsd, CredentialSource, DaemonId, Decline, DirEntry, DirListing,
+    Effort, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, FileChange,
+    FileStatus, GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus, HarnessKind, HarnessLoad,
+    HistoryPage, ItemBody, ItemId, LineCounts as GitLineCounts, LoadAverage, LoadHistory, LogEntry,
+    LoginKind, MachineLoad, MachineTerminalInfo, NOT_SERVING_HINT, Notes, OlderItems, OnRemote,
     PROTOCOL_VERSION, PastSession, PlanUsage, Position, ProcessId, Profile, ProfileId,
     ProfileSpend, ProfileState, Prompt, PromptId, RateLimitStatus, ReleaseVersion, Remote,
     Repository, Request, ResourceUse, ResponseBody, ScheduledPrompt, ScheduledPromptId,
@@ -2176,6 +2176,10 @@ pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
             match (&mut item.body, &params.answer) {
                 (ItemBody::Question(question), Answer::Question { answers }) => {
                     question.answer = AnswerState::Answered(answers.clone());
+                }
+                (ItemBody::Question(question), Answer::Decline) => {
+                    question.answer = AnswerState::Cancelled;
+                    question.decline = Decline::Declined;
                 }
                 (ItemBody::Plan(plan), Answer::Plan(given)) => {
                     plan.answer = AnswerState::Answered(given.clone());

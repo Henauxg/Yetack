@@ -558,6 +558,15 @@
   --fold-gap: 14px;
 }
 
+/* Most programs answer before the line shows. */
+.resume-starting {
+  animation-delay: 1s;
+}
+
+.resume-starting .page-note {
+  padding: 0 10px 8px;
+}
+
 /* `overflow: hidden` lets the row shut to 0. An explicit `min-height: 0` would make WebKitGTK keep
    the clip's old height when a resized dock wraps its content, and cut its last line. */
 .resume-fold-clip {

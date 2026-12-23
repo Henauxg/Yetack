@@ -17,14 +17,14 @@ use cockpit_daemon::{ClaudeConfigSource, DaemonConfig, InAppDaemon};
 use cockpit_protocol::{
     AcpProgram, AgentDetails, AgentId, AgentOptionCategory, AgentOptionId, AgentOptionValue,
     AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState, Approval,
-    ApprovalAnswer, ApprovalDecision, Base64, Catchup, CredentialSource, Effort, ErrorBody,
-    ErrorCode, Event, HarnessKind, HarnessVersion, HistoryParams, Image, ImageMediaType, ItemBody,
-    ItemId, PastSession, PendingId, PermissionMode, ProfileAddParams, ProfileChangeParams,
-    ProfileId, Prompt, PromptDelivery, PromptParams, Question, QuestionAnswer, QueuedPromptParams,
-    RenameParams, Request, ResponseBody, SessionCursor, SessionId, SessionResumeParams,
-    SessionsOlderParams, SetEffortParams, SetModeParams, SetModelParams, SetOptionParams, SignIn,
-    StartParams, TaskStatus, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome,
-    WaitingState,
+    ApprovalAnswer, ApprovalDecision, Base64, Catchup, CredentialSource, Decline, Effort,
+    ErrorBody, ErrorCode, Event, HarnessKind, HarnessVersion, HistoryParams, Image, ImageMediaType,
+    ItemBody, ItemId, PastSession, PendingId, PermissionMode, ProfileAddParams,
+    ProfileChangeParams, ProfileId, Prompt, PromptDelivery, PromptParams, Question, QuestionAnswer,
+    QueuedPromptParams, RenameParams, Request, ResponseBody, SessionCursor, SessionId,
+    SessionResumeParams, SessionsOlderParams, SetEffortParams, SetModeParams, SetModelParams,
+    SetOptionParams, SignIn, StartParams, TaskStatus, ToolCall, ToolCallStatus, TranscriptItem,
+    TurnEnd, TurnOutcome, WaitingState,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -636,6 +636,44 @@ async fn a_programs_questions_take_the_users_answers() {
         daemon.said().last().unwrap(),
         r#"Got: accept {"q0_custom":"A tape","q1":3}"#
     );
+}
+
+#[tokio::test]
+async fn a_programs_questions_can_be_left_empty_or_declined() {
+    let mut daemon = Daemon::agent("question").await;
+    daemon.until_status(AgentStatus::NeedsYou).await;
+    let empty = QuestionAnswer {
+        selected: Vec::new(),
+        other: None,
+    };
+    daemon.fill_in(vec![empty.clone(), empty]).await.unwrap();
+    daemon.until_turns(1).await;
+    assert_eq!(daemon.said().last().unwrap(), "Got: accept {}");
+
+    daemon.prompt("question").await;
+    daemon.until_status(AgentStatus::NeedsYou).await;
+    let params = AnswerParams {
+        agent: daemon.agent,
+        pending: daemon.question().pending.clone(),
+        answer: Answer::Decline,
+    };
+    daemon
+        .ask(Request::AgentAnswer(params.clone()))
+        .await
+        .unwrap();
+    daemon.until_turns(2).await;
+    let again = daemon.ask(Request::AgentAnswer(params)).await;
+    let typed = QuestionAnswer {
+        selected: Vec::new(),
+        other: Some("3".to_owned()),
+    };
+    let changed = daemon.fill_in(vec![typed.clone(), typed]).await;
+
+    assert!(daemon.said().last().unwrap().starts_with("Got: decline"));
+    assert_eq!(daemon.question().decline, Decline::Declined);
+    assert_eq!(daemon.question().answer, AnswerState::Cancelled);
+    assert!(again.is_ok(), "the same answer again: {again:?}");
+    assert_eq!(changed.unwrap_err().code, ErrorCode::InvalidRequest);
 }
 
 #[tokio::test]

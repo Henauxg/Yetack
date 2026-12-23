@@ -54,6 +54,14 @@ use crate::machine_config::MachineConfig;
 use crate::path_style::PathStyle;
 use crate::prefs::{GroupBy, NotificationLevel, Prefs};
 
+/// What is on its way to the daemon for a card that waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentAnswer {
+    Answer,
+    /// The refusal of a whole question.
+    Decline,
+}
+
 /// Data the app asks the daemon for when it needs it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Loadable<T> {
@@ -296,7 +304,7 @@ pub struct AgentEntry {
     pub sent_again: Option<ItemId>,
     /// The cards whose answer the app sent, until the daemon refuses it or its update closes the
     /// card: a second Enter, key or click meanwhile sends nothing, and the card shows that it went.
-    pub answers_sent: BTreeSet<PendingId>,
+    pub answers_sent: BTreeMap<PendingId, SentAnswer>,
     /// The requests answered while the app showed them, and when: their card stays for its exit
     /// animation (`CARD_EXIT`), so the chat does not jump.
     pub cards_leaving: BTreeMap<ItemId, Instant>,
@@ -467,7 +475,7 @@ impl AgentEntry {
             terminals: AgentTerminals::default(),
             turn_started: None,
             sent_again: None,
-            answers_sent: BTreeSet::new(),
+            answers_sent: BTreeMap::new(),
             cards_leaving: BTreeMap::new(),
             held_finish: None,
             images: VecDeque::new(),

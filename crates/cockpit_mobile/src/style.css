@@ -2502,7 +2502,8 @@ button.path-link:active {
   flex: 1 1 0;
 }
 /* The agent's program names the answer, in words that need a line of their own. */
-.card-actions.stretch > .always-choice {
+.card-actions.stretch > .always-choice,
+.card-actions.stretch > .decline {
   flex: 1 1 100%;
   min-width: 0;
   overflow-wrap: anywhere;

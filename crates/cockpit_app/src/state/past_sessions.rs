@@ -220,6 +220,19 @@ pub fn listing(state: &AppState) -> Loadable<()> {
     }
 }
 
+/// What the tab says while the daemon starts the profile's program to ask it for its sessions,
+/// which can take long. The other programs keep them in files, which the daemon reads itself.
+pub fn starting_program(state: &AppState) -> Option<String> {
+    let form = form(state)?;
+    let profile = profiles::new_agent_profile(state, form);
+    let known = state.machines.get(form.machine)?;
+    let asked = known.older_sessions.get(&profile) == Some(&OlderSessions::Loading);
+    (asked && harness(state) == HarnessKind::Acp).then(|| {
+        let program = profiles::product(state, form.machine, profile);
+        format!("Starting {} to list its sessions…", program.named())
+    })
+}
+
 /// Whether the search inside the conversations and the lookup of an id work for the page's
 /// profile.
 pub fn searches(state: &AppState) -> bool {
@@ -2217,6 +2230,25 @@ mod tests {
         ));
         assert!(after_second_failure.is_empty(), "{after_second_failure:?}");
         assert_eq!(methods(&spaced), ["sessions.search"]);
+    }
+
+    #[test]
+    fn the_tab_names_the_program_the_daemon_starts_for_its_sessions() {
+        let (mut state, _) = program_tab();
+        let before = starting_program(&state);
+        needed_requests(&mut state);
+        let started = starting_program(&state);
+        the_machine_mut(&mut state)
+            .older_sessions
+            .insert(ProfileId::DEFAULT, OlderSessions::Loading);
+        form_mut(&mut state).unwrap().profile = Some(ProfileId::DEFAULT);
+
+        assert_eq!(before, None);
+        assert_eq!(
+            started.as_deref(),
+            Some("Starting opencode to list its sessions…")
+        );
+        assert_eq!(starting_program(&state), None, "Claude Code starts nothing");
     }
 
     #[test]

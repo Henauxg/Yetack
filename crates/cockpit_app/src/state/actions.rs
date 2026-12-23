@@ -10,13 +10,14 @@ use cockpit_client::RequestError;
 use cockpit_protocol::{
     AgentId, AgentParams, AgentStatus, AgentSummary, AlwaysChoiceId, Answer, AnswerParams,
     AnswerState, ApprovalAnswer, ApprovalDecision, BackgroundTaskId, COMMAND_PREFIX, Capability,
-    CommandKind, Effort, EffortSource, HarnessKind, IgnoredSearch, Image, ItemBody, ItemId,
-    MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES_BYTES, McpRemoveParams, McpScope, McpToggleAction,
-    McpToggleParams, MoveParams, PastSession, PathOrigin, PendingId, PermissionMode, Placed,
-    PlanAnswer, PlanDecision, ProfileId, Prompt, PromptDelivery, PromptId, PromptParams, Question,
-    QuestionAnswer, QueuedPromptParams, ReadFileParams, RenameParams, Request, Selection,
-    SessionId, SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams, SlashCommand,
-    StartParams, StopTaskParams, Timestamp, TranscriptItem,
+    CommandKind, Decline, Effort, EffortSource, HarnessKind, IgnoredSearch, Image, ItemBody,
+    ItemId, MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES_BYTES, McpRemoveParams, McpScope,
+    McpToggleAction, McpToggleParams, MoveParams, PastSession, PathOrigin, PendingId,
+    PermissionMode, Placed, PlanAnswer, PlanDecision, ProfileId, Prompt, PromptDelivery, PromptId,
+    PromptParams, Question, QuestionAnswer, QueuedPromptParams, ReadFileParams, RenameParams,
+    Request, Requirement, Selection, SessionId, SessionResumeParams, SetEffortParams,
+    SetModeParams, SetModelParams, SlashCommand, StartParams, StopTaskParams, Timestamp,
+    TranscriptItem,
 };
 use strum::VariantArray;
 
@@ -1643,22 +1644,45 @@ pub fn show_question(drafts: &mut Drafts, question: &Question, asked: usize) {
 }
 
 /// The next question without an answer after the one on screen. After the last question, the
-/// search goes on from the first.
+/// search goes on from the first, for the questions that need an answer.
 pub fn next_unanswered(question: &Question, draft: Option<&QuestionDraft>) -> Option<usize> {
-    let count = question.questions.len();
     let shown = shown_question(question, draft);
-    (1..count)
-        .map(|step| (shown + step) % count)
-        .find(|&asked| !draft.is_some_and(|draft| draft.has_answer(asked)))
+    let unanswered = |asked: usize| !draft.is_some_and(|draft| draft.has_answer(asked));
+    let needs_one = |asked: usize| {
+        let asked = question.questions.get(asked);
+        asked.is_some_and(|asked| asked.requirement == Requirement::Required)
+    };
+    let after = (shown + 1..question.questions.len()).find(|&asked| unanswered(asked));
+    after.or_else(|| (0..shown).find(|&asked| needs_one(asked) && unanswered(asked)))
 }
 
-/// One answer per question, or `None` while a question has neither a pick nor an "Other" text.
-/// A single-choice question with a pick sends the pick alone.
+/// What Enter does on a question card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuestionEnter {
+    Send,
+    /// Shows the question at this index.
+    Show(usize),
+}
+
+/// Enter goes to the next question without an answer, and sends once there is none. It never
+/// sends a card without any answer: only its button does.
+pub fn question_enter(question: &Question, draft: Option<&QuestionDraft>) -> Option<QuestionEnter> {
+    if let Some(next) = next_unanswered(question, draft) {
+        return Some(QuestionEnter::Show(next));
+    }
+    let answers = question_answers(question, draft)?;
+    let given = answers.iter().any(|answer| !answer.is_empty());
+    given.then_some(QuestionEnter::Send)
+}
+
+/// One answer per question, or `None` while a question that needs one has neither a pick nor an
+/// "Other" text. A single-choice question with a pick sends the pick alone.
 pub fn question_answers(
     question: &Question,
     draft: Option<&QuestionDraft>,
 ) -> Option<Vec<QuestionAnswer>> {
-    let draft = draft?;
+    let none = QuestionDraft::default();
+    let draft = draft.unwrap_or(&none);
     let mut answers = Vec::with_capacity(question.questions.len());
     for (index, asked) in question.questions.iter().enumerate() {
         let picks = draft.picks.get(index);
@@ -1676,10 +1700,11 @@ pub fn question_answers(
             .map(|text| text.trim())
             .filter(|text| !text.is_empty() && !replaced)
             .map(str::to_owned);
-        if selected.is_empty() && other.is_none() {
+        let answer = QuestionAnswer { selected, other };
+        if asked.requirement == Requirement::Required && answer.is_empty() {
             return None;
         }
-        answers.push(QuestionAnswer { selected, other });
+        answers.push(answer);
     }
     Some(answers)
 }
@@ -1715,8 +1740,19 @@ pub fn submit_question(
     )
 }
 
-/// Enter on a question card: sends the answers once every question has one, else shows the next
-/// question without an answer. `None` when there is neither.
+/// Refuses the agent's question whole, when its program takes a refusal.
+pub fn decline_question(state: &AppState, agent: AgentId, item: ItemId) -> Vec<Outgoing> {
+    let question = state
+        .agents
+        .get(&agent)
+        .and_then(|entry| waiting_question(entry, item))
+        .filter(|question| question.decline == Decline::Offered);
+    question.map_or_else(Vec::new, |question| {
+        answer(agent, question.pending.clone(), Answer::Decline)
+    })
+}
+
+/// Enter on a question card. `None` when it does nothing.
 pub fn enter_on_question(
     state: &AppState,
     drafts: &mut Drafts,
@@ -1727,13 +1763,13 @@ pub fn enter_on_question(
         .agents
         .get(&agent)
         .and_then(|entry| waiting_question(entry, item))?;
-    let draft = drafts.questions.get(&question.pending);
-    if question_answers(question, draft).is_some() {
-        return Some(submit_question(state, drafts, agent, item));
+    match question_enter(question, drafts.questions.get(&question.pending))? {
+        QuestionEnter::Send => Some(submit_question(state, drafts, agent, item)),
+        QuestionEnter::Show(next) => {
+            show_question(drafts, question, next);
+            Some(Vec::new())
+        }
     }
-    let next = next_unanswered(question, draft)?;
-    show_question(drafts, question, next);
-    Some(Vec::new())
 }
 
 /// Left and Right: shows the question before or after the one on screen.
@@ -3847,10 +3883,10 @@ mod tests {
     use cockpit_client::RequestError;
     use cockpit_protocol::{
         AgentDetails, AskedQuestion, Base64, ChangedFile, CommandKind, CommitHash,
-        CredentialSource, EditTexts, ErrorBody, ErrorCode, FileEdit, HarnessInfo, HistoryPage,
-        ImageMediaType, Method, NoticeKind, OlderItems, Position, Profile, QuestionOption,
-        Repository, ResponseBody, SessionUse, Timestamp, ToolCall, ToolCallStatus, TranscriptItem,
-        UserMessage,
+        CredentialSource, Decline, EditTexts, ErrorBody, ErrorCode, FileEdit, HarnessInfo,
+        HistoryPage, ImageMediaType, Method, NoticeKind, OlderItems, Position, Profile,
+        QuestionOption, Repository, Requirement, ResponseBody, SessionUse, Timestamp, ToolCall,
+        ToolCallStatus, TranscriptItem, UserMessage,
     };
 
     use super::*;
@@ -3978,8 +4014,10 @@ mod tests {
                 text: "What should happen to the fixtures?".to_owned(),
                 options,
                 selection,
+                requirement: Requirement::Required,
             }],
             answer: AnswerState::Waiting,
+            decline: Decline::Unavailable,
         }
     }
 
@@ -6419,6 +6457,71 @@ mod tests {
                 request: Request::AgentAnswer(_),
                 ..
             }])
+        ));
+    }
+
+    #[test]
+    fn an_optional_question_can_be_left_empty() {
+        let mut state = state(AgentStatus::NeedsYou);
+        let mut drafts = Drafts::default();
+        let mut question = three_questions();
+        question.questions[0].requirement = Requirement::Optional;
+        question.questions[2].requirement = Requirement::Optional;
+        let item = with_question(&mut state, question.clone());
+        let enter = |drafts: &mut Drafts| {
+            let sent = enter_on_question(&state, drafts, agent(), item);
+            (
+                sent.map(|requests| requests.len()),
+                shown(drafts, &question),
+            )
+        };
+
+        assert_eq!(enter(&mut drafts), (Some(0), 1), "past the empty one");
+        assert_eq!(enter(&mut drafts), (Some(0), 2));
+        assert_eq!(enter(&mut drafts), (Some(0), 1), "back to the required one");
+        pick_option(&mut drafts, &question, 1, 0);
+        assert_eq!(enter(&mut drafts), (Some(1), 2), "the first stays empty");
+
+        let answers = question_answers(&question, drafts.questions.get(&question.pending));
+        let empty: Vec<bool> = answers
+            .unwrap()
+            .iter()
+            .map(QuestionAnswer::is_empty)
+            .collect();
+        assert_eq!(empty, [true, false, true]);
+    }
+
+    /// Enter in an empty message would answer the agent without a word from the user.
+    #[test]
+    fn enter_sends_no_card_without_an_answer() {
+        let mut state = state(AgentStatus::NeedsYou);
+        let mut drafts = Drafts::default();
+        let mut question = question(Selection::Single);
+        question.questions[0].requirement = Requirement::Optional;
+        let item = with_question(&mut state, question);
+
+        let entered = enter_on_question(&state, &mut drafts, agent(), item);
+        let pressed = submit_question(&state, &drafts, agent(), item);
+
+        assert_eq!(entered, None);
+        assert_eq!(pressed.len(), 1);
+    }
+
+    #[test]
+    fn only_a_question_that_offers_it_can_be_declined() {
+        let mut state = state(AgentStatus::NeedsYou);
+        let mut offered = question(Selection::Single);
+        offered.decline = Decline::Offered;
+        let asked = with_question(&mut state, question(Selection::Single));
+        let refused = decline_question(&state, agent(), asked);
+        let asked = with_question(&mut state, offered);
+        let declined = decline_question(&state, agent(), asked);
+
+        assert!(refused.is_empty());
+        assert!(matches!(
+            declined.as_slice(),
+            [Outgoing { request: Request::AgentAnswer(params), .. }]
+                if params.answer == Answer::Decline
         ));
     }
 

@@ -6,7 +6,8 @@ use acp_protocol::{
     FieldId, FieldKind, FieldOption, FieldValue, FormAnswer, FormField, FormRequest,
 };
 use cockpit_protocol::{
-    AnswerState, AskedQuestion, PendingId, Question, QuestionAnswer, QuestionOption, Selection,
+    AnswerState, AskedQuestion, Decline, PendingId, Question, QuestionAnswer, QuestionOption,
+    Requirement, Selection,
 };
 
 use crate::transcript::AnswerError;
@@ -59,6 +60,7 @@ impl Form {
                 text: message.to_owned(),
                 options: yes_or_no(),
                 selection: Selection::Single,
+                requirement: Requirement::Required,
             }],
             Self::Questions(asked) => {
                 // A lone word, such as opencode's "Questions", says nothing the card does not.
@@ -74,6 +76,11 @@ impl Form {
             pending,
             questions,
             answer: AnswerState::Waiting,
+            decline: match self {
+                Self::Questions(_) => Decline::Offered,
+                // Its "No" says the same.
+                Self::Consent => Decline::Unavailable,
+            },
         }
     }
 
@@ -102,7 +109,8 @@ impl Form {
 
 impl Asked {
     /// Whether `field` takes what the options of this choice do not hold. The protocol has no word
-    /// for it: an agent names such a field after the choice, as `q0_custom` after `q0`.
+    /// for it: an agent names such a field after the choice, as `q0_custom` after `q0`. One it
+    /// requires is no such field, since it needs an answer whatever the choice.
     fn is_completed_by(&self, field: &FormField) -> bool {
         let choice = matches!(
             self.field.kind,
@@ -112,6 +120,7 @@ impl Asked {
         choice
             && self.other.is_none()
             && field.kind == FieldKind::Text
+            && !field.required
             && rest.is_some_and(|rest| rest.starts_with('_'))
     }
 
@@ -139,17 +148,41 @@ impl Asked {
             text,
             options,
             selection,
+            requirement: if self.field.required {
+                Requirement::Required
+            } else {
+                Requirement::Optional
+            },
         }
     }
 
-    /// Adds what `answer` gives this question's fields. An empty answer leaves them out.
+    /// Adds what `answer` gives this question's fields. An empty answer leaves them out, where the
+    /// agent allows it.
     fn fill(
         &self,
         answer: &QuestionAnswer,
         content: &mut BTreeMap<FieldId, FieldValue>,
     ) -> Result<(), AnswerError> {
         let name = self.name();
-        let typed = filled(answer.other.as_deref());
+        // `yetack answer` gives every text as an option.
+        let typed = filled(answer.other.as_deref())
+            .or_else(|| filled(answer.selected.first().map(String::as_str)));
+        let is_empty = match &self.field.kind {
+            // The label of an option can be blank.
+            FieldKind::Choice(_) | FieldKind::Choices(_) => {
+                answer.selected.is_empty() && typed.is_none()
+            }
+            FieldKind::Text | FieldKind::Integer | FieldKind::Number | FieldKind::Switch => {
+                typed.is_none()
+            }
+        };
+        if is_empty {
+            return if self.field.required {
+                Err(refused(&format!("{name} needs an answer")))
+            } else {
+                Ok(())
+            };
+        }
         let value = match &self.field.kind {
             FieldKind::Text => typed.map(|text| FieldValue::Text(text.to_owned())),
             FieldKind::Integer => typed
@@ -418,6 +451,76 @@ mod tests {
             Err(refused("a takes a whole number"))
         );
         assert_eq!(answered("3", "inf"), Err(refused("b takes a number")));
+    }
+
+    #[test]
+    fn only_a_field_the_agent_requires_needs_an_answer() {
+        let properties = json!({"city": {"type": "string"}, "later": {"type": "boolean"}});
+        let mut request = request("Questions", &properties);
+        request.fields[0].required = true;
+        let form = Form::new(&request);
+
+        let shown = questions(&form, "Questions");
+        let needs: Vec<Requirement> = shown.iter().map(|asked| asked.requirement).collect();
+
+        assert_eq!(needs, [Requirement::Required, Requirement::Optional]);
+        assert_eq!(
+            sent(&form, &[answer(&[], Some("Oslo")), answer(&[], None)]),
+            json!({"action": "accept", "content": {"city": "Oslo"}})
+        );
+        assert_eq!(
+            form.answer(&[answer(&[], Some(" ")), answer(&["Yes"], None)]),
+            Err(refused("city needs an answer"))
+        );
+    }
+
+    #[test]
+    fn a_text_field_the_agent_requires_is_a_question_of_its_own() {
+        let properties = json!({"size": {"type": "string", "enum": ["small", "large"]},
+            "size_reason": {"type": "string"}});
+        let mut request = request("Questions", &properties);
+        request.fields[1].required = true;
+        let form = Form::new(&request);
+
+        let shown = questions(&form, "Questions");
+        let needs: Vec<(&str, Requirement)> = shown
+            .iter()
+            .map(|asked| (asked.header.as_str(), asked.requirement))
+            .collect();
+
+        assert_eq!(
+            needs,
+            [
+                ("size", Requirement::Optional),
+                ("size_reason", Requirement::Required)
+            ]
+        );
+        assert_eq!(
+            form.answer(&[answer(&["small"], None), answer(&[], None)]),
+            Err(refused("size_reason needs an answer"))
+        );
+    }
+
+    /// `yetack answer` does not know the question's options, so it gives every text as one.
+    #[test]
+    fn a_field_without_options_takes_a_text_given_as_an_option() {
+        let properties = json!({"city": {"type": "string"}, "hours": {"type": "integer"}});
+        let mut request = request("Questions", &properties);
+        request.fields[0].required = true;
+        let form = Form::new(&request);
+
+        assert_eq!(
+            sent(&form, &[answer(&["Oslo"], None), answer(&["3"], None)]),
+            json!({"action": "accept", "content": {"city": "Oslo", "hours": 3}})
+        );
+        assert_eq!(
+            form.answer(&[answer(&["Oslo"], None), answer(&["soon"], None)]),
+            Err(refused("hours takes a whole number"))
+        );
+        assert_eq!(
+            form.answer(&[answer(&[" "], None), answer(&["3"], None)]),
+            Err(refused("city needs an answer"))
+        );
     }
 
     #[test]

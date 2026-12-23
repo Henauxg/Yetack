@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use cockpit_app::render::{Diff, Language, MAX_RENDERED_LINES, diff_lines};
-use cockpit_app::state::{actions, cards};
+use cockpit_app::state::{SentAnswer, actions, cards};
 use cockpit_protocol::{
     AgentId, AnswerState, Approval, ApprovalDecision, EditTexts, ItemId, PendingId, Plan,
     PlanDecision,
@@ -17,21 +17,24 @@ use crate::ui::icons::{Icon, IconKind};
 use crate::ui::markdown::MarkdownView;
 use crate::ui::presence::Presence;
 
-/// Whether the waiting card's answer is on its way: the daemon has not refused it, and its update
-/// has not come. A memo, so a change elsewhere in the state does not draw the card again. An
+/// The waiting card's answer on its way: the daemon has not refused it, and its update has not
+/// come. A memo, so a change elsewhere in the state does not draw the card again. An
 /// answered card does not read the state, so a long chat's cards do not run on every change.
-pub(super) fn use_answer_sent(agent: AgentId, pending: &PendingId, waiting: bool) -> bool {
+pub(super) fn use_answer_sent(
+    agent: AgentId,
+    pending: &PendingId,
+    waiting: bool,
+) -> Option<SentAnswer> {
     let cockpit: Cockpit = use_context();
     use_memo(use_reactive(
         (&agent, pending, &waiting),
         move |(agent, pending, waiting)| {
-            waiting
-                && cockpit
-                    .state
-                    .read()
-                    .agents
-                    .get(&agent)
-                    .is_some_and(|entry| entry.answers_sent.contains(&pending))
+            if !waiting {
+                return None;
+            }
+            let state = cockpit.state.read();
+            let entry = state.agents.get(&agent)?;
+            entry.answers_sent.get(&pending).copied()
         },
     ))()
 }
@@ -66,7 +69,7 @@ pub fn ApprovalCard(
 ) -> Element {
     let cockpit: Cockpit = use_context();
     let waiting = approval.answer == AnswerState::Waiting;
-    let sent = use_answer_sent(agent, &approval.pending, waiting);
+    let sent = use_answer_sent(agent, &approval.pending, waiting).is_some();
     let (waiting, sent) = if leaving {
         (true, true)
     } else {
@@ -196,7 +199,7 @@ pub fn ApprovalCard(
 pub fn PlanCard(agent: AgentId, folder: PathBuf, plan: Plan, item: Option<ItemId>) -> Element {
     let cockpit: Cockpit = use_context();
     let waiting = plan.answer == AnswerState::Waiting;
-    let sent = use_answer_sent(agent, &plan.pending, waiting);
+    let sent = use_answer_sent(agent, &plan.pending, waiting).is_some();
     let program = cockpit.product(agent);
     let heading = cards::plan_heading(program);
     let outcome = cards::plan_outcome(program, &plan.answer);

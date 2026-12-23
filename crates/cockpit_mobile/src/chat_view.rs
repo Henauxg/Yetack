@@ -15,7 +15,8 @@ use cockpit_app::state::product::Product;
 use cockpit_app::state::tool_shape::{self, ToolShape};
 use cockpit_app::state::work_runs::{self, Unit, WorkSummary};
 use cockpit_app::state::{
-    AgentEntry, AppState, HistoryState, Revision, actions, cards, file_edits, profiles, turn_end,
+    AgentEntry, AppState, HistoryState, Revision, SentAnswer, actions, cards, file_edits, profiles,
+    turn_end,
 };
 use cockpit_app::{format, path_style, render};
 use cockpit_protocol::{
@@ -55,7 +56,7 @@ pub struct ChatSource {
     /// The last entry seen before the chat scrolled up, while it is. `Some(None)`: it was empty.
     scrolled_up: Option<Option<ItemId>>,
     /// The cards whose answer is on its way, whose buttons take no second tap.
-    answers_sent: BTreeSet<PendingId>,
+    answers_sent: BTreeMap<PendingId, SentAnswer>,
     /// Today, which the messages' times name or leave out.
     day: String,
 }
@@ -152,8 +153,8 @@ pub enum StepShape {
     /// A question, whose picks the card reads from the drafts.
     Question {
         question: Question,
-        /// Its answers are on their way.
-        sent: bool,
+        /// Its answers are on their way, or its refusal.
+        sent: Option<SentAnswer>,
     },
     /// The line under a turn: "Turn done at 15:12, in 6 min 12 s, $0.62 at API prices".
     TurnEnd {
@@ -509,7 +510,7 @@ impl Chat<'_> {
             }),
             ItemBody::Question(question) => StepShape::Question {
                 question: question.clone(),
-                sent: self.entry.answers_sent.contains(&question.pending),
+                sent: self.entry.answers_sent.get(&question.pending).copied(),
             },
             ItemBody::TurnEnd(_) if self.sign_in_end == Some(item.id) => StepShape::SignIn {
                 waits: self.entry.summary.sign_in_wait == SignInWait::Waiting,
@@ -565,7 +566,7 @@ impl Chat<'_> {
             edit,
             reason: approval.reason.clone(),
             always: approval.always.clone(),
-            sent: self.entry.answers_sent.contains(&approval.pending),
+            sent: self.entry.answers_sent.contains_key(&approval.pending),
         }
     }
 
@@ -574,7 +575,7 @@ impl Chat<'_> {
         match outcome {
             Some(outcome) => CardState::Ended { outcome },
             None => CardState::Waiting {
-                sent: self.entry.answers_sent.contains(pending),
+                sent: self.entry.answers_sent.contains_key(pending),
             },
         }
     }
@@ -1037,7 +1038,7 @@ mod tests {
 
         let before = shown(&state);
         let entry = state.agents.get_mut(&AgentId::new(AGENT)).unwrap();
-        entry.answers_sent.insert(pending);
+        entry.answers_sent.insert(pending, SentAnswer::Answer);
         let after = shown(&state);
 
         assert_eq!(before.heading, "Claude asks to run a command");

@@ -28,6 +28,8 @@ pub struct FormField {
     pub title: Option<String>,
     pub description: Option<String>,
     pub kind: FieldKind,
+    /// The agent takes no answer that leaves it empty.
+    pub required: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +114,8 @@ struct FormParams {
 struct FormSchema {
     #[serde(default)]
     properties: Properties,
+    #[serde(default, deserialize_with = "wire::readable_entries")]
+    required: Vec<FieldId>,
 }
 
 #[derive(Default)]
@@ -185,6 +189,7 @@ impl<'de> Deserialize<'de> for FormRequest {
                 }
             };
             fields.push(FormField {
+                required: params.schema.required.contains(&id),
                 id,
                 title: property.title,
                 description: property.description,

@@ -23,9 +23,9 @@ use cockpit_protocol::{
     ClaudeDefaults, ClaudeDefaultsParams, ClaudeRoute, ClientMessage, CommandChanges, CommandKind,
     CommandLoad, Commit, CommitHash, CommitTexts, Completeness, ContextCategory, ContextUsage,
     Conversation, ConversationParams, ConversationPlace, ConversationSize, Cores, CostUsd,
-    CredentialSource, DEFAULT_TITLE_MAX_CHARS, DaemonId, DetailsChange, DirEntry, DirListing,
-    EditTexts, Effort, EffortSource, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody,
-    ErrorCode, Event, EventRecord, ExportEndParams, ExportOutcome, ExportReadParams,
+    CredentialSource, DEFAULT_TITLE_MAX_CHARS, DaemonId, Decline, DetailsChange, DirEntry,
+    DirListing, EditTexts, Effort, EffortSource, EntryKind, EntryLink, EnvironmentCredentials,
+    ErrorBody, ErrorCode, Event, EventRecord, ExportEndParams, ExportOutcome, ExportReadParams,
     ExportStartParams, FileChange, FileEdit, FileLocation, FileNow, FileStatus, FindFilesParams,
     FoldersListParams, FoundFile, GitBlame, GitCommitFile, GitFile, GitFileParams, GitIgnore,
     GitShowParams, GitStatus, HarnessInfo, HarnessInstall, HarnessKind, HarnessLoad, HarnessModel,
@@ -42,11 +42,11 @@ use cockpit_protocol::{
     ProfileChangeParams, ProfileId, ProfileParams, ProfilePlanUsage, ProfileSpend, ProfileState,
     Prompt, PromptDelivery, PromptId, PromptParams, Question, QuestionAnswer, QuestionOption,
     QueuedPromptParams, RateLimitStatus, ReadFileParams, ReleaseVersion, Remote, RenameParams,
-    Repository, Request, RequestId, ResourceUse, ResponseBody, ResponseResult, RunOf, RunOutcome,
-    RunsIn, Schedule, ScheduleParams, ScheduledPrompt, ScheduledPromptId, ScheduledPromptParams,
-    SearchOutcome, SearchScope, Selection, SendTrigger, Seq, ServerLoad, ServerMessage,
-    ServerPoint, SessionCount, SessionCursor, SessionId, SessionLookupParams, SessionMatch,
-    SessionResumeParams, SessionSearchEnd, SessionSearchId, SessionSearchParams,
+    Repository, Request, RequestId, Requirement, ResourceUse, ResponseBody, ResponseResult, RunOf,
+    RunOutcome, RunsIn, Schedule, ScheduleParams, ScheduledPrompt, ScheduledPromptId,
+    ScheduledPromptParams, SearchOutcome, SearchScope, Selection, SendTrigger, Seq, ServerLoad,
+    ServerMessage, ServerPoint, SessionCount, SessionCursor, SessionId, SessionLookupParams,
+    SessionMatch, SessionResumeParams, SessionSearchEnd, SessionSearchId, SessionSearchParams,
     SessionSearchProgress, SessionUse, SessionsOlderParams, SetEffortParams, SetModeParams,
     SetModelParams, SetOptionParams, Settings, ShellChoice, SignIn, SignInWait, SlashCommand,
     Snapshot, Speaker, SpeechHintsFile, SpeechHintsParams, StartParams, StopProcessParams,
@@ -291,6 +291,7 @@ fn asked_question() -> AskedQuestion {
             },
         ],
         selection: Selection::Single,
+        requirement: Requirement::Required,
     }
 }
 
@@ -406,6 +407,7 @@ fn bodies() -> Vec<ItemBody> {
             pending: pending(),
             questions: vec![asked_question()],
             answer: AnswerState::Answered(question_answers()),
+            decline: Decline::Unavailable,
         }),
         ItemBody::Plan(Plan {
             pending: pending(),
@@ -1297,6 +1299,7 @@ fn answers() -> Vec<Answer> {
         Answer::Question {
             answers: question_answers(),
         },
+        Answer::Decline,
         Answer::Plan(plan_answer()),
     ]
 }
@@ -2304,7 +2307,10 @@ fn message_and_body_tags_are_pinned() {
             "subagents",
         ]
     );
-    assert_eq!(tags(&answers(), "type"), ["approval", "question", "plan"]);
+    assert_eq!(
+        tags(&answers(), "type"),
+        ["approval", "question", "decline", "plan"]
+    );
     assert_eq!(
         tags(
             &[
@@ -2528,6 +2534,8 @@ fn words_are_pinned() {
     assert_eq!(words::<Mark>(), ["unmarked", "to_handle", "to_handle_kept"]);
     assert_eq!(words::<SessionUse>(), ["own", "fork"]);
     assert_eq!(words::<Selection>(), ["single", "multiple"]);
+    assert_eq!(words::<Requirement>(), ["required", "optional"]);
+    assert_eq!(words::<Decline>(), ["unavailable", "offered", "declined"]);
     assert_eq!(
         words::<TurnOutcome>(),
         ["completed", "stopped", "failed", "not_signed_in"]
@@ -6277,6 +6285,44 @@ fn file_locations_on_the_wire() {
             ],
         }),
     );
+}
+
+/// An app without them asks for every answer, and shows a refusal as a withdrawal.
+#[test]
+fn a_question_says_what_it_does_not_need_only_when_it_has_some() {
+    let question = |requirement, decline| Question {
+        pending: pending(),
+        questions: vec![AskedQuestion {
+            header: "City".to_owned(),
+            text: "Which city?".to_owned(),
+            options: Vec::new(),
+            selection: Selection::Single,
+            requirement,
+        }],
+        answer: AnswerState::Cancelled,
+        decline,
+    };
+
+    assert_wire(
+        &question(Requirement::Required, Decline::Unavailable),
+        json!({
+            "pending": "toolu_01",
+            "questions": [{"header": "City", "text": "Which city?", "options": [],
+                "selection": "single"}],
+            "answer": {"state": "cancelled"},
+        }),
+    );
+    assert_wire(
+        &question(Requirement::Optional, Decline::Declined),
+        json!({
+            "pending": "toolu_01",
+            "questions": [{"header": "City", "text": "Which city?", "options": [],
+                "selection": "single", "requirement": "optional"}],
+            "answer": {"state": "cancelled"},
+            "decline": "declined",
+        }),
+    );
+    assert_wire(&Answer::Decline, json!({"type": "decline"}));
 }
 
 #[test]

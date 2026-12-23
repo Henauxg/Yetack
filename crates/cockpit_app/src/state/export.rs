@@ -229,10 +229,15 @@ fn question_lines(question: &Question) -> Vec<String> {
                     let other = answer.other.as_deref().map(one_line);
                     let picked: Vec<String> =
                         answer.selected.iter().cloned().chain(other).collect();
-                    picked.join(", ")
+                    if picked.is_empty() {
+                        "left empty".to_owned()
+                    } else {
+                        picked.join(", ")
+                    }
                 })
             }
             AnswerState::Waiting => "waiting for an answer".to_owned(),
+            AnswerState::Cancelled if question.is_declined() => "declined".to_owned(),
             AnswerState::Cancelled => "cancelled".to_owned(),
         };
         lines.push(format!("- Question: {} {answer}", one_line(&asked.text)));
@@ -263,9 +268,9 @@ mod tests {
     use std::time::Duration;
 
     use cockpit_protocol::{
-        AgentStatus, ApprovalAnswer, AskedQuestion, Base64, CostUsd, HarnessKind, HistoryPage,
-        Image, ImageMediaType, OlderItems, PendingId, PlanAnswer, QuestionAnswer, QuestionOption,
-        Selection, TokenUsage, UserMessage,
+        AgentStatus, ApprovalAnswer, AskedQuestion, Base64, CostUsd, Decline, HarnessKind,
+        HistoryPage, Image, ImageMediaType, OlderItems, PendingId, PlanAnswer, QuestionAnswer,
+        QuestionOption, Requirement, Selection, TokenUsage, UserMessage,
     };
     use serde_json::Value;
 
@@ -329,11 +334,13 @@ mod tests {
                     description: String::new(),
                 }],
                 selection: Selection::Single,
+                requirement: Requirement::Required,
             }],
             answer: AnswerState::Answered(vec![QuestionAnswer {
                 selected: vec!["Unit".to_owned()],
                 other: Some("and the doc tests".to_owned()),
             }]),
+            decline: Decline::Unavailable,
         };
         let entry = entry_with(
             vec![
@@ -585,11 +592,13 @@ Context usage
                 text: "Which database?".to_owned(),
                 options: Vec::new(),
                 selection: Selection::Single,
+                requirement: Requirement::Required,
             }],
             answer: AnswerState::Answered(vec![QuestionAnswer {
                 selected: Vec::new(),
                 other: Some("SQLite in the tests.\n\n- Postgres in production.".to_owned()),
             }]),
+            decline: Decline::Unavailable,
         };
         let entry = entry_with(vec![(None, ItemBody::Question(question))], OlderItems::None);
 
@@ -607,6 +616,37 @@ Context usage
     }
 
     #[test]
+    fn a_question_says_that_it_was_left_empty_or_declined() {
+        let empty = QuestionAnswer {
+            selected: Vec::new(),
+            other: None,
+        };
+        let line = |answer, decline| {
+            question_lines(&Question {
+                pending: PendingId::new("request-7".to_owned()),
+                questions: vec![AskedQuestion {
+                    header: "City".to_owned(),
+                    text: "Which city?".to_owned(),
+                    options: Vec::new(),
+                    selection: Selection::Single,
+                    requirement: Requirement::Optional,
+                }],
+                answer,
+                decline,
+            })
+        };
+
+        assert_eq!(
+            line(AnswerState::Answered(vec![empty]), Decline::Offered),
+            ["- Question: Which city? left empty"]
+        );
+        assert_eq!(
+            line(AnswerState::Cancelled, Decline::Declined),
+            ["- Question: Which city? declined"]
+        );
+    }
+
+    #[test]
     fn a_question_of_several_lines_stays_on_its_line() {
         let question = Question {
             pending: PendingId::new("request-6".to_owned()),
@@ -615,11 +655,13 @@ Context usage
                 text: "I need a place.\n\nWhich city?".to_owned(),
                 options: Vec::new(),
                 selection: Selection::Single,
+                requirement: Requirement::Required,
             }],
             answer: AnswerState::Answered(vec![QuestionAnswer {
                 selected: Vec::new(),
                 other: Some("Oslo".to_owned()),
             }]),
+            decline: Decline::Unavailable,
         };
         let entry = entry_with(vec![(None, ItemBody::Question(question))], OlderItems::None);
 

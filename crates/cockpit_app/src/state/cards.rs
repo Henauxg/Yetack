@@ -5,7 +5,7 @@ use std::path::Path;
 
 use cockpit_protocol::{
     AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, PlanAnswer,
-    PlanDecision, Question, QuestionAnswer,
+    PlanDecision, Question, QuestionAnswer, Requirement, Selection,
 };
 
 use super::product::Product;
@@ -18,11 +18,15 @@ const WITHDRAWN: &str = "Withdrawn when the turn stopped.";
 pub const WAITING: &str = "Waiting for you";
 pub const ALLOW_ONCE: &str = "Allow once";
 pub const DENY: &str = "Deny";
-/// What a question asks of a multiple-choice question, after its text.
-pub const PICK_ANY: &str = "Pick any";
+/// The button that refuses a program's question whole.
+pub const DECLINE: &str = "Decline";
+/// What that button says while the refusal is on its way.
+pub const DECLINING: &str = "Declining…";
 pub const OTHER_PLACEHOLDER: &str = "Other: type your own…";
 /// What an edit whose texts are the same shows in place of its rows.
 pub const NO_CHANGE: &str = "No change";
+/// The answer to an optional question that got none.
+const LEFT_EMPTY: &str = "Left empty";
 /// The name of a question's "Other" field.
 pub const OTHER_ANSWER: &str = "Other answer";
 /// What the send button of a question says while its answers are on their way.
@@ -230,8 +234,21 @@ pub fn tab_label(asked: &AskedQuestion, index: usize) -> String {
     }
 }
 
+/// What a question's text ends with: how many options it takes, and whether it takes none.
+pub fn question_kind(asked: &AskedQuestion) -> Option<&'static str> {
+    match (asked.selection, asked.requirement) {
+        (Selection::Single, Requirement::Required) => None,
+        (Selection::Single, Requirement::Optional) => Some("Optional"),
+        (Selection::Multiple, Requirement::Required) => Some("Pick any"),
+        (Selection::Multiple, Requirement::Optional) => Some("Pick any · optional"),
+    }
+}
+
 /// An answer in words: the picked labels, then the "Other" text in quotes.
 pub fn answer_words(answer: &QuestionAnswer) -> String {
+    if answer.is_empty() {
+        return LEFT_EMPTY.to_owned();
+    }
     let mut words = answer.selected.clone();
     if let Some(other) = &answer.other {
         words.push(format!("“{other}”"));
@@ -239,14 +256,23 @@ pub fn answer_words(answer: &QuestionAnswer) -> String {
     words.join(", ")
 }
 
-/// What a question once answered or withdrawn says on its one line.
+/// What a question once answered, declined or withdrawn says on its one line.
 pub fn question_outcome(question: &Question) -> String {
-    match (&question.answer, question.questions.len()) {
-        (AnswerState::Waiting | AnswerState::Cancelled, _) => {
-            "Withdrawn before an answer".to_owned()
-        }
-        (AnswerState::Answered(_), 1) => "You answered".to_owned(),
-        (AnswerState::Answered(_), count) => format!("You answered {count} questions"),
+    let AnswerState::Answered(answers) = &question.answer else {
+        let outcome = if question.is_declined() {
+            "You declined to answer"
+        } else {
+            "Withdrawn before an answer"
+        };
+        return outcome.to_owned();
+    };
+    let count = question.questions.len();
+    let given = answers.iter().filter(|answer| !answer.is_empty()).count();
+    match (given, count) {
+        (0, 1..) => "You sent no answer".to_owned(),
+        (_, 1) => "You answered".to_owned(),
+        _ if given < count => format!("You answered {given} of {count} questions"),
+        _ => format!("You answered {count} questions"),
     }
 }
 
@@ -254,7 +280,7 @@ pub fn question_outcome(question: &Question) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use cockpit_protocol::{AlwaysChoice, AlwaysChoiceId, EditTexts, FileEdit, PendingId};
+    use cockpit_protocol::{AlwaysChoice, AlwaysChoiceId, Decline, EditTexts, FileEdit, PendingId};
 
     use serde_json::{Value, json};
 
@@ -457,6 +483,7 @@ mod tests {
             pending: PendingId::new("request-1".to_owned()),
             questions: Vec::new(),
             answer: AnswerState::Waiting,
+            decline: Decline::Unavailable,
         };
         let accepted = AnswerState::Answered(PlanAnswer {
             decision: PlanDecision::AskBeforeEdits,
@@ -491,5 +518,49 @@ mod tests {
             RequestAnswer::Withdrawn.title(Product::ClaudeCode),
             "Claude Code stopped asking before you answered"
         );
+    }
+
+    #[test]
+    fn a_question_says_how_much_of_it_was_answered() {
+        let asked = AskedQuestion {
+            header: String::new(),
+            text: "Which city?".to_owned(),
+            options: Vec::new(),
+            selection: Selection::Single,
+            requirement: Requirement::Optional,
+        };
+        let given = QuestionAnswer {
+            selected: vec!["Oslo".to_owned()],
+            other: None,
+        };
+        let empty = QuestionAnswer {
+            selected: Vec::new(),
+            other: None,
+        };
+        let outcome = |answers: &[&QuestionAnswer]| {
+            question_outcome(&Question {
+                pending: PendingId::new("request-1".to_owned()),
+                questions: vec![asked.clone(); answers.len()],
+                answer: AnswerState::Answered(answers.iter().copied().cloned().collect()),
+                decline: Decline::Offered,
+            })
+        };
+        let ended = |decline| {
+            question_outcome(&Question {
+                pending: PendingId::new("request-1".to_owned()),
+                questions: vec![asked.clone()],
+                answer: AnswerState::Cancelled,
+                decline,
+            })
+        };
+
+        assert_eq!(outcome(&[&given]), "You answered");
+        assert_eq!(outcome(&[&given, &given]), "You answered 2 questions");
+        assert_eq!(outcome(&[&given, &empty]), "You answered 1 of 2 questions");
+        assert_eq!(outcome(&[&empty]), "You sent no answer");
+        assert_eq!(ended(Decline::Declined), "You declined to answer");
+        assert_eq!(ended(Decline::Offered), "Withdrawn before an answer");
+        assert_eq!(answer_words(&empty), "Left empty");
+        assert_eq!(question_kind(&asked), Some("Optional"));
     }
 }

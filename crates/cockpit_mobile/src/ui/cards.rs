@@ -9,9 +9,10 @@ use cockpit_app::render::{self, DiffRow, LineKind};
 use cockpit_app::state::cards::{self, RequestAnswer};
 use cockpit_app::state::code_sign_in::{self, CodeSignIn};
 use cockpit_app::state::sign_in_card::{self, Emphasis, StatusTone, TextPart};
-use cockpit_app::state::{QuestionDraft, actions, profiles};
+use cockpit_app::state::{QuestionDraft, SentAnswer, actions, profiles};
 use cockpit_protocol::{
-    AgentId, AnswerState, ApprovalDecision, ItemId, PlanDecision, ProfileId, Question, Selection,
+    AgentId, AnswerState, ApprovalDecision, Decline, ItemId, PlanDecision, ProfileId, Question,
+    Selection,
 };
 use dioxus::prelude::*;
 
@@ -339,7 +340,12 @@ pub fn PlanCard(agent: AgentId, item: ItemId, plan: PlanView) -> Element {
 }
 
 #[component]
-pub fn QuestionCard(agent: AgentId, item: ItemId, question: Question, sent: bool) -> Element {
+pub fn QuestionCard(
+    agent: AgentId,
+    item: ItemId,
+    question: Question,
+    sent: Option<SentAnswer>,
+) -> Element {
     let waiting = question.answer == AnswerState::Waiting;
     // Only a card answered while on screen folds into its line: one drawn answered shows at once.
     let drawn_waiting = use_hook(|| waiting);
@@ -356,36 +362,45 @@ pub fn QuestionCard(agent: AgentId, item: ItemId, question: Question, sent: bool
 /// A question that waits: one tab per question, its options, an "Other" field, and the buttons.
 /// The questions' panels share one place, so the card keeps the height of the tallest.
 #[component]
-fn WaitingQuestion(agent: AgentId, item: ItemId, question: Question, sent: bool) -> Element {
+fn WaitingQuestion(
+    agent: AgentId,
+    item: ItemId,
+    question: Question,
+    sent: Option<SentAnswer>,
+) -> Element {
     let phone: Phone = use_context();
     let pending = question.pending.clone();
     // Its own draft alone: typing elsewhere leaves the card as it is.
     let draft = use_memo(move || phone.drafts.read().questions.get(&pending).cloned());
     // Once answered, the card folds shut as it was: the state has let its draft go.
-    let mut last = use_hook(|| CopyValue::new((None::<QuestionDraft>, false)));
-    let (draft, sent) = if question.answer == AnswerState::Waiting {
+    let mut last = use_hook(|| CopyValue::new((None::<QuestionDraft>, None::<SentAnswer>)));
+    let (draft, sent_answer) = if question.answer == AnswerState::Waiting {
         let live = (draft(), sent);
         last.set(live.clone());
         live
     } else {
         last.peek().clone()
     };
+    let sent = sent_answer.is_some();
     let moved_at = use_signal(|| None::<Instant>);
     let count = question.questions.len();
     let shown = actions::shown_question(&question, draft.as_ref());
     let has_answer = |asked: usize| draft.as_ref().is_some_and(|draft| draft.has_answer(asked));
     let answered = (0..count).filter(|&asked| has_answer(asked)).count();
-    let complete = count == 0 || actions::question_answers(&question, draft.as_ref()).is_some();
-    let next = actions::next_unanswered(&question, draft.as_ref())
-        .filter(|_| !complete)
-        .and_then(|next| {
-            let asked = question.questions.get(next)?;
-            Some((next, cards::tab_label(asked, next)))
-        });
-    let send_label = if sent {
+    let complete = actions::question_answers(&question, draft.as_ref()).is_some();
+    let next = actions::next_unanswered(&question, draft.as_ref()).and_then(|next| {
+        let asked = question.questions.get(next)?;
+        Some((next, cards::tab_label(asked, next)))
+    });
+    let send_label = if sent_answer == Some(SentAnswer::Answer) {
         cards::SENDING
     } else {
         cards::send_answers_label(count)
+    };
+    let decline_label = if sent_answer == Some(SentAnswer::Decline) {
+        cards::DECLINING
+    } else {
+        cards::DECLINE
     };
     let for_tabs = question.clone();
     let for_next = question.clone();
@@ -475,6 +490,17 @@ fn WaitingQuestion(agent: AgentId, item: ItemId, question: Question, sent: bool)
                     },
                     "{send_label}"
                 }
+                if question.decline != Decline::Unavailable {
+                    button {
+                        class: "button decline",
+                        r#type: "button",
+                        disabled: sent,
+                        onclick: move |_| {
+                            phone.change(|state, _| actions::decline_question(state, agent, item));
+                        },
+                        "{decline_label}"
+                    }
+                }
             }
         }
     }
@@ -512,8 +538,8 @@ fn QuestionPanel(
             aria_hidden: !shown,
             p { class: "question-text",
                 "{asked.text}"
-                if multiple {
-                    span { class: "question-kind", " {cards::PICK_ANY}" }
+                if let Some(kind) = cards::question_kind(&asked) {
+                    span { class: "question-kind", " {kind}" }
                 }
             }
             div { class: "option-list", role: if multiple { "group" } else { "radiogroup" },
@@ -578,7 +604,7 @@ fn QuestionPanel(
     }
 }
 
-/// A question once answered or withdrawn: one line, and a tap shows each answer.
+/// A question once answered, declined or withdrawn: one line, and a tap shows each answer.
 #[component]
 fn EndedQuestion(question: Question) -> Element {
     let mut open = use_signal(|| false);

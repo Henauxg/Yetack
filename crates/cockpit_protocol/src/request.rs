@@ -632,6 +632,8 @@ pub enum Answer {
     Question {
         answers: Vec<QuestionAnswer>,
     },
+    /// Refuses a question that offers it.
+    Decline,
     Plan(PlanAnswer),
 }
 

@@ -299,6 +299,27 @@ fn a_form_keeps_its_fields_in_their_order() {
         Some("Where do the rates go?")
     );
     assert_eq!(form("form_empty").fields, []);
+    let required = asked.fields.iter().filter(|field| field.required);
+    let required: Vec<&str> = required.map(|field| field.id.as_str()).collect();
+    assert_eq!(required, ["store"]);
+}
+
+#[test]
+fn a_required_name_that_does_not_read_leaves_the_others_required() {
+    let line = json!({"jsonrpc": "2.0", "id": 4, "method": "elicitation/create",
+        "params": {"mode": "form", "sessionId": "session-1", "message": "Where?",
+            "requestedSchema": {"type": "object", "properties": {"city": {"type": "string"}},
+                "required": [null, "city"]}}});
+
+    let AgentMessage::Request {
+        request: AgentRequest::Form(asked),
+        ..
+    } = line.to_string().parse().unwrap()
+    else {
+        panic!("not a form");
+    };
+
+    assert!(asked.fields[0].required);
 }
 
 /// The caller must refuse what it cannot show, or the agent waits forever.

@@ -50,6 +50,12 @@ pub fn ResumeTab(starting: bool) -> Element {
         )
     };
     let unavailable = past_sessions::unavailable(&cockpit.state.read());
+    let starting_program = {
+        let state = cockpit.state.read();
+        let form = state.ui.pages.new_agent();
+        let asked = form.map(|form| (form.machine, profiles::new_agent_profile(&state, form)));
+        asked.zip(past_sessions::starting_program(&state))
+    };
     if let Some(note) = unavailable {
         return rsx! {
             div { class: "page-body",
@@ -86,6 +92,15 @@ pub fn ResumeTab(starting: bool) -> Element {
             match listing {
                 Loadable::NotRequested | Loadable::Loading => rsx! {
                     div { class: "session-list", role: "status", aria_label: "Loading the sessions",
+                        // Keyed by who is asked: another profile's program starts the line's wait
+                        // again.
+                        for (asked, line) in starting_program {
+                            div { key: "{asked:?}", class: "resume-fold resume-starting",
+                                div { class: "resume-fold-clip",
+                                    span { class: "page-note", "{line}" }
+                                }
+                            }
+                        }
                         for (index, width) in PLACEHOLDER_WIDTHS.iter().enumerate() {
                             div { key: "{index}", class: "session-row placeholder", aria_hidden: true,
                                 span { class: "session-text",
@@ -441,5 +456,90 @@ fn FootLine(foot: Foot) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+
+    use cockpit_app::state::fixtures::acp_state;
+    use cockpit_app::state::pages::Page;
+    use cockpit_app::state::past_sessions::SessionCounts;
+    use cockpit_app::state::{AppState, NewAgentForm, NewAgentTab};
+    use cockpit_protocol::{Profile, ProfileId};
+    use dioxus::dioxus_core::Mutation;
+
+    use super::*;
+    use crate::connection;
+
+    thread_local! {
+        static COCKPIT: Cell<Option<Cockpit>> = const { Cell::new(None) };
+    }
+
+    /// The profile of the second program.
+    fn goose() -> ProfileId {
+        ProfileId::new(2)
+    }
+
+    /// The tab on the first of two programs, which both list their sessions.
+    fn two_programs() -> AppState {
+        let mut state = acp_state("opencode acp", Vec::new());
+        let second = acp_state("goose acp", Vec::new());
+        let program = second
+            .machines
+            .get(local::THIS)
+            .and_then(|known| known.profiles.first().cloned())
+            .expect("the program has a profile");
+        let known = state
+            .machines
+            .get_mut(local::THIS)
+            .expect("this computer is known");
+        known.profiles.push(Profile {
+            id: goose(),
+            ..program
+        });
+        known.sessions = Loadable::Loaded(Vec::new());
+        known.session_counts = Some(SessionCounts::new());
+        known.older_sessions = BTreeMap::from(
+            [ProfileId::DEFAULT, goose()].map(|profile| (profile, OlderSessions::Loading)),
+        );
+        state.ui.pages.open(Page::NewAgent(NewAgentForm {
+            tab: NewAgentTab::Resume,
+            profile: Some(ProfileId::DEFAULT),
+            ..NewAgentForm::default()
+        }));
+        state
+    }
+
+    #[component]
+    fn Tab() -> Element {
+        let cockpit = connection::use_test_cockpit(two_programs);
+        COCKPIT.with(|slot| slot.set(Some(cockpit)));
+        rsx! {
+            ResumeTab { starting: false }
+        }
+    }
+
+    /// The line waits a second before it shows, from the moment its element is made.
+    #[test]
+    fn another_program_starts_the_wait_of_its_line_again() {
+        let line = "Starting goose to list its sessions…";
+        let mut dom = VirtualDom::new(Tab);
+        dom.rebuild_in_place();
+        let mut cockpit = COCKPIT.with(Cell::get).expect("the tab gives its signals");
+
+        dom.in_runtime(|| {
+            if let Some(form) = cockpit.state.write().ui.pages.new_agent_mut() {
+                form.profile = Some(goose());
+            }
+        });
+        let edits = dom.render_immediate_to_vec().edits;
+
+        let made = edits
+            .iter()
+            .any(|edit| matches!(edit, Mutation::CreateTextNode { value, .. } if value == line));
+        assert!(made, "{edits:?}");
     }
 }

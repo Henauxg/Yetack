@@ -938,8 +938,8 @@ mod tests {
     use cockpit_app::state::pages::{Page, PageKey};
     use cockpit_app::state::{Dialog, NewAgentForm, state_with, summary};
     use cockpit_protocol::{
-        AnswerState, AskedQuestion, ItemBody, PendingId, Question, QuestionOption, Selection,
-        TranscriptItem,
+        AnswerState, AskedQuestion, Decline, ItemBody, PendingId, Question, QuestionOption,
+        Requirement, Selection, TranscriptItem,
     };
 
     use super::*;
@@ -979,11 +979,13 @@ mod tests {
                 description: String::new(),
             }],
             selection: Selection::Single,
+            requirement: Requirement::Required,
         };
         let question = Question {
             pending: PendingId::new("request-9".to_owned()),
             questions: vec![asked("The fixtures?"), asked("The snapshots?")],
             answer: AnswerState::Waiting,
+            decline: Decline::Unavailable,
         };
         if let Some(entry) = state.agents.get_mut(&agent()) {
             entry.transcript.append(TranscriptItem {

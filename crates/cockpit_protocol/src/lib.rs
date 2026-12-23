@@ -145,11 +145,11 @@ pub use terminal::{
 };
 pub use time::Timestamp;
 pub use transcript::{
-    AlwaysChoice, AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion,
+    AlwaysChoice, AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, Decline,
     EditTexts, FileEdit, Image, ImageMediaType, ItemBody, MAX_PROMPT_IMAGE_BYTES,
     MAX_PROMPT_IMAGES_BYTES, McpToolId, MessageOrigin, NoticeKind, Plan, PlanAnswer, PlanDecision,
-    Question, QuestionAnswer, QuestionOption, Selection, ToolCall, ToolCallStatus, ToolKind,
-    TranscriptItem, TurnEnd, TurnOutcome, UserMessage, skill_instructions_title,
+    Question, QuestionAnswer, QuestionOption, Requirement, Selection, ToolCall, ToolCallStatus,
+    ToolKind, TranscriptItem, TurnEnd, TurnOutcome, UserMessage, skill_instructions_title,
 };
 pub use transfer::{
     Conversation, ConversationParams, ConversationPlace, ConversationSize, ExportEndParams,

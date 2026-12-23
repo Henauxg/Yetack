@@ -1,10 +1,11 @@
 //! The card of a question the agent asks. While it waits, it shows one question at a time behind
-//! tabs. Once answered or withdrawn, it folds to one line, and a click on the line shows every
-//! question with its answer.
+//! tabs. Once answered, declined or withdrawn, it folds to one line, and a click on the line shows
+//! every question with its answer.
 
-use cockpit_app::state::{QuestionDraft, actions, cards};
+use cockpit_app::state::actions::QuestionEnter;
+use cockpit_app::state::{QuestionDraft, SentAnswer, actions, cards};
 use cockpit_protocol::{
-    AgentId, AnswerState, AskedQuestion, ItemId, Question, QuestionAnswer, QuestionOption,
+    AgentId, AnswerState, AskedQuestion, Decline, ItemId, Question, QuestionAnswer, QuestionOption,
     Selection,
 };
 use dioxus::prelude::*;
@@ -122,12 +123,14 @@ fn WaitingQuestion(
     // "Sending…" while it folds.
     let live_sent = use_answer_sent(agent, &question.pending, !leaving);
     let mut last_sent = use_hook(|| CopyValue::new(live_sent));
-    let sent = if leaving {
+    let sent_answer = if leaving {
         *last_sent.peek()
     } else {
         last_sent.set(live_sent);
         live_sent
     };
+    let sent = sent_answer.is_some();
+    let offers_decline = question.decline != Decline::Unavailable;
     let answered = (0..count).filter(|&asked| draft.has_answer(asked)).count();
     let title = cards::question_heading(cockpit.product(agent), &question);
     let next = question
@@ -138,12 +141,16 @@ fn WaitingQuestion(
         .questions
         .get(shown)
         .map_or(0, |asked| asked.options.len().min(9));
-    let enter_text = if ready { "send" } else { "next" };
+    let enter = actions::question_enter(&question, Some(&draft));
+    let enter_text = match enter {
+        Some(QuestionEnter::Show(_)) => "next",
+        Some(QuestionEnter::Send) | None => "send",
+    };
     // Enter sends nothing while the answer is on its way.
-    let enter_works = if ready {
-        !sent
-    } else {
-        actions::next_unanswered(&question, Some(&draft)).is_some()
+    let enter_works = match enter {
+        Some(QuestionEnter::Send) => !sent,
+        Some(QuestionEnter::Show(_)) => true,
+        None => false,
     };
     let send_label = cards::send_answers_label(count);
     let next_question = question.clone();
@@ -238,9 +245,24 @@ fn WaitingQuestion(
                             cockpit.change_with_drafts(|state, drafts| actions::submit_question(state, drafts, agent, item));
                         }
                     },
-                    span { class: "send-labels",
-                        span { class: if sent { "off" }, aria_hidden: sent, "{send_label}" }
-                        span { class: if !sent { "off" }, aria_hidden: !sent, "{cards::SENDING}" }
+                    SendLabels {
+                        sent: sent_answer == Some(SentAnswer::Answer),
+                        label: send_label,
+                        sending: cards::SENDING,
+                    }
+                }
+                if offers_decline {
+                    button {
+                        class: "button warning-outline",
+                        disabled: sent,
+                        onclick: move |_| {
+                            cockpit.change(|state| actions::decline_question(state, agent, item));
+                        },
+                        SendLabels {
+                            sent: sent_answer == Some(SentAnswer::Decline),
+                            label: cards::DECLINE,
+                            sending: cards::DECLINING,
+                        }
                     }
                 }
                 if place == CardPlace::Chat {
@@ -271,6 +293,17 @@ fn WaitingQuestion(
                     }
                 }
             }
+        }
+    }
+}
+
+/// A button's label, which fades to another while what the button sent is on its way.
+#[component]
+fn SendLabels(sent: bool, label: &'static str, sending: &'static str) -> Element {
+    rsx! {
+        span { class: "send-labels",
+            span { class: if sent { "off" }, aria_hidden: sent, "{label}" }
+            span { class: if !sent { "off" }, aria_hidden: !sent, "{sending}" }
         }
     }
 }
@@ -316,8 +349,8 @@ fn QuestionPanel(
             aria_hidden: !current,
             span { class: "question-text",
                 "{asked.text}"
-                if multiple {
-                    span { class: "question-kind", "{cards::PICK_ANY}" }
+                if let Some(kind) = cards::question_kind(asked) {
+                    span { class: "question-kind", "{kind}" }
                 }
             }
             div { class: "option-list", role: if multiple { "group" } else { "radiogroup" },
@@ -372,9 +405,13 @@ fn QuestionPanel(
                         onkeydown: move |event: KeyboardEvent| {
                             if enter_answers(&event.key(), event.modifiers(), event.is_composing()) {
                                 event.prevent_default();
-                                cockpit.change_with_drafts(|state, drafts| {
-                                    actions::enter_on_question(state, drafts, agent, item).unwrap_or_default()
-                                });
+                                // Held, it would go past the optional questions and send the card.
+                                if !event.is_auto_repeating() {
+                                    cockpit.change_with_drafts(|state, drafts| {
+                                        actions::enter_on_question(state, drafts, agent, item)
+                                            .unwrap_or_default()
+                                    });
+                                }
                             }
                         },
                     }
@@ -393,7 +430,8 @@ fn enter_answers(key: &Key, modifiers: Modifiers, composing: bool) -> bool {
     *key == Key::Enter && !modifiers.shift() && !modifiers.alt() && !composing
 }
 
-/// A question once answered or withdrawn: one line, and a click on it shows every question.
+/// A question once answered, declined or withdrawn: one line, and a click on it shows every
+/// question.
 #[component]
 fn EndedQuestion(question: Question) -> Element {
     let mut open = use_signal(|| false);
@@ -460,7 +498,7 @@ fn EndedPart(asked: AskedQuestion, index: usize, answer: Option<QuestionAnswer>)
     };
     let (picked, rest): (Vec<&QuestionOption>, Vec<&QuestionOption>) =
         asked.options.iter().partition(chosen);
-    let rest_label = if answer.is_some() {
+    let rest_label = if answer.as_ref().is_some_and(|answer| !answer.is_empty()) {
         "Not picked"
     } else {
         "Options"
@@ -477,8 +515,8 @@ fn EndedPart(asked: AskedQuestion, index: usize, answer: Option<QuestionAnswer>)
             div { class: "ended-question-body",
                 span { class: "question-text",
                     "{asked.text}"
-                    if asked.selection == Selection::Multiple {
-                        span { class: "question-kind", "{cards::PICK_ANY}" }
+                    if let Some(kind) = cards::question_kind(&asked) {
+                        span { class: "question-kind", "{kind}" }
                     }
                 }
                 for option in picked {
@@ -496,6 +534,9 @@ fn EndedPart(asked: AskedQuestion, index: usize, answer: Option<QuestionAnswer>)
                         span { class: "option-label own-answer", "“{other}”" }
                         span { class: "option-description", "your own answer" }
                     }
+                }
+                if let Some(answer) = answer.as_ref().filter(|answer| answer.is_empty()) {
+                    span { class: "ended-rest", "{cards::answer_words(answer)}" }
                 }
                 if !rest.is_empty() {
                     span { class: "ended-rest", "{rest_label}: {rest_text}" }

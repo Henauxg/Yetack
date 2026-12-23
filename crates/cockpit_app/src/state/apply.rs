@@ -821,9 +821,9 @@ mod tests {
     use cockpit_client::ConnectError;
     use cockpit_protocol::{
         AgentDetails, Approval, ApprovalAnswer, ApprovalDecision, Base64, BuildCommit, Capability,
-        CostUsd, HarnessInfo, HarnessKind, Image, ImageMediaType, ItemId, NoticeKind, PendingId,
-        PlanUsage, Question, ReleaseVersion, Seq, Settings, TaskProgress, TerminalId, TokenUsage,
-        TranscriptItem, TurnEnd, TurnOutcome,
+        CostUsd, Decline, HarnessInfo, HarnessKind, Image, ImageMediaType, ItemId, NoticeKind,
+        PendingId, PlanUsage, Question, ReleaseVersion, Seq, Settings, TaskProgress, TerminalId,
+        TokenUsage, TranscriptItem, TurnEnd, TurnOutcome,
     };
 
     use super::*;
@@ -1815,6 +1815,7 @@ mod tests {
             pending: pending.clone(),
             questions: Vec::new(),
             answer: AnswerState::Cancelled,
+            decline: Decline::Unavailable,
         };
 
         apply(
@@ -1849,6 +1850,7 @@ mod tests {
                 pending,
                 questions: Vec::new(),
                 answer: AnswerState::Waiting,
+                decline: Decline::Unavailable,
             };
             if let Some(entry) = state.agents.get_mut(&AgentId::new(agent)) {
                 entry.transcript.append(TranscriptItem {

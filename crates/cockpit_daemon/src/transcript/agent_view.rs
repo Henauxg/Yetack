@@ -9,7 +9,7 @@ use std::time::Duration;
 use cockpit_protocol::{
     AgentDetails, AgentId, AgentOption, AgentOptionId, AgentOptionValue, AgentStatus, AgentSummary,
     Answer, AnswerState, Approval, BackgroundTask, BackgroundTaskId, BackgroundTaskKind,
-    BackgroundTaskStatus, ContextUsage, CostUsd, Effort, EffortSource, Event, HarnessKind,
+    BackgroundTaskStatus, ContextUsage, CostUsd, Decline, Effort, EffortSource, Event, HarnessKind,
     HarnessVersion, Image, ItemBody, ItemId, Mark, McpServer, McpToolId, MessageOrigin, NoticeKind,
     PendingId, PermissionMode, Plan, Position, ProfileId, Prompt, PromptId, Question, Repository,
     ScheduledPrompt, SessionId, SessionUse, SignInWait, SlashCommand, SubagentRun, SubagentStatus,
@@ -109,6 +109,7 @@ pub(crate) const CLEARED_NOTICE: &str = "Conversation cleared";
 pub(crate) const COMPACTED_NOTICE: &str = "Conversation compacted";
 /// Why an answer of one kind cannot answer an item that waits for another.
 pub(crate) const ANSWER_KIND_MISMATCH: &str = "the answer's kind does not match what waits";
+const NO_DECLINE: &str = "this question cannot be declined";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ItemChange {
@@ -540,6 +541,16 @@ impl AgentView {
                     ..question
                 })
             }
+            (ItemBody::Question(question), Answer::Decline) => {
+                if question.decline != Decline::Offered {
+                    return Err(AnswerError::Mismatch(NO_DECLINE.to_owned()));
+                }
+                ItemBody::Question(Question {
+                    answer: AnswerState::Cancelled,
+                    decline: Decline::Declined,
+                    ..question
+                })
+            }
             (ItemBody::Plan(plan), Answer::Plan(answer)) => ItemBody::Plan(Plan {
                 answer: AnswerState::Answered(answer),
                 ..plan
@@ -588,15 +599,22 @@ impl AgentView {
                 &approval.answer,
                 match answer {
                     Answer::Approval(given) => Some(given),
-                    Answer::Question { .. } | Answer::Plan(_) => None,
+                    Answer::Question { .. } | Answer::Decline | Answer::Plan(_) => None,
                 },
                 id,
             ),
+            Some(ItemBody::Question(question)) if question.is_declined() => {
+                if *answer == Answer::Decline {
+                    AnswerError::AlreadyGiven(id)
+                } else {
+                    AnswerError::AlreadyAnswered(id)
+                }
+            }
             Some(ItemBody::Question(question)) => error(
                 &question.answer,
                 match answer {
                     Answer::Question { answers } => Some(answers),
-                    Answer::Approval(_) | Answer::Plan(_) => None,
+                    Answer::Approval(_) | Answer::Decline | Answer::Plan(_) => None,
                 },
                 id,
             ),
@@ -604,7 +622,7 @@ impl AgentView {
                 &plan.answer,
                 match answer {
                     Answer::Plan(given) => Some(given),
-                    Answer::Approval(_) | Answer::Question { .. } => None,
+                    Answer::Approval(_) | Answer::Question { .. } | Answer::Decline => None,
                 },
                 id,
             ),

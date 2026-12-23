@@ -1,11 +1,12 @@
 //! The requests the app sends, and how each answer updates the state.
 
+use std::collections::btree_map::Entry;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    AgentDetails, AgentId, AgentParams, ErrorCode, FileEdit, FileNow, FindFilesParams,
+    AgentDetails, AgentId, AgentParams, Answer, ErrorCode, FileEdit, FileNow, FindFilesParams,
     FoldersListParams, HistoryParams, IgnoredSearch, ItemId, ListDirParams, LocateFilesParams,
     MAX_LOCATED_FILES, Method, PathOrigin, PendingId, Position, ProfileId, ReadFileParams, Request,
     ResponseBody, ScheduledPromptId, Seq, SessionId, SessionSearchId, TerminalId, Timestamp,
@@ -13,7 +14,7 @@ use cockpit_protocol::{
 
 use super::app_state::{
     self, AgentEntry, AppState, FileRead, FoundAmong, IgnoredSearchRun, Loadable, MachineState,
-    NotFound, Reread,
+    NotFound, Reread, SentAnswer,
 };
 use super::chat_images::ImageKey;
 use super::claude_defaults::{AskId, DefaultsKey};
@@ -402,10 +403,22 @@ pub fn keep_first_answers(state: &mut AppState, requests: &mut Vec<Outgoing>) {
         let Purpose::Answer { agent, pending } = &outgoing.purpose else {
             return true;
         };
-        state
-            .agents
-            .get_mut(agent)
-            .is_none_or(|entry| entry.answers_sent.insert(pending.clone()))
+        let Some(entry) = state.agents.get_mut(agent) else {
+            return true;
+        };
+        let Entry::Vacant(unsent) = entry.answers_sent.entry(pending.clone()) else {
+            return false;
+        };
+        let declines = matches!(
+            &outgoing.request,
+            Request::AgentAnswer(params) if params.answer == Answer::Decline
+        );
+        unsent.insert(if declines {
+            SentAnswer::Decline
+        } else {
+            SentAnswer::Answer
+        });
+        true
     });
 }
 
@@ -1778,9 +1791,9 @@ mod tests {
     use std::time::Instant;
 
     use cockpit_protocol::{
-        AgentStatus, ApprovalDecision, Catchup, Completeness, DirListing, ErrorBody, ErrorCode,
-        FoundFile, HistoryPage, IgnoredSearched, ItemBody, NoticeKind, OlderItems, PlanUsage,
-        Prompt, PromptId, Settings, Snapshot, TranscriptItem,
+        AgentStatus, AnswerParams, ApprovalDecision, Catchup, Completeness, DirListing, ErrorBody,
+        ErrorCode, FoundFile, HistoryPage, IgnoredSearched, ItemBody, NoticeKind, OlderItems,
+        PlanUsage, Prompt, PromptId, Settings, Snapshot, TranscriptItem,
     };
 
     use super::*;
@@ -2953,6 +2966,57 @@ mod tests {
         assert_eq!(second, 0, "a second Enter before the update sends nothing");
         assert_eq!(after_refusal, 1, "a refused answer can be sent again");
         assert_eq!(after_done, 0, "the daemon's update closes the card");
+    }
+
+    /// The card names what is on its way on the button that sent it, and an answer can follow a
+    /// refusal that failed.
+    #[test]
+    fn a_card_tells_its_refusal_from_its_answer_while_either_is_on_its_way() {
+        let agent = AgentId::new(1);
+        let pending = PendingId::new("request-7".to_owned());
+        let mut state = state_with(vec![summary(1, AgentStatus::NeedsYou)]);
+        let send = |state: &mut AppState, answer: Answer| {
+            let mut requests = vec![Outgoing {
+                request: Request::AgentAnswer(AnswerParams {
+                    agent,
+                    pending: pending.clone(),
+                    answer,
+                }),
+                purpose: Purpose::Answer {
+                    agent,
+                    pending: pending.clone(),
+                },
+                to: MACHINE,
+            }];
+            keep_first_answers(state, &mut requests);
+            let entry = state.agents.get(&agent).unwrap();
+            entry.answers_sent.get(&pending).copied()
+        };
+        let answers = || Answer::Question {
+            answers: Vec::new(),
+        };
+
+        let declined = send(&mut state, Answer::Decline);
+        let entered = send(&mut state, answers());
+        apply_response(
+            &mut state,
+            &mut Drafts::default(),
+            Method::AgentAnswer,
+            Purpose::Answer {
+                agent,
+                pending: pending.clone(),
+            },
+            Err(RequestError::Failed(ErrorBody::new(
+                ErrorCode::Internal,
+                "the program is gone".to_owned(),
+            ))),
+            MACHINE,
+        );
+        let after_refusal = send(&mut state, answers());
+
+        assert_eq!(declined, Some(SentAnswer::Decline));
+        assert_eq!(entered, Some(SentAnswer::Decline), "the first one counts");
+        assert_eq!(after_refusal, Some(SentAnswer::Answer));
     }
 
     /// The daemon answers a folder that is gone with `NotFound`: the bar then offers to move the

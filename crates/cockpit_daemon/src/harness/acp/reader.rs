@@ -2,9 +2,10 @@ use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use acp_protocol::{
-    Chunk, Command, Content, Cost, FormRequest, MessageId, OpenWord, OptionId, OptionKind,
-    PermissionRequest, PlanEntry, PlanStatus, PromptAnswer, RequestId, SessionId as AcpSessionId,
-    SessionUpdate, StopReason, TokenCounts, ToolCall as ToldCall, ToolCallId, UsageUpdate,
+    Chunk, Command, Content, Cost, FormAnswer, FormRequest, MessageId, OpenWord, OptionId,
+    OptionKind, PermissionRequest, PlanEntry, PlanStatus, PromptAnswer, RequestId,
+    SessionId as AcpSessionId, SessionUpdate, StopReason, TokenCounts, ToolCall as ToldCall,
+    ToolCallId, UsageUpdate,
 };
 use cockpit_protocol::{
     AgentOption, AlwaysChoice, AlwaysChoiceId, Answer, AnswerState, Approval, ApprovalDecision,
@@ -650,6 +651,10 @@ impl Reader {
                 let answer = form.answer(answers)?;
                 (AcpLine::Form { id, answer }, None)
             }
+            (Waits::Form(_), Answer::Decline) => {
+                let answer = FormAnswer::Decline;
+                (AcpLine::Form { id, answer }, None)
+            }
             _ => return Err(AnswerError::Mismatch(ANSWER_KIND_MISMATCH.to_owned())),
         };
         view.answer(pending, answer)?;
@@ -804,7 +809,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use acp_protocol::{AgentMessage, AgentNotification, AgentRequest};
-    use cockpit_protocol::{AgentStatus, ApprovalAnswer, Event, ToolCall};
+    use cockpit_protocol::{AgentStatus, ApprovalAnswer, Event, QuestionAnswer, ToolCall};
     use serde_json::json;
 
     use super::*;
@@ -1152,6 +1157,53 @@ mod tests {
             // The question is about the call the agent told.
             assert_eq!(talk.calls().len(), 1);
         }
+    }
+
+    #[test]
+    fn a_yes_or_no_form_that_got_a_decline_waits_on() {
+        let mut talk = Talk::new();
+        let line = json!({"jsonrpc": "2.0", "id": 7, "method": "elicitation/create",
+            "params": {"mode": "form", "sessionId": "s1", "message": "Send the report?",
+                "requestedSchema": {"type": "object", "properties": {}}}});
+        let AgentMessage::Request {
+            id,
+            request: AgentRequest::Form(asked),
+        } = line.to_string().parse().unwrap()
+        else {
+            panic!("not a form");
+        };
+        talk.apply(AcpMessage::Form { id, asked });
+        let Some(ItemBody::Question(question)) = talk.view.items().last().map(|item| &item.body)
+        else {
+            panic!("not a question");
+        };
+        let pending = question.pending.clone();
+        let mut answer = |answer| {
+            let answered = talk
+                .reader
+                .answer(&mut talk.view, &pending, answer, at(4000));
+            answered.map(|answered| answered.lines)
+        };
+
+        let declined = answer(Answer::Decline);
+        let no = answer(Answer::Question {
+            answers: vec![QuestionAnswer {
+                selected: vec!["No".to_owned()],
+                other: None,
+            }],
+        });
+
+        assert!(
+            matches!(declined, Err(AnswerError::Mismatch(_))),
+            "{declined:?}"
+        );
+        assert_eq!(
+            no.unwrap(),
+            [Line::Acp(AcpLine::Form {
+                id: RequestId::Number(7),
+                answer: FormAnswer::Decline,
+            })]
+        );
     }
 
     /// The app keeps the answer being typed under the question's id.

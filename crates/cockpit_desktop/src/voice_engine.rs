@@ -976,8 +976,8 @@ mod tests {
     fn an_answer_out_of_sight_takes_the_text_at_its_end_in_place_of_the_pick() {
         use cockpit_app::state::{state_with, summary};
         use cockpit_protocol::{
-            AgentStatus, AnswerState, AskedQuestion, ItemBody, PendingId, Question, QuestionOption,
-            Selection, TranscriptItem,
+            AgentStatus, AnswerState, AskedQuestion, Decline, ItemBody, PendingId, Question,
+            QuestionOption, Requirement, Selection, TranscriptItem,
         };
 
         let agent = AgentId::new(2);
@@ -993,8 +993,10 @@ mod tests {
                     description: String::new(),
                 }],
                 selection: Selection::Single,
+                requirement: Requirement::Required,
             }],
             answer: AnswerState::Waiting,
+            decline: Decline::Unavailable,
         };
         if let Some(entry) = state.agents.get_mut(&agent) {
             entry.transcript.append(TranscriptItem {
