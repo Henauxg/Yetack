@@ -390,8 +390,6 @@ mod tests {
     };
     use tokio::sync::oneshot;
 
-    use crate::hub::claude_probe::MAX_PROBES;
-
     use super::*;
 
     fn missing_program(name: &str) -> AcpProgram {
@@ -433,13 +431,18 @@ mod tests {
         let profile = acp_profile(&mut hub, temp.path()).await;
 
         let answers = [first_page(&mut hub, profile), first_page(&mut hub, profile)];
-        tokio::task::yield_now().await;
-
-        assert_eq!(hub.harness_probes.available_permits(), MAX_PROBES - 1);
         for answer in answers {
             let failed = hub.await_answer(&mut inputs, answer).await.unwrap_err();
             assert_eq!(failed.code, ErrorCode::HarnessFailed);
         }
+
+        // One run answered both. Another would still report: without the hub, the inputs close only
+        // once every run has.
+        drop(hub);
+        let left = time::timeout(Duration::from_secs(10), inputs.recv())
+            .await
+            .expect("a task kept the hub's inputs open");
+        assert!(left.is_none(), "the program ran once more");
     }
 
     #[tokio::test]
