@@ -217,11 +217,14 @@ pub(crate) enum AnswerCommand {
         #[arg(long)]
         message: Option<String>,
     },
-    /// Answer the questions, one answer each, in order: an option's label or your own text
+    /// Answer the questions, one answer each, in order: an option's label or your own text, or ""
+    /// to leave an optional question empty
     Question {
         #[arg(required = true)]
         answers: Vec<String>,
     },
+    /// Refuse to answer the questions, which only an ACP program takes
+    Decline,
     /// Answer a plan
     Plan {
         #[arg(value_enum)]

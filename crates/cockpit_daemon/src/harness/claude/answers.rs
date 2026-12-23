@@ -2,8 +2,8 @@
 
 use claude_protocol::{PermissionDecision, QuestionAnswer as ClaudeQuestionAnswer, ToolInput};
 use cockpit_protocol::{
-    ApprovalAnswer, ApprovalDecision, AskedQuestion, PermissionMode, PlanAnswer, PlanDecision,
-    QuestionAnswer, QuestionOption, Requirement, Selection,
+    ApprovalAnswer, ApprovalDecision, AskedQuestion, FreeText, PermissionMode, PlanAnswer,
+    PlanDecision, QuestionAnswer, QuestionOption, Requirement, Selection,
 };
 use serde_json::{Map, Value};
 
@@ -96,6 +96,7 @@ pub(crate) fn asked_questions(input: &ToolInput) -> Option<Vec<AskedQuestion>> {
                 Selection::Single
             },
             requirement: Requirement::Required,
+            free_text: FreeText::Accepted,
         })
         .collect();
     Some(questions)
@@ -139,6 +140,7 @@ mod tests {
             options: Vec::new(),
             selection: Selection::Multiple,
             requirement: Requirement::Required,
+            free_text: FreeText::Accepted,
         }];
         let answers = vec![QuestionAnswer {
             selected: vec!["Postgres".to_owned()],

@@ -5,8 +5,8 @@
 use cockpit_app::state::actions::QuestionEnter;
 use cockpit_app::state::{QuestionDraft, SentAnswer, actions, cards};
 use cockpit_protocol::{
-    AgentId, AnswerState, AskedQuestion, Decline, ItemId, Question, QuestionAnswer, QuestionOption,
-    Selection,
+    AgentId, AnswerState, AskedQuestion, Decline, ItemId, PendingId, Question, QuestionAnswer,
+    QuestionOption, Selection,
 };
 use dioxus::prelude::*;
 
@@ -130,6 +130,7 @@ fn WaitingQuestion(
         live_sent
     };
     let sent = sent_answer.is_some();
+    let refusal = use_refusal(agent, &question.pending);
     let offers_decline = question.decline != Decline::Unavailable;
     let answered = (0..count).filter(|&asked| draft.has_answer(asked)).count();
     let title = cards::question_heading(cockpit.product(agent), &question);
@@ -225,6 +226,7 @@ fn WaitingQuestion(
                     }
                 }
             }
+            RefusalRow { refusal }
             div { class: "card-actions",
                 if let Some(next) = next {
                     button {
@@ -291,6 +293,40 @@ fn WaitingQuestion(
                             " {enter_text}"
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// Why the daemon refused the last answer to the waiting question.
+fn use_refusal(agent: AgentId, pending: &PendingId) -> Option<String> {
+    let cockpit: Cockpit = use_context();
+    use_memo(use_reactive((&agent, pending), move |(agent, pending)| {
+        let state = cockpit.state.read();
+        let entry = state.agents.get(&agent)?;
+        entry.answers_refused.get(&pending).cloned()
+    }))()
+}
+
+/// The line that says why the last answer was refused. A line there as it mounts, as when its agent
+/// comes on screen, draws at once.
+#[component]
+fn RefusalRow(refusal: Option<String>) -> Element {
+    let refused_at_mount = use_hook(|| refusal.is_some());
+    let Some(shown) = use_presence(refusal) else {
+        return rsx! {};
+    };
+    let class = match (shown.leaving, refused_at_mount && shown.opening == 1) {
+        (true, _) => "refusal-fold leaving",
+        (false, true) => "refusal-fold instant",
+        (false, false) => "refusal-fold",
+    };
+    rsx! {
+        div { class, inert: shown.leaving.then_some(true),
+            div { class: "refusal-clip",
+                span { class: "card-refusal", role: "alert",
+                    "{cards::refusal_words(&shown.value)}"
                 }
             }
         }
@@ -382,41 +418,44 @@ fn QuestionPanel(
                         }
                     }
                 }
-                label { class: if other_on { "option-row other picked" } else { "option-row other" },
-                    span { class: mark }
-                    textarea {
-                        id: dictates.then(|| answer_field_id(agent, item, asked_index)),
-                        class: "other-field",
-                        rows: "1",
-                        aria_label: cards::OTHER_ANSWER,
-                        // The talk key dictates here, and the script names the field by them.
-                        "data-answer-item": dictates.then(|| item.get().to_string()),
-                        "data-answer-asked": dictates.then(|| asked_index.to_string()),
-                        placeholder: cards::OTHER_PLACEHOLDER,
-                        initial_value: "{other_seed}",
-                        oninput: {
-                            let question = other_question.clone();
-                            move |event: FormEvent| {
-                                cockpit.with_drafts(|_, drafts| {
-                                    actions::set_other_answer(drafts, &question, asked_index, event.value());
-                                });
-                            }
-                        },
-                        onkeydown: move |event: KeyboardEvent| {
-                            if enter_answers(&event.key(), event.modifiers(), event.is_composing()) {
-                                event.prevent_default();
-                                // Held, it would go past the optional questions and send the card.
-                                if !event.is_auto_repeating() {
-                                    cockpit.change_with_drafts(|state, drafts| {
-                                        actions::enter_on_question(state, drafts, agent, item)
-                                            .unwrap_or_default()
+                if let Some(field) = cards::text_field(asked) {
+                    label { class: if other_on { "option-row other picked" } else { "option-row other" },
+                        span { class: mark }
+                        textarea {
+                            id: dictates.then(|| answer_field_id(agent, item, asked_index)),
+                            class: "other-field",
+                            rows: "1",
+                            aria_label: field.name,
+                            // The talk key dictates here, and the script names the field by them.
+                            "data-answer-item": dictates.then(|| item.get().to_string()),
+                            "data-answer-asked": dictates.then(|| asked_index.to_string()),
+                            placeholder: field.placeholder,
+                            initial_value: "{other_seed}",
+                            oninput: {
+                                let question = other_question.clone();
+                                move |event: FormEvent| {
+                                    cockpit.with_drafts(|_, drafts| {
+                                        actions::set_other_answer(drafts, &question, asked_index, event.value());
                                     });
                                 }
-                            }
-                        },
-                    }
-                    if dictates {
-                        FieldMic { to: Destination::Answer { agent, item, asked: asked_index } }
+                            },
+                            onkeydown: move |event: KeyboardEvent| {
+                                if enter_answers(&event.key(), event.modifiers(), event.is_composing()) {
+                                    event.prevent_default();
+                                    // Held, it would go past the optional questions and send
+                                    // the card.
+                                    if !event.is_auto_repeating() {
+                                        cockpit.change_with_drafts(|state, drafts| {
+                                            actions::enter_on_question(state, drafts, agent, item)
+                                                .unwrap_or_default()
+                                        });
+                                    }
+                                }
+                            },
+                        }
+                        if dictates {
+                            FieldMic { to: Destination::Answer { agent, item, asked: asked_index } }
+                        }
                     }
                 }
             }
@@ -548,7 +587,60 @@ fn EndedPart(asked: AskedQuestion, index: usize, answer: Option<QuestionAnswer>)
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use dioxus::dioxus_core::{AttributeValue, Mutation, Mutations};
+
     use super::*;
+
+    thread_local! {
+        static REFUSAL: RefCell<Option<Signal<Option<String>>>> = const { RefCell::new(None) };
+    }
+
+    /// The row alone, first drawn with the reason `at_start`, which the test changes.
+    #[component]
+    fn RowOnScreen(at_start: Option<String>) -> Element {
+        let refusal = use_signal(|| at_start);
+        REFUSAL.with(|slot| slot.replace(Some(refusal)));
+        rsx! {
+            RefusalRow { refusal: refusal() }
+        }
+    }
+
+    /// The class the row takes in a draw.
+    fn row_class(mutations: &Mutations) -> Option<String> {
+        mutations.edits.iter().find_map(|edit| match edit {
+            Mutation::SetAttribute {
+                name: "class",
+                value: AttributeValue::Text(class),
+                ..
+            } => Some(class.clone()),
+            _ => None,
+        })
+    }
+
+    /// The chat draws its cards again as its agent comes on screen.
+    #[test]
+    fn a_refusal_drawn_with_its_card_shows_at_once_and_a_new_one_unfolds() {
+        let why = || Some("Hours takes a whole number".to_owned());
+        let drawn = |at_start| {
+            let mut dom = VirtualDom::new_with_props(RowOnScreen, RowOnScreenProps { at_start });
+            let class = row_class(&dom.rebuild_to_vec());
+            (dom, class)
+        };
+
+        let (_shown, with_its_card) = drawn(why());
+        let (mut dom, without) = drawn(None);
+        let mut refusal = REFUSAL
+            .with(|slot| *slot.borrow())
+            .expect("the first draw keeps the signal");
+        dom.in_runtime(|| refusal.set(why()));
+        let refused_later = row_class(&dom.render_immediate_to_vec());
+
+        assert_eq!(with_its_card.as_deref(), Some("refusal-fold instant"));
+        assert_eq!(without, None);
+        assert_eq!(refused_later.as_deref(), Some("refusal-fold"));
+    }
 
     #[test]
     fn enter_answers_and_shift_enter_adds_a_line() {

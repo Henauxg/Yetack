@@ -40,6 +40,33 @@
   color: var(--muted);
 }
 
+/* Why an answer was refused. The card's gap closes with it. */
+.refusal-fold {
+  --fold-gap: 10px;
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: line-fold-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.refusal-fold.instant {
+  animation: none;
+}
+
+.refusal-fold.leaving {
+  animation: line-fold-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.refusal-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.card-refusal {
+  font-size: 13px;
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+
 .card-actions {
   display: flex;
   flex-wrap: wrap;

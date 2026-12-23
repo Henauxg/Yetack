@@ -418,6 +418,7 @@ pub fn keep_first_answers(state: &mut AppState, requests: &mut Vec<Outgoing>) {
         } else {
             SentAnswer::Answer
         });
+        entry.answers_refused.remove(pending);
         true
     });
 }
@@ -851,6 +852,10 @@ pub fn apply_response(
             if let Err(failure) = result {
                 if let Some(entry) = state.agents.get_mut(&agent) {
                     entry.answers_sent.remove(&pending);
+                    if failure.refused && entry.transcript.waiting_question(&pending).is_some() {
+                        entry.answers_refused.insert(pending, failure.message);
+                        return;
+                    }
                 }
                 state
                     .ui
@@ -1734,6 +1739,8 @@ struct Failure {
     not_found: bool,
     /// The daemon is older than the method.
     unknown_method: bool,
+    /// The daemon read the request, and does not take what it asks.
+    refused: bool,
 }
 
 impl Failure {
@@ -1741,6 +1748,11 @@ impl Failure {
         // A daemon that does not know the method cannot decode the request. The error code alone
         // also answers parameters that do not fit, but only this decode error names the method.
         let unknown = Method::unknown_message(method.as_str());
+        let invalid = match error {
+            RequestError::Failed(body) if body.code == ErrorCode::InvalidRequest => Some(body),
+            _ => None,
+        };
+        let unknown_method = invalid.is_some_and(|body| body.message.starts_with(&unknown));
         Self {
             message: error.to_string(),
             transient: matches!(
@@ -1755,11 +1767,8 @@ impl Failure {
                 error,
                 RequestError::Failed(body) if body.code == ErrorCode::NotFound
             ),
-            unknown_method: matches!(
-                error,
-                RequestError::Failed(body)
-                    if body.code == ErrorCode::InvalidRequest && body.message.starts_with(&unknown)
-            ),
+            unknown_method,
+            refused: invalid.is_some() && !unknown_method,
         }
     }
 
@@ -1772,6 +1781,7 @@ impl Failure {
                 unanswered: false,
                 not_found: false,
                 unknown_method: false,
+                refused: false,
             },
             Err(failure) => failure,
         }
@@ -1791,9 +1801,10 @@ mod tests {
     use std::time::Instant;
 
     use cockpit_protocol::{
-        AgentStatus, AnswerParams, ApprovalDecision, Catchup, Completeness, DirListing, ErrorBody,
-        ErrorCode, FoundFile, HistoryPage, IgnoredSearched, ItemBody, NoticeKind, OlderItems,
-        PlanUsage, Prompt, PromptId, Settings, Snapshot, TranscriptItem,
+        AgentStatus, AnswerParams, AnswerState, ApprovalDecision, Catchup, Completeness, Decline,
+        DirListing, ErrorBody, ErrorCode, FoundFile, HistoryPage, IgnoredSearched, ItemBody,
+        ItemId, NoticeKind, OlderItems, PlanUsage, Prompt, PromptId, Question, Settings, Snapshot,
+        TranscriptItem,
     };
 
     use super::*;
@@ -3017,6 +3028,59 @@ mod tests {
         assert_eq!(declined, Some(SentAnswer::Decline));
         assert_eq!(entered, Some(SentAnswer::Decline), "the first one counts");
         assert_eq!(after_refusal, Some(SentAnswer::Answer));
+    }
+
+    #[test]
+    fn a_question_that_waits_says_why_its_answer_was_refused() {
+        let agent = AgentId::new(1);
+        let pending = PendingId::new("request-7".to_owned());
+        let question = Question {
+            pending: pending.clone(),
+            questions: Vec::new(),
+            answer: AnswerState::Waiting,
+            decline: Decline::Unavailable,
+        };
+        let mut state = state_with(vec![summary(1, AgentStatus::NeedsYou)]);
+        let entry = state.agents.get_mut(&agent).unwrap();
+        entry.transcript.append(TranscriptItem {
+            id: ItemId::new(1),
+            parent: None,
+            body: ItemBody::Question(question),
+        });
+        let refuse = |state: &mut AppState, pending: &PendingId, error: RequestError| {
+            let purpose = Purpose::Answer {
+                agent,
+                pending: pending.clone(),
+            };
+            let mut drafts = Drafts::default();
+            let method = Method::AgentAnswer;
+            apply_response(state, &mut drafts, method, purpose, Err(error), MACHINE);
+            let entry = state.agents.get(&agent).unwrap();
+            (
+                entry.answers_refused.get(pending).cloned(),
+                state.ui.errors.len(),
+            )
+        };
+        let refused = || {
+            let why = "Hours takes a whole number".to_owned();
+            RequestError::Failed(ErrorBody::new(ErrorCode::InvalidRequest, why))
+        };
+        let gone = PendingId::new("request-8".to_owned());
+
+        let on_the_card = refuse(&mut state, &pending, refused());
+        let mut again = actions::answer_approval(agent, pending.clone(), ApprovalDecision::Allow);
+        keep_first_answers(&mut state, &mut again);
+        let sent_again = state.agents[&agent].answers_refused.clone();
+        let not_sent = refuse(&mut state, &pending, RequestError::NotConnected);
+        let without_a_card = refuse(&mut state, &gone, refused());
+
+        assert_eq!(
+            on_the_card,
+            (Some("Hours takes a whole number".to_owned()), 0)
+        );
+        assert!(sent_again.is_empty(), "a new answer takes the reason away");
+        assert_eq!(not_sent, (None, 1));
+        assert_eq!(without_a_card, (None, 2));
     }
 
     /// The daemon answers a folder that is gone with `NotFound`: the bar then offers to move the

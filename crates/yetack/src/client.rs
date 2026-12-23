@@ -320,11 +320,16 @@ fn answer_of(answer: AnswerCommand) -> Answer {
             answers: answers
                 .into_iter()
                 .map(|answer| QuestionAnswer {
-                    selected: vec![answer],
+                    selected: if answer.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![answer]
+                    },
                     other: None,
                 })
                 .collect(),
         },
+        AnswerCommand::Decline => Answer::Decline,
         AnswerCommand::Plan { decision, message } => Answer::Plan(PlanAnswer {
             decision: PlanDecision::from(decision),
             message,
@@ -418,6 +423,23 @@ mod tests {
     use cockpit_protocol::{ClaudeRoute, Profile, ProfileId, SignIn};
 
     use super::*;
+
+    #[test]
+    fn an_empty_answer_leaves_its_question_empty() {
+        let answers = vec!["SQLite".to_owned(), String::new()];
+        let given = |selected: &[&str]| QuestionAnswer {
+            selected: selected.iter().map(|&label| label.to_owned()).collect(),
+            other: None,
+        };
+
+        assert_eq!(
+            answer_of(AnswerCommand::Question { answers }),
+            Answer::Question {
+                answers: vec![given(&["SQLite"]), given(&[])]
+            }
+        );
+        assert_eq!(answer_of(AnswerCommand::Decline), Answer::Decline);
+    }
 
     #[test]
     fn a_profiles_row_says_its_program_as_the_harness_flag_takes_it() {

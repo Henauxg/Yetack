@@ -2466,6 +2466,26 @@ button.path-link:active {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+/* Why an answer was refused. The card's gap opens and closes with it. */
+.refusal-fold {
+  animation-name: refusal-unfold;
+}
+.refusal-fold.leaving {
+  margin-top: -10px;
+  transition: grid-template-rows var(--motion-out) var(--ease-in), margin-top var(--motion-out)
+    var(--ease-in);
+}
+@keyframes refusal-unfold {
+  from {
+    grid-template-rows: 0fr;
+    margin-top: -10px;
+  }
+}
+.card-refusal {
+  font-size: 13.5px;
+  color: var(--red-text);
+  overflow-wrap: anywhere;
+}
 
 .waiting-pill {
   display: inline-flex;

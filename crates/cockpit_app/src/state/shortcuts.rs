@@ -1,7 +1,7 @@
 //! The keyboard shortcuts of R4-parts, resolved against the state. The page's script decides
 //! which key presses reach here (`bridge`), so typing in a field is never taken over.
 
-use cockpit_protocol::{AgentId, ApprovalDecision, PlanDecision, PromptDelivery};
+use cockpit_protocol::{AgentId, ApprovalDecision, ItemId, PlanDecision, PromptDelivery};
 use serde::Deserialize;
 
 use super::actions::{self, Direction, Step};
@@ -67,6 +67,9 @@ pub struct KeyPress {
     /// the docks' pages.
     #[serde(default)]
     pub page: Option<String>,
+    /// The waiting question whose card in the chat has the focus.
+    #[serde(default)]
+    pub question: Option<ItemId>,
 }
 
 impl KeyPress {
@@ -268,7 +271,7 @@ pub fn handle_key(state: &mut AppState, drafts: &mut Drafts, press: &KeyPress) -
     match press.target {
         KeyTarget::Composer => composer_key(state, drafts, agent, press),
         KeyTarget::Page if state.ui.dialog.is_none() && !press.covered => {
-            page_key(state, drafts, agent, &press.key)
+            page_key(state, drafts, agent, press)
         }
         KeyTarget::Page | KeyTarget::Field => Vec::new(),
     }
@@ -309,15 +312,20 @@ fn keep_palette_dismissed(state: &AppState, drafts: &mut Drafts) {
 
 /// A key outside text fields: it answers the waiting card, or with nothing waiting, Enter
 /// presses the sign-in card's "Send the message again".
-fn page_key(state: &mut AppState, drafts: &mut Drafts, agent: AgentId, key: &str) -> Vec<Outgoing> {
+fn page_key(
+    state: &mut AppState,
+    drafts: &mut Drafts,
+    agent: AgentId,
+    press: &KeyPress,
+) -> Vec<Outgoing> {
     let waits = state
         .agents
         .get(&agent)
         .is_some_and(|entry| entry.transcript.waiting().is_some());
-    if !waits && key == KEY_ENTER {
+    if !waits && press.key == KEY_ENTER {
         return profiles::send_again(state, agent);
     }
-    card_key(state, drafts, agent, key).unwrap_or_default()
+    card_key(state, drafts, agent, press).unwrap_or_default()
 }
 
 fn composer_key(
@@ -366,7 +374,7 @@ fn composer_key(
         }
     }
     if press.composer_text.is_empty() {
-        match card_key(state, drafts, agent, &press.key) {
+        match card_key(state, drafts, agent, press) {
             Some(answered) => return answered,
             None if press.key != KEY_ENTER => return Vec::new(),
             None => {}
@@ -395,18 +403,24 @@ fn sync_composer_text(state: &mut AppState, drafts: &mut Drafts, agent: AgentId,
 
 /// Y and N answer an approval or a plan. 1 to 9 pick an option of the question on screen, Left
 /// and Right show another question, and Enter sends the answers or shows the next question.
-/// `None` when the key does nothing to the waiting card.
+/// They answer the question card that has the focus, else the last card to wait. `None` when the
+/// key does nothing to that card.
 fn card_key(
     state: &AppState,
     drafts: &mut Drafts,
     agent: AgentId,
-    key: &str,
+    press: &KeyPress,
 ) -> Option<Vec<Outgoing>> {
-    let waiting = state
-        .agents
-        .get(&agent)
-        .and_then(|entry| entry.transcript.waiting())?;
+    let key = press.key.as_str();
     let letter = key.to_lowercase();
+    let transcript = &state.agents.get(&agent)?.transcript;
+    let waiting = match press.question {
+        // No question takes a letter.
+        Some(question) if !ANSWER_KEYS.contains(&letter.as_str()) => {
+            transcript.waiting_at(question)
+        }
+        _ => transcript.waiting(),
+    }?;
     match (waiting.kind, letter.as_str()) {
         (WaitingKind::Approval, KEY_YES) => Some(actions::answer_approval(
             agent,
@@ -455,8 +469,9 @@ mod tests {
 
     use cockpit_protocol::{
         AgentDetails, AgentStatus, Answer, AnswerState, Approval, AskedQuestion, Base64,
-        CommandKind, Decline, Image, ImageMediaType, ItemBody, ItemId, Method, PendingId, Question,
-        QuestionOption, Request, Requirement, Selection, SignInWait, SlashCommand, TranscriptItem,
+        CommandKind, Decline, FreeText, Image, ImageMediaType, ItemBody, ItemId, Method, PendingId,
+        Question, QuestionOption, Request, Requirement, Selection, SignInWait, SlashCommand,
+        TranscriptItem,
     };
     use serde_json::Value;
 
@@ -483,6 +498,7 @@ mod tests {
             covered: false,
             in_find: false,
             page: None,
+            question: None,
         }
     }
 
@@ -550,6 +566,7 @@ mod tests {
             ],
             selection: Selection::Single,
             requirement: Requirement::Required,
+            free_text: FreeText::Accepted,
         };
         ItemBody::Question(Question {
             pending: PendingId::new("request-3".to_owned()),
@@ -1456,6 +1473,48 @@ mod tests {
 
         assert_eq!(after_button, None);
         assert_eq!(state.ui.popover, None);
+    }
+
+    /// A subagent asks too: its card is the last to wait, and has its answer picked.
+    #[test]
+    fn enter_on_a_question_card_answers_it_rather_than_the_last_one() {
+        let mut drafts = Drafts::default();
+        let mut state = state(AgentStatus::NeedsYou, Some(question()));
+        let last = PendingId::new("request-4".to_owned());
+        let ItemBody::Question(asked) = question() else {
+            panic!("a question card");
+        };
+        let later = Question {
+            pending: last.clone(),
+            ..asked
+        };
+        actions::pick_option(&mut drafts, &later, 0, 0);
+        if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
+            entry.transcript.append(TranscriptItem {
+                id: ItemId::new(4),
+                parent: None,
+                body: ItemBody::Question(later),
+            });
+        }
+        let on_first = |key: &str| KeyPress {
+            question: Some(ItemId::new(3)),
+            ..press(key, KeyTarget::Page)
+        };
+        let answered = |requests: &[Outgoing]| match &requests.first()?.request {
+            Request::AgentAnswer(params) => Some(params.pending.clone()),
+            _ => None,
+        };
+
+        let picked = handle_key(&mut state, &mut drafts, &on_first("2"));
+        let on_the_card = handle_key(&mut state, &mut drafts, &on_first(KEY_ENTER));
+        let elsewhere = handle_key(&mut state, &mut drafts, &press(KEY_ENTER, KeyTarget::Page));
+
+        assert_eq!(picked, []);
+        assert_eq!(
+            answered(&on_the_card),
+            Some(PendingId::new("request-3".to_owned()))
+        );
+        assert_eq!(answered(&elsewhere), Some(last));
     }
 
     #[test]

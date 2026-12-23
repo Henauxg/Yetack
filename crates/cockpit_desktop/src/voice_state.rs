@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use cockpit_app::format;
 use cockpit_app::state::prompt_box::PromptField;
 use cockpit_app::state::quotes::Opening;
-use cockpit_app::state::{AgentEntry, AppState, Drafts, NewAgentTab, actions, pages};
+use cockpit_app::state::{AgentEntry, AppState, Drafts, NewAgentTab, actions, cards, pages};
 use cockpit_protocol::{AgentId, AgentStatus, ItemId};
 use serde::{Deserialize, Serialize};
 
@@ -495,7 +495,8 @@ fn answer_waits(state: &AppState, agent: AgentId, item: ItemId, asked: usize) ->
         .agents
         .get(&agent)
         .and_then(|entry| actions::waiting_question(entry, item))
-        .is_some_and(|question| asked < question.questions.len())
+        .and_then(|question| question.questions.get(asked))
+        .is_some_and(|asked| cards::text_field(asked).is_some())
 }
 
 /// What became of the field `to` names.
@@ -938,8 +939,8 @@ mod tests {
     use cockpit_app::state::pages::{Page, PageKey};
     use cockpit_app::state::{Dialog, NewAgentForm, state_with, summary};
     use cockpit_protocol::{
-        AnswerState, AskedQuestion, Decline, ItemBody, PendingId, Question, QuestionOption,
-        Requirement, Selection, TranscriptItem,
+        AnswerState, AskedQuestion, Decline, FreeText, ItemBody, PendingId, Question,
+        QuestionOption, Requirement, Selection, TranscriptItem,
     };
 
     use super::*;
@@ -980,6 +981,7 @@ mod tests {
             }],
             selection: Selection::Single,
             requirement: Requirement::Required,
+            free_text: FreeText::Accepted,
         };
         let question = Question {
             pending: PendingId::new("request-9".to_owned()),
@@ -1282,6 +1284,29 @@ mod tests {
         assert_eq!(
             landing(finished(into_message), after, &state, &drafts, false),
             Some(Landing::MessageEnd(agent()))
+        );
+    }
+
+    #[test]
+    fn a_question_that_only_its_options_answer_takes_no_dictation() {
+        let (mut state, item) = asking();
+        let entry = state.agents.get_mut(&agent()).unwrap();
+        let mut changed = entry.transcript.get(item).cloned().unwrap();
+        let ItemBody::Question(question) = &mut changed.body else {
+            panic!("a question card");
+        };
+        question.questions[0].free_text = FreeText::Refused;
+        entry.transcript.change(changed);
+        let into = |asked| target(Field::Answer { item, asked }, &state, &Drafts::default());
+
+        assert_eq!(into(0), into_message());
+        assert_eq!(
+            into(1),
+            Some(Destination::Answer {
+                agent: agent(),
+                item,
+                asked: 1
+            })
         );
     }
 

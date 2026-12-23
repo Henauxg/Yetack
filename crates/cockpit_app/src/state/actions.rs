@@ -3883,10 +3883,10 @@ mod tests {
     use cockpit_client::RequestError;
     use cockpit_protocol::{
         AgentDetails, AskedQuestion, Base64, ChangedFile, CommandKind, CommitHash,
-        CredentialSource, Decline, EditTexts, ErrorBody, ErrorCode, FileEdit, HarnessInfo,
-        HistoryPage, ImageMediaType, Method, NoticeKind, OlderItems, Position, Profile,
-        QuestionOption, Repository, Requirement, ResponseBody, SessionUse, Timestamp, ToolCall,
-        ToolCallStatus, TranscriptItem, UserMessage,
+        CredentialSource, Decline, EditTexts, ErrorBody, ErrorCode, FileEdit, FreeText,
+        HarnessInfo, HistoryPage, ImageMediaType, Method, NoticeKind, OlderItems, Position,
+        Profile, QuestionOption, Repository, Requirement, ResponseBody, SessionUse, Timestamp,
+        ToolCall, ToolCallStatus, TranscriptItem, UserMessage,
     };
 
     use super::*;
@@ -4015,6 +4015,7 @@ mod tests {
                 options,
                 selection,
                 requirement: Requirement::Required,
+                free_text: FreeText::Accepted,
             }],
             answer: AnswerState::Waiting,
             decline: Decline::Unavailable,

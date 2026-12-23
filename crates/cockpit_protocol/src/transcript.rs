@@ -354,6 +354,26 @@ pub struct AskedQuestion {
     pub selection: Selection,
     #[serde(default, skip_serializing_if = "Requirement::is_required")]
     pub requirement: Requirement,
+    #[serde(default, skip_serializing_if = "FreeText::is_accepted")]
+    pub free_text: FreeText,
+}
+
+/// Whether a question takes a typed answer: the "Other" text beside its options, or alone.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum FreeText {
+    #[default]
+    Accepted,
+    /// Only the question's options answer it.
+    Refused,
+}
+
+impl FreeText {
+    fn is_accepted(&self) -> bool {
+        *self == Self::Accepted
+    }
 }
 
 /// Whether a question may be left empty, among answers to others or alone.

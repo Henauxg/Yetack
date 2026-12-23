@@ -976,8 +976,8 @@ mod tests {
     fn an_answer_out_of_sight_takes_the_text_at_its_end_in_place_of_the_pick() {
         use cockpit_app::state::{state_with, summary};
         use cockpit_protocol::{
-            AgentStatus, AnswerState, AskedQuestion, Decline, ItemBody, PendingId, Question,
-            QuestionOption, Requirement, Selection, TranscriptItem,
+            AgentStatus, AnswerState, AskedQuestion, Decline, FreeText, ItemBody, PendingId,
+            Question, QuestionOption, Requirement, Selection, TranscriptItem,
         };
 
         let agent = AgentId::new(2);
@@ -994,6 +994,7 @@ mod tests {
                 }],
                 selection: Selection::Single,
                 requirement: Requirement::Required,
+                free_text: FreeText::Accepted,
             }],
             answer: AnswerState::Waiting,
             decline: Decline::Unavailable,

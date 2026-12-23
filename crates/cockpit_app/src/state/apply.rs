@@ -502,6 +502,7 @@ pub fn apply(
             if let Some(entry) = state.agents.get_mut(&agent) {
                 if let Some(pending) = closed_card(&item.body) {
                     entry.answers_sent.remove(pending);
+                    entry.answers_refused.remove(pending);
                 }
                 entry.drop_cards_left();
                 if looked_at && answers_a_waiting_request(&entry.transcript, &item) {
@@ -1833,6 +1834,38 @@ mod tests {
         );
 
         assert!(!drafts.questions.contains_key(&pending));
+    }
+
+    #[test]
+    fn a_question_that_closes_drops_why_its_answer_was_refused() {
+        let mut state = state_with(vec![summary(1, AgentStatus::NeedsYou)]);
+        let agent = AgentId::new(1);
+        let pending = PendingId::new("request-1".to_owned());
+        if let Some(entry) = state.agents.get_mut(&agent) {
+            let why = "Hours takes a whole number".to_owned();
+            entry.answers_refused.insert(pending.clone(), why);
+        }
+        let mut change = |answer| {
+            let question = Question {
+                pending: pending.clone(),
+                questions: Vec::new(),
+                answer,
+                decline: Decline::Unavailable,
+            };
+            let changed = Event::TranscriptChanged {
+                agent,
+                item: TranscriptItem {
+                    id: ItemId::new(1),
+                    parent: None,
+                    body: ItemBody::Question(question),
+                },
+            };
+            apply(&mut state, &mut Drafts::default(), record(changed), MACHINE);
+            state.agents[&agent].answers_refused.len()
+        };
+
+        assert_eq!(change(AnswerState::Waiting), 1);
+        assert_eq!(change(AnswerState::Cancelled), 0);
     }
 
     /// The question of an agent that is gone is never answered, so its draft would stay.

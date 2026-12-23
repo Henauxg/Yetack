@@ -11,15 +11,15 @@ use cockpit_protocol::{
     ApprovalDecision, AskedQuestion, BackgroundTask, BackgroundTaskId, BackgroundTaskKind,
     BackgroundTaskStatus, Base64, Capability, ChangedFile, CommandKind, ContextCategory,
     ContextUsage, CostUsd, Decline, EditTexts, Effort, EffortSource, ErrorBody, ErrorCode,
-    FileEdit, HarnessInfo, HarnessKind, HarnessModel, HarnessModels, HarnessVersion, HistoryPage,
-    Image, ImageMediaType, ItemBody, ItemId, Mark, McpScope, McpServer, McpServerStatus, McpTool,
-    McpTransport, NoticeKind, OlderItems, PendingId, PermissionMode, Plan, PlanUsage, Position,
-    ProfileId, PromptId, Question, QuestionAnswer, QuestionOption, RELEASE_VERSION,
-    RateLimitStatus, Repository, Request, Requirement, ResponseBody, Selection, SessionId,
-    SessionUse, SignInWait, SlashCommand, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
-    TaskListItem, TaskProgress, TaskStatus, Timestamp, TokenUsage, ToolCall, ToolCallStatus,
-    ToolKind, TranscriptItem, TurnEnd, TurnOutcome, UsageWindow, UserMessage, WaitingPrompt,
-    WaitingState, WindowUsage,
+    FileEdit, FreeText, HarnessInfo, HarnessKind, HarnessModel, HarnessModels, HarnessVersion,
+    HistoryPage, Image, ImageMediaType, ItemBody, ItemId, Mark, McpScope, McpServer,
+    McpServerStatus, McpTool, McpTransport, NoticeKind, OlderItems, PendingId, PermissionMode,
+    Plan, PlanUsage, Position, ProfileId, PromptId, Question, QuestionAnswer, QuestionOption,
+    RELEASE_VERSION, RateLimitStatus, Repository, Request, Requirement, ResponseBody, Selection,
+    SessionId, SessionUse, SignInWait, SlashCommand, Subagent, SubagentRun, SubagentStatus,
+    SubagentToolCall, TaskListItem, TaskProgress, TaskStatus, Timestamp, TokenUsage, ToolCall,
+    ToolCallStatus, ToolKind, TranscriptItem, TurnEnd, TurnOutcome, UsageWindow, UserMessage,
+    WaitingPrompt, WaitingState, WindowUsage,
 };
 use serde_json::Value;
 
@@ -1514,6 +1514,7 @@ fn question_agent(now: SystemTime) -> SampleAgent {
                     ],
                     selection: Selection::Single,
                     requirement: Requirement::Required,
+                    free_text: FreeText::Accepted,
                 }],
                 answer: AnswerState::Answered(vec![QuestionAnswer {
                     selected: vec!["0.4.0".to_owned()],
@@ -1548,6 +1549,7 @@ fn question_agent(now: SystemTime) -> SampleAgent {
                         ],
                         selection: Selection::Single,
                         requirement: Requirement::Required,
+                        free_text: FreeText::Accepted,
                     },
                     AskedQuestion {
                         header: "Sections".to_owned(),
@@ -1560,6 +1562,7 @@ fn question_agent(now: SystemTime) -> SampleAgent {
                         ],
                         selection: Selection::Multiple,
                         requirement: Requirement::Required,
+                        free_text: FreeText::Accepted,
                     },
                     AskedQuestion {
                         header: "Tone".to_owned(),
@@ -1570,6 +1573,7 @@ fn question_agent(now: SystemTime) -> SampleAgent {
                         ],
                         selection: Selection::Single,
                         requirement: Requirement::Required,
+                        free_text: FreeText::Accepted,
                     },
                 ],
                 answer: AnswerState::Waiting,

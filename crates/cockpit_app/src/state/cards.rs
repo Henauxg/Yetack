@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use cockpit_protocol::{
-    AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, PlanAnswer,
+    AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, FreeText, PlanAnswer,
     PlanDecision, Question, QuestionAnswer, Requirement, Selection,
 };
 
@@ -22,13 +22,10 @@ pub const DENY: &str = "Deny";
 pub const DECLINE: &str = "Decline";
 /// What that button says while the refusal is on its way.
 pub const DECLINING: &str = "Declining…";
-pub const OTHER_PLACEHOLDER: &str = "Other: type your own…";
 /// What an edit whose texts are the same shows in place of its rows.
 pub const NO_CHANGE: &str = "No change";
 /// The answer to an optional question that got none.
 const LEFT_EMPTY: &str = "Left empty";
-/// The name of a question's "Other" field.
-pub const OTHER_ANSWER: &str = "Other answer";
 /// What the send button of a question says while its answers are on their way.
 pub const SENDING: &str = "Sending…";
 
@@ -244,6 +241,34 @@ pub fn question_kind(asked: &AskedQuestion) -> Option<&'static str> {
     }
 }
 
+/// The words of a question's text field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextField {
+    /// What a screen reader calls it.
+    pub name: &'static str,
+    pub placeholder: &'static str,
+}
+
+/// The field a question takes a typed answer in. `None` when only its options answer it.
+pub fn text_field(asked: &AskedQuestion) -> Option<TextField> {
+    match asked.free_text {
+        FreeText::Refused => None,
+        FreeText::Accepted if asked.options.is_empty() => Some(TextField {
+            name: "Your answer",
+            placeholder: "Type your answer…",
+        }),
+        FreeText::Accepted => Some(TextField {
+            name: "Other answer",
+            placeholder: "Other: type your own…",
+        }),
+    }
+}
+
+/// Why the daemon refused an answer, as the card says it while it waits for another.
+pub fn refusal_words(reason: &str) -> String {
+    format!("Not accepted: {reason}")
+}
+
 /// An answer in words: the picked labels, then the "Other" text in quotes.
 pub fn answer_words(answer: &QuestionAnswer) -> String {
     if answer.is_empty() {
@@ -280,7 +305,9 @@ pub fn question_outcome(question: &Question) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use cockpit_protocol::{AlwaysChoice, AlwaysChoiceId, Decline, EditTexts, FileEdit, PendingId};
+    use cockpit_protocol::{
+        AlwaysChoice, AlwaysChoiceId, Decline, EditTexts, FileEdit, PendingId, QuestionOption,
+    };
 
     use serde_json::{Value, json};
 
@@ -528,6 +555,7 @@ mod tests {
             options: Vec::new(),
             selection: Selection::Single,
             requirement: Requirement::Optional,
+            free_text: FreeText::Accepted,
         };
         let given = QuestionAnswer {
             selected: vec!["Oslo".to_owned()],
@@ -562,5 +590,35 @@ mod tests {
         assert_eq!(ended(Decline::Offered), "Withdrawn before an answer");
         assert_eq!(answer_words(&empty), "Left empty");
         assert_eq!(question_kind(&asked), Some("Optional"));
+    }
+
+    #[test]
+    fn a_question_has_a_text_field_only_where_a_text_answers_it() {
+        let option = QuestionOption {
+            label: "Oslo".to_owned(),
+            description: String::new(),
+        };
+        let placeholder = |options: &[QuestionOption], free_text| {
+            let asked = AskedQuestion {
+                header: String::new(),
+                text: "Which city?".to_owned(),
+                options: options.to_vec(),
+                selection: Selection::Single,
+                requirement: Requirement::Required,
+                free_text,
+            };
+            text_field(&asked).map(|field| field.placeholder)
+        };
+        let options = [option];
+
+        assert_eq!(
+            placeholder(&options, FreeText::Accepted),
+            Some("Other: type your own…")
+        );
+        assert_eq!(
+            placeholder(&[], FreeText::Accepted),
+            Some("Type your answer…")
+        );
+        assert_eq!(placeholder(&options, FreeText::Refused), None);
     }
 }

@@ -4,14 +4,31 @@ import { assertEquals } from "./ui/page_script_testing.js";
 const source = await Deno.readTextFile(new URL("./bridge.js", import.meta.url));
 const COMPOSER = "composer";
 
-/** Runs the script in a page that has only a composer, and returns what types in it. */
-async function pageWith(mode, composerText) {
+/** Stands for an element of the page. `closest` gives what each selector finds from it. */
+class FakeElement {
+  /** @param {Record<string, unknown>} properties */
+  constructor(properties, closest = {}) {
+    Object.assign(this, { tagName: "DIV", id: "", ...properties });
+    this.closest = (selector) => closest[selector] ?? null;
+  }
+
+  matches() {
+    return false;
+  }
+
+  hasAttribute() {
+    return false;
+  }
+}
+
+/** Runs the script in a page, and returns what it sent and how to give it an event. */
+async function runBridge(mode) {
   const sent = [];
   const listeners = [];
   const received = [
     {
       composer_id: COMPOSER,
-      answer_keys: [],
+      answer_keys: ["y", "n"],
       sidebar_keys: [],
       title_field_ids: [],
       find_field_ids: [],
@@ -24,7 +41,7 @@ async function pageWith(mode, composerText) {
     send: (message) => sent.push(message),
   };
   const document = {
-    addEventListener: (name, run) => name === "keydown" && listeners.push(run),
+    addEventListener: (name, run) => listeners.push({ name, run }),
     getSelection: () => null,
     hasFocus: () => true,
   };
@@ -34,32 +51,70 @@ async function pageWith(mode, composerText) {
     "document",
     "window",
     "Element",
+    "HTMLElement",
     `return (async () => {${source}\n})();`,
   );
   // The script reads its modes until the app closes.
-  run(dioxus, document, window, class {});
+  run(dioxus, document, window, FakeElement, FakeElement);
   await new Promise((resolve) => setTimeout(resolve, 0));
-  const composer = {
-    id: COMPOSER,
-    tagName: "TEXTAREA",
-    value: composerText,
-    closest: () => null,
-    matches: () => false,
-  };
-  return (key, repeat) => {
+  const dispatch = (name, event) => {
     let prevented = false;
     const preventDefault = () => prevented = true;
-    const event = { key, repeat, target: composer, preventDefault, stopPropagation: () => {} };
-    listeners.forEach((listener) => listener(event));
-    const keys = sent.filter((message) => message.type === "key").map((message) => message.key);
-    return { keys, prevented };
+    const whole = { ...event, preventDefault, stopPropagation: () => {} };
+    listeners.filter((listener) => listener.name === name).forEach(({ run }) => run(whole));
+    return prevented;
   };
+  return { sent, dispatch };
 }
 
 Deno.test("a held Enter answers a question card once", async () => {
-  const press = await pageWith({ answer_enter: true }, "");
+  const { sent, dispatch } = await runBridge({ answer_enter: true });
+  const target = new FakeElement({ id: COMPOSER, tagName: "TEXTAREA", value: "" });
+  const press = (repeat) => {
+    const prevented = dispatch("keydown", { key: "Enter", repeat, target });
+    return { prevented, keys: sent.filter((message) => message.type === "key").length };
+  };
 
-  assertEquals(press("Enter", false), { keys: ["Enter"], prevented: true });
-  assertEquals(press("Enter", true), { keys: ["Enter"], prevented: true });
-  assertEquals(press("Enter", false), { keys: ["Enter", "Enter"], prevented: true });
+  assertEquals(press(false), { prevented: true, keys: 1 });
+  assertEquals(press(true), { prevented: true, keys: 1 });
+  assertEquals(press(false), { prevented: true, keys: 2 });
+});
+
+Deno.test("the keys on a question card answer that card, whichever waits last", async () => {
+  // The last card to wait is an approval, which takes no Enter, digit or arrow.
+  const { sent, dispatch } = await runBridge({ answer_letters: true });
+  const card = new FakeElement({ dataset: { questionItem: "7" } });
+  const onCard = new FakeElement({ dataset: {} }, {
+    "[data-question-item]": card,
+    ".question-card": card,
+  });
+  const press = (key, target, repeat = false) => {
+    const before = sent.length;
+    dispatch("keydown", { key, repeat, target });
+    return sent.slice(before).map((message) => [message.key, message.question]);
+  };
+
+  assertEquals(press("Enter", onCard), [["Enter", 7]]);
+  assertEquals(press("Enter", onCard, true), [], "held, it answers once");
+  assertEquals(press("2", onCard), [["2", 7]]);
+  assertEquals(press("ArrowRight", onCard), [["ArrowRight", 7]]);
+  const page = new FakeElement({ dataset: {} });
+  assertEquals(press("Enter", page), []);
+  assertEquals(press("y", page), [["y", null]]);
+});
+
+Deno.test("a tab the mouse pressed gives the focus to its question card", async () => {
+  const { dispatch } = await runBridge({});
+  let focused = 0;
+  const card = new FakeElement({ focus: () => focused += 1 });
+  const tab = new FakeElement({}, { "[data-question-item]": card });
+  const buttons = "button.question-tab, button.option-row, button.next-question";
+  const label = new FakeElement({}, { [buttons]: tab });
+
+  dispatch("click", { target: label, detail: 1 });
+  assertEquals(focused, 1);
+  dispatch("click", { target: label, detail: 0 });
+  assertEquals(focused, 1, "a press from the keyboard keeps the focus on the tab");
+  dispatch("click", { target: new FakeElement({}), detail: 1 });
+  assertEquals(focused, 1, "elsewhere, a click moves nothing");
 });

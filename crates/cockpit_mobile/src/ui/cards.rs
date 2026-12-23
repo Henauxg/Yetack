@@ -345,13 +345,14 @@ pub fn QuestionCard(
     item: ItemId,
     question: Question,
     sent: Option<SentAnswer>,
+    refusal: Option<String>,
 ) -> Element {
     let waiting = question.answer == AnswerState::Waiting;
     // Only a card answered while on screen folds into its line: one drawn answered shows at once.
     let drawn_waiting = use_hook(|| waiting);
     rsx! {
         Fold { open: waiting, instant: true,
-            WaitingQuestion { agent, item, question: question.clone(), sent }
+            WaitingQuestion { agent, item, question: question.clone(), sent, refusal }
         }
         Fold { open: !waiting, instant: !drawn_waiting,
             EndedQuestion { question }
@@ -367,6 +368,7 @@ fn WaitingQuestion(
     item: ItemId,
     question: Question,
     sent: Option<SentAnswer>,
+    refusal: Option<String>,
 ) -> Element {
     let phone: Phone = use_context();
     let pending = question.pending.clone();
@@ -459,6 +461,7 @@ fn WaitingQuestion(
                     }
                 }
             }
+            RefusalRow { refusal }
             div { class: "card-actions stretch",
                 if count > 1 {
                     button {
@@ -500,6 +503,26 @@ fn WaitingQuestion(
                         },
                         "{decline_label}"
                     }
+                }
+            }
+        }
+    }
+}
+
+/// The line that says why the last answer was refused. A line there as its card is drawn shows at
+/// once.
+#[component]
+fn RefusalRow(refusal: Option<String>) -> Element {
+    let refused_at_mount = use_hook(|| refusal.is_some());
+    let Some(shown) = use_presence(refusal) else {
+        return rsx! {};
+    };
+    let fold = parts::fold_class(&shown, refused_at_mount);
+    rsx! {
+        div { class: "refusal-fold {fold}", inert: shown.leaving.then_some(true),
+            div { class: "fold-clip",
+                span { class: "card-refusal", role: "alert",
+                    "{cards::refusal_words(&shown.value)}"
                 }
             }
         }
@@ -584,19 +607,21 @@ fn QuestionPanel(
                         }
                     }
                 }
-                label { class: if other_counts { "option-row other picked" } else { "option-row other" },
-                    span { class: mark, aria_hidden: true }
-                    input {
-                        class: "option-other",
-                        r#type: "text",
-                        aria_label: cards::OTHER_ANSWER,
-                        placeholder: cards::OTHER_PLACEHOLDER,
-                        disabled: sent,
-                        initial_value: "{other}",
-                        oninput: move |event: FormEvent| {
-                            let mut drafts = phone.drafts;
-                            actions::set_other_answer(&mut drafts.write(), &for_other, index, event.value());
-                        },
+                if let Some(field) = cards::text_field(&asked) {
+                    label { class: if other_counts { "option-row other picked" } else { "option-row other" },
+                        span { class: mark, aria_hidden: true }
+                        input {
+                            class: "option-other",
+                            r#type: "text",
+                            aria_label: field.name,
+                            placeholder: field.placeholder,
+                            disabled: sent,
+                            initial_value: "{other}",
+                            oninput: move |event: FormEvent| {
+                                let mut drafts = phone.drafts;
+                                actions::set_other_answer(&mut drafts.write(), &for_other, index, event.value());
+                            },
+                        }
                     }
                 }
             }
@@ -811,5 +836,84 @@ fn TextParts(parts: Vec<TextPart>) -> Element {
                 Emphasis::Code => rsx! { code { key: "{at}", class: "card-path", "{part.text}" } },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use dioxus::dioxus_core::{AttributeValue, Mutation, Mutations};
+
+    use super::*;
+    use crate::app::STYLESHEET;
+
+    thread_local! {
+        static REFUSAL: RefCell<Option<Signal<Option<String>>>> = const { RefCell::new(None) };
+    }
+
+    /// The row alone, first drawn with the reason `at_start`, which the test changes.
+    #[component]
+    fn RowOnScreen(at_start: Option<String>) -> Element {
+        let refusal = use_signal(|| at_start);
+        REFUSAL.with(|slot| slot.replace(Some(refusal)));
+        rsx! {
+            RefusalRow { refusal: refusal() }
+        }
+    }
+
+    /// The class the row takes in a draw.
+    fn row_class(mutations: &Mutations) -> Option<String> {
+        mutations.edits.iter().find_map(|edit| match edit {
+            Mutation::SetAttribute {
+                name: "class",
+                value: AttributeValue::Text(class),
+                ..
+            } => Some(class.clone()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_refusal_drawn_with_its_card_shows_at_once_and_a_new_one_unfolds() {
+        let why = || Some("Hours takes a whole number".to_owned());
+        let drawn = |at_start| {
+            let mut dom = VirtualDom::new_with_props(RowOnScreen, RowOnScreenProps { at_start });
+            let class = row_class(&dom.rebuild_to_vec());
+            (dom, class)
+        };
+
+        let (_shown, with_its_card) = drawn(why());
+        let (mut dom, without) = drawn(None);
+        let mut refusal = REFUSAL
+            .with(|slot| *slot.borrow())
+            .expect("the first draw keeps the signal");
+        dom.in_runtime(|| refusal.set(why()));
+        let refused_later = row_class(&dom.render_immediate_to_vec());
+
+        assert_eq!(
+            with_its_card.as_deref(),
+            Some("refusal-fold chat-fold instant")
+        );
+        assert_eq!(without, None);
+        assert_eq!(refused_later.as_deref(), Some("refusal-fold chat-fold"));
+    }
+
+    /// The card leaves a gap before each of its parts: the row's gap opens and closes with it, or
+    /// what is under it would jump.
+    #[test]
+    fn a_refusal_folds_the_cards_gap_with_it() {
+        let rule = |head: &str| {
+            STYLESHEET
+                .split_once(head)
+                .and_then(|(_, rest)| rest.split_once("\n}"))
+                .map(|(rule, _)| rule)
+                .unwrap_or_default()
+        };
+        let folds_the_gap = |head| rule(head).contains("margin-top: -10px;");
+
+        assert!(rule("\n.card {").contains("gap: 10px;"));
+        assert!(folds_the_gap("@keyframes refusal-unfold {"));
+        assert!(folds_the_gap(".refusal-fold.leaving {"));
     }
 }

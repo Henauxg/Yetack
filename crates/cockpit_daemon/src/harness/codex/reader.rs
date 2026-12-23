@@ -721,8 +721,8 @@ impl Reader {
         let waits = self.pending.get(pending).map(|waits| &waits.kind);
         let matches = match (waits, &answer) {
             (Some(PendingKind::Approval | PendingKind::McpTool), Answer::Approval(_))
-            | (Some(PendingKind::Questions(_)), Answer::Question { .. })
-            // The view says why nothing waits.
+            | (Some(PendingKind::Questions(_)), Answer::Question { .. } | Answer::Decline)
+            // The view says why nothing waits, or that the question takes no refusal.
             | (None, _) => true,
             (Some(_), _) => false,
         };
@@ -821,7 +821,7 @@ fn notice(text: String) -> ItemBody {
 mod tests {
     use std::path::PathBuf;
 
-    use cockpit_protocol::{ApprovalAnswer, ApprovalDecision, WaitingState};
+    use cockpit_protocol::{ApprovalAnswer, ApprovalDecision, QuestionAnswer, WaitingState};
     use codex_protocol::ServerMessage;
 
     use super::*;
@@ -1034,6 +1034,33 @@ mod tests {
 
         assert_eq!(status, cockpit_protocol::AgentStatus::NeedsYou);
         assert_eq!(lines.len(), 1);
+    }
+
+    #[test]
+    fn a_declined_question_says_that_it_takes_no_refusal_and_waits_on() {
+        let mut talk = Talk::new();
+        talk.receive(
+            &json!({"id": 7, "method": "item/tool/requestUserInput", "params": {
+            "threadId": OWN, "turnId": format!("turn-of-{OWN}"), "itemId": "ask",
+            "questions": [{"id": "store", "header": "Store", "question": "Which store?",
+                "options": [{"label": "SQLite", "description": ""}]}]}}),
+        );
+        let pending = talk.reader.pending.keys().next().unwrap().clone();
+
+        let declined = talk
+            .reader
+            .answer(&mut talk.view, &pending, Answer::Decline)
+            .map(|answered| answered.lines);
+        let answers = vec![QuestionAnswer {
+            selected: vec!["SQLite".to_owned()],
+            other: None,
+        }];
+        let given = Answer::Question { answers };
+        let answered = talk.reader.answer(&mut talk.view, &pending, given);
+
+        let why = "this question cannot be declined".to_owned();
+        assert_eq!(declined, Err(AnswerError::Mismatch(why)));
+        assert_eq!(answered.unwrap().lines.len(), 1);
     }
 
     #[test]

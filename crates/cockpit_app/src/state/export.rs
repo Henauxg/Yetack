@@ -268,9 +268,9 @@ mod tests {
     use std::time::Duration;
 
     use cockpit_protocol::{
-        AgentStatus, ApprovalAnswer, AskedQuestion, Base64, CostUsd, Decline, HarnessKind,
-        HistoryPage, Image, ImageMediaType, OlderItems, PendingId, PlanAnswer, QuestionAnswer,
-        QuestionOption, Requirement, Selection, TokenUsage, UserMessage,
+        AgentStatus, ApprovalAnswer, AskedQuestion, Base64, CostUsd, Decline, FreeText,
+        HarnessKind, HistoryPage, Image, ImageMediaType, OlderItems, PendingId, PlanAnswer,
+        QuestionAnswer, QuestionOption, Requirement, Selection, TokenUsage, UserMessage,
     };
     use serde_json::Value;
 
@@ -335,6 +335,7 @@ mod tests {
                 }],
                 selection: Selection::Single,
                 requirement: Requirement::Required,
+                free_text: FreeText::Accepted,
             }],
             answer: AnswerState::Answered(vec![QuestionAnswer {
                 selected: vec!["Unit".to_owned()],
@@ -593,6 +594,7 @@ Context usage
                 options: Vec::new(),
                 selection: Selection::Single,
                 requirement: Requirement::Required,
+                free_text: FreeText::Accepted,
             }],
             answer: AnswerState::Answered(vec![QuestionAnswer {
                 selected: Vec::new(),
@@ -630,6 +632,7 @@ Context usage
                     options: Vec::new(),
                     selection: Selection::Single,
                     requirement: Requirement::Optional,
+                    free_text: FreeText::Accepted,
                 }],
                 answer,
                 decline,
@@ -656,6 +659,7 @@ Context usage
                 options: Vec::new(),
                 selection: Selection::Single,
                 requirement: Requirement::Required,
+                free_text: FreeText::Accepted,
             }],
             answer: AnswerState::Answered(vec![QuestionAnswer {
                 selected: Vec::new(),

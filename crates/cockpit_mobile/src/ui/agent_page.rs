@@ -301,7 +301,11 @@ fn StepView(agent: AgentId, step: Step, folds: Folds) -> Element {
                 }
             }
         }
-        StepShape::Question { question, sent } => {
+        StepShape::Question {
+            question,
+            sent,
+            refusal,
+        } => {
             let class = if question.answer == AnswerState::Waiting {
                 card_step_class(true)
             } else {
@@ -310,7 +314,7 @@ fn StepView(agent: AgentId, step: Step, folds: Folds) -> Element {
             rsx! {
                 div { class: "{class}{linked}",
                     span { class: "step-dot", aria_hidden: true }
-                    QuestionCard { agent, item: id, question, sent }
+                    QuestionCard { agent, item: id, question, sent, refusal }
                 }
             }
         }

@@ -305,6 +305,8 @@ pub struct AgentEntry {
     /// The cards whose answer the app sent, until the daemon refuses it or its update closes the
     /// card: a second Enter, key or click meanwhile sends nothing, and the card shows that it went.
     pub answers_sent: BTreeMap<PendingId, SentAnswer>,
+    /// Why the daemon refused the last answer to a question that still waits, for its card to say.
+    pub answers_refused: BTreeMap<PendingId, String>,
     /// The requests answered while the app showed them, and when: their card stays for its exit
     /// animation (`CARD_EXIT`), so the chat does not jump.
     pub cards_leaving: BTreeMap<ItemId, Instant>,
@@ -476,6 +478,7 @@ impl AgentEntry {
             turn_started: None,
             sent_again: None,
             answers_sent: BTreeMap::new(),
+            answers_refused: BTreeMap::new(),
             cards_leaving: BTreeMap::new(),
             held_finish: None,
             images: VecDeque::new(),

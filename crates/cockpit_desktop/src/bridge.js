@@ -297,14 +297,20 @@ document.addEventListener("keydown", (event) => {
     undo(target, letter === "y" || event.shiftKey);
     return;
   }
+  // The waiting question whose card in the chat has the focus. Its keys answer it, even when
+  // another card has come since.
+  const card = where === "page" && target !== null
+    ? /** @type {HTMLElement | null} */ (target.closest("[data-question-item]"))
+    : null;
   // Left and Right switch questions from the composer, the page itself or the question card.
   // Elsewhere they scroll what has the focus.
-  const questionArrow = mode.question_tabs && !event.shiftKey &&
+  const questionArrow = (mode.question_tabs || card !== null) && !event.shiftKey &&
     (key === "ArrowLeft" || key === "ArrowRight") &&
     (composer || target === null || target === document.body ||
       target.closest(".question-card") !== null);
   const answers = (mode.answer_letters && settings.answer_keys.includes(letter)) ||
-    (mode.answer_numbers && /^[1-9]$/.test(key)) || (mode.answer_enter && key === "Enter") ||
+    ((mode.answer_numbers || card !== null) && /^[1-9]$/.test(key)) ||
+    ((mode.answer_enter || card !== null) && key === "Enter") ||
     questionArrow;
   // The arrows on a sidebar row or machine header move the selection and fold the machines.
   const focused = sidebarItem(target);
@@ -415,8 +421,24 @@ document.addEventListener("keydown", (event) => {
     selection,
     in_find: target !== null && settings.find_field_ids.includes(target.id),
     page,
+    question: card === null ? null : Number(card.dataset.questionItem),
   });
 }, true);
+// A tab or an option of a question that the mouse pressed gives the focus to its card, so that Enter
+// answers the card and does not press it again. A press from the keyboard, whose click counts no
+// button, keeps the focus.
+document.addEventListener("click", (event) => {
+  if (event.detail === 0 || !(event.target instanceof Element)) {
+    return;
+  }
+  const pressed = event.target.closest(
+    "button.question-tab, button.option-row, button.next-question",
+  );
+  const card = pressed?.closest("[data-question-item]");
+  if (card instanceof HTMLElement) {
+    card.focus({ preventScroll: true });
+  }
+});
 // The talk key's release, or the release of one of its modifiers, stops the dictation it holds.
 document.addEventListener("keyup", (event) => {
   if (event.key === "Enter") {

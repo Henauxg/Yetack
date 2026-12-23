@@ -57,6 +57,8 @@ pub struct ChatSource {
     scrolled_up: Option<Option<ItemId>>,
     /// The cards whose answer is on its way, whose buttons take no second tap.
     answers_sent: BTreeMap<PendingId, SentAnswer>,
+    /// Why the last answer to a question was refused.
+    answers_refused: BTreeMap<PendingId, String>,
     /// Today, which the messages' times name or leave out.
     day: String,
 }
@@ -71,6 +73,7 @@ pub fn source(state: &AppState, agent: AgentId, now: SystemTime) -> Option<ChatS
         divider: actions::new_divider(state, agent),
         scrolled_up: state.ui.chat_scrolled_up.get(&agent).copied(),
         answers_sent: entry.answers_sent.clone(),
+        answers_refused: entry.answers_refused.clone(),
         day: format::local_day(now).to_string(),
     })
 }
@@ -155,6 +158,8 @@ pub enum StepShape {
         question: Question,
         /// Its answers are on their way, or its refusal.
         sent: Option<SentAnswer>,
+        /// Why the last ones were refused.
+        refusal: Option<String>,
     },
     /// The line under a turn: "Turn done at 15:12, in 6 min 12 s, $0.62 at API prices".
     TurnEnd {
@@ -511,6 +516,7 @@ impl Chat<'_> {
             ItemBody::Question(question) => StepShape::Question {
                 question: question.clone(),
                 sent: self.entry.answers_sent.get(&question.pending).copied(),
+                refusal: self.entry.answers_refused.get(&question.pending).cloned(),
             },
             ItemBody::TurnEnd(_) if self.sign_in_end == Some(item.id) => StepShape::SignIn {
                 waits: self.entry.summary.sign_in_wait == SignInWait::Waiting,
@@ -677,7 +683,8 @@ mod tests {
     use cockpit_app::sample::{self, item};
     use cockpit_app::state::fixtures::{state_with, summary};
     use cockpit_protocol::{
-        AnswerState, ApprovalAnswer, ApprovalDecision, CostUsd, ItemBody, TokenUsage, TurnEnd,
+        AnswerState, ApprovalAnswer, ApprovalDecision, CostUsd, Decline, ItemBody, TokenUsage,
+        TurnEnd,
     };
 
     use super::*;
@@ -1046,6 +1053,33 @@ mod tests {
         assert_eq!(before.reason.as_deref(), Some("Push the branch."));
         assert!(!before.sent);
         assert!(after.sent, "the answer is on its way");
+    }
+
+    #[test]
+    fn a_question_says_why_its_answer_was_refused() {
+        let pending = PendingId::new("request-2".to_owned());
+        let question = Question {
+            pending: pending.clone(),
+            questions: Vec::new(),
+            answer: AnswerState::Waiting,
+            decline: Decline::Unavailable,
+        };
+        let asked = item(1, None, ItemBody::Question(question));
+        let mut state = state(AgentStatus::NeedsYou, vec![asked]);
+        let agent = AgentId::new(AGENT);
+        let before = source(&state, agent, SystemTime::now());
+        let why = "Hours takes a whole number".to_owned();
+        let entry = state.agents.get_mut(&agent).unwrap();
+        entry.answers_refused.insert(pending, why.clone());
+
+        assert!(
+            source(&state, agent, SystemTime::now()) != before,
+            "the page builds the chat again"
+        );
+        let StepShape::Question { refusal, .. } = first_shape(&state) else {
+            panic!("a question card");
+        };
+        assert_eq!(refusal, Some(why));
     }
 
     #[test]

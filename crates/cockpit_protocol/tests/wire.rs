@@ -27,38 +27,39 @@ use cockpit_protocol::{
     DirListing, EditTexts, Effort, EffortSource, EntryKind, EntryLink, EnvironmentCredentials,
     ErrorBody, ErrorCode, Event, EventRecord, ExportEndParams, ExportOutcome, ExportReadParams,
     ExportStartParams, FileChange, FileEdit, FileLocation, FileNow, FileStatus, FindFilesParams,
-    FoldersListParams, FoundFile, GitBlame, GitCommitFile, GitFile, GitFileParams, GitIgnore,
-    GitShowParams, GitStatus, HarnessInfo, HarnessInstall, HarnessKind, HarnessLoad, HarnessModel,
-    HarnessModels, HarnessParams, HarnessUpdate, HarnessVersion, HistoryPage, HistoryParams,
-    IgnoredSearch, IgnoredSearched, Image, ImageMediaType, ImportStartParams, ImportWriteParams,
-    ItemBody, ItemId, KeepRuns, LastRunWorks, LineCounts, ListDirParams, LoadAverage, LoadHistory,
-    LocateFilesParams, LogEntry, LoginKind, MachineHarness, MachineLoad, MachineTerminalInfo,
-    MachineTerminalOpenParams, Mark, MarkParams, MatchedLine, McpCallbackParams, McpRemoveParams,
-    McpScope, McpServer, McpServerParams, McpServerStatus, McpSignIn, McpToggleAction,
-    McpToggleParams, McpTool, McpToolId, McpTransport, MemoryCopy, MessageOrigin, Method,
-    MissedRun, MoveParams, MoveProgress, MoveStep, Notes, NoticeKind, OlderItems, OnRemote,
-    PROTOCOL_VERSION, PastSession, PathOrigin, PendingId, PermissionMode, PlaceParams, Plan,
-    PlanAnswer, PlanDecision, PlanUsage, Position, ProcessId, Profile, ProfileAddParams,
-    ProfileChangeParams, ProfileId, ProfileParams, ProfilePlanUsage, ProfileSpend, ProfileState,
-    Prompt, PromptDelivery, PromptId, PromptParams, Question, QuestionAnswer, QuestionOption,
-    QueuedPromptParams, RateLimitStatus, ReadFileParams, ReleaseVersion, Remote, RenameParams,
-    Repository, Request, RequestId, Requirement, ResourceUse, ResponseBody, ResponseResult, RunOf,
-    RunOutcome, RunsIn, Schedule, ScheduleParams, ScheduledPrompt, ScheduledPromptId,
-    ScheduledPromptParams, SearchOutcome, SearchScope, Selection, SendTrigger, Seq, ServerLoad,
-    ServerMessage, ServerPoint, SessionCount, SessionCursor, SessionId, SessionLookupParams,
-    SessionMatch, SessionResumeParams, SessionSearchEnd, SessionSearchId, SessionSearchParams,
-    SessionSearchProgress, SessionUse, SessionsOlderParams, SetEffortParams, SetModeParams,
-    SetModelParams, SetOptionParams, Settings, ShellChoice, SignIn, SignInWait, SlashCommand,
-    Snapshot, Speaker, SpeechHintsFile, SpeechHintsParams, StartParams, StopProcessParams,
-    StopTaskParams, Subagent, SubagentRun, SubagentStatus, SubagentToolCall, Task, TaskDate,
-    TaskId, TaskListItem, TaskParams, TaskPauseParams, TaskProgress, TaskRun, TaskSaveParams,
-    TaskSpec, TaskStatus, TaskTime, TaskZone, TerminalChange, TerminalCursor, TerminalExit,
-    TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalOwner,
-    TerminalParams, TerminalReadParams, TerminalRenameParams, TerminalResizeParams,
-    TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate, TextRead, Timestamp,
-    TokenUsage, ToolCall, ToolCallStatus, ToolKind, TranscriptItem, TransferAction, TransferFile,
-    TransferId, TransferParams, TransferPart, TurnEnd, TurnOutcome, Upstream, UsageWindow,
-    UserMessage, WaitingPrompt, WaitingState, Weekday, WindowUsage,
+    FoldersListParams, FoundFile, FreeText, GitBlame, GitCommitFile, GitFile, GitFileParams,
+    GitIgnore, GitShowParams, GitStatus, HarnessInfo, HarnessInstall, HarnessKind, HarnessLoad,
+    HarnessModel, HarnessModels, HarnessParams, HarnessUpdate, HarnessVersion, HistoryPage,
+    HistoryParams, IgnoredSearch, IgnoredSearched, Image, ImageMediaType, ImportStartParams,
+    ImportWriteParams, ItemBody, ItemId, KeepRuns, LastRunWorks, LineCounts, ListDirParams,
+    LoadAverage, LoadHistory, LocateFilesParams, LogEntry, LoginKind, MachineHarness, MachineLoad,
+    MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams, MatchedLine,
+    McpCallbackParams, McpRemoveParams, McpScope, McpServer, McpServerParams, McpServerStatus,
+    McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpToolId, McpTransport, MemoryCopy,
+    MessageOrigin, Method, MissedRun, MoveParams, MoveProgress, MoveStep, Notes, NoticeKind,
+    OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PathOrigin, PendingId, PermissionMode,
+    PlaceParams, Plan, PlanAnswer, PlanDecision, PlanUsage, Position, ProcessId, Profile,
+    ProfileAddParams, ProfileChangeParams, ProfileId, ProfileParams, ProfilePlanUsage,
+    ProfileSpend, ProfileState, Prompt, PromptDelivery, PromptId, PromptParams, Question,
+    QuestionAnswer, QuestionOption, QueuedPromptParams, RateLimitStatus, ReadFileParams,
+    ReleaseVersion, Remote, RenameParams, Repository, Request, RequestId, Requirement, ResourceUse,
+    ResponseBody, ResponseResult, RunOf, RunOutcome, RunsIn, Schedule, ScheduleParams,
+    ScheduledPrompt, ScheduledPromptId, ScheduledPromptParams, SearchOutcome, SearchScope,
+    Selection, SendTrigger, Seq, ServerLoad, ServerMessage, ServerPoint, SessionCount,
+    SessionCursor, SessionId, SessionLookupParams, SessionMatch, SessionResumeParams,
+    SessionSearchEnd, SessionSearchId, SessionSearchParams, SessionSearchProgress, SessionUse,
+    SessionsOlderParams, SetEffortParams, SetModeParams, SetModelParams, SetOptionParams, Settings,
+    ShellChoice, SignIn, SignInWait, SlashCommand, Snapshot, Speaker, SpeechHintsFile,
+    SpeechHintsParams, StartParams, StopProcessParams, StopTaskParams, Subagent, SubagentRun,
+    SubagentStatus, SubagentToolCall, Task, TaskDate, TaskId, TaskListItem, TaskParams,
+    TaskPauseParams, TaskProgress, TaskRun, TaskSaveParams, TaskSpec, TaskStatus, TaskTime,
+    TaskZone, TerminalChange, TerminalCursor, TerminalExit, TerminalId, TerminalInfo,
+    TerminalInputParams, TerminalOpenParams, TerminalOwner, TerminalParams, TerminalReadParams,
+    TerminalRenameParams, TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt,
+    TerminalUpdate, TextRead, Timestamp, TokenUsage, ToolCall, ToolCallStatus, ToolKind,
+    TranscriptItem, TransferAction, TransferFile, TransferId, TransferParams, TransferPart,
+    TurnEnd, TurnOutcome, Upstream, UsageWindow, UserMessage, WaitingPrompt, WaitingState, Weekday,
+    WindowUsage,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -292,6 +293,7 @@ fn asked_question() -> AskedQuestion {
         ],
         selection: Selection::Single,
         requirement: Requirement::Required,
+        free_text: FreeText::Accepted,
     }
 }
 
@@ -2535,6 +2537,7 @@ fn words_are_pinned() {
     assert_eq!(words::<SessionUse>(), ["own", "fork"]);
     assert_eq!(words::<Selection>(), ["single", "multiple"]);
     assert_eq!(words::<Requirement>(), ["required", "optional"]);
+    assert_eq!(words::<FreeText>(), ["accepted", "refused"]);
     assert_eq!(words::<Decline>(), ["unavailable", "offered", "declined"]);
     assert_eq!(
         words::<TurnOutcome>(),
@@ -6290,7 +6293,7 @@ fn file_locations_on_the_wire() {
 /// An app without them asks for every answer, and shows a refusal as a withdrawal.
 #[test]
 fn a_question_says_what_it_does_not_need_only_when_it_has_some() {
-    let question = |requirement, decline| Question {
+    let question = |requirement, free_text, decline| Question {
         pending: pending(),
         questions: vec![AskedQuestion {
             header: "City".to_owned(),
@@ -6298,13 +6301,18 @@ fn a_question_says_what_it_does_not_need_only_when_it_has_some() {
             options: Vec::new(),
             selection: Selection::Single,
             requirement,
+            free_text,
         }],
         answer: AnswerState::Cancelled,
         decline,
     };
 
     assert_wire(
-        &question(Requirement::Required, Decline::Unavailable),
+        &question(
+            Requirement::Required,
+            FreeText::Accepted,
+            Decline::Unavailable,
+        ),
         json!({
             "pending": "toolu_01",
             "questions": [{"header": "City", "text": "Which city?", "options": [],
@@ -6313,11 +6321,11 @@ fn a_question_says_what_it_does_not_need_only_when_it_has_some() {
         }),
     );
     assert_wire(
-        &question(Requirement::Optional, Decline::Declined),
+        &question(Requirement::Optional, FreeText::Refused, Decline::Declined),
         json!({
             "pending": "toolu_01",
             "questions": [{"header": "City", "text": "Which city?", "options": [],
-                "selection": "single", "requirement": "optional"}],
+                "selection": "single", "requirement": "optional", "free_text": "refused"}],
             "answer": {"state": "cancelled"},
             "decline": "declined",
         }),

@@ -6,8 +6,8 @@ use acp_protocol::{
     FieldId, FieldKind, FieldOption, FieldValue, FormAnswer, FormField, FormRequest,
 };
 use cockpit_protocol::{
-    AnswerState, AskedQuestion, Decline, PendingId, Question, QuestionAnswer, QuestionOption,
-    Requirement, Selection,
+    AnswerState, AskedQuestion, Decline, FreeText, PendingId, Question, QuestionAnswer,
+    QuestionOption, Requirement, Selection,
 };
 
 use crate::transcript::AnswerError;
@@ -61,6 +61,7 @@ impl Form {
                 options: yes_or_no(),
                 selection: Selection::Single,
                 requirement: Requirement::Required,
+                free_text: FreeText::Refused,
             }],
             Self::Questions(asked) => {
                 // A lone word, such as opencode's "Questions", says nothing the card does not.
@@ -153,6 +154,20 @@ impl Asked {
             } else {
                 Requirement::Optional
             },
+            free_text: self.free_text(),
+        }
+    }
+
+    fn free_text(&self) -> FreeText {
+        let typed = match self.field.kind {
+            FieldKind::Text | FieldKind::Integer | FieldKind::Number => true,
+            FieldKind::Switch => false,
+            FieldKind::Choice(_) | FieldKind::Choices(_) => self.other.is_some(),
+        };
+        if typed {
+            FreeText::Accepted
+        } else {
+            FreeText::Refused
         }
     }
 
@@ -383,6 +398,32 @@ mod tests {
             sent(&form, &[answer(&[], Some("A tape")), answer(&[], None)]),
             json!({"action": "accept", "content": {"q0_custom": "A tape"}})
         );
+    }
+
+    #[test]
+    fn a_question_offers_a_text_only_where_the_form_takes_one() {
+        let form = form(&json!({
+            "a": {"type": "string", "oneOf": stores()},
+            "a_custom": {"type": "string"},
+            "b": {"type": "string", "oneOf": stores()},
+            "c": {"type": "boolean"},
+            "d": {"type": "integer"},
+        }));
+        let takes = |form: &Form| -> Vec<FreeText> {
+            let shown = questions(form, "Questions");
+            shown.iter().map(|asked| asked.free_text).collect()
+        };
+
+        assert_eq!(
+            takes(&form),
+            [
+                FreeText::Accepted,
+                FreeText::Refused,
+                FreeText::Refused,
+                FreeText::Accepted
+            ]
+        );
+        assert_eq!(takes(&Form::Consent), [FreeText::Refused]);
     }
 
     #[test]

@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cockpit_protocol::{
-    AnswerState, HistoryPage, ItemBody, ItemId, OlderItems, PendingId, ToolCall, ToolCallStatus,
-    TranscriptItem, UserMessage,
+    AnswerState, HistoryPage, ItemBody, ItemId, OlderItems, PendingId, Question, ToolCall,
+    ToolCallStatus, TranscriptItem, UserMessage,
 };
 
 /// The most items the app keeps of an agent you are not looking at: three history pages. Scrolling
@@ -232,6 +232,23 @@ impl Transcript {
     /// The newest approval, question or plan that waits for an answer.
     pub fn waiting(&self) -> Option<Waiting> {
         self.items.values().rev().find_map(Waiting::new)
+    }
+
+    /// The approval, question or plan `item`, while it waits for an answer.
+    pub fn waiting_at(&self, item: ItemId) -> Option<Waiting> {
+        self.get(item).and_then(Waiting::new)
+    }
+
+    /// The question under `pending`, while it waits for an answer.
+    pub fn waiting_question(&self, pending: &PendingId) -> Option<&Question> {
+        self.items.values().rev().find_map(|item| match &item.body {
+            ItemBody::Question(question)
+                if question.pending == *pending && question.answer == AnswerState::Waiting =>
+            {
+                Some(question)
+            }
+            _ => None,
+        })
     }
 
     /// The newest approval, question or plan that waits for an answer and holds the agent's next
