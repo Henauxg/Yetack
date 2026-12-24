@@ -20,7 +20,7 @@
 //! - `garbage`: writes a line that is not JSON and a notification no one knows, then answers.
 //! - `unknown`: asks something no client serves, then says whether it was refused.
 //! - `nologin`: fails as Codex does without a login, unless `account.json` was there as it started.
-//! - anything else: answers "Echo: <prompt>".
+//! - anything else: answers "Echo: `<prompt>`".
 //!
 //! It refuses any request before the handshake, as Codex does. With `CODEX_HOME` set, a thread is
 //! there from its first prompt on, in two files: `<thread>.json`, which stands for Codex's database

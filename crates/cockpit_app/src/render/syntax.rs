@@ -116,7 +116,7 @@ pub struct Span {
     pub class: TokenClass,
 }
 
-/// A syntax of [`SYNTAXES`].
+/// A syntax of `SYNTAXES`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Language(usize);
 

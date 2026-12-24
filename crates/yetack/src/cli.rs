@@ -171,8 +171,8 @@ pub(crate) enum ProfileCommand {
         /// The program its agents run in
         #[arg(long, value_enum, default_value_t)]
         harness: HarnessArg,
-        /// Its config folder, absolute
-        /// [default: .claude-<name>, .codex-<name> or .acp-<name> in the home folder]
+        /// Its config folder, absolute. Without it, `.claude-<name>`, `.codex-<name>` or
+        /// `.acp-<name>` in the home folder
         #[arg(long)]
         folder: Option<PathBuf>,
         /// With `--harness acp`, the command that runs its program, such as 'opencode acp'

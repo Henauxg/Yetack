@@ -56,20 +56,21 @@ recommendations for application code. Report them as such.
 
 ## 2. Collect what to review
 
-- Nothing given: find the default branch (`git remote show origin`, else
-  `main`), take `git merge-base HEAD origin/<default>`, and review
-  `git diff <merge-base>` plus untracked `.rs` files.
-- A pull request: fetch its head (`git fetch origin pull/<n>/head`) and diff
-  against its base, or use the host's pull request tools.
-- A branch or a range: `git diff <range>`.
-- A path: every `.rs` file under it.
+`scope.py`, in the `review` skill's folder beside this one, lists the files under
+review, the command that shows their changes, and the crates they are in. Run it
+with `python3` (`python` where that is the name) and the target, without one for
+the current branch. Only the `.rs` files and the `Cargo.toml` files count here.
 
-List the crates touched: the nearest `Cargo.toml` above each file. A fuzz
-crate (`<crate>/fuzz/`) sits outside the workspace: run the tools below in its
-folder, without `-p`, and check that its `[lints.clippy]` table matches the
-workspace's `[workspace.lints.clippy]`.
+For a fuzz crate (`<crate>/fuzz/`), which sits outside the workspace, check that
+its `[lints.clippy]` table matches the workspace's `[workspace.lints.clippy]`.
 
 ## 3. Run the tools
+
+A project that applies the standard has its lints in `Cargo.toml`, its
+`rustfmt.toml` at the workspace root, and `CLIPPY_CONF_DIR` set. Its own checks
+then cover this step: run them, or take their result when they passed on this
+very code. Check that they do run Clippy and the formatter on the touched crates,
+and run below only what they leave out.
 
 Use quiet flags, so the output stays short. For each touched crate:
 

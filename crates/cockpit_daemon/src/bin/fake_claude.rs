@@ -6,7 +6,7 @@
 //! - `plan`: an `ExitPlanMode` call, then says whether the plan was approved.
 //! - `slow`: starts a turn and waits for an interrupt.
 //! - `garbage`: writes lines that do not parse, then answers.
-//! - `linger`: starts a child process that ignores stdin, answers "Started child <pid>", and
+//! - `linger`: starts a child process that ignores stdin, answers "Started child `<pid>`", and
 //!   from then on keeps running after its stdin closes, as a `claude` that hangs.
 //! - `/rename <title>`: names the session, as Claude Code does. With `FAKE_CLAUDE_SESSION_NAMES`
 //!   set to a folder, it keeps the name there, and a resumed fake restates it before it answers
@@ -19,7 +19,7 @@
 //! - `peer <socket> <agent>`: connects to the daemon's socket, as its MCP servers do, and answers
 //!   "Peer: " and what the daemon answered, an error code or "ok", to three requests: the shared
 //!   terminals of `<agent>`, then those of the next agent, then a stop of `<agent>`.
-//! - anything else: answers "Echo: <prompt>".
+//! - anything else: answers "Echo: `<prompt>`".
 //!
 //! Its `get_settings` answer applies the `--effort` it was given, or else a default that depends
 //! on the model, as Claude Code's does: `medium` for its own default model, `low` for any other.

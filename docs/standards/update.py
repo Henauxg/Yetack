@@ -3,9 +3,10 @@
     python update.py [ref]      copies a tag, a branch or a full commit hash (main without one)
     python update.py --check    says in one line when main has a newer version
 
-`standards/` goes to `docs/standards/` and `skills/` to `.claude/skills/`. The copy is staged, for
-the user to commit. `docs/standards/dev-standards.json` keeps what was copied, so that the next
-update finds what the project changed since, and removes what dev-standards dropped.
+`standards/` goes to `docs/standards/` and `skills/` to `.claude/skills/`. A project that keeps
+skills in `.agents/skills/` too, for other agents, gets a link there to each one. The copy is
+staged, for the user to commit. `docs/standards/dev-standards.json` keeps what was copied, so that
+the next update finds what the project changed since, and removes what dev-standards dropped.
 
 It needs git, Python 3.11 or later, and no package. SPDX-License-Identifier: MIT
 """
@@ -20,6 +21,8 @@ from pathlib import Path
 SOURCE = "https://github.com/Henauxg/dev-standards"
 MANIFEST = "docs/standards/dev-standards.json"
 FOLDERS = {"standards": "docs/standards", "skills": ".claude/skills"}
+LINKS = ".agents/skills"
+LINK_MODE = "120000"
 CHECK_SECONDS = 10
 
 
@@ -31,9 +34,10 @@ def git(*args: str, stdin: str | None = None, timeout: float | None = None) -> s
     try:
         done = subprocess.run(
             ["git", *args],
-            input=stdin,
+            # As bytes: in text mode, Windows ends the lines with \r\n, and git takes the \r as part
+            # of each path.
+            input=None if stdin is None else stdin.encode(),
             capture_output=True,
-            encoding="utf-8",
             timeout=timeout,
             env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         )
@@ -42,8 +46,8 @@ def git(*args: str, stdin: str | None = None, timeout: float | None = None) -> s
     except subprocess.TimeoutExpired as error:
         raise UpdateError(f"git {args[0]} took too long") from error
     if done.returncode != 0:
-        raise UpdateError(done.stderr.strip() or f"git {args[0]} failed")
-    return done.stdout
+        raise UpdateError(done.stderr.decode(errors="replace").strip() or f"git {args[0]} failed")
+    return done.stdout.decode()
 
 
 def files_of(commit: str) -> dict[str, list[str]]:
@@ -57,7 +61,20 @@ def files_of(commit: str) -> dict[str, list[str]]:
             files[f"{FOLDERS[folder]}/{rest}"] = [mode, blob]
     if not files:
         raise UpdateError(f"{commit} has no standards or skills")
+    if git("ls-files", "--", LINKS):
+        files.update(links_to(files))
     return files
+
+
+def links_to(files: dict[str, list[str]]) -> dict[str, list[str]]:
+    links = {}
+    for path in files:
+        if path.startswith(f"{FOLDERS['skills']}/") and path.endswith("/SKILL.md"):
+            skill = path.split("/")[-2]
+            # `-w` keeps the link's text in the repository, where the index looks for it.
+            blob = git("hash-object", "-w", "--stdin", stdin=f"../../{FOLDERS['skills']}/{skill}")
+            links[f"{LINKS}/{skill}"] = [LINK_MODE, blob.strip()]
+    return links
 
 
 def staged_files(places: list[str]) -> dict[str, list[str]]:
@@ -72,7 +89,7 @@ def staged_files(places: list[str]) -> dict[str, list[str]]:
 
 def places_of(files: dict[str, list[str]]) -> list[str]:
     """What the copy replaces whole: a skill's or a standard's folder, or a file beside them."""
-    folders = tuple(f"{folder}/" for folder in FOLDERS.values())
+    folders = tuple(f"{folder}/" for folder in (*FOLDERS.values(), LINKS))
     places = set()
     for path in files:
         folder = next((folder for folder in folders if path.startswith(folder)), None)
@@ -104,8 +121,11 @@ def update(source: str, ref: str, force: bool) -> str:
                 f"These copies have uncommitted changes. Commit or restore them first:\n{changed}"
             )
         staged = staged_files(places)
-        if copied and staged != copied:
-            edited = {path for path, _ in _items(staged) ^ _items(copied)}
+        # A file the project added itself is no edit when it is what the copy would put there.
+        new = files.keys() - copied.keys()
+        expected = copied | {path: files[path] for path in new if staged.get(path) == files[path]}
+        if copied and staged != expected:
+            edited = {path for path, _ in _items(staged) ^ _items(expected)}
             raise UpdateError(
                 "The project changed these copies, and an update would undo that. Make the change "
                 "in dev-standards, or pass --force to drop it:\n" + "\n".join(sorted(edited))

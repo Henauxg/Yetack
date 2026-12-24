@@ -1,6 +1,6 @@
 //! The images a message shows, from a Markdown image of a file. The daemon sends each one as it
 //! sends a file to the file view (`agent.read_file`), and decides which files it reads. An agent
-//! keeps the images on screen, and its last [`KEPT`] others, so that the chat does not ask again
+//! keeps the images on screen, and its last `KEPT` others, so that the chat does not ask again
 //! for those it shows.
 //!
 //! Each message reads its own copy: agents often write a new picture over the same path, such as

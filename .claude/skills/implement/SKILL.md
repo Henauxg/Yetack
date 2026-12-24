@@ -20,30 +20,38 @@ This skill takes a plan from agreed to merged: it builds it, has `/review` and
   build. Without it, the plan is what the user last agreed to in the
   conversation.
 
-## Keep the status
+## The scripts
 
-`/implement-status` shows where the work stands, also in a later conversation,
-from what you record with the script in its folder,
-`.claude/skills/implement-status/status.py` in most projects. Run it with
-`python3`, or `python` where that is the name, from the plan's worktree:
+Four scripts do the steps that need no judgment. They need Python 3.11 or later:
+run them with `python3`, or `python` where that is the name. `<skills>` is the
+folder that holds this skill's folder, `.claude/skills` in most projects.
+
+`<skills>/implement-status/status.py` records where the work stands, from the
+plan's worktree, for `/implement-status` to show, in a later conversation too:
 
 ```sh
-python3 <script> start "<the plan, in a few words>"   # once its branch exists
-python3 <script> set implement done "4 of 4 points"
-python3 <script> set checks done "2 known failures"
-python3 <script> set review done "3 bugs fixed"
-python3 <script> set review-style done "nothing to fix"
-python3 <script> set merge waiting "waits for your answer"
-python3 <script> set merge done --branch <branch> --commit <the merge's hash>
+status.py start "<the plan, in a few words>"        # once its branch exists
+status.py set implement done "4 of 4 points"
+status.py run checks -- just check                  # runs it, and records how it went
+status.py set review done "3 bugs fixed"
+status.py set review-style done "nothing to fix"
+status.py set merge waiting "waits for your answer"
 ```
 
 - Record a step when it ends, once its work is committed: the script asks for
   the checks and the reviews again when the code changes after them.
+- Run the checks through `run`, each command in a run of its own, so that the
+  table shows what happened. Set `checks` by hand only for a failure that is
+  known (step 5): `status.py set checks done "1 known failure: <test>"`.
 - The states are `done`, `waiting` and `failed`, and `skip` for a step that does
   not apply. A step that is partly done is `waiting` or `failed`, never `done`.
 - Each point of the plan that is missing is a step of its own, under its own
   name, and so is another step that matters, such as a trial in the app.
-- The script follows the push and CI by itself.
+- It follows the merge, the push and CI by itself.
+
+The others are `<skills>/implement/merge.py` (step 6),
+`<skills>/implement/repeat_test.py` (step 5) and `<skills>/review/scope.py`,
+which `/review` uses. Each one's `--help` says what it takes.
 
 ## 1. Read how the project works
 
@@ -54,8 +62,8 @@ the project does not say:
 - one branch per plan, from an up to date default branch, in its own worktree
   when other sessions may use the checkout;
 - the checks are those its CI runs, as far as this machine can;
-- a merge takes the form the history shows: a pull request, a squash or a
-  merge commit.
+- a branch is squash-merged: one commit per plan on the default branch, whose
+  message says what the change does.
 
 ## 2. Settle what to build
 
@@ -105,6 +113,10 @@ Bring the branch up to date with the default branch, then run every check on
 its last commit: a result from before the reviews' fixes does not count. A
 failure counts as known only when it also happens on the default branch.
 
+For a Rust test that seems to fail at random,
+`repeat_test.py <crate> <test's whole name> --main` runs it many times, alone and
+beside others, here and on the default branch.
+
 ## 6. Merge, or wait
 
 Without `auto`, stop here and ask to merge.
@@ -120,17 +132,28 @@ when all of this holds:
 
 If one does not hold, stop and ask as without `auto`, and say which one.
 
+Merge with `merge.py <branch>`, from the main checkout. It squash-merges, pushes,
+records the merge, and removes the branch and its worktree. It stops before it
+changes anything when files are uncommitted, when the default branch moved, or
+when a step is not done. Give the message with `-F <file>` when the branch has
+several commits. Pass `--unfinished` only when the user agreed to merge without
+the steps it names. When the project merges in another way, such as through a
+pull request, follow the project instead.
+
 Remove only the branch and the worktree of this plan, once the merge is pushed
 and nothing in them is uncommitted. Never force-push.
 
-After a push, follow CI to its end. If this change made it fail, fix that
-through the same steps, on a new branch: `auto` still covers it. If the cause
-is elsewhere, report it and ask.
+Never sit waiting for CI, before the merge or after it: the checks that ran here
+are what a merge needs. After the push, watch CI in the background when the
+session can, report (step 7), and go on with what comes next. If CI then fails
+because of this change, fix that through the same steps, on a new branch: `auto`
+still covers it. If the cause is elsewhere, report it and ask.
 
 ## 7. Report
 
-End every run with this, whether it merged, waits or failed. When CI still
-runs, report then, and again once it ends.
+End every run with this, whether it merged, waits or failed. CI may still run
+then: its row says so. Speak of it again only when it fails, or when the user
+asks.
 
 First what the user needs to know, in a few lines: what they can do now that
 they could not before, what the reviews found that mattered, what was not

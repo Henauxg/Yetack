@@ -281,7 +281,7 @@ impl Cockpit {
         }
     }
 
-    /// "Install on <server>", in the setup of a new server.
+    /// "Install on `<server>`", in the setup of a new server.
     pub fn install_server(&self) {
         let mut signal = self.state;
         let run = server_setup::install(&mut signal.write());

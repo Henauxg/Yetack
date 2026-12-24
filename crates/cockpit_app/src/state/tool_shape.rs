@@ -126,7 +126,7 @@ pub enum ToolShape {
         description: Option<String>,
         command: String,
     },
-    /// An MCP tool, as "Search [find_pages]": its server and its name on the title line, its
+    /// An MCP tool, as `Search [find_pages]`: its server and its name on the title line, its
     /// input as JSON in the IN block.
     Mcp {
         server: String,

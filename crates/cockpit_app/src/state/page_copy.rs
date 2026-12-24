@@ -4,7 +4,7 @@
 //!
 //! The files read are those the page's `src` and `href` attributes name by a relative address,
 //! such as its images, style sheets and scripts. As an IDE serves a page from its project, a copy
-//! takes only pages and web files ([`WEB_EXTENSIONS`]) in the page's folder or the agent's: a
+//! takes only pages and web files (`WEB_EXTENSIONS`) in the page's folder or the agent's: a
 //! file the page names elsewhere, or a key or a script for the shell, stays on the server. A file
 //! that a script or a style sheet loads is not read, and neither is one the daemon does not send:
 //! a binary file other than an image.
@@ -148,7 +148,7 @@ fn has_extension(path: &str, extensions: &[&str]) -> bool {
 }
 
 /// Starts a copy of the page at `page`, an absolute path on the agent's machine whose text is
-/// `text`: asks the daemon for each file the page names, up to [`MAX_FILES`]. Does nothing while
+/// `text`: asks the daemon for each file the page names, up to `MAX_FILES`. Does nothing while
 /// the agent's copy of that page is reading.
 pub fn start(state: &mut AppState, agent: AgentId, page: &str, text: String) -> Vec<Outgoing> {
     if state.page_copies.is_reading(agent, page) {

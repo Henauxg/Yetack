@@ -55,7 +55,7 @@ const LEFT_OUT: &str = "…";
 /// file reads `../shop_4PWLC-LetThe…Refund/…/claims/delivery`.
 ///
 /// - Inside the agent's folder, the folder is relative, as elsewhere in the app.
-/// - Up to [`MAX_LEVELS_UP`] folders above it, the folder starts with `..`.
+/// - Up to `MAX_LEVELS_UP` folders above it, the folder starts with `..`.
 /// - Further, it starts from the root.
 pub fn call_path(agent_folder: &Path, path: &Path) -> CallPath {
     let style = PathStyle::of(agent_folder);

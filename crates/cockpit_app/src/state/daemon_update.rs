@@ -792,7 +792,7 @@ fn begin(state: &mut AppState, machine: MachineId, busy: BusyAgents) -> Option<U
     Some(UpdateRun { plan, busy })
 }
 
-/// The update that [`begin`] started has no connection task to run it: its source stopped or
+/// The update that `begin` started has no connection task to run it: its source stopped or
 /// dropped the machine before the run. The update waits again, as "Update when idle" does, so it
 /// starts once the machine is back, and never shows as running while nothing runs it.
 pub fn not_run(state: &mut AppState, machine: MachineId) {

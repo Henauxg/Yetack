@@ -265,7 +265,7 @@ pub fn looked(
     (offers && auto).then_some(MachineChange::SourceInstall(machine))
 }
 
-/// "Install on <server>".
+/// "Install on `<server>`".
 pub fn install(state: &mut AppState) -> Option<SetupRun> {
     offered_install(state.machines.setup.as_mut()?)
 }

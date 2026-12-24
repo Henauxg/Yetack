@@ -21,7 +21,7 @@
 //! - `mode <id>`: goes into that mode by itself, then answers.
 //! - `options`: says what its options are set to.
 //! - `servers`: names the MCP servers it was given, with their variables.
-//! - anything else: answers "Echo: <prompt>", with the number of images when it got some.
+//! - anything else: answers "Echo: `<prompt>`", with the number of images when it got some.
 //!
 //! It refuses a second prompt while one runs. With `FAKE_ACP_HOME` set, a session has a file there
 //! from its first prompt on, and a resume takes no other one. While that folder holds a file

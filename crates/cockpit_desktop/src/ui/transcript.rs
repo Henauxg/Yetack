@@ -968,7 +968,7 @@ struct TopRun {
     failed: usize,
     state: StepState,
     links: StepLinks,
-    /// The run shows its rows until a click decides ([`opens_by_default`]).
+    /// The run shows its rows until a click decides (`opens_by_default`).
     open_by_default: bool,
     rows: Vec<TopRow>,
 }

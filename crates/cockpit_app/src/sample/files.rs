@@ -492,7 +492,7 @@ pub fn with_edits<'items>(
 
 /// As the daemon answers for the parser agent: the path itself, else the sample's files whose
 /// path ends with it, one read or several listed. Any PNG is the app's icon, and a PDF comes as
-/// bytes. A name no file has is looked up in [`SCRATCH_FILE`], the one file git ignores
+/// bytes. A name no file has is looked up in `SCRATCH_FILE`, the one file git ignores
 /// there, which even the quick lookup finds.
 pub fn read_file(path: &Path, ignored: IgnoredSearch) -> Result<ResponseBody, RequestError> {
     if path.extension().is_some_and(|extension| extension == "png") {

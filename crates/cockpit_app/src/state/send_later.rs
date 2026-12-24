@@ -553,7 +553,7 @@ pub fn edited(drafts: &mut Drafts, agent: AgentId, prompt: Prompt) {
 }
 
 /// The waiting row's label: "At 17:01 · when the limit resets", "At Tue 08:00", or for one that
-/// could not go "Not sent: <reason>".
+/// could not go "Not sent: `<reason>`".
 pub fn row_label(prompt: &ScheduledPrompt, now: SystemTime) -> String {
     if let Some(reason) = &prompt.failed {
         return format!("Not sent: {reason}");

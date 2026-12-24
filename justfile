@@ -1,5 +1,15 @@
 # Inside `nix develop`, or from a plain terminal: nix develop -c just <recipe>
-set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
+# `docs`, `fmt-check` and `update-standard` are there. The recipes here replace those of the same name.
+import 'docs/standards/just/rust.just'
+
+# The mobile app's features and dictation's GPU module have builds of their own.
+cargo_scope := "--workspace"
+
+# The dev shell's rustfmt is the nightly one, and it has no rustup.
+cargo_fmt := if env("IN_NIX_SHELL", "") == "" { "cargo +nightly fmt" } else { "cargo fmt" }
+
+# Makes Cargo's own warnings errors too, such as the one for an unused dependency.
+deny_warnings := "--config \"build.warnings='deny'\" -- -D warnings"
 
 # Lists the recipes.
 default:
@@ -81,40 +91,40 @@ build: speech-dlls
 build:
     cargo build --release -p yetack -p cockpit_desktop
 
-# Runs what CI runs, shellcheck on the shell scripts, and the check of the files the docs name.
-check: test clippy check-js test-js shellcheck check-docs
+# Runs what CI runs on this system, and checks the format, the docs' build, the shell scripts and the files the docs name.
+check: check-rust check-js test-js shellcheck check-docs
 
 # Runs the workspace's tests.
 test:
-    cargo test -q --workspace
-    cargo test -q -p cockpit_client --features russh
-    cargo test -q -p cockpit_mobile --features app
+    cargo test -q --workspace --locked
+    cargo test -q -p cockpit_client --features russh --locked
+    cargo test -q -p cockpit_mobile --features app --locked
 
-# Runs clippy as CI does.
+# Runs clippy as CI does, and finds unused dependencies.
 clippy:
-    cargo clippy -q --workspace --all-targets -- -D warnings
-    cargo clippy -q -p cockpit_client --features russh --all-targets -- -D warnings
-    cargo clippy -q -p cockpit_mobile --features app --all-targets -- -D warnings
+    cargo clippy -q --workspace --all-targets --locked {{ deny_warnings }}
+    cargo clippy -q -p cockpit_client --features russh --all-targets --locked {{ deny_warnings }}
+    cargo clippy -q -p cockpit_mobile --features app --all-targets --locked {{ deny_warnings }}
 
 # Dictation's crate builds transcribe.cpp and ggml from C++, which takes minutes in a new worktree.
 # Without it, the app builds without the `voice` feature, so code behind it is left out.
 
-# Runs `check` without dictation: the usual check, unless the change touches dictation.
-check-fast: test-fast clippy-fast check-js test-js shellcheck check-docs
+# Runs `check` without dictation and the docs' build: the usual check, unless the change touches dictation.
+check-fast: fmt-check clippy-fast test-fast check-js test-js shellcheck check-docs
 
 # Runs the workspace's tests without dictation.
 test-fast:
-    cargo test -q --workspace --exclude cockpit_voice --exclude cockpit_desktop
-    cargo test -q -p cockpit_desktop --no-default-features
-    cargo test -q -p cockpit_client --features russh
-    cargo test -q -p cockpit_mobile --features app
+    cargo test -q --workspace --exclude cockpit_voice --exclude cockpit_desktop --locked
+    cargo test -q -p cockpit_desktop --no-default-features --locked
+    cargo test -q -p cockpit_client --features russh --locked
+    cargo test -q -p cockpit_mobile --features app --locked
 
 # Runs clippy without dictation.
 clippy-fast:
-    cargo clippy -q --workspace --exclude cockpit_voice --exclude cockpit_desktop --all-targets -- -D warnings
-    cargo clippy -q -p cockpit_desktop --no-default-features --all-targets -- -D warnings
-    cargo clippy -q -p cockpit_client --features russh --all-targets -- -D warnings
-    cargo clippy -q -p cockpit_mobile --features app --all-targets -- -D warnings
+    cargo clippy -q --workspace --exclude cockpit_voice --exclude cockpit_desktop --all-targets --locked {{ deny_warnings }}
+    cargo clippy -q -p cockpit_desktop --no-default-features --all-targets --locked {{ deny_warnings }}
+    cargo clippy -q -p cockpit_client --features russh --all-targets --locked {{ deny_warnings }}
+    cargo clippy -q -p cockpit_mobile --features app --all-targets --locked {{ deny_warnings }}
 
 # deno.json sets what they check. Deno must be the dev shell's version, which CI installs too.
 
@@ -162,18 +172,10 @@ check-docs:
 mockup-stylesheet app="desktop":
     @sh contrib/mockup-stylesheet.sh {{ app }}
 
-# Formats the code: the Rust with the dev shell's nightly rustfmt, the page scripts and the style sheets with Deno.
+# Formats the code: the Rust with nightly rustfmt, the page scripts and the style sheets with Deno.
 fmt:
-    cargo fmt
+    {{ cargo_fmt }} --all
     deno fmt -q
-
-python := if os() == "windows" { "python" } else { "python3" }
-
-# The copies are replaced whole, so a change goes to https://github.com/Henauxg/dev-standards first.
-
-# Copies the coding standards and the skills of dev-standards, staged: its main branch, or a tag, a branch or a full commit hash.
-update-standard ref="main":
-    {{ python }} docs/standards/update.py '{{ ref }}'
 
 # The service's agents stop with it and resume at its next start. On a server, nothing starts it
 # again by itself.
