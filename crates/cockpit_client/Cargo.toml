@@ -15,7 +15,9 @@ test-support = []
 [dependencies]
 cockpit_protocol.workspace = true
 # ring rather than aws-lc-rs: it builds for Android with the NDK's clang alone, without cmake.
-russh = { version = "0.65", default-features = false, features = ["ring"], optional = true }
+# The other features are for servers that lack Ed25519, Curve25519 or ChaCha20, the only algorithms
+# russh has without them, and for the phone's own key, which is ECDSA.
+russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-mlkem", "key-ecdsa"], optional = true }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
