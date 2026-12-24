@@ -3703,6 +3703,35 @@ button.option-row:enabled:active {
   --spinner-size: 16px;
 }
 
+/* A bar's button that comes and goes: it widens and narrows, so the title moves with it. */
+.tap-fold {
+  flex: none;
+  display: inline-flex;
+}
+.tap-fold > .tap {
+  animation: tap-widen var(--motion-in) var(--ease-out) backwards;
+}
+.tap-fold.instant > .tap {
+  animation: none;
+}
+.tap-fold.leaving > .tap {
+  animation: tap-narrow var(--motion-out) var(--ease-in) forwards;
+}
+@keyframes tap-widen {
+  from {
+    width: 0;
+    margin: 0;
+    opacity: 0;
+  }
+}
+@keyframes tap-narrow {
+  to {
+    width: 0;
+    margin: 0;
+    opacity: 0;
+  }
+}
+
 /* How many files and terminals are open. */
 .tabs-icon {
   display: grid;

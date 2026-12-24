@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use cockpit_protocol::{
     Answer, BackgroundTaskStatus, ContextUsage, CostUsd, HarnessVersion, ItemBody, ItemId,
@@ -8,17 +8,19 @@ use cockpit_protocol::{
     TurnOutcome,
 };
 use codex_protocol::{
-    ClientMessage, CollabTool, ErrorKind, FileChanges, ItemEvent, ItemId as CodexItemId,
-    Notification, OpenWord, PlanStepStatus, PlanUpdate, Question as CodexQuestion, RequestId,
+    ClientMessage, CollabTool, ErrorKind, FileChanges, ItemId as CodexItemId, Notification,
+    OpenWord, PastItem, PastTurn, PlanStepStatus, PlanUpdate, Question as CodexQuestion, RequestId,
     ServerRequest, ThreadId, ThreadItem, TokenCounts, Turn, TurnId, TurnStatus, UserContent,
     UserInput, UserMessage,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::harness::codex::items::{self, Ending};
+use crate::harness::codex::past::no_time;
 use crate::harness::codex::prompts::{command_line, image_of};
 use crate::harness::codex::words::effort_from_word;
-use crate::harness::codex::{CodexLine, CodexMessage, Opened, approvals};
+use crate::harness::codex::{CodexLine, CodexMessage, Opened, approvals, skills};
 use crate::harness::{Answered, AppliedSettings, Line, PlanUsageReport};
 use crate::transcript::tools::changed_lines;
 use crate::transcript::{
@@ -74,6 +76,14 @@ pub(crate) struct Reader {
 }
 
 impl Reader {
+    /// A reader of the agent whose own thread is `thread`.
+    pub(super) fn of_thread(thread: ThreadId) -> Self {
+        Self {
+            thread: Some(thread),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn process_started(&mut self, view: &mut AgentView) {
         *self = Self::default();
         view.process_started();
@@ -81,8 +91,14 @@ impl Reader {
 
     /// Reads the answer to [`HarnessRequest::Open`](crate::harness::HarnessRequest::Open).
     pub(crate) fn read_opened(&mut self, view: &mut AgentView, body: &Value) -> Result<(), String> {
-        let opened: Opened =
-            serde_json::from_value(body.clone()).map_err(|error| error.to_string())?;
+        let opened = Opened::deserialize(body).map_err(|error| error.to_string())?;
+        if let Some(past) = opened.past {
+            let folder = view.summary().folder.clone();
+            view.add_past(past.into_items(opened.thread.clone(), folder));
+        }
+        if let Some(notice) = opened.notice {
+            view.add_notice(notice);
+        }
         view.set_model(opened.model);
         view.set_mode(opened.mode);
         if let Some(version) = opened.version {
@@ -129,14 +145,16 @@ impl Reader {
                 Vec::new()
             }
             CodexMessage::Cleared { thread, model } => {
-                *self = Self {
-                    thread: Some(thread),
-                    ..Self::default()
-                };
+                *self = Self::of_thread(thread);
                 view.set_model(model);
                 view.clear_conversation(now);
                 vec![FollowUp::SessionCleared, FollowUp::TurnEnded]
             }
+            CodexMessage::Skills(list) => {
+                view.replace_commands(skills::commands(&list));
+                Vec::new()
+            }
+            CodexMessage::McpServersChanged => vec![FollowUp::McpServersChanged],
             CodexMessage::SecretRefused { thread } => {
                 let parent = self.parent(&thread).flatten();
                 view.push_item(parent, notice(SECRET_NOTICE.to_owned()));
@@ -162,8 +180,12 @@ impl Reader {
                 }
                 self.subagent_ended(view, &thread, &turn, now);
             }
-            Notification::ItemStarted(event) => self.item_started(view, event, now),
-            Notification::ItemCompleted(event) => self.item_completed(view, event, now),
+            Notification::ItemStarted(event) => {
+                self.item_started(view, &event.thread_id, event.item, now);
+            }
+            Notification::ItemCompleted(event) => {
+                self.item_completed(view, &event.thread_id, event.item, now);
+            }
             Notification::TokenUsage(usage) if self.is_own(&usage.thread_id) => {
                 self.count(view, &usage.usage);
             }
@@ -193,7 +215,9 @@ impl Reader {
             | Notification::ThreadStarted(_)
             | Notification::ThreadNamed(_)
             | Notification::LoginCompleted(_)
-            | Notification::AccountUpdated => {}
+            | Notification::AccountUpdated
+            | Notification::SkillsChanged
+            | Notification::McpStartup(_) => {}
         }
         Vec::new()
     }
@@ -220,11 +244,40 @@ impl Reader {
             .map(|subagent| Some(subagent.call))
     }
 
-    fn item_started(&mut self, view: &mut AgentView, event: ItemEvent, now: Timestamp) {
-        let ItemEvent {
-            thread_id, item, ..
-        } = event;
-        let Some(parent) = self.parent(&thread_id) else {
+    /// Reads a turn of the agent's thread that Codex kept, as its messages would have told it.
+    pub(super) fn read_past_turn(&mut self, view: &mut AgentView, past: PastTurn) {
+        let PastTurn {
+            mut turn,
+            items,
+            started_at,
+            completed_at,
+        } = past;
+        let Some(thread) = self.thread.clone() else {
+            return;
+        };
+        let known = |time: Option<SystemTime>| time.and_then(Timestamp::from_system_time);
+        let mut now = known(started_at.or(completed_at)).unwrap_or(no_time());
+        view.note_work(now);
+        for PastItem { completed_at, item } in items {
+            now = known(completed_at).unwrap_or(now);
+            self.item_started(view, &thread, item.clone(), now);
+            self.item_completed(view, &thread, item, now);
+        }
+        // Its process ended before it did.
+        if turn.status == OpenWord::Known(TurnStatus::InProgress) {
+            turn.status = OpenWord::Known(TurnStatus::Interrupted);
+        }
+        self.turn_completed(view, turn, known(completed_at).unwrap_or(now));
+    }
+
+    fn item_started(
+        &mut self,
+        view: &mut AgentView,
+        thread: &ThreadId,
+        item: ThreadItem,
+        now: Timestamp,
+    ) {
+        let Some(parent) = self.parent(thread) else {
             return;
         };
         match item {
@@ -302,17 +355,20 @@ impl Reader {
         }
     }
 
-    fn item_completed(&mut self, view: &mut AgentView, event: ItemEvent, now: Timestamp) {
-        let ItemEvent {
-            thread_id, item, ..
-        } = event;
-        let Some(parent) = self.parent(&thread_id) else {
+    fn item_completed(
+        &mut self,
+        view: &mut AgentView,
+        thread: &ThreadId,
+        item: ThreadItem,
+        now: Timestamp,
+    ) {
+        let Some(parent) = self.parent(thread) else {
             return;
         };
         match item {
             ThreadItem::UserMessage(message) => self.prompt_read(view, parent, message, now),
             ThreadItem::AgentMessage(message) => {
-                if let Some(subagent) = self.subagents.get_mut(&thread_id) {
+                if let Some(subagent) = self.subagents.get_mut(thread) {
                     subagent.last_message = Some(message.text.clone());
                 }
                 let body = ItemBody::AssistantText {

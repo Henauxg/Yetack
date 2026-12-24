@@ -15,11 +15,13 @@ use std::time::Duration;
 
 use codex_protocol::{
     Account, AccountAnswer, Answer, ApprovalDecision, ClientInfo, ClientMessage, ClientRequest,
-    DeviceCodeLogin, ErrorKind, InitializeParams, ItemStatus, LoginStart, ModelList,
-    ModelListParams, Notification, OpenWord, ParseError, PromptTag, QuestionAnswer,
-    RateLimitsAnswer, RequestId, RpcError, ServerMessage, ServerRequest, ThreadAnswer, ThreadId,
-    ThreadItem, ThreadOptions, ThreadRef, ThreadResume, ThreadStart, TurnAnswer, TurnId,
-    TurnInterrupt, TurnStart, TurnStatus, TurnSteer, UserInput,
+    DeviceCodeLogin, ErrorKind, InitializeParams, ItemStatus, LoginStart, McpRuntimeStatus,
+    McpServerList, McpServerListParams, McpStartupStatus, ModelList, ModelListParams, Notification,
+    OpenWord, ParseError, PromptTag, QuestionAnswer, RateLimitsAnswer, RequestId, RpcError,
+    ServerMessage, ServerRequest, SkillList, SkillListParams, ThreadAnswer, ThreadId, ThreadItem,
+    ThreadList, ThreadListParams, ThreadOptions, ThreadRef, ThreadResume, ThreadStart, TurnAnswer,
+    TurnId, TurnInterrupt, TurnList, TurnListParams, TurnStart, TurnStatus, TurnSteer, UserContent,
+    UserInput,
 };
 use serde_json::Value;
 
@@ -540,6 +542,143 @@ fn a_sign_in_ends_once_the_account_exists() {
     assert!(completed.success);
     assert_eq!(changed, Notification::AccountUpdated);
     assert!(matches!(after, Some(Account::Chatgpt(chatgpt)) if chatgpt.plan_type == "plus"));
+}
+
+#[test]
+fn it_lists_its_mcp_servers_and_starts_those_that_failed() {
+    let (mut codex, thread) = Codex::with_thread();
+    let list = |codex: &mut Codex, cursor: Option<String>| {
+        let params = McpServerListParams::new(thread.clone(), cursor);
+        let answer = codex.ask(ClientRequest::McpServerList(params)).unwrap();
+        McpServerList::try_from(answer).unwrap()
+    };
+    let none = list(&mut codex, None);
+    std::fs::write(
+        codex.home.path().join("mcp_servers.json"),
+        r#"[[{"name": "tracker", "runtimeStatus": "connected"}],
+            [{"name": "wiki", "runtimeStatus": "failed", "toolsError": "no answer"}]]"#,
+    )
+    .unwrap();
+
+    let first = list(&mut codex, None);
+    let failed = list(&mut codex, first.next_cursor.clone());
+    codex.ask(ClientRequest::McpServerReload).unwrap();
+    let told = [codex.notification(), codex.notification()];
+    let connected = list(&mut codex, first.next_cursor.clone());
+
+    assert_eq!((none.servers.len(), none.next_cursor), (0, None));
+    assert_eq!(first.servers.len(), 1);
+    let status = |list: &McpServerList| {
+        list.servers
+            .first()
+            .and_then(|server| server.runtime_status.clone())
+    };
+    let word = |status: McpRuntimeStatus| Some(OpenWord::Known(status));
+    assert_eq!(status(&failed), word(McpRuntimeStatus::Failed));
+    assert_eq!(status(&connected), word(McpRuntimeStatus::Connected));
+    let words = told.map(|notification| match notification {
+        Notification::McpStartup(startup) => (startup.name, startup.status),
+        other => panic!("expected a server's start: {other:?}"),
+    });
+    assert_eq!(
+        words,
+        [McpStartupStatus::Starting, McpStartupStatus::Ready]
+            .map(|status| ("wiki".to_owned(), OpenWord::Known(status)))
+    );
+}
+
+#[test]
+fn it_lists_its_skills_and_says_that_they_changed() {
+    let (mut codex, thread) = Codex::with_thread();
+    let list = |codex: &mut Codex| {
+        let params = SkillListParams {
+            folders: vec![PathBuf::from("/srv/shop")],
+            force_reload: false,
+        };
+        let answer = codex.ask(ClientRequest::SkillList(params)).unwrap();
+        let folders = SkillList::try_from(answer).unwrap().folders;
+        let skills = folders.into_iter().flat_map(|folder| folder.skills);
+        skills.map(|skill| skill.name).collect::<Vec<String>>()
+    };
+    let none = list(&mut codex);
+    std::fs::write(
+        codex.home.path().join("skills.json"),
+        r#"[{"name": "review", "description": "Reviews the changes",
+            "path": "/skills/review/SKILL.md", "scope": "user", "enabled": true}]"#,
+    )
+    .unwrap();
+
+    codex.prompt(&thread, "skills");
+    let told = codex.notification();
+    let said = codex.said();
+
+    assert!(none.is_empty());
+    assert_eq!(list(&mut codex), ["review"]);
+    assert!(matches!(told, Notification::SkillsChanged));
+    assert_eq!(said, "Changed them.");
+}
+
+#[test]
+fn it_keeps_the_turns_of_a_thread() {
+    let (mut codex, thread) = Codex::with_thread();
+    for (prompt, answer) in [("One", "Echo: One"), ("Two", "Echo: Two")] {
+        codex.prompt(&thread, prompt);
+        assert_eq!(codex.said(), answer);
+    }
+
+    let list = ClientRequest::ThreadList(ThreadListParams::new(None, 25));
+    let listed = ThreadList::try_from(codex.ask(list).unwrap()).unwrap();
+    let mut turns = |cursor: Option<String>| {
+        let params = TurnListParams::new(thread.clone(), cursor, 1);
+        let answer = codex.ask(ClientRequest::TurnList(params)).unwrap();
+        TurnList::try_from(answer).unwrap()
+    };
+    let last = turns(None);
+    let first = turns(last.next_cursor.clone());
+
+    let previews: Vec<&str> = listed
+        .threads
+        .iter()
+        .map(|thread| thread.preview.as_str())
+        .collect();
+    assert_eq!((previews, listed.next_cursor), (vec!["One"], None));
+    assert_eq!(first.next_cursor, None);
+    let prompts = |list: &TurnList| {
+        let items = list.turns.iter().flat_map(|turn| &turn.items);
+        items
+            .filter_map(|item| match &item.item {
+                ThreadItem::UserMessage(message) => Some(message.content.clone()),
+                _ => None,
+            })
+            .collect::<Vec<Vec<UserContent>>>()
+    };
+    let said = |text: &str| {
+        vec![vec![UserContent::Text {
+            text: text.to_owned(),
+        }]]
+    };
+    assert_eq!(prompts(&last), said("Two"));
+    assert_eq!(prompts(&first), said("One"));
+}
+
+#[test]
+fn it_refuses_a_thread_another_codex_has_open() {
+    let mut codex = Codex::start();
+    codex.handshake();
+    for (name, content) in [
+        ("thread-from-before.json", "{}"),
+        ("open.json", r#"["thread-from-before"]"#),
+    ] {
+        std::fs::write(codex.home.path().join(name), content).unwrap();
+    }
+
+    let resume = ThreadResume::new(
+        ThreadId::new("thread-from-before".to_owned()),
+        ThreadOptions::default(),
+    );
+    let refused = codex.ask(ClientRequest::ThreadResume(resume)).unwrap_err();
+
+    assert!(refused.message.contains("already has an active writer"));
 }
 
 #[test]

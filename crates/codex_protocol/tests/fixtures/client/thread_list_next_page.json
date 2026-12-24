@@ -1,0 +1,10 @@
+{
+  "id": 1,
+  "method": "thread/list",
+  "params": {
+    "cursor": "page-2",
+    "limit": 50,
+    "sortKey": "updated_at",
+    "modelProviders": []
+  }
+}

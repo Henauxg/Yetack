@@ -18,7 +18,7 @@ mod tasks_file;
 pub(crate) use agents_file::{
     AgentRecord, AgentsFile, BootId, PastFile, RecordedProcess, ResumeAs, TakenUp,
 };
-pub(crate) use atomic_file::{read_json, write_bytes_unsynced};
+pub(crate) use atomic_file::{read_json, write_bytes_unsynced, write_json};
 pub(crate) use daemon_id::load_or_make_daemon_id;
 pub(crate) use daemon_settings::DaemonSettings;
 pub(crate) use event_log::{

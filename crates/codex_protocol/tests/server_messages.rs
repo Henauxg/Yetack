@@ -13,10 +13,11 @@ use std::time::{Duration, SystemTime};
 use codex_protocol::{
     Account, AccountAnswer, ChangeKind, CollabTool, CommandAction, Config, ConfigAnswer,
     DeviceCodeLogin, ErrorKind, InitializeAnswer, ItemEvent, ItemId, ItemStatus, LoginId,
-    ModelList, Notification, OpenWord, ParseError, PlanStepStatus, PromptTag, RateLimitsAnswer,
-    RequestId, RpcError, ServerMessage, ServerRequest, SteerAnswer, SubagentActivityKind,
-    ThreadAnswer, ThreadId, ThreadItem, TurnAnswer, TurnId, TurnStatus, UserContent,
-    WebSearchAction,
+    McpAuthStatus, McpRuntimeStatus, McpServerList, McpStartupStatus, McpToolHints, ModelList,
+    Notification, OpenWord, ParseError, PlanStepStatus, PromptTag, RateLimitsAnswer, RequestId,
+    RpcError, ServerMessage, ServerRequest, SkillList, SteerAnswer, SubagentActivityKind,
+    ThreadAnswer, ThreadId, ThreadItem, ThreadList, TurnAnswer, TurnId, TurnList, TurnStatus,
+    UserContent, WebSearchAction,
 };
 use serde_json::{Value, json};
 
@@ -545,6 +546,142 @@ fn the_models() {
     assert_eq!(model.default_reasoning_effort.as_str(), "medium");
     assert_eq!(efforts, ["minimal", "medium"]);
     assert_eq!(list.next_cursor, None);
+}
+
+#[test]
+fn the_threads_codex_keeps() {
+    let mut listed = answer("thread_list");
+    let threads = listed["data"].as_array_mut().unwrap();
+    // One that Codex should not list, which hides none of the others.
+    threads.insert(1, json!({"id": "thread-odd", "cwd": null}));
+
+    let list = ThreadList::try_from(listed).unwrap();
+    let [named, unnamed] = list.threads.as_slice() else {
+        panic!("expected two threads");
+    };
+
+    assert_eq!(named.id, thread());
+    assert_eq!(named.name.as_deref(), Some("Cart totals"));
+    assert_eq!(named.cwd, PathBuf::from("/srv/shop"));
+    assert_eq!(named.updated_at, Some(at_seconds(1_700_003_600)));
+    assert_eq!(unnamed.name, None);
+    assert_eq!(unnamed.preview, "Read the notes\nand sum them up");
+    assert_eq!(list.unreadable, 1);
+    assert_eq!(list.next_cursor.as_deref(), Some("page-2"));
+}
+
+#[test]
+fn a_past_turn_reads_whatever_one_of_its_items_holds() {
+    let list = TurnList::try_from(answer("turn_list")).unwrap();
+    let [past] = list.turns.as_slice() else {
+        panic!("expected one turn");
+    };
+    let [prompt, command, said] = past.items.as_slice() else {
+        panic!("expected three items");
+    };
+
+    assert_eq!(past.turn.id, turn());
+    assert_eq!(past.turn.status, OpenWord::Known(TurnStatus::Completed));
+    assert_eq!(past.turn.duration, Some(Duration::from_millis(5_200)));
+    assert_eq!(past.started_at, Some(at_seconds(1_700_000_001)));
+    assert_eq!(past.completed_at, Some(at_seconds(1_700_000_007)));
+    assert!(matches!(prompt.item, ThreadItem::UserMessage(_)));
+    assert_eq!(
+        prompt.completed_at,
+        Some(at_seconds(1_700_000_001) + Duration::from_millis(500))
+    );
+    assert!(matches!(command.item, ThreadItem::Unknown(_)));
+    assert!(matches!(said.item, ThreadItem::AgentMessage(_)));
+    assert_eq!(said.completed_at, None);
+    assert_eq!(list.next_cursor, None);
+}
+
+#[test]
+fn the_skills_of_a_folder() {
+    let list = SkillList::try_from(answer("skill_list")).unwrap();
+    let [folder] = list.folders.as_slice() else {
+        panic!("expected one folder");
+    };
+    let skills: Vec<(&str, &str, bool)> = folder
+        .skills
+        .iter()
+        .map(|skill| {
+            (
+                skill.name.as_str(),
+                skill.description.as_str(),
+                skill.enabled,
+            )
+        })
+        .collect();
+
+    assert_eq!(
+        skills,
+        [
+            ("tidy", "Tidies the code", true),
+            ("release", "Writes the release notes", false),
+        ]
+    );
+    assert_eq!(notification("skills_changed"), Notification::SkillsChanged);
+}
+
+#[test]
+fn the_mcp_servers_of_a_thread() {
+    let list = McpServerList::try_from(answer("mcp_server_list")).unwrap();
+    let [tracker, notes, wiki] = list.servers.as_slice() else {
+        panic!("expected three servers");
+    };
+    let list_issues = tracker.tools.get("list_issues").unwrap();
+    let close_issue = tracker.tools.get("close_issue").unwrap();
+
+    assert_eq!(
+        tracker.runtime_status,
+        Some(OpenWord::Known(McpRuntimeStatus::Connected))
+    );
+    assert_eq!(
+        tracker.auth_status,
+        Some(OpenWord::Known(McpAuthStatus::OAuth))
+    );
+    assert_eq!(
+        tracker.http_url.as_deref(),
+        Some("https://tracker.example.com/mcp")
+    );
+    assert_eq!(tracker.server_info.as_ref().unwrap().version, "1.4.0");
+    assert_eq!(list_issues.description.as_deref(), Some("Lists the issues"));
+    assert_eq!(
+        list_issues.annotations,
+        McpToolHints {
+            read_only_hint: Some(true),
+            destructive_hint: None,
+            open_world_hint: Some(false),
+        }
+    );
+    assert_eq!(close_issue.annotations, McpToolHints::default());
+    assert_eq!(
+        notes.runtime_status,
+        Some(OpenWord::Known(McpRuntimeStatus::Failed))
+    );
+    assert_eq!(notes.http_url, None);
+    assert_eq!(
+        notes.tools_error.as_deref(),
+        Some("MCP startup failed: program not found")
+    );
+    assert_eq!(wiki.runtime_status, None);
+    assert_eq!(
+        wiki.auth_status,
+        Some(OpenWord::Unknown("waiting".to_owned()))
+    );
+    assert_eq!(list.next_cursor.as_deref(), Some("page-2"));
+}
+
+#[test]
+fn an_mcp_server_that_does_not_start() {
+    let Notification::McpStartup(startup) = notification("mcp_startup") else {
+        panic!("not a server's start");
+    };
+
+    assert_eq!(startup.thread_id, Some(thread()));
+    assert_eq!(startup.name, "notes");
+    assert_eq!(startup.status, OpenWord::Known(McpStartupStatus::Failed));
 }
 
 #[test]

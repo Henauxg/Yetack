@@ -63,7 +63,7 @@ impl HelperProcess {
         loop {
             match self.lines.next().await? {
                 Some(ReadLine::Line(line)) => return Ok(Some(line)),
-                Some(ReadLine::TooLong { bytes }) => {
+                Some(ReadLine::TooLong { bytes, .. }) => {
                     tracing::debug!(bytes, "skipped a long line from a helper");
                 }
                 None => return Ok(None),

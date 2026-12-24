@@ -3,30 +3,49 @@
 //! them, and picks how each one goes.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::Duration;
 
 use cockpit_protocol::MCP_SERVER_NAME;
 use codex_protocol::{
     Answer, ApprovalDecision, ClientInfo, ClientMessage, ClientRequest, CollabTool,
-    InitializeAnswer, InitializeParams, ItemEvent, Notification, OpenWord, ParseError, PromptTag,
-    ReasoningEffort, RequestId as CodexRequestId, RpcError, ServerMessage, ServerRequest,
-    SteerAnswer, ThreadAnswer, ThreadId, ThreadItem, ThreadName, ThreadRef, ThreadResume,
-    ThreadStart, Turn as CodexTurn, TurnAnswer, TurnId, TurnInterrupt, TurnStart, TurnStatus,
-    TurnSteer, UserInput,
+    InitializeAnswer, InitializeParams, ItemEvent, McpServerListParams, McpStartup,
+    McpStartupStatus, Notification, OpenWord, ParseError, PromptTag, ReasoningEffort,
+    RequestId as CodexRequestId, RpcError, ServerMessage, ServerRequest, SkillList,
+    SkillListParams, SteerAnswer, ThreadAnswer, ThreadId, ThreadItem, ThreadName, ThreadRef,
+    ThreadResume, ThreadStart, Turn as CodexTurn, TurnAnswer, TurnId, TurnInterrupt,
+    TurnListParams, TurnStart, TurnStatus, TurnSteer, UserInput,
 };
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use crate::harness::codex::prompts::input_text;
+use crate::harness::codex::skills::Skills;
 use crate::harness::codex::words::{effort_word, reasoning_effort};
-use crate::harness::codex::{CodexLine, CodexMessage, Opened, Opening, Permissions};
+use crate::harness::codex::{CodexLine, CodexMessage, Opened, Opening, PastTurns, Permissions};
 use crate::harness::{HarnessRequest, Outgoing, Received, RequestId, Requested, UNHANDLED_REQUEST};
 
 /// The id of [`HarnessRequest::Open`], which takes several of Codex's requests.
 const OPEN_ID: &str = "open";
+/// The id of the request for the skills, which no one waits for.
+const SKILLS_ID: &str = "skills";
 const CLIENT_NAME: &str = "yetack";
 const NOT_FOR_CODEX: &str = "Codex agents do not have this yet";
 const NO_SUCH_MODE: &str = "Codex has no such permission mode";
 const NOT_OPEN: &str = "Codex did not open the conversation";
+const NOT_OPEN_YET: &str = "Codex still opens the conversation";
+const PAST_NOT_READ: &str = "Codex did not give the conversation so far";
 const NOT_CLEARED: &str = "Codex did not start a new conversation";
+/// How many turns the daemon asks for at once.
+const TURNS_PER_PAGE: u32 = 20;
+/// How long the opening waits for the turns from before the agent. The hub gives up on it after a
+/// minute.
+const PAST_TIME: Duration = Duration::from_secs(30);
+/// How long a prompt that starts with `/` waits for the skills.
+const SKILLS_TIME: Duration = Duration::from_secs(30);
+const TOO_LONG: &str = "its answer is too long";
+const NO_ANSWER: &str = "it did not answer in time";
+/// The daemon reads no more pages of MCP servers than this.
+const MAX_MCP_PAGES: usize = 20;
 /// What Codex gets for a request of a conversation the user cleared.
 const LEFT_THREAD: &str = "The user left this conversation";
 const NO_SECRETS: &str = "Yetack does not pass secrets";
@@ -65,6 +84,8 @@ enum Turn {
 enum Purpose {
     Initialize,
     OpenThread,
+    /// Reads the turns of the thread that opened, before the hub knows that it did.
+    ReadPast(Box<PastListing>),
     StartTurn {
         /// The prompt's text.
         prompt: String,
@@ -80,8 +101,38 @@ enum Purpose {
     Clear(NextTurn),
     /// Stops the turn. The hub waits for the answer.
     Interrupt(TurnId),
+    McpServers(McpListing),
+    ReloadMcpServers,
+    ReloadSkills,
     /// No one waits for the answer.
     Quiet,
+}
+
+/// Where Codex takes a list of the skills from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SkillsFrom {
+    /// What it read before, if it did.
+    Memory,
+    Files,
+}
+
+/// The turns of a thread that opened, which come page by page.
+#[derive(Debug)]
+struct PastListing {
+    opened: ThreadAnswer,
+    turns: PastTurns,
+    /// Where the page asked for starts.
+    cursor: Option<String>,
+    turns_per_page: u32,
+}
+
+/// The status of a thread's MCP servers, which comes page by page.
+#[derive(Debug)]
+struct McpListing {
+    thread: ThreadId,
+    /// The request for the first page, which the hub waits for. `None` in that request itself.
+    first: Option<i64>,
+    pages: Vec<Value>,
 }
 
 /// A prompt that went to a running turn, which has not read it yet.
@@ -131,6 +182,14 @@ pub(crate) struct Wire {
     left: HashSet<ThreadId>,
     /// The word for the effort in force, `None` when the daemon does not know it.
     effort: Option<String>,
+    /// The hub waits for the status of the MCP servers, or asks for it next: a server that starts
+    /// meanwhile is no news.
+    awaits_mcp: bool,
+    skills: Skills,
+    /// When the daemon goes on without the list of the skills it asked for.
+    skills_deadline: Option<Instant>,
+    /// When it goes on without the turns it asked for.
+    past_deadline: Option<Instant>,
     steered: Vec<Steered>,
     /// The prompt that started the turn, with its text, until the turn reads it.
     unread_start: Option<(PromptTag, String)>,
@@ -161,6 +220,10 @@ impl Wire {
             subagents: HashMap::new(),
             left: HashSet::new(),
             effort: None,
+            awaits_mcp: false,
+            skills: Skills::default(),
+            skills_deadline: None,
+            past_deadline: None,
             steered: Vec::new(),
             unread_start: None,
             returned: VecDeque::new(),
@@ -181,7 +244,8 @@ impl Wire {
         let refused = |why: &str| Requested::Answered(Err(why.to_owned()));
         match request {
             HarnessRequest::Open => {
-                self.ask(initialize(), Purpose::Initialize, out);
+                let hello = ClientRequest::Initialize(initialize());
+                self.ask(hello, Purpose::Initialize, out);
                 Requested::Waits(RequestId::new(OPEN_ID.to_owned()))
             }
             HarnessRequest::Interrupt => self.stop(out).map_or_else(done, Requested::Waits),
@@ -203,17 +267,42 @@ impl Wire {
             HarnessRequest::AppliedSettings => {
                 Requested::Answered(Ok(json!({ "effort": self.effort })))
             }
+            HarnessRequest::McpStatus => match &self.phase {
+                Phase::Open(thread) => {
+                    let listing = McpListing {
+                        thread: thread.clone(),
+                        first: None,
+                        pages: Vec::new(),
+                    };
+                    self.awaits_mcp = true;
+                    Requested::Waits(request_id(self.ask_mcp_servers(listing, None, out)))
+                }
+                Phase::Opening { .. } | Phase::Failed => refused(NOT_OPEN_YET),
+            },
+            // Codex starts every server that failed again, and has no request for one of them.
+            HarnessRequest::McpReconnect { .. } => match &self.phase {
+                Phase::Open(_) => {
+                    self.awaits_mcp = true;
+                    let reload = ClientRequest::McpServerReload;
+                    Requested::Waits(request_id(self.ask(reload, Purpose::ReloadMcpServers, out)))
+                }
+                Phase::Opening { .. } | Phase::Failed => refused(NOT_OPEN_YET),
+            },
+            HarnessRequest::ReloadSkills => match &self.phase {
+                Phase::Open(_) => {
+                    let list = self.skill_list(SkillsFrom::Files);
+                    Requested::Waits(request_id(self.ask(list, Purpose::ReloadSkills, out)))
+                }
+                Phase::Opening { .. } | Phase::Failed => refused(NOT_OPEN_YET),
+            },
             // Codex tells the context after each of its steps.
             HarnessRequest::ContextUsage
             | HarnessRequest::PlanUsage
-            | HarnessRequest::McpStatus
-            | HarnessRequest::McpReconnect { .. }
             | HarnessRequest::McpToggle { .. }
             | HarnessRequest::McpSignIn { .. }
             | HarnessRequest::McpSignInCallback { .. }
             | HarnessRequest::SetOption(_)
             | HarnessRequest::StopTask(_)
-            | HarnessRequest::ReloadSkills
             | HarnessRequest::ReloadPlugins => refused(NOT_FOR_CODEX),
         }
     }
@@ -282,6 +371,16 @@ impl Wire {
                 let unread = self.take_unread_start(&notification);
                 self.note(&notification, out);
                 let message = match (notification, unread) {
+                    (Notification::SkillsChanged, _) => {
+                        self.ask_skills(out);
+                        return Received::Ignored;
+                    }
+                    (Notification::McpStartup(startup), _) => {
+                        if !self.mcp_changed(&startup) {
+                            return Received::Ignored;
+                        }
+                        CodexMessage::McpServersChanged
+                    }
                     (Notification::TurnCompleted { turn, .. }, Some(prompt)) => {
                         CodexMessage::TurnEndedUnread { turn, prompt }
                     }
@@ -296,6 +395,60 @@ impl Wire {
             ServerMessage::Request { id, request } => asked(id, request, out),
             ServerMessage::Unknown(_) => Received::Ignored,
         }
+    }
+
+    /// Codex wrote a line too long to read. When it is an answer, what waits for it goes on.
+    pub(crate) fn skipped(&mut self, start: &str, out: &mut Vec<Outgoing>) -> Received {
+        let Some(id) = answered_id(start) else {
+            return Received::Ignored;
+        };
+        let error = RpcError {
+            code: RpcError::INVALID_REQUEST,
+            message: TOO_LONG.to_owned(),
+        };
+        let answer = Answer {
+            id,
+            result: Err(error),
+        };
+        self.answered(answer, out)
+    }
+
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.past_deadline
+            .into_iter()
+            .chain(self.skills_deadline)
+            .min()
+    }
+
+    /// Goes on without the answer that did not come by [`Self::deadline`].
+    pub(crate) fn expire(&mut self, out: &mut Vec<Outgoing>) -> Received {
+        let is_for_skills = self.skills_deadline.is_some_and(|skills| {
+            let past = self.past_deadline;
+            past.is_none_or(|past| skills <= past)
+        });
+        if is_for_skills {
+            return self.skills_listed(Err(NO_ANSWER.to_owned()), out);
+        }
+        self.past_deadline = None;
+        let is_past = |purpose: &Purpose| matches!(purpose, Purpose::ReadPast(_));
+        let asked = self.purposes.iter().find(|(_, purpose)| is_past(purpose));
+        let number = asked.map(|(number, _)| *number);
+        match number.and_then(|number| self.purposes.remove(&number)) {
+            Some(Purpose::ReadPast(listing)) => self.past_ended(*listing, Some(NO_ANSWER), out),
+            _ => Received::Ignored,
+        }
+    }
+
+    /// Whether a server that starts changes what the hub knows. If so, the hub asks for the
+    /// status of them all.
+    fn mcp_changed(&mut self, startup: &McpStartup) -> bool {
+        let is_own =
+            matches!(&self.phase, Phase::Open(own) if startup.thread_id.as_ref() == Some(own));
+        let changed = is_own
+            && !self.awaits_mcp
+            && startup.status != OpenWord::Known(McpStartupStatus::Starting);
+        self.awaits_mcp |= changed;
+        changed
     }
 
     fn has_left(&self, thread: Option<&ThreadId>) -> bool {
@@ -419,13 +572,15 @@ impl Wire {
     }
 
     fn answered(&mut self, answer: Answer, out: &mut Vec<Outgoing>) -> Received {
-        let CodexRequestId::Number(number) = answer.id else {
-            return Received::Ignored;
+        let result = answer.result.map_err(|error| error.message);
+        let number = match answer.id {
+            CodexRequestId::Number(number) => number,
+            CodexRequestId::Text(id) if id == SKILLS_ID => return self.skills_listed(result, out),
+            CodexRequestId::Text(_) => return Received::Ignored,
         };
         let Some(purpose) = self.purposes.remove(&number) else {
             return Received::Ignored;
         };
-        let result = answer.result.map_err(|error| error.message);
         match purpose {
             Purpose::Initialize => match result.and_then(read::<InitializeAnswer>) {
                 Ok(started) => {
@@ -435,9 +590,21 @@ impl Wire {
                 Err(error) => self.open_failed(error),
             },
             Purpose::OpenThread => match result.and_then(read::<ThreadAnswer>) {
-                Ok(answer) => self.opened(answer, out),
+                Ok(opened) if self.opening.shows_past => {
+                    self.past_deadline = Some(Instant::now() + PAST_TIME);
+                    let listing = PastListing {
+                        opened,
+                        turns: PastTurns::default(),
+                        cursor: None,
+                        turns_per_page: TURNS_PER_PAGE,
+                    };
+                    self.ask_turns(listing, out);
+                    Received::Ignored
+                }
+                Ok(opened) => self.opened(opened, None, None, out),
                 Err(error) => self.open_failed(error),
             },
+            Purpose::ReadPast(listing) => self.turns_read(*listing, result, out),
             Purpose::StartTurn { prompt, settings } => match result.and_then(read::<TurnAnswer>) {
                 Ok(answer) => {
                     // The turn may have its name from `turn/started`, or have ended already.
@@ -474,12 +641,69 @@ impl Wire {
                 id: request_id(number),
                 result: result.or_else(|error| self.stop_refused(&turn, error)),
             },
+            Purpose::McpServers(listing) => self.mcp_servers_read(number, listing, result, out),
+            Purpose::ReloadMcpServers => {
+                self.awaits_mcp = result.is_ok();
+                Received::Answer {
+                    id: request_id(number),
+                    result,
+                }
+            }
+            Purpose::ReloadSkills => {
+                if let Ok(list) = result.clone().and_then(read::<SkillList>) {
+                    self.skills.set(&list);
+                }
+                Received::Answer {
+                    id: request_id(number),
+                    result,
+                }
+            }
             Purpose::Quiet => {
                 if let Err(error) = result {
                     tracing::debug!(error, "codex refused a request");
                 }
                 Received::Ignored
             }
+        }
+    }
+
+    fn ask_mcp_servers(
+        &mut self,
+        listing: McpListing,
+        cursor: Option<String>,
+        out: &mut Vec<Outgoing>,
+    ) -> i64 {
+        let params = McpServerListParams::new(listing.thread.clone(), cursor);
+        let request = ClientRequest::McpServerList(params);
+        self.ask(request, Purpose::McpServers(listing), out)
+    }
+
+    /// Codex answered the request `number` with a page: asks for the next one, or answers the hub
+    /// with them all.
+    fn mcp_servers_read(
+        &mut self,
+        number: i64,
+        mut listing: McpListing,
+        page: Result<Value, String>,
+        out: &mut Vec<Outgoing>,
+    ) -> Received {
+        let first = *listing.first.get_or_insert(number);
+        let result = match page {
+            Ok(page) => {
+                let next = next_cursor(&page);
+                listing.pages.push(page);
+                if next.is_some() && listing.pages.len() < MAX_MCP_PAGES {
+                    self.ask_mcp_servers(listing, next, out);
+                    return Received::Ignored;
+                }
+                Ok(Value::Array(listing.pages))
+            }
+            Err(error) => Err(error),
+        };
+        self.awaits_mcp = false;
+        Received::Answer {
+            id: request_id(first),
+            result,
         }
     }
 
@@ -495,6 +719,110 @@ impl Wire {
             None => ClientRequest::ThreadStart(ThreadStart::new(options)),
         };
         self.ask(request, Purpose::OpenThread, out);
+        self.ask_skills(out);
+    }
+
+    fn ask_turns(&mut self, listing: PastListing, out: &mut Vec<Outgoing>) {
+        let thread = listing.opened.thread.id.clone();
+        let params = TurnListParams::new(thread, listing.cursor.clone(), listing.turns_per_page);
+        let request = ClientRequest::TurnList(params);
+        self.ask(request, Purpose::ReadPast(Box::new(listing)), out);
+    }
+
+    /// Codex answered with a page of turns: asks for the next one, or goes on with the opening.
+    /// A page that does not come may be too long for a line: the turns then come one by one.
+    fn turns_read(
+        &mut self,
+        mut listing: PastListing,
+        page: Result<Value, String>,
+        out: &mut Vec<Outgoing>,
+    ) -> Received {
+        match page {
+            Ok(page) => {
+                listing.cursor = listing.turns.add(page);
+                if listing.cursor.is_none() {
+                    return self.past_ended(listing, None, out);
+                }
+            }
+            Err(_) if listing.turns_per_page > 1 => listing.turns_per_page = 1,
+            Err(error) => return self.past_ended(listing, Some(&error), out),
+        }
+        self.ask_turns(listing, out);
+        Received::Ignored
+    }
+
+    /// Goes on with the opening. `error` says why the older turns do not come: the agent works
+    /// without its past too.
+    fn past_ended(
+        &mut self,
+        listing: PastListing,
+        error: Option<&str>,
+        out: &mut Vec<Outgoing>,
+    ) -> Received {
+        self.past_deadline = None;
+        let PastListing {
+            opened, mut turns, ..
+        } = listing;
+        let notice = match error {
+            Some(error) if turns.is_empty() => Some(format!("{PAST_NOT_READ}: {error}")),
+            Some(error) => {
+                tracing::warn!(error, "codex did not give the older turns of a thread");
+                turns.cut();
+                None
+            }
+            None => None,
+        };
+        self.opened(opened, Some(turns), notice, out)
+    }
+
+    /// Lists the skills, or does so again once the list on its way is there.
+    fn ask_skills(&mut self, out: &mut Vec<Outgoing>) {
+        if self.skills.wants_list() {
+            self.send_skills_request(out);
+        }
+    }
+
+    fn send_skills_request(&mut self, out: &mut Vec<Outgoing>) {
+        self.skills_deadline = Some(Instant::now() + SKILLS_TIME);
+        let id = CodexRequestId::Text(SKILLS_ID.to_owned());
+        out.push(outgoing(&ClientMessage::request(
+            id,
+            self.skill_list(SkillsFrom::Memory),
+        )));
+    }
+
+    fn skill_list(&self, from: SkillsFrom) -> ClientRequest {
+        ClientRequest::SkillList(SkillListParams {
+            folders: self.opening.options.cwd.iter().cloned().collect(),
+            force_reload: from == SkillsFrom::Files,
+        })
+    }
+
+    fn skills_listed(
+        &mut self,
+        result: Result<Value, String>,
+        out: &mut Vec<Outgoing>,
+    ) -> Received {
+        self.skills_deadline = None;
+        if self.skills.list_ended() {
+            self.send_skills_request(out);
+        }
+        let list = match result.and_then(read::<SkillList>) {
+            Ok(list) => list,
+            Err(error) => {
+                tracing::debug!(error, "codex listed no skills");
+                if self.skills.are_known() {
+                    return Received::Ignored;
+                }
+                // The commands of the daemon's own are there all the same.
+                SkillList {
+                    folders: Vec::new(),
+                }
+            }
+        };
+        self.skills.set(&list);
+        self.send_held(out);
+        Received::Message(CodexMessage::Skills(list).into())
     }
 
     /// A refused stop is done all the same when `turn` ended by itself.
@@ -565,12 +893,20 @@ impl Wire {
         Received::Message(CodexMessage::TurnRefused { error, prompt }.into())
     }
 
-    fn opened(&mut self, answer: ThreadAnswer, out: &mut Vec<Outgoing>) -> Received {
+    fn opened(
+        &mut self,
+        answer: ThreadAnswer,
+        past: Option<PastTurns>,
+        notice: Option<String>,
+        out: &mut Vec<Outgoing>,
+    ) -> Received {
         let version = match &mut self.phase {
             Phase::Opening { version } => version.take(),
             Phase::Open(_) | Phase::Failed => None,
         };
         let (thread, model) = self.take_thread(answer, out);
+        // The hub asks for it once the thread is open.
+        self.awaits_mcp = true;
         self.send_held(out);
         let opened = Opened {
             thread,
@@ -578,6 +914,8 @@ impl Wire {
             mode: self.opening.mode,
             effort: self.effort.clone(),
             version,
+            past,
+            notice,
         };
         Received::Answer {
             id: RequestId::new(OPEN_ID.to_owned()),
@@ -630,6 +968,8 @@ impl Wire {
         let effort = self.opening.effort.map(reasoning_effort);
         self.next.effort = self.next.effort.take().or(effort);
         let (thread, model) = self.take_thread(answer, out);
+        // The new thread starts servers of its own.
+        self.awaits_mcp = false;
         self.send_held(out);
         Received::Message(CodexMessage::Cleared { thread, model }.into())
     }
@@ -701,6 +1041,12 @@ impl Wire {
             if next_is_prompt && !self.takes_prompts() {
                 return;
             }
+            if self.returned.is_empty()
+                && let Some(CodexLine::Prompt(prompt)) = self.held.front()
+                && self.skills.may_come_for(prompt)
+            {
+                return;
+            }
             let next_needs_rest = self.returned.is_empty()
                 && matches!(
                     self.held.front(),
@@ -715,7 +1061,10 @@ impl Wire {
                 continue;
             }
             match self.held.pop_front() {
-                Some(CodexLine::Prompt(prompt)) => self.send_prompt(thread, prompt, out),
+                Some(CodexLine::Prompt(prompt)) => {
+                    let prompt = self.skills.named_in(prompt);
+                    self.send_prompt(thread, prompt, out);
+                }
                 Some(CodexLine::Compact) => {
                     self.turn = self.starting_turn();
                     let request = ClientRequest::ThreadCompact(ThreadRef { thread_id: thread });
@@ -864,11 +1213,11 @@ impl Wire {
 }
 
 /// The first request to a process.
-pub(crate) fn initialize() -> ClientRequest {
-    ClientRequest::Initialize(InitializeParams::new(ClientInfo {
+pub(crate) fn initialize() -> InitializeParams {
+    InitializeParams::new(ClientInfo {
         name: CLIENT_NAME.to_owned(),
         version: cockpit_protocol::RELEASE_VERSION.to_owned(),
-    }))
+    })
 }
 
 /// What to do with a request of Codex's: most go to the reader. The tools of the daemon's own MCP
@@ -914,6 +1263,13 @@ fn spawned(event: &ItemEvent) -> &[ThreadId] {
     }
 }
 
+/// The request that a line answers, from how the line starts.
+fn answered_id(start: &str) -> Option<CodexRequestId> {
+    let (id, rest) = start.strip_prefix(r#"{"id":"#)?.split_once(',')?;
+    let is_answer = rest.starts_with(r#""result":"#);
+    serde_json::from_str(id).ok().filter(|_| is_answer)
+}
+
 /// The version in `yetack/0.171.0 (Linux; x86_64)`, which names the client before it.
 fn version(user_agent: &str) -> Option<String> {
     let (_, rest) = user_agent.split_once('/')?;
@@ -925,6 +1281,12 @@ where
     T: TryFrom<Value, Error = ParseError>,
 {
     T::try_from(answer).map_err(|error| error.to_string())
+}
+
+/// The cursor of the page after `page`, in any list of Codex.
+pub(super) fn next_cursor(page: &Value) -> Option<String> {
+    let next = page.get("nextCursor").and_then(Value::as_str);
+    next.map(str::to_owned)
 }
 
 fn refusal(id: CodexRequestId, code: i64, message: &str) -> Outgoing {
@@ -968,6 +1330,7 @@ mod tests {
                     mode: DEFAULT_MODE,
                     effort: None,
                     name: None,
+                    shows_past: false,
                 }),
                 out: Vec::new(),
             }
@@ -1085,7 +1448,10 @@ mod tests {
         assert_eq!(talk.written(), ["initialize"]);
 
         talk.answer(1, &initialize_answer());
-        assert_eq!(talk.written(), ["initialized", "thread/start"]);
+        assert_eq!(
+            talk.written(),
+            ["initialized", "thread/start", "skills/list"]
+        );
         let Received::Answer { id, result } = talk.answer(2, &thread_answer()) else {
             panic!("the thread's answer ends the opening");
         };
@@ -1108,7 +1474,12 @@ mod tests {
         talk.answer(1, &initialize_answer());
         assert_eq!(
             talk.written(),
-            ["initialize", "initialized", "thread/resume thread-9"]
+            [
+                "initialize",
+                "initialized",
+                "thread/resume thread-9",
+                "skills/list"
+            ]
         );
 
         let Received::Answer { result, .. } = talk.refuse(2) else {
@@ -1648,6 +2019,391 @@ mod tests {
         assert_eq!(ended, Ok(Value::Null));
         assert_eq!(ends, Ok(Value::Null));
         assert_eq!(refused, Err("another reason".to_owned()));
+    }
+
+    /// Opens a thread that began before the agent, up to the answers about its turns.
+    fn opens_with_past() -> Talk {
+        let mut talk = Talk::new(Some("thread-1"));
+        talk.wire.opening.shows_past = true;
+        talk.request(HarnessRequest::Open);
+        talk.prompt("Go on");
+        talk.answer(1, &initialize_answer());
+        assert!(matches!(
+            talk.answer(2, &thread_answer()),
+            Received::Ignored
+        ));
+        talk
+    }
+
+    #[test]
+    fn a_thread_from_before_opens_once_its_turns_are_read() {
+        let mut talk = opens_with_past();
+        let page = |turn: &str, next: Option<&str>| {
+            json!({"data": [{"id": turn, "status": "completed", "items": [
+                {"type": "agentMessage", "id": "item-1", "text": turn}]}], "nextCursor": next})
+        };
+
+        let first = talk.answer(3, &page("Later.", Some("1")));
+        let before = talk.written();
+        let Received::Answer { result, .. } = talk.answer(4, &page("Earlier.", None)) else {
+            panic!("the last page ends the opening");
+        };
+
+        assert!(matches!(first, Received::Ignored));
+        assert_eq!(
+            before[2..],
+            [
+                "thread/resume thread-1",
+                "skills/list",
+                "thread/turns/list thread-1",
+                "thread/turns/list thread-1"
+            ]
+        );
+        assert_eq!(talk.written(), ["turn/start thread-1 Go on"]);
+        let mut view = AgentView::new_for_session_file("/srv/shop".into());
+        let mut reader = Reader::default();
+        reader.read_opened(&mut view, &result.unwrap()).unwrap();
+        let said: Vec<&str> = view
+            .items()
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::AssistantText { markdown, .. } => Some(markdown.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, ["Earlier.", "Later."]);
+    }
+
+    #[test]
+    fn a_thread_whose_turns_codex_does_not_give_opens_all_the_same() {
+        let mut talk = opens_with_past();
+        talk.written();
+
+        // The turns then come one by one, as after a page too long for a line.
+        talk.refuse(3);
+        let Received::Answer { result, .. } = talk.refuse(4) else {
+            panic!("the refusal ends the opening");
+        };
+
+        let opened: Opened = serde_json::from_value(result.unwrap()).unwrap();
+        assert_eq!(
+            opened.notice.as_deref(),
+            Some("Codex did not give the conversation so far: no")
+        );
+        assert_eq!(
+            talk.written(),
+            ["thread/turns/list thread-1", "turn/start thread-1 Go on"]
+        );
+    }
+
+    /// A line that answers the request `id`, too long to read.
+    fn too_long(id: &str) -> String {
+        format!(r#"{{"id":{id},"result":{{"data":[{{"#)
+    }
+
+    #[test]
+    fn a_page_of_turns_too_long_comes_turn_by_turn_and_a_turn_too_long_ends_the_past() {
+        let mut talk = opens_with_past();
+        talk.written();
+        let page = json!({"nextCursor": "1", "data": [{"id": "turn-2", "status": "completed",
+            "items": [{"type": "agentMessage", "id": "item-1", "text": "Later."}]}]});
+
+        let first = talk.wire.skipped(&too_long("3"), &mut talk.out);
+        talk.answer(4, &page);
+        let asked: Vec<Value> = talk
+            .out
+            .iter()
+            .map(|line| serde_json::from_str(line.text.as_ref().unwrap()).unwrap())
+            .collect();
+        let last = talk.wire.skipped(&too_long("5"), &mut talk.out);
+
+        assert!(matches!(first, Received::Ignored));
+        let pages: Vec<(&Value, &Value)> = asked
+            .iter()
+            .map(|asked| (&asked["params"]["limit"], &asked["params"]["cursor"]))
+            .collect();
+        assert_eq!(pages, [(&json!(1), &Value::Null), (&json!(1), &json!("1"))]);
+        let Received::Answer { result, .. } = last else {
+            panic!("the turn too long ends the opening");
+        };
+        let mut view = AgentView::new_for_session_file("/srv/shop".into());
+        Reader::default()
+            .read_opened(&mut view, &result.unwrap())
+            .unwrap();
+        let ItemBody::Notice { text, .. } = &view.items()[0].body else {
+            panic!("expected the notice of what is left out");
+        };
+        assert!(text.starts_with("Older messages"));
+        assert!(matches!(
+            view.items()[1].body,
+            ItemBody::AssistantText { .. }
+        ));
+    }
+
+    #[test]
+    fn a_line_too_long_that_answers_nothing_changes_nothing() {
+        let mut talk = opens_with_past();
+        talk.written();
+
+        for start in [
+            r#"{"id":3,"method":"item/tool/call","#,
+            r#"{"method":"item/completed","params":{"#,
+            r#"{"id":99,"result":{"#,
+            "",
+        ] {
+            let received = talk.wire.skipped(start, &mut talk.out);
+            assert!(matches!(received, Received::Ignored), "{start}");
+        }
+
+        assert!(talk.written().is_empty());
+    }
+
+    #[test]
+    fn the_agent_opens_without_the_turns_and_the_skills_that_never_come() {
+        let mut talk = opens_with_past();
+        talk.prompt("/review the cart");
+        talk.written();
+
+        // Codex was asked for the skills after the thread, and before its turns.
+        let skills = talk.wire.expire(&mut talk.out);
+        let past = talk.wire.expire(&mut talk.out);
+
+        assert!(matches!(skills, Received::Message(_)));
+        let Received::Answer { result, .. } = past else {
+            panic!("the agent opens");
+        };
+        let opened: Opened = serde_json::from_value(result.unwrap()).unwrap();
+        assert_eq!(
+            opened.notice.as_deref(),
+            Some("Codex did not give the conversation so far: it did not answer in time")
+        );
+        assert_eq!(talk.written(), ["turn/start thread-1 Go on"]);
+        assert_eq!(talk.wire.deadline(), None);
+        assert!(matches!(
+            talk.answer(3, &json!({"data": [], "nextCursor": null})),
+            Received::Ignored
+        ));
+    }
+
+    #[test]
+    fn a_prompt_goes_when_the_list_of_the_skills_is_too_long() {
+        let mut talk = Talk::new(None);
+        talk.opens(&thread_answer());
+        talk.prompt("/review the cart");
+        talk.written();
+
+        talk.wire.skipped(&too_long("\"skills\""), &mut talk.out);
+
+        assert_eq!(talk.written(), ["turn/start thread-1 /review the cart"]);
+        assert_eq!(talk.wire.deadline(), None);
+    }
+
+    fn skills_answer(names: &[&str]) -> Value {
+        let skills: Vec<Value> = names
+            .iter()
+            .map(|name| {
+                json!({"name": name, "description": "", "enabled": true,
+                    "path": format!("/skills/{name}/SKILL.md")})
+            })
+            .collect();
+        json!({"id": SKILLS_ID, "result": {"data": [{"cwd": "/srv/shop", "skills": skills}]}})
+    }
+
+    /// The parts of the prompts written since the last look.
+    fn prompts(talk: &mut Talk) -> Vec<Value> {
+        let lines = talk.out.drain(..).map(|line| line.text.unwrap());
+        lines
+            .filter_map(|line| {
+                let line: Value = serde_json::from_str(&line).unwrap();
+                line.pointer("/params/input").cloned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_prompt_that_names_a_skill_has_codex_load_it() {
+        let skill = json!({"type": "skill", "name": "review", "path": "/skills/review/SKILL.md"});
+        let mut talk = Talk::open();
+
+        // Codex has not said yet which skills there are.
+        talk.prompt("/review the cart");
+        talk.prompt("and the till");
+        let before = prompts(&mut talk);
+        let listed = talk.receive(&skills_answer(&["review"]));
+        let started_with = prompts(&mut talk);
+        talk.answer(3, &started("turn-1"));
+        talk.prompt("/review the tests");
+        talk.prompt("/unknown");
+
+        assert!(before.is_empty());
+        assert!(matches!(
+            listed,
+            Received::Message(Message::Codex(message))
+                if matches!(&*message, CodexMessage::Skills(_))
+        ));
+        let text = |text: &str| json!({"type": "text", "text": text});
+        assert_eq!(started_with, [json!([text("/review the cart"), skill])]);
+        assert_eq!(
+            prompts(&mut talk),
+            [
+                json!([text("and the till")]),
+                json!([text("/review the tests"), skill]),
+                json!([text("/unknown")])
+            ]
+        );
+    }
+
+    #[test]
+    fn a_codex_that_lists_no_skills_gets_the_prompt_as_text() {
+        let mut talk = Talk::open();
+        talk.prompt("/review");
+
+        let refusal = json!({"id": SKILLS_ID, "error": {"code": -32601, "message": "no"}});
+        let listed = talk.receive(&refusal);
+
+        assert!(matches!(
+            listed,
+            Received::Message(Message::Codex(message))
+                if matches!(&*message, CodexMessage::Skills(list) if list.folders.is_empty())
+        ));
+        assert_eq!(talk.written(), ["turn/start thread-1 /review"]);
+        // A later refusal leaves the skills there are.
+        talk.receive(&json!({"method": "skills/changed", "params": {}}));
+        assert!(matches!(talk.receive(&refusal), Received::Ignored));
+    }
+
+    #[test]
+    fn changed_skills_are_listed_again() {
+        let mut talk = Talk::open();
+        let changed = json!({"method": "skills/changed", "params": {}});
+        let skill_of = |talk: &mut Talk, text: &str| {
+            talk.prompt(text);
+            let sent = prompts(talk);
+            sent[0].pointer("/1/name").cloned()
+        };
+
+        // The first list is on its way still.
+        assert!(matches!(talk.receive(&changed), Received::Ignored));
+        assert!(talk.written().is_empty());
+        talk.receive(&skills_answer(&["review"]));
+        assert_eq!(talk.written(), ["skills/list"]);
+        talk.receive(&skills_answer(&["review", "ship"]));
+        assert!(talk.written().is_empty());
+        let ship = skill_of(&mut talk, "/ship");
+        talk.answer(3, &started("turn-1"));
+
+        let Requested::Waits(asked) = talk.request(HarnessRequest::ReloadSkills) else {
+            panic!("a reload waits for Codex");
+        };
+        let mut reloaded = skills_answer(&["tidy"]);
+        let Received::Answer { id, result } = talk.answer(4, &reloaded["result"].take()) else {
+            panic!("the hub waits for the answer");
+        };
+
+        assert_eq!(ship, Some(json!("ship")));
+        assert_eq!(id, asked);
+        assert!(result.is_ok());
+        assert_eq!(skill_of(&mut talk, "/tidy"), Some(json!("tidy")));
+        assert_eq!(skill_of(&mut talk, "/ship"), None);
+    }
+
+    #[test]
+    fn the_status_of_the_mcp_servers_comes_page_by_page() {
+        let mut talk = Talk::open();
+        let Requested::Waits(asked) = talk.request(HarnessRequest::McpStatus) else {
+            panic!("the status waits for Codex");
+        };
+
+        let first = json!({"data": [{"name": "tracker"}], "nextCursor": "1"});
+        let last = json!({"data": [{"name": "wiki"}], "nextCursor": null});
+        assert!(matches!(talk.answer(3, &first), Received::Ignored));
+        let Received::Answer { id, result } = talk.answer(4, &last) else {
+            panic!("the last page answers the hub");
+        };
+
+        assert_eq!(id, asked);
+        assert_eq!(result, Ok(json!([first, last])));
+        assert_eq!(
+            talk.written(),
+            [
+                "mcpServerStatus/list thread-1",
+                "mcpServerStatus/list thread-1"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_list_of_mcp_servers_without_an_end_is_cut() {
+        let mut talk = Talk::open();
+        talk.request(HarnessRequest::McpStatus);
+        let page = json!({"data": [], "nextCursor": "again"});
+
+        let answered = (3..).find_map(|id| match talk.answer(id, &page) {
+            Received::Answer { result, .. } => Some(result),
+            _ => None,
+        });
+
+        let pages = answered.unwrap().unwrap();
+        assert_eq!(pages.as_array().unwrap().len(), MAX_MCP_PAGES);
+        assert_eq!(talk.written().len(), MAX_MCP_PAGES);
+    }
+
+    #[test]
+    fn a_server_that_starts_by_itself_has_the_hub_ask_once() {
+        let mut talk = Talk::open();
+        let starts = |talk: &mut Talk, thread: &str, status: &str| {
+            let received = talk.receive(&json!({"method": "mcpServer/startupStatus/updated",
+                "params": {"threadId": thread, "name": "tracker", "status": status}}));
+            match received {
+                Received::Message(Message::Codex(message)) => {
+                    assert!(matches!(*message, CodexMessage::McpServersChanged));
+                    true
+                }
+                _ => false,
+            }
+        };
+        let empty = json!({"data": []});
+
+        // The hub asks once the thread is open.
+        assert!(!starts(&mut talk, "thread-1", "ready"));
+        talk.request(HarnessRequest::McpStatus);
+        assert!(!starts(&mut talk, "thread-1", "failed"));
+        talk.answer(3, &empty);
+
+        assert!(!starts(&mut talk, "thread-1", "starting"));
+        assert!(!starts(&mut talk, "thread-2", "ready"));
+        assert!(starts(&mut talk, "thread-1", "ready"));
+        assert!(!starts(&mut talk, "thread-1", "failed"));
+        talk.request(HarnessRequest::McpStatus);
+        talk.answer(4, &empty);
+        assert!(starts(&mut talk, "thread-1", "failed"));
+    }
+
+    #[test]
+    fn a_reconnect_reads_the_settings_of_the_mcp_servers_again() {
+        let reconnect = || HarnessRequest::McpReconnect {
+            server: "tracker".to_owned(),
+        };
+        let mut talk = Talk::new(None);
+        talk.request(HarnessRequest::Open);
+        let too_early = [
+            talk.request(reconnect()),
+            talk.request(HarnessRequest::McpStatus),
+        ];
+        talk.answer(1, &initialize_answer());
+        talk.answer(2, &thread_answer());
+        talk.written();
+
+        let Requested::Waits(asked) = talk.request(reconnect()) else {
+            panic!("a reconnect waits for Codex");
+        };
+        let done = talk.answer(3, &json!({}));
+
+        for early in too_early {
+            assert!(matches!(early, Requested::Answered(Err(_))));
+        }
+        assert_eq!(talk.written(), ["config/mcpServer/reload"]);
+        assert!(matches!(done, Received::Answer { id, result: Ok(_) } if id == asked));
     }
 
     /// Its answer would show in the transcript and in the logs.

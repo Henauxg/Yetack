@@ -13,10 +13,11 @@ use cockpit_app::state::tasks::{self, TaskListing};
 use cockpit_app::state::{AgentEntry, AppState};
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    AgentId, AgentStatus, AgentWorks, AnswerState, Approval, Base64, ErrorCode, HistoryPage, Image,
-    ImageMediaType, ItemBody, KeepRuns, LastRunWorks, MAX_RUN_HISTORY, MessageOrigin, MissedRun,
-    OlderItems, PendingId, Position, ProfileId, Request, ResponseBody, RunOutcome, RunsIn,
-    Schedule, SendTrigger, Task, TaskId, TaskRun, TaskSpec, TaskTime, Timestamp, Weekday,
+    AgentId, AgentStatus, AgentWorks, AllowOnce, AnswerState, Approval, Base64, ErrorCode,
+    HistoryPage, Image, ImageMediaType, ItemBody, KeepRuns, LastRunWorks, MAX_RUN_HISTORY,
+    MessageOrigin, MissedRun, OlderItems, PendingId, Position, ProfileId, Request, ResponseBody,
+    RunOutcome, RunsIn, Schedule, SendTrigger, Task, TaskId, TaskRun, TaskSpec, TaskTime,
+    Timestamp, Weekday,
 };
 use jiff::tz::TimeZone;
 use serde_json::Value;
@@ -339,6 +340,7 @@ fn add_runs(state: &mut AppState, now: SystemTime) {
                     answer: AnswerState::Waiting,
                     tool_call: None,
                     always: Vec::new(),
+                    allow_once: AllowOnce::Offered,
                 }),
             ));
         }

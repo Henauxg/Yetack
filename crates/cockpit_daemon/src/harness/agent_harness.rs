@@ -232,7 +232,8 @@ impl Harness {
     ) -> Result<Vec<McpServer>, String> {
         match self {
             Self::Claude(_) => claude::read_mcp_status(view, body),
-            Self::Codex(_) | Self::Acp(_) => Err(NO_SUCH_ANSWER.to_owned()),
+            Self::Codex(_) => codex::read_mcp_status(view, body),
+            Self::Acp(_) => Err(NO_SUCH_ANSWER.to_owned()),
         }
     }
 
@@ -253,7 +254,8 @@ impl Harness {
     ) -> Result<SkillsReloaded, String> {
         match self {
             Self::Claude(reader) => claude::read_skills_reload(reader, view, body, before),
-            Self::Codex(_) | Self::Acp(_) => Err(NO_SUCH_ANSWER.to_owned()),
+            Self::Codex(_) => codex::read_skills_reload(view, body, before),
+            Self::Acp(_) => Err(NO_SUCH_ANSWER.to_owned()),
         }
     }
 

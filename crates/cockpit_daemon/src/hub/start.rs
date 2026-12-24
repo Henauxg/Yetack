@@ -315,6 +315,7 @@ impl Hub {
                 mode,
                 effort: record.effort,
                 name: record.named.then(|| record.title.clone()),
+                shows_past: record.taken_up == Some(TakenUp::ToShow),
             },
         })
     }

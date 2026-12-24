@@ -1,0 +1,65 @@
+{
+  "data": [
+    {
+      "name": "tracker",
+      "runtimeStatus": "connected",
+      "httpOrigin": "https://tracker.example.com",
+      "httpUrl": "https://tracker.example.com/mcp",
+      "serverInfo": {
+        "name": "tracker",
+        "title": null,
+        "version": "1.4.0",
+        "description": null,
+        "icons": null,
+        "websiteUrl": null
+      },
+      "tools": {
+        "list_issues": {
+          "name": "list_issues",
+          "title": null,
+          "description": "Lists the issues",
+          "inputSchema": {
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true,
+            "openWorldHint": false
+          }
+        },
+        "close_issue": {
+          "name": "close_issue",
+          "inputSchema": {
+            "type": "object"
+          }
+        }
+      },
+      "toolsError": null,
+      "resources": [],
+      "resourceTemplates": [],
+      "authStatus": "oAuth"
+    },
+    {
+      "name": "notes",
+      "runtimeStatus": "failed",
+      "httpOrigin": null,
+      "serverInfo": null,
+      "tools": {},
+      "toolsError": "MCP startup failed: program not found",
+      "resources": [],
+      "resourceTemplates": [],
+      "authStatus": "unsupported"
+    },
+    {
+      "name": "wiki",
+      "runtimeStatus": null,
+      "httpOrigin": null,
+      "serverInfo": null,
+      "tools": {},
+      "toolsError": null,
+      "resources": [],
+      "resourceTemplates": [],
+      "authStatus": "waiting"
+    }
+  ],
+  "nextCursor": "page-2"
+}

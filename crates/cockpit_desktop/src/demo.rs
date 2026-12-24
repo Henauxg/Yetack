@@ -1531,9 +1531,7 @@ pub fn state(daemon: &ReachLabel) -> AppState {
             });
         }
         entry.details = Loadable::Loaded(sample.details);
-        if entry.summary.harness == HarnessKind::ClaudeCode {
-            entry.commands = sample::commands();
-        }
+        entry.commands = sample::commands_of(entry.summary.harness);
         state.agents.insert(entry.id(), entry);
     }
     // The bottom agent first: positions grow towards the top.
@@ -4322,7 +4320,7 @@ pub struct ParseError {
         };
 
         assert_eq!(shows(&state, claude_code), (true, true, true, true));
-        assert_eq!(shows(&state, codex), (false, false, false, false));
+        assert_eq!(shows(&state, codex), (true, true, false, true));
         state.ui.selected = Some(codex);
         assert!(ask(&mut state) > 0, "Codex lists its models");
         let entry = &state.agents[&codex];
@@ -4330,7 +4328,9 @@ pub struct ParseError {
             profiles::harness(&state, local::THIS, entry.summary.profile),
             HarnessKind::Codex
         );
-        assert!(entry.commands.is_empty());
+        let has = |name: &str| entry.commands.iter().any(|command| command.name == name);
+        assert!(has("compact") && has("review"));
+        assert!(!has("model"), "Claude Code's own");
     }
 
     #[test]

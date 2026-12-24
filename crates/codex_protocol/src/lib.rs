@@ -40,6 +40,7 @@ mod client_request;
 mod config;
 mod elicitation;
 mod ids;
+mod mcp_server;
 mod model;
 mod notification;
 mod open_word;
@@ -48,6 +49,7 @@ mod question;
 mod rate_limits;
 mod server_message;
 mod server_request;
+mod skill;
 mod thread;
 mod thread_item;
 mod turn;
@@ -59,12 +61,17 @@ pub use approval::{ApprovalDecision, CommandApproval, FileChangeApproval};
 pub use client_message::ClientMessage;
 pub use client_request::{
     ApprovalPolicy, ApprovalsReviewer, ClientInfo, ClientRequest, InitializeParams, LoginCancel,
-    LoginStart, ModelListParams, SandboxMode, SandboxPolicy, ThreadFork, ThreadName, ThreadOptions,
-    ThreadRef, ThreadResume, ThreadStart, TurnInterrupt, TurnStart, TurnSteer, UserInput,
+    LoginStart, McpServerListParams, ModelListParams, SandboxMode, SandboxPolicy, SkillListParams,
+    ThreadFork, ThreadListParams, ThreadName, ThreadOptions, ThreadRef, ThreadResume, ThreadStart,
+    TurnInterrupt, TurnListParams, TurnStart, TurnSteer, UserInput,
 };
 pub use config::{Config, ConfigAnswer};
 pub use elicitation::{Elicitation, McpToolApproval};
 pub use ids::{ItemId, LoginId, PromptTag, RequestId, ThreadId, TurnId};
+pub use mcp_server::{
+    McpAuthStatus, McpRuntimeStatus, McpServerInfo, McpServerList, McpServerStatus, McpStartup,
+    McpStartupStatus, McpTool, McpToolHints,
+};
 pub use model::{EffortOption, Model, ModelList, ReasoningEffort};
 pub use notification::{
     ErrorNotice, ItemEvent, Notification, PlanStep, PlanStepStatus, PlanUpdate, RequestResolved,
@@ -76,10 +83,13 @@ pub use question::{Question, QuestionAnswer, QuestionOption, QuestionRequest};
 pub use rate_limits::{RateLimitWindow, RateLimits, RateLimitsAnswer};
 pub use server_message::ServerMessage;
 pub use server_request::ServerRequest;
-pub use thread::{InitializeAnswer, Thread, ThreadAnswer};
+pub use skill::{FolderSkills, Skill, SkillList};
+pub use thread::{InitializeAnswer, ListedThread, Thread, ThreadAnswer, ThreadList};
 pub use thread_item::{
     AgentMessage, ChangeKind, CollabCall, CollabTool, CommandAction, CommandRun, FileChange,
     FileChanges, ItemStatus, McpCall, McpCallError, McpCallResult, Reasoning, SubagentActivity,
     SubagentActivityKind, ThreadItem, UserContent, UserMessage, WebSearch, WebSearchAction,
 };
-pub use turn::{ErrorKind, SteerAnswer, Turn, TurnAnswer, TurnError, TurnStatus};
+pub use turn::{
+    ErrorKind, PastItem, PastTurn, SteerAnswer, Turn, TurnAnswer, TurnError, TurnList, TurnStatus,
+};

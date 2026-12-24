@@ -97,6 +97,7 @@ pub(crate) fn asked_questions(input: &ToolInput) -> Option<Vec<AskedQuestion>> {
             },
             requirement: Requirement::Required,
             free_text: FreeText::Accepted,
+            default_answer: None,
         })
         .collect();
     Some(questions)
@@ -141,6 +142,7 @@ mod tests {
             selection: Selection::Multiple,
             requirement: Requirement::Required,
             free_text: FreeText::Accepted,
+            default_answer: None,
         }];
         let answers = vec![QuestionAnswer {
             selected: vec!["Postgres".to_owned()],

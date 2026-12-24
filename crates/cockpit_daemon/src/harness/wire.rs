@@ -1,3 +1,5 @@
+use tokio::time::Instant;
+
 use crate::harness::{
     HarnessKind, HarnessRequest, Line, Outgoing, Received, Requested, acp, claude, codex,
 };
@@ -26,6 +28,29 @@ impl Wire {
             Self::Claude(_) => claude::wire::receive(line, out),
             Self::Codex(wire) => wire.receive(line, out),
             Self::Acp(wire) => wire.receive(line, out),
+        }
+    }
+
+    /// The process wrote a line too long to read, which begins with `start`.
+    pub(crate) fn skipped(&mut self, start: &str, out: &mut Vec<Outgoing>) -> Received {
+        match self {
+            Self::Codex(wire) => wire.skipped(start, out),
+            Self::Claude(_) | Self::Acp(_) => Received::Ignored,
+        }
+    }
+
+    /// When the wire goes on without an answer it waits for, with [`Self::expire`].
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        match self {
+            Self::Codex(wire) => wire.deadline(),
+            Self::Claude(_) | Self::Acp(_) => None,
+        }
+    }
+
+    pub(crate) fn expire(&mut self, out: &mut Vec<Outgoing>) -> Received {
+        match self {
+            Self::Codex(wire) => wire.expire(out),
+            Self::Claude(_) | Self::Acp(_) => Received::Ignored,
         }
     }
 

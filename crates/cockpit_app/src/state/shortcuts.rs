@@ -466,7 +466,7 @@ mod tests {
     use std::slice;
 
     use cockpit_protocol::{
-        AgentDetails, AgentStatus, Answer, AnswerState, Approval, AskedQuestion, Base64,
+        AgentDetails, AgentStatus, AllowOnce, Answer, AnswerState, Approval, AskedQuestion, Base64,
         CommandKind, Decline, FreeText, Image, ImageMediaType, ItemBody, ItemId, Method, PendingId,
         Question, QuestionOption, Request, Requirement, Selection, SignInWait, SlashCommand,
         TranscriptItem,
@@ -540,6 +540,7 @@ mod tests {
             answer: AnswerState::Waiting,
             tool_call: None,
             always: Vec::new(),
+            allow_once: AllowOnce::Offered,
         })
     }
 
@@ -565,6 +566,7 @@ mod tests {
             selection: Selection::Single,
             requirement: Requirement::Required,
             free_text: FreeText::Accepted,
+            default_answer: None,
         };
         ItemBody::Question(Question {
             pending: PendingId::new("request-3".to_owned()),

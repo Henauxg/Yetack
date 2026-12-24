@@ -5,6 +5,7 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::account::LoginCompleted;
 use crate::ids::{RequestId, ThreadId, TurnId};
+use crate::mcp_server::McpStartup;
 use crate::open_word::OpenWord;
 use crate::rate_limits::RateLimits;
 use crate::thread::Thread;
@@ -38,6 +39,9 @@ pub enum Notification {
     /// The login changed, on this process or another. `account/read` gives the new one.
     AccountUpdated,
     RateLimitsUpdated(RateLimits),
+    /// A skill's file changed. `skills/list` gives the new list.
+    SkillsChanged,
+    McpStartup(McpStartup),
 }
 
 /// The notifications the daemon reads, by their method.
@@ -71,6 +75,10 @@ pub(crate) enum NotificationMethod {
     AccountUpdated,
     #[strum(serialize = "account/rateLimits/updated")]
     RateLimitsUpdated,
+    #[strum(serialize = "skills/changed")]
+    SkillsChanged,
+    #[strum(serialize = "mcpServer/startupStatus/updated")]
+    McpStartup,
 }
 
 impl Notification {
@@ -87,7 +95,11 @@ impl Notification {
             Self::RequestResolved(resolved) => Some(&resolved.thread_id),
             Self::Error(error) => Some(&error.thread_id),
             Self::Warning(warning) => warning.thread_id.as_ref(),
-            Self::LoginCompleted(_) | Self::AccountUpdated | Self::RateLimitsUpdated(_) => None,
+            Self::McpStartup(startup) => startup.thread_id.as_ref(),
+            Self::LoginCompleted(_)
+            | Self::AccountUpdated
+            | Self::RateLimitsUpdated(_)
+            | Self::SkillsChanged => None,
         }
     }
 
@@ -150,6 +162,8 @@ impl Notification {
             NotificationMethod::AccountUpdated => Ok(Self::AccountUpdated),
             NotificationMethod::RateLimitsUpdated => UpdatedLimits::deserialize(params)
                 .map(|updated| Self::RateLimitsUpdated(updated.rate_limits)),
+            NotificationMethod::SkillsChanged => Ok(Self::SkillsChanged),
+            NotificationMethod::McpStartup => McpStartup::deserialize(params).map(Self::McpStartup),
         }
     }
 }

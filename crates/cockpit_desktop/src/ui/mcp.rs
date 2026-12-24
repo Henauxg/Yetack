@@ -17,7 +17,7 @@ use crate::connection::{Clock, Cockpit};
 use crate::ui::blocks::KEPT_ROWS;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::mcp_sign_in::SignInBox;
-use crate::ui::presence::use_presence;
+use crate::ui::presence::{use_presence, use_screen_presence};
 
 #[component]
 pub fn McpPanel(
@@ -141,7 +141,9 @@ fn McpDetail(
         class: status_class,
         label: status_label,
         reconnecting,
+        can_reconnect,
     } = ShownStatus::of(&cockpit.state.read(), agent, &server, Instant::now());
+    let can_toggle = mcp_servers::can_toggle(&cockpit.state.read(), agent);
     let (toggle, toggle_label) = mcp_servers::toggle(status);
     let hide_label = mcp_servers::hide_label(hidden);
     let tab_class = |button_tab: McpTab| {
@@ -152,13 +154,8 @@ fn McpDetail(
         }
     };
     let tools_tab = format!("Tools {}", server.tools.len());
-    let (reconnect_name, toggle_name, hide_name, tools_name, details_name) = (
-        name.clone(),
-        name.clone(),
-        name.clone(),
-        name.clone(),
-        name.clone(),
-    );
+    let (toggle_name, hide_name, tools_name, details_name) =
+        (name.clone(), name.clone(), name.clone(), name.clone());
     rsx! {
         div { class: "mcp-detail-view",
             button {
@@ -177,36 +174,18 @@ fn McpDetail(
                     span { class: "mcp-scope", title: "{line}", "\u{b7} {word}" }
                 }
                 span { class: "spacer" }
-                span { class: "tooltip-anchor",
-                    button {
-                        class: "icon-button framed",
-                        aria_label: if reconnecting { "Reconnecting" } else { "Reconnect" },
-                        aria_busy: reconnecting,
-                        // Not `disabled`, which would take the focus away: a press while busy
-                        // does nothing.
-                        aria_disabled: reconnecting,
-                        onclick: move |_| {
-                            if !reconnecting {
-                                cockpit.change(|state| mcp_reconnect::start(state, agent, &reconnect_name));
-                            }
-                        },
-                        if reconnecting {
-                            span { class: "spinner", aria_hidden: true }
-                        } else {
-                            Icon { kind: IconKind::Reconnect, size: 14 }
+                ReconnectButton { agent, server: name.clone(), offered: can_reconnect, reconnecting }
+                if can_toggle {
+                    span { class: "tooltip-anchor",
+                        button {
+                            class: if disabled { "icon-button framed toggled-warning" } else { "icon-button framed" },
+                            aria_label: "{toggle_label}",
+                            aria_pressed: disabled,
+                            onclick: move |_| cockpit.change(|_| actions::mcp_toggle(agent, toggle_name.clone(), toggle)),
+                            Icon { kind: IconKind::Power, size: 14 }
                         }
+                        span { class: "tooltip", role: "tooltip", "{toggle_label}" }
                     }
-                    span { class: "tooltip", role: "tooltip", if reconnecting { "Reconnecting…" } else { "Reconnect" } }
-                }
-                span { class: "tooltip-anchor",
-                    button {
-                        class: if disabled { "icon-button framed toggled-warning" } else { "icon-button framed" },
-                        aria_label: "{toggle_label}",
-                        aria_pressed: disabled,
-                        onclick: move |_| cockpit.change(|_| actions::mcp_toggle(agent, toggle_name.clone(), toggle)),
-                        Icon { kind: IconKind::Power, size: 14 }
-                    }
-                    span { class: "tooltip", role: "tooltip", "{toggle_label}" }
                 }
                 span { class: "tooltip-anchor",
                     button {
@@ -275,6 +254,45 @@ fn McpDetail(
     }
 }
 
+/// Makes room for itself as a Codex server goes down, and gives it back once the server runs.
+#[component]
+fn ReconnectButton(agent: AgentId, server: String, offered: bool, reconnecting: bool) -> Element {
+    let cockpit: Cockpit = use_context();
+    let Some(shown) = use_screen_presence(Some(agent), offered.then_some(())) else {
+        return rsx! {};
+    };
+    let class = if shown.leaving {
+        "tooltip-anchor mcp-reconnect leaving"
+    } else if shown.instant {
+        "tooltip-anchor mcp-reconnect instant"
+    } else {
+        "tooltip-anchor mcp-reconnect"
+    };
+    rsx! {
+        span { class, inert: shown.leaving.then_some(true),
+            button {
+                class: "icon-button framed",
+                aria_label: if reconnecting { "Reconnecting" } else { "Reconnect" },
+                aria_busy: reconnecting,
+                // Not `disabled`, which would take the focus away: a press while busy does
+                // nothing.
+                aria_disabled: reconnecting,
+                onclick: move |_| {
+                    if !reconnecting {
+                        cockpit.change(|state| mcp_reconnect::start(state, agent, &server));
+                    }
+                },
+                if reconnecting {
+                    span { class: "spinner", aria_hidden: true }
+                } else {
+                    Icon { kind: IconKind::Reconnect, size: 14 }
+                }
+            }
+            span { class: "tooltip", role: "tooltip", if reconnecting { "Reconnecting…" } else { "Reconnect" } }
+        }
+    }
+}
+
 /// A tab's panel. Both panels stay on the page, and the hidden one is folded shut and inert, so
 /// the card's height moves from one tab's to the other's.
 #[component]
@@ -332,14 +350,22 @@ fn McpTools(tools: Vec<McpTool>, connected: bool, filter: ToolFilter) -> Element
 fn McpDetails(agent: AgentId, server: McpServer) -> Element {
     let cockpit: Cockpit = use_context();
     let mut confirming = use_signal(|| false);
-    let facts = mcp_servers::detail_facts(&server);
+    let state = cockpit.state.read();
+    let facts = mcp_servers::detail_facts(&state, agent, &server);
     let last = facts.len().saturating_sub(1);
     let name = server.name.clone();
     // The scope, the last fact, carries the Remove link, or why there is none.
-    let (link, refused) = match mcp_servers::removal(&server) {
-        Removal::Command(scope) => (Some((scope, format::scope_word(scope))), None),
-        Removal::Refused(reason) => (None, Some(reason)),
+    let (link, refused) = match mcp_servers::removal(&state, agent, &server) {
+        Some(Removal::Command(scope)) => (Some((scope, format::scope_word(scope))), None),
+        Some(Removal::Refused(reason)) => (None, Some(reason)),
+        None => (None, None),
     };
+    drop(state);
+    if facts.is_empty() {
+        return rsx! {
+            span { class: "block-note", "{mcp_servers::NO_DETAILS}" }
+        };
+    }
     let remove_name = name.clone();
     rsx! {
         dl { class: "mcp-facts",

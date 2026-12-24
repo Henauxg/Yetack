@@ -59,6 +59,18 @@ Ideas and fixes noted for later. None of them is planned yet.
   - The list of agents to move or fork says "an ACP agent" in place of the program's name, and the new agent page shows a copied agent's model by its id.
   - A command the daemon refuses is called a "Claude command" in the error, whatever the program.
 - **Codex's sandbox on Windows.** Codex limits what an agent's commands may touch with a sandbox of its own, which is off on a new Windows install. It then falls back to read only without a word, so the "Work in the folder" mode asks before every command. `-c windows.sandbox="unelevated"` turns it on for one process, without administrator rights, but Codex then leaves a permission entry for an identity of its own on the project's folder and on the user's temp folder. To decide: turn it on for the user, offer it, or say in the app that the mode is read only. Until then "Auto review" is the default mode, which asks nothing either way: a Codex reviewer answers each approval, which took 2 to 3 seconds per command.
+- **What Codex agents lack beside Claude Code's.**
+  - A fork from an earlier message of the conversation.
+  - Switching an MCP server on and off, removing one, and signing in to one from the app. Codex signs in to one with `codex mcp login <server>` in a terminal.
+  - A search in the past conversations.
+  - Forks and moves of a conversation with images that Codex keeps apart from it, of one that Codex compressed, and of one that went back to an earlier message. The daemon refuses them, since a copy of the conversation's file would lose something.
+  - The conversations of an agent's subagents, which stay behind when it goes to another profile or machine.
+- **What a Codex fork may leave or refuse.**
+  - A daemon that stops between Codex's fork and the save of the fork's agent leaves the forked thread in Codex's lists, without an agent. It shows among the past sessions, and nothing is lost.
+  - A very deep chain of forks may not reach another machine: the copy has 2 minutes there, and Codex reads each ancestor in turn, of at most 64. The copy then fails, and the agent stays where it was.
+  - A daemon that stops while it writes a copy leaves a file named `yetack-partial-…` in the profile's sessions folder, which blocks nothing.
+  - A daemon that stops between taking a conversation out of Codex's archive and replacing it leaves that conversation among the past sessions.
+- **Moving an ACP agent** to another folder, put off. By its source, goose alone can do it. opencode and Qwen Code accept some folders, then go on in the old one without a word. No program moves a conversation to another profile or machine. The daemon refuses each.
 - **An idle Codex agent keeps its old login.** After a sign-in, the daemon restarts the agents that wait for one. An idle agent that has not failed yet, such as one started before the sign-in and never prompted, may still fail its next turn, and the profile then needs another sign-in or the agent a restart. To check with the real Codex: whether it reads `auth.json` again by itself. If not, restart every idle Codex agent of the profile.
 - **A code that another device replaced stays on screen.** When a second device starts or cancels a sign-in by code to the same profile, the first one keeps the dead code with "Waiting for your sign-in", since the daemon says nothing of a sign-in given up. To do: send `ProfileSignInEnded` with a reason.
 - **Copy profiles leaves the letters behind.** "Copy to another machine" copies a profile's color, and not the letters chosen for its badge.

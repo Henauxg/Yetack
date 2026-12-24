@@ -36,6 +36,11 @@ impl PastView {
         }
     }
 
+    /// The harness has older items than it gave.
+    pub(crate) fn note_left_out(&mut self) {
+        self.left_out = true;
+    }
+
     /// The newest items, numbered to end at [`LAST_PAST_ID`], after a notice when older ones are
     /// left out. An item whose parent is left out shows at the top level.
     pub(crate) fn into_items(self) -> Vec<TranscriptItem> {

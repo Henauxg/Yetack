@@ -8,7 +8,8 @@
 //! The words Codex writes, which the types take from their variants' names.
 
 use codex_protocol::{
-    CollabTool, ErrorKind, ItemStatus, PlanStepStatus, SubagentActivityKind, TurnStatus,
+    CollabTool, ErrorKind, ItemStatus, McpAuthStatus, McpRuntimeStatus, McpStartupStatus,
+    PlanStepStatus, SubagentActivityKind, TurnStatus,
 };
 use strum::VariantArray;
 
@@ -57,5 +58,31 @@ fn words_are_pinned() {
     assert_eq!(
         words::<SubagentActivityKind>(),
         ["started", "interacted", "interrupted", "completed"]
+    );
+    assert_eq!(
+        words::<McpRuntimeStatus>(),
+        [
+            "notStarted",
+            "starting",
+            "connected",
+            "authenticationRequired",
+            "failed",
+            "cancelled",
+            "disabled"
+        ]
+    );
+    assert_eq!(
+        words::<McpAuthStatus>(),
+        [
+            "unknown",
+            "unsupported",
+            "notLoggedIn",
+            "bearerToken",
+            "oAuth"
+        ]
+    );
+    assert_eq!(
+        words::<McpStartupStatus>(),
+        ["starting", "ready", "failed", "cancelled"]
     );
 }

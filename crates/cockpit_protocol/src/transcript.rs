@@ -269,6 +269,26 @@ pub struct Approval {
     /// The program's own answers that allow more than this once, in its order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub always: Vec<AlwaysChoice>,
+    #[serde(default, skip_serializing_if = "AllowOnce::is_offered")]
+    pub allow_once: AllowOnce,
+}
+
+/// Whether the program takes an answer that allows the call this once.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AllowOnce {
+    #[default]
+    Offered,
+    /// Only [`Approval::always`] and a denial answer it.
+    Unavailable,
+}
+
+impl AllowOnce {
+    fn is_offered(&self) -> bool {
+        *self == Self::Offered
+    }
 }
 
 /// An answer after which the agent's program no longer asks for what the answer covers.
@@ -356,6 +376,9 @@ pub struct AskedQuestion {
     pub requirement: Requirement,
     #[serde(default, skip_serializing_if = "FreeText::is_accepted")]
     pub free_text: FreeText,
+    /// The answer the program proposes, which the user may change before it goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_answer: Option<QuestionAnswer>,
 }
 
 /// Whether a question takes a typed answer: the "Other" text beside its options, or alone.

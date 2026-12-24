@@ -8,6 +8,7 @@ use strum::VariantArray;
 
 use crate::agent::{Effort, Mark, PermissionMode};
 use crate::base64_bytes::Base64;
+use crate::harness::HarnessKind;
 use crate::ids::{AgentId, ProfileId, SessionId};
 use crate::request::MemoryCopy;
 
@@ -63,6 +64,9 @@ pub struct TransferFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conversation {
     pub session: SessionId,
+    /// The program it belongs to: only a profile of the same one takes it.
+    #[serde(default)]
+    pub harness: HarnessKind,
     pub title: String,
     pub model: Option<String>,
     pub effort: Option<Effort>,

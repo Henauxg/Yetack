@@ -10,12 +10,16 @@
 //!
 //! The app tries once for each time a server becomes `needs-auth`, for each agent whose servers it
 //! shows: every agent on the desktop, and on the phone the one whose servers are on the screen.
+//! A program whose servers the app cannot sign in to is left alone.
 
 use std::collections::BTreeMap;
 
-use cockpit_protocol::{AgentId, AgentParams, McpServerParams, McpServerStatus, Request};
+use cockpit_protocol::{
+    AgentId, AgentParams, Capability, McpServerParams, McpServerStatus, Request,
+};
 
 use super::app_state::AppState;
+use super::harnesses;
 use super::mcp_reconnect::Reconnect;
 use super::mcp_sign_in::SignIn;
 use super::requests::{Outgoing, Purpose};
@@ -69,6 +73,9 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
         })
         .map(|(key, _)| key);
     for (agent, server) in needs_auth {
+        if harnesses::agent_lacks(state, agent, Capability::McpSignIn) {
+            continue;
+        }
         let key = (agent, server.clone());
         // A sign-in or a reconnect the user started settles the server on its own.
         let user_busy = state
@@ -144,6 +151,13 @@ pub fn interrupted(state: &mut AppState, agent: AgentId, server: &str) {
     state.ui.mcp_auth_checks.remove(&(agent, server.to_owned()));
 }
 
+/// Whether the app still has to check a `needs-auth` server, before its page says that it needs a
+/// sign-in.
+pub fn is_to_check(state: &AppState, agent: AgentId, server: &str) -> bool {
+    !harnesses::agent_lacks(state, agent, Capability::McpSignIn)
+        && !checked_already(state, agent, server)
+}
+
 /// Whether the page of a `needs-auth` server may offer a sign-in: only once the app checked it.
 pub fn checked_already(state: &AppState, agent: AgentId, server: &str) -> bool {
     state.ui.mcp_auth_checks.get(&(agent, server.to_owned())) == Some(&AuthCheck::Done)
@@ -159,7 +173,7 @@ mod tests {
     use super::*;
     use crate::state::app_state::ConnectionState;
     use crate::state::drafts::Drafts;
-    use crate::state::fixtures::{MACHINE, the_machine_mut};
+    use crate::state::fixtures::{MACHINE, codex_state, the_machine_mut};
     use crate::state::{
         AgentEntry, Loadable, ShownServers, apply_response, mcp_reconnect, mcp_sign_in, state_with,
         summary,
@@ -228,6 +242,16 @@ mod tests {
         state.ui.shown.mcp = ShownServers::Agent(agent());
 
         assert_eq!((hidden, needed_requests(&mut state).len()), (0, 1));
+    }
+
+    #[test]
+    fn a_program_the_app_cannot_sign_in_for_is_left_alone() {
+        let mut state = codex_state(vec![summary(1, AgentStatus::Idle)]);
+        the_machine_mut(&mut state).connection = ConnectionState::Connected;
+        set_status(&mut state, server(McpServerStatus::NeedsAuth, None));
+
+        assert!(needed_requests(&mut state).is_empty());
+        assert!(!is_to_check(&state, agent(), SERVER));
     }
 
     #[test]

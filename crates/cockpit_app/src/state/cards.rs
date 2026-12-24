@@ -306,7 +306,8 @@ mod tests {
     use std::path::PathBuf;
 
     use cockpit_protocol::{
-        AlwaysChoice, AlwaysChoiceId, Decline, EditTexts, FileEdit, PendingId, QuestionOption,
+        AllowOnce, AlwaysChoice, AlwaysChoiceId, Decline, EditTexts, FileEdit, PendingId,
+        QuestionOption,
     };
 
     use serde_json::{Value, json};
@@ -352,6 +353,7 @@ mod tests {
             answer,
             tool_call: None,
             always: Vec::new(),
+            allow_once: AllowOnce::Offered,
         };
         let command = with(
             "Bash",
@@ -422,6 +424,7 @@ mod tests {
             answer: AnswerState::Waiting,
             tool_call: None,
             always: Vec::new(),
+            allow_once: AllowOnce::Offered,
         }
     }
 
@@ -556,6 +559,7 @@ mod tests {
             selection: Selection::Single,
             requirement: Requirement::Optional,
             free_text: FreeText::Accepted,
+            default_answer: None,
         };
         let given = QuestionAnswer {
             selected: vec!["Oslo".to_owned()],
@@ -606,6 +610,7 @@ mod tests {
                 selection: Selection::Single,
                 requirement: Requirement::Required,
                 free_text,
+                default_answer: None,
             };
             text_field(&asked).map(|field| field.placeholder)
         };

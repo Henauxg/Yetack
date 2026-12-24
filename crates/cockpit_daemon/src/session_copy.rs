@@ -14,16 +14,21 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use cockpit_protocol::{ByteCount, SessionId};
+use tokio::sync::oneshot;
+use tokio::time;
 
+use crate::blocking::{self, BlockingError, Scope};
 use crate::{read_file, sessions, store};
 
 /// How long a session set aside is kept.
 pub(crate) const KEPT_ASIDE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// How long copying a session may take: a session file can reach hundreds of megabytes.
+pub(crate) const COPY_TIME: Duration = Duration::from_secs(120);
 /// Added to the name of a file or a folder that goes to its place, before the copy's number: one
 /// that took too long may still hold its own.
 const PARTIAL_SUFFIX: &str = ".partial-";
 /// The bytes read at a time, between two checks of whether the caller still waits.
-const CHUNK_BYTES: usize = 1024 * 1024;
+pub(crate) const CHUNK_BYTES: usize = 1024 * 1024;
 /// The most names tried for a set-aside folder: one per session and millisecond is the rule.
 const MAX_ASIDE_NAMES: u32 = 1000;
 
@@ -64,6 +69,34 @@ pub(crate) enum CopyError {
 
 fn failed(what: &'static str) -> impl FnOnce(io::Error) -> CopyError {
     move |source| CopyError::Io { what, source }
+}
+
+/// Runs `work` off the hub with a ticket it gives up once the time is over, so that a copy that a
+/// slow disk holds puts nothing in place after its request failed. Work whose files already go in
+/// place is waited for.
+pub(crate) async fn in_time<T: Send + 'static, E: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce(&CopyTicket) -> Result<T, E> + Send + 'static,
+    late: impl FnOnce(BlockingError) -> E,
+) -> Result<T, E> {
+    let ticket = CopyTicket::default();
+    let working = ticket.clone();
+    let (done, outcome) = oneshot::channel();
+    let deadline = time::Instant::now() + limit;
+    let run = blocking::run(deadline, Scope::Sessions, move || {
+        // Nobody waits for work that was given up.
+        let _ = done.send(work(&working));
+    })
+    .await;
+    if let Err(error) = run {
+        if ticket.abandon() {
+            return Err(late(error));
+        }
+        return outcome.await.unwrap_or_else(|_| Err(late(error)));
+    }
+    outcome
+        .await
+        .unwrap_or_else(|_| Err(late(BlockingError::TimedOut)))
 }
 
 const COPYING: u8 = 0;
@@ -126,7 +159,7 @@ impl CopyCount {
         })
     }
 
-    fn start(&self, total: u64) {
+    pub(crate) fn start(&self, total: u64) {
         self.0.total.store(total, Ordering::Relaxed);
         self.0.work.store(0, Ordering::Relaxed);
     }
@@ -202,6 +235,7 @@ pub(crate) fn copy(
     }
     let source_side = side_folder(id, &source)?;
     let partial = Partial::new(id, &target)?;
+    count.start(source.metadata().map_err(failed(READ_FILES))?.len());
     let placed = copy_file(&source, &partial.file, ticket, Some(count))
         .and_then(|()| same_bytes(&source, &partial.file, state, ticket, Some(count)))
         .and_then(|()| {
@@ -354,7 +388,7 @@ fn remove_partials(project: &Path, prefixes: &[&str]) -> Result<(), CopyError> {
 }
 
 /// Whether both paths lead to one file, as with a link between two profiles' folders.
-fn same_file(first: &Path, second: &Path) -> bool {
+pub(crate) fn same_file(first: &Path, second: &Path) -> bool {
     first == second
         || match (read_file::canonical(first), read_file::canonical(second)) {
             (Ok(first), Ok(second)) => first == second,
@@ -480,7 +514,7 @@ fn remove(path: &Path) -> Result<(), CopyError> {
 }
 
 /// Opens a regular file: a FIFO in its place would hold the copy.
-fn open_regular(path: &Path) -> io::Result<File> {
+pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
     let file = read_file::open_to_read(path)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(
@@ -491,7 +525,7 @@ fn open_regular(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn copy_file(
+pub(crate) fn copy_file(
     from: &Path,
     to: &Path,
     ticket: &CopyTicket,
@@ -500,9 +534,6 @@ fn copy_file(
     use std::io::{Read, Write};
 
     let mut source = open_regular(from).map_err(failed(READ_FILES))?;
-    if let Some(count) = count {
-        count.start(source.metadata().map_err(failed(READ_FILES))?.len());
-    }
     let mut target = private_file(to).map_err(failed(WRITE_FILES))?;
     let mut chunk = vec![0; CHUNK_BYTES];
     loop {
@@ -529,7 +560,7 @@ fn private_file(path: &Path) -> io::Result<File> {
 }
 
 /// Checks that `copy` holds what `original` does: all of it, or only its start while it is live.
-fn same_bytes(
+pub(crate) fn same_bytes(
     original: &Path,
     copy: &Path,
     state: Source,
@@ -564,14 +595,14 @@ fn same_bytes(
 }
 
 /// Reads until `chunk` is full or the file ends.
-fn fill(file: &mut File, chunk: &mut [u8]) -> io::Result<usize> {
-    use std::io::Read;
-
+pub(crate) fn fill(file: &mut impl io::Read, chunk: &mut [u8]) -> io::Result<usize> {
     let mut filled = 0;
     while let Some(rest) = chunk.get_mut(filled..).filter(|rest| !rest.is_empty()) {
-        match file.read(rest)? {
-            0 => break,
-            read => filled += read,
+        match file.read(rest) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
         }
     }
     Ok(filled)
@@ -606,7 +637,11 @@ fn copy_folder(
 
 /// A new folder `<milliseconds since 1970>-<session>` in `aside`, or with a number after it when
 /// the name is taken.
-fn new_aside_folder(id: &SessionId, aside: &Path, now: SystemTime) -> Result<PathBuf, CopyError> {
+pub(crate) fn new_aside_folder(
+    id: &SessionId,
+    aside: &Path,
+    now: SystemTime,
+) -> Result<PathBuf, CopyError> {
     let fail = failed("create the folder of the sessions set aside");
     if let Err(error) = store::create_private_folder(aside) {
         return Err(fail(io::Error::other(error)));
@@ -638,7 +673,7 @@ fn aside_time(name: &str) -> Option<SystemTime> {
 }
 
 /// Moves a file or a folder. Across file systems, it copies and checks before it deletes.
-fn move_entry(from: &Path, to: &Path, ticket: &CopyTicket) -> Result<(), CopyError> {
+pub(crate) fn move_entry(from: &Path, to: &Path, ticket: &CopyTicket) -> Result<(), CopyError> {
     match std::fs::rename(from, to) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {

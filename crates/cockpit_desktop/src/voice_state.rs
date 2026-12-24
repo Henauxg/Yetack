@@ -982,6 +982,7 @@ mod tests {
             selection: Selection::Single,
             requirement: Requirement::Required,
             free_text: FreeText::Accepted,
+            default_answer: None,
         };
         let question = Question {
             pending: PendingId::new("request-9".to_owned()),

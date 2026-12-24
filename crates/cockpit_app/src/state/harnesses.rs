@@ -352,6 +352,14 @@ pub(super) fn lacks(
     info(state, machine, harness).is_some_and(|info| !info.offers(capability))
 }
 
+/// Whether the machine's daemon copies the conversations of `harness` to and from other machines.
+/// An older daemon lists no program and runs Claude Code alone, whose conversations it copies.
+pub(super) fn transfers(state: &AppState, machine: MachineId, harness: HarnessKind) -> bool {
+    info(state, machine, harness).map_or(harness == HarnessKind::ClaudeCode, |info| {
+        info.offers(Capability::Transfer)
+    })
+}
+
 /// Whether the program `agent` runs in lacks `capability`, as its machine's daemon says: what
 /// needs it does not show.
 pub fn agent_lacks(state: &AppState, agent: AgentId, capability: Capability) -> bool {

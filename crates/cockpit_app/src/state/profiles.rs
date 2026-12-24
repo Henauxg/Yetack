@@ -24,7 +24,9 @@ use super::product::Product;
 use super::profile_copy::CopyProfilesForm;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::NewAgentForm;
-use super::{claude_defaults, folder_field, harnesses, past_sessions, sign_in_card, usage_words};
+use super::{
+    claude_defaults, folder_field, harnesses, past_sessions, relocate, sign_in_card, usage_words,
+};
 use crate::format;
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
@@ -1408,6 +1410,11 @@ pub(super) fn keep_state(state: &mut AppState, machine: MachineId, profile_state
 
 /// An answer to `profiles.list` from `machine`.
 pub fn listed(state: &mut AppState, machine: MachineId, result: Result<ResponseBody, String>) {
+    keep_listed(state, machine, result);
+    relocate::profiles_listed(state, machine);
+}
+
+fn keep_listed(state: &mut AppState, machine: MachineId, result: Result<ResponseBody, String>) {
     let Some(known) = state.machines.get_mut(machine) else {
         return;
     };

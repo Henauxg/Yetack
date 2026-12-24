@@ -36,6 +36,7 @@ const RAW_FOLDER: &str = "raw";
 const DETAILS_FOLDER: &str = "details";
 const SET_ASIDE_FOLDER: &str = "set-aside";
 const INCOMING_FOLDER: &str = "incoming";
+const THREAD_COPIES_FOLDER: &str = "thread-copies";
 const SCHEDULED_FOLDER: &str = "scheduled";
 const JSON_EXTENSION: &str = "json";
 const TASK_IMAGES_FOLDER: &str = "task-images";
@@ -114,6 +115,7 @@ impl StateDir {
             state.details(),
             state.scheduled(),
             state.task_images(),
+            state.thread_copies(),
         ] {
             create_private_folder(&folder)?;
         }
@@ -216,6 +218,11 @@ impl StateDir {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         }
+    }
+
+    /// `thread-copies/`: the copies of Codex threads that are not in their place for good yet.
+    pub(crate) fn thread_copies(&self) -> PathBuf {
+        self.root.join(THREAD_COPIES_FOLDER)
     }
 
     /// `scheduled/`: each agent's scheduled prompts, with their images.

@@ -103,9 +103,9 @@ pub fn latency(request: &Request) -> Option<Duration> {
         // The agent stops.
         Request::AgentExportStart(_) => 800,
         Request::SessionsExportRead(_) | Request::SessionsImportWrite(_) => 350,
-        // Claude Code starts there.
+        // The agent's program starts there.
         Request::SessionsImportFinish(_) => 1200,
-        // The original is set aside.
+        // The original is put away.
         Request::SessionsExportEnd(_) => 600,
         _ => return None,
     };
@@ -135,6 +135,7 @@ fn conversation(state: &AppState, agent: AgentId) -> Option<Conversation> {
                 bytes: SIDE_BYTES,
             },
         ],
+        harness: summary.harness,
     })
 }
 
@@ -152,7 +153,7 @@ pub fn answer(
             }),
             None => Err(refused(
                 ErrorCode::InvalidRequest,
-                "the agent has no Claude session yet",
+                "the agent has no session yet",
             )),
         },
         Request::SessionsImportStart(params) if params.folder.starts_with(READ_ONLY_FOLDER) => {

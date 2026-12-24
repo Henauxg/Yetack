@@ -270,13 +270,13 @@ pub fn listing(state: &AppState) -> Loadable<()> {
 }
 
 /// What the tab says while the daemon starts the profile's program to ask it for its sessions,
-/// which can take long. The other programs keep them in files, which the daemon reads itself.
+/// which can take long. It reads those of Claude Code itself.
 pub fn starting_program(state: &AppState) -> Option<String> {
     let form = form(state)?;
     let profile = profiles::new_agent_profile(state, form);
     let known = state.machines.get(form.machine)?;
     let asked = known.older_sessions.get(&profile) == Some(&OlderSessions::Loading);
-    (asked && harness(state) == HarnessKind::Acp).then(|| {
+    (asked && harness(state) != HarnessKind::ClaudeCode).then(|| {
         let program = profiles::product(state, form.machine, profile);
         format!("Starting {} to list its sessions…", program.named())
     })
@@ -1148,8 +1148,8 @@ mod tests {
     use crate::daemon_label::DaemonLabel;
     use crate::state::app_state::ConnectionState;
     use crate::state::fixtures::{
-        MACHINE, acp_state, codex_state, here, profile_of, state_with, summary, the_machine,
-        the_machine_mut,
+        MACHINE, acp_state, codex_state_on_an_older_daemon, here, profile_of, state_with, summary,
+        the_machine, the_machine_mut,
     };
     use crate::state::pages::PageKey;
     use crate::state::{AgentEntry, apply, requests};
@@ -1269,7 +1269,9 @@ mod tests {
     fn a_program_without_past_sessions_searches_and_looks_up_nothing() {
         let (mut state, mut drafts) = resume_tab(Vec::new());
         the_machine_mut(&mut state).harnesses =
-            the_machine(&codex_state(Vec::new())).harnesses.clone();
+            the_machine(&codex_state_on_an_older_daemon(Vec::new()))
+                .harnesses
+                .clone();
         let mut asked = |state: &mut AppState, query: &str| {
             type_in(state, &mut drafts, query, Instant::now()).len()
         };
@@ -2333,6 +2335,11 @@ mod tests {
             Some("Starting opencode to list its sessions…")
         );
         assert_eq!(starting_program(&state), None, "Claude Code starts nothing");
+        the_machine_mut(&mut state).profiles = vec![profile_of(HarnessKind::Codex, 0, "Personal")];
+        assert_eq!(
+            starting_program(&state).as_deref(),
+            Some("Starting Codex to list its sessions…")
+        );
     }
 
     #[test]

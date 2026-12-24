@@ -34,7 +34,7 @@ pub(super) fn agent_working(agent: AgentId) -> ErrorBody {
     )
 }
 
-/// The agent's `claude` ends before it moves, and takes no more input.
+/// The agent's process ends before it moves, and takes no more input.
 pub(super) fn agent_moving(agent: AgentId) -> ErrorBody {
     ErrorBody::new(
         ErrorCode::AgentRunning,
@@ -50,9 +50,9 @@ pub(super) fn agent_restarting(agent: AgentId) -> ErrorBody {
     )
 }
 
-/// The agent has no Claude session yet, before its process reported one.
+/// The agent has no session yet: its program makes one with the first prompt.
 pub(super) fn no_session(agent: AgentId) -> ErrorBody {
-    invalid(format!("agent {} has no Claude session yet", agent.get()))
+    invalid(format!("agent {} has no session yet", agent.get()))
 }
 
 /// Codex has every level of the protocol. Claude Code lacks one, and an ACP agent has none.
@@ -68,6 +68,10 @@ pub(super) fn no_mode(harness: HarnessKind, mode: PermissionMode) -> ErrorBody {
 
 pub(super) fn invalid(message: String) -> ErrorBody {
     ErrorBody::new(ErrorCode::InvalidRequest, message)
+}
+
+pub(super) fn unsupported(message: String) -> ErrorBody {
+    ErrorBody::new(ErrorCode::Unsupported, message)
 }
 
 pub(super) fn internal(message: String) -> ErrorBody {

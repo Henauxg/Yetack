@@ -92,8 +92,8 @@ impl From<CallStage> for StepState {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        AnswerState, Approval, ApprovalAnswer, ApprovalDecision, ItemId, NoticeKind, PendingId,
-        UserMessage,
+        AllowOnce, AnswerState, Approval, ApprovalAnswer, ApprovalDecision, ItemId, NoticeKind,
+        PendingId, UserMessage,
     };
 
     use super::*;
@@ -122,6 +122,7 @@ mod tests {
             answer,
             tool_call: None,
             always: Vec::new(),
+            allow_once: AllowOnce::Offered,
         })
     }
 

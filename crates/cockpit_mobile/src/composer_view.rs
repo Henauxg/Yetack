@@ -266,7 +266,9 @@ fn placeholder(status: AgentStatus, program: Product) -> String {
 mod tests {
     use std::time::Duration;
 
-    use cockpit_app::state::fixtures::{acp_state, codex_state, state_with, summary};
+    use cockpit_app::state::fixtures::{
+        acp_state, codex_state, codex_state_on_an_older_daemon, state_with, summary,
+    };
     use cockpit_app::state::{self, Loadable, Utf16Offset};
     use cockpit_protocol::{
         AgentDetails, AgentOption, AgentOptionCategory, AgentOptionId, AgentOptionValue, Base64,
@@ -398,7 +400,7 @@ mod tests {
 
     #[test]
     fn a_program_without_commands_has_a_menu_of_actions_alone() {
-        let state = codex_state(vec![summary(1, AgentStatus::Idle)]);
+        let state = codex_state_on_an_older_daemon(vec![summary(1, AgentStatus::Idle)]);
 
         let rows = menu_rows(&state, &Drafts::default(), agent()).unwrap();
 

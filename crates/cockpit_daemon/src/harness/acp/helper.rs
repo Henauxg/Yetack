@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 use std::io;
-use std::path::Path;
 use std::time::Duration;
 
 use acp_protocol::{
@@ -15,14 +14,12 @@ use tokio::time;
 
 use crate::harness::acp::{AcpCommand, wire};
 use crate::harness::helper_process::HelperProcess;
-use crate::sessions;
+use crate::harness::kept_session::{self, KeptSession, MAX_LISTED};
 
 /// How long the program has to start and list its sessions. A first start can take most of a
 /// minute.
 const LIST_TIME: Duration = Duration::from_secs(90);
 const MAX_PAGES: usize = 50;
-/// The most sessions the daemon keeps of a list.
-const MAX_LISTED: usize = 2_000;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum HelperError {
@@ -87,14 +84,8 @@ pub(crate) async fn past_sessions(
     let listed = time::timeout(LIST_TIME, listed)
         .await
         .unwrap_or(Err(HelperError::TimedOut))?;
-    let mut sessions: Vec<PastSession> = listed
-        .into_iter()
-        .filter_map(|session| past_session(session, profile))
-        .collect();
-    sessions.sort_by(|left, right| {
-        (right.last_activity, &right.id).cmp(&(left.last_activity, &left.id))
-    });
-    Ok(sessions)
+    let listed = listed.into_iter().map(kept_session);
+    Ok(kept_session::past_sessions(listed, profile))
 }
 
 async fn list(helper: &mut Helper, sign_in: String) -> Result<Vec<ListedSession>, HelperError> {
@@ -138,31 +129,14 @@ async fn list(helper: &mut Helper, sign_in: String) -> Result<Vec<ListedSession>
     Ok(sessions)
 }
 
-/// `None` for a session in no folder of this machine, which no agent can start in.
-fn past_session(listed: ListedSession, profile: ProfileId) -> Option<PastSession> {
-    if !listed.cwd.is_absolute() {
-        return None;
-    }
-    let title = listed
-        .title
-        .map(|title| sessions::shorten(&sessions::one_line(&title)))
-        .filter(|title| !title.is_empty());
-    Some(PastSession {
+fn kept_session(listed: ListedSession) -> KeptSession {
+    KeptSession {
         id: SessionId::new(listed.session_id.as_str().to_owned()),
-        title: title.unwrap_or_else(|| untitled(&listed.cwd)),
-        last_activity: listed
-            .updated_at
-            .and_then(|text| read_time(&text))
-            .unwrap_or(Timestamp::from_unix_millis(0)),
         folder: listed.cwd,
-        turns: 0,
+        title: listed.title,
         first_prompt: None,
-        profile,
-    })
-}
-
-fn untitled(folder: &Path) -> String {
-    cockpit_protocol::default_title(None, folder)
+        last_activity: listed.updated_at.and_then(|text| read_time(&text)),
+    }
 }
 
 fn read_time(text: &str) -> Option<Timestamp> {
@@ -179,8 +153,8 @@ mod tests {
 
     fn read(listed: Value) -> Option<PastSession> {
         let listed = SessionList::try_from(json!({"sessions": [listed]})).unwrap();
-        let mut sessions = listed.sessions.into_iter();
-        past_session(sessions.next().unwrap(), ProfileId::new(1))
+        let sessions = listed.sessions.into_iter().map(kept_session);
+        kept_session::past_sessions(sessions, ProfileId::new(1)).pop()
     }
 
     #[test]
@@ -201,8 +175,7 @@ mod tests {
 
         assert_eq!(told.title, "Fix the cart");
         assert_eq!(told.last_activity.unix_millis(), 1_772_618_400_250);
-        assert_eq!(bare.title, untitled(Path::new(folder)));
+        assert_eq!(bare.title, "shop");
         assert_eq!(bare.last_activity.unix_millis(), 0);
-        assert_eq!(read(json!({"sessionId": "s1", "cwd": "shop"})), None);
     }
 }

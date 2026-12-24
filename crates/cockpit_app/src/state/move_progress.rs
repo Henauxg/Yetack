@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use std::path::PathBuf;
 
 use cockpit_protocol::{
-    AgentId, ByteCount, MemoryCopy, MoveProgress, MoveStep, ProfileId, TransferAction,
+    AgentId, ByteCount, HarnessKind, MemoryCopy, MoveProgress, MoveStep, ProfileId, TransferAction,
 };
 
 use super::actions;
@@ -240,6 +240,8 @@ struct Names {
     folder: String,
     /// "Claude Code", which starts there.
     program: &'static str,
+    /// Codex archives a conversation that moved. Yetack sets one of Claude Code aside.
+    archives: bool,
 }
 
 impl Names {
@@ -251,6 +253,10 @@ impl Names {
             other_machine: from != to.machine,
             folder: relocate::short_folder(&to.folder),
             program: Product::of_agent(state, to.agent).name(),
+            archives: state
+                .agents
+                .get(&to.agent)
+                .is_some_and(|entry| entry.summary.harness == HarnessKind::Codex),
         }
     }
 
@@ -281,14 +287,20 @@ impl Names {
             }
             (StepKind::Start, false) => format!("Starting {} in {}", self.program, self.folder),
             (StepKind::Start, true) => format!("Started {} in {}", self.program, self.folder),
-            (StepKind::SetAside, false) if self.other_machine => {
-                format!("Setting the old copy aside on {from}")
+            (StepKind::SetAside, done) if self.other_machine => {
+                format!("{} on {from}", self.put_away(done))
             }
-            (StepKind::SetAside, true) if self.other_machine => {
-                format!("Set the old copy aside on {from}")
-            }
-            (StepKind::SetAside, false) => "Setting the old copy aside".to_owned(),
-            (StepKind::SetAside, true) => "Set the old copy aside".to_owned(),
+            (StepKind::SetAside, done) => self.put_away(done).to_owned(),
+        }
+    }
+
+    /// What becomes of the original once the conversation moved.
+    fn put_away(&self, done: bool) -> &'static str {
+        match (self.archives, done) {
+            (false, false) => "Setting the old copy aside",
+            (false, true) => "Set the old copy aside",
+            (true, false) => "Archiving the old copy",
+            (true, true) => "Archived the old copy",
         }
     }
 
@@ -299,6 +311,7 @@ impl Names {
             StepKind::Copy => "copying the conversation".to_owned(),
             StepKind::Send => "sending the conversation".to_owned(),
             StepKind::Start => format!("starting {}", self.program),
+            StepKind::SetAside if self.archives => "archiving the old copy".to_owned(),
             StepKind::SetAside => "setting the old copy aside".to_owned(),
         }
     }
@@ -445,7 +458,7 @@ pub(super) fn transfer_steps(run: &TransferRun) -> (Vec<StepKind>, usize) {
         steps.push(StepKind::SetAside);
     }
     let at = run.at();
-    // A fork's export ends as Claude Code starts there, and a stopped agent's export stops nothing.
+    // A fork's export ends as its program starts there, and a stopped agent's export stops nothing.
     let at = match at {
         StepKind::SetAside if run.action == RelocateAction::Fork => StepKind::Start,
         StepKind::Stop if !steps.contains(&StepKind::Stop) => StepKind::Send,
@@ -607,9 +620,8 @@ pub(super) fn done_words(state: &AppState, to: &Destination) -> String {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        AgentStatus, Base64, Catchup, Conversation, HarnessKind, Mark, Method, PlanUsage, Request,
-        ResponseBody, SessionId, Settings, Snapshot, TransferAction, TransferFile, TransferId,
-        TransferPart,
+        AgentStatus, Base64, Catchup, Conversation, Mark, Method, PlanUsage, Request, ResponseBody,
+        SessionId, Settings, Snapshot, TransferAction, TransferFile, TransferId, TransferPart,
     };
 
     use super::*;
@@ -780,7 +792,16 @@ mod tests {
         let run = of_form(&state, form(&state)).unwrap();
 
         assert_eq!(run.lines(&state)[2].text, "Starting Codex in …/shop_fix");
+        assert_eq!(run.lines(&state)[3].text, "Archiving the old copy");
         assert_eq!(run.bar_text(&state), "Moving to …/shop_fix: starting Codex");
+
+        arrived(&mut state, progress(MoveStep::SetAside, None));
+
+        let run = of_form(&state, form(&state)).unwrap();
+        assert_eq!(
+            run.bar_text(&state),
+            "Moving to …/shop_fix: archiving the old copy"
+        );
     }
 
     #[test]
@@ -1144,6 +1165,7 @@ mod tests {
                 name: String::new(),
                 bytes: 8,
             }],
+            harness: HarnessKind::ClaudeCode,
         }
     }
 

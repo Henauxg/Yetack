@@ -1,0 +1,52 @@
+{
+  "data": [
+    {
+      "id": "thread-1",
+      "sessionId": "thread-1",
+      "forkedFromId": null,
+      "parentThreadId": null,
+      "preview": "Fix the cart",
+      "ephemeral": false,
+      "modelProvider": "openai",
+      "createdAt": 1700000000,
+      "updatedAt": 1700003600,
+      "status": {
+        "type": "notLoaded"
+      },
+      "path": "/home/sam/.codex/sessions/2023/11/14/rollout-thread-1.jsonl",
+      "cwd": "/srv/shop",
+      "cliVersion": "0.171.0",
+      "source": "cli",
+      "agentNickname": null,
+      "agentRole": null,
+      "gitInfo": null,
+      "name": "Cart totals",
+      "turns": []
+    },
+    {
+      "id": "thread-2",
+      "sessionId": "thread-2",
+      "forkedFromId": null,
+      "parentThreadId": null,
+      "preview": "Read the notes\nand sum them up",
+      "ephemeral": false,
+      "modelProvider": "openai",
+      "createdAt": 1700000000,
+      "updatedAt": 1700000100,
+      "status": {
+        "type": "notLoaded"
+      },
+      "path": "/home/sam/.codex/sessions/2023/11/14/rollout-thread-2.jsonl",
+      "cwd": "/srv/shop",
+      "cliVersion": "0.171.0",
+      "source": "cli",
+      "agentNickname": null,
+      "agentRole": null,
+      "gitInfo": null,
+      "name": null,
+      "turns": []
+    }
+  ],
+  "nextCursor": "page-2",
+  "backwardsCursor": "page-0"
+}

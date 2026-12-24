@@ -87,11 +87,38 @@ pub fn codex_state(summaries: Vec<AgentSummary>) -> AppState {
     the_machine_mut(&mut state).harnesses = vec![HarnessInfo {
         kind: HarnessKind::Codex,
         capabilities: vec![
+            Capability::Fork,
+            Capability::ChangeFolder,
+            Capability::Transfer,
+            Capability::PastSessions,
             Capability::PlanUsage,
+            Capability::McpServers,
+            Capability::ReloadSkills,
+            Capability::SlashCommands,
             Capability::CodeSignIn,
             Capability::ModelList,
         ],
     }];
+    state
+}
+
+/// As `codex_state`, on an older daemon, which has neither commands nor past sessions for Codex, and
+/// neither forks nor moves its agents.
+pub fn codex_state_on_an_older_daemon(summaries: Vec<AgentSummary>) -> AppState {
+    let mut state = codex_state(summaries);
+    for harness in &mut the_machine_mut(&mut state).harnesses {
+        harness.capabilities.retain(|capability| {
+            !matches!(
+                capability,
+                Capability::Fork
+                    | Capability::ChangeFolder
+                    | Capability::Transfer
+                    | Capability::PastSessions
+                    | Capability::ReloadSkills
+                    | Capability::SlashCommands
+            )
+        });
+    }
     state
 }
 

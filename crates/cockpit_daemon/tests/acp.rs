@@ -18,13 +18,13 @@ use cockpit_protocol::{
     AcpProgram, AgentDetails, AgentId, AgentOptionCategory, AgentOptionId, AgentOptionValue,
     AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState, Approval,
     ApprovalAnswer, ApprovalDecision, Base64, Catchup, CredentialSource, Decline, Effort,
-    ErrorBody, ErrorCode, Event, HarnessKind, HarnessVersion, HistoryParams, Image, ImageMediaType,
-    ItemBody, ItemId, PastSession, PendingId, PermissionMode, ProfileAddParams,
-    ProfileChangeParams, ProfileId, Prompt, PromptDelivery, PromptParams, Question, QuestionAnswer,
-    QueuedPromptParams, RenameParams, Request, ResponseBody, SessionCursor, SessionId,
-    SessionResumeParams, SessionsOlderParams, SetEffortParams, SetModeParams, SetModelParams,
-    SetOptionParams, SignIn, StartParams, TaskStatus, ToolCall, ToolCallStatus, TranscriptItem,
-    TurnEnd, TurnOutcome, WaitingState,
+    ErrorBody, ErrorCode, Event, ExportStartParams, HarnessKind, HarnessVersion, HistoryParams,
+    Image, ImageMediaType, ItemBody, ItemId, MemoryCopy, PastSession, PendingId, PermissionMode,
+    ProfileAddParams, ProfileChangeParams, ProfileId, Prompt, PromptDelivery, PromptParams,
+    Question, QuestionAnswer, QueuedPromptParams, RenameParams, Request, ResponseBody,
+    SessionCursor, SessionId, SessionResumeParams, SessionsOlderParams, SetEffortParams,
+    SetModeParams, SetModelParams, SetOptionParams, SignIn, StartParams, TaskStatus, ToolCall,
+    ToolCallStatus, TranscriptItem, TransferAction, TurnEnd, TurnOutcome, WaitingState,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -799,6 +799,23 @@ async fn a_prompt_during_a_turn_waits_for_its_end() {
 }
 
 #[tokio::test]
+async fn an_agent_does_not_leave_for_another_machine() {
+    let mut acp = Daemon::agent("one").await;
+    acp.until_turns(1).await;
+    let params = ExportStartParams {
+        agent: acp.agent,
+        action: TransferAction::Move,
+        memory: MemoryCopy::Leave,
+    };
+
+    let refused = acp.ask(Request::AgentExportStart(params)).await;
+    acp.prompt("two").await;
+    acp.until_turns(2).await;
+
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Unsupported);
+}
+
+#[tokio::test]
 async fn an_agent_goes_on_after_the_daemon_restarts() {
     for args in ["", "--old"] {
         let mut daemon = Daemon::start(args).await;
@@ -1045,7 +1062,12 @@ async fn an_agent_shows_the_options_of_its_program() {
     daemon.choose("llm", choice("other-model")).await.unwrap();
     daemon.until_option("llm", &choice("other-model")).await;
     assert_eq!(daemon.option("tone"), Some(choice("plain")));
-    assert_eq!(daemon.summary().model.as_deref(), Some("other-model"));
+    // The agent's summary comes in an event of its own.
+    daemon
+        .until("the summary has the model", |daemon| {
+            daemon.summary().model.as_deref() == Some("other-model")
+        })
+        .await;
 
     for (option, value) in [
         ("gone", choice("dry")),

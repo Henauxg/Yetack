@@ -324,8 +324,11 @@ where
                             break Err(HubGone);
                         }
                     }
-                    Ok(Some(ReadLine::TooLong { bytes })) => {
+                    Ok(Some(ReadLine::TooLong { start, bytes })) => {
                         tracing::warn!(bytes, "skipped a line from claude longer than the maximum");
+                        if self.skipped(&start).await.is_err() {
+                            break Err(HubGone);
+                        }
                     }
                     Ok(None) => break Ok(()),
                     Err(error) => {
@@ -411,6 +414,18 @@ where
         let mut out = Vec::new();
         let received = self.wire.receive(line, &mut out);
         self.send(out);
+        self.take(received).await
+    }
+
+    /// A line too long to read, which begins with `start`.
+    async fn skipped(&mut self, start: &str) -> Result<(), HubGone> {
+        let mut out = Vec::new();
+        let received = self.wire.skipped(start, &mut out);
+        self.send(out);
+        self.take(received).await
+    }
+
+    async fn take(&mut self, received: Received) -> Result<(), HubGone> {
         match received {
             Received::Answer { id, result } => self.answered(&id, result).await,
             Received::Message(message) => self.report(ProcessEvent::Message(message)).await,
@@ -443,14 +458,20 @@ where
         .await
     }
 
-    /// Fails the control requests past their deadline, and kills a process past its stop
-    /// deadline.
+    /// Fails the control requests past their deadline, has the wire go on without an answer that
+    /// did not come, and kills a process past its stop deadline.
     async fn expire(&mut self) -> Result<(), HubGone> {
         let now = Instant::now();
         if self.stop_deadline.is_some_and(|deadline| deadline <= now) {
             self.stop_deadline = None;
             tracing::warn!("claude did not exit after its stdin closed: killing it");
             self.kill_tree();
+        }
+        if self.wire.deadline().is_some_and(|deadline| deadline <= now) {
+            let mut out = Vec::new();
+            let received = self.wire.expire(&mut out);
+            self.send(out);
+            self.take(received).await?;
         }
         let expired: Vec<RequestId> = self
             .pending
@@ -472,7 +493,10 @@ where
 
     fn next_deadline(&self) -> Option<Instant> {
         let controls = self.pending.values().map(|control| control.deadline);
-        controls.chain(self.stop_deadline).min()
+        controls
+            .chain(self.stop_deadline)
+            .chain(self.wire.deadline())
+            .min()
     }
 
     fn close_stdin(&mut self) {
@@ -614,7 +638,7 @@ async fn read_stderr(stderr: ChildStderr, lines: mpsc::Sender<String>) {
     while let Ok(Some(line)) = reader.next().await {
         let text = match line {
             ReadLine::Line(text) => text,
-            ReadLine::TooLong { bytes } => format!("[a stderr line of {bytes} bytes]"),
+            ReadLine::TooLong { bytes, .. } => format!("[a stderr line of {bytes} bytes]"),
         };
         if lines.send(text).await.is_err() {
             return;

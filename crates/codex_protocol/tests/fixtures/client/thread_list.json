@@ -1,0 +1,9 @@
+{
+  "id": 1,
+  "method": "thread/list",
+  "params": {
+    "limit": 50,
+    "sortKey": "updated_at",
+    "modelProviders": []
+  }
+}

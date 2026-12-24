@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime};
 
 use cockpit_protocol::{
     AcpProgram, AgentDetails, AgentOption, AgentOptionCategory, AgentOptionChoice, AgentOptionId,
-    AgentOptionValue, AgentStatus, AgentSummary, AlwaysChoice, AlwaysChoiceId, AnswerState,
-    Approval, ChangedFile, ClaudeCommandLine, ContextUsage, CostUsd, CredentialSource,
+    AgentOptionValue, AgentStatus, AgentSummary, AllowOnce, AlwaysChoice, AlwaysChoiceId,
+    AnswerState, Approval, ChangedFile, ClaudeCommandLine, ContextUsage, CostUsd, CredentialSource,
     FolderVariable, HarnessKind, HarnessVersion, ItemBody, ItemId, PendingId, PermissionMode,
     Profile, ProfileId, ToolCall, ToolCallStatus, ToolKind, TranscriptItem,
 };
@@ -143,6 +143,7 @@ fn approval(tool_call: Option<ItemId>) -> ItemBody {
             id: AlwaysChoiceId::new("always".to_owned()),
             name: "Always allow".to_owned(),
         }],
+        allow_once: AllowOnce::Offered,
     })
 }
 

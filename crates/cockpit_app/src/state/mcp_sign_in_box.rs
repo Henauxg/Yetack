@@ -3,11 +3,12 @@
 
 use std::time::Instant;
 
-use cockpit_protocol::{AgentId, McpServer, McpServerStatus};
+use cockpit_protocol::{AgentId, Capability, HarnessKind, McpServer, McpServerStatus};
 
 use super::app_state::AppState;
-use super::mcp_auth_check;
+use super::codex_mcp_login::{self, TerminalSignIn};
 use super::mcp_sign_in::{self, Finish, FinishStep, SignIn};
+use super::{harnesses, mcp_auth_check};
 use crate::format;
 
 pub const SIGN_IN: &str = "Sign in";
@@ -25,6 +26,8 @@ pub enum SignInStage {
     Checking,
     /// The server needs a sign-in, and none runs.
     Offer,
+    /// The server needs a sign-in, which the agent's program makes in a terminal alone.
+    InTerminal(TerminalSignIn),
     Step(SignIn),
 }
 
@@ -37,13 +40,23 @@ pub enum BoxTone {
 }
 
 impl SignInStage {
-    /// The box of `server`'s page. `None` for a server that needs no sign-in.
+    /// The box of `server`'s page. `None` for a server that needs no sign-in, and while the app
+    /// does not know how the agent's program makes one.
     pub fn of(state: &AppState, agent: AgentId, server: &McpServer, now: Instant) -> Option<Self> {
         if let Some(sign_in) = mcp_sign_in::shown(state, agent, &server.name, now) {
             return Some(Self::Step(sign_in));
         }
         if server.status != McpServerStatus::NeedsAuth {
             return None;
+        }
+        if harnesses::agent_lacks(state, agent, Capability::McpSignIn) {
+            let harness = state.agents.get(&agent)?.summary.harness;
+            return match harness {
+                HarnessKind::Codex => {
+                    codex_mcp_login::of(state, agent, &server.name).map(Self::InTerminal)
+                }
+                HarnessKind::ClaudeCode | HarnessKind::Acp => None,
+            };
         }
         Some(
             if mcp_auth_check::checked_already(state, agent, &server.name) {
@@ -58,7 +71,7 @@ impl SignInStage {
         match self {
             Self::Step(SignIn::SignedIn { .. }) => BoxTone::Done,
             Self::Step(SignIn::Failed(_)) => BoxTone::Failed,
-            Self::Checking | Self::Offer | Self::Step(_) => BoxTone::Waiting,
+            Self::Checking | Self::Offer | Self::InTerminal(_) | Self::Step(_) => BoxTone::Waiting,
         }
     }
 
@@ -77,6 +90,7 @@ impl SignInStage {
                 Some("Signed in. Waiting for the server to connect…")
             }
             Self::Offer
+            | Self::InTerminal(_)
             | Self::Step(
                 SignIn::InBrowser(_)
                 | SignIn::SignedIn { .. }
@@ -89,6 +103,19 @@ impl SignInStage {
 
 pub fn offer_text(server: &str) -> String {
     format!("{server} needs you to sign in.")
+}
+
+/// How to sign in where only a terminal can. The command, if there is one, shows below.
+pub fn in_terminal_text(server: &str, machine: &str, sign_in: &TerminalSignIn) -> String {
+    let needs = offer_text(server);
+    match sign_in {
+        TerminalSignIn::Command(_) => {
+            format!("{needs} Run this in a terminal on {machine}, then reconnect the server.")
+        }
+        TerminalSignIn::UnsafeName => format!(
+            "{needs} Its name is not safe to paste in a terminal: rename it in Codex’s configuration, then sign in with codex mcp login on {machine}."
+        ),
+    }
 }
 
 /// Where the sign-in goes, for the button that starts it.
@@ -147,6 +174,7 @@ mod tests {
     use cockpit_protocol::AgentStatus;
 
     use super::*;
+    use crate::state::fixtures::codex_state;
     use crate::state::mcp_auth_check::AuthCheck;
     use crate::state::{state_with, summary};
 
@@ -165,6 +193,9 @@ mod tests {
         };
         let key = (agent, builds.name.clone());
 
+        let codex = codex_state(vec![summary(1, AgentStatus::Idle)]);
+
+        let not_for_codex = SignInStage::of(&codex, agent, &builds, now);
         let before = SignInStage::of(&state, agent, &builds, now);
         state
             .ui
@@ -176,6 +207,7 @@ mod tests {
         state.ui.mcp_sign_ins.clear();
         builds.status = McpServerStatus::Connected;
 
+        assert_eq!(not_for_codex, None);
         assert_eq!(before, Some(SignInStage::Checking));
         assert_eq!(checked, Some(SignInStage::Offer));
         assert_eq!(started, Some(SignInStage::Step(SignIn::Starting)));

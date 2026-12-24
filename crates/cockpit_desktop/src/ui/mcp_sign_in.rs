@@ -3,6 +3,7 @@
 
 use std::time::Instant;
 
+use cockpit_app::state::codex_mcp_login::TerminalSignIn;
 use cockpit_app::state::mcp_reconnect;
 use cockpit_app::state::mcp_sign_in::{self, Finish, SignIn};
 use cockpit_app::state::mcp_sign_in_box::{self, BoxTone, SignInStage};
@@ -13,6 +14,7 @@ use dioxus::prelude::*;
 use crate::browser;
 use crate::connection::{Clock, Cockpit};
 use crate::ui::presence::use_presence;
+use crate::ui::profiles::CommandBox;
 
 /// What a listener's failure calls the device the app runs on.
 const THIS_DEVICE: &str = "this computer";
@@ -83,6 +85,14 @@ fn SignInBody(agent: AgentId, server: String, stage: SignInStage, machine: Strin
                     onclick: start,
                     "{mcp_sign_in_box::SIGN_IN}"
                 }
+            }
+        },
+        SignInStage::InTerminal(sign_in) => rsx! {
+            p { class: "mcp-sign-in-text",
+                "{mcp_sign_in_box::in_terminal_text(&server, &machine, &sign_in)}"
+            }
+            if let TerminalSignIn::Command(command) = sign_in {
+                CommandBox { command }
             }
         },
         SignInStage::Step(SignIn::InBrowser(waiting)) => rsx! {

@@ -268,7 +268,7 @@ mod tests {
     use std::time::Duration;
 
     use cockpit_protocol::{
-        AgentStatus, ApprovalAnswer, AskedQuestion, Base64, CostUsd, Decline, FreeText,
+        AgentStatus, AllowOnce, ApprovalAnswer, AskedQuestion, Base64, CostUsd, Decline, FreeText,
         HarnessKind, HistoryPage, Image, ImageMediaType, OlderItems, PendingId, PlanAnswer,
         QuestionAnswer, QuestionOption, Requirement, Selection, TokenUsage, UserMessage,
     };
@@ -336,6 +336,7 @@ mod tests {
                 selection: Selection::Single,
                 requirement: Requirement::Required,
                 free_text: FreeText::Accepted,
+                default_answer: None,
             }],
             answer: AnswerState::Answered(vec![QuestionAnswer {
                 selected: vec!["Unit".to_owned()],
@@ -492,6 +493,7 @@ Thanks
                 answer,
                 tool_call: Some(ItemId::new(call)),
                 always: Vec::new(),
+                allow_once: AllowOnce::Offered,
             })
         };
         let plan = |answer| {
@@ -595,6 +597,7 @@ Context usage
                 selection: Selection::Single,
                 requirement: Requirement::Required,
                 free_text: FreeText::Accepted,
+                default_answer: None,
             }],
             answer: AnswerState::Answered(vec![QuestionAnswer {
                 selected: Vec::new(),
@@ -633,6 +636,7 @@ Context usage
                     selection: Selection::Single,
                     requirement: Requirement::Optional,
                     free_text: FreeText::Accepted,
+                    default_answer: None,
                 }],
                 answer,
                 decline,
@@ -660,6 +664,7 @@ Context usage
                 selection: Selection::Single,
                 requirement: Requirement::Required,
                 free_text: FreeText::Accepted,
+                default_answer: None,
             }],
             answer: AnswerState::Answered(vec![QuestionAnswer {
                 selected: Vec::new(),

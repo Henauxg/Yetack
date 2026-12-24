@@ -8,6 +8,7 @@ pub(crate) mod codex;
 mod command;
 mod harness_kind;
 mod helper_process;
+mod kept_session;
 mod lines;
 mod reports;
 mod window_reading;

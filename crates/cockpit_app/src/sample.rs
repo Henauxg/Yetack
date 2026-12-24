@@ -7,19 +7,19 @@ use std::time::{Duration, SystemTime};
 
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    AgentDetails, AgentId, AgentStatus, AgentSummary, AnswerState, Approval, ApprovalAnswer,
-    ApprovalDecision, AskedQuestion, BackgroundTask, BackgroundTaskId, BackgroundTaskKind,
-    BackgroundTaskStatus, Base64, Capability, ChangedFile, CommandKind, ContextCategory,
-    ContextUsage, CostUsd, Decline, EditTexts, Effort, EffortSource, ErrorBody, ErrorCode,
-    FileEdit, FreeText, HarnessInfo, HarnessKind, HarnessModel, HarnessModels, HarnessVersion,
-    HistoryPage, Image, ImageMediaType, ItemBody, ItemId, Mark, McpScope, McpServer,
-    McpServerStatus, McpTool, McpTransport, NoticeKind, OlderItems, PendingId, PermissionMode,
-    Plan, PlanUsage, Position, ProfileId, PromptId, Question, QuestionAnswer, QuestionOption,
-    RELEASE_VERSION, RateLimitStatus, Repository, Request, Requirement, ResponseBody, Selection,
-    SessionId, SessionUse, SignInWait, SlashCommand, Subagent, SubagentRun, SubagentStatus,
-    SubagentToolCall, TaskListItem, TaskProgress, TaskStatus, Timestamp, TokenUsage, ToolCall,
-    ToolCallStatus, ToolKind, TranscriptItem, TurnEnd, TurnOutcome, UsageWindow, UserMessage,
-    WaitingPrompt, WaitingState, WindowUsage,
+    AgentDetails, AgentId, AgentStatus, AgentSummary, AllowOnce, AnswerState, Approval,
+    ApprovalAnswer, ApprovalDecision, AskedQuestion, BackgroundTask, BackgroundTaskId,
+    BackgroundTaskKind, BackgroundTaskStatus, Base64, Capability, ChangedFile, CommandKind,
+    ContextCategory, ContextUsage, CostUsd, Decline, EditTexts, Effort, EffortSource, ErrorBody,
+    ErrorCode, FileEdit, FreeText, HarnessInfo, HarnessKind, HarnessModel, HarnessModels,
+    HarnessVersion, HistoryPage, Image, ImageMediaType, ItemBody, ItemId, Mark, McpScope,
+    McpServer, McpServerStatus, McpTool, McpTransport, NoticeKind, OlderItems, PendingId,
+    PermissionMode, Plan, PlanUsage, Position, ProfileId, PromptId, Question, QuestionAnswer,
+    QuestionOption, RELEASE_VERSION, RateLimitStatus, Repository, Request, Requirement,
+    ResponseBody, Selection, SessionId, SessionUse, SignInWait, SlashCommand, Subagent,
+    SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem, TaskProgress, TaskStatus,
+    Timestamp, TokenUsage, ToolCall, ToolCallStatus, ToolKind, TranscriptItem, TurnEnd,
+    TurnOutcome, UsageWindow, UserMessage, WaitingPrompt, WaitingState, WindowUsage,
 };
 use serde_json::Value;
 
@@ -631,7 +631,22 @@ fn mcp_servers() -> Vec<McpServer> {
     ]
 }
 
-/// The slash commands every sample agent offers.
+/// The slash commands of the sample agents that run in `harness`.
+pub fn commands_of(harness: HarnessKind) -> Vec<SlashCommand> {
+    let mut commands = commands();
+    match harness {
+        HarnessKind::ClaudeCode => {}
+        // Its skills, and the two commands the daemon gives it.
+        HarnessKind::Codex => commands.retain(|command| {
+            command.kind == CommandKind::Skill
+                || matches!(command.name.as_str(), "compact" | "clear")
+        }),
+        HarnessKind::Acp => commands.clear(),
+    }
+    commands
+}
+
+/// The slash commands of the sample agents that run in Claude Code.
 pub fn commands() -> Vec<SlashCommand> {
     let command = |name: &str, description: &str, kind: CommandKind| SlashCommand {
         name: name.to_owned(),
@@ -797,6 +812,7 @@ pub fn harnesses() -> Vec<HarnessInfo> {
                 Capability::PlanMode,
                 Capability::PlanUsage,
                 Capability::McpServers,
+                Capability::McpToggle,
                 Capability::McpSignIn,
                 Capability::McpRemove,
                 Capability::ReloadSkills,
@@ -810,7 +826,14 @@ pub fn harnesses() -> Vec<HarnessInfo> {
         HarnessInfo {
             kind: HarnessKind::Codex,
             capabilities: vec![
+                Capability::Fork,
+                Capability::ChangeFolder,
+                Capability::Transfer,
+                Capability::PastSessions,
                 Capability::PlanUsage,
+                Capability::McpServers,
+                Capability::ReloadSkills,
+                Capability::SlashCommands,
                 Capability::CodeSignIn,
                 Capability::ModelList,
             ],
@@ -900,7 +923,8 @@ fn file_edit(folder: &str, path: &str, old_text: &str, new_text: &str) -> ItemBo
     })
 }
 
-/// Codex tells how full the window is, and not what fills it. It has no MCP servers to show.
+/// Codex tells how full the window is, and not what fills it. It does not say which program runs
+/// an MCP server, nor which settings name it.
 fn codex_details(tokens: u32, changed_files: Vec<ChangedFile>) -> AgentDetails {
     const WINDOW: u32 = 400_000;
     AgentDetails {
@@ -911,6 +935,42 @@ fn codex_details(tokens: u32, changed_files: Vec<ChangedFile>) -> AgentDetails {
             percent: u8::try_from(tokens / (WINDOW / 100)).unwrap_or(100),
             categories: Vec::new(),
         }),
+        mcp_servers: vec![
+            McpServer {
+                name: "tickets".to_owned(),
+                status: McpServerStatus::Connected,
+                error: None,
+                version: Some("0.9.2".to_owned()),
+                transport: Some(McpTransport::Http {
+                    url: "https://tickets.example.com/mcp".to_owned(),
+                }),
+                scope: None,
+                tools: vec![
+                    tool("list_tickets", "Lists the open tickets", true, false, 0),
+                    tool("close_ticket", "Closes a ticket", false, true, 0),
+                ],
+            },
+            McpServer {
+                name: "metrics".to_owned(),
+                status: McpServerStatus::Failed,
+                error: Some("The server did not start within 10 seconds.".to_owned()),
+                version: None,
+                transport: None,
+                scope: None,
+                tools: Vec::new(),
+            },
+            McpServer {
+                name: "wiki".to_owned(),
+                status: McpServerStatus::NeedsAuth,
+                error: None,
+                version: None,
+                transport: Some(McpTransport::Http {
+                    url: "https://wiki.example.com/mcp".to_owned(),
+                }),
+                scope: None,
+                tools: Vec::new(),
+            },
+        ],
         ..AgentDetails::default()
     }
 }
@@ -997,6 +1057,7 @@ fn codex_agent(now: SystemTime) -> SampleAgent {
             answer: AnswerState::Waiting,
             tool_call: push,
             always: Vec::new(),
+            allow_once: AllowOnce::Offered,
         }),
     ));
     let changed = |path: &str, lines_added| ChangedFile {
@@ -1145,9 +1206,11 @@ pub fn answer(
                 last_seq: None,
             })
         }
-        Request::AgentCommands(params) => sample(&params.agent).map(|_| ResponseBody::Commands {
-            commands: commands(),
-        }),
+        Request::AgentCommands(params) => {
+            sample(&params.agent).map(|sample| ResponseBody::Commands {
+                commands: commands_of(sample.summary.harness),
+            })
+        }
         Request::ProfilesModels(_) => Ok(ResponseBody::Models(codex_models())),
         Request::AgentListDir(params) => {
             sample(&params.agent).and_then(|_| files::list_dir(&params.path))
@@ -1516,6 +1579,7 @@ fn question_agent(now: SystemTime) -> SampleAgent {
                     selection: Selection::Single,
                     requirement: Requirement::Required,
                     free_text: FreeText::Accepted,
+                    default_answer: None,
                 }],
                 answer: AnswerState::Answered(vec![QuestionAnswer {
                     selected: vec!["0.4.0".to_owned()],
@@ -1551,6 +1615,7 @@ fn question_agent(now: SystemTime) -> SampleAgent {
                         selection: Selection::Single,
                         requirement: Requirement::Required,
                         free_text: FreeText::Accepted,
+                        default_answer: None,
                     },
                     AskedQuestion {
                         header: "Sections".to_owned(),
@@ -1564,6 +1629,7 @@ fn question_agent(now: SystemTime) -> SampleAgent {
                         selection: Selection::Multiple,
                         requirement: Requirement::Required,
                         free_text: FreeText::Accepted,
+                        default_answer: None,
                     },
                     AskedQuestion {
                         header: "Tone".to_owned(),
@@ -1575,6 +1641,7 @@ fn question_agent(now: SystemTime) -> SampleAgent {
                         selection: Selection::Single,
                         requirement: Requirement::Required,
                         free_text: FreeText::Accepted,
+                        default_answer: None,
                     },
                 ],
                 answer: AnswerState::Waiting,
@@ -1651,6 +1718,7 @@ fn approval_agent(now: SystemTime) -> SampleAgent {
                 answer: AnswerState::Waiting,
                 tool_call: None,
                 always: Vec::new(),
+                allow_once: AllowOnce::Offered,
             }),
         ),
     ];
@@ -1683,6 +1751,7 @@ fn answered_approval(
         }),
         tool_call,
         always: Vec::new(),
+        allow_once: AllowOnce::Offered,
     })
 }
 
@@ -2420,6 +2489,7 @@ fn map_agent(now: SystemTime) -> SampleAgent {
                 answer: AnswerState::Waiting,
                 tool_call: Some(ItemId::new(196)),
                 always: Vec::new(),
+                allow_once: AllowOnce::Offered,
             }),
         ),
         item(

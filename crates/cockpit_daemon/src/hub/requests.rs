@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use cockpit_protocol::{
-    AgentId, ErrorBody, ErrorCode, Event, FindFilesParams, FoldersListParams, HarnessKind,
-    HistoryParams, ListDirParams, LocateFilesParams, MAX_LINE_BYTES, MAX_LOCATED_FILES,
-    McpRemoveParams, McpToggleAction, ReadFileParams, Request, ResponseBody, SessionResumeParams,
-    Settings, SlashCommand, SpeechHintsParams, StopProcessParams,
+    AgentId, ErrorBody, ErrorCode, Event, FindFilesParams, FoldersListParams, HistoryParams,
+    ListDirParams, LocateFilesParams, MAX_LINE_BYTES, MAX_LOCATED_FILES, McpRemoveParams,
+    McpToggleAction, ReadFileParams, Request, ResponseBody, SessionResumeParams, Settings,
+    SlashCommand, SpeechHintsParams, StopProcessParams,
 };
 use tokio::time;
 
@@ -584,7 +584,7 @@ impl Hub {
         if let Some(agent) = self.agent_with_session(&params.session, profile.id) {
             return self.resume_for_session(agent, reply);
         }
-        if profile.harness == HarnessKind::Acp {
+        if past_sessions::keeps_sessions(profile.harness) {
             return self.resume_program_session(&profile, params.session, reply);
         }
         let folder = ProfileFolder {
@@ -651,6 +651,8 @@ fn history_page(agent: &Agent, params: &HistoryParams) -> ResponseBody {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+
+    use cockpit_protocol::HarnessKind;
 
     use super::*;
 

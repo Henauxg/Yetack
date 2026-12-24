@@ -676,7 +676,7 @@ impl BorrowedFrom {
 
 #[cfg(test)]
 mod tests {
-    use cockpit_app::state::fixtures::codex_state;
+    use cockpit_app::state::fixtures::codex_state_on_an_older_daemon;
     use cockpit_app::state::{Loadable, summary};
     use cockpit_protocol::AgentDetails;
 
@@ -771,7 +771,7 @@ mod tests {
 
     #[test]
     fn a_program_without_commands_has_a_menu_of_actions_alone() {
-        let state = codex_state(vec![summary(1, AgentStatus::Idle)]);
+        let state = codex_state_on_an_older_daemon(vec![summary(1, AgentStatus::Idle)]);
         let entry = state.agents.values().next().unwrap();
 
         let menu = rows(

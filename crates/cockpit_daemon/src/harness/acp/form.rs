@@ -62,6 +62,7 @@ impl Form {
                 selection: Selection::Single,
                 requirement: Requirement::Required,
                 free_text: FreeText::Refused,
+                default_answer: None,
             }],
             Self::Questions(asked) => {
                 // A lone word, such as opencode's "Questions", says nothing the card does not.
@@ -155,6 +156,7 @@ impl Asked {
                 Requirement::Optional
             },
             free_text: self.free_text(),
+            default_answer: None,
         }
     }
 

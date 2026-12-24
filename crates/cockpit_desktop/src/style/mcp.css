@@ -284,6 +284,62 @@
   cursor: progress;
 }
 
+/* Reconnect, which a Codex server has only while it is down: the button widens as it comes and
+   narrows as it goes, so the server's name moves with it. The negative margin takes back the row's
+   gap while the button has no width. The button is what cuts its icon: the tooltip beside it must
+   show. */
+.mcp-reconnect {
+  animation: mcp-reconnect-gap-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.mcp-reconnect > .icon-button {
+  overflow: hidden;
+  animation: mcp-reconnect-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.mcp-reconnect.instant,
+.mcp-reconnect.instant > .icon-button {
+  animation: none;
+}
+
+.mcp-reconnect.leaving {
+  animation: mcp-reconnect-gap-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.mcp-reconnect.leaving > .icon-button {
+  animation: mcp-reconnect-out var(--motion-out) var(--ease-in) forwards;
+}
+
+@keyframes mcp-reconnect-gap-in {
+  from {
+    margin-left: -6px;
+  }
+}
+
+@keyframes mcp-reconnect-gap-out {
+  to {
+    margin-left: -6px;
+  }
+}
+
+@keyframes mcp-reconnect-in {
+  from {
+    width: 0;
+    padding: 0;
+    border-width: 0;
+    opacity: 0;
+  }
+}
+
+@keyframes mcp-reconnect-out {
+  to {
+    width: 0;
+    padding: 0;
+    border-width: 0;
+    opacity: 0;
+  }
+}
+
 /* How the last reconnect went, under the server's name. It folds open and shut by its height,
    so what is under it moves with it. */
 .mcp-reconnect-note {

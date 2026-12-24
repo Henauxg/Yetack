@@ -8,10 +8,10 @@ use acp_protocol::{
     ToolCallId, UsageUpdate,
 };
 use cockpit_protocol::{
-    AgentOption, AlwaysChoice, AlwaysChoiceId, Answer, AnswerState, Approval, ApprovalDecision,
-    CommandKind, ContextUsage, CostUsd, HarnessVersion, ItemBody, ItemId, PendingId, Prompt,
-    SessionId, SlashCommand, SubagentStatus, TaskListItem, TaskStatus, Timestamp, TokenUsage,
-    ToolCallStatus, ToolKind, TurnEnd as TurnRecord, TurnOutcome,
+    AgentOption, AllowOnce, AlwaysChoice, AlwaysChoiceId, Answer, AnswerState, Approval,
+    ApprovalDecision, CommandKind, ContextUsage, CostUsd, HarnessVersion, ItemBody, ItemId,
+    PendingId, Prompt, SessionId, SlashCommand, SubagentStatus, TaskListItem, TaskStatus,
+    Timestamp, TokenUsage, ToolCallStatus, ToolKind, TurnEnd as TurnRecord, TurnOutcome,
 };
 use serde_json::Value;
 
@@ -612,6 +612,7 @@ impl Reader {
             answer: AnswerState::Waiting,
             tool_call: Some(item),
             always,
+            allow_once: AllowOnce::Offered,
         };
         let place = Asked {
             parent: None,

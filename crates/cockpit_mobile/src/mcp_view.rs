@@ -104,7 +104,7 @@ pub enum ServerScreen {
     Loading,
     /// Why there is no page.
     Note(String),
-    /// Claude Code no longer lists the server.
+    /// The agent no longer lists the server.
     NotListed,
     Page(Box<ServerView>),
 }

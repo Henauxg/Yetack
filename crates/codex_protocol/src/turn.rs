@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -7,6 +7,7 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use crate::ids::TurnId;
 use crate::open_word::OpenWord;
 use crate::parse_error::ParseError;
+use crate::thread_item::ThreadItem;
 use crate::wire;
 
 /// A turn. Its items come in messages of their own.
@@ -74,6 +75,56 @@ pub struct SteerAnswer {
     pub turn_id: TurnId,
 }
 
+/// A page of the answer to `thread/turns/list`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnList {
+    #[serde(rename = "data")]
+    pub turns: Vec<PastTurn>,
+    /// Asks for the next page. `None` on the last one.
+    pub next_cursor: Option<String>,
+}
+
+/// A turn read back, with its items.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PastTurn {
+    #[serde(flatten)]
+    pub turn: Turn,
+    pub items: Vec<PastItem>,
+    /// To the second, as is its end.
+    #[serde(default, deserialize_with = "wire::optional_unix_seconds")]
+    pub started_at: Option<SystemTime>,
+    #[serde(default, deserialize_with = "wire::optional_unix_seconds")]
+    pub completed_at: Option<SystemTime>,
+}
+
+/// An item read back. One that does not read as its type is a [`ThreadItem::Unknown`]: an older
+/// Codex may have written it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PastItem {
+    /// When it ended, `None` when Codex does not know.
+    pub completed_at: Option<SystemTime>,
+    pub item: ThreadItem,
+}
+
+impl<'de> Deserialize<'de> for PastItem {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Times {
+            #[serde(rename = "completedAtMs", deserialize_with = "wire::unix_milliseconds")]
+            completed_at: SystemTime,
+        }
+
+        let value = Value::deserialize(deserializer)?;
+        let completed_at = Times::deserialize(&value)
+            .ok()
+            .map(|times| times.completed_at);
+        let item = ThreadItem::deserialize(&value).unwrap_or(ThreadItem::Unknown(value));
+        Ok(Self { completed_at, item })
+    }
+}
+
 impl TryFrom<Value> for TurnAnswer {
     type Error = ParseError;
 
@@ -87,6 +138,14 @@ impl TryFrom<Value> for SteerAnswer {
 
     fn try_from(answer: Value) -> Result<Self, ParseError> {
         wire::read_answer(answer, "turn/steer")
+    }
+}
+
+impl TryFrom<Value> for TurnList {
+    type Error = ParseError;
+
+    fn try_from(answer: Value) -> Result<Self, ParseError> {
+        wire::read_answer(answer, "thread/turns/list")
     }
 }
 

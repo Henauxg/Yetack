@@ -370,8 +370,8 @@ mod tests {
     use std::path::PathBuf;
 
     use cockpit_protocol::{
-        Approval, ApprovalAnswer, ApprovalDecision, EditTexts, FileEdit, Plan, PlanAnswer,
-        PlanDecision, ToolCall,
+        AllowOnce, Approval, ApprovalAnswer, ApprovalDecision, EditTexts, FileEdit, Plan,
+        PlanAnswer, PlanDecision, ToolCall,
     };
     use serde_json::Value;
 
@@ -413,6 +413,7 @@ mod tests {
             answer,
             tool_call: None,
             always: Vec::new(),
+            allow_once: AllowOnce::Offered,
         })
     }
 

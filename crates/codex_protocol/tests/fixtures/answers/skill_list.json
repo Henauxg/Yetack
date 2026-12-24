@@ -1,0 +1,26 @@
+{
+  "data": [
+    {
+      "cwd": "/srv/shop",
+      "skills": [
+        {
+          "name": "tidy",
+          "description": "Tidies the code",
+          "path": "/srv/shop/.agents/skills/tidy/SKILL.md",
+          "scope": "repo",
+          "enabled": true,
+          "pluginId": null
+        },
+        {
+          "name": "release",
+          "description": "Writes the release notes",
+          "path": "/home/sam/.codex/skills/release/SKILL.md",
+          "scope": "user",
+          "enabled": false,
+          "pluginId": null
+        }
+      ],
+      "errors": []
+    }
+  ]
+}

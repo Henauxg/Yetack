@@ -898,8 +898,8 @@ mod tests {
     use cockpit_app::state::quotes::Opening;
     use cockpit_app::state::{NewAgentForm, state_with, summary};
     use cockpit_protocol::{
-        AgentStatus, AnswerState, Approval, AskedQuestion, Decline, FreeText, ItemId, PendingId,
-        Question, QuestionOption, Requirement, Selection, TranscriptItem,
+        AgentStatus, AllowOnce, AnswerState, Approval, AskedQuestion, Decline, FreeText, ItemId,
+        PendingId, Question, QuestionOption, Requirement, Selection, TranscriptItem,
     };
     use strum::VariantArray;
 
@@ -969,6 +969,7 @@ mod tests {
                             selection: Selection::Single,
                             requirement: Requirement::Required,
                             free_text: FreeText::Accepted,
+                            default_answer: None,
                         }],
                         answer: AnswerState::Waiting,
                         decline: Decline::Unavailable,
@@ -998,6 +999,7 @@ mod tests {
                 selection: Selection::Single,
                 requirement: Requirement::Required,
                 free_text: FreeText::Accepted,
+                default_answer: None,
             };
             if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
                 entry.transcript.append(TranscriptItem {
@@ -1470,6 +1472,7 @@ mod tests {
                     answer: AnswerState::Waiting,
                     tool_call: None,
                     always: Vec::new(),
+                    allow_once: AllowOnce::Offered,
                 }),
             });
         }

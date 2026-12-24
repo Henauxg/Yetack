@@ -1,9 +1,9 @@
 //! The approvals and the questions that Codex's requests show, and the answers it gets.
 
 use cockpit_protocol::{
-    AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, Decline, FreeText,
-    ItemBody, ItemId, McpToolId, PendingId, Question, QuestionAnswer, QuestionOption, Requirement,
-    Selection, ToolCall,
+    AllowOnce, AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, Decline,
+    FreeText, ItemBody, ItemId, McpToolId, PendingId, Question, QuestionAnswer, QuestionOption,
+    Requirement, Selection, ToolCall,
 };
 use codex_protocol::{
     ApprovalDecision as CodexDecision, CommandApproval, Elicitation, FileChangeApproval,
@@ -47,6 +47,7 @@ pub(crate) fn command_approval(
         answer: AnswerState::Waiting,
         tool_call: item,
         always: Vec::new(),
+        allow_once: AllowOnce::Offered,
     }
 }
 
@@ -76,6 +77,7 @@ pub(crate) fn change_approval(
         answer: AnswerState::Waiting,
         tool_call: item,
         always: Vec::new(),
+        allow_once: AllowOnce::Offered,
     }
 }
 
@@ -106,6 +108,7 @@ pub(crate) fn tool_approval(
         answer: AnswerState::Waiting,
         tool_call: item,
         always: Vec::new(),
+        allow_once: AllowOnce::Offered,
     }
 }
 
@@ -133,6 +136,7 @@ fn asked_question(question: &CodexQuestion) -> AskedQuestion {
         selection: Selection::Single,
         requirement: Requirement::Required,
         free_text: FreeText::Accepted,
+        default_answer: None,
     }
 }
 

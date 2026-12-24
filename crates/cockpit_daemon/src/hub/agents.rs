@@ -406,6 +406,11 @@ impl Hub {
                     }
                     session_changed = true;
                 }
+                FollowUp::McpServersChanged => self.control(
+                    id,
+                    HarnessRequest::McpStatus,
+                    ControlPurpose::McpStatus(None),
+                ),
             }
         }
         if session_changed || title_changed {
@@ -894,6 +899,7 @@ impl Hub {
         let place = Place {
             folder,
             profile: profile.id,
+            harness: profile.harness,
         };
         if self.is_on_its_way(&session.id, &place) {
             return respond(

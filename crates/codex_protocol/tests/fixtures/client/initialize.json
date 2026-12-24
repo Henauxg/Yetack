@@ -7,6 +7,7 @@
       "version": "0.6.0"
     },
     "capabilities": {
+      "experimentalApi": true,
       "optOutNotificationMethods": [
         "item/agentMessage/delta",
         "item/plan/delta",

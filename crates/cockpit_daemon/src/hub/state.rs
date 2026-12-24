@@ -15,7 +15,7 @@ use cockpit_protocol::{ErrorBody, Request, ResponseBody, ResponseResult};
 use tokio::runtime::Handle;
 #[cfg(test)]
 use tokio::sync::oneshot;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Mutex, Semaphore, mpsc};
 use tokio::time::MissedTickBehavior;
 
 use crate::agent_tools::AgentTools;
@@ -113,6 +113,8 @@ pub(crate) struct Hub {
     pub(super) fork_copies: Vec<ForkCopy>,
     /// The places a task takes a session out of.
     pub(super) clearing: Vec<Clearing>,
+    /// Taken by each copy of a Codex thread.
+    pub(super) thread_copies: Arc<Mutex<()>>,
     pub(super) transfers: Transfers,
     /// The places of the `claude` and `codex` processes started for one question each.
     pub(super) harness_probes: Arc<Semaphore>,
@@ -360,6 +362,7 @@ impl Hub {
             new_agents: BTreeMap::new(),
             fork_copies: Vec::new(),
             clearing: Vec::new(),
+            thread_copies: Arc::default(),
             transfers: Transfers::default(),
             harness_probes: Arc::new(Semaphore::new(claude_probe::MAX_PROBES)),
             code_sign_ins: BTreeMap::new(),
@@ -376,6 +379,7 @@ impl Hub {
         if let Err(error) = self.state.clear_incoming() {
             tracing::warn!(%error, "cannot delete the transfers of an earlier daemon");
         }
+        self.end_unfinished_copies();
         self.start_restored_agents();
         self.send_due_scheduled(now());
         self.run_due_tasks(now());

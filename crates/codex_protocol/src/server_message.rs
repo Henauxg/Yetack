@@ -136,6 +136,8 @@ mod tests {
                 "account/login/completed",
                 "account/updated",
                 "account/rateLimits/updated",
+                "skills/changed",
+                "mcpServer/startupStatus/updated",
             ]
         );
         assert_eq!(

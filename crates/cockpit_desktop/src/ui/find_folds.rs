@@ -496,8 +496,8 @@ pub(crate) fn FoldChip(fold: FoldKey) -> Element {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        AnswerState, Approval, ApprovalAnswer, ApprovalDecision, EditTexts, FileEdit, NoticeKind,
-        PendingId, UserMessage,
+        AllowOnce, AnswerState, Approval, ApprovalAnswer, ApprovalDecision, EditTexts, FileEdit,
+        NoticeKind, PendingId, UserMessage,
     };
     use serde_json::{Value, json};
 
@@ -790,6 +790,7 @@ mod tests {
             answer: AnswerState::Answered(answer),
             tool_call: tool_call.map(ItemId::new),
             always: Vec::new(),
+            allow_once: AllowOnce::Offered,
         })
     }
 

@@ -3,14 +3,22 @@ use std::io;
 use tokio::io::AsyncBufRead;
 
 const NEWLINE: u8 = b'\n';
+/// How much of a skipped line its reader gets, to tell what it was.
+const KEPT_BYTES: usize = 200;
 
 /// Reads lines up to a maximum length. A longer line is skipped, not buffered.
 pub(crate) struct LineReader<R> {
     reader: R,
     line: Vec<u8>,
     max_bytes: usize,
-    /// The bytes of a line over the maximum read so far; the rest is skipped.
-    skipped: Option<usize>,
+    /// A line over the maximum: the rest of it is skipped.
+    skipped: Option<Skipped>,
+}
+
+struct Skipped {
+    start: String,
+    /// Read so far.
+    bytes: usize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -18,6 +26,7 @@ pub(crate) enum ReadLine {
     /// Without its `\n`. Invalid UTF-8 is replaced.
     Line(String),
     TooLong {
+        start: String,
         bytes: usize,
     },
 }
@@ -50,9 +59,19 @@ impl<R: AsyncBufRead + Unpin> LineReader<R> {
             };
             let consumed = segment.len() + usize::from(complete);
             match &mut self.skipped {
-                Some(skipped) => *skipped = skipped.saturating_add(segment.len()),
+                Some(skipped) => skipped.bytes = skipped.bytes.saturating_add(segment.len()),
                 None if self.line.len() + segment.len() > self.max_bytes => {
-                    self.skipped = Some(self.line.len() + segment.len());
+                    let start: Vec<u8> = self
+                        .line
+                        .iter()
+                        .chain(segment)
+                        .take(KEPT_BYTES)
+                        .copied()
+                        .collect();
+                    self.skipped = Some(Skipped {
+                        start: String::from_utf8_lossy(&start).into_owned(),
+                        bytes: self.line.len() + segment.len(),
+                    });
                     self.line.clear();
                 }
                 None => self.line.extend_from_slice(segment),
@@ -65,8 +84,8 @@ impl<R: AsyncBufRead + Unpin> LineReader<R> {
     }
 
     fn finish_line(&mut self) -> Option<ReadLine> {
-        if let Some(bytes) = self.skipped.take() {
-            return Some(ReadLine::TooLong { bytes });
+        if let Some(Skipped { start, bytes }) = self.skipped.take() {
+            return Some(ReadLine::TooLong { start, bytes });
         }
         if self.line.is_empty() {
             return None;
@@ -116,7 +135,14 @@ mod tests {
 
         assert_eq!(
             lines,
-            [line("short"), ReadLine::TooLong { bytes: 21 }, line("ok")]
+            [
+                line("short"),
+                ReadLine::TooLong {
+                    start: "this line ".to_owned(),
+                    bytes: 21
+                },
+                line("ok")
+            ]
         );
     }
 }

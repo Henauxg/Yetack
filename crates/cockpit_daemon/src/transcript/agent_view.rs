@@ -39,6 +39,8 @@ pub(crate) enum FollowUp {
     SignInNeeded,
     /// The agent goes on in a new conversation, which is no session yet.
     SessionCleared,
+    /// An MCP server started, or failed to: ask for the status of them all.
+    McpServersChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

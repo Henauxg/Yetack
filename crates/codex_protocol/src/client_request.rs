@@ -35,9 +35,22 @@ pub enum ClientRequest {
     /// Stops the messages of a thread, which Codex then unloads once it rests.
     #[serde(rename = "thread/unsubscribe")]
     ThreadUnsubscribe(ThreadRef),
+    /// Takes a thread out of the lists. Answered by an empty object, or refused for one that is
+    /// archived.
+    #[serde(rename = "thread/archive")]
+    ThreadArchive(ThreadRef),
+    /// Puts an archived thread back in the lists.
+    #[serde(rename = "thread/unarchive")]
+    ThreadUnarchive(ThreadRef),
     /// Answered by an empty object.
     #[serde(rename = "thread/name/set")]
     ThreadName(ThreadName),
+    /// The threads of the user's own. Answered by [`ThreadList`](crate::ThreadList).
+    #[serde(rename = "thread/list")]
+    ThreadList(ThreadListParams),
+    /// The turns of a thread. Answered by [`TurnList`](crate::TurnList).
+    #[serde(rename = "thread/turns/list")]
+    TurnList(TurnListParams),
     /// Compacts the thread, in a turn of its own. Answered by an empty object.
     #[serde(rename = "thread/compact/start")]
     ThreadCompact(ThreadRef),
@@ -53,6 +66,17 @@ pub enum ClientRequest {
     /// Answered by [`ModelList`](crate::ModelList).
     #[serde(rename = "model/list")]
     ModelList(ModelListParams),
+    /// Answered by [`SkillList`](crate::SkillList).
+    #[serde(rename = "skills/list")]
+    SkillList(SkillListParams),
+    /// Codex tries the servers that do not run again before it answers with
+    /// [`McpServerList`](crate::McpServerList), so one that does not answer takes it seconds.
+    #[serde(rename = "mcpServerStatus/list")]
+    McpServerList(McpServerListParams),
+    /// Reads the MCP servers' settings again, and starts the servers that failed. Answered by an
+    /// empty object before they started.
+    #[serde(rename = "config/mcpServer/reload")]
+    McpServerReload,
     /// The settings in force. Answered by [`ConfigAnswer`](crate::ConfigAnswer).
     #[serde(rename = "config/read")]
     ConfigRead {},
@@ -86,6 +110,8 @@ pub struct ClientInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Capabilities {
+    /// [`ThreadResume`] needs it.
+    experimental_api: bool,
     opt_out_notification_methods: Vec<&'static str>,
 }
 
@@ -96,6 +122,7 @@ impl InitializeParams {
         Self {
             client_info,
             capabilities: Capabilities {
+                experimental_api: true,
                 opt_out_notification_methods: PARTIAL_TEXT.to_vec(),
             },
         }
@@ -201,12 +228,17 @@ impl ThreadStart {
     }
 }
 
-/// Resumes a thread. The answer leaves its turns out, since the daemon keeps its own transcript.
+/// Resumes a thread, which may write in its folder alone from now on: without
+/// `runtime_workspace_roots`, Codex also lets it write in the other folders that its file names. The
+/// answer leaves its turns out, since the daemon keeps its own transcript.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadResume {
     thread_id: ThreadId,
     exclude_turns: bool,
+    /// Codex calls it experimental.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    runtime_workspace_roots: Option<Vec<PathBuf>>,
     #[serde(flatten)]
     options: ThreadOptions,
 }
@@ -217,6 +249,7 @@ impl ThreadResume {
         Self {
             thread_id,
             exclude_turns: true,
+            runtime_workspace_roots: options.cwd.clone().map(|folder| vec![folder]),
             options,
         }
     }
@@ -228,6 +261,9 @@ impl ThreadResume {
 pub struct ThreadFork {
     thread_id: ThreadId,
     exclude_turns: bool,
+    /// Codex keeps no file of the fork.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    ephemeral: bool,
     #[serde(flatten)]
     options: ThreadOptions,
 }
@@ -238,7 +274,17 @@ impl ThreadFork {
         Self {
             thread_id,
             exclude_turns: true,
+            ephemeral: false,
             options,
+        }
+    }
+
+    /// A fork that ends with its process.
+    #[must_use]
+    pub fn ephemeral(thread_id: ThreadId, options: ThreadOptions) -> Self {
+        Self {
+            ephemeral: true,
+            ..Self::new(thread_id, options)
         }
     }
 }
@@ -254,6 +300,76 @@ pub struct ThreadName {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadRef {
     pub thread_id: ThreadId,
+}
+
+/// Asks for a page of the threads Codex keeps, the last changed first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadListParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<String>,
+    limit: u32,
+    sort_key: ThreadSortKey,
+    model_providers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ThreadSortKey {
+    UpdatedAt,
+}
+
+impl ThreadListParams {
+    /// `cursor` comes from the last page's answer.
+    #[must_use]
+    pub fn new(cursor: Option<String>, limit: u32) -> Self {
+        Self {
+            cursor,
+            limit,
+            sort_key: ThreadSortKey::UpdatedAt,
+            // Without the field, Codex leaves out the threads of every provider but the one its
+            // settings name.
+            model_providers: Vec::new(),
+        }
+    }
+}
+
+/// Asks for a page of a thread's turns with all their items, the last turn first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnListParams {
+    thread_id: ThreadId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<String>,
+    limit: u32,
+    sort_direction: SortDirection,
+    items_view: ItemsView,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum SortDirection {
+    Desc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ItemsView {
+    Full,
+}
+
+impl TurnListParams {
+    /// `cursor` comes from the last page's answer.
+    #[must_use]
+    pub fn new(thread_id: ThreadId, cursor: Option<String>, limit: u32) -> Self {
+        Self {
+            thread_id,
+            cursor,
+            limit,
+            sort_direction: SortDirection::Desc,
+            items_view: ItemsView::Full,
+        }
+    }
 }
 
 /// Sends a prompt. What it sets holds for the next turns too.
@@ -301,6 +417,11 @@ pub enum UserInput {
     LocalImage {
         path: PathBuf,
     },
+    /// Has Codex load a skill. Its name in the text alone does not.
+    Skill {
+        name: String,
+        path: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -316,6 +437,44 @@ pub struct ModelListParams {
     /// From the last page's answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillListParams {
+    /// The folders whose skills to list. Empty for the one Codex runs in.
+    #[serde(rename = "cwds")]
+    pub folders: Vec<PathBuf>,
+    /// Reads the files again, where Codex keeps what it read before.
+    pub force_reload: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerListParams {
+    thread_id: ThreadId,
+    detail: McpServerDetail,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum McpServerDetail {
+    ToolsAndAuthOnly,
+}
+
+impl McpServerListParams {
+    /// The servers of the thread, which Codex must have open. `cursor` comes from the last page's
+    /// answer.
+    #[must_use]
+    pub fn new(thread_id: ThreadId, cursor: Option<String>) -> Self {
+        Self {
+            thread_id,
+            detail: McpServerDetail::ToolsAndAuthOnly,
+            cursor,
+        }
+    }
 }
 
 /// How to sign in.

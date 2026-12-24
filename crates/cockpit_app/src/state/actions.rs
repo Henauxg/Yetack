@@ -3894,8 +3894,8 @@ mod tests {
     use crate::prefs::{CommentPlacement, ProjectSplit};
     use crate::state::app_state::ConnectionState;
     use crate::state::fixtures::{
-        MACHINE, acp_state, codex_state, ids, placed, profile_of, state_with, summary, the_machine,
-        the_machine_mut,
+        MACHINE, acp_state, codex_state, codex_state_on_an_older_daemon, ids, placed, profile_of,
+        state_with, summary, the_machine, the_machine_mut,
     };
     use crate::state::grouping::GroupKey;
     use crate::state::requests::{apply_response, needed_requests};
@@ -4016,6 +4016,7 @@ mod tests {
                 selection,
                 requirement: Requirement::Required,
                 free_text: FreeText::Accepted,
+                default_answer: None,
             }],
             answer: AnswerState::Waiting,
             decline: Decline::Unavailable,
@@ -4683,7 +4684,7 @@ mod tests {
 
     #[test]
     fn a_program_without_commands_opens_its_menu_on_the_actions_alone() {
-        let mut state = codex_state(vec![summary(1, AgentStatus::Idle)]);
+        let mut state = codex_state_on_an_older_daemon(vec![summary(1, AgentStatus::Idle)]);
         state.ui.selected = Some(agent());
         let mut drafts = Drafts::default();
         let slash = "/reload-skills".to_owned();
@@ -5561,8 +5562,8 @@ mod tests {
         assert_eq!(
             notes,
             [
-                "Reload plugins needs the agent's Claude Code to run: resume the agent first.",
-                "Reload skills needs the agent's Claude Code to run: resume the agent first.",
+                "Reload plugins needs the agent's process to run: resume the agent first.",
+                "Reload skills needs the agent's process to run: resume the agent first.",
             ]
         );
         assert_eq!(
@@ -8632,7 +8633,7 @@ mod tests {
         );
     }
 
-    /// The daemon lists no past session of Codex, so nothing brings the conversation back.
+    /// An older daemon lists no past session of Codex, so nothing brings the conversation back.
     #[test]
     fn closing_an_agent_that_cannot_come_back_asks_first_and_offers_no_undo() {
         let mut state = with_codex_agent();

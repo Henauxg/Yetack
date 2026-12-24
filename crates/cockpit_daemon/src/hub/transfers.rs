@@ -3,7 +3,7 @@
 //!
 //! A move stops its agent first, and the agent goes back to work when the export ends without
 //! having arrived: cancelled, or left alone for [`LEASE`], as when the app is gone. An import lands
-//! only once it is whole, and counts once Claude Code answers.
+//! only once it is whole, and counts once its agent's program answers.
 
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,37 +13,45 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_protocol::{
-    AgentId, Base64, Conversation, ConversationParams, ErrorBody, ErrorCode, ExportEndParams,
-    ExportOutcome, ExportReadParams, ExportStartParams, ImportStartParams, ImportWriteParams,
-    MAX_CHUNK_BYTES, Mark, MemoryCopy, PermissionMode, Position, ProfileId, ResponseBody,
-    SessionId, TransferAction, TransferId,
+    AgentId, Base64, Conversation, ConversationParams, ConversationSize, ErrorBody, ErrorCode,
+    ExportEndParams, ExportOutcome, ExportReadParams, ExportStartParams, HarnessKind,
+    ImportStartParams, ImportWriteParams, MAX_CHUNK_BYTES, Mark, MemoryCopy, PermissionMode,
+    Position, ProfileId, ResponseBody, SessionId, TransferAction, TransferId,
 };
 use tokio::sync::mpsc;
 
+use crate::harness;
 use crate::harness::claude::InterruptedTurn;
+use crate::harness::codex::threads::{TakenThread, ThenOpen};
 use crate::hub::folders::{
-    self, COPY_TIME, Clearing, MoveStage, PendingMove, Place, PlacedCopy, USED_HERE,
-    WAITING_FORK_HERE,
+    self, Clearing, MoveStage, PendingMove, Place, PlacedCopy, PlacedSession, USED_HERE, Work,
 };
 use crate::hub::input::{HubInput, Reply};
 use crate::hub::start::{AfterStart, FolderRequest, Opening};
 use crate::hub::state::Hub;
 use crate::hub::{agents, errors, state};
-use crate::session_copy::{self, CopyTicket, Placed, SessionPlace, SideFiles};
+use crate::session_copy::{
+    self, COPY_TIME, CopyCount, CopyTicket, SessionPlace, SideFiles, Source,
+};
 use crate::session_transfer::{self, Incoming, Outgoing, TransferError};
 use crate::sessions::{self, SessionPast};
-use crate::store::{AgentRecord, ResumeAs};
+use crate::store::{AgentRecord, ResumeAs, TakenUp};
 
 /// How long a transfer waits for the app's next request before it ends.
 const LEASE: Duration = Duration::from_secs(120);
 /// How long an export that is all read waits. It is longer than the other machine may take to put
-/// the conversation in place and to start Claude Code: the agent must not go back to work here
-/// while it starts there.
+/// the conversation in place, [`COPY_TIME`] whatever the program, and to start the agent: the agent
+/// must not go back to work here while it starts there.
 const ARRIVAL_LEASE: Duration = Duration::from_secs(300);
 /// The most exports and imports at once, each.
 const MAX_TRANSFERS: usize = 4;
 /// How long reading or writing a chunk may take.
 const CHUNK_TIME: Duration = Duration::from_secs(60);
+
+/// Reads the size of a conversation from its files.
+type Measure = Box<dyn FnOnce() -> Result<ConversationSize, TransferError> + Send>;
+/// Lists the files of a conversation that leaves.
+type Listing = Box<dyn FnOnce() -> Result<Vec<Outgoing>, TransferError> + Send>;
 
 /// The transfers under way.
 pub(crate) struct Transfers {
@@ -104,6 +112,13 @@ struct Import {
     used: Instant,
 }
 
+impl Import {
+    /// What it puts in place, and where.
+    fn taken(&self) -> (Conversation, TransferAction, Place) {
+        (self.conversation.clone(), self.action, self.to.clone())
+    }
+}
+
 /// An agent that stops to leave, and what its export takes.
 pub(crate) struct Leaving {
     pub(crate) memory: MemoryCopy,
@@ -115,7 +130,9 @@ pub(crate) struct Landed {
     conversation: Conversation,
     action: TransferAction,
     to: Place,
-    placed: Placed,
+    /// Codex gives a fork a thread of its own at once.
+    session: SessionId,
+    placed: PlacedSession,
     past: SessionPast,
 }
 
@@ -166,9 +183,10 @@ pub(super) fn no_transfer() -> ErrorBody {
 
 fn transfer_failed(error: &TransferError) -> ErrorBody {
     let code = match error {
-        TransferError::Io { .. } | TransferError::Copy(_) | TransferError::Changed => {
-            ErrorCode::Internal
-        }
+        TransferError::Io { .. }
+        | TransferError::Copy(_)
+        | TransferError::Thread(_)
+        | TransferError::Changed => ErrorCode::Internal,
         TransferError::NotAnId { .. }
         | TransferError::TooManyFiles
         | TransferError::TooLarge
@@ -198,7 +216,7 @@ async fn in_time<T: Send + 'static>(
     limit: Duration,
     work: impl FnOnce(&CopyTicket) -> Result<T, TransferError> + Send + 'static,
 ) -> Result<T, ErrorBody> {
-    folders::in_time(
+    session_copy::in_time(
         limit,
         move |ticket| work(ticket).map_err(|error| transfer_failed(&error)),
         |error| error.to_error_body(),
@@ -214,27 +232,32 @@ impl Hub {
                 .session
                 .clone()
                 .ok_or_else(|| errors::no_session(params.agent))?;
-            let from = self.session_place(&Place::of(&agent.record))?;
-            let to = params
-                .to
-                .map(|to| {
-                    self.session_place(&Place {
-                        folder: to.folder,
-                        profile: to.profile,
+            let from = Place::of(&agent.record);
+            let measure: Measure = if from.harness == HarnessKind::Codex {
+                let home = self.profile(from.profile)?.folder;
+                Box::new(move || session_transfer::thread_size(&session, &home))
+            } else {
+                let from = self.session_place(&from)?;
+                let to = params
+                    .to
+                    .map(|to| {
+                        self.session_place(&Place {
+                            folder: to.folder,
+                            profile: to.profile,
+                            harness: self.harness_of(to.profile),
+                        })
                     })
-                })
-                .transpose()?;
-            Ok((session, from, to))
+                    .transpose()?;
+                Box::new(move || session_transfer::size(&session, &from, to.as_ref()))
+            };
+            Ok(measure)
         });
-        let (session, from, to) = match prepared {
-            Ok(prepared) => prepared,
+        let measure = match prepared {
+            Ok(measure) => measure,
             Err(error) => return agents::respond(reply, Err(error)),
         };
         tokio::spawn(async move {
-            let size = off_the_hub(sessions::READ_TIME, move || {
-                session_transfer::size(&session, &from, to.as_ref())
-            })
-            .await;
+            let size = off_the_hub(sessions::READ_TIME, measure).await;
             agents::respond(reply, size.map(ResponseBody::Conversation));
         });
     }
@@ -277,7 +300,8 @@ impl Hub {
     fn can_leave(&self, id: AgentId, action: TransferAction) -> Result<(), ErrorBody> {
         let agent = self.agent(id)?;
         let record = &agent.record;
-        self.claude_profile(record.profile)?;
+        self.profile(record.profile)?;
+        goes_between_machines(record.harness)?;
         let session = record
             .session
             .as_ref()
@@ -297,7 +321,7 @@ impl Hub {
             return Err(errors::agent_working(id));
         }
         if self.fork_needs(session, &Place::of(record), id) {
-            return Err(errors::invalid(WAITING_FORK_HERE.to_owned()));
+            return Err(folders::waiting_fork_here(record.harness));
         }
         Ok(())
     }
@@ -315,9 +339,17 @@ impl Hub {
                 .session
                 .clone()
                 .ok_or_else(|| errors::no_session(id))?;
-            Ok((session, self.session_place(&Place::of(&agent.record))?))
+            let place = Place::of(&agent.record);
+            let listing: Listing = if place.harness == HarnessKind::Codex {
+                let home = self.profile(place.profile)?.folder;
+                Box::new(move || session_transfer::outgoing_thread(&session, &home))
+            } else {
+                let place = self.session_place(&place)?;
+                Box::new(move || session_transfer::outgoing(&session, &place, memory))
+            };
+            Ok(listing)
         });
-        let (session, place) = match prepared {
+        let listing = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.stay(id);
@@ -326,10 +358,7 @@ impl Hub {
         };
         let inputs = self.inputs.clone();
         tokio::spawn(async move {
-            let files = off_the_hub(COPY_TIME, move || {
-                session_transfer::outgoing(&session, &place, memory)
-            })
-            .await;
+            let files = off_the_hub(COPY_TIME, listing).await;
             let input = HubInput::ExportListed {
                 agent: id,
                 action,
@@ -361,6 +390,7 @@ impl Hub {
             Ok((
                 Conversation {
                     session,
+                    harness: record.harness,
                     title: record.title.clone(),
                     model: record.model.clone(),
                     effort: record.effort,
@@ -440,7 +470,53 @@ impl Hub {
         }
     }
 
-    fn leave(&self, export: Export, reply: Reply) {
+    fn leave(&mut self, export: Export, reply: Reply) {
+        let agent = export.agent;
+        let place = self.agents.get(&agent).map(|left| Place::of(&left.record));
+        let put_away = match place {
+            Some(place) if place.harness == HarnessKind::Codex => {
+                self.archive_left(agent, export.session, place)
+            }
+            _ => self.set_left_aside(export),
+        };
+        let inputs = self.inputs.clone();
+        tokio::spawn(async move {
+            let input = HubInput::Left {
+                agent,
+                kept: put_away.await,
+                reply,
+            };
+            if let Err(unsent) = inputs.send(input).await
+                && let HubInput::Left { reply, .. } = unsent.0
+            {
+                agents::respond(reply, Err(errors::stopping()));
+            }
+        });
+    }
+
+    /// Has Codex archive the thread that left.
+    fn archive_left(
+        &mut self,
+        agent: AgentId,
+        session: SessionId,
+        place: Place,
+    ) -> Work<(), ErrorBody> {
+        if self.fork_needs(&session, &place, agent) {
+            return Box::pin(async { Err(errors::invalid(USED_HERE.to_owned())) });
+        }
+        let clearing = Clearing { session, place };
+        let archived = self.archive_sent(&clearing);
+        let inputs = self.inputs.clone();
+        Box::pin(async move {
+            let archived = archived.await;
+            // The daemon may be stopping.
+            let _ = inputs.send(HubInput::PlaceCleared { clearing }).await;
+            archived.map_err(errors::internal)
+        })
+    }
+
+    /// Sets the files of the Claude Code session that left aside.
+    fn set_left_aside(&self, export: Export) -> Work<(), ErrorBody> {
         let Export {
             agent,
             session,
@@ -452,27 +528,16 @@ impl Hub {
             .map(|out| out.path.clone())
             .filter(|file| !self.file_used(&session, file, agent));
         let aside = self.state.set_aside();
-        let inputs = self.inputs.clone();
-        tokio::spawn(async move {
-            let kept = match sent {
-                Some(file) => {
-                    in_time(COPY_TIME, move |ticket| {
-                        ticket.place()?;
-                        let now = SystemTime::now();
-                        session_copy::set_aside(&session, &file, SideFiles::Too, &aside, now)?;
-                        Ok(())
-                    })
-                    .await
-                }
-                None => Err(errors::invalid(USED_HERE.to_owned())),
-            };
-            let input = HubInput::Left { agent, kept, reply };
-            if let Err(unsent) = inputs.send(input).await
-                && let HubInput::Left { reply, .. } = unsent.0
-            {
-                agents::respond(reply, Err(errors::stopping()));
-            }
-        });
+        Box::pin(async move {
+            let file = sent.ok_or_else(|| errors::invalid(USED_HERE.to_owned()))?;
+            in_time(COPY_TIME, move |ticket| {
+                ticket.place()?;
+                let now = SystemTime::now();
+                session_copy::set_aside(&session, &file, SideFiles::Too, &aside, now)?;
+                Ok(())
+            })
+            .await
+        })
     }
 
     /// The conversation runs on the other machine: its agent here goes.
@@ -566,6 +631,7 @@ impl Hub {
         let to = Place {
             folder,
             profile: params.profile,
+            harness: self.harness_of(params.profile),
         };
         let title = self
             .can_take(&params.conversation, params.action, &to)
@@ -602,7 +668,14 @@ impl Hub {
         action: TransferAction,
         to: &Place,
     ) -> Result<(), ErrorBody> {
-        self.claude_profile(to.profile)?;
+        if self.profile(to.profile)?.harness != conversation.harness {
+            return Err(errors::invalid(folders::OTHER_PROGRAM.to_owned()));
+        }
+        goes_between_machines(to.harness)?;
+        let program = harness::HarnessKind::from(to.harness);
+        if let Some(mode) = conversation.mode.filter(|&mode| !program.has_mode(mode)) {
+            return Err(errors::no_mode(program, mode));
+        }
         if let Some(model) = &conversation.model {
             agents::check_model(model)?;
         }
@@ -679,7 +752,7 @@ impl Hub {
         agents::respond(reply, result);
     }
 
-    /// Also takes out the agent of an import whose Claude Code has not answered yet: the app may
+    /// Also takes out the agent of an import whose program has not answered yet: the app may
     /// have lost the answer it waits for, and the agent goes on where it was.
     pub(super) fn import_cancel(&mut self, transfer: TransferId, reply: Reply) {
         if let Some(import) = self.transfers.imports.remove(&transfer) {
@@ -707,37 +780,22 @@ impl Hub {
         let Some(import) = self.transfers.imports.get(&transfer) else {
             return agents::respond(reply, Err(no_transfer()));
         };
-        let (conversation, action, to) = (
-            import.conversation.clone(),
-            import.action,
-            import.to.clone(),
-        );
-        let place: SessionPlace = match self.session_place(&to) {
-            Ok(place) => place,
+        let landing = match import.to.harness {
+            HarnessKind::Codex => self.land_thread(incoming, import),
+            HarnessKind::ClaudeCode | HarnessKind::Acp => self.land_session(incoming, import),
+        };
+        let landing = match landing {
+            Ok(landing) => landing,
             Err(error) => {
                 self.transfers.imports.remove(&transfer);
                 return agents::respond(reply, Err(error));
             }
         };
-        let aside = self.state.set_aside();
         let inputs = self.inputs.clone();
         tokio::spawn(async move {
-            let landed = in_time(COPY_TIME, move |ticket| {
-                let session = &conversation.session;
-                let placed = incoming.put_in_place(session, &place, &aside, ticket)?;
-                let past = sessions::past_of(&placed.file, &to.folder, session);
-                Ok(Landed {
-                    conversation,
-                    action,
-                    to,
-                    placed,
-                    past,
-                })
-            })
-            .await;
             let input = HubInput::ImportLanded {
                 transfer,
-                landed,
+                landed: landing.await,
                 reply,
             };
             if let Err(unsent) = inputs.send(input).await
@@ -746,6 +804,80 @@ impl Hub {
                 agents::respond(reply, Err(errors::stopping()));
             }
         });
+    }
+
+    /// Puts a session in the project of Claude Code's that has its folder.
+    fn land_session(
+        &self,
+        incoming: Incoming,
+        import: &Import,
+    ) -> Result<Work<Landed, ErrorBody>, ErrorBody> {
+        let (conversation, action, to) = import.taken();
+        let place: SessionPlace = self.session_place(&to)?;
+        let aside = self.state.set_aside();
+        Ok(Box::pin(in_time(COPY_TIME, move |ticket| {
+            let session = conversation.session.clone();
+            let placed = incoming.put_in_place(&session, &place, &aside, ticket)?;
+            let past = sessions::past_of(&placed.file, &to.folder, &session);
+            Ok(Landed {
+                conversation,
+                action,
+                to,
+                session,
+                placed: PlacedSession::Claude(placed),
+                past,
+            })
+        })))
+    }
+
+    /// Has Codex take up a thread, or fork it, in the profile.
+    fn land_thread(
+        &self,
+        incoming: Incoming,
+        import: &Import,
+    ) -> Result<Work<Landed, ErrorBody>, ErrorBody> {
+        let (conversation, action, to) = import.taken();
+        let threads = self.threads_of(to.profile)?;
+        let (source, then) = match action {
+            TransferAction::Move => {
+                let name = conversation.title.clone();
+                (Source::Ended, ThenOpen::Same { name })
+            }
+            // Its agent may have been writing a line.
+            TransferAction::Fork => {
+                let name = folders::fork_title(&conversation.title);
+                (Source::Live, ThenOpen::Fork { name })
+            }
+        };
+        let copy = self.thread_copy(&conversation.session, &to, source, then, COPY_TIME);
+        Ok(Box::pin(async move {
+            let thread = conversation.session.clone();
+            let (incoming, rollouts) = off_the_hub(COPY_TIME, move || {
+                let rollouts = incoming.rollouts(&thread)?;
+                Ok((incoming, rollouts))
+            })
+            .await?;
+            let taken = threads
+                .take(copy, move || Ok(rollouts), CopyCount::default())
+                .await;
+            // Its files are in the profile, or serve nothing more.
+            tokio::task::spawn_blocking(move || drop(incoming));
+            let (session, placed) = match taken {
+                Ok(TakenThread::Same(placed)) => {
+                    (conversation.session.clone(), PlacedSession::Thread(placed))
+                }
+                Ok(TakenThread::Fork(fork)) => (fork, PlacedSession::ForkedThread),
+                Err(error) => return Err(errors::internal(errors::chain(&error))),
+            };
+            Ok(Landed {
+                conversation,
+                action,
+                to,
+                session,
+                placed,
+                past: SessionPast::kept_by_program(),
+            })
+        }))
     }
 
     pub(super) fn import_landed(
@@ -763,14 +895,16 @@ impl Hub {
             conversation,
             action,
             to,
+            session,
             placed,
             past,
         } = landed;
+        let is_thread = to.harness == HarnessKind::Codex;
         let arrival = Arrival {
             transfer,
             copy: PlacedCopy {
                 there: Clearing {
-                    session: conversation.session.clone(),
+                    session: session.clone(),
                     place: to.clone(),
                 },
                 placed,
@@ -782,6 +916,7 @@ impl Hub {
         }
         let (resume_as, mark, running) = match action {
             TransferAction::Move => (ResumeAs::Same, conversation.mark, conversation.running),
+            TransferAction::Fork if is_thread => (ResumeAs::Same, Mark::Unmarked, true),
             TransferAction::Fork => (ResumeAs::Fork, Mark::Unmarked, true),
         };
         let title = match action {
@@ -792,7 +927,7 @@ impl Hub {
             id: self.next_agent,
             title,
             folder: to.folder,
-            session: Some(conversation.session),
+            session: Some(session),
             model: conversation.model,
             effort: conversation.effort,
             // The user let this agent skip the checks on another machine, not on this one.
@@ -806,12 +941,12 @@ impl Hub {
             position: Position::default(),
             process: None,
             profile: to.profile,
-            harness: self.harness_of(to.profile),
+            harness: to.harness,
             mark,
             resume_as,
             task: None,
-            named: false,
-            taken_up: None,
+            named: is_thread,
+            taken_up: is_thread.then_some(TakenUp::ToShow),
             options: Vec::new(),
         };
         if running {
@@ -829,8 +964,19 @@ impl Hub {
             };
             self.next_agent = next;
             self.add_agent(record, Some(past.items), None);
+            arrival.copy.placed.keep();
             agents::respond(reply, Ok(ResponseBody::AgentStarted { agent: id }));
         }
+    }
+}
+
+/// Refuses a conversation of a program that Yetack copies to no other machine.
+fn goes_between_machines(harness: HarnessKind) -> Result<(), ErrorBody> {
+    match harness {
+        HarnessKind::ClaudeCode | HarnessKind::Codex => Ok(()),
+        HarnessKind::Acp => Err(errors::unsupported(
+            "Yetack does not send an ACP agent to another machine yet".to_owned(),
+        )),
     }
 }
 
@@ -1612,6 +1758,19 @@ done
 
         assert_eq!(unasked.unwrap_err().code, ErrorCode::InvalidRequest);
         assert!(matches!(asked, Ok(ResponseBody::ImportStarted { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_profile_refuses_the_conversation_of_another_program() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut here, mut there, agent) = two_machines(temp.path()).await;
+        let (_, mut conversation) = export(&mut here, agent, TransferAction::Fork).await;
+        assert_eq!(conversation.harness, HarnessKind::ClaudeCode);
+        conversation.harness = HarnessKind::Codex;
+
+        let refused = import(&mut there, &conversation, TransferAction::Fork).await;
+
+        assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidRequest);
     }
 
     #[tokio::test]

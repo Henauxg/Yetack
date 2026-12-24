@@ -821,10 +821,10 @@ mod tests {
 
     use cockpit_client::ConnectError;
     use cockpit_protocol::{
-        AgentDetails, Approval, ApprovalAnswer, ApprovalDecision, Base64, BuildCommit, Capability,
-        CostUsd, Decline, HarnessInfo, HarnessKind, Image, ImageMediaType, ItemId, NoticeKind,
-        PendingId, PlanUsage, Question, ReleaseVersion, Seq, Settings, TaskProgress, TerminalId,
-        TokenUsage, TranscriptItem, TurnEnd, TurnOutcome,
+        AgentDetails, AllowOnce, Approval, ApprovalAnswer, ApprovalDecision, Base64, BuildCommit,
+        Capability, CostUsd, Decline, HarnessInfo, HarnessKind, Image, ImageMediaType, ItemId,
+        NoticeKind, PendingId, PlanUsage, Question, ReleaseVersion, Seq, Settings, TaskProgress,
+        TerminalId, TokenUsage, TranscriptItem, TurnEnd, TurnOutcome,
     };
 
     use super::*;
@@ -1704,6 +1704,7 @@ mod tests {
                 answer,
                 tool_call: None,
                 always: Vec::new(),
+                allow_once: AllowOnce::Offered,
             }),
         };
         let allowed = AnswerState::Answered(ApprovalAnswer {
@@ -1757,6 +1758,7 @@ mod tests {
                 answer,
                 tool_call: Some(ItemId::new(1)),
                 always: Vec::new(),
+                allow_once: AllowOnce::Offered,
             }),
         };
         let allowed = || {

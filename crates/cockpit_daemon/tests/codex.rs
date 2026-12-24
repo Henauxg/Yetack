@@ -16,20 +16,27 @@ use cockpit_client::{Connection, InAppLink, Transport};
 use cockpit_daemon::{ClaudeConfigSource, DaemonConfig, InAppDaemon};
 use cockpit_protocol::{
     AgentDetails, AgentId, AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams,
-    AnswerState, Approval, ApprovalAnswer, ApprovalDecision, Base64, Catchup, CredentialSource,
-    Effort, ErrorBody, ErrorCode, Event, ExportStartParams, HarnessKind, HarnessModels,
-    HarnessVersion, Image, ImageMediaType, ItemBody, ItemId, LoginKind, McpRemoveParams, McpScope,
-    McpToolId, MemoryCopy, PermissionMode, PlaceParams, PlanUsage, ProfileAddParams, ProfileId,
+    AnswerState, Approval, ApprovalAnswer, ApprovalDecision, Base64, Catchup, CommandChanges,
+    Conversation, ConversationParams, ConversationSize, CredentialSource, Effort, ErrorBody,
+    ErrorCode, Event, ExportEndParams, ExportOutcome, ExportReadParams, ExportStartParams,
+    HarnessKind, HarnessModels, HarnessVersion, HistoryParams, Image, ImageMediaType,
+    ImportStartParams, ImportWriteParams, ItemBody, ItemId, LoginKind, McpRemoveParams, McpScope,
+    McpServerParams, McpServerStatus, McpToggleAction, McpToggleParams, McpToolId, MemoryCopy,
+    Notes, PastSession, PermissionMode, PlaceParams, PlanUsage, ProfileAddParams, ProfileId,
     ProfileParams, ProfileState, Prompt, PromptDelivery, PromptParams, QuestionAnswer,
-    RenameParams, Request, ResponseBody, SetEffortParams, SetModeParams, SignIn, StartParams,
-    SubagentStatus, TaskStatus, ToolCall, ToolCallStatus, ToolKind, TranscriptItem, TransferAction,
-    TurnOutcome, UsageWindow,
+    RenameParams, Request, ResponseBody, SessionId, SessionResumeParams, SessionUse,
+    SessionsOlderParams, SetEffortParams, SetModeParams, SignIn, StartParams, SubagentStatus,
+    TaskStatus, ToolCall, ToolCallStatus, ToolKind, TranscriptItem, TransferAction, TransferFile,
+    TransferId, TransferParams, TransferPart, TurnOutcome, UsageWindow,
 };
 use serde_json::{Value, json};
 
 const WAIT: Duration = Duration::from_secs(20);
 /// The id of the Codex profile in the daemon's settings.
 const CODEX_PROFILE: u32 = 1;
+/// The id of another one, for the tests that have two.
+const OTHER_PROFILE: u32 = 2;
+const THREAD: &str = "11111111-2222-7333-8444-555555555555";
 
 /// A daemon in the app with a Codex profile, and the agent a test follows.
 struct Daemon {
@@ -50,14 +57,25 @@ struct Daemon {
 
 impl Daemon {
     async fn start() -> Self {
+        Self::start_with(&[(CODEX_PROFILE, "codex")]).await
+    }
+
+    /// Starts the daemon with these Codex profiles, each with the name of its folder.
+    async fn start_with(profiles: &[(u32, &str)]) -> Self {
         let temp = tempfile::tempdir().unwrap();
-        for folder in ["state", "work", "claude", "codex"] {
+        for folder in ["state", "work", "claude"] {
             std::fs::create_dir(temp.path().join(folder)).unwrap();
         }
-        let settings = json!({"accounts": {"next_account": 2, "added": [{
-            "id": CODEX_PROFILE, "name": "Codex", "folder": temp.path().join("codex"),
-            "credentials": "sign_in", "harness": "codex",
-        }]}});
+        let added: Vec<Value> = profiles
+            .iter()
+            .map(|(id, home)| {
+                let folder = temp.path().join(home);
+                std::fs::create_dir(&folder).unwrap();
+                json!({"id": id, "name": home, "folder": folder,
+                    "credentials": "sign_in", "harness": "codex"})
+            })
+            .collect();
+        let settings = json!({"accounts": {"next_account": 9, "added": added}});
         std::fs::write(
             temp.path().join("state/settings.json"),
             settings.to_string(),
@@ -385,14 +403,19 @@ fn model(name: &str, efforts: &[&str], more: Value) -> Value {
         .iter()
         .map(|effort| json!({"reasoningEffort": effort, "description": ""}))
         .collect();
-    let mut model = json!({"id": name, "model": name, "displayName": name.to_uppercase(),
+    let model = json!({"id": name, "model": name, "displayName": name.to_uppercase(),
         "description": "", "hidden": false, "isDefault": false,
         "defaultReasoningEffort": "low", "supportedReasoningEfforts": efforts});
-    let (Value::Object(fields), Value::Object(more)) = (&mut model, more) else {
-        panic!("a model is an object");
+    with(model, more)
+}
+
+/// `object` with the fields of `more` too.
+fn with(mut object: Value, more: Value) -> Value {
+    let (Value::Object(fields), Value::Object(more)) = (&mut object, more) else {
+        panic!("both are objects");
     };
     fields.extend(more);
-    model
+    object
 }
 
 fn text(text: &str) -> Prompt {
@@ -998,41 +1021,936 @@ async fn a_rename_of_a_stopped_agent_reaches_its_thread_at_the_next_start() {
     assert_eq!(names, 1, "the thread kept its name");
 }
 
-/// Its conversation is no file the daemon knows how to copy.
+impl Daemon {
+    /// The folder `name`, which it makes, in the agent's profile or another one.
+    fn place(&self, name: &str, profile: Option<u32>) -> PlaceParams {
+        let folder = self.folder(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        PlaceParams {
+            agent: self.agent,
+            folder: std::fs::canonicalize(folder).unwrap(),
+            profile: profile.map(ProfileId::new),
+            memory: MemoryCopy::default(),
+        }
+    }
+
+    /// Forks the agent, and follows the fork.
+    async fn fork(&mut self, to: PlaceParams) {
+        let forked = self.ask(Request::AgentFork(to)).await;
+        let Ok(ResponseBody::AgentStarted { agent }) = forked else {
+            panic!("expected AgentStarted: {forked:?}");
+        };
+        self.agent = agent;
+        self.items.clear();
+        self.until("the fork is listed", |codex| {
+            codex.summary().id == agent && codex.summary().session.is_some()
+        })
+        .await;
+    }
+
+    async fn change_folder(&mut self, to: PlaceParams) -> Result<ResponseBody, ErrorBody> {
+        self.ask(Request::AgentChangeFolder(to)).await
+    }
+
+    fn session(&self) -> SessionId {
+        self.summary().session.clone().expect("a session")
+    }
+
+    /// The rollouts in a folder of the profile's, by their names.
+    fn rollouts(&self, home: &str, folder: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut folders = vec![self.folder(home).join(folder)];
+        while let Some(folder) = folders.pop().filter(|folder| folder.is_dir()) {
+            for path in files(&folder) {
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    names.push(path.file_name().unwrap().to_string_lossy().into_owned());
+                }
+            }
+        }
+        names
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agent_is_not_forked_or_moved() {
+async fn a_fork_has_a_thread_of_its_own_and_shows_the_conversation() {
     let mut codex = Daemon::agent("one").await;
     codex.until_turns(1).await;
-    let agent = codex.agent;
-    let place = |profile| PlaceParams {
-        agent,
-        folder: codex.folder("work"),
-        profile,
-        memory: MemoryCopy::default(),
-    };
-    let leave = |action| {
-        Request::AgentExportStart(ExportStartParams {
-            agent,
-            action,
-            memory: MemoryCopy::default(),
-        })
-    };
-    let requests = [
-        Request::AgentFork(place(None)),
-        Request::AgentFork(place(Some(ProfileId::DEFAULT))),
-        Request::AgentChangeFolder(place(Some(ProfileId::DEFAULT))),
-        leave(TransferAction::Fork),
-        leave(TransferAction::Move),
-    ];
+    let (original, session) = (codex.agent, codex.session());
 
-    for request in requests {
-        let refused = codex.ask(request.clone()).await.unwrap_err();
-        assert_eq!(refused.code, ErrorCode::Unsupported, "{request:?}");
-    }
+    codex.fork(codex.place("other", None)).await;
+    codex
+        .until("the past shows", |codex| codex.outcomes().len() == 1)
+        .await;
+
+    assert_eq!(codex.said(), ["> one", "Echo: one"]);
+    assert_eq!(codex.summary().title, "one (fork)");
+    assert_eq!(codex.summary().folder.file_name().unwrap(), "other");
+    assert_eq!(codex.summary().session_use, SessionUse::Own);
+    assert_ne!(codex.session(), session);
+    codex.prompt("two", PromptDelivery::Steer).await;
+    codex.until_turns(2).await;
+    let titles: Vec<String> = codex
+        .past()
+        .await
+        .into_iter()
+        .map(|past| past.title)
+        .collect();
+    assert!(titles.contains(&"one (fork)".to_owned()), "{titles:?}");
+    codex.agent = original;
+    codex.items.clear();
+    codex.prompt("three", PromptDelivery::Steer).await;
+    codex.until_turns(1).await;
+    assert_eq!(codex.said(), ["> three", "Echo: three"]);
+    assert_eq!(codex.session(), session);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_before_the_forks_first_message_makes_no_second_fork() {
+    let mut codex = Daemon::agent("one").await;
+    codex.until_turns(1).await;
+    codex.fork(codex.place("work", None)).await;
+    let fork = codex.session();
+
+    codex.stop();
+    codex.run().await;
+    codex.prompt("two", PromptDelivery::Steer).await;
+    codex
+        .until("the fork answers", |codex| {
+            codex.said().contains(&"Echo: two".to_owned())
+        })
+        .await;
+
+    assert_eq!(codex.session(), fork);
+    assert_eq!(codex.rollouts("codex", "sessions").len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_whose_folder_is_gone_leaves_no_thread_in_the_lists() {
+    let mut codex = Daemon::agent("one").await;
+    codex.until_turns(1).await;
+    let to = codex.place("other", None);
+    std::fs::write(codex.folder("other").join("vanish"), "").unwrap();
+
+    let refused = codex.ask(Request::AgentFork(to)).await;
+
+    assert!(refused.is_err(), "{refused:?}");
+    // The daemon archives it after its answer.
+    until_on_disk("the thread is archived", || codex.kept("codex").1 == 1).await;
+    assert_eq!(codex.past().await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_goes_on_with_its_thread_in_another_folder() {
+    let mut codex = Daemon::agent("one").await;
+    codex.until_turns(1).await;
+    let session = codex.session();
+
+    let to = codex.place("other", None);
+    codex.change_folder(to).await.unwrap();
     codex.prompt("two", PromptDelivery::Steer).await;
     codex.until_turns(2).await;
 
+    assert_eq!(codex.summary().folder.file_name().unwrap(), "other");
+    assert_eq!(codex.session(), session);
+    let resumed = codex.sent("thread/resume");
+    let folder = resumed.last().unwrap()["cwd"].as_str().unwrap();
+    assert!(folder.ends_with("other"), "{folder}");
+    assert_eq!(codex.rollouts("codex", "sessions").len(), 1);
+    assert!(codex.rollouts("codex", "archived_sessions").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_agent_changes_folder_and_stays_stopped() {
+    let mut codex = Daemon::agent("one").await;
+    codex.until_turns(1).await;
+    let agent = AgentParams { agent: codex.agent };
+    codex.ask(Request::AgentStop(agent)).await.unwrap();
+    codex.until_status(AgentStatus::Exited).await;
+
+    let to = codex.place("other", None);
+    codex.change_folder(to).await.unwrap();
+    codex
+        .until("it moved", |codex| {
+            codex.summary().folder.file_name().unwrap() == "other"
+        })
+        .await;
+
+    assert_eq!(codex.status(), Some(AgentStatus::Exited));
+    assert!(codex.sent("thread/resume").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_codex_refuses_in_its_new_folder_goes_back() {
+    let mut codex = Daemon::agent("one").await;
+    codex.until_turns(1).await;
+    let to = codex.place("other", None);
+    std::fs::write(codex.folder("other").join("refuse"), "").unwrap();
+
+    let refused = codex.change_folder(to).await.unwrap_err();
+    codex.prompt("two", PromptDelivery::Steer).await;
+    codex.until_turns(2).await;
+
+    assert!(
+        refused.message.contains("the folder is refused"),
+        "{refused:?}"
+    );
+    assert_eq!(codex.summary().folder.file_name().unwrap(), "work");
     assert_eq!(codex.said().last().unwrap(), "Echo: two");
+}
+
+/// Waits for what the daemon does with files after its answer.
+async fn until_on_disk(what: &str, is_so: impl Fn() -> bool) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !is_so() {
+        assert!(tokio::time::Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+impl Daemon {
+    /// An agent that answered a prompt, in the first of two Codex profiles.
+    async fn with_two_profiles(prompt: &str) -> Self {
+        let profiles = [(CODEX_PROFILE, "codex"), (OTHER_PROFILE, "other-codex")];
+        let mut daemon = Self::start_with(&profiles).await;
+        daemon.start_agent(daemon.start_params(Some(prompt))).await;
+        daemon.until_turns(1).await;
+        daemon
+    }
+
+    async fn move_to_profile(&mut self, profile: u32) -> Result<ResponseBody, ErrorBody> {
+        let to = self.place("work", Some(profile));
+        self.change_folder(to).await
+    }
+
+    /// How many threads a profile's lists show, and how many are archived.
+    fn kept(&self, home: &str) -> (usize, usize) {
+        let count = |folder| self.rollouts(home, folder).len();
+        (count("sessions"), count("archived_sessions"))
+    }
+
+    /// Closes the agent and opens its conversation again, whose `turns` turns Codex keeps.
+    async fn reopen(&mut self, turns: usize) {
+        let (session, profile) = (self.session(), self.summary().profile);
+        let close = Request::AgentClose(AgentParams { agent: self.agent });
+        self.ask(close).await.unwrap();
+        self.resume_in(profile, &session).await;
+        self.until("the past shows", |codex| {
+            codex.summary().id == codex.agent && codex.outcomes().len() == turns
+        })
+        .await;
+    }
+
+    async fn say(&mut self, prompt: &str) {
+        self.prompt(prompt, PromptDelivery::Steer).await;
+        let answer = format!("Echo: {prompt}");
+        self.until("an answer", |codex| {
+            codex.said().contains(&answer) && codex.status() != Some(AgentStatus::Working)
+        })
+        .await;
+    }
+
+    /// The folders the agent's thread may write in since Codex last opened it.
+    fn writes_in(&self) -> Value {
+        let text = std::fs::read_to_string(self.listed_file("codex", &self.session())).unwrap();
+        let opened = text
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .rfind(|line| line["type"] == "turn_context");
+        opened.expect("Codex opened the thread")["payload"]["runtime_workspace_roots"].clone()
+    }
+
+    /// The copies of threads that the daemon has not ended.
+    fn unfinished_copies(&self) -> usize {
+        std::fs::read_dir(self.folder("state/thread-copies")).map_or(0, Iterator::count)
+    }
+
+    /// Moves the agent to the other profile, and stops the daemon once Codex has opened the copy
+    /// there. Returns the copy.
+    async fn stop_while_moving(&mut self) -> PathBuf {
+        let original = self.listed_file("codex", &self.session());
+        let to = self.place("other", Some(OTHER_PROFILE));
+        let hang = self.folder("other/hang");
+        std::fs::write(&hang, "").unwrap();
+        let day = self.folder("other-codex/sessions/2026/01/02");
+        let copy = day.join(original.file_name().unwrap());
+        let length = original.metadata().unwrap().len();
+        let opened = async {
+            while copy.metadata().map_or(0, |copy| copy.len()) <= length {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::select! {
+            moved = self.change_folder(to) => panic!("the move ended: {moved:?}"),
+            () = opened => {}
+        }
+        self.stop();
+        std::fs::remove_file(hang).unwrap();
+        copy
+    }
+
+    async fn until_no_copy_is_unfinished(&self) {
+        until_on_disk("every copy ended", || self.unfinished_copies() == 0).await;
+    }
+
+    /// The thread's file in the profile's lists.
+    fn listed_file(&self, home: &str, session: &SessionId) -> PathBuf {
+        let names = self.rollouts(home, "sessions");
+        let name = names.iter().find(|name| name.contains(session.as_str()));
+        let day = self.folder(home).join("sessions/2026/01/02");
+        day.join(name.expect("the thread is listed"))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_moves_to_another_profile_and_back_with_its_conversation() {
+    let mut codex = Daemon::with_two_profiles("one").await;
+    let session = codex.session();
+
+    codex.move_to_profile(OTHER_PROFILE).await.unwrap();
+    assert_eq!(codex.unfinished_copies(), 0);
+    codex.say("two").await;
+    assert_eq!(codex.summary().profile, ProfileId::new(OTHER_PROFILE));
+    assert_eq!(codex.session(), session);
+    assert_eq!(codex.kept("codex"), (0, 1), "the original is archived");
+    assert_eq!(codex.kept("other-codex"), (1, 0));
+    codex.reopen(2).await;
+    assert_eq!(codex.said(), ["> one", "Echo: one", "> two", "Echo: two"]);
+    assert_eq!(codex.summary().title, "one");
+
+    codex.move_to_profile(CODEX_PROFILE).await.unwrap();
+    codex.say("three").await;
+    codex.reopen(3).await;
+
+    assert_eq!(codex.said().len(), 6, "{:?}", codex.said());
+    assert_eq!(codex.session(), session);
+    assert_eq!(codex.kept("codex"), (1, 0));
+    assert_eq!(codex.kept("other-codex"), (0, 1));
+}
+
+/// The parent of the fork comes along, and nobody opened it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_a_stop_of_the_daemon_ended_goes_at_the_next_start() {
+    let mut codex = Daemon::with_two_profiles("one").await;
+    let parent = codex.agent;
+    codex.fork(codex.place("work", None)).await;
+    codex.say("two").await;
+    let close = Request::AgentClose(AgentParams { agent: parent });
+    codex.ask(close).await.unwrap();
+
+    codex.stop_while_moving().await;
+    assert_eq!(codex.kept("other-codex"), (2, 0));
+    assert_eq!(codex.unfinished_copies(), 1);
+    codex.run().await;
+    codex.until_no_copy_is_unfinished().await;
+
+    assert_eq!(codex.summary().profile, ProfileId::new(CODEX_PROFILE));
+    assert_eq!(codex.kept("codex"), (2, 0));
+    assert_eq!(codex.kept("other-codex"), (0, 1), "the parent is archived");
+    codex.say("three").await;
+    codex.move_to_profile(OTHER_PROFILE).await.unwrap();
+    codex.say("four").await;
+    assert_eq!(codex.kept("other-codex"), (1, 1));
+    assert_eq!(codex.unfinished_copies(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_went_on_after_a_stop_of_the_daemon_stays() {
+    let mut codex = Daemon::with_two_profiles("one").await;
+    let copy = codex.stop_while_moving().await;
+    let turn = json!({"type": "response_item", "payload": {"type": "message"}});
+    let went_on = std::fs::read_to_string(&copy).unwrap() + &format!("{turn}\n");
+    std::fs::write(&copy, &went_on).unwrap();
+
+    codex.run().await;
+    codex.until_no_copy_is_unfinished().await;
+
+    assert_eq!(std::fs::read_to_string(copy).unwrap(), went_on);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_goes_on_after_its_parent_moved_and_follows_it() {
+    let mut codex = Daemon::with_two_profiles("one").await;
+    let parent = codex.agent;
+    codex.fork(codex.place("work", None)).await;
+    codex.say("two").await;
+    let fork = codex.agent;
+
+    codex.agent = parent;
+    codex.move_to_profile(OTHER_PROFILE).await.unwrap();
+    codex.agent = fork;
+    codex
+        .until("the fork shows", |codex| codex.summary().id == fork)
+        .await;
+    codex.reopen(2).await;
+    assert_eq!(codex.said(), ["> one", "Echo: one", "> two", "Echo: two"]);
+
+    codex.move_to_profile(OTHER_PROFILE).await.unwrap();
+    codex.say("three").await;
+    codex.reopen(3).await;
+
+    assert_eq!(codex.said().len(), 6, "{:?}", codex.said());
+    assert_eq!(codex.kept("codex"), (0, 2));
+    assert_eq!(codex.kept("other-codex"), (2, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_in_another_profile_leaves_its_original_where_it_is() {
+    let mut codex = Daemon::with_two_profiles("one").await;
+    let original = codex.agent;
+    codex.fork(codex.place("work", Some(OTHER_PROFILE))).await;
+    codex
+        .until("the past shows", |codex| codex.outcomes().len() == 1)
+        .await;
+
+    assert_eq!(codex.said(), ["> one", "Echo: one"]);
+    assert_eq!(codex.summary().profile, ProfileId::new(OTHER_PROFILE));
+    assert_eq!(codex.summary().title, "one (fork)");
+    assert_eq!(codex.kept("codex"), (1, 0));
+    // The fork reads the copy of its original, which the lists leave out.
+    assert_eq!(codex.kept("other-codex"), (1, 1));
+    assert_eq!(codex.unfinished_copies(), 0);
+
+    codex.agent = original;
+    codex.items.clear();
+    codex.say("two").await;
+    codex.fork(codex.place("work", Some(OTHER_PROFILE))).await;
+    codex
+        .until("the past shows", |codex| codex.outcomes().len() == 2)
+        .await;
+
+    assert_eq!(codex.said(), ["> one", "Echo: one", "> two", "Echo: two"]);
+    assert_eq!(codex.kept("other-codex"), (2, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_codex_refuses_in_the_other_profile_leaves_no_copy_there() {
+    let mut codex = Daemon::with_two_profiles("one").await;
+    let to = codex.place("other", Some(OTHER_PROFILE));
+    std::fs::write(codex.folder("other").join("refuse"), "").unwrap();
+
+    let refused = codex.change_folder(to).await.unwrap_err();
+    codex.say("two").await;
+
+    assert!(
+        refused.message.contains("the folder is refused"),
+        "{refused:?}"
+    );
+    assert_eq!(codex.summary().profile, ProfileId::new(CODEX_PROFILE));
+    assert_eq!(codex.kept("codex"), (1, 0));
+    until_on_disk("the copy is gone", || codex.kept("other-codex") == (0, 0)).await;
+    codex.until_no_copy_is_unfinished().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_codex_does_not_open_in_the_other_profile_stays_where_it_is() {
+    let mut codex = Daemon::with_two_profiles("one").await;
+    std::fs::write(codex.folder("other-codex").join("lost.json"), "{}").unwrap();
+
+    let moved = codex.move_to_profile(OTHER_PROFILE).await.unwrap_err();
+    let forked = Request::AgentFork(codex.place("work", Some(OTHER_PROFILE)));
+    let forked = codex.ask(forked).await.unwrap_err();
+    codex.say("two").await;
+
+    for refused in [moved, forked] {
+        assert!(refused.message.contains("no rollout found"), "{refused:?}");
+    }
+    assert_eq!(codex.kept("codex"), (1, 0));
+    assert_eq!(codex.kept("other-codex"), (0, 0));
+}
+
+#[cfg(unix)]
+fn link_folder(link: &Path, target: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// A junction, which needs no privilege.
+#[cfg(windows)]
+fn link_folder(link: &Path, target: &Path) {
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .args([link, target])
+        .stdout(std::process::Stdio::null())
+        .status();
+    assert!(made.unwrap().success());
+}
+
+/// As for a user who has the same past in each of their logins.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_moves_between_profiles_that_link_to_one_sessions_folder() {
+    let mut codex = Daemon::with_two_profiles("one").await;
+    std::fs::create_dir_all(codex.folder("other-codex")).unwrap();
+    link_folder(
+        &codex.folder("other-codex").join("sessions"),
+        &codex.folder("codex").join("sessions"),
+    );
+
+    codex.move_to_profile(OTHER_PROFILE).await.unwrap();
+    codex.say("two").await;
+
+    assert_eq!(codex.summary().profile, ProfileId::new(OTHER_PROFILE));
+    assert_eq!(codex.kept("codex"), (1, 0), "the thread is still listed");
+    assert_eq!(codex.kept("other-codex"), (1, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_that_went_on_in_the_other_profile_is_not_replaced() {
+    let mut codex = Daemon::with_two_profiles("one").await;
+    let session = codex.session();
+    let original = codex.listed_file("codex", &session);
+    let there = codex
+        .folder("other-codex/sessions/2026/01/02")
+        .join(original.file_name().unwrap());
+    std::fs::create_dir_all(there.parent().unwrap()).unwrap();
+    let longer = std::fs::read_to_string(original).unwrap() + "{\"type\": \"other\"}\n";
+    std::fs::write(&there, &longer).unwrap();
+
+    let refused = codex.move_to_profile(OTHER_PROFILE).await.unwrap_err();
+    codex.say("two").await;
+
+    assert!(refused.message.contains("went on by itself"), "{refused:?}");
+    assert_eq!(std::fs::read_to_string(there).unwrap(), longer);
+    assert_eq!(codex.kept("codex"), (1, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_size_of_a_fork_counts_what_it_takes_of_its_parent() {
+    let mut codex = Daemon::with_two_profiles("one").await;
+    let parent = codex.session();
+    codex.fork(codex.place("work", None)).await;
+    // Codex adds a line to the fork as it opens it.
+    codex
+        .until("the past shows", |codex| codex.outcomes().len() == 1)
+        .await;
+    let files = [parent, codex.session()].map(|thread| codex.listed_file("codex", &thread));
+
+    let params = ConversationParams {
+        agent: codex.agent,
+        to: None,
+    };
+    let size = codex.ask(Request::AgentConversation(params)).await;
+    let bytes = files
+        .map(|file| file.metadata().unwrap().len())
+        .iter()
+        .sum();
+
+    let Ok(ResponseBody::Conversation(size)) = size else {
+        panic!("expected the size: {size:?}");
+    };
+    assert_eq!(
+        size,
+        ConversationSize {
+            bytes,
+            notes: Notes::None
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_goes_to_no_profile_of_claude_code() {
+    let mut codex = Daemon::agent("one").await;
+    codex.until_turns(1).await;
+    let to = codex.place("work", Some(ProfileId::DEFAULT.get()));
+
+    let forked = codex.ask(Request::AgentFork(to.clone())).await.unwrap_err();
+    let moved = codex.change_folder(to).await.unwrap_err();
+
+    assert_eq!(forked.code, ErrorCode::Unsupported);
+    assert_eq!(moved.code, ErrorCode::Unsupported);
+}
+
+/// A conversation on its way to another machine, as the app holds it.
+#[derive(Clone)]
+struct Sent {
+    conversation: Conversation,
+    /// The bytes of each file.
+    files: Vec<Vec<u8>>,
+}
+
+impl Sent {
+    /// Replaces the files that come after the thread's own.
+    fn with_ancestors(&mut self, ancestors: &[(&str, &str)]) {
+        self.files.truncate(1);
+        self.conversation.files.truncate(1);
+        for (name, text) in ancestors {
+            self.files.push(text.as_bytes().to_vec());
+            self.conversation.files.push(TransferFile {
+                part: TransferPart::Side,
+                name: (*name).to_owned(),
+                bytes: text.len().try_into().unwrap(),
+            });
+        }
+    }
+
+    /// Changes the first line of the thread's file.
+    fn change_start(&mut self, change: impl FnOnce(&mut Value)) {
+        let text = String::from_utf8(self.files[0].clone()).unwrap();
+        let (start, rest) = text.split_once('\n').unwrap();
+        let mut start: Value = serde_json::from_str(start).unwrap();
+        change(&mut start["payload"]);
+        self.with_thread(&format!("{start}\n{rest}"));
+    }
+
+    fn with_thread(&mut self, text: &str) {
+        self.files[0] = text.as_bytes().to_vec();
+        self.conversation.files[0].bytes = text.len().try_into().unwrap();
+    }
+}
+
+impl Daemon {
+    async fn export(&mut self, action: TransferAction) -> Result<(TransferId, Sent), ErrorBody> {
+        let params = ExportStartParams {
+            agent: self.agent,
+            action,
+            memory: MemoryCopy::Leave,
+        };
+        let started = self.ask(Request::AgentExportStart(params)).await?;
+        let ResponseBody::ExportStarted {
+            transfer,
+            conversation,
+        } = started
+        else {
+            panic!("expected ExportStarted: {started:?}");
+        };
+        let mut files = Vec::new();
+        for (index, file) in (0_u32..).zip(&conversation.files) {
+            let read = ExportReadParams {
+                transfer,
+                file: index,
+                offset: 0,
+            };
+            let chunk = self.ask(Request::SessionsExportRead(read)).await?;
+            let ResponseBody::TransferChunk { data } = chunk else {
+                panic!("expected a chunk: {chunk:?}");
+            };
+            let data = data.decode().unwrap();
+            assert_eq!(u64::try_from(data.len()).unwrap(), file.bytes);
+            files.push(data);
+        }
+        Ok((
+            transfer,
+            Sent {
+                conversation,
+                files,
+            },
+        ))
+    }
+
+    async fn end_export(&mut self, transfer: TransferId, outcome: ExportOutcome) {
+        let end = ExportEndParams { transfer, outcome };
+        self.ask(Request::SessionsExportEnd(end)).await.unwrap();
+    }
+
+    /// Takes a conversation in the folder `work`, and follows its agent.
+    async fn import(&mut self, sent: &Sent, action: TransferAction) -> Result<(), ErrorBody> {
+        let start = ImportStartParams {
+            conversation: sent.conversation.clone(),
+            action,
+            profile: ProfileId::new(CODEX_PROFILE),
+            folder: self.place("work", None).folder,
+            memory: MemoryCopy::Leave,
+        };
+        let started = self.ask(Request::SessionsImportStart(start)).await?;
+        let ResponseBody::ImportStarted { transfer } = started else {
+            panic!("expected ImportStarted: {started:?}");
+        };
+        for (file, data) in (0_u32..).zip(&sent.files) {
+            let write = ImportWriteParams {
+                transfer,
+                file,
+                offset: 0,
+                data: Base64::encode(data),
+            };
+            self.ask(Request::SessionsImportWrite(write)).await?;
+        }
+        let finish = Request::SessionsImportFinish(TransferParams { transfer });
+        let arrived = self.ask(finish).await?;
+        let ResponseBody::AgentStarted { agent } = arrived else {
+            panic!("expected AgentStarted: {arrived:?}");
+        };
+        if agent != self.agent {
+            self.agent = agent;
+            self.items.clear();
+        }
+        self.until("the agent is listed", |codex| {
+            codex
+                .summary
+                .as_ref()
+                .is_some_and(|summary| summary.id == agent)
+        })
+        .await;
+        Ok(())
+    }
+
+    /// Sends the agent's conversation to another machine, as the app does.
+    async fn send_to(&mut self, there: &mut Self, action: TransferAction) {
+        let (transfer, sent) = self.export(action).await.unwrap();
+        there.import(&sent, action).await.unwrap();
+        self.end_export(transfer, ExportOutcome::Arrived).await;
+    }
+
+    /// Whose Codex cannot name the folders of a thread that began on the other machine.
+    async fn of_another_system() -> Self {
+        let daemon = Self::start().await;
+        daemon.write_home("foreign.json", &json!(true));
+        daemon
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_moves_to_another_machine_and_back_with_its_conversation() {
+    let mut here = Daemon::agent("one").await;
+    here.until_turns(1).await;
+    let mut there = Daemon::of_another_system().await;
+    let session = here.session();
+
+    here.send_to(&mut there, TransferAction::Move).await;
+    there.say("two").await;
+    assert_eq!(there.session(), session);
+    assert_eq!(there.summary().title, "one");
+    assert_eq!(here.kept("codex"), (0, 1), "the original is archived");
+    assert_eq!(there.kept("codex"), (1, 0));
+    assert_eq!(there.unfinished_copies(), 0);
+    there.reopen(2).await;
+    assert_eq!(there.said(), ["> one", "Echo: one", "> two", "Echo: two"]);
+
+    there.send_to(&mut here, TransferAction::Move).await;
+    here.say("three").await;
+    here.reopen(3).await;
+
+    assert_eq!(here.said().len(), 6, "{:?}", here.said());
+    assert_eq!(here.session(), session);
+    assert_eq!(here.kept("codex"), (1, 0));
+    assert_eq!(there.kept("codex"), (0, 1));
+}
+
+/// The other machine opens the copy of the original, and must leave it as it came: the original
+/// goes on from it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_follows_its_forks_to_another_machine() {
+    let mut here = Daemon::agent("one").await;
+    here.until_turns(1).await;
+    let mut there = Daemon::of_another_system().await;
+    let original = here.agent;
+
+    here.send_to(&mut there, TransferAction::Fork).await;
+    there.say("two").await;
+    assert_eq!(there.summary().title, "one (fork)");
+    assert_ne!(there.session(), here.session());
+    assert_eq!(here.kept("codex"), (1, 0));
+    assert_eq!(there.kept("codex"), (1, 1));
+    there.reopen(2).await;
+    assert_eq!(there.said(), ["> one", "Echo: one", "> two", "Echo: two"]);
+
+    here.fork(here.place("other", None)).await;
+    here.say("three").await;
+    here.send_to(&mut there, TransferAction::Move).await;
+    there.reopen(2).await;
+    assert_eq!(
+        there.said(),
+        ["> one", "Echo: one", "> three", "Echo: three"]
+    );
+    assert_eq!(there.kept("codex"), (2, 1));
+
+    here.agent = original;
+    here.items.clear();
+    here.say("four").await;
+    here.send_to(&mut there, TransferAction::Move).await;
+    there.reopen(2).await;
+
+    assert_eq!(there.said(), ["> one", "Echo: one", "> four", "Echo: four"]);
+    assert_eq!(there.kept("codex"), (3, 0));
+    assert_eq!(here.kept("codex"), (0, 2));
+}
+
+/// Another daemon's word: nothing of a conversation it made up reaches the profile, and the agent
+/// goes on where it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_that_is_not_as_codex_makes_them_is_refused() {
+    type Change = fn(&mut Sent);
+    const OTHER: &str = "aaaaaaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee";
+    let changes: [(Change, &str); 9] = [
+        (
+            |sent| sent.with_ancestors(&[("../../config.toml", "")]),
+            "not allowed",
+        ),
+        (
+            |sent| sent.with_ancestors(&[("subagents/agent-1.jsonl", "")]),
+            "not allowed",
+        ),
+        (
+            |sent| {
+                let name = format!("rollout-2026-01-02T03-04-05-{OTHER}.jsonl");
+                sent.with_ancestors(&[(&name, "{}\n")]);
+            },
+            "does not come from",
+        ),
+        (
+            |sent| {
+                let name = format!(
+                    "rollout-2026-01-02T03-04-05-{}.jsonl",
+                    sent.conversation.session.as_str()
+                );
+                sent.with_ancestors(&[(&name, "{}\n")]);
+            },
+            "twice",
+        ),
+        (|sent| sent.with_thread("{}\n"), "does not start"),
+        (
+            |sent| {
+                sent.conversation.session = SessionId::new(OTHER.to_uppercase());
+            },
+            "not a session id",
+        ),
+        (
+            |sent| sent.conversation.session = SessionId::new(OTHER.to_owned()),
+            "does not start",
+        ),
+        (
+            |sent| sent.conversation.mode = Some(PermissionMode::Plan),
+            "no permission mode",
+        ),
+        (
+            |sent| sent.conversation.harness = HarnessKind::ClaudeCode,
+            "another program",
+        ),
+    ];
+    let mut here = Daemon::agent("one").await;
+    here.until_turns(1).await;
+    let mut there = Daemon::start().await;
+
+    let (transfer, sent) = here.export(TransferAction::Move).await.unwrap();
+    for (change, reason) in changes {
+        let mut sent = sent.clone();
+        change(&mut sent);
+
+        let refused = there.import(&sent, TransferAction::Move).await.unwrap_err();
+
+        assert!(refused.message.contains(reason), "{reason}: {refused:?}");
+    }
+    here.end_export(transfer, ExportOutcome::Cancelled).await;
+    assert_eq!(there.kept("codex"), (0, 0));
+    assert!(there.summary.is_none());
+    here.say("two").await;
+    assert_eq!(here.kept("codex"), (1, 0));
+}
+
+/// Codex lists a thread in the folder it began in, which is none of this machine's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_agent_that_came_from_another_system_is_listed() {
+    let mut here = Daemon::agent("one").await;
+    here.until_turns(1).await;
+    let mut there = Daemon::of_another_system().await;
+    let (_, mut sent) = here.export(TransferAction::Move).await.unwrap();
+    let folder = if cfg!(windows) {
+        "/srv/shop"
+    } else {
+        r"C:\srv\shop"
+    };
+    sent.change_start(|start| start["cwd"] = json!(folder));
+    there.import(&sent, TransferAction::Move).await.unwrap();
+    there.say("two").await;
+
+    assert!(there.past().await.is_empty(), "no folder of this machine");
+    let close = Request::AgentClose(AgentParams { agent: there.agent });
+    there.ask(close).await.unwrap();
+    let past = there.past().await;
+
+    let [past] = past.as_slice() else {
+        panic!("expected one past session: {past:?}");
+    };
+    assert_eq!(past.id, sent.conversation.session);
+    assert_eq!(past.folder.file_name().unwrap(), "work");
+}
+
+/// Codex lets a thread write in the folders its file names, and the file is the other machine's
+/// word.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_from_another_machine_brings_no_folder_to_write_in() {
+    let mut here = Daemon::agent("one").await;
+    here.until_turns(1).await;
+    let mut there = Daemon::start().await;
+    let (_, mut sent) = here.export(TransferAction::Move).await.unwrap();
+    sent.change_start(|start| {
+        start["runtime_workspace_roots"] = json!([start["cwd"], "/home/someone"]);
+    });
+
+    there.import(&sent, TransferAction::Move).await.unwrap();
+    there.say("two").await;
+
+    assert_eq!(there.writes_in(), json!([there.summary().folder]));
+}
+
+/// The user started the thread in a terminal, with `codex --add-dir`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_from_a_terminal_writes_in_its_agents_folder_alone() {
+    let mut codex = Daemon::start().await;
+    codex.write_thread(THREAD, None, 1_700_000_050);
+    let work = codex.folder("work");
+    let start = json!({"type": "session_meta", "payload": {"id": THREAD, "cwd": work,
+        "runtime_workspace_roots": [work, codex.folder("notes")]}});
+    let day = codex.folder("codex/sessions/2026/01/02");
+    std::fs::create_dir_all(&day).unwrap();
+    let file = day.join(format!("rollout-2026-01-02T03-04-05-{THREAD}.jsonl"));
+    std::fs::write(file, format!("{start}\n")).unwrap();
+
+    codex.resume(&SessionId::new(THREAD.to_owned())).await;
+    codex
+        .until("the past shows", |codex| codex.outcomes().len() == 2)
+        .await;
+    assert_eq!(codex.writes_in(), json!([codex.summary().folder]));
+
+    codex
+        .change_folder(codex.place("other", None))
+        .await
+        .unwrap();
+
+    codex
+        .until("the new folder shows", |codex| {
+            codex.summary().folder.ends_with("other")
+        })
+        .await;
+    assert_eq!(codex.writes_in(), json!([codex.summary().folder]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_a_copy_would_cut_does_not_leave() {
+    let mut codex = Daemon::agent("one").await;
+    codex.until_turns(1).await;
+    let file = codex.listed_file("codex", &codex.session());
+    let image = json!({"type": "event_msg", "payload": {"image": "@codex-rollout-image:0f0f"}});
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{text}{image}\n")).unwrap();
+
+    for action in [TransferAction::Move, TransferAction::Fork] {
+        let Err(refused) = codex.export(action).await else {
+            panic!("the export started");
+        };
+        assert!(refused.message.contains("images"), "{refused:?}");
+    }
+    codex.say("two").await;
+
+    assert_eq!(codex.kept("codex"), (1, 0));
+}
+
+/// As for Claude Code: there is no conversation yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_without_a_prompt_is_not_forked_or_moved() {
+    let mut codex = Daemon::start().await;
+    codex.start_agent(codex.start_params(None)).await;
+    let to = codex.place("other", None);
+
+    let forked = codex.ask(Request::AgentFork(to.clone())).await.unwrap_err();
+    let moved = codex.change_folder(to).await.unwrap_err();
+    let sent = codex.export(TransferAction::Move).await.err();
+
+    assert_eq!(forked.code, ErrorCode::InvalidRequest);
+    assert_eq!(moved.code, ErrorCode::InvalidRequest);
+    assert_eq!(
+        sent.map(|error| error.code),
+        Some(ErrorCode::InvalidRequest)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1144,6 +2062,415 @@ async fn an_idle_agent_restarts() {
         ]
     );
     assert_eq!(codex.sent("thread/resume").len(), 1);
+}
+
+impl Daemon {
+    /// A thread that Codex ran in a terminal, whose second turn a stop ended.
+    fn write_thread(&self, id: &str, name: Option<&str>, updated_at: u64) {
+        let item = |kind: &str, id: &str, at: u64, more: Value| {
+            let item = json!({"type": kind, "id": id, "completedAtMs": at});
+            with(item, more)
+        };
+        let said = |id: &str, text: &str| {
+            let content = json!([{"type": "text", "text": text}]);
+            item(
+                "userMessage",
+                id,
+                1_700_000_000_500,
+                json!({"content": content}),
+            )
+        };
+        let run = json!({"command": "cargo test", "commandActions": [], "status": "completed",
+            "cwd": self.folder("work"), "aggregatedOutput": "ok", "exitCode": 0});
+        let answer = json!({"text": "The tests pass."});
+        let turns = json!([
+            {"id": "turn-1", "status": "completed", "startedAt": 1_700_000_000_u64,
+                "completedAt": 1_700_000_009_u64, "durationMs": 9_000, "items": [
+                    said("item-1", "Run the tests"),
+                    item("commandExecution", "item-2", 1_700_000_005_000, run),
+                    item("agentMessage", "item-3", 1_700_000_009_000, answer),
+                ]},
+            {"id": "turn-2", "status": "interrupted", "startedAt": 1_700_000_020_u64,
+                "completedAt": 1_700_000_021_u64, "items": [said("item-4", "Fix the cart")]},
+        ]);
+        self.write_home(
+            &format!("{id}.json"),
+            &json!({"name": name, "preview": "Run the tests", "updatedAt": updated_at,
+                "cwd": self.folder("work"), "turns": turns}),
+        );
+    }
+
+    async fn past(&mut self) -> Vec<PastSession> {
+        let params = SessionsOlderParams {
+            profile: ProfileId::new(CODEX_PROFILE),
+            after: None,
+        };
+        let listed = self.ask(Request::SessionsOlder(params)).await;
+        let Ok(ResponseBody::Sessions { sessions, .. }) = listed else {
+            panic!("expected the sessions: {listed:?}");
+        };
+        sessions
+    }
+
+    async fn resume(&mut self, session: &SessionId) {
+        self.resume_in(ProfileId::new(CODEX_PROFILE), session).await;
+    }
+
+    async fn resume_in(&mut self, profile: ProfileId, session: &SessionId) {
+        let params = SessionResumeParams {
+            session: session.clone(),
+            profile,
+        };
+        let started = self.ask(Request::SessionsResume(params)).await;
+        let Ok(ResponseBody::AgentStarted { agent }) = started else {
+            panic!("expected AgentStarted: {started:?}");
+        };
+        self.agent = agent;
+        self.items.clear();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_from_a_terminal_lists_and_goes_on_with_its_conversation() {
+    let mut codex = Daemon::start().await;
+    codex.write_thread("thread-named", Some("The cart"), 1_700_000_050);
+    codex.write_thread("thread-unnamed", None, 1_700_000_060);
+
+    let sessions = codex.past().await;
+    let shown: Vec<(&str, u64)> = sessions
+        .iter()
+        .map(|session| (session.title.as_str(), session.last_activity.unix_millis()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("Run the tests", 1_700_000_060_000),
+            ("The cart", 1_700_000_050_000)
+        ]
+    );
+    assert_eq!(sessions[1].first_prompt.as_deref(), Some("Run the tests"));
+
+    codex.resume(&sessions[1].id).await;
+    codex
+        .until("the past shows", |codex| codex.outcomes().len() == 2)
+        .await;
+    let past = ["> Run the tests", "The tests pass.", "> Fix the cart"];
+    assert_eq!(codex.said(), past);
+    assert_eq!(
+        codex.outcomes(),
+        [TurnOutcome::Completed, TurnOutcome::Stopped]
+    );
+    assert_eq!(codex.calls()[0].status, ToolCallStatus::Done);
+    codex.prompt("Go on", PromptDelivery::Steer).await;
+    codex.until_turns(3).await;
+
+    let whole = [&past[..], &["> Go on", "Echo: Go on"]].concat();
+    assert_eq!(codex.said(), whole);
+    assert_eq!(codex.summary().title, "The cart");
+    assert_eq!(codex.summary().session.as_ref(), Some(&sessions[1].id));
+    // Codex has the name already.
+    assert!(codex.sent("thread/name/set").is_empty());
+
+    // The daemon's own log has the conversation from now on.
+    codex.stop();
+    codex.items.clear();
+    codex.run().await;
+    codex.prompt("Again", PromptDelivery::Steer).await;
+    codex.until_turns(1).await;
+    assert_eq!(codex.said(), ["> Again", "Echo: Again"]);
+    let params = HistoryParams {
+        agent: codex.agent,
+        before: None,
+        limit: 100,
+    };
+    let Ok(ResponseBody::History(history)) = codex.ask(Request::AgentHistory(params)).await else {
+        panic!("expected the history");
+    };
+    codex.items = history
+        .items
+        .into_iter()
+        .map(|item| (item.id, item))
+        .collect();
+    let whole = [&whole[..], &["> Again", "Echo: Again"]].concat();
+    assert_eq!(codex.said(), whole);
+    assert_eq!(codex.sent("thread/turns/list").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_agent_comes_back_with_its_title_and_its_conversation() {
+    let mut codex = Daemon::agent("one").await;
+    codex.until_turns(1).await;
+    let session = codex.summary().session.clone().unwrap();
+    let rename = RenameParams {
+        agent: codex.agent,
+        title: "The cart".to_owned(),
+    };
+    codex.ask(Request::AgentRename(rename)).await.unwrap();
+    let close = Request::AgentClose(AgentParams { agent: codex.agent });
+    codex.ask(close).await.unwrap();
+
+    codex.resume(&session).await;
+    codex
+        .until("the past shows", |codex| codex.outcomes().len() == 1)
+        .await;
+
+    assert_eq!(codex.said(), ["> one", "Echo: one"]);
+    assert_eq!(codex.summary().title, "The cart");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_open_in_another_codex_says_so_and_comes_back_later() {
+    let mut codex = Daemon::start().await;
+    let thread = "thread-from-before";
+    codex.write_thread(thread, None, 1_700_000_050);
+    codex.write_home("open.json", &json!([thread]));
+    let session = SessionId::new(thread.to_owned());
+
+    codex.resume(&session).await;
+    codex.until_status(AgentStatus::Exited).await;
+    let refused = codex.said();
+    codex.write_home("open.json", &json!([]));
+    let again = Request::AgentResume(AgentParams { agent: codex.agent });
+    codex.ask(again).await.unwrap();
+    codex
+        .until("the past shows", |codex| codex.outcomes().len() == 2)
+        .await;
+
+    assert!(
+        refused
+            .iter()
+            .any(|notice| notice.contains("already has an active writer")),
+        "{refused:?}"
+    );
+    assert_eq!(codex.calls().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_with_a_turn_too_long_to_read_opens_without_what_came_before_it() {
+    let mut codex = Daemon::start().await;
+    let turn = |id: &str, item: Value| json!({"id": id, "status": "completed", "items": [item]});
+    let prompt = json!({"type": "userMessage", "id": "item-1",
+        "content": [{"type": "text", "text": "Fix the cart"}]});
+    let long = json!({"type": "agentMessage", "id": "item-2", "textBytes": 65 * 1024 * 1024});
+    codex.write_home(
+        "thread-long.json",
+        &json!({"name": null, "preview": "Fix the cart", "updatedAt": 1_700_000_050,
+            "cwd": codex.folder("work"), "turns": [turn("turn-1", long), turn("turn-2", prompt)]}),
+    );
+
+    codex
+        .resume(&SessionId::new("thread-long".to_owned()))
+        .await;
+    codex
+        .until("the past shows", |codex| codex.outcomes().len() == 1)
+        .await;
+    codex.prompt("Go on", PromptDelivery::Steer).await;
+    codex.until_turns(2).await;
+
+    let said = codex.said();
+    assert!(said[0].contains("Older messages"), "{said:?}");
+    assert_eq!(said[1..], ["> Fix the cart", "> Go on", "Echo: Go on"]);
+}
+
+/// A server as Codex lists it.
+fn mcp_server(name: &str, status: &str, more: Value) -> Value {
+    let server = json!({"name": name, "runtimeStatus": status, "authStatus": "unsupported",
+        "tools": {}, "resources": [], "resourceTemplates": []});
+    with(server, more)
+}
+
+/// The name and the status of each server.
+fn servers(details: &AgentDetails) -> Vec<(&str, McpServerStatus)> {
+    let servers = details.mcp_servers.iter();
+    servers
+        .map(|server| (server.name.as_str(), server.status))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_of_the_mcp_servers_shows_without_a_prompt() {
+    let mut codex = Daemon::start().await;
+    let tools = json!({"list_issues": {"name": "list_issues", "inputSchema": {}}});
+    codex.write_home(
+        "mcp_servers.json",
+        &json!([
+            [mcp_server("tracker", "connected", json!({"tools": tools}))],
+            [
+                mcp_server("wiki", "failed", json!({"toolsError": "no answer"})),
+                mcp_server("chat", "authenticationRequired", json!({}))
+            ],
+        ]),
+    );
+
+    codex.start_agent(codex.start_params(None)).await;
+    codex
+        .until("the servers show", |codex| {
+            !codex.details.mcp_servers.is_empty()
+        })
+        .await;
+
+    assert_eq!(
+        servers(&codex.details),
+        [
+            ("tracker", McpServerStatus::Connected),
+            ("wiki", McpServerStatus::Failed),
+            ("chat", McpServerStatus::NeedsAuth),
+        ]
+    );
+    let error = codex.details.mcp_servers[1].error.as_deref();
+    assert_eq!(error, Some("no answer"));
+    let status = Request::AgentMcpStatus(AgentParams { agent: codex.agent });
+    let Ok(ResponseBody::McpServers { servers }) = codex.ask(status).await else {
+        panic!("expected the servers");
+    };
+    assert_eq!(servers, codex.details.mcp_servers);
+
+    codex.prompt("tool", PromptDelivery::Steer).await;
+    codex.until_status(AgentStatus::NeedsYou).await;
+    codex.answer(approve(ApprovalDecision::Allow, None)).await;
+    codex
+        .until("the call counts", |codex| {
+            let tools = &codex.details.mcp_servers[0].tools;
+            tools.iter().map(|tool| tool.calls).sum::<u32>() == 1
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_failed_connects_again() {
+    let mut codex = Daemon::start().await;
+    let failed = || {
+        json!([[mcp_server(
+            "wiki",
+            "failed",
+            json!({"toolsError": "no answer"})
+        )]])
+    };
+    let connected = |codex: &Daemon| {
+        servers(&codex.details) == [("wiki", McpServerStatus::Connected)]
+            && codex.details.mcp_servers[0].error.is_none()
+    };
+    let has_failed =
+        |codex: &Daemon| servers(&codex.details) == [("wiki", McpServerStatus::Failed)];
+    codex.write_home("mcp_servers.json", &failed());
+    codex.start_agent(codex.start_params(None)).await;
+    codex.until("the server failed", has_failed).await;
+
+    let reconnect = Request::AgentMcpReconnect(McpServerParams {
+        agent: codex.agent,
+        server: "wiki".to_owned(),
+    });
+    assert_eq!(codex.ask(reconnect).await, Ok(ResponseBody::Done));
+    codex.until("the user connects it", connected).await;
+
+    // Codex starts it by itself, such as after a sign-in in a terminal.
+    codex.write_home("mcp_servers.json", &failed());
+    let status = Request::AgentMcpStatus(AgentParams { agent: codex.agent });
+    codex.ask(status).await.unwrap();
+    codex.until("the server failed again", has_failed).await;
+    codex.prompt("servers", PromptDelivery::Steer).await;
+    codex.until("it connects by itself", connected).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_mcp_server_of_codex_is_switched_or_signed_in_to() {
+    let mut codex = Daemon::agent("hello").await;
+    codex.until_turns(1).await;
+    let agent = codex.agent;
+    let server = "wiki".to_owned();
+
+    let toggled = Request::AgentMcpToggle(McpToggleParams {
+        agent,
+        server: server.clone(),
+        action: McpToggleAction::Disable,
+    });
+    let signed_in = Request::AgentMcpSignIn(McpServerParams { agent, server });
+
+    assert!(codex.ask(toggled).await.is_err());
+    assert!(codex.ask(signed_in).await.is_err());
+}
+
+/// A skill as Codex lists it.
+fn skill(name: &str) -> Value {
+    json!({"name": name, "description": format!("Does {name}"), "scope": "user",
+        "path": format!("/skills/{name}/SKILL.md"), "enabled": true})
+}
+
+impl Daemon {
+    /// The names of the agent's commands and skills.
+    async fn commands(&mut self) -> Vec<String> {
+        let agent = self.agent;
+        let commands = self
+            .ask(Request::AgentCommands(AgentParams { agent }))
+            .await;
+        let Ok(ResponseBody::Commands { commands }) = commands else {
+            panic!("expected the commands: {commands:?}");
+        };
+        commands.into_iter().map(|command| command.name).collect()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_that_names_a_skill_has_codex_load_it() {
+    let mut codex = Daemon::start().await;
+    codex.write_home("skills.json", &json!([skill("review"), skill("tidy")]));
+
+    codex
+        .start_agent(codex.start_params(Some("/review the cart")))
+        .await;
+    codex.until_turns(1).await;
+
+    assert_eq!(
+        codex.commands().await,
+        ["compact", "clear", "review", "tidy"]
+    );
+    let turns = codex.sent("turn/start");
+    let input = turns[0].get("input").unwrap();
+    assert_eq!(
+        *input,
+        json!([
+            {"type": "text", "text": "/review the cart"},
+            {"type": "skill", "name": "review", "path": "/skills/review/SKILL.md"},
+        ])
+    );
+    assert_eq!(
+        codex.said(),
+        ["> /review the cart", "Echo: /review the cart"]
+    );
+    let asked = &codex.sent("skills/list")[0];
+    assert_eq!(asked["cwds"], json!([codex.summary().folder]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_skills_show_when_codex_says_so_and_when_the_user_asks() {
+    let mut codex = Daemon::agent("one").await;
+    codex.until_turns(1).await;
+    let at_first = codex.commands().await;
+
+    codex.write_home("skills.json", &json!([skill("review")]));
+    codex.prompt("skills", PromptDelivery::Steer).await;
+    codex.until_turns(2).await;
+    // The list may come after the turn's end.
+    let mut told = codex.commands().await;
+    while told == at_first {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        told = codex.commands().await;
+    }
+    codex.write_home("skills.json", &json!([skill("tidy")]));
+    let reload = Request::AgentReloadSkills(AgentParams { agent: codex.agent });
+    let reloaded = codex.ask(reload).await;
+
+    assert_eq!(at_first, ["compact", "clear"]);
+    assert_eq!(told, ["compact", "clear", "review"]);
+    let changes = CommandChanges {
+        added: vec!["tidy".to_owned()],
+        removed: vec!["review".to_owned()],
+    };
+    assert_eq!(
+        reloaded,
+        Ok(ResponseBody::SkillsReloaded { skills: 1, changes })
+    );
+    assert_eq!(codex.commands().await, ["compact", "clear", "tidy"]);
 }
 
 /// `claude` would write its own files in Codex's folder.

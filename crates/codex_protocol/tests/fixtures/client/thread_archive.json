@@ -1,0 +1,7 @@
+{
+  "id": 1,
+  "method": "thread/archive",
+  "params": {
+    "threadId": "thread-1"
+  }
+}

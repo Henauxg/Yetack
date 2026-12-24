@@ -17,10 +17,11 @@ use claude_protocol::{
     UserMessage as ClaudeUserMessage,
 };
 use cockpit_protocol::{
-    Answer, AnswerState, Approval, BackgroundTaskId, BackgroundTaskStatus, Base64, CommandChanges,
-    ContextUsage, CostUsd, Decline, HarnessVersion, Image, ItemBody, ItemId, McpServer, NoticeKind,
-    PendingId, Plan, Question, SessionId, SlashCommand, SubagentRun, SubagentStatus,
-    SubagentToolCall, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TurnEnd, TurnOutcome,
+    AllowOnce, Answer, AnswerState, Approval, BackgroundTaskId, BackgroundTaskStatus, Base64,
+    CommandChanges, ContextUsage, CostUsd, Decline, HarnessVersion, Image, ItemBody, ItemId,
+    McpServer, NoticeKind, PendingId, Plan, Question, SessionId, SlashCommand, SubagentRun,
+    SubagentStatus, SubagentToolCall, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TurnEnd,
+    TurnOutcome,
 };
 use serde_json::{Map, Value};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -1032,6 +1033,7 @@ impl Reader {
                 answer: AnswerState::Waiting,
                 tool_call: tool_item,
                 always: Vec::new(),
+                allow_once: AllowOnce::Offered,
             }),
         };
         // A question or a plan takes the place of its tool call's item, which says nothing more.

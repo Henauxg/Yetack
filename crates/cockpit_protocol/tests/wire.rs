@@ -16,8 +16,8 @@ use std::time::Duration;
 use cockpit_protocol::{
     AgentDetails, AgentHistory, AgentId, AgentLoad, AgentOption, AgentOptionCategory,
     AgentOptionChoice, AgentOptionId, AgentOptionValue, AgentParams, AgentStatus, AgentSummary,
-    AgentWorks, AlwaysChoice, AlwaysChoiceId, Answer, AnswerParams, AnswerState, Approval,
-    ApprovalAnswer, ApprovalDecision, AskedQuestion, BackgroundTask, BackgroundTaskId,
+    AgentWorks, AllowOnce, AlwaysChoice, AlwaysChoiceId, Answer, AnswerParams, AnswerState,
+    Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, BackgroundTask, BackgroundTaskId,
     BackgroundTaskKind, BackgroundTaskStatus, Base64, BlameRun, BranchState, BuildCommit,
     ByteCount, Capability, Catchup, ChangedFile, CheckoutKind, CheckoutState, ClaudeCommandParams,
     ClaudeDefaults, ClaudeDefaultsParams, ClaudeRoute, ClientMessage, CommandChanges, CommandKind,
@@ -294,6 +294,7 @@ fn asked_question() -> AskedQuestion {
         selection: Selection::Single,
         requirement: Requirement::Required,
         free_text: FreeText::Accepted,
+        default_answer: None,
     }
 }
 
@@ -393,6 +394,7 @@ fn bodies() -> Vec<ItemBody> {
             answer: AnswerState::Answered(approval_answer()),
             tool_call: Some(ItemId::new(12)),
             always: Vec::new(),
+            allow_once: AllowOnce::Offered,
         }),
         ItemBody::Approval(Approval {
             pending: pending(),
@@ -404,6 +406,7 @@ fn bodies() -> Vec<ItemBody> {
             answer: AnswerState::Waiting,
             tool_call: None,
             always: vec![always_choice()],
+            allow_once: AllowOnce::Offered,
         }),
         ItemBody::Question(Question {
             pending: pending(),
@@ -2394,6 +2397,7 @@ fn words_are_pinned() {
             "plan_mode",
             "plan_usage",
             "mcp_servers",
+            "mcp_toggle",
             "mcp_sign_in",
             "mcp_remove",
             "reload_skills",
@@ -4677,6 +4681,7 @@ fn an_approval_and_a_turn_end_on_the_wire() {
         answer: AnswerState::Answered(approval_answer()),
         tool_call: Some(ItemId::new(16)),
         always: Vec::new(),
+        allow_once: AllowOnce::Offered,
     });
     let turn_end = ItemBody::TurnEnd(TurnEnd {
         duration: Duration::from_millis(83_250),
@@ -4786,6 +4791,59 @@ fn an_approval_saved_without_its_tool_call_still_loads() {
 
     assert_eq!(approval.tool_call, None);
     assert_eq!(approval.answer, AnswerState::Waiting);
+}
+
+/// Without the fields, as an older daemon wrote them: "once" is offered, and nothing proposed.
+#[test]
+fn an_approval_without_a_once_and_a_question_with_a_default() {
+    let approval = |allow_once| Approval {
+        pending: pending(),
+        tool: "Bash".to_owned(),
+        summary: "ls".to_owned(),
+        input: json!({"command": "ls"}),
+        edit: None,
+        reason: None,
+        answer: AnswerState::Waiting,
+        tool_call: None,
+        always: vec![always_choice()],
+        allow_once,
+    };
+    let offered = serde_json::to_value(approval(AllowOnce::Offered)).unwrap();
+    let unavailable = serde_json::to_value(approval(AllowOnce::Unavailable)).unwrap();
+    let plain = serde_json::to_value(asked_question()).unwrap();
+    let proposed = AskedQuestion {
+        default_answer: Some(QuestionAnswer {
+            selected: vec!["Postgres".to_owned()],
+            other: None,
+        }),
+        ..asked_question()
+    };
+    let written = serde_json::to_value(&proposed).unwrap();
+
+    assert_eq!(words::<AllowOnce>(), ["offered", "unavailable"]);
+    assert_eq!(offered.get("allow_once"), None);
+    assert_eq!(unavailable["allow_once"], json!("unavailable"));
+    assert_eq!(
+        serde_json::from_value::<Approval>(offered).unwrap(),
+        approval(AllowOnce::Offered)
+    );
+    assert_eq!(
+        serde_json::from_value::<Approval>(unavailable).unwrap(),
+        approval(AllowOnce::Unavailable)
+    );
+    assert_eq!(plain.get("default_answer"), None);
+    assert_eq!(
+        serde_json::from_value::<AskedQuestion>(plain).unwrap(),
+        asked_question()
+    );
+    assert_eq!(
+        written["default_answer"],
+        json!({"selected": ["Postgres"], "other": null})
+    );
+    assert_eq!(
+        serde_json::from_value::<AskedQuestion>(written).unwrap(),
+        proposed
+    );
 }
 
 #[test]
@@ -5751,6 +5809,7 @@ fn conversation() -> Conversation {
                 bytes: 12,
             },
         ],
+        harness: HarnessKind::ClaudeCode,
     }
 }
 
@@ -5768,6 +5827,7 @@ fn an_export_on_the_wire() {
             "transfer": 7,
             "conversation": {
                 "session": "11111111-2222-3333-4444-555555555555",
+                "harness": "claude_code",
                 "title": "Login form",
                 "model": "opus",
                 "effort": null,
@@ -5780,6 +5840,27 @@ fn an_export_on_the_wire() {
                 ],
             },
         }),
+    );
+}
+
+/// An older daemon names no program: it moves the conversations of Claude Code alone.
+#[test]
+fn a_conversation_names_its_program() {
+    let codex = Conversation {
+        harness: HarnessKind::Codex,
+        ..conversation()
+    };
+    let mut written = serde_json::to_value(&codex).unwrap();
+
+    assert_eq!(written["harness"], json!("codex"));
+    assert_eq!(
+        serde_json::from_value::<Conversation>(written.clone()).unwrap(),
+        codex
+    );
+    written.as_object_mut().unwrap().remove("harness");
+    assert_eq!(
+        serde_json::from_value::<Conversation>(written).unwrap(),
+        conversation()
     );
 }
 
@@ -5857,6 +5938,7 @@ fn the_requests_of_a_transfer_on_the_wire() {
             "params": {
                 "conversation": {
                     "session": "11111111-2222-3333-4444-555555555555",
+                    "harness": "claude_code",
                     "title": "Login form",
                     "model": "opus",
                     "effort": null,
@@ -6302,6 +6384,7 @@ fn a_question_says_what_it_does_not_need_only_when_it_has_some() {
             selection: Selection::Single,
             requirement,
             free_text,
+            default_answer: None,
         }],
         answer: AnswerState::Cancelled,
         decline,

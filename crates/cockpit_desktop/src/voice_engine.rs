@@ -995,6 +995,7 @@ mod tests {
                 selection: Selection::Single,
                 requirement: Requirement::Required,
                 free_text: FreeText::Accepted,
+                default_answer: None,
             }],
             answer: AnswerState::Waiting,
             decline: Decline::Unavailable,

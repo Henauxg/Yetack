@@ -1179,7 +1179,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        AnswerState, Approval, ApprovalAnswer, ApprovalDecision, BackgroundTaskId,
+        AllowOnce, AnswerState, Approval, ApprovalAnswer, ApprovalDecision, BackgroundTaskId,
         BackgroundTaskKind, Mark, PendingId,
     };
 
@@ -1219,6 +1219,7 @@ mod tests {
                 answer,
                 tool_call: Some(ItemId::new(CALL)),
                 always: Vec::new(),
+                allow_once: AllowOnce::Offered,
             }),
         }
     }

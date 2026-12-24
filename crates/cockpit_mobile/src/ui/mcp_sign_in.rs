@@ -1,13 +1,14 @@
 //! The sign-in box on an MCP server's page: "Sign in" while the server needs it, then how the
 //! sign-in goes. The words and the stages are both apps' (`state::mcp_sign_in_box`).
 
+use cockpit_app::state::codex_mcp_login::TerminalSignIn;
 use cockpit_app::state::mcp_reconnect;
 use cockpit_app::state::mcp_sign_in::{self, Finish, SignIn, Waiting};
 use cockpit_app::state::mcp_sign_in_box::{self, BoxTone, SignInStage};
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
-use super::parts::{self, Button, ButtonKind};
+use super::parts::{self, Button, ButtonKind, CommandBox};
 use super::presence::use_presence;
 use crate::phone::Phone;
 use crate::platform::Platform;
@@ -61,6 +62,12 @@ fn Stage(agent: AgentId, server: String, stage: SignInStage, machine: String) ->
             p { "{mcp_sign_in_box::offer_text(&server)}" }
             Button { kind: ButtonKind::Primary, onclick: start, "{mcp_sign_in_box::SIGN_IN}" }
             p { class: "mcp-aside", "{mcp_sign_in_box::sign_in_title(&machine)}" }
+        },
+        SignInStage::InTerminal(sign_in) => rsx! {
+            p { "{mcp_sign_in_box::in_terminal_text(&server, &machine, &sign_in)}" }
+            if let TerminalSignIn::Command(command) = sign_in {
+                CommandBox { command }
+            }
         },
         SignInStage::Step(SignIn::InBrowser(waiting)) => rsx! {
             InBrowser { agent, server, waiting }

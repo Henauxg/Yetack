@@ -475,7 +475,9 @@ mod tests {
 
     use super::*;
     use crate::state::app_state::Loadable;
-    use crate::state::fixtures::{codex_state, profile_of, state_with, summary, the_machine_mut};
+    use crate::state::fixtures::{
+        codex_state_on_an_older_daemon, profile_of, state_with, summary, the_machine_mut,
+    };
     use crate::state::pages::{Page, PageKey, TaskTab};
     use crate::state::ui_state::NewAgentForm;
 
@@ -542,7 +544,7 @@ mod tests {
     #[test]
     fn a_program_without_commands_opens_no_palette() {
         let mut state = state();
-        let codex = codex_state(Vec::new());
+        let codex = codex_state_on_an_older_daemon(Vec::new());
         state.machines = codex.machines;
         let mut drafts = Drafts::default();
 

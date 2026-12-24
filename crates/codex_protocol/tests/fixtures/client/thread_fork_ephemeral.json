@@ -1,0 +1,9 @@
+{
+  "id": 1,
+  "method": "thread/fork",
+  "params": {
+    "threadId": "thread-1",
+    "excludeTurns": true,
+    "ephemeral": true
+  }
+}

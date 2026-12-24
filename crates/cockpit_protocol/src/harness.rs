@@ -54,8 +54,10 @@ pub enum Capability {
     PlanMode,
     /// The plan's usage windows of a profile.
     PlanUsage,
-    /// An agent's MCP servers: `agent.mcp_status`, `agent.mcp_toggle` and `agent.mcp_reconnect`.
+    /// An agent's MCP servers: `agent.mcp_status` and `agent.mcp_reconnect`.
     McpServers,
+    /// `agent.mcp_toggle`.
+    McpToggle,
     /// `agent.mcp_sign_in` and `agent.mcp_sign_in_callback`.
     McpSignIn,
     /// `mcp.remove`.

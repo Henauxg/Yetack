@@ -20,11 +20,12 @@ use cockpit_client::ssh_key::public::{EcdsaPublicKey, Ed25519PublicKey, KeyData}
 use cockpit_client::ssh_key::{HashAlg, PublicKey, Signature};
 use cockpit_client::{SignError, SignFuture, SshSigner};
 use cockpit_protocol::{
-    AgentId, AgentStatus, AgentSummary, AnswerState, Approval, ClaudeRoute, Cores, CostUsd,
-    CredentialSource, EditTexts, EffortSource, FileEdit, HarnessKind, ItemBody, LoadHistory,
-    LoginKind, MachineLoad, Mark, PROTOCOL_VERSION, PendingId, PermissionMode, Position, Profile,
-    ProfileId, ProfileSpend, ProfileState, ReleaseVersion, Repository, ResourceUse, ServerLoad,
-    SessionId, SessionUse, SignIn, SignInWait, TaskProgress, TerminalId, Timestamp, TranscriptItem,
+    AgentId, AgentStatus, AgentSummary, AllowOnce, AnswerState, Approval, ClaudeRoute, Cores,
+    CostUsd, CredentialSource, EditTexts, EffortSource, FileEdit, HarnessKind, ItemBody,
+    LoadHistory, LoginKind, MachineLoad, Mark, PROTOCOL_VERSION, PendingId, PermissionMode,
+    Position, Profile, ProfileId, ProfileSpend, ProfileState, ReleaseVersion, Repository,
+    ResourceUse, ServerLoad, SessionId, SessionUse, SignIn, SignInWait, TaskProgress, TerminalId,
+    Timestamp, TranscriptItem,
 };
 use p256::ecdsa::VerifyingKey;
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -155,6 +156,7 @@ fn edit_approval() -> TranscriptItem {
         answer: AnswerState::Waiting,
         tool_call: None,
         always: Vec::new(),
+        allow_once: AllowOnce::Offered,
     };
     sample::item(EDIT_APPROVAL_ITEM, None, ItemBody::Approval(approval))
 }

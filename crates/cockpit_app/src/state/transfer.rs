@@ -736,8 +736,8 @@ fn arrived(state: &mut AppState, ended: Result<(), String>) {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        AgentDetails, AgentStatus, Event, EventRecord, Image, ImageMediaType, Mark, Method, Seq,
-        SessionId, TransferFile, TransferPart,
+        AgentDetails, AgentStatus, Event, EventRecord, HarnessKind, Image, ImageMediaType, Mark,
+        Method, Seq, SessionId, TransferFile, TransferPart,
     };
 
     use super::*;
@@ -777,6 +777,7 @@ mod tests {
                 file(TransferPart::Side, "empty", 0),
                 file(TransferPart::Side, "a", 2),
             ],
+            harness: HarnessKind::ClaudeCode,
         }
     }
 

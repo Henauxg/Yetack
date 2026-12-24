@@ -1,14 +1,15 @@
 //! A `codex app-server` that opens no thread, for a question about a profile or for a sign-in.
 
+use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use cockpit_protocol::{HarnessModel, HarnessModels};
+use cockpit_protocol::{HarnessModel, HarnessModels, PastSession, ProfileId, SessionId, Timestamp};
 use codex_protocol::{
     Account, AccountAnswer, ClientMessage, ClientRequest, Config, ConfigAnswer, DeviceCodeLogin,
-    LoginCompleted, LoginStart, Model, ModelList, ModelListParams, Notification, RateLimits,
-    RateLimitsAnswer, RequestId, ServerMessage,
+    ListedThread, LoginCompleted, LoginStart, Model, ModelList, ModelListParams, Notification,
+    RateLimits, RateLimitsAnswer, RequestId, ServerMessage, ThreadList, ThreadListParams,
 };
 use serde_json::Value;
 use tokio::time;
@@ -17,11 +18,17 @@ use crate::harness::codex::launch::CodexServer;
 use crate::harness::codex::wire;
 use crate::harness::codex::words::effort_from_word;
 use crate::harness::helper_process::HelperProcess;
+use crate::harness::kept_session::{self, KeptSession, MAX_LISTED};
 use crate::profiles::AuthStatus;
 
 /// How long Codex has to start and answer a question. It answers within a second, and a question
 /// about the plan goes to OpenAI.
 const ANSWER_TIME: Duration = Duration::from_secs(15);
+/// How long Codex has to start and list the threads it keeps, however many they are.
+const LIST_TIME: Duration = Duration::from_secs(90);
+/// A page holds the first prompt of each thread, whole, and has to fit in a line.
+const THREADS_PER_PAGE: u32 = 25;
+const MAX_THREAD_PAGES: usize = 100;
 /// Codex lists a handful of models, on one page.
 const MAX_MODEL_PAGES: usize = 10;
 
@@ -39,14 +46,17 @@ pub(crate) enum HelperError {
     Refused(String),
 }
 
-struct Helper {
+pub(super) struct Helper {
     process: HelperProcess,
     requests: i64,
 }
 
 impl Helper {
     /// Starts Codex in `folder`, and shakes hands with it.
-    async fn start(server: &CodexServer, folder: Option<&Path>) -> Result<Self, HelperError> {
+    pub(super) async fn start(
+        server: &CodexServer,
+        folder: Option<&Path>,
+    ) -> Result<Self, HelperError> {
         let server = server.clone();
         let folder = folder.map(Path::to_path_buf);
         let command = tokio::task::spawn_blocking(move || server.command(folder.as_deref(), &[]))
@@ -56,9 +66,15 @@ impl Helper {
             process: HelperProcess::start(command)?,
             requests: 0,
         };
-        helper.ask::<Value>(wire::initialize()).await?;
+        helper
+            .ask::<Value>(ClientRequest::Initialize(wire::initialize()))
+            .await?;
         helper.write(&ClientMessage::initialized()).await?;
         Ok(helper)
+    }
+
+    pub(super) async fn end(self) {
+        self.process.end().await;
     }
 
     async fn write(&mut self, message: &ClientMessage) -> Result<(), HelperError> {
@@ -67,7 +83,7 @@ impl Helper {
         Ok(())
     }
 
-    async fn ask<T>(&mut self, request: ClientRequest) -> Result<T, HelperError>
+    pub(super) async fn ask<T>(&mut self, request: ClientRequest) -> Result<T, HelperError>
     where
         T: TryFrom<Value, Error: ToString>,
     {
@@ -133,18 +149,77 @@ pub(crate) async fn models(
     server: &CodexServer,
     folder: Option<&Path>,
 ) -> Result<HarnessModels, HelperError> {
-    in_time(async {
-        let home = server.clone();
-        tokio::task::spawn_blocking(move || home.make_home())
-            .await
-            .map_err(io::Error::other)?
-            .map_err(io::Error::other)?;
+    in_time(ANSWER_TIME, async {
+        make_home(server).await?;
         let mut helper = Helper::start(server, folder).await?;
         let read = read_models(&mut helper).await;
-        helper.process.end().await;
+        helper.end().await;
         read
     })
     .await
+}
+
+pub(super) async fn make_home(server: &CodexServer) -> Result<(), HelperError> {
+    let server = server.clone();
+    tokio::task::spawn_blocking(move || server.make_home())
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)?;
+    Ok(())
+}
+
+/// The threads of the profile that a user started, newest first, whatever their folder. Makes the
+/// profile's folder when it is missing.
+pub(crate) async fn past_sessions(
+    server: &CodexServer,
+    folder: Option<&Path>,
+    profile: ProfileId,
+) -> Result<Vec<PastSession>, HelperError> {
+    let threads = in_time(LIST_TIME, async {
+        make_home(server).await?;
+        let mut helper = Helper::start(server, folder).await?;
+        let read = read_threads(&mut helper).await;
+        helper.end().await;
+        read
+    })
+    .await?;
+    let threads = threads.into_iter().map(kept_session);
+    Ok(kept_session::past_sessions(threads, profile))
+}
+
+async fn read_threads(helper: &mut Helper) -> Result<Vec<ListedThread>, HelperError> {
+    let mut threads: Vec<ListedThread> = Vec::new();
+    // A thread moves to another page as it changes.
+    let mut known = HashSet::new();
+    let mut cursor = None;
+    for _ in 0..MAX_THREAD_PAGES {
+        let params = ThreadListParams::new(cursor, THREADS_PER_PAGE);
+        let page: ThreadList = helper.ask(ClientRequest::ThreadList(params)).await?;
+        if page.unreadable > 0 {
+            tracing::warn!(
+                threads = page.unreadable,
+                "codex lists threads that do not read"
+            );
+        }
+        let page_threads = page.threads.into_iter();
+        threads.extend(page_threads.filter(|thread| known.insert(thread.id.clone())));
+        cursor = page.next_cursor;
+        if cursor.is_none() || threads.len() >= MAX_LISTED {
+            break;
+        }
+    }
+    threads.truncate(MAX_LISTED);
+    Ok(threads)
+}
+
+fn kept_session(thread: ListedThread) -> KeptSession {
+    KeptSession {
+        id: SessionId::new(thread.id.as_str().to_owned()),
+        folder: thread.cwd,
+        title: thread.name,
+        first_prompt: Some(thread.preview),
+        last_activity: thread.updated_at.and_then(Timestamp::from_system_time),
+    }
 }
 
 async fn read_models(helper: &mut Helper) -> Result<HarnessModels, HelperError> {
@@ -202,18 +277,21 @@ async fn one_answer<T>(
 where
     T: TryFrom<Value, Error: ToString>,
 {
-    in_time(async {
+    in_time(ANSWER_TIME, async {
         let mut helper = Helper::start(server, folder).await?;
         let answer = helper.ask(request).await;
-        helper.process.end().await;
+        helper.end().await;
         answer
     })
     .await
 }
 
-/// Gives `asked` up after [`ANSWER_TIME`].
-async fn in_time<T>(asked: impl Future<Output = Result<T, HelperError>>) -> Result<T, HelperError> {
-    time::timeout(ANSWER_TIME, asked)
+/// Gives `asked` up after `limit`.
+pub(super) async fn in_time<T>(
+    limit: Duration,
+    asked: impl Future<Output = Result<T, HelperError>>,
+) -> Result<T, HelperError> {
+    time::timeout(limit, asked)
         .await
         .unwrap_or(Err(HelperError::TimedOut))
 }
@@ -230,7 +308,7 @@ impl WaitingLogin {
         server: &CodexServer,
         folder: Option<&Path>,
     ) -> Result<Self, HelperError> {
-        in_time(async {
+        in_time(ANSWER_TIME, async {
             let mut helper = Helper::start(server, folder).await?;
             let start = ClientRequest::LoginStart(LoginStart::ChatgptDeviceCode);
             let login = helper.ask(start).await?;
@@ -254,7 +332,7 @@ impl WaitingLogin {
             if login_id.is_some_and(|id| id != self.login.login_id) {
                 continue;
             }
-            self.helper.process.end().await;
+            self.helper.end().await;
             return if success {
                 Ok(())
             } else {

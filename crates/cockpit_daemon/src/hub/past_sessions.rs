@@ -1,6 +1,6 @@
 //! The past sessions of the "Resume a session" tab: the list, the sessions older than it, one
-//! session by its id, and the search in their text. Each reads files off the hub. The sessions of
-//! an ACP profile are its program's, which lists them.
+//! session by its id, and the search in their text. Each reads files off the hub. Codex and an ACP
+//! profile's program keep their own sessions, and list them.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,7 +16,8 @@ use tokio::sync::mpsc;
 use tokio::time;
 
 use crate::blocking::{self, Scope};
-use crate::harness::acp::helper;
+use crate::harness::acp::{self, AcpCommand};
+use crate::harness::codex::{self, CodexServer};
 use crate::hub::closed_choices::ClosedPlaces;
 use crate::hub::input::{HubInput, Reply};
 use crate::hub::state::Hub;
@@ -46,6 +47,41 @@ enum ListedFor {
     },
 }
 
+/// How to ask a profile's program for the sessions it keeps.
+enum SessionLister {
+    Codex {
+        server: CodexServer,
+        /// The folder it runs in.
+        folder: Option<PathBuf>,
+    },
+    Acp(Box<AcpCommand>),
+}
+
+impl SessionLister {
+    async fn list(self, profile: ProfileId) -> Result<Vec<PastSession>, ErrorBody> {
+        let listed = match self {
+            Self::Codex { server, folder } => {
+                codex::helper::past_sessions(&server, folder.as_deref(), profile)
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+            Self::Acp(command) => acp::helper::past_sessions(*command, profile)
+                .await
+                .map_err(|error| error.to_string()),
+        };
+        listed.map_err(|error| ErrorBody::new(ErrorCode::HarnessFailed, error))
+    }
+}
+
+/// Whether the program keeps its own sessions and lists them. The daemon reads those of Claude
+/// Code from their files.
+pub(super) fn keeps_sessions(harness: HarnessKind) -> bool {
+    match harness {
+        HarnessKind::ClaudeCode => false,
+        HarnessKind::Codex | HarnessKind::Acp => true,
+    }
+}
+
 /// Where a search sends its progress: the connection that asked.
 pub(crate) type SearchProgress = mpsc::Sender<SessionSearchProgress>;
 
@@ -68,7 +104,7 @@ impl Hub {
             Ok(profile) => profile,
             Err(error) => return agents::respond(reply, Err(error)),
         };
-        if profile.harness == HarnessKind::Acp {
+        if keeps_sessions(profile.harness) {
             return self.program_sessions_older(&profile, params.after, reply);
         }
         let folder = ProfileFolder {
@@ -125,11 +161,27 @@ impl Hub {
         }
     }
 
+    fn session_lister(&self, profile: &Profile) -> Result<SessionLister, ErrorBody> {
+        match profile.harness {
+            HarnessKind::ClaudeCode => {
+                Err(errors::internal("Claude Code lists no sessions".to_owned()))
+            }
+            HarnessKind::Codex => Ok(SessionLister::Codex {
+                server: self.codex_server(profile),
+                folder: self.home.clone(),
+            }),
+            HarnessKind::Acp => {
+                let command = self.acp_helper_command(profile)?;
+                Ok(SessionLister::Acp(Box::new(command)))
+            }
+        }
+    }
+
     /// Runs the profile's program for the sessions it keeps, or waits for the one that lists them
     /// already. The hub hears back in [`Hub::program_sessions_listed`].
     fn list_program_sessions(&mut self, profile: &Profile, purpose: ListedFor, reply: Reply) {
-        let command = match self.acp_helper_command(profile) {
-            Ok(command) => command,
+        let lister = match self.session_lister(profile) {
+            Ok(lister) => lister,
             Err(error) => return agents::respond(reply, Err(error)),
         };
         let waiting = self.program_lists.entry(profile.id).or_default();
@@ -142,9 +194,7 @@ impl Hub {
         let inputs = self.inputs.clone();
         tokio::spawn(async move {
             let listed = match probes.acquire_owned().await {
-                Ok(_permit) => helper::past_sessions(command, asked.id)
-                    .await
-                    .map_err(|error| ErrorBody::new(ErrorCode::HarnessFailed, error.to_string())),
+                Ok(_permit) => lister.list(asked.id).await,
                 Err(_) => Err(errors::stopping()),
             };
             // The hub is gone once the daemon stops, and the requests that wait with it.
@@ -173,7 +223,13 @@ impl Hub {
             Err(gone) => Err(gone),
         };
         let listed = match listed {
-            Ok(listed) => listed,
+            Ok(mut listed) => {
+                // The program may tell a folder of the machine a session came from. Its agent had
+                // one here, and no agent can start in the others.
+                place(&self.closed_choices.places(), &mut listed);
+                listed.retain(|session| session.folder.is_absolute());
+                listed
+            }
             Err(error) => {
                 for ListWait { reply, .. } in waiting {
                     agents::respond(reply, Err(error.clone()));
@@ -209,7 +265,7 @@ impl Hub {
         let asked_at = Instant::now();
         let known = self
             .closed_choices
-            .acp_session(&session, profile.id)
+            .program_session(&session, profile.id)
             .or_else(|| {
                 let mut listed = self.program_sessions.get(&profile.id)?.iter();
                 listed.find(|listed| listed.id == session).cloned()

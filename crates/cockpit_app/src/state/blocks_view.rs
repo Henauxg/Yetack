@@ -128,7 +128,7 @@ mod tests {
 
     use super::*;
     use crate::prefs::Dock;
-    use crate::state::fixtures::codex_state;
+    use crate::state::fixtures::{acp_state, codex_state};
     use crate::state::{actions, state_with, summary};
 
     fn agent() -> AgentId {
@@ -164,14 +164,16 @@ mod tests {
 
     #[test]
     fn a_program_without_mcp_servers_has_no_block_for_them() {
-        let mut codex = codex_state(vec![summary(1, AgentStatus::Idle)]);
+        let mut acp = acp_state("opencode acp", vec![summary(1, AgentStatus::Idle)]);
+        let codex = codex_state(vec![summary(1, AgentStatus::Idle)]);
 
-        let requests = actions::toggle_block(&mut codex, agent(), Block::Mcp);
+        let requests = actions::toggle_block(&mut acp, agent(), Block::Mcp);
 
         assert!(has_block(&selected(), agent(), Block::Mcp));
-        assert!(!has_block(&codex, agent(), Block::Mcp));
-        assert!(has_block(&codex, agent(), Block::Running));
-        assert!(requests.is_empty() && !codex.ui.open_blocks.contains(&Block::Mcp));
+        assert!(has_block(&codex, agent(), Block::Mcp));
+        assert!(!has_block(&acp, agent(), Block::Mcp));
+        assert!(has_block(&acp, agent(), Block::Running));
+        assert!(requests.is_empty() && !acp.ui.open_blocks.contains(&Block::Mcp));
     }
 
     #[test]

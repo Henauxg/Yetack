@@ -701,7 +701,7 @@ pub(crate) fn shorten(text: &str) -> String {
 }
 
 /// The text trimmed, and cut to `max` characters with "…" as the last one.
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     let text = text.trim();
     if text.chars().count() <= max {
         return text.to_owned();

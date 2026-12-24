@@ -14,8 +14,8 @@ pub(crate) use agent_view::{
     ANSWER_KIND_MISMATCH, AgentView, AnswerError, Asked, CLEARED_NOTICE, COMPACTED_NOTICE,
     FollowUp, SubagentStart, TurnEnding, user_message,
 };
-pub(crate) use past_view::PastView;
 #[cfg(test)]
-pub(crate) use past_view::{LAST_PAST_ID, LEFT_OUT_NOTICE, MAX_PAST_ITEMS};
+pub(crate) use past_view::{LAST_PAST_ID, LEFT_OUT_NOTICE};
+pub(crate) use past_view::{MAX_PAST_ITEMS, PastView};
 pub(crate) use subagents::TaskCounts;
 pub(crate) use tools::finished_edits;

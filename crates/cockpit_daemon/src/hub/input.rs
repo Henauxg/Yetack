@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::blocking::BlockingError;
 use crate::harness::{ChosenOption, PlanUsageRead};
 use crate::hub::clients::ClientId;
-use crate::hub::folders::{BeforeMove, Clearing, ForkCopied, ForkOf};
+use crate::hub::folders::{BeforeMove, Clearing, ForkCopied, ForkOf, MovedFiles};
 use crate::hub::harnesses::AfterVersion;
 use crate::hub::past_sessions::SearchProgress;
 use crate::hub::restart::RestartChecked;
@@ -25,7 +25,6 @@ use crate::hub::terminals::{SpawnedShell, TerminalKind};
 use crate::hub::transfers::Landed;
 use crate::process::{ProcessEvent, Spawned};
 use crate::profiles::CheckedLogin;
-use crate::session_copy::Copied;
 use crate::session_transfer::{Incoming, Outgoing};
 use crate::sessions::FoundSession;
 use crate::store::DetailsFrame;
@@ -113,7 +112,7 @@ pub(crate) enum HubInput {
         start: Box<Start>,
         started: Result<Spawned<ControlPurpose>, ErrorBody>,
     },
-    /// `agent.fork` copied the session to the fork's place, and read its transcript there.
+    /// What an `agent.fork` starts from is ready, or could not be made.
     ForkCopied {
         fork: Box<ForkOf>,
         copied: Result<ForkCopied, String>,
@@ -125,7 +124,7 @@ pub(crate) enum HubInput {
         before: BeforeMove,
         /// Where the copy is, for a close that came meanwhile.
         there: Option<Clearing>,
-        copied: Result<Copied, String>,
+        copied: Result<MovedFiles, String>,
         reply: Reply,
     },
     /// How far the copy of a fork or a move is.

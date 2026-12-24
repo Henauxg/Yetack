@@ -7,14 +7,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use cockpit_protocol::{
-    Effort, HarnessKind, PastSession, PermissionMode, ProfileId, SessionId, Timestamp,
-};
+use cockpit_protocol::{Effort, PastSession, PermissionMode, ProfileId, SessionId, Timestamp};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::harness::ChosenOption;
-use crate::hub::errors;
+use crate::hub::{errors, past_sessions};
 use crate::store::{self, AgentRecord, ResumeAs};
 
 /// How long after a close a resume counts as an undo, which brings back even the bypass
@@ -47,8 +45,8 @@ struct Kept {
     /// file has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     folder: Option<PathBuf>,
-    /// The title of an ACP agent, whose program may know another one. The session files of the
-    /// other harnesses have the agent's.
+    /// The title of an agent whose program keeps its own sessions, and may know another one.
+    /// Claude Code's session files have the agent's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
     #[serde(flatten)]
@@ -161,7 +159,7 @@ impl ClosedChoices {
             session: session.clone(),
             profile: record.profile,
             folder: Some(record.folder.clone()),
-            title: (record.harness == HarnessKind::Acp).then(|| record.title.clone()),
+            title: past_sessions::keeps_sessions(record.harness).then(|| record.title.clone()),
             choices: Choices {
                 model: record.model.clone(),
                 effort: record.effort,
@@ -206,8 +204,9 @@ impl ClosedChoices {
             .as_deref()
     }
 
-    /// The session of a closed ACP agent, as the agent showed it.
-    pub(super) fn acp_session(
+    /// The session of a closed agent whose program keeps its own sessions, as the agent showed
+    /// it.
+    pub(super) fn program_session(
         &self,
         session: &SessionId,
         profile: ProfileId,
@@ -413,7 +412,7 @@ mod tests {
 
         let closed = ClosedChoices::load(file);
 
-        let of_acp = closed.acp_session(&session("session-b"), ProfileId::new(3));
+        let of_acp = closed.program_session(&session("session-b"), ProfileId::new(3));
         assert_eq!(of_acp.map(|found| found.title).as_deref(), Some("Greeting"));
         let of_acp = closed.find(&session("session-b"), ProfileId::new(3), Instant::now());
         assert_eq!(

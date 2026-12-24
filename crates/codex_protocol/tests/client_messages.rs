@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 
 use codex_protocol::{
     ApprovalDecision, ApprovalPolicy, ApprovalsReviewer, ClientInfo, ClientMessage, ClientRequest,
-    InitializeParams, LoginCancel, LoginId, LoginStart, ModelListParams, PromptTag, QuestionAnswer,
-    ReasoningEffort, RequestId, RpcError, SandboxMode, SandboxPolicy, ServerMessage, ServerRequest,
-    ThreadFork, ThreadId, ThreadName, ThreadOptions, ThreadRef, ThreadResume, ThreadStart, TurnId,
-    TurnInterrupt, TurnStart, TurnSteer, UserInput,
+    InitializeParams, LoginCancel, LoginId, LoginStart, McpServerListParams, ModelListParams,
+    PromptTag, QuestionAnswer, ReasoningEffort, RequestId, RpcError, SandboxMode, SandboxPolicy,
+    ServerMessage, ServerRequest, SkillListParams, ThreadFork, ThreadId, ThreadListParams,
+    ThreadName, ThreadOptions, ThreadRef, ThreadResume, ThreadStart, TurnId, TurnInterrupt,
+    TurnListParams, TurnStart, TurnSteer, UserInput,
 };
 use serde_json::{Value, json};
 use strum::VariantArray;
@@ -103,6 +104,10 @@ fn every_message_is_written_as_its_fixture() {
             ClientRequest::ThreadFork(ThreadFork::new(thread(), ThreadOptions::default())),
         ),
         (
+            "thread_fork_ephemeral",
+            ClientRequest::ThreadFork(ThreadFork::ephemeral(thread(), ThreadOptions::default())),
+        ),
+        (
             "thread_name",
             ClientRequest::ThreadName(ThreadName {
                 thread_id: thread(),
@@ -112,6 +117,18 @@ fn every_message_is_written_as_its_fixture() {
         (
             "thread_compact",
             ClientRequest::ThreadCompact(ThreadRef {
+                thread_id: thread(),
+            }),
+        ),
+        (
+            "thread_archive",
+            ClientRequest::ThreadArchive(ThreadRef {
+                thread_id: thread(),
+            }),
+        ),
+        (
+            "thread_unarchive",
+            ClientRequest::ThreadUnarchive(ThreadRef {
                 thread_id: thread(),
             }),
         ),
@@ -143,6 +160,25 @@ fn every_message_is_written_as_its_fixture() {
             }),
         ),
         (
+            "turn_start_with_skill",
+            ClientRequest::TurnStart(TurnStart {
+                thread_id: thread(),
+                input: vec![
+                    text("/tidy the cart"),
+                    UserInput::Skill {
+                        name: "tidy".to_owned(),
+                        path: PathBuf::from("/srv/shop/.agents/skills/tidy/SKILL.md"),
+                    },
+                ],
+                tag: PromptTag::new("prompt-1".to_owned()),
+                model: None,
+                effort: None,
+                approval_policy: None,
+                approvals_reviewer: None,
+                sandbox_policy: None,
+            }),
+        ),
+        (
             "turn_steer",
             ClientRequest::TurnSteer(TurnSteer {
                 thread_id: thread(),
@@ -168,6 +204,41 @@ fn every_message_is_written_as_its_fixture() {
                 cursor: Some("page-2".to_owned()),
             }),
         ),
+        (
+            "thread_list",
+            ClientRequest::ThreadList(ThreadListParams::new(None, 50)),
+        ),
+        (
+            "thread_list_next_page",
+            ClientRequest::ThreadList(ThreadListParams::new(Some("page-2".to_owned()), 50)),
+        ),
+        (
+            "turn_list",
+            ClientRequest::TurnList(TurnListParams::new(thread(), None, 20)),
+        ),
+        (
+            "turn_list_next_page",
+            ClientRequest::TurnList(TurnListParams::new(thread(), Some("page-2".to_owned()), 20)),
+        ),
+        (
+            "skill_list",
+            ClientRequest::SkillList(SkillListParams {
+                folders: vec![PathBuf::from("/srv/shop")],
+                force_reload: true,
+            }),
+        ),
+        (
+            "mcp_server_list",
+            ClientRequest::McpServerList(McpServerListParams::new(thread(), None)),
+        ),
+        (
+            "mcp_server_list_next_page",
+            ClientRequest::McpServerList(McpServerListParams::new(
+                thread(),
+                Some("page-2".to_owned()),
+            )),
+        ),
+        ("mcp_server_reload", ClientRequest::McpServerReload),
         ("config_read", ClientRequest::ConfigRead {}),
         ("account_read", ClientRequest::AccountRead {}),
         (

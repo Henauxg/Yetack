@@ -19,6 +19,7 @@ pub mod claude_code_version;
 pub mod claude_command;
 pub mod claude_defaults;
 pub mod code_sign_in;
+pub mod codex_mcp_login;
 pub mod composer;
 pub mod daemon_probe;
 pub mod daemon_start;

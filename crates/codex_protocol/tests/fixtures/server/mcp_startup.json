@@ -1,0 +1,11 @@
+{
+  "method": "mcpServer/startupStatus/updated",
+  "params": {
+    "threadId": "thread-1",
+    "name": "notes",
+    "environmentId": null,
+    "status": "failed",
+    "error": "program not found",
+    "failureReason": null
+  }
+}

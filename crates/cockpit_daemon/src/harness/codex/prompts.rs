@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::harness::CLEAR_COMMAND;
 use crate::harness::codex::CodexLine;
 
-const COMPACT_COMMAND: &str = "/compact";
+pub(super) const COMPACT_COMMAND: &str = "/compact";
 /// Around the media type of an image in its `data:` address.
 const DATA_SCHEME: &str = "data:";
 const BASE64_MARK: &str = ";base64,";
@@ -47,7 +47,7 @@ pub(crate) fn prompt_line(prompt: &Prompt) -> Option<CodexLine> {
 pub(crate) fn input_text(input: &[UserInput]) -> String {
     let text = input.iter().find_map(|part| match part {
         UserInput::Text { text } => Some(text.clone()),
-        UserInput::Image { .. } | UserInput::LocalImage { .. } => None,
+        UserInput::Image { .. } | UserInput::LocalImage { .. } | UserInput::Skill { .. } => None,
     });
     text.unwrap_or_default()
 }

@@ -4,14 +4,14 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use cockpit_protocol::{
-    AgentId, MCP_SERVER_NAME, McpScope, McpServer, McpServerStatus, McpToggleAction, McpTool,
-    McpTransport,
+    AgentId, Capability, HarnessKind, MCP_SERVER_NAME, McpScope, McpServer, McpServerStatus,
+    McpToggleAction, McpTool, McpTransport,
 };
 
 use super::app_state::AppState;
 use super::mcp_reconnect::{self, Reconnect};
 use super::ui_state::ToolFilter;
-use super::{mcp_auth_check, mcp_sign_in};
+use super::{harnesses, mcp_auth_check, mcp_sign_in};
 use crate::format;
 
 /// Where the daemon's own server comes from, in place of a scope.
@@ -23,8 +23,10 @@ const YETACK_SOURCE_LINE: &str =
 const TOOLS_WITHOUT_FILTERS: usize = 6;
 
 pub const NOT_RUNNING: &str = "The agent is not running.";
-pub const NO_SERVER: &str = "Claude Code reports no MCP server.";
-pub const NOT_LISTED: &str = "Claude Code no longer lists this server.";
+pub const NO_SERVER: &str = "The agent reports no MCP server.";
+/// What the Details tab says without a fact.
+pub const NO_DETAILS: &str = "The agent says nothing more of this server.";
+pub const NOT_LISTED: &str = "The agent no longer lists this server.";
 
 /// The tooltip of a hidden server's chip.
 pub const HIDDEN_NOTE: &str = "Hidden in every agent. It still runs, but the list and the red dot ignore it, even when it fails.";
@@ -106,8 +108,10 @@ pub fn show_hidden_label(shown: bool) -> &'static str {
 pub struct ShownStatus {
     pub class: &'static str,
     pub label: &'static str,
-    /// Claude Code reconnects it: the page's button waits.
+    /// The agent reconnects it: the page's button waits.
     pub reconnecting: bool,
+    /// Whether the page has that button.
+    pub can_reconnect: bool,
 }
 
 impl ShownStatus {
@@ -117,8 +121,8 @@ impl ShownStatus {
             mcp_reconnect::shown(state, agent, name, now).is_some_and(|shown| shown.is_busy());
         let signing_in =
             mcp_sign_in::shown(state, agent, name, now).is_some_and(|shown| shown.is_running());
-        let checking = status == McpServerStatus::NeedsAuth
-            && !mcp_auth_check::checked_already(state, agent, name);
+        let checking =
+            status == McpServerStatus::NeedsAuth && mcp_auth_check::is_to_check(state, agent, name);
         // The automatic check reconnects too, unless a sign-in that runs holds it off.
         let reconnecting = busy || (checking && !signing_in);
         let pending = format::mcp_status_class(McpServerStatus::Pending);
@@ -136,7 +140,21 @@ impl ShownStatus {
             class,
             label,
             reconnecting,
+            can_reconnect: reconnecting || reconnects(state, agent, status),
         }
+    }
+}
+
+/// Whether a reconnect does something for a server in `status`. Codex starts again only the servers
+/// that are down, and leaves the others as they are.
+fn reconnects(state: &AppState, agent: AgentId, status: McpServerStatus) -> bool {
+    let entry = state.agents.get(&agent);
+    if entry.is_none_or(|entry| entry.summary.harness != HarnessKind::Codex) {
+        return true;
+    }
+    match status {
+        McpServerStatus::Failed | McpServerStatus::NeedsAuth | McpServerStatus::Pending => true,
+        McpServerStatus::Connected | McpServerStatus::Disabled => false,
     }
 }
 
@@ -182,6 +200,11 @@ impl ReconnectNote {
             }
         }
     }
+}
+
+/// Whether the program `agent` runs in can turn a server off for it alone.
+pub fn can_toggle(state: &AppState, agent: AgentId) -> bool {
+    !harnesses::agent_lacks(state, agent, Capability::McpToggle)
 }
 
 /// What turns a server off for the agent, or on again, and its name.
@@ -297,7 +320,7 @@ pub fn no_tools_note(connected: bool) -> &'static str {
     if connected {
         "This server offers no tools."
     } else {
-        "Claude Code lists the tools once the server connects."
+        "The tools show once the server connects."
     }
 }
 
@@ -349,9 +372,15 @@ pub struct Fact {
     pub mono: bool,
 }
 
+/// Whether the program `agent` runs in can remove a server. One that cannot does not say either
+/// which settings name the server.
+fn can_remove(state: &AppState, agent: AgentId) -> bool {
+    !harnesses::agent_lacks(state, agent, Capability::McpRemove)
+}
+
 /// The Details tab's facts, in order: the version while connected, the command or the URL, and
 /// the scope.
-pub fn detail_facts(server: &McpServer) -> Vec<Fact> {
+pub fn detail_facts(state: &AppState, agent: AgentId, server: &McpServer) -> Vec<Fact> {
     let fact = |label, value, mono| Fact { label, value, mono };
     let version = server
         .version
@@ -370,7 +399,7 @@ pub fn detail_facts(server: &McpServer) -> Vec<Fact> {
     version
         .into_iter()
         .chain(transport)
-        .chain([fact("Scope", scope.to_owned(), false)])
+        .chain(can_remove(state, agent).then(|| fact("Scope", scope.to_owned(), false)))
         .collect()
 }
 
@@ -395,7 +424,12 @@ pub enum Removal {
     Refused(String),
 }
 
-pub fn removal(server: &McpServer) -> Removal {
+/// `None` for a program that cannot remove a server: the tab does not speak of it.
+pub fn removal(state: &AppState, agent: AgentId, server: &McpServer) -> Option<Removal> {
+    can_remove(state, agent).then(|| removal_from(server))
+}
+
+fn removal_from(server: &McpServer) -> Removal {
     match server.scope {
         Some(scope) if format::removable_scope(scope) => Removal::Command(scope),
         Some(McpScope::ClaudeAi) => Removal::Refused(
@@ -425,6 +459,7 @@ mod tests {
     use cockpit_protocol::AgentStatus;
 
     use super::*;
+    use crate::state::fixtures::codex_state;
     use crate::state::mcp_auth_check::AuthCheck;
     use crate::state::mcp_sign_in::SignIn;
     use crate::state::{state_with, summary};
@@ -468,6 +503,75 @@ mod tests {
         hidden.insert("tickets".to_owned());
         assert_eq!(summary(true, &hidden), (false, "1 connected".to_owned()));
         assert_eq!(summary(false, &hidden), (false, "not running".to_owned()));
+    }
+
+    #[test]
+    fn a_program_that_neither_switches_servers_nor_signs_in_shows_their_status_as_it_is() {
+        let state = codex_state(vec![summary(1, AgentStatus::Idle)]);
+        let claude = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let agent = AgentId::new(1);
+        let builds = server("builds", McpServerStatus::NeedsAuth);
+
+        let shown = ShownStatus::of(&state, agent, &builds, Instant::now());
+
+        assert!(!shown.reconnecting);
+        assert_eq!(
+            shown.label,
+            format::mcp_status_label(McpServerStatus::NeedsAuth)
+        );
+        assert!(!can_toggle(&state, agent));
+        assert!(can_toggle(&claude, agent));
+    }
+
+    /// On a Codex server that runs or is off, Reconnect would do nothing and say "Reconnected."
+    #[test]
+    fn a_codex_server_reconnects_only_while_it_is_down() {
+        let mut codex = codex_state(vec![summary(1, AgentStatus::Idle)]);
+        let claude = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let agent = AgentId::new(1);
+        let offers = |state: &AppState, status| {
+            let server = server("builds", status);
+            ShownStatus::of(state, agent, &server, Instant::now()).can_reconnect
+        };
+
+        for (status, on_codex) in [
+            (McpServerStatus::Connected, false),
+            (McpServerStatus::Disabled, false),
+            (McpServerStatus::Failed, true),
+            (McpServerStatus::NeedsAuth, true),
+            (McpServerStatus::Pending, true),
+        ] {
+            assert_eq!(offers(&codex, status), on_codex, "{status:?}");
+            assert!(offers(&claude, status), "{status:?}");
+        }
+        mcp_reconnect::start(&mut codex, agent, "builds");
+        assert!(
+            offers(&codex, McpServerStatus::Connected),
+            "the button spins until the reconnect ends"
+        );
+    }
+
+    #[test]
+    fn a_program_that_removes_no_server_shows_neither_scope_nor_removal() {
+        let codex = codex_state(vec![summary(1, AgentStatus::Idle)]);
+        let agent = AgentId::new(1);
+        let own = server(MCP_SERVER_NAME, McpServerStatus::Connected);
+        let tickets = McpServer {
+            transport: Some(McpTransport::Http {
+                url: "https://tickets.example.com/mcp".to_owned(),
+            }),
+            ..server("tickets", McpServerStatus::Connected)
+        };
+
+        let labels: Vec<&str> = detail_facts(&codex, agent, &tickets)
+            .iter()
+            .map(|fact| fact.label)
+            .collect();
+
+        assert_eq!(labels, ["URL"]);
+        assert_eq!(removal(&codex, agent, &tickets), None);
+        assert_eq!(removal(&codex, agent, &own), None);
+        assert!(source(&own).is_some(), "the page still says what it is for");
     }
 
     #[test]
@@ -559,6 +663,9 @@ mod tests {
 
     #[test]
     fn the_details_tab_holds_version_command_scope_and_removal() {
+        let state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let agent = AgentId::new(1);
+        let removal = |server: &McpServer| removal(&state, agent, server).unwrap();
         let search = McpServer {
             version: Some("1.4.0".to_owned()),
             transport: Some(McpTransport::Stdio {
@@ -568,7 +675,7 @@ mod tests {
             ..server("search", McpServerStatus::Connected)
         };
         let facts = |server: &McpServer| -> Vec<(&'static str, String)> {
-            detail_facts(server)
+            detail_facts(&state, agent, server)
                 .into_iter()
                 .map(|fact| (fact.label, fact.value))
                 .collect()
@@ -613,6 +720,8 @@ mod tests {
 
     #[test]
     fn yetack_s_own_server_says_where_it_comes_from() {
+        let state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let agent = AgentId::new(1);
         let own = server(MCP_SERVER_NAME, McpServerStatus::Connected);
         let unknown = server("notes", McpServerStatus::Connected);
 
@@ -624,14 +733,14 @@ mod tests {
             })
         );
         assert_eq!(
-            removal(&own),
-            Removal::Refused(
+            removal(&state, agent, &own),
+            Some(Removal::Refused(
                 "Yetack starts it with every agent. It cannot be removed here.".to_owned()
-            )
+            ))
         );
         assert_eq!(source(&unknown), None);
         assert_eq!(
-            detail_facts(&unknown),
+            detail_facts(&state, agent, &unknown),
             [Fact {
                 label: "Scope",
                 value: "Unknown".to_owned(),

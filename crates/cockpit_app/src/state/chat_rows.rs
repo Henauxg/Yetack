@@ -330,7 +330,7 @@ pub fn chat_units<'item>(state: &AppState, entry: &'item AgentEntry) -> ChatUnit
 mod tests {
     use std::path::PathBuf;
 
-    use cockpit_protocol::{NoticeKind, PendingId, ToolCallStatus, ToolKind};
+    use cockpit_protocol::{AllowOnce, NoticeKind, PendingId, ToolCallStatus, ToolKind};
     use serde_json::json;
 
     use super::*;
@@ -519,6 +519,7 @@ mod tests {
                 answer,
                 tool_call: call.map(ItemId::new),
                 always: Vec::new(),
+                allow_once: AllowOnce::Offered,
             }),
         }
     }

@@ -683,8 +683,8 @@ mod tests {
     use cockpit_app::sample::{self, item};
     use cockpit_app::state::fixtures::{state_with, summary};
     use cockpit_protocol::{
-        AnswerState, ApprovalAnswer, ApprovalDecision, CostUsd, Decline, ItemBody, TokenUsage,
-        TurnEnd,
+        AllowOnce, AnswerState, ApprovalAnswer, ApprovalDecision, CostUsd, Decline, ItemBody,
+        TokenUsage, TurnEnd,
     };
 
     use super::*;
@@ -1019,6 +1019,7 @@ mod tests {
             answer,
             tool_call: None,
             always: Vec::new(),
+            allow_once: AllowOnce::Offered,
         }
     }
 

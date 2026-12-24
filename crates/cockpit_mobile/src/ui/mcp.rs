@@ -213,7 +213,6 @@ pub fn McpServerPage(agent: AgentId) -> Element {
         machine,
     } = view;
     let source = mcp_servers::source(&server);
-    let reconnect = name.clone();
     rsx! {
         AppBar {
             title: name.clone(),
@@ -229,11 +228,11 @@ pub fn McpServerPage(agent: AgentId) -> Element {
                     span { class: "hidden-tag", "\u{b7} hidden" }
                 }
             },
-            TapButton {
-                icon: IconKind::Reconnect,
-                label: if status.reconnecting { "Reconnecting" } else { "Reconnect" },
-                busy: status.reconnecting,
-                onclick: move |()| phone.change(|state, _| mcp_reconnect::start(state, agent, &reconnect)),
+            ReconnectButton {
+                agent,
+                server: name.clone(),
+                offered: status.can_reconnect,
+                reconnecting: status.reconnecting,
             }
             TapButton {
                 icon: IconKind::More,
@@ -268,6 +267,33 @@ pub fn McpServerPage(agent: AgentId) -> Element {
                         McpTab::Details => rsx! { Details { agent, server: server.clone(), hidden } },
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Makes room for itself as a Codex server goes down, and gives it back once the server runs.
+#[component]
+fn ReconnectButton(agent: AgentId, server: String, offered: bool, reconnecting: bool) -> Element {
+    let phone: Phone = use_context();
+    let drawn = use_hook(|| offered);
+    let Some(shown) = use_presence(offered.then_some(())) else {
+        return rsx! {};
+    };
+    let class = if shown.leaving {
+        "tap-fold leaving"
+    } else if drawn && shown.opening == 1 {
+        "tap-fold instant"
+    } else {
+        "tap-fold"
+    };
+    rsx! {
+        span { class, inert: shown.leaving.then_some(true),
+            TapButton {
+                icon: IconKind::Reconnect,
+                label: if reconnecting { "Reconnecting" } else { "Reconnect" },
+                busy: reconnecting,
+                onclick: move |()| phone.change(|state, _| mcp_reconnect::start(state, agent, &server)),
             }
         }
     }
@@ -396,16 +422,24 @@ fn Details(agent: AgentId, server: McpServer, hidden: bool) -> Element {
     let phone: Phone = use_context();
     let mut confirming = use_signal(|| false);
     let name = server.name.clone();
-    let (scope, refused) = match mcp_servers::removal(&server) {
-        Removal::Command(scope) => (Some(scope), None),
-        Removal::Refused(reason) => (None, Some(reason)),
+    let state = phone.state.read();
+    let facts = mcp_servers::detail_facts(&state, agent, &server);
+    let (scope, refused) = match mcp_servers::removal(&state, agent, &server) {
+        Some(Removal::Command(scope)) => (Some(scope), None),
+        Some(Removal::Refused(reason)) => (None, Some(reason)),
+        None => (None, None),
     };
+    drop(state);
     rsx! {
-        dl { class: "mcp-facts",
-            for Fact { label , value , mono } in mcp_servers::detail_facts(&server) {
-                div { key: "{label}", class: "mcp-fact",
-                    dt { "{label}" }
-                    dd { class: if mono { "mono" }, "{value}" }
+        if facts.is_empty() {
+            div { class: "mcp-note", "{mcp_servers::NO_DETAILS}" }
+        } else {
+            dl { class: "mcp-facts",
+                for Fact { label , value , mono } in facts {
+                    div { key: "{label}", class: "mcp-fact",
+                        dt { "{label}" }
+                        dd { class: if mono { "mono" }, "{value}" }
+                    }
                 }
             }
         }
@@ -465,23 +499,26 @@ pub fn McpServerMenu(agent: AgentId) -> Element {
             _ => None,
         }
     });
+    let can_toggle = use_memo(move || mcp_servers::can_toggle(&phone.state.read(), agent));
     let title = name.clone();
     let hides = name.clone();
     rsx! {
         h2 { class: "sheet-title ellipsis mono", title: "{title}", "{title}" }
         div { class: "sheet-items",
             if let Some((status, hidden)) = view() {
-                MenuRow {
-                    icon: IconKind::Power,
-                    label: mcp_servers::toggle(status).1,
-                    onclick: move |()| {
-                        let (action, _) = mcp_servers::toggle(status);
-                        let name = name.clone();
-                        phone.change(|_, own| {
-                            own.picker = None;
-                            actions::mcp_toggle(agent, name, action)
-                        });
-                    },
+                if can_toggle() {
+                    MenuRow {
+                        icon: IconKind::Power,
+                        label: mcp_servers::toggle(status).1,
+                        onclick: move |()| {
+                            let (action, _) = mcp_servers::toggle(status);
+                            let name = name.clone();
+                            phone.change(|_, own| {
+                                own.picker = None;
+                                actions::mcp_toggle(agent, name, action)
+                            });
+                        },
+                    }
                 }
                 MenuRow {
                     icon: if hidden { IconKind::Eye } else { IconKind::EyeOff },
