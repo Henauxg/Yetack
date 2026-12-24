@@ -7,6 +7,7 @@ use cockpit_app::state::codex_mcp_login::TerminalSignIn;
 use cockpit_app::state::mcp_reconnect;
 use cockpit_app::state::mcp_sign_in::{self, Finish, SignIn};
 use cockpit_app::state::mcp_sign_in_box::{self, BoxTone, SignInStage};
+use cockpit_app::state::mcp_sign_in_page::SignInPage;
 use cockpit_protocol::{AgentId, McpServer};
 use dioxus::dioxus_core::spawn_forever;
 use dioxus::prelude::*;
@@ -87,6 +88,9 @@ fn SignInBody(agent: AgentId, server: String, stage: SignInStage, machine: Strin
                 }
             }
         },
+        SignInStage::Step(SignIn::ToOpen(waiting)) => rsx! {
+            ToOpen { agent, server, page: waiting.page }
+        },
         SignInStage::InTerminal(sign_in) => rsx! {
             p { class: "mcp-sign-in-text",
                 "{mcp_sign_in_box::in_terminal_text(&server, &machine, &sign_in)}"
@@ -96,7 +100,7 @@ fn SignInBody(agent: AgentId, server: String, stage: SignInStage, machine: Strin
             }
         },
         SignInStage::Step(SignIn::InBrowser(waiting)) => rsx! {
-            Waiting { agent, server, url: waiting.url, finish: waiting.finish }
+            Waiting { agent, server, page: waiting.page, finish: waiting.finish }
         },
         SignInStage::Step(SignIn::SignedIn { .. }) => rsx! {
             p { class: "mcp-sign-in-text", "{mcp_sign_in_box::SIGNED_IN}" }
@@ -129,9 +133,43 @@ fn SignInBody(agent: AgentId, server: String, stage: SignInStage, machine: Strin
     }
 }
 
+/// Where the sign-in page is, before anything opens.
 #[component]
-fn Waiting(agent: AgentId, server: String, url: String, finish: Finish) -> Element {
+fn ToOpen(agent: AgentId, server: String, page: SignInPage) -> Element {
     let cockpit: Cockpit = use_context();
+    let cancel_server = server.clone();
+    let start = mcp_sign_in_box::page_start(&server);
+    rsx! {
+        p { class: "mcp-sign-in-text",
+            "{start}"
+            span { class: "mcp-site", "{page.site}" }
+            "."
+        }
+        if page.in_the_clear {
+            p { class: "mcp-sign-in-note", "{mcp_sign_in_box::IN_THE_CLEAR}" }
+        }
+        div { class: "card-actions",
+            button {
+                class: "button primary small site-button",
+                onclick: move |_| cockpit.update(|state| {
+                    mcp_sign_in::go_on(state, agent, &server, Instant::now());
+                }),
+                "{mcp_sign_in_box::go_on_label(&page.site)}"
+            }
+            button {
+                class: "link-button",
+                onclick: move |_| cockpit.update(|state| mcp_sign_in::cancel(state, agent, &cancel_server)),
+                "Cancel"
+            }
+        }
+    }
+}
+
+#[component]
+fn Waiting(agent: AgentId, server: String, page: SignInPage, finish: Finish) -> Element {
+    let cockpit: Cockpit = use_context();
+    let SignInPage { url, site, .. } = page;
+    let start = mcp_sign_in_box::in_browser_start(&server);
     let mut pasted = use_signal(String::new);
     let mut paste_error = use_signal(|| None::<&'static str>);
     let note = mcp_sign_in_box::finish_note(&finish);
@@ -151,7 +189,11 @@ fn Waiting(agent: AgentId, server: String, url: String, finish: Finish) -> Eleme
     rsx! {
         p { class: "mcp-sign-in-text busy", aria_busy: true,
             span { class: "spinner", aria_hidden: true }
-            "{mcp_sign_in_box::in_browser_text(&server)}"
+            span {
+                "{start}"
+                span { class: "mcp-site", "{site}" }
+                "{mcp_sign_in_box::IN_BROWSER_END}"
+            }
         }
         if let Some(note) = note {
             p { class: "mcp-sign-in-note", "{note}" }

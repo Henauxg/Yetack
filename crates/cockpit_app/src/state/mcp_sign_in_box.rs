@@ -16,6 +16,10 @@ pub const SIGNED_IN: &str = "Signed in.";
 pub const TRY_AGAIN: &str = "Try again";
 pub const RECONNECT: &str = "Reconnect";
 pub const OPEN_AGAIN: &str = "Open the page again";
+pub const IN_THE_CLEAR: &str =
+    "This page is not encrypted: others on the network can read what you type there.";
+/// What follows the site's name in the line of a page that is open.
+pub const IN_BROWSER_END: &str = ", in your browser.";
 pub const PASTE_PLACEHOLDER: &str = "http://localhost:…/callback?code=…";
 
 /// What the box shows.
@@ -79,7 +83,7 @@ impl SignInStage {
     pub fn busy_words(&self) -> Option<&'static str> {
         match self {
             Self::Checking => Some("Reconnecting to see whether it needs a sign-in…"),
-            Self::Step(SignIn::Starting) => Some("Opening the sign-in page…"),
+            Self::Step(SignIn::Starting) => Some("Asking for the sign-in page…"),
             Self::Step(SignIn::Finishing(finishing)) => Some(match finishing.step {
                 FinishStep::Sent { .. } => "Finishing the sign-in…",
                 FinishStep::ToSend { .. } | FinishStep::ToCheck { .. } => {
@@ -92,7 +96,8 @@ impl SignInStage {
             Self::Offer
             | Self::InTerminal(_)
             | Self::Step(
-                SignIn::InBrowser(_)
+                SignIn::ToOpen(_)
+                | SignIn::InBrowser(_)
                 | SignIn::SignedIn { .. }
                 | SignIn::NotConnected { .. }
                 | SignIn::Failed(_),
@@ -118,15 +123,25 @@ pub fn in_terminal_text(server: &str, machine: &str, sign_in: &TerminalSignIn) -
     }
 }
 
-/// Where the sign-in goes, for the button that starts it.
+/// Where the sign-in is kept, for the button that starts it.
 pub fn sign_in_title(machine: &str) -> String {
     format!(
-        "Opens the sign-in page in your browser. The sign-in is saved for this agent's profile on {machine}. New agents of the profile use it, and running ones once they reconnect."
+        "The sign-in is saved for this agent's profile on {machine}. New agents of the profile use it, and running ones once they reconnect."
     )
 }
 
-pub fn in_browser_text(server: &str) -> String {
-    format!("Sign in to {server} in your browser.")
+/// What comes before the site's name while nothing is open. A full stop ends it.
+pub fn page_start(server: &str) -> String {
+    format!("The sign-in page of {server} is on ")
+}
+
+pub fn go_on_label(site: &str) -> String {
+    format!("Continue on {site}")
+}
+
+/// What comes before the site's name once the page is open, and before [`IN_BROWSER_END`].
+pub fn in_browser_start(server: &str) -> String {
+    format!("Sign in to {server} on ")
 }
 
 pub fn failed_text(reason: &str) -> String {

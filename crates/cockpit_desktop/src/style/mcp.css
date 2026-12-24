@@ -556,6 +556,19 @@
   gap: 8px;
 }
 
+/* A site's name shows whole, on as many lines as it takes: its end says whose it is. */
+.mcp-site {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.button.site-button {
+  max-width: 100%;
+  padding-block: 6px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
 .mcp-sign-in-note {
   margin: 0;
   font-size: 12px;

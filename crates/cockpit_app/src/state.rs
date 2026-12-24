@@ -55,6 +55,7 @@ pub mod mcp_reconnect;
 pub mod mcp_servers;
 pub mod mcp_sign_in;
 pub mod mcp_sign_in_box;
+pub mod mcp_sign_in_page;
 pub mod menu_keys;
 pub mod message_origin;
 pub mod model_menu;

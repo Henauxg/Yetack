@@ -1,10 +1,13 @@
 //! The sign-in box on an MCP server's page: "Sign in" while the server needs it, then how the
 //! sign-in goes. The words and the stages are both apps' (`state::mcp_sign_in_box`).
 
+use std::time::Instant;
+
 use cockpit_app::state::codex_mcp_login::TerminalSignIn;
 use cockpit_app::state::mcp_reconnect;
 use cockpit_app::state::mcp_sign_in::{self, Finish, SignIn, Waiting};
 use cockpit_app::state::mcp_sign_in_box::{self, BoxTone, SignInStage};
+use cockpit_app::state::mcp_sign_in_page::SignInPage;
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
@@ -63,6 +66,9 @@ fn Stage(agent: AgentId, server: String, stage: SignInStage, machine: String) ->
             Button { kind: ButtonKind::Primary, onclick: start, "{mcp_sign_in_box::SIGN_IN}" }
             p { class: "mcp-aside", "{mcp_sign_in_box::sign_in_title(&machine)}" }
         },
+        SignInStage::Step(SignIn::ToOpen(waiting)) => rsx! {
+            ToOpen { agent, server, page: waiting.page }
+        },
         SignInStage::InTerminal(sign_in) => rsx! {
             p { "{mcp_sign_in_box::in_terminal_text(&server, &machine, &sign_in)}" }
             if let TerminalSignIn::Command(command) = sign_in {
@@ -106,6 +112,39 @@ fn Busy(words: String) -> Element {
     }
 }
 
+/// Where the sign-in page is, before anything opens.
+#[component]
+fn ToOpen(agent: AgentId, server: String, page: SignInPage) -> Element {
+    let phone: Phone = use_context();
+    let cancels = server.clone();
+    let start = mcp_sign_in_box::page_start(&server);
+    rsx! {
+        p {
+            "{start}"
+            span { class: "mcp-site", "{page.site}" }
+            "."
+        }
+        if page.in_the_clear {
+            p { class: "mcp-aside", "{mcp_sign_in_box::IN_THE_CLEAR}" }
+        }
+        Button {
+            kind: ButtonKind::Primary,
+            onclick: move |()| phone.update(|state, _| {
+                mcp_sign_in::go_on(state, agent, &server, Instant::now());
+            }),
+            span { class: "site-label", "{mcp_sign_in_box::go_on_label(&page.site)}" }
+        }
+        div { class: "mcp-links",
+            button {
+                class: "link-button",
+                r#type: "button",
+                onclick: move |_| phone.update(|state, _| mcp_sign_in::cancel(state, agent, &cancels)),
+                "Cancel"
+            }
+        }
+    }
+}
+
 /// The browser shows the sign-in page: how the sign-in comes back, and the field that takes the
 /// page's address when nothing listens for it.
 #[component]
@@ -114,7 +153,9 @@ fn InBrowser(agent: AgentId, server: String, waiting: Waiting) -> Element {
     let platform: Platform = use_context();
     let mut pasted = use_signal(String::new);
     let mut paste_error = use_signal(|| None::<&'static str>);
-    let Waiting { url, finish, .. } = waiting;
+    let Waiting { page, finish, .. } = waiting;
+    let SignInPage { url, site, .. } = page;
+    let start = mcp_sign_in_box::in_browser_start(&server);
     let (finishes, cancels) = (server.clone(), server.clone());
     let submit = move |event: FormEvent| {
         event.prevent_default();
@@ -127,7 +168,14 @@ fn InBrowser(agent: AgentId, server: String, waiting: Waiting) -> Element {
         }
     };
     rsx! {
-        Busy { words: mcp_sign_in_box::in_browser_text(&server) }
+        p { class: "mcp-busy", aria_busy: true,
+            span { class: "spinner", aria_hidden: true }
+            span {
+                "{start}"
+                span { class: "mcp-site", "{site}" }
+                "{mcp_sign_in_box::IN_BROWSER_END}"
+            }
+        }
         if let Some(note) = mcp_sign_in_box::finish_note(&finish) {
             p { class: "mcp-aside", "{note}" }
         }

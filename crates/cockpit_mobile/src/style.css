@@ -5020,6 +5020,19 @@ button.message-row:active {
   align-items: center;
   gap: 10px;
 }
+/* A site's name shows whole, on as many lines as it takes: its end says whose it is. */
+.mcp-site {
+  color: var(--text);
+  font-weight: 600;
+}
+.mcp-site,
+.site-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.site-label {
+  padding: 7px 0;
+}
 .mcp-aside {
   color: var(--muted);
   font-size: 12.5px;

@@ -58,8 +58,8 @@ use cockpit_protocol::{
     Effort, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, FileChange,
     FileStatus, GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus, HarnessKind, HarnessLoad,
     HistoryPage, ItemBody, ItemId, LineCounts as GitLineCounts, LoadAverage, LoadHistory, LogEntry,
-    LoginKind, MachineLoad, MachineTerminalInfo, NOT_SERVING_HINT, Notes, OlderItems, OnRemote,
-    PROTOCOL_VERSION, PastSession, PlanUsage, Position, ProcessId, Profile, ProfileId,
+    LoginKind, MachineLoad, MachineTerminalInfo, McpSignIn, NOT_SERVING_HINT, Notes, OlderItems,
+    OnRemote, PROTOCOL_VERSION, PastSession, PlanUsage, Position, ProcessId, Profile, ProfileId,
     ProfileSpend, ProfileState, Prompt, PromptId, RateLimitStatus, ReleaseVersion, Remote,
     Repository, Request, ResourceUse, ResponseBody, ScheduledPrompt, ScheduledPromptId,
     SendTrigger, ServerLoad, ServerPoint, SessionId, ShellChoice, SignIn, SignInWait, SlashCommand,
@@ -2421,6 +2421,11 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
                 servers: details.mcp_servers,
             })
         }
+        Request::AgentMcpSignIn(params) => agent_details(params.agent).map(|_| {
+            ResponseBody::McpSignIn(McpSignIn::InBrowser {
+                url: "https://calendar.example.com/authorize?state=demo".to_owned(),
+            })
+        }),
         Request::AgentCommands(params) => {
             agent_details(params.agent).map(|_| ResponseBody::Commands {
                 commands: sample::commands(),

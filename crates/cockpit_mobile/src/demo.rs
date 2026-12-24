@@ -8,6 +8,7 @@ use cockpit_app::prefs::{ProfileColor, Project, ProjectId, ProjectRule};
 use cockpit_app::sample::{self, GONE_FOLDER, LEXER_FILE, PARSER_FOLDER, SampleAgent};
 use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::mcp_sign_in::{Finish, Poll, SignIn as McpSignIn, Waiting};
+use cockpit_app::state::mcp_sign_in_page::SignInPage;
 use cockpit_app::state::profiles::SignIns;
 use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::resume::{self, FolderState, Refusal};
@@ -90,6 +91,7 @@ pub enum Scene {
     Blocks,
     McpServers,
     McpServer,
+    McpSignInPage,
     McpSignIn,
     Terminal,
     NewAgent,
@@ -271,20 +273,24 @@ pub fn scene(scene: Scene) -> (AppState, PhoneState) {
             let agent = open_first(&mut state, &mut phone);
             phone.open_block(&mut state, agent, Block::Tasks);
         }
-        Scene::McpServers | Scene::McpServer | Scene::McpSignIn => {
+        Scene::McpServers | Scene::McpServer | Scene::McpSignInPage | Scene::McpSignIn => {
             let agent = open_first(&mut state, &mut phone);
             // The demo's details give the servers' status.
             phone.open_mcp_servers(&mut state, agent);
             if scene == Scene::McpServer {
                 phone.open_mcp_server(&mut state, agent, "tickets".to_owned());
             }
-            if scene == Scene::McpSignIn {
+            let sign_in = match (scene, waiting_sign_in()) {
+                (Scene::McpSignInPage, Some(waiting)) => Some(McpSignIn::ToOpen(waiting)),
+                (Scene::McpSignIn, Some(waiting)) => Some(McpSignIn::InBrowser(waiting)),
+                _ => None,
+            };
+            if let Some(sign_in) = sign_in {
                 let server = "calendar".to_owned();
-                let waiting = McpSignIn::InBrowser(waiting_sign_in());
                 state
                     .ui
                     .mcp_sign_ins
-                    .insert((agent, server.clone()), waiting);
+                    .insert((agent, server.clone()), sign_in);
                 phone.open_mcp_server(&mut state, agent, server);
             }
         }
@@ -361,16 +367,16 @@ pub fn gone_agent() -> AgentId {
 }
 
 /// A sign-in whose page the demo leaves closed, and whose address the user has to paste.
-fn waiting_sign_in() -> Waiting {
-    Waiting {
-        url: "https://calendar.example.com/authorize?state=demo".to_owned(),
+fn waiting_sign_in() -> Option<Waiting> {
+    Some(Waiting {
+        page: SignInPage::of("https://calendar.example.com/authorize?state=demo")?,
         finish: Finish::Paste {
             reason: "The app cannot listen on port 8765 of this phone: it is taken.".to_owned(),
         },
         since: Instant::now(),
         opened: true,
         poll: Poll::default(),
-    }
+    })
 }
 
 /// The agent whose sample has files.
@@ -1007,6 +1013,7 @@ mod tests {
                 "blocks",
                 "mcp-servers",
                 "mcp-server",
+                "mcp-sign-in-page",
                 "mcp-sign-in",
                 "terminal",
                 "new-agent",
