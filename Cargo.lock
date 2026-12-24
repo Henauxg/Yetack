@@ -755,7 +755,7 @@ name = "cockpit_daemon"
 version = "0.6.0"
 dependencies = [
  "acp_protocol",
- "base64 0.22.1",
+ "base64 0.23.1",
  "claude_protocol",
  "cockpit_client",
  "cockpit_protocol",
@@ -784,7 +784,7 @@ name = "cockpit_desktop"
 version = "0.6.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "cockpit_app",
  "cockpit_client",
  "cockpit_daemon",
@@ -874,7 +874,7 @@ dependencies = [
 name = "cockpit_protocol"
 version = "0.6.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "jiff",
  "serde",
  "serde_json",
