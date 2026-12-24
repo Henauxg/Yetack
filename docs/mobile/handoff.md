@@ -29,7 +29,7 @@ On `main` since the last handoff of 2026-12-22:
 | CI lints the Android code and builds the APK | `6e8913f3` |
 | jni 0.22, for the Keystore and the clipboard | `822246f5`, `ea6c5cbb` |
 | `just mobile-apk-github`: the APK built on GitHub, signed on your computer | `d1f58b82` |
-| Dictation | DICTATION_COMMIT |
+| Dictation | `5dfa5f54` |
 
 `feat/start-and-stop` on `origin` ("Show a program's start, and stop subagents") belongs to another session, and touches both apps. Leave it to its owner, and expect conflicts if it merges while you work.
 
