@@ -23,6 +23,7 @@ MANIFEST = "docs/standards/dev-standards.json"
 FOLDERS = {"standards": "docs/standards", "skills": ".claude/skills"}
 LINKS = ".agents/skills"
 LINK_MODE = "120000"
+RULES = "docs/standards/develop.md"
 CHECK_SECONDS = 10
 
 
@@ -172,6 +173,22 @@ def check(source: str) -> str:
     return f"dev-standards has a newer version ({names}). Update: python docs/standards/update.py"
 
 
+def reminder() -> str:
+    """What to add for agents to read the rules, when neither file they start from names them."""
+    if not Path(RULES).exists():
+        return ""
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        try:
+            if RULES in Path(name).read_text(encoding="utf-8", errors="replace"):
+                return ""
+        except FileNotFoundError:
+            pass
+    return (
+        "\nAgents do not read the shared rules yet. Add this line at the top of AGENTS.md:\n"
+        f"Before anything else, read @{RULES} and follow it."
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Copies dev-standards into this project, staged.")
     parser.add_argument("ref", nargs="?", default="main", help="tag, branch or full commit hash")
@@ -181,7 +198,10 @@ def main() -> int:
     args = parser.parse_args()
     try:
         os.chdir(git("rev-parse", "--show-toplevel").strip())
-        said = check(args.source) if args.check else update(args.source, args.ref, args.force)
+        if args.check:
+            said = check(args.source)
+        else:
+            said = update(args.source, args.ref, args.force) + reminder()
     except UpdateError as error:
         print(f"dev-standards: {error}", file=sys.stderr)
         return 1

@@ -55,15 +55,17 @@ which `/review` uses. Each one's `--help` says what it takes.
 
 ## 1. Read how the project works
 
-Its `AGENTS.md`, `CLAUDE.md` or `CONTRIBUTING.md` says how to branch, check,
-commit and merge. Those rules come before the ones below, which fill in what
-the project does not say:
+Read `docs/standards/develop.md`, the rules for every change, and the project's
+`AGENTS.md`, `CLAUDE.md` or `CONTRIBUTING.md`, which come before this skill.
 
-- one branch per plan, from an up to date default branch, in its own worktree
-  when other sessions may use the checkout;
-- the checks are those its CI runs, as far as this machine can;
-- a branch is squash-merged: one commit per plan on the default branch, whose
-  message says what the change does.
+Unless they say otherwise, name the plan's branch `feat/<topic>`, `fix/<topic>` or
+`docs/<topic>`, and start it from `origin`, since the local default branch can be
+behind:
+
+```sh
+git fetch origin
+git worktree add --no-track -b <branch> ../<project>-<topic> origin/main
+```
 
 ## 2. Settle what to build
 
@@ -137,11 +139,15 @@ records the merge, and removes the branch and its worktree. It stops before it
 changes anything when files are uncommitted, when the default branch moved, or
 when a step is not done. Give the message with `-F <file>` when the branch has
 several commits. Pass `--unfinished` only when the user agreed to merge without
-the steps it names. When the project merges in another way, such as through a
-pull request, follow the project instead.
+the steps it names.
+
+A plan with a pull request is merged the same way, not with GitHub's button or
+`gh pr merge`: then close the pull request with a comment that names the commit,
+and delete its branch on `origin`. When the project says to merge in another way,
+follow the project instead.
 
 Remove only the branch and the worktree of this plan, once the merge is pushed
-and nothing in them is uncommitted. Never force-push.
+and nothing in them is uncommitted.
 
 Never sit waiting for CI, before the merge or after it: the checks that ran here
 are what a merge needs. After the push, watch CI in the background when the

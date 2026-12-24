@@ -1,11 +1,11 @@
 {
-  "commit": "91988f3294a837ed25acc350c9f3e044644cd180",
+  "commit": "b7745de41d1dd27e4c5f00e7de9b8ecf2d4f50d3",
   "files": {
     ".claude/skills/implement-status/LICENSE.txt": ["100644", "c759a0ff9104502efa5398a01fce3697bfadb123"],
     ".claude/skills/implement-status/SKILL.md": ["100644", "cdb6c3d2ff3b278eed5f72a59a0c5386def19fcc"],
     ".claude/skills/implement-status/status.py": ["100644", "8f1f9a55771fc23cece1f9852e30a25376e3b919"],
     ".claude/skills/implement/LICENSE.txt": ["100644", "c759a0ff9104502efa5398a01fce3697bfadb123"],
-    ".claude/skills/implement/SKILL.md": ["100644", "6e9b9dea2a674ee1012c14282738997ba672bf3f"],
+    ".claude/skills/implement/SKILL.md": ["100644", "eb726ac25e20371f4a68c4b11e600bc0e3e6c9c6"],
     ".claude/skills/implement/merge.py": ["100644", "1321e85c7d836081d55a48ea69d51cff62bec15e"],
     ".claude/skills/implement/repeat_test.py": ["100644", "26b6b1486df8646fa80e5d9b05512468284fd17f"],
     ".claude/skills/review-architecture/LICENSE.txt": ["100644", "c759a0ff9104502efa5398a01fce3697bfadb123"],
@@ -17,6 +17,7 @@
     ".claude/skills/review/scope.py": ["100644", "49fcd8e500008ff862b40f46823f3b1159a03104"],
     ".claude/skills/shared/LICENSE.txt": ["100644", "c759a0ff9104502efa5398a01fce3697bfadb123"],
     ".claude/skills/shared/commands.py": ["100644", "f3b367d036bea6709095d6ae02bbdb8928e12f6a"],
+    "docs/standards/develop.md": ["100644", "c31323d53feff8b4eef77dea3759a9f5603c9275"],
     "docs/standards/just/LICENSE.txt": ["100644", "c759a0ff9104502efa5398a01fce3697bfadb123"],
     "docs/standards/just/README.md": ["100644", "ec3dbcdd7c84c7f97c10f586c6138e60214adc3f"],
     "docs/standards/just/rust.just": ["100644", "54429540967a9e7e4597822bc0ff5ba6c1d7b6d4"],
@@ -28,6 +29,6 @@
     "docs/standards/rust/implementation.md": ["100644", "00341312349144bfe3a071ff4404b71543578c6d"],
     "docs/standards/rust/organization.md": ["100644", "7b751e1e9ae956ffb96c71e81c20b5f8e55e3182"],
     "docs/standards/rust/rustfmt.toml": ["100644", "05eeaf2581970da953c20323d5cae07ab870b7ce"],
-    "docs/standards/update.py": ["100644", "4dfb90bc8a7c3ed5a577cfaa5b909f0c923226ea"]
+    "docs/standards/update.py": ["100644", "a5c86e13a75df3da3f2aad745602067e71fa357e"]
   }
 }
