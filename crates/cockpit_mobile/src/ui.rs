@@ -13,6 +13,7 @@ mod blocks;
 mod cards;
 mod chat_scroll;
 mod composer;
+mod dictation;
 mod exited_bar;
 mod file;
 mod file_quotes;
@@ -49,3 +50,4 @@ mod waiting;
 mod working_folder;
 
 pub use app::App;
+pub use composer::write_field;

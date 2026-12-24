@@ -5997,3 +5997,91 @@ button.map-row:active {
   flex: none;
   padding: 0 16px 8px;
 }
+
+/* Dictation: the words show in the field's place, and what ends it in its tools' place. */
+.composer-input[hidden],
+.comment-input[hidden],
+.option-other[hidden],
+.composer-tools[hidden],
+.comment-tools[hidden] {
+  display: none;
+}
+.mic-tap {
+  color: var(--text-soft);
+}
+.composer.listening,
+.comment-card.listening {
+  border-color: var(--red-line);
+}
+.comment-card {
+  transition: border-color var(--motion-hover) var(--ease);
+}
+.comment-tools {
+  align-items: center;
+}
+.spoken {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.spoken-last,
+.spoken-hint {
+  color: var(--dim);
+}
+.spoken-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.1em;
+  margin: 0 1px 0 2px;
+  background: var(--red);
+  vertical-align: -0.2em;
+}
+.listening-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  animation: fade-in var(--motion-in) var(--ease-out);
+}
+.option-list .listening-bar {
+  padding: 6px 4px;
+}
+.listening-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--red);
+  box-shadow: 0 0 0 3px var(--red-fill-strong);
+}
+.speech-level {
+  --level: 0;
+
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  margin-left: 4px;
+}
+.speech-level > i {
+  width: 3px;
+  height: calc(3px + 15px * var(--level) * var(--bar));
+  border-radius: 2px;
+  background: var(--red);
+  transition: height var(--motion-hover) var(--ease);
+}
+.listening-time {
+  color: var(--dim);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.sheet-foot {
+  padding: 8px 16px 12px;
+  color: var(--dim);
+  font-size: 12.5px;
+}
+/* A narrow phone has no room for the mode's name beside the microphone. */
+@media (max-width: 379px) {
+  .menu-button.mode > .menu-label {
+    display: none;
+  }
+}

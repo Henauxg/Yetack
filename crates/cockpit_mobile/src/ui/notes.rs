@@ -28,6 +28,8 @@ pub fn Notes() -> Element {
     // The note whose Undo was just tapped: the state holds it no more, and it plays its exit too.
     let undone = use_signal(|| None::<Note>);
     use_passing(phone, leaving);
+    // The note that the microphone is refused: Android's settings can allow it.
+    let refused = use_memo(move || phone.dictation.read().refused_note);
     let listed = use_memo(move || notes::listed(&phone.state.read().ui));
     rsx! {
         div { class: "notes", role: "status",
@@ -45,6 +47,13 @@ pub fn Notes() -> Element {
                                     kind: ButtonKind::Plain,
                                     onclick: move |()| undo(phone, leaving, undone, note.clone()),
                                     "Undo"
+                                }
+                            }
+                            if refused() == Some(id) {
+                                Button {
+                                    kind: ButtonKind::Plain,
+                                    onclick: move |()| phone.open_app_settings(),
+                                    "Settings"
                                 }
                             }
                             button {

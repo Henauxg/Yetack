@@ -33,10 +33,12 @@ use strum::{EnumString, IntoStaticStr, VariantArray};
 
 use crate::add_server_form::FormError;
 use crate::agents_view::FilterChoice;
+use crate::dictation::{Ask, Dictation, Field, REFUSED};
 use crate::key::{KeyPlace, PhoneKey};
 use crate::needs_user::NeedsUser;
 use crate::phone_state::{Grouping, KeyState, PhoneState, Picker, Screen};
 use crate::server::{ConfirmedKey, Server};
+use crate::speech::{FromSpeech, Lacks, SpeechLanguage};
 
 const KESTREL: MachineId = MachineId::new(1);
 const ATLAS: MachineId = MachineId::new(2);
@@ -106,7 +108,59 @@ pub enum Scene {
     MoveFar,
     MoveFolder,
     FolderGone,
+    Dictating,
+    DictationLanguage,
+    DictationDownload,
+    DictationService,
+    DictationRefused,
     Problem,
+}
+
+/// The dictation a scene opens on: one into the first agent's message, or what a menu asks about.
+pub fn dictation(scene: Scene) -> Dictation {
+    let field = Field::Message(first_agent());
+    let mut dictation = Dictation::default();
+    match scene {
+        Scene::Dictating => {
+            dictation.start(field, Some(Screen::Agent(first_agent())));
+            let session = dictation.session.as_ref().map(|session| session.id);
+            let session = session.unwrap_or_default();
+            for event in [
+                FromSpeech::Opened {
+                    session,
+                    text: Some(("Now add a test for ".to_owned(), String::new())),
+                },
+                FromSpeech::Ready { session },
+                FromSpeech::Settled {
+                    session,
+                    text: "entries that are too old, and run".to_owned(),
+                },
+                FromSpeech::Words {
+                    session,
+                    text: "the whole suite".to_owned(),
+                },
+            ] {
+                dictation.hear(event, Instant::now());
+            }
+        }
+        Scene::DictationDownload => {
+            dictation.ask = Some(Ask::Download(SpeechLanguage {
+                tag: "fr-FR".to_owned(),
+                name: "French".to_owned(),
+                region: "France".to_owned(),
+            }));
+        }
+        Scene::DictationService => {
+            dictation.ask = Some(Ask::Service {
+                lacks: Lacks::Speech,
+                field,
+            });
+        }
+        // The first note of the app.
+        Scene::DictationRefused => dictation.refused_note = Some(0),
+        _ => {}
+    }
+    dictation
 }
 
 /// The conversation and details of each agent of `state`: a sample's, the samples taken in turn.
@@ -321,6 +375,21 @@ pub fn scene(scene: Scene) -> (AppState, PhoneState) {
         | Scene::MoveFar
         | Scene::MoveFolder
         | Scene::FolderGone => open_move(&mut state, &mut phone, scene),
+        Scene::Dictating => {
+            open_first(&mut state, &mut phone);
+        }
+        Scene::DictationLanguage | Scene::DictationDownload | Scene::DictationService => {
+            open_first(&mut state, &mut phone);
+            phone.picker = Some(match scene {
+                Scene::DictationDownload => Picker::DictationDownload,
+                Scene::DictationService => Picker::DictationService,
+                _ => Picker::DictationLanguage,
+            });
+        }
+        Scene::DictationRefused => {
+            open_first(&mut state, &mut phone);
+            state.ui.report(REFUSED.to_owned());
+        }
         Scene::Problem => {
             phone.problem = Some("cannot understand servers.json: expected value".to_owned());
         }
@@ -1084,6 +1153,11 @@ mod tests {
                 "move-far",
                 "move-folder",
                 "folder-gone",
+                "dictating",
+                "dictation-language",
+                "dictation-download",
+                "dictation-service",
+                "dictation-refused",
                 "problem",
             ]
         );

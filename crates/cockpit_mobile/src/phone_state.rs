@@ -116,6 +116,12 @@ pub enum Picker {
     McpServer(AgentId),
     /// The actions on the subagent whose page shows.
     Subagent(AgentId, ItemId),
+    /// The languages to dictate in.
+    DictationLanguage,
+    /// The question before Android downloads a language.
+    DictationDownload,
+    /// The question before the voice goes to the phone's speech service.
+    DictationService,
 }
 
 /// A command that waits for the terminal it was asked with.
@@ -613,7 +619,12 @@ impl PhoneState {
             }
             Picker::NewAgent(_) => state.ui.pages.new_agent().is_some(),
             Picker::Relocate(agent, _) => state.ui.pages.relocate(*agent).is_some(),
-            Picker::Project | Picker::Machine | Picker::Grouping => true,
+            Picker::Project
+            | Picker::Machine
+            | Picker::Grouping
+            | Picker::DictationLanguage
+            | Picker::DictationDownload
+            | Picker::DictationService => true,
         })
     }
 

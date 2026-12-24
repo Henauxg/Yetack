@@ -17,6 +17,8 @@ mod demo;
 mod demo_close;
 mod demo_move;
 mod demo_new_agent;
+mod dictate;
+mod dictation;
 mod file_pick;
 mod file_view;
 mod files_view;
@@ -41,6 +43,7 @@ mod server;
 mod server_feed;
 mod server_link;
 mod server_shell;
+mod speech;
 mod startup;
 mod storage;
 mod tabs_view;
@@ -57,6 +60,7 @@ use cockpit_app::state::AppState;
 use tracing_subscriber::EnvFilter;
 
 use crate::arguments::Arguments;
+use crate::dictation::{Dictation, DictationSettings};
 use crate::page_images::PageImages;
 use crate::phone_state::{Grouping, PhoneState};
 use crate::platform::Platform;
@@ -70,18 +74,26 @@ fn main() -> anyhow::Result<()> {
     init_log();
     let arguments = Arguments::parse(arguments::command_line())?;
     let platform = Platform::new()?;
-    let (state, phone, run) = match arguments.demo {
+    let (state, phone, dictation, run) = match arguments.demo {
         Some(scene) => {
             let (state, phone) = demo::scene(scene);
             let samples = demo::samples(&state);
-            (state, phone, Run::Demo(samples))
+            (state, phone, demo::dictation(scene), Run::Demo(samples))
         }
-        None => start(&platform, arguments.data, platform::reopens_page()),
+        None => {
+            let (state, phone, run) = start(&platform, arguments.data, platform::reopens_page());
+            let dictation = match &run {
+                Run::Live(storage) => saved_dictation(storage),
+                Run::Demo(_) | Run::Still => Dictation::default(),
+            };
+            (state, phone, dictation, run)
+        }
     };
     platform::launch(Startup {
         platform,
         state,
         phone,
+        dictation,
         run,
         images: PageImages::default(),
     });
@@ -133,6 +145,15 @@ fn start(
             (state, phone, Run::Still)
         }
     }
+}
+
+/// A damaged file only loses the choices: the app asks again before the voice leaves the phone.
+fn saved_dictation(storage: &Storage) -> Dictation {
+    let settings = storage.dictation().unwrap_or_else(|error| {
+        tracing::warn!("{}", state::error_chain(&error));
+        DictationSettings::default()
+    });
+    Dictation::with_settings(settings)
 }
 
 #[cfg(test)]

@@ -15,9 +15,11 @@ use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use super::dictation::{self, ListeningBar, MicButton, SpokenText};
 use super::icons::{Icon, IconKind};
 use super::presence::use_presence;
 use super::{composer, parts};
+use crate::dictation::Field;
 use crate::left_keys::keep_left;
 use crate::phone::Phone;
 use crate::platform::Platform;
@@ -91,8 +93,7 @@ pub fn QuoteLayer(agent: AgentId, chat: String) -> Element {
                         platform.copy(text);
                     }
                     Ok(MenuPress::Reply { passage }) => {
-                        let mut drafts = phone.drafts;
-                        quotes_view::reply(&mut drafts.write(), agent, passage);
+                        phone.open_comment(|drafts| quotes_view::reply(drafts, agent, passage));
                     }
                     Err(document::EvalError::Serialization(error)) => {
                         tracing::warn!("cannot read a message of the quotes' script: {error}");
@@ -158,8 +159,7 @@ fn Pin(agent: AgentId, mark: Option<Mark>) -> Element {
             aria_label: "Edit the comment on quote {mark.number}",
             onclick: move |_| {
                 if let Some(id) = mark.quote {
-                    let mut drafts = phone.drafts;
-                    quotes_view::edit(&mut drafts.write(), agent, id);
+                    phone.open_comment(|drafts| quotes_view::edit(drafts, agent, id));
                 }
             },
             "{mark.number}"
@@ -205,7 +205,9 @@ pub fn QuoteField(agent: AgentId, file: Option<PathBuf>) -> Element {
 #[component]
 fn CommentEditor(agent: AgentId, field: CommentField, focus: bool) -> Element {
     let phone: Phone = use_context();
-    let id = format!("comment-{}", field.opening);
+    let spoken = Field::Comment(field.opening);
+    let dictated = dictation::use_dictated(phone, &spoken);
+    let id = spoken.id();
     let focused = id.clone();
     use_effect(move || {
         if focus {
@@ -217,7 +219,9 @@ fn CommentEditor(agent: AgentId, field: CommentField, focus: bool) -> Element {
     let text = use_hook(|| field.text.clone());
     rsx! {
         div { class: "comment-wrap",
-            div { class: "comment-card",
+            div {
+                class: "comment-card",
+                class: if dictated.tools { "listening" },
                 div { class: "comment-head",
                     span { class: "quote-number editing", "{field.number}" }
                     span { class: "quote-passage", title: "{field.passage}", "{field.passage}" }
@@ -245,11 +249,17 @@ fn CommentEditor(agent: AgentId, field: CommentField, focus: bool) -> Element {
                     aria_label: "Your comment on the quote",
                     placeholder: "Your comment",
                     initial_value: "{text}",
+                    hidden: dictated.text,
                     oninput: move |event: FormEvent| {
                         quotes::type_comment(&mut drafts.write(), event.value());
                     },
                 }
-                div { class: "comment-tools",
+                SpokenText { field: spoken.clone(), class: "comment-input" }
+                if dictated.tools {
+                    ListeningBar { field: spoken.clone() }
+                }
+                div { class: "comment-tools", hidden: dictated.tools,
+                    MicButton { field: spoken }
                     button {
                         class: "button primary",
                         r#type: "button",
@@ -311,7 +321,7 @@ fn QuoteSlot(agent: AgentId, row: Option<QuoteRow>, instant: bool) -> Element {
                     button {
                         class: "quote-row-main",
                         r#type: "button",
-                        onclick: move |_| quotes_view::edit(&mut drafts.write(), agent, id),
+                        onclick: move |_| phone.open_comment(|drafts| quotes_view::edit(drafts, agent, id)),
                         span { class: "quote-number", "{number}" }
                         span { class: "quote-row-words",
                             span { class: "quote-passage", title: "{passage}", "{passage}" }

@@ -22,9 +22,10 @@ use super::stopped::Stopped;
 use super::subagent_page::SubagentPage;
 use super::tabs::TabsPage;
 use super::terminal::TerminalPage;
+use crate::dictate::{self, Voice};
 use crate::phone::{Phone, use_clock, use_phone};
 use crate::phone_state::{MAX_SCREENS, Screen};
-use crate::startup::Startup;
+use crate::startup::{Run, Startup};
 
 /// Names the page, says when the app goes behind and comes back in front, and gives the system's back gesture
 /// something to press: the top screen's own way back, or that of the menu or the image over it.
@@ -36,7 +37,12 @@ const PAGE_SCRIPT: &str = include_str!("app.js");
 #[component]
 pub fn App() -> Element {
     let startup: Startup = use_context();
+    let voice = match &startup.run {
+        Run::Demo(_) => Voice::MadeUp,
+        Run::Live(_) | Run::Still => Voice::Users,
+    };
     let phone = use_phone(startup);
+    dictate::use_speech(phone, voice);
     use_clock();
     use_future(move || async move {
         let mut page = document::eval(PAGE_SCRIPT);

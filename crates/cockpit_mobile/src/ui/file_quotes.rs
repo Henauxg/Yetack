@@ -132,8 +132,7 @@ pub fn FileQuoteLayer(
                     }) => {
                         let lines = LinePick::between(first, last);
                         let passage = file_quotes::words_passage(&path, lines, (start, end), text);
-                        let mut drafts = phone.drafts;
-                        quotes_view::reply(&mut drafts.write(), agent, passage);
+                        phone.open_comment(|drafts| quotes_view::reply(drafts, agent, passage));
                     }
                     Ok(Press::Lines { first, last }) => {
                         pick.write().pick(LinePick::between(first, last));
@@ -199,8 +198,7 @@ pub fn LinePins(agent: AgentId, marks: Vec<FileMark>) -> Element {
                     aria_label: "Edit the comment on quote {mark.number}",
                     onclick: move |_| {
                         if let Some(id) = mark.quote {
-                            let mut drafts = phone.drafts;
-                            quotes_view::edit(&mut drafts.write(), agent, id);
+                            phone.open_comment(|drafts| quotes_view::edit(drafts, agent, id));
                         }
                     },
                     "{mark.number}"
@@ -260,8 +258,7 @@ pub fn PickFoot(
                 kind: ButtonKind::Primary,
                 onclick: move |()| {
                     if let Some(passage) = file_quotes::lines_passage(&path, &lines, picked) {
-                        let mut drafts = phone.drafts;
-                        quotes_view::reply(&mut drafts.write(), agent, passage);
+                        phone.open_comment(|drafts| quotes_view::reply(drafts, agent, passage));
                     }
                     pick.write().clear();
                 },

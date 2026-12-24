@@ -16,11 +16,13 @@ use cockpit_protocol::{
 };
 use dioxus::prelude::*;
 
+use super::dictation::{self, ListeningBar, MicButton, SpokenText};
 use super::icons::{Icon, IconKind};
 use super::markdown::Markdown;
 use super::parts::{self, CommandBox, FileNameLink, Fold};
 use super::presence::use_presence;
 use crate::chat_view::{ApprovalStep, ApprovalView, CardState, EditDiff, PlanView, RequestLine};
+use crate::dictation::Field;
 use crate::phone::{Clock, Phone};
 use crate::platform::Platform;
 
@@ -452,6 +454,7 @@ fn WaitingQuestion(
                 for (index , asked) in question.questions.iter().enumerate() {
                     QuestionPanel {
                         key: "{index}",
+                        agent,
                         question: question.clone(),
                         index,
                         shown: index == shown,
@@ -489,6 +492,7 @@ fn WaitingQuestion(
                     r#type: "button",
                     disabled: !complete || sent,
                     onclick: move |_| {
+                        phone.keep_dictation();
                         phone.change_with_drafts(|state, drafts| {
                             actions::submit_question(state, drafts, agent, item)
                         });
@@ -535,6 +539,7 @@ fn RefusalRow(refusal: Option<String>) -> Element {
 /// the shown one is seen and takes taps.
 #[component]
 fn QuestionPanel(
+    agent: AgentId,
     question: Question,
     index: usize,
     shown: bool,
@@ -556,6 +561,20 @@ fn QuestionPanel(
     // A single choice sends the pick alone: the "Other" text counts only without one.
     let other_counts = !other.trim().is_empty() && (multiple || picks.is_empty());
     let for_other = question.clone();
+    let spoken = Field::Answer {
+        agent,
+        pending: question.pending.clone(),
+        asked: index,
+    };
+    let dictated = dictation::use_dictated(phone, &spoken);
+    let hidden = spoken.clone();
+    use_effect(use_reactive!(|shown| {
+        // Another question's tab covers the words and the way to end them.
+        let listens = phone.dictation.peek().session_of(&hidden).is_some();
+        if !shown && listens {
+            phone.keep_dictation();
+        }
+    }));
     rsx! {
         div {
             class: if shown { "question-panel shown" } else { "question-panel" },
@@ -612,18 +631,27 @@ fn QuestionPanel(
                 if let Some(field) = cards::text_field(&asked) {
                     label { class: if other_counts { "option-row other picked" } else { "option-row other" },
                         span { class: mark, aria_hidden: true }
+                        SpokenText { field: spoken.clone(), class: "option-other" }
                         input {
+                            id: spoken.id(),
                             class: "option-other",
                             r#type: "text",
                             aria_label: field.name,
                             placeholder: field.placeholder,
                             disabled: sent,
                             initial_value: "{other}",
+                            hidden: dictated.text,
                             oninput: move |event: FormEvent| {
                                 let mut drafts = phone.drafts;
                                 actions::set_other_answer(&mut drafts.write(), &for_other, index, event.value());
                             },
                         }
+                        if !dictated.tools {
+                            MicButton { field: spoken.clone(), disabled: sent }
+                        }
+                    }
+                    Fold { open: dictated.tools,
+                        ListeningBar { field: spoken.clone() }
                     }
                 }
             }

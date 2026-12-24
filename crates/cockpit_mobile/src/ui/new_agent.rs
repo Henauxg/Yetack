@@ -15,11 +15,13 @@ use cockpit_protocol::MAX_TITLE_CHARS;
 use dioxus::prelude::*;
 
 use super::composer;
+use super::dictation::{self, ListeningBar, MicButton, SpokenText};
 use super::icons::{Icon, IconKind};
 use super::parts::{AppBar, Button, ButtonKind, Lead};
 use super::pickers::{Mark, MarkView};
 use super::presence::use_last;
 use super::resume_session::ResumeSession;
+use crate::dictation::Field;
 use crate::new_agent;
 use crate::phone::Phone;
 use crate::phone_state::Screen;
@@ -191,6 +193,7 @@ fn StartForm(form: NewAgentForm) -> Element {
     };
     let can_start = new_agent::can_start(&form, &folder.read());
     let starting = form.starting;
+    let dictated = dictation::use_dictated(phone, &Field::FirstMessage);
     rsx! {
         main { class: "page-scroll",
             div {
@@ -233,18 +236,27 @@ fn StartForm(form: NewAgentForm) -> Element {
                         },
                     }
                 }
-                div { class: "composer",
+                div {
+                    class: "composer",
+                    class: if dictated.tools { "listening" },
                     textarea {
+                        id: Field::FirstMessage.id(),
                         class: "composer-input first-message",
                         aria_label: "First message",
                         placeholder: "What should the agent do?",
                         initial_value: "{typed.1}",
+                        hidden: dictated.text,
                         oninput: move |event: FormEvent| {
                             let mut drafts = phone.drafts;
                             drafts.write().new_agent.prompt.text = event.value();
                         },
                     }
-                    PromptTools { form: form.clone() }
+                    SpokenText { field: Field::FirstMessage, class: "composer-input first-message" }
+                    if dictated.tools {
+                        ListeningBar { field: Field::FirstMessage }
+                    } else {
+                        PromptTools { form: form.clone() }
+                    }
                 }
                 p { class: "form-hint", "The message is optional: the agent can wait for it." }
             }
@@ -261,6 +273,7 @@ fn StartForm(form: NewAgentForm) -> Element {
                 busy: starting,
                 disabled: !can_start,
                 onclick: move |()| {
+                    phone.keep_dictation();
                     phone.change_with_drafts(|state, drafts| actions::start_agent(state, drafts));
                 },
                 if starting { "Starting" } else { "Start the agent" }
@@ -313,6 +326,8 @@ fn PromptTools(form: NewAgentForm) -> Element {
                 span { class: "menu-label", "{mode}" }
                 Icon { kind: IconKind::ChevronDown, size: 14 }
             }
+            span { class: "spacer" }
+            MicButton { field: Field::FirstMessage }
         }
     }
 }

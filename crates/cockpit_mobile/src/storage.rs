@@ -1,5 +1,5 @@
 //! What the app keeps in its own folder: the servers, the host keys the user confirmed, the
-//! messages not sent yet, and the agent whose page is open.
+//! messages not sent yet, the agent whose page is open, and the choices for dictation.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::dictation::DictationSettings;
 use crate::private_file;
 use crate::saved_agent::SavedAgent;
 use crate::server::Server;
@@ -15,6 +16,7 @@ use crate::unsent::Unsent;
 const SERVERS_FILE: &str = "servers.json";
 const UNSENT_FILE: &str = "unsent.json";
 const OPEN_PAGE_FILE: &str = "open_page.json";
+const DICTATION_FILE: &str = "dictation.json";
 const KNOWN_HOSTS_FILE: &str = "known_hosts";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +116,15 @@ impl Storage {
 
     pub fn save_open_page(&self, agent: Option<SavedAgent>) -> Result<(), StorageError> {
         write(self.folder.join(OPEN_PAGE_FILE), &SavedPage { agent })
+    }
+
+    /// A missing file holds no choice.
+    pub fn dictation(&self) -> Result<DictationSettings, StorageError> {
+        read(self.folder.join(DICTATION_FILE))
+    }
+
+    pub fn save_dictation(&self, settings: &DictationSettings) -> Result<(), StorageError> {
+        write(self.folder.join(DICTATION_FILE), settings)
     }
 
     fn servers_file(&self) -> PathBuf {
@@ -223,6 +234,27 @@ mod tests {
         storage.save_open_page(page.clone()).unwrap();
 
         assert!(page.is_some());
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            saved
+        );
+    }
+
+    #[test]
+    fn the_choices_for_dictation_read_back_from_their_pinned_form() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = Storage::open(temp.path().to_owned()).unwrap();
+        let unset = storage.dictation().unwrap();
+        assert_eq!((unset.language, unset.service_allowed), (None, false));
+        let file = temp.path().join("dictation.json");
+        let saved = serde_json::json!({ "language": "fr-FR", "service_allowed": true });
+        std::fs::write(&file, saved.to_string()).unwrap();
+
+        storage
+            .save_dictation(&storage.dictation().unwrap())
+            .unwrap();
+
         let text = std::fs::read_to_string(&file).unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&text).unwrap(),
