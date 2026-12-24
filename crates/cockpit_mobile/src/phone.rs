@@ -20,6 +20,7 @@ use cockpit_protocol::{AgentId, Image, Request, TerminalChange, TerminalUpdate, 
 use dioxus::prelude::*;
 use tokio::sync::mpsc;
 
+use crate::dictation::{Dictation, DictationSettings, Phase};
 use crate::key::PhoneKey;
 use crate::needs_user::NeedsUser;
 use crate::new_agent::FormScreen;
@@ -65,6 +66,10 @@ pub struct Phone {
     /// The messages not sent yet, as the file has them.
     kept_unsent: CopyValue<Vec<Unsent>>,
     link: Coroutine<ToLinks>,
+    /// A signal of its own: each word heard changes it alone.
+    pub dictation: Signal<Dictation>,
+    /// The page's script that reaches the speech recognizer, once it runs.
+    pub speech: CopyValue<Option<document::Eval>>,
     /// Whether the app is in front of the others.
     pub is_in_front: Signal<bool>,
 }
@@ -144,6 +149,8 @@ impl Phone {
 
     /// Closes the image or the menu, else the top screen. Leaving an agent's page selects no agent.
     pub fn back(&self) {
+        // A form closes when it holds nothing: the words count.
+        self.keep_dictation();
         let (leaves, form) = {
             let phone = self.phone.peek();
             (phone.leaves_agent(), phone.leaves_form())
@@ -222,7 +229,24 @@ impl Phone {
     pub fn behind(&self) {
         let mut is_in_front = self.is_in_front;
         is_in_front.set(false);
+        // Android's question about the microphone may hide the page before anything is heard.
+        let listens = {
+            let dictation = self.dictation.peek();
+            let session = dictation.session.as_ref();
+            session.is_some_and(|session| session.phase != Phase::Starting)
+        };
+        if listens {
+            self.keep_dictation();
+        }
         self.keep_unsent();
+    }
+
+    pub fn save_dictation(&self, settings: &DictationSettings) {
+        if let Some(storage) = self.storage.peek().as_ref()
+            && let Err(error) = storage.save_dictation(settings)
+        {
+            tracing::warn!("{}", state::error_chain(&error));
+        }
     }
 
     fn keep_open_page(&self, agent: Option<AgentId>) {
@@ -269,6 +293,7 @@ pub fn use_phone(startup: Startup) -> Phone {
         platform,
         state: initial,
         phone: initial_phone,
+        dictation,
         run,
         images,
     } = startup;
@@ -312,6 +337,8 @@ pub fn use_phone(startup: Startup) -> Phone {
             }
         }
     });
+    let dictation = use_signal(move || dictation);
+    let speech = use_hook(|| CopyValue::new(None));
     let is_in_front = use_signal(|| true);
     let provided = use_context_provider(|| Phone {
         state,
@@ -321,6 +348,8 @@ pub fn use_phone(startup: Startup) -> Phone {
         storage: stored,
         kept_unsent,
         link,
+        dictation,
+        speech,
         is_in_front,
     });
     use_unsent_kept(provided);
@@ -832,6 +861,7 @@ pub mod testing {
             state,
             phone,
             run: Run::Still,
+            dictation: Dictation::default(),
             images: PageImages::default(),
         };
         VirtualDom::new_with_props(Root, startup).with_root_context(Page(page))
@@ -894,6 +924,7 @@ mod tests {
             run: run(&state),
             state,
             phone,
+            dictation: Dictation::default(),
             images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
@@ -936,6 +967,7 @@ mod tests {
             state,
             phone,
             run: Run::Live(storage),
+            dictation: Dictation::default(),
             images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
@@ -1015,6 +1047,7 @@ mod tests {
             run: Run::Still,
             state,
             phone,
+            dictation: Dictation::default(),
             images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
@@ -1089,6 +1122,7 @@ mod tests {
             run: Run::Demo(crate::demo::samples(&state)),
             state,
             phone,
+            dictation: Dictation::default(),
             images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
@@ -1128,6 +1162,7 @@ mod tests {
             run: Run::Still,
             state,
             phone,
+            dictation: Dictation::default(),
             images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
@@ -1164,6 +1199,7 @@ mod tests {
             run: Run::Still,
             state,
             phone,
+            dictation: Dictation::default(),
             images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
@@ -1206,6 +1242,7 @@ mod tests {
             run: Run::Demo(crate::demo::samples(&state)),
             state,
             phone,
+            dictation: Dictation::default(),
             images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
@@ -1243,6 +1280,7 @@ mod tests {
             run: Run::Demo(crate::demo::samples(&state)),
             state,
             phone,
+            dictation: Dictation::default(),
             images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
@@ -1282,6 +1320,7 @@ mod tests {
             run: Run::Still,
             state,
             phone,
+            dictation: Dictation::default(),
             images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);

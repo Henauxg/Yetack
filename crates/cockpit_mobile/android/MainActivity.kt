@@ -17,6 +17,7 @@ typealias BuildConfig = io.github.henauxg.yetack.BuildConfig
 
 class MainActivity : WryActivity() {
     private var page: WebView? = null
+    private var speech: Speech? = null
 
     // How many times in a row the page's process ended soon after a start.
     private var pagesGone = 0
@@ -24,8 +25,24 @@ class MainActivity : WryActivity() {
     // The page has one address: its own screens are what back goes through.
     override val handleBackNavigation = false
 
+    // The page loads after this call, so it finds the speech recognizer from its start.
     override fun onWebViewCreate(webView: WebView) {
         page = webView
+        speech = Speech(this, webView).also { webView.addJavascriptInterface(it, "yetackSpeech") }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == Speech.MICROPHONE_REQUEST) speech?.permissionAnswered()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        speech?.leave()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

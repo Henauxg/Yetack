@@ -1,6 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Dictation: a phone without a microphone runs the app all the same, and since Android 11 an
+         app finds only the speech services it names. -->
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
 
     <!-- The app's data leaves the phone in no backup and in no transfer to another phone: the
          Keystore's key would not go with it. -->

@@ -26,6 +26,7 @@ pub mod daemon_probe;
 pub mod daemon_start;
 pub mod daemon_update;
 mod details_updates;
+pub mod dictated_text;
 pub mod docks;
 mod drafts;
 mod export;

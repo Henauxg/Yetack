@@ -21,7 +21,29 @@ interface Window {
   yetackBack?: () => boolean;
   /** The mobile app's ghostty-web module, once a terminal loaded it. */
   yetackGhostty?: Promise<any>;
+  /** The phone's speech recognizer: the mobile app's `android/Speech.kt`, or the demo's. */
+  yetackSpeech?: SpeechRecognizer;
+  /** Takes what that recognizer says: the mobile app's `ui/dictation.js`. */
+  yetackHeard?: (event: SpeechEvent) => void;
 }
+
+/** What `speech.rs` reads, and how loud the voice is, from 0 to 1, which stays in the page. */
+type SpeechEvent = { type: "level"; level: number } | { type: string; [field: string]: unknown };
+type SpeechRecognizer = {
+  recognizes(): boolean;
+  support(service: boolean): void;
+  listen(session: number, engine: string, language: string): void;
+  stop(): void;
+  cancel(): void;
+  download(language: string): void;
+  openSettings(): void;
+};
+
+/** The mobile app's `ui/caret_text.js`, in front of `ui/dictation.js`. */
+declare function aroundCaret(
+  value: string,
+  caret: { start: number | null; end: number | null } | null,
+): [string, string];
 
 // The pure scripts that the Rust code joins in front of the scripts that use them.
 

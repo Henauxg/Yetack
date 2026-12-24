@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use cockpit_app::state::{AppState, Drafts, actions, speech_hints};
+use cockpit_app::state::{AppState, Drafts, actions, dictated_text, speech_hints};
 use cockpit_protocol::{AgentId, ItemId, PromptDelivery};
 use cockpit_voice::{
     Event, GpuMarker, Language, LiveRefresh, Microphones, Missing, NoGpu, Processor,
@@ -836,7 +836,7 @@ fn insert(cockpit: Cockpit, finished: Finished, text: &str) {
             append_to_answer(state, drafts, agent, item, asked, text);
         }),
         Landing::PromptEnd(field) => cockpit.with_drafts(|_, drafts| {
-            append_to(&mut drafts.prompt_mut(field).text, text);
+            dictated_text::append(&mut drafts.prompt_mut(field).text, text);
         }),
         Landing::MessageEndAndSend(agent) => cockpit.change_with_drafts(|state, drafts| {
             append(drafts, agent, text);
@@ -845,23 +845,15 @@ fn insert(cockpit: Cockpit, finished: Finished, text: &str) {
     }
 }
 
-/// Adds `text` at the end of `field`, a space apart from a word.
-fn append_to(field: &mut String, text: &str) {
-    if !field.is_empty() && !field.ends_with(char::is_whitespace) {
-        field.push(' ');
-    }
-    field.push_str(text);
-}
-
 fn append(drafts: &mut Drafts, agent: AgentId, text: &str) {
-    append_to(&mut drafts.draft_mut(agent).text, text);
+    dictated_text::append(&mut drafts.draft_mut(agent).text, text);
     drafts.draft_written(agent);
 }
 
 /// Adds `text` at the end of the open comment, whose field shows it when it opens again.
 fn append_to_comment(drafts: &mut Drafts, text: &str) {
     if let Some(editor) = &mut drafts.quote_editor {
-        append_to(&mut editor.text, text);
+        dictated_text::append(&mut editor.text, text);
     }
 }
 
@@ -885,7 +877,7 @@ fn append_to_answer(
     };
     let draft = drafts.question(question);
     let mut other = draft.other.get(asked).cloned().unwrap_or_default();
-    append_to(&mut other, text);
+    dictated_text::append(&mut other, text);
     actions::set_other_answer(drafts, question, asked, other);
 }
 

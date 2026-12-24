@@ -9,11 +9,13 @@ use cockpit_protocol::{AgentId, HarnessKind, PermissionMode, PromptDelivery};
 use dioxus::prelude::*;
 
 use super::attachments::{AttachButton, AttachmentList};
+use super::dictation::{self, ListeningBar, MicButton, SpokenText};
 use super::icons::{Icon, IconKind};
 use super::parts::Fold;
 use super::quotes::QuoteRows;
 use super::slash_list::SlashList;
 use crate::composer_view::{self, ComposerView, Holds};
+use crate::dictation::Field;
 use crate::phone::Phone;
 use crate::phone_state::Picker;
 use crate::quotes_view;
@@ -30,7 +32,7 @@ const FOCUS_SCRIPT: &str = include_str!("composer_focus.js");
 
 /// The id of `agent`'s message field.
 pub fn field_id(agent: AgentId) -> String {
-    format!("composer-{}", agent.get())
+    Field::Message(agent).id()
 }
 
 /// Puts the caret in `agent`'s message, for what follows a command the menu wrote there.
@@ -75,6 +77,16 @@ pub fn Composer(agent: AgentId) -> Element {
             text.unwrap_or_default(),
             drafts.written_caret(agent),
         );
+    });
+    let field = Field::Message(agent);
+    let dictated = dictation::use_dictated(phone, &field);
+    let covered = field.clone();
+    use_effect(move || {
+        // The comment field takes the place where the words show.
+        let listens = phone.dictation.peek().session_of(&covered).is_some();
+        if commenting() && listens {
+            phone.keep_dictation();
+        }
     });
     let view = composer_view::view(
         &phone.state.read(),
@@ -153,9 +165,15 @@ pub fn Composer(agent: AgentId) -> Element {
         div {
             class: if commenting() { "composer-dock away" } else { "composer-dock" },
             inert: commenting().then_some(true),
-            SlashList { agent }
+            // A command picked there would change the text the words go into.
+            if !dictated.tools {
+                SlashList { agent }
+            }
             div { class: "composer-wrap",
-                div { class: if exited { "composer exited" } else { "composer" },
+                div {
+                    class: "composer",
+                    class: if exited { "exited" },
+                    class: if dictated.tools { "listening" },
                     QuoteRows { agent }
                     AttachmentList { agent }
                     textarea {
@@ -165,6 +183,7 @@ pub fn Composer(agent: AgentId) -> Element {
                         aria_label: "Message",
                         placeholder,
                         disabled: exited,
+                        hidden: dictated.text,
                         oninput: move |event: FormEvent| {
                             let mut drafts = phone.drafts;
                             let mut drafts = drafts.write();
@@ -172,7 +191,8 @@ pub fn Composer(agent: AgentId) -> Element {
                             drafts.draft_typed(agent);
                         },
                     }
-                    Fold { open: steers,
+                    SpokenText { field: field.clone(), class: "composer-input" }
+                    Fold { open: steers && !dictated.tools,
                         div { class: "segmented steer", role: "group", aria_label: "When {speaker} reads it",
                             for (choice , words) in [
                                 (PromptDelivery::Steer, steered),
@@ -191,7 +211,11 @@ pub fn Composer(agent: AgentId) -> Element {
                             }
                         }
                     }
-                    div { class: "composer-tools",
+                    if dictated.tools {
+                        ListeningBar { field: field.clone() }
+                    }
+                    // Hidden, the tools go on reading the images picked.
+                    div { class: "composer-tools", hidden: dictated.tools,
                         AttachButton { agent, disabled: exited }
                         button {
                             class: "tap",
@@ -215,7 +239,7 @@ pub fn Composer(agent: AgentId) -> Element {
                         span { class: "spacer" }
                         if let Some((label, icon)) = mode_button {
                             button {
-                                class: "menu-button",
+                                class: "menu-button mode",
                                 r#type: "button",
                                 aria_label: "Mode: {label}",
                                 onclick: move |_| pick(Picker::Mode(agent)),
@@ -223,6 +247,7 @@ pub fn Composer(agent: AgentId) -> Element {
                                 span { class: "menu-label", "{label}" }
                             }
                         }
+                        MicButton { field, disabled: exited }
                         // One button, so that Send and Stop change in place.
                         button {
                             class: match (end, resting) {

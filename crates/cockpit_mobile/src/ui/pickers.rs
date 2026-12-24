@@ -17,6 +17,7 @@ use dioxus::prelude::*;
 use super::agent_menu::{AgentMenu, AgentRowMenu, RenameForm};
 use super::agent_project::{self, AgentProjects, NewProjectForm};
 use super::ask_sheet::{AskClose, AskStop, CLOSE_TITLE};
+use super::dictation::{self, AskDownload, AskService, DictationLanguages};
 use super::icons::{Icon, IconKind};
 use super::mcp::McpServerMenu;
 use super::new_agent_sheets::{self, FormChoices};
@@ -61,6 +62,8 @@ pub fn PickerSheet() -> Element {
         Picker::Relocate(_, menu) => relocate_sheets::title(menu),
         Picker::McpServer(_) => "Server",
         Picker::Subagent(..) => "Subagent",
+        Picker::DictationLanguage => dictation::LANGUAGE_TITLE,
+        Picker::DictationDownload | Picker::DictationService => "Dictation",
     };
     rsx! {
         div {
@@ -100,6 +103,8 @@ fn Sheet(picker: Picker, title: &'static str) -> Element {
                 Picker::Subagent(agent, item) => rsx! { SubagentMenu { agent, item } },
                 Picker::Terminal(shown) => rsx! { TerminalMenu { shown } },
                 Picker::TerminalName(shown) => rsx! { TerminalName { shown } },
+                Picker::DictationDownload => rsx! { AskDownload {} },
+                Picker::DictationService => rsx! { AskService {} },
                 picker => rsx! {
                     h2 { class: "sheet-title", "{title}" }
                     div { class: "sheet-items",
@@ -112,6 +117,7 @@ fn Sheet(picker: Picker, title: &'static str) -> Element {
                             Picker::Grouping => rsx! { GroupingChoices {} },
                             Picker::Model(agent) => rsx! { ModelChoices { agent } },
                             Picker::Mode(agent) => rsx! { ModeChoices { agent } },
+                            Picker::DictationLanguage => rsx! { DictationLanguages {} },
                             Picker::Commands(_)
                             | Picker::Agent(_)
                             | Picker::AgentRow(_)
@@ -123,7 +129,9 @@ fn Sheet(picker: Picker, title: &'static str) -> Element {
                             | Picker::McpServer(_)
                             | Picker::Subagent(..)
                             | Picker::Terminal(_)
-                            | Picker::TerminalName(_) => rsx! {},
+                            | Picker::TerminalName(_)
+                            | Picker::DictationDownload
+                            | Picker::DictationService => rsx! {},
                         }
                     }
                 },

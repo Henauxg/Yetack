@@ -1,4 +1,5 @@
-//! The questions before an agent's session stops, and before the agent closes.
+//! The questions before an agent's session stops, and before the agent closes, and the sheet a
+//! question shows on.
 
 use std::time::Instant;
 
@@ -51,10 +52,12 @@ pub fn AskClose(agent: AgentId) -> Element {
 /// A question with the button that does it. It opens under the finger that asked for it, so an early
 /// tap does nothing.
 #[component]
-fn Ask(
-    title: &'static str,
+pub(super) fn Ask(
+    title: String,
     question: Option<String>,
     does: &'static str,
+    #[props(default = ButtonKind::Danger)] kind: ButtonKind,
+    #[props(default = "Cancel")] cancel: &'static str,
     onconfirm: EventHandler<()>,
 ) -> Element {
     let phone: Phone = use_context();
@@ -65,9 +68,9 @@ fn Ask(
         h2 { class: "sheet-title", "{title}" }
         p { class: "sheet-ask", "{question}" }
         div { class: "form-buttons sheet-buttons",
-            Button { kind: ButtonKind::Plain, grow: true, onclick: move |()| phone.back(), "Cancel" }
+            Button { kind: ButtonKind::Plain, grow: true, onclick: move |()| phone.back(), "{cancel}" }
             Button {
-                kind: ButtonKind::Danger,
+                kind,
                 grow: true,
                 onclick: move |()| {
                     if opened.elapsed() >= READING_TIME {

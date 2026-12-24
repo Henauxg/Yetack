@@ -55,11 +55,14 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
 project=$target/dx/yetack-mobile/debug/android/app
+classes=kotlin/dev/dioxus/main
 for abi in $abis; do
     # dx assembles an APK of its own, from a manifest that names the app's resources. It keeps
     # files it did not write, and writes its own over those of the same name.
-    mkdir -p "$project/app/src/main/res"
+    mkdir -p "$project/app/src/main/res" "$project/app/src/main/$classes"
     cp -R "$root/crates/$package/android/res/." "$project/app/src/main/res/"
+    # dx takes MainActivity.kt alone.
+    cp "$root/crates/$package/android/Speech.kt" "$project/app/src/main/$classes/"
     "$dx" build --android --target "$(triple "$abi")" --package "$package" --features app \
         --cargo-args=--locked
     [ -f "$project/app/src/main/jniLibs/$abi/libmain.so" ] || fail "dx built no $abi library"
